@@ -1886,6 +1886,7 @@ impl Viewer {
     }
 
     fn close_document(&mut self, discarded: bool, cx: &mut Context<Self>) {
+        self.dismiss_reopened_page_notice();
         // Document closed: clear per-document annotation/bookmark loading state.
         self.notes_import.forget();
         self.bookmarks_load.forget();
@@ -2329,6 +2330,7 @@ impl Viewer {
     }
 
     fn zoom_to(&mut self, zoom: Zoom, focus: (f64, f64)) {
+        self.dismiss_reopened_page_notice();
         self.editor.note_tooltip.dismiss_on_viewport_change();
         self.zoom_settles = None;
         self.zoom_timer = None;
@@ -2349,6 +2351,7 @@ impl Viewer {
     }
 
     fn jump(&mut self, page: usize) {
+        self.dismiss_reopened_page_notice();
         self.wheel.fence();
         self.position_page(page);
     }
@@ -2374,6 +2377,7 @@ impl Viewer {
     /// An explicit jump to `fraction` down page `page` (an annotation's top), placed a third of the way down
     /// the view; Back returns from it.
     fn reveal_at(&mut self, page: usize, fraction: f64, cx: &gpui::App) {
+        self.dismiss_reopened_page_notice();
         self.wheel.fence();
         let count = self.pages().len();
         if count == 0 {
@@ -2438,6 +2442,7 @@ impl Viewer {
     }
 
     fn step_row(&mut self, forward: bool) {
+        self.dismiss_reopened_page_notice();
         self.scroll_dir.1 = if forward { 1 } else { -1 };
         let (previous, next) = self.view_mode.turn_targets(self.page, self.pages().len());
         if let Some(page) = if forward { next } else { previous } {
@@ -2547,6 +2552,7 @@ impl Viewer {
     }
 
     fn scroll_by(&mut self, dx: f64, dy: f64) {
+        self.dismiss_reopened_page_notice();
         self.wheel.fence();
         self.editor.note_tooltip.dismiss_on_viewport_change();
         self.cancel_reveal();
@@ -2651,6 +2657,7 @@ impl Viewer {
         if self.geometry.is_none() || !self.wheel.accept(event, (dx, dy), intent.zooms(), now) {
             return;
         }
+        self.dismiss_reopened_page_notice();
         self.dismiss_note_tooltip(cx);
         self.cancel_reveal();
         self.input(
@@ -2688,6 +2695,7 @@ impl Viewer {
         if let Some(factor) = factor
             && self.geometry.is_some()
         {
+            self.dismiss_reopened_page_notice();
             self.wheel.zoom(Instant::now());
             self.dismiss_note_tooltip(cx);
             self.cancel_reveal();
@@ -4801,6 +4809,7 @@ impl Viewer {
         }
         self.status = Status::Open;
         self.controls.dismiss_start_after_open();
+        self.arm_reopened_page_notice(cx);
         cx.notify();
         let Some(path) = self.saved_path(cx).map(std::path::Path::to_path_buf) else {
             return;
@@ -5039,6 +5048,7 @@ impl Render for Viewer {
         // exact frame the visible tiles are ready to paint, so the opening
         // indicator is never drawn on top of the painted page.
         self.commit_open_if_ready(cx);
+        self.arm_reopened_page_notice(cx);
         self.sync_loading_delays(cx);
         self.load_pictures(cx);
         if self.controls.take_menu_stale() {
@@ -5122,6 +5132,11 @@ impl Render for Viewer {
             .capture_any_mouse_down(cx.listener(|viewer, _, window, cx| {
                 if viewer.review_open() {
                     viewer.clear_review_selection(false, window, cx);
+                }
+            }))
+            .on_any_mouse_down(cx.listener(|viewer, _: &MouseDownEvent, _, cx| {
+                if viewer.dismiss_reopened_page_notice() {
+                    cx.notify();
                 }
             }))
             .a11y_synthetic_children({
@@ -5420,6 +5435,7 @@ impl Render for Viewer {
             .children(opening_in_area)
             .children(djvu_banner)
             .children(self.scrollbar_page_bubble(theme, cx))
+            .children(self.reopened_page_notice(theme, cx))
             .children(self.image_controls(cx))
             .children(self.note_window(cx))
             .children(self.note_marker_tooltip(window, cx))
@@ -5445,6 +5461,16 @@ impl Render for Viewer {
                     })
                     .track_focus(&self.focus)
             })
+            .capture_key_down(cx.listener(|viewer, _: &KeyDownEvent, _, cx| {
+                if viewer.dismiss_reopened_page_notice() {
+                    cx.notify();
+                }
+            }))
+            .on_any_mouse_down(cx.listener(|viewer, _: &MouseDownEvent, _, cx| {
+                if viewer.dismiss_reopened_page_notice() {
+                    cx.notify();
+                }
+            }))
             .on_key_down(cx.listener(Self::on_key))
             .capture_key_up(cx.listener(|viewer, event: &KeyUpEvent, _, cx| {
                 viewer.scan_key_up(event, cx);

@@ -2096,6 +2096,16 @@ export default {
             many: '{count} элементов',
             other: '{count} элемента',
         }),
+        openedAtPage: 'Открыто на странице {page}',
+        lastSessionTitle: plural({
+            one: 'В прошлый раз: {count} документ',
+            few: 'В прошлый раз: {count} документа',
+            many: 'В прошлый раз: {count} документов',
+            other: 'В прошлый раз: {count} документа',
+        }),
+        reopenSession: 'Открыть снова',
+        reopeningSession: 'Открытие…',
+        recentReadingProgress: 'Страница {page} из {total}',
     },
     contextMenu: {
         pageMenu: 'Действия со страницей',

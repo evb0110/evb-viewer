@@ -10,16 +10,24 @@
 mod history;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+pub(crate) use history::sync_history_for_test;
+pub(crate) use history::{
+    begin_reopen_last_session, cancel_reopen_last_session, dismiss_last_session, save_last_session,
+    take_reopening_last_session,
+};
 pub use history::{
-    clear_recent, has_gone_recent, open_recent, open_recent_in_new_tab, opened_file, reading_view,
-    reading_views, recent_entries, recent_files, recent_load_failed, remember_view,
-    remove_gone_recent, remove_recent, restore_removed_recent, retry_recent,
+    clear_recent, has_gone_recent, has_last_session, last_session, open_recent,
+    open_recent_in_new_tab, opened_file, reading_view, reading_views, recent_entries, recent_files,
+    recent_load_failed, remember_view, remove_gone_recent, remove_recent, reopening_last_session,
+    restore_removed_recent, retry_recent,
 };
 
 use super::{
     checkpoint::{self, Checkpoints, Claim, Stored, TabState},
     close::{self, Changes, Confirmations, Decision, Scope},
     document::{self, SharedDocument},
+    last_session::LastSession,
     recent::{ReadingView, Recent},
     window::{self, Seed, WorkspaceHandle},
 };
@@ -411,7 +419,8 @@ pub fn install(
         Some(path) if workspace_path.as_ref() != Some(path) => Trace::open(path),
         _ => log.clone(),
     };
-    let recent = history::History::start(recent, cx);
+    let last_session = LastSession::load(profile.as_deref());
+    let recent = history::History::start(profile.clone(), recent, last_session, cx);
     cx.set_global(Session {
         writer,
         store,
@@ -1289,6 +1298,7 @@ pub(crate) fn present_in(
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
 ) {
+    dismiss_last_session(cx);
     let (handle, target_pane) = target_window(target.as_ref(), cx);
     let from_disk = handle.is_some_and(|handle| {
         handle
@@ -1353,6 +1363,7 @@ pub(crate) fn open_prepared_in(
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
 ) {
+    dismiss_last_session(cx);
     let (handle, target_pane) = target_window(target.as_ref(), cx);
     if target_pane.is_none() {
         for handle in workspaces(cx) {
@@ -1395,6 +1406,7 @@ pub(crate) fn open_image_in(
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
 ) {
+    dismiss_last_session(cx);
     let Some(store) = cx.global::<Session>().store.clone() else {
         show_error_in("errors.file.open", Some(path), target, cx);
         return;
@@ -1581,6 +1593,7 @@ fn open_shared_in(
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
 ) {
+    dismiss_last_session(cx);
     let (handle, target_pane) = target_window(target.as_ref(), cx);
     match handle {
         Some(handle) => {
@@ -1892,6 +1905,7 @@ fn continue_quit(cx: &mut App) {
         quitting.windowless = false;
         quitting.ended = true;
         cx.global_mut::<Session>().quitting = Some(quitting);
+        save_last_session(None, cx);
         crate::application::shutdown::quit(cx);
         return;
     }
@@ -2089,6 +2103,13 @@ pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
         return;
     }
     let answers = std::mem::take(&mut quitting.answers);
+    if clean {
+        let captured: Vec<_> = workspaces(cx)
+            .into_iter()
+            .filter_map(|handle| handle.read(cx).ok()?.capture_last_window(cx))
+            .collect();
+        save_last_session(LastSession::from_windows(captured), cx);
+    }
     stop_extractions(cx);
     for handle in workspaces(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
@@ -2604,6 +2625,10 @@ pub async fn start(
             .strings;
         Some(strings.count("errors.workspace.panicRecovery", tabs))
     });
+    let dismiss_last = !empty_start || restored > 0 || options.file.is_some() || initial.is_some();
+    if dismiss_last {
+        cx.update(dismiss_last_session);
+    }
     match initial {
         // M18: an image given at start opens as a new PDF of its pages.
         Some(Err(error)) if error.code == "image" && options.file.is_some() => {

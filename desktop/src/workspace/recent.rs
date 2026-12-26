@@ -160,6 +160,17 @@ impl Entry {
         self.availability != Availability::Present
     }
 
+    /// Saved reading page and total pages for Recent Files, omitted on page 1,
+    /// single-page files, unknown places, or unavailable entries.
+    pub fn reading_progress(&self) -> Option<(usize, usize)> {
+        if self.unavailable() {
+            return None;
+        }
+        let view = &self.reading_view.as_ref()?.view;
+        (view.page_count > 1 && view.current_page > 1 && view.current_page <= view.page_count)
+            .then_some((view.current_page, view.page_count))
+    }
+
     /// Show the last two directories, extending the suffix for equal
     /// basenames when needed. The display text never participates in opening a file.
     pub fn location(&self, entries: &[Self]) -> String {
@@ -1932,5 +1943,75 @@ pub(super) mod tests {
         assert!(!present.load_failed());
         assert_eq!(file_names(&present), ["recovered.pdf"]);
         assert_eq!(fs::read(&stray_journal).unwrap(), b"{stray");
+    }
+
+    #[test]
+    fn entry_reading_progress_filters_page_one_single_page_unknown_and_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let make = |name: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, b"pdf-bytes").unwrap();
+            path
+        };
+        let unknown = make("unknown.pdf");
+        let page_one = make("page-one.pdf");
+        let single_page = make("single-page.pdf");
+        let mid_book = make("mid-book.pdf");
+        let unavailable = make("unavailable.pdf");
+
+        let mut recent = Recent::load(Some(dir.path()), false).unwrap();
+        for path in [&unknown, &page_one, &single_page, &mid_book, &unavailable] {
+            recent.opened(path).unwrap();
+        }
+        let view = |page: usize, total: usize| ReadingView {
+            current_page: page,
+            page_count: total,
+            zoom: 1.0,
+            zoom_mode: "fit-width".into(),
+            view_mode: "single".into(),
+            continuous_scroll: true,
+            view_rotation: 0,
+            anchor: None,
+        };
+        let witness_of = |path: &Path| {
+            crate::application::grant::Grant::acquire(path.to_path_buf())
+                .unwrap()
+                .fact()
+        };
+        assert!(
+            recent
+                .remember(&page_one, &witness_of(&page_one), view(1, 20))
+                .unwrap()
+        );
+        assert!(
+            recent
+                .remember(&single_page, &witness_of(&single_page), view(1, 1))
+                .unwrap()
+        );
+        assert!(
+            recent
+                .remember(&mid_book, &witness_of(&mid_book), view(42, 180))
+                .unwrap()
+        );
+        assert!(
+            recent
+                .remember(&unavailable, &witness_of(&unavailable), view(12, 80))
+                .unwrap()
+        );
+        recent.mark(&unavailable.to_string_lossy(), Availability::Gone);
+
+        let progress_of = |path: &Path| {
+            recent
+                .entries()
+                .iter()
+                .find(|entry| Path::new(&entry.original_path) == path)
+                .unwrap()
+                .reading_progress()
+        };
+        assert_eq!(progress_of(&unknown), None);
+        assert_eq!(progress_of(&page_one), None);
+        assert_eq!(progress_of(&single_page), None);
+        assert_eq!(progress_of(&mid_book), Some((42, 180)));
+        assert_eq!(progress_of(&unavailable), None);
     }
 }

@@ -34,6 +34,7 @@ const REPLACED_FILES: &[&str] = &[
     "settings.json",
     "recentFiles.json",
     "recentFiles.older.json",
+    "last-session.json",
     "update-health.json",
     "kept-original-notices.json",
     "scan-cleanup-settings.json",
@@ -485,6 +486,11 @@ fn profile_entry(name: &str, path: &Path, meta: &Metadata) -> Found {
             "evb",
             "recent files past the ten the old app keeps (recent.rs)",
             read_json(path, meta).and_then(|value| recent_files(&value)),
+        ),
+        "last-session.json" => decoded(
+            "evb",
+            "documents open at the last clean quit, offered on the next Start page (last_session.rs)",
+            read_json(path, meta).and_then(|value| versioned_object(&value)),
         ),
         "update-health.json" => decoded(
             "evb",

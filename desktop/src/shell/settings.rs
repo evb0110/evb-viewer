@@ -666,7 +666,7 @@ impl Preferences {
             default_annotation_color,
             annotation_styles: AnnotationStyles::from_json(&data["annotationStyles"]),
             author_name,
-            remember_view: data["rememberDocumentView"] == true,
+            remember_view: data["rememberDocumentView"].as_bool().unwrap_or(true),
             system_title_bar: data["systemTitleBar"] == true,
             tab_memory_policy: data["tabMemoryPolicy"]
                 .as_str()
@@ -2604,5 +2604,31 @@ mod tests {
         assert!(present.writable);
         assert!(present.active.dark);
         assert_eq!(fs::read(&stray_journal).unwrap(), b"{stray");
+    }
+
+    #[test]
+    fn remember_document_view_defaults_on_and_respects_explicit_false() {
+        let fresh = tempfile::tempdir().unwrap();
+        assert!(Settings::load(Some(fresh.path())).active.remember_view);
+
+        let unset = tempfile::tempdir().unwrap();
+        fs::write(unset.path().join("settings.json"), r#"{"version":2}"#).unwrap();
+        assert!(Settings::load(Some(unset.path())).active.remember_view);
+
+        let opted_out = tempfile::tempdir().unwrap();
+        fs::write(
+            opted_out.path().join("settings.json"),
+            r#"{"version":2,"rememberDocumentView":false}"#,
+        )
+        .unwrap();
+        assert!(!Settings::load(Some(opted_out.path())).active.remember_view);
+
+        let opted_in = tempfile::tempdir().unwrap();
+        fs::write(
+            opted_in.path().join("settings.json"),
+            r#"{"version":2,"rememberDocumentView":true}"#,
+        )
+        .unwrap();
+        assert!(Settings::load(Some(opted_in.path())).active.remember_view);
     }
 }

@@ -1,7 +1,11 @@
-//! The history file has one writer. Preserve request order across opens, settled
-//! reading positions and Clear History, and publish a read-only view to the UI.
+//! The one owner of reading memory: recent opens, settled reading positions,
+//! last-session open tabs, and Clear History share one serialized writer and
+//! publish a read-only view to the UI.
 use super::{App, Path, PathBuf, ReadingView, Recent, Session, oneshot};
-use crate::workspace::recent::{Availability, Entry, LIMIT, availability as look_up, is_missing};
+use crate::workspace::{
+    last_session::LastSession,
+    recent::{Availability, Entry, LIMIT, availability as look_up, is_missing},
+};
 use futures::{FutureExt, StreamExt, channel::mpsc, future::Fuse};
 use std::{
     collections::{HashMap, HashSet},
@@ -23,7 +27,10 @@ enum Request {
     RemoveGone(HashMap<String, Availability>),
     RestoreRemoved,
     Reload,
+    SaveLastSession(Option<LastSession>),
     Clear,
+    #[cfg(test)]
+    Sync(oneshot::Sender<()>),
     Flush(oneshot::Sender<()>),
 }
 
@@ -40,13 +47,21 @@ enum Update {
 pub(super) struct History {
     entries: Arc<[Entry]>,
     load_failed: bool,
+    last_session: Option<Arc<LastSession>>,
+    reopening_last_session: bool,
     requests: mpsc::UnboundedSender<Request>,
 }
 
 impl History {
-    pub(super) fn start(mut recent: Recent, cx: &mut App) -> Self {
+    pub(super) fn start(
+        profile: Option<PathBuf>,
+        mut recent: Recent,
+        last_session: Option<LastSession>,
+        cx: &mut App,
+    ) -> Self {
         let entries = Arc::from(recent.entries());
         let load_failed = recent.load_failed();
+        let last_session = last_session.map(Arc::new);
         let (requests, mut jobs) = mpsc::unbounded();
         let (updates, mut results) = mpsc::unbounded();
         let executor = cx.background_executor().clone();
@@ -176,7 +191,20 @@ impl History {
                                 availability = scan(&recent, &mut pending);
                             }
                         }
+                        Request::SaveLastSession(next) => {
+                            if let Some(dir) = profile.as_deref()
+                                && let Err(error) = LastSession::save(dir, next.as_ref())
+                            {
+                                stderr_line!("Cannot save last session: {error}");
+                            }
+                            continue;
+                        }
                         Request::Clear => {
+                            if let Some(dir) = profile.as_deref()
+                                && let Err(error) = LastSession::save(dir, None)
+                            {
+                                stderr_line!("Cannot clear last session: {error}");
+                            }
                             if recent.clear().is_err() {
                                 let _ = updates
                                     .unbounded_send(Update::Error("errors.recent.clear", None));
@@ -185,6 +213,11 @@ impl History {
                             availability = Fuse::terminated();
                             pending.clear();
                             let _ = updates.unbounded_send(Update::CanRestore(false));
+                        }
+                        #[cfg(test)]
+                        Request::Sync(done) => {
+                            let _ = done.send(());
+                            continue;
                         }
                         Request::Flush(done) => {
                             let _ = done.send(());
@@ -215,11 +248,10 @@ impl History {
                             .eq(entries.iter().map(label));
                         let redraw = changed
                             || history.load_failed != load_failed
-                            || history
-                                .entries
-                                .iter()
-                                .zip(entries.iter())
-                                .any(|(a, b)| a.availability != b.availability);
+                            || history.entries.iter().zip(entries.iter()).any(|(a, b)| {
+                                a.availability != b.availability
+                                    || a.reading_progress() != b.reading_progress()
+                            });
                         history.entries = entries;
                         history.load_failed = load_failed;
                         if changed {
@@ -246,6 +278,8 @@ impl History {
         Self {
             entries,
             load_failed,
+            last_session,
+            reopening_last_session: false,
             requests,
         }
     }
@@ -329,8 +363,114 @@ pub(super) fn stop_writer_for_test(cx: &App) {
     enqueue(Request::Flush(done), cx);
 }
 
-pub fn clear_recent(cx: &App) {
+pub fn clear_recent(cx: &mut App) {
+    let cleared_session = {
+        let history = &mut cx.global_mut::<Session>().recent;
+        let had_last = history.last_session.take().is_some();
+        let was_reopening = std::mem::replace(&mut history.reopening_last_session, false);
+        had_last || was_reopening
+    };
+    if cleared_session {
+        cx.refresh_windows();
+    }
     enqueue(Request::Clear, cx);
+}
+
+pub fn last_session(cx: &App) -> Option<Arc<LastSession>> {
+    cx.try_global::<Session>()?.recent.last_session.clone()
+}
+
+pub fn has_last_session(cx: &App) -> bool {
+    last_session(cx).is_some()
+}
+
+pub fn reopening_last_session(cx: &App) -> bool {
+    cx.try_global::<Session>()
+        .is_some_and(|session| session.recent.reopening_last_session)
+}
+
+pub(crate) fn save_last_session(next: Option<LastSession>, cx: &mut App) {
+    if !cx.has_global::<Session>() || cx.global::<Session>().profile.is_none() {
+        return;
+    }
+    {
+        let history = &mut cx.global_mut::<Session>().recent;
+        history.last_session = next.clone().map(Arc::new);
+        history.reopening_last_session = false;
+    }
+    enqueue(Request::SaveLastSession(next), cx);
+}
+
+pub(crate) fn dismiss_last_session(cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    let changed = {
+        let history = &mut cx.global_mut::<Session>().recent;
+        let had_last = history.last_session.take().is_some();
+        let was_reopening = std::mem::replace(&mut history.reopening_last_session, false);
+        had_last || was_reopening
+    };
+    if changed {
+        enqueue(Request::SaveLastSession(None), cx);
+        cx.refresh_windows();
+    }
+}
+
+pub(crate) fn begin_reopen_last_session(cx: &mut App) -> Option<Arc<LastSession>> {
+    let last = {
+        let history = &mut cx.global_mut::<Session>().recent;
+        if history.reopening_last_session {
+            return None;
+        }
+        let last = history.last_session.clone()?;
+        history.reopening_last_session = true;
+        last
+    };
+    cx.refresh_windows();
+    Some(last)
+}
+
+pub(crate) fn take_reopening_last_session(cx: &mut App) -> bool {
+    if !cx.has_global::<Session>() {
+        return false;
+    }
+    let active = {
+        let history = &mut cx.global_mut::<Session>().recent;
+        if !std::mem::replace(&mut history.reopening_last_session, false) {
+            return false;
+        }
+        history.last_session = None;
+        true
+    };
+    if active {
+        enqueue(Request::SaveLastSession(None), cx);
+        cx.refresh_windows();
+    }
+    active
+}
+
+pub(crate) fn cancel_reopen_last_session(cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    if std::mem::replace(
+        &mut cx.global_mut::<Session>().recent.reopening_last_session,
+        false,
+    ) {
+        cx.refresh_windows();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn sync_history_for_test(cx: &App) -> oneshot::Receiver<()> {
+    let (done, rx) = oneshot::channel();
+    if cx.global::<Session>().profile.is_some() {
+        enqueue(Request::Sync(done), cx);
+    } else {
+        let _ = done.send(());
+    }
+    rx
 }
 
 pub fn remove_recent(path: PathBuf, cx: &App) {

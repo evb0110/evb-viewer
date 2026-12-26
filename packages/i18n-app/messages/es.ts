@@ -2037,6 +2037,14 @@ export default {
             one: '{count} elemento',
             other: '{count} elementos',
         }),
+        openedAtPage: 'Abierto en la página {page}',
+        lastSessionTitle: plural({
+            one: 'Última vez: {count} documento',
+            other: 'Última vez: {count} documentos',
+        }),
+        reopenSession: 'Volver a abrir',
+        reopeningSession: 'Abriendo…',
+        recentReadingProgress: 'Página {page} de {total}',
     },
     contextMenu: {
         pageMenu: 'Acciones de página',

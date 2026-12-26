@@ -2019,6 +2019,14 @@ export default {
             one: '{count} item',
             other: '{count} items',
         }),
+        openedAtPage: 'Opened at page {page}',
+        lastSessionTitle: plural({
+            one: 'Last time: {count} document',
+            other: 'Last time: {count} documents',
+        }),
+        reopenSession: 'Reopen',
+        reopeningSession: 'Opening…',
+        recentReadingProgress: 'Page {page} of {total}',
     },
     contextMenu: {
         pageMenu: 'Page actions',

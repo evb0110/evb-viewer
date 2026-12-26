@@ -90,6 +90,7 @@ impl Viewer {
     /// Moves the view to `offset` of the vertical bar. In single-page mode the
     /// bar stands for every row, each as long as the one shown.
     fn scroll_bar_to(&mut self, offset: f64, from: f64) {
+        self.dismiss_reopened_page_notice();
         if self.continuous {
             self.scroll_by(0.0, offset - from);
             return;
@@ -190,6 +191,7 @@ impl Viewer {
         let Some((axis, bar, along)) = self.scrollbar_at(position) else {
             return false;
         };
+        self.dismiss_reopened_page_notice();
         let delta = bar.page_delta(along);
         if delta == 0.0 {
             // What a zoom left unused is not part of the range it is taken in.

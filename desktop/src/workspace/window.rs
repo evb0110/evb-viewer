@@ -635,6 +635,22 @@ pub fn open(
     .detach();
 }
 
+/// Opens a workspace window populated from a clean-quit `LastWindow` snapshot.
+pub fn open_last_window(options: Options, last: super::last_session::LastWindow, cx: &mut App) {
+    let task = open_window(None, cx, |initial, window, cx| {
+        let mut workspace =
+            WorkspaceWindow::new(options, Model::new(), Vec::new(), initial, None, window, cx);
+        workspace.apply_last_window(last, window, cx);
+        workspace
+    });
+    cx.spawn(async move |_| {
+        if let Err(error) = task.await {
+            stderr_line!("evb-viewer-next: cannot reopen last session window: {error}");
+        }
+    })
+    .detach();
+}
+
 /// Opens a claimed window under `id`, whose checkpoint the claim already wrote marked restoring.
 pub fn open_restored(
     options: Options,
@@ -2599,6 +2615,7 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        session::dismiss_last_session(cx);
         if !new_tab
             && let Some((tab, viewer)) = self.pane_viewer(pane)
             && viewer.read(cx).can_reuse_for_open()
@@ -2626,6 +2643,7 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        session::dismiss_last_session(cx);
         let mut seed = Seed::of(TabSeed {
             shared: Some(document),
             ..TabSeed::default()
@@ -2648,6 +2666,7 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        session::dismiss_last_session(cx);
         if !new_tab
             && let Some((tab, viewer)) = self.pane_viewer(pane)
             && viewer.read(cx).can_reuse_for_open()
@@ -2733,6 +2752,7 @@ impl WorkspaceWindow {
                 }
             }
             TabEvent::FileOpened(path) => {
+                session::dismiss_last_session(cx);
                 self.clear_open_failure(path, cx);
                 // Once the tab in front shows its page, those kept warm behind it draw theirs.
                 self.reconcile_tab_lifecycle(cx);
@@ -2816,6 +2836,7 @@ impl WorkspaceWindow {
                 }
                 session::open_recent_in_new_tab(path.clone(), cx);
             }
+            TabEvent::ReopenLastSession => self.reopen_last_session(window, cx),
         }
     }
 
@@ -3506,6 +3527,7 @@ impl WorkspaceWindow {
             self.add_notices(vec![notice], cx);
             session::push_closed_tab(entry, cx);
         } else if let Some((entry, true)) = found {
+            session::dismiss_last_session(cx);
             let reopen_path = entry.path.clone();
             let reuse_vacant = self.active_viewer().is_some_and(|v| v.read(cx).vacant());
             if reuse_vacant && let Some(viewer) = self.active_viewer().cloned() {
@@ -3528,6 +3550,193 @@ impl WorkspaceWindow {
         }
         self.sync_menus(window, cx);
         crate::shell::menus(cx);
+    }
+
+    /// Captures this window's open saved document tabs and split layout for the
+    /// normal-quit Start offer (`last-session.json`). Blank Start tabs, tool
+    /// pages, and unsaved generated documents are skipped.
+    pub(super) fn capture_last_window(&self, cx: &App) -> Option<super::last_session::LastWindow> {
+        use super::last_session::{LastPane, LastWindow};
+
+        let mut model = self.model.clone();
+        let mut by_tab = HashMap::new();
+        for pane in &self.model.panes {
+            for tab in &pane.tabs {
+                let captured = self
+                    .tabs
+                    .get(tab)
+                    .and_then(|viewer| viewer.read(cx).last_session_tab(tab, &pane.id, cx));
+                match captured {
+                    Some(entry) => {
+                        by_tab.insert(tab.clone(), entry);
+                    }
+                    None => {
+                        model.remove(tab);
+                    }
+                }
+            }
+        }
+        if by_tab.is_empty() {
+            return None;
+        }
+        let mut panes = Vec::new();
+        let mut tabs = Vec::new();
+        for pane in &model.panes {
+            let mut pane_tabs = Vec::new();
+            for tab_id in &pane.tabs {
+                if let Some(mut entry) = by_tab.remove(tab_id) {
+                    entry.pane_id = pane.id.clone();
+                    pane_tabs.push(tab_id.clone());
+                    tabs.push(entry);
+                }
+            }
+            if !pane_tabs.is_empty() {
+                let active = pane
+                    .active
+                    .as_ref()
+                    .filter(|id| pane_tabs.contains(id))
+                    .cloned()
+                    .or_else(|| pane_tabs.first().cloned());
+                panes.push(LastPane {
+                    pane_id: pane.id.clone(),
+                    tab_ids: pane_tabs,
+                    active_tab_id: active,
+                });
+            }
+        }
+        if tabs.is_empty() || panes.is_empty() {
+            return None;
+        }
+        Some(LastWindow {
+            layout: model.layout,
+            panes,
+            active_pane_id: Some(model.active_pane),
+            tabs,
+        })
+    }
+
+    fn apply_last_window(
+        &mut self,
+        last: super::last_session::LastWindow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((model, tabs)) = last.into_model_and_tabs() else {
+            return;
+        };
+        let seeds: Vec<Seed> = tabs
+            .into_iter()
+            .map(|tab| {
+                let view = crate::viewport::ViewState::from_last_tab(&tab);
+                Seed {
+                    pane: Some(tab.pane_id),
+                    ..Seed::of(TabSeed {
+                        tab_id: Some(tab.tab_id),
+                        path: Some(tab.path),
+                        view: Some(view),
+                        ..TabSeed::default()
+                    })
+                }
+            })
+            .collect();
+        self.subscriptions.clear();
+        for (_, viewer) in self.tabs.drain() {
+            viewer.update(cx, |viewer, cx| viewer.close_confirmed(cx));
+        }
+        self.activation_order.clear();
+        self.tab_focuses.clear();
+        self.tab_bounds.clear();
+        self.split_bounds.clear();
+        self.tab_scrolls.clear();
+        self.pane_split_bounds.clear();
+        self.maximized_pane = None;
+        self.split_menu_pane = None;
+        self.tab_menu = None;
+        self.model = model;
+        for seed in seeds {
+            self.add(seed, true, window, cx);
+        }
+        if self.model.tabs().is_empty() {
+            self.add(Seed::blank(), false, window, cx);
+        }
+        self.focus_active(window, cx);
+        self.sync_chrome(window, cx);
+        self.sync_context(cx);
+        self.sync_menus(window, cx);
+        self.reconcile_tab_lifecycle(cx);
+        self.schedule_checkpoint(cx);
+        cx.notify();
+    }
+
+    pub(super) fn reopen_last_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(last) = session::begin_reopen_last_session(cx) else {
+            return;
+        };
+        let probes: Vec<(PathBuf, String)> = last
+            .document_paths()
+            .into_iter()
+            .zip(last.document_names())
+            .collect();
+        cx.spawn_in(window, async move |this, cx| {
+            let (missing_paths, missing_names) = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut paths = std::collections::HashSet::new();
+                    let mut names = Vec::new();
+                    for (path, name) in probes {
+                        let missing = match path.metadata() {
+                            Ok(meta) => !meta.is_file(),
+                            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+                        };
+                        if missing {
+                            paths.insert(path);
+                            names.push(name);
+                        }
+                    }
+                    (paths, names)
+                })
+                .await;
+            let shown = this.update_in(cx, |workspace, window, cx| {
+                if !session::take_reopening_last_session(cx) {
+                    return;
+                }
+                if !missing_names.is_empty() {
+                    let strings = &cx.global::<Settings>().active.strings;
+                    let notice = if missing_names.len() == 1 {
+                        strings
+                            .text("tabs.reopenMissingFile")
+                            .replace("{name}", &missing_names[0])
+                    } else {
+                        strings
+                            .text("tabs.reopenMissingFiles")
+                            .replace("{names}", &missing_names.join(", "))
+                    };
+                    workspace.add_notices(vec![notice], cx);
+                }
+                let mut surviving = last.without_missing(&missing_paths);
+                if surviving.is_empty() {
+                    return;
+                }
+                let reuse_here = !workspace.tabs.is_empty()
+                    && workspace
+                        .tabs
+                        .values()
+                        .all(|viewer| viewer.read(cx).vacant());
+                if reuse_here {
+                    let first = surviving.remove(0);
+                    workspace.apply_last_window(first, window, cx);
+                }
+                let options = workspace.options.clone();
+                for extra in surviving {
+                    open_last_window(options.clone(), extra, cx);
+                }
+            });
+            if shown.is_err() {
+                let app: &gpui::AsyncApp = cx;
+                app.update(session::cancel_reopen_last_session);
+            }
+        })
+        .detach();
     }
 
     pub(super) fn close_tab(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -3829,6 +4038,13 @@ impl WorkspaceWindow {
         let answers = session::take_close_answers(window, cx);
         match self.prepare_close(Scope::Window, &answers, window, cx) {
             Decision::Ready => {
+                if session::ends_app(Scope::Window, cx) {
+                    let captured = self.capture_last_window(cx).into_iter().collect();
+                    session::save_last_session(
+                        super::last_session::LastSession::from_windows(captured),
+                        cx,
+                    );
+                }
                 self.finish_close(cx);
                 true
             }

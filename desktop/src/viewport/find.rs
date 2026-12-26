@@ -1758,6 +1758,7 @@ impl Viewer {
 
     /// Next or Previous match, across result windows.
     pub(super) fn step_match(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.dismiss_reopened_page_notice();
         if !self.can_step_match(cx) {
             return;
         }
@@ -1945,6 +1946,7 @@ impl Viewer {
             scroll = geometry.reveal_across(scroll, number, across);
             if scroll != self.scroll {
                 moved = true;
+                self.dismiss_reopened_page_notice();
                 self.hold_for_jump(page);
                 self.scroll = scroll;
                 self.geometry = Some(geometry);

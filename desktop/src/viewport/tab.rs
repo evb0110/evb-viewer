@@ -16,6 +16,7 @@ use crate::{
     shell::{
         commands::{Action, Origin},
         settings::{PreferenceEdit, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Settings},
+        status::{Message as _, Voice},
         theme::{KeyboardControl, Theme},
     },
     ui::{self, tokens},
@@ -23,18 +24,26 @@ use crate::{
         checkpoint::TabState,
         close::{Changes, Scope},
         document::{self, SharedDocument},
+        last_session::LastTab,
         navigation::{self, Distance, History, Step},
         recent::ReadingView,
         session,
     },
 };
 use gpui::{
-    AnyElement, AppContext, Axis, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Role,
-    Styled, Subscription, Task, Window, div, prelude::*, px,
+    AnyElement, AppContext, Axis, BoxShadow, ClickEvent, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, FontWeight, IntoElement, KeyDownEvent, MouseButton, ParentElement,
+    Pixels, Role, Styled, Subscription, Task, Window, div, point, prelude::*, px, rgba,
 };
 use serde_json::json;
-use std::{path::PathBuf, time::Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+/// How long the quiet "Opened at page N" line stays visible after opening a
+/// remembered document past page 1.
+pub(super) const REOPENED_NOTICE_DURATION: Duration = Duration::from_secs(6);
 
 /// Stable's sidebar dock threshold (`WorkspaceDocumentSidebar.vue` / C6):
 /// below 548 px the sidebar opens as an overlay with a scrim backdrop; at
@@ -281,6 +290,20 @@ impl ViewState {
             scan: false,
         }
     }
+
+    pub(crate) fn from_last_tab(tab: &LastTab) -> Self {
+        Self {
+            page: tab.current_page.max(1),
+            zoom: zoom_of(Some(&tab.zoom_mode), Some(tab.zoom)).unwrap_or(Zoom::FitWidth),
+            rotation: tab.view_rotation % 360,
+            continuous: tab.continuous_scroll,
+            view_mode: view_mode_of(Some(&tab.view_mode)),
+            anchor: tab.anchor,
+            history: History::default(),
+            sidebar: None,
+            scan: false,
+        }
+    }
 }
 
 /// What a checkpoint keeps of a file that is still opening. Without a `view` the next start opens it as
@@ -366,6 +389,8 @@ pub enum TabEvent {
     },
     /// A recent file opens in a new tab and this one stays.
     OpenInNewTab(PathBuf),
+    /// Reopen the documents open at the last clean quit from the Start page.
+    ReopenLastSession,
     /// A finished cleanup follows its source tab without interrupting another reader.
     ScanOutput {
         document: Entity<SharedDocument>,
@@ -499,6 +524,12 @@ pub(super) struct Tab {
     settle_mark: Option<(u64, usize, i64, i64, u64)>,
     /// One-shot debounce timer for the latest reading position change.
     settle_task: Option<Task<()>>,
+    /// Remembered page (> 1) restored on an explicit open, shown briefly at the bottom centre.
+    pub(super) reopened_page: Option<usize>,
+    /// Whether the 6-second auto-dismiss timer for `reopened_page` has started.
+    reopened_notice_armed: bool,
+    /// One-shot timer that hides the quiet "Opened at page N" line after 6 seconds.
+    reopened_notice_task: Option<Task<()>>,
 }
 
 /// Resolves the opening zoom for a fresh A4 portrait whiteboard, matching
@@ -1070,6 +1101,255 @@ impl Viewer {
         Some(crate::workspace::session::ClosedTab { path, title, view })
     }
 
+    /// Captures this tab for `last-session.json` on a normal quit. Blank Start tabs,
+    /// tool pages, uncommitted opens, and unsaved generated documents return `None`.
+    pub(crate) fn last_session_tab(
+        &self,
+        tab: &str,
+        pane: &str,
+        cx: &gpui::App,
+    ) -> Option<LastTab> {
+        if self.is_tool_page() || self.keeping_start_while_opening(cx) {
+            return None;
+        }
+        let shared = self.shared().map(|shared| shared.read(cx));
+        if shared.is_some_and(|shared| shared.requires_save_as) {
+            return None;
+        }
+        let (
+            path,
+            current_page,
+            zoom,
+            zoom_mode_str,
+            continuous_scroll,
+            view_mode_s,
+            view_rotation,
+            anchor,
+        ) = if let Some(document) = &self.document {
+            let path = shared
+                .map_or(
+                    Some(document.grant.path.as_path()),
+                    SharedDocument::published_path,
+                )?
+                .to_path_buf();
+            let raw_scale = match self.zoom {
+                Zoom::Manual(z) => z,
+                _ => self.scale(self.viewport),
+            };
+            let scale = if raw_scale.is_finite() && raw_scale > 0.0 {
+                raw_scale
+            } else {
+                1.0
+            };
+            (
+                path,
+                self.page.max(1),
+                scale,
+                zoom_mode(self.zoom).to_owned(),
+                self.continuous,
+                view_mode_str(self.view_mode).to_owned(),
+                self.rotation,
+                self.geometry.as_ref().map(|_| self.live_anchor()),
+            )
+        } else if let Some(cold) = &self.tab.cold {
+            let path = shared
+                .map_or(Some(cold.path.as_path()), SharedDocument::published_path)?
+                .to_path_buf();
+            let scale = if cold.zoom_scale.is_finite() && cold.zoom_scale > 0.0 {
+                cold.zoom_scale
+            } else {
+                match cold.view.zoom {
+                    Zoom::Manual(z) => z,
+                    _ => 1.0,
+                }
+            };
+            (
+                path,
+                cold.view.page.max(1),
+                scale,
+                zoom_mode(cold.view.zoom).to_owned(),
+                cold.view.continuous,
+                view_mode_str(cold.view.view_mode).to_owned(),
+                cold.view.rotation,
+                cold.view.anchor,
+            )
+        } else {
+            return None;
+        };
+        if !path.is_absolute() {
+            return None;
+        }
+        let file_name = {
+            let shown_title = self.title(cx);
+            if shown_title.is_empty() {
+                path.file_name()
+                    .map(|name| shown(&name.to_string_lossy()).into_owned())
+                    .unwrap_or_else(|| shown(&path.to_string_lossy()).into_owned())
+            } else {
+                shown_title
+            }
+        };
+        Some(LastTab {
+            tab_id: tab.to_owned(),
+            pane_id: pane.to_owned(),
+            path,
+            file_name,
+            current_page,
+            zoom,
+            zoom_mode: zoom_mode_str,
+            continuous_scroll,
+            view_mode: view_mode_s,
+            view_rotation,
+            anchor,
+        })
+    }
+
+    pub(super) fn dismiss_reopened_page_notice(&mut self) -> bool {
+        let had = self.tab.reopened_page.take().is_some();
+        self.tab.reopened_notice_armed = false;
+        self.tab.reopened_notice_task = None;
+        had
+    }
+
+    pub(super) fn arm_reopened_page_notice(&mut self, cx: &mut Context<Self>) {
+        if self.tab.reopened_page.is_none()
+            || self.tab.reopened_notice_armed
+            || !matches!(self.status, Status::Open)
+            || !self.pane_visible
+            || self.document.is_none()
+        {
+            return;
+        }
+        self.tab.reopened_notice_armed = true;
+        self.tab.reopened_notice_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(REOPENED_NOTICE_DURATION)
+                .await;
+            let _ = this.update(cx, |viewer, cx| {
+                if viewer.dismiss_reopened_page_notice() {
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    pub(super) fn go_to_page_one_from_reopened_notice(&mut self, cx: &mut Context<Self>) {
+        if self.tab.reopened_page.is_none() {
+            return;
+        }
+        self.dismiss_reopened_page_notice();
+        if let Some(key) = self.history_key(cx) {
+            let live = self.live_anchor();
+            let rows = self.navigation_rows();
+            self.tab.history.explicit_jump(key, live, rows);
+        }
+        self.jump(1);
+        cx.notify();
+    }
+
+    pub(super) fn reopened_page_notice(
+        &self,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let page = self.tab.reopened_page?;
+        if self.document.is_none() || !matches!(self.status, Status::Open) || self.scan_open() {
+            return None;
+        }
+        let active = &cx.global::<Settings>().active;
+        let scale = active.scale();
+        let strings = &active.strings;
+        let is_rtl = strings.is_rtl();
+        let opened_label = strings
+            .text("emptyState.openedAtPage")
+            .replace("{page}", &strings.format_uint(page as u64));
+        let go_first_label = strings
+            .text("documentSourceSidebar.goToPage")
+            .replace("{page}", &strings.format_uint(1));
+        let palette = ui::contrast::palette(active.dark);
+        let shadows: Vec<BoxShadow> = palette
+            .shadow_sm
+            .iter()
+            .map(|shadow| BoxShadow {
+                color: rgba(shadow.color).into(),
+                offset: point(px(shadow.x), px(shadow.y)),
+                blur_radius: px(shadow.blur),
+                spread_radius: px(shadow.spread),
+                inset: false,
+            })
+            .collect();
+
+        let button = div()
+            .id("reopened-page-notice-go-page-1")
+            .debug_selector(|| "reopened-page-notice-go-page-1".into())
+            .role(Role::Button)
+            .aria_label(go_first_label.clone())
+            .flex_none()
+            .px(px(tokens::SPACE_LG * scale))
+            .py(px(tokens::SPACE_2XS * scale))
+            .rounded(px(tokens::CONTROL_RADIUS))
+            .text_size(px(tokens::TEXT_SIZE_SECONDARY * scale))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.primary)
+            .whitespace_nowrap()
+            .map(ui::navigation_cursor)
+            .hover(move |s| s.bg(theme.hover))
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                viewer.go_to_page_one_from_reopened_notice(cx);
+            }))
+            .child(go_first_label);
+
+        let pill = div()
+            .id("reopened-page-notice")
+            .debug_selector(|| "reopened-page-notice".into())
+            .max_w_full()
+            .flex()
+            .flex_wrap()
+            .when(is_rtl, |d| d.flex_row_reverse())
+            .items_center()
+            .justify_center()
+            .gap_x(px(tokens::SPACE_9XL * scale))
+            .gap_y(px(tokens::SPACE_SM * scale))
+            .px(px(tokens::SPACE_12XL * scale))
+            .py(px(tokens::SPACE_LG * scale))
+            .rounded(px(tokens::RADIUS_XL))
+            .bg(theme.overlay)
+            .border_1()
+            .border_color(theme.border)
+            .shadow(shadows)
+            .child(
+                div()
+                    .id("reopened-page-notice-text")
+                    .debug_selector(|| "reopened-page-notice-text".into())
+                    .message(Voice::Status, opened_label.clone())
+                    .text_size(px(tokens::TEXT_SIZE_SECONDARY * scale))
+                    .text_color(theme.text)
+                    .child(opened_label),
+            )
+            .child(button);
+
+        Some(
+            div()
+                .absolute()
+                .bottom(px(tokens::SPACE_12XL * scale))
+                .left(px(tokens::SPACE_12XL * scale))
+                .right(px(tokens::SPACE_12XL * scale))
+                .flex()
+                .justify_center()
+                .child(pill)
+                .into_any_element(),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reopened_page_for_test(&self) -> Option<usize> {
+        self.tab.reopened_page
+    }
+
     /// Opens `path` in this view while restoring a captured `ViewState` (page, zoom, anchor).
     pub(crate) fn open_path_with_view(
         &mut self,
@@ -1241,9 +1521,11 @@ impl Viewer {
             self.reset_editor(cx);
             self.rail.selection = Default::default();
         }
+        self.dismiss_reopened_page_notice();
         let Some(document) = &self.document else {
             return;
         };
+        let mut reopened_page = None;
         if !self.tab.attached || !self.tab.opened_ok {
             let grant = document.grant.clone();
             let from_disk = std::mem::take(&mut self.tab.from_disk);
@@ -1288,11 +1570,15 @@ impl Viewer {
                 if let Some(view) = session::reading_view(path, cx)
                     && view.fits(self.pages().len())
                 {
+                    if view.current_page > 1 {
+                        reopened_page = Some(view.current_page);
+                    }
                     self.tab.pending_view = Some(ViewState::from_reading(view));
                 }
                 self.tab.record_recent = true;
             }
         }
+        self.tab.reopened_page = reopened_page;
         let edits = self
             .tab
             .shared
@@ -1380,6 +1666,7 @@ impl Viewer {
     /// The view's open failed. A tab that was moving or restoring answers its window.
     pub(super) fn open_failed(&mut self, cx: &mut Context<Self>) {
         self.tab.pending_view = None;
+        self.dismiss_reopened_page_notice();
         let was_reopening = std::mem::replace(&mut self.tab.reopening, false);
         if !self.tab.settled {
             self.tab.settled = true;
@@ -1700,6 +1987,7 @@ impl Viewer {
 
     /// Lets the view's share of its document go. A seed's document, not yet attached, stays for the open.
     pub(super) fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
+        self.dismiss_reopened_page_notice();
         self.tab.whiteboard_append = None;
         self.controls.mark_menu_stale();
         if !std::mem::take(&mut self.tab.attached) {
@@ -1828,6 +2116,7 @@ impl Viewer {
 
     /// Back or Forward (A10, A11): the semantic anchor of the entry, in this tab only. Zoom stays.
     pub(super) fn navigate(&mut self, step: Step, cx: &mut Context<Self>) {
+        self.dismiss_reopened_page_notice();
         let Some(key) = self.history_key(cx) else {
             return;
         };
@@ -1903,6 +2192,7 @@ impl Viewer {
         record: fn(&mut History, u64, Anchor, navigation::Rows),
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_reopened_page_notice();
         if let Some(key) = self.history_key(cx) {
             let live = self.live_anchor();
             let rows = self.navigation_rows();
@@ -5184,6 +5474,208 @@ pub(super) mod tests {
             viewer.update(cx, |v, _| v.finish_reopen_for_test(generation));
         });
         assert_eq!(remember(ViewMode::Single, cx), "single");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn reopened_page_notice_shows_for_remembered_page_jumps_to_one_with_back_undo_and_auto_dismisses(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = crate::store::testing::scratch("reopened-page-notice");
+        let path = dir.join("book.pdf");
+        let page = crate::layout::PageBox {
+            view_box: [0.0, 0.0, 612.0, 792.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        fs::write(&path, b"%PDF-1.4\n%%EOF\n").unwrap();
+        let options = test_options();
+        cx.update(|cx| {
+            // Default settings must already remember document views.
+            let settings = Settings::load(None);
+            assert!(settings.active.remember_view);
+            crate::field::install(cx);
+            cx.set_global(settings);
+            crate::ui::install(cx);
+            crate::application::install_test_workspace(cx);
+            let store = crate::store::Store::open(&dir.join("store")).unwrap();
+            let recent = Recent::load(Some(&dir), false).unwrap();
+            session::install(
+                Some(dir.clone()),
+                Some(store),
+                recent,
+                options.clone(),
+                (1000.0, 760.0),
+                cx,
+            );
+        });
+        let readers = cx.update(|cx| cx.global::<session::Session>().readers.clone());
+        let _keep = readers.inert_pdf_pages(path.clone(), vec![page; 8]);
+
+        // First open: no remembered place yet -> opens on page 1 without notice.
+        let opened = Opened::open(path.clone(), None, readers.clone(), None).unwrap();
+        let (first_viewer, visual) = cx.add_window_view(|window, cx| {
+            Viewer::tab(
+                options.clone(),
+                TabSeed {
+                    tab_id: Some("open-1".into()),
+                    initial: Some(Ok(opened)),
+                    ..TabSeed::default()
+                },
+                window,
+                cx,
+            )
+        });
+        visual.run_until_parked();
+        visual.update(|_, cx| first_viewer.update(cx, |v, cx| v.commit_open_for_test(cx)));
+        visual.run_until_parked();
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.update(|_, cx| {
+            first_viewer.update(cx, |v, cx| {
+                assert_eq!(v.page, 1);
+                assert_eq!(v.reopened_page_for_test(), None);
+                v.viewport = (1000.0, 760.0);
+                v.jump(5);
+                v.remember(cx);
+            });
+        });
+        visual.run_until_parked();
+        assert_eq!(
+            visual
+                .update(|_, cx| session::reading_view(&path, cx))
+                .map(|view| view.current_page),
+            Some(5)
+        );
+
+        // Second explicit open: restores page 5, shows quiet line, does not steal focus,
+        // and "Go to page 1" records page 5 in Back history.
+        let reopened = Opened::open(path.clone(), None, readers.clone(), None).unwrap();
+        let (second_viewer, visual2) = cx.add_window_view(|window, cx| {
+            Viewer::tab(
+                options.clone(),
+                TabSeed {
+                    tab_id: Some("open-2".into()),
+                    initial: Some(Ok(reopened)),
+                    ..TabSeed::default()
+                },
+                window,
+                cx,
+            )
+        });
+        visual2.simulate_accessibility_activation();
+        visual2.run_until_parked();
+        visual2.update(|window, cx| {
+            second_viewer.update(cx, |v, cx| {
+                v.commit_open_for_test(cx);
+                window.focus(&v.focus, cx);
+            });
+        });
+        visual2.run_until_parked();
+        visual2.update(|window, cx| window.draw(cx).clear(cx));
+
+        let nodes = visual2.update(|window, _| crate::ui::a11y_nodes(window));
+        assert!(
+            nodes.values().any(|node| {
+                node["aria"]["role"] == "Status" && node["aria"]["label"] == "Opened at page 5"
+            }),
+            "expected 'Opened at page 5' status node, got: {nodes:?}"
+        );
+        assert!(
+            nodes.values().any(|node| {
+                node["aria"]["role"] == "Button" && node["aria"]["label"] == "Go to page 1"
+            }),
+            "expected 'Go to page 1' button node, got: {nodes:?}"
+        );
+        visual2.update(|window, cx| {
+            second_viewer.update(cx, |v, cx| {
+                assert_eq!(v.page, 5);
+                assert_eq!(v.reopened_page_for_test(), Some(5));
+                assert!(v.focus.is_focused(window));
+                v.go_to_page_one_from_reopened_notice(cx);
+                assert_eq!(v.page, 1);
+                assert_eq!(v.reopened_page_for_test(), None);
+                assert!(v.can_navigate(Step::Back, cx));
+                v.navigate(Step::Back, cx);
+                assert_eq!(v.page, 5);
+            });
+        });
+
+        // Third explicit open: auto-dismisses after 6 seconds.
+        let timed = Opened::open(path.clone(), None, readers.clone(), None).unwrap();
+        let (third_viewer, visual3) = cx.add_window_view(|window, cx| {
+            Viewer::tab(
+                options.clone(),
+                TabSeed {
+                    tab_id: Some("open-3".into()),
+                    initial: Some(Ok(timed)),
+                    ..TabSeed::default()
+                },
+                window,
+                cx,
+            )
+        });
+        visual3.run_until_parked();
+        visual3.update(|_, cx| third_viewer.update(cx, |v, cx| v.commit_open_for_test(cx)));
+        visual3.run_until_parked();
+        visual3.update(|window, cx| window.draw(cx).clear(cx));
+        visual3.read(|cx| assert_eq!(third_viewer.read(cx).reopened_page_for_test(), Some(5)));
+        visual3.executor().advance_clock(REOPENED_NOTICE_DURATION);
+        visual3.run_until_parked();
+        visual3.read(|cx| assert_eq!(third_viewer.read(cx).reopened_page_for_test(), None));
+
+        // Fourth explicit open: scroll dismisses immediately; an explicit pending_view (session/
+        // crash/closed-tab restore) never shows the notice.
+        let scrolled = Opened::open(path.clone(), None, readers.clone(), None).unwrap();
+        let (fourth_viewer, visual4) = cx.add_window_view(|window, cx| {
+            Viewer::tab(
+                options.clone(),
+                TabSeed {
+                    tab_id: Some("open-4".into()),
+                    initial: Some(Ok(scrolled)),
+                    ..TabSeed::default()
+                },
+                window,
+                cx,
+            )
+        });
+        visual4.run_until_parked();
+        visual4.update(|_, cx| fourth_viewer.update(cx, |v, cx| v.commit_open_for_test(cx)));
+        visual4.run_until_parked();
+        visual4.update(|window, cx| window.draw(cx).clear(cx));
+        visual4.update(|_, cx| {
+            fourth_viewer.update(cx, |v, _| {
+                assert_eq!(v.reopened_page_for_test(), Some(5));
+                v.scroll_by(0.0, 20.0);
+                assert_eq!(v.reopened_page_for_test(), None);
+            });
+        });
+
+        let restored_open = Opened::open(path.clone(), None, readers, None).unwrap();
+        let (restored_viewer, visual5) = cx.add_window_view(|window, cx| {
+            Viewer::tab(
+                options,
+                TabSeed {
+                    tab_id: Some("open-restored".into()),
+                    initial: Some(Ok(restored_open)),
+                    view: Some(ViewState::from_checkpoint(&TabState {
+                        current_page: Some(5),
+                        ..TabState::default()
+                    })),
+                    ..TabSeed::default()
+                },
+                window,
+                cx,
+            )
+        });
+        visual5.run_until_parked();
+        visual5.update(|_, cx| restored_viewer.update(cx, |v, cx| v.commit_open_for_test(cx)));
+        visual5.run_until_parked();
+        visual5.read(|cx| {
+            let v = restored_viewer.read(cx);
+            assert_eq!(v.page, 5);
+            assert_eq!(v.reopened_page_for_test(), None);
+        });
+
         let _ = fs::remove_dir_all(&dir);
     }
 

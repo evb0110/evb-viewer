@@ -2047,6 +2047,14 @@ export default {
             one: '{count} item',
             other: '{count} items',
         }),
+        openedAtPage: 'Geopend op pagina {page}',
+        lastSessionTitle: plural({
+            one: 'Vorige keer: {count} document',
+            other: 'Vorige keer: {count} documenten',
+        }),
+        reopenSession: 'Opnieuw openen',
+        reopeningSession: 'Openen…',
+        recentReadingProgress: 'Pagina {page} van {total}',
     },
     contextMenu: {
         pageMenu: 'Pagina-acties',
