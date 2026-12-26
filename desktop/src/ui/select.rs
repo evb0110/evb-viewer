@@ -12,12 +12,13 @@ use super::tokens::{
     SPACE_3XL, SPACE_6XL, SPACE_9XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY, TEXT_SIZE_BODY_SM,
 };
 use crate::shell::{settings::Settings, theme::Theme};
+use crate::ui::{ControlStates as _, Held};
 use gpui::{
     AnyElement, App, AppContext as _, AvailableSpace, Bounds, BoxShadow, ClickEvent, Context,
     ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, ParentElement, PathBuilder, Pixels, Point, RenderOnce,
     Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, canvas, deferred,
-    div, point, prelude::FluentBuilder, px, rgb, rgba, size, svg,
+    div, point, prelude::FluentBuilder, px, rgb, size, svg,
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -387,8 +388,6 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                 (settings.active.dark, settings.active.scale())
             });
         let theme = Theme::new(dark);
-        let palette = crate::ui::contrast::palette(dark);
-        let elevated: gpui::Hsla = rgba(palette.bg_elevated).into();
 
         let read = self.entity.read(cx);
         let is_open = read.open && !self.disabled;
@@ -425,7 +424,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
         let noted = selected_opt.as_ref().filter(|opt| opt.note.is_some());
 
         let borderless = self.borderless;
-        let subtle_hover: gpui::Hsla = rgba(palette.chrome_subtle_hover).into();
+        let held = if is_open { Held::Open } else { Held::Off };
         let mut trigger = div()
             .id(self.id.clone())
             .role(Role::ComboBox)
@@ -448,11 +447,6 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                         .py(px(SPACE_3XL * scale))
                         .gap(px(SPACE_9XL * scale))
                         .rounded(px(CONTROL_RADIUS))
-                        .bg(if is_open {
-                            subtle_hover
-                        } else {
-                            gpui::transparent_black()
-                        })
                         .when(focused && !disabled, |el| {
                             el.shadow(vec![BoxShadow {
                                 color: theme.primary,
@@ -462,7 +456,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                                 inset: true,
                             }])
                         })
-                        .when(!disabled, |el| el.hover(move |s| s.bg(subtle_hover)))
+                        .when(!disabled, |el| el.control_states(theme.raised, held))
                 },
                 |el| {
                     el.when(!self.fit_content, |el| el.w_full())
@@ -499,7 +493,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                                 inset: false,
                             }])
                         })
-                        .when(!disabled, |el| el.hover(move |s| s.bg(elevated)))
+                        .when(!disabled, |el| el.control_states(theme.raised, held))
                 },
             )
             .when(disabled, |el| {
@@ -664,13 +658,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                     .py(px(SPACE_SM * scale))
                     .rounded(px(CONTROL_RADIUS - 1.))
                     .when(is_highlighted && !opt_disabled, |el| {
-                        el.bg(theme.accent_soft)
+                        el.bg(theme.raised.hover)
                     })
                     .when(opt_disabled, |el| el.opacity(OPACITY_DISABLED))
-                    .when(!opt_disabled, |el| {
-                        let hover_bg = theme.accent_soft;
-                        el.hover(move |s| s.bg(hover_bg))
-                    })
+                    .when(!opt_disabled, |el| el.control_states(theme.raised, false))
                     .on_hover(move |entered, _, cx| {
                         if *entered && !opt_disabled {
                             hover_entity.update(cx, |this, cx| {
@@ -709,7 +700,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                     )
                     .text_size(px(TEXT_SIZE_BODY_SM * scale))
                     .font_weight(if is_selected {
-                        FontWeight::MEDIUM
+                        FontWeight::SEMIBOLD
                     } else {
                         FontWeight::NORMAL
                     })

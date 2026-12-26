@@ -10,6 +10,7 @@
 //! the paragraph list.
 use super::Viewer;
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::{ControlStates as _, Held};
 use crate::{
     field::Field,
     ocr::{
@@ -1534,7 +1535,7 @@ impl Viewer {
                     ui::IconButton::new("review-draft-info", "ph:info", draft_text.clone())
                         .size(xs_btn)
                         .icon_size(icon_sm)
-                        .selected(draft_popover_open)
+                        .open(draft_popover_open)
                         .on_click(move |_, window, cx| {
                             draft_popover_click
                                 .update(cx, |popover, cx| popover.toggle(window, cx));
@@ -1762,7 +1763,7 @@ impl Viewer {
             reset_button = if can_reset {
                 reset_button
                     .keyboard_control(theme)
-                    .hover(move |s| s.bg(theme.hover))
+                    .control_states(theme.raised, false)
                     .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                         viewer.review_activate(Tool::Reset, window, cx);
                     }))
@@ -1841,7 +1842,7 @@ impl Viewer {
             copy_button = if can_copy {
                 copy_button
                     .keyboard_control(theme)
-                    .hover(move |s| s.bg(theme.elevated))
+                    .control_states(theme.raised, if copy_open { Held::Open } else { Held::Off })
                     .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                         viewer.review_activate(Tool::Copy, window, cx);
                     }))
@@ -1997,7 +1998,7 @@ impl Viewer {
                 apply_button = if !dimmed {
                     apply_button
                         .keyboard_control(theme)
-                        .hover(move |s| s.bg(theme.elevated))
+                        .control_states(theme.raised, false)
                         .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                             viewer.review_activate(Tool::Apply, window, cx);
                         }))
