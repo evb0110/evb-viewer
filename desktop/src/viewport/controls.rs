@@ -254,6 +254,8 @@ pub(super) struct Controls {
     copy_task: Option<gpui::Task<()>>,
     /// A close waiting on the Save its question chose: it goes on once the Save publishes.
     pub(super) closing: Option<(Scope, Changes)>,
+    /// A last-view close waiting for the shared document's cleanup choices.
+    scan_close: Option<(Scope, Subscription)>,
     /// What waits for the window to ask whether to stop OCR.
     after_ocr: Option<stop_ocr::AfterOcr>,
     /// Settings rendered as a page inside this tab (C8, W25).
@@ -316,6 +318,7 @@ impl Controls {
             copy_notice: None,
             copy_task: None,
             closing: None,
+            scan_close: None,
             after_ocr: None,
             settings_page: None,
             combine_page: None,
@@ -350,6 +353,9 @@ impl Controls {
 
     /// The question whether to keep the changes is open, or its answer is being carried out.
     pub(super) fn deciding_close(&self) -> Option<Scope> {
+        if let Some((scope, _)) = &self.scan_close {
+            return Some(*scope);
+        }
         if let Some((scope, _)) = &self.closing {
             return Some(*scope);
         }
@@ -548,6 +554,10 @@ impl Viewer {
 
     /// The reader works elsewhere while this view asks about a close, or saves for it. The close ends as if they had chosen Cancel. A Save already running finishes.
     pub(crate) fn call_off_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((scope, _)) = self.controls.scan_close.take() {
+            cx.emit(super::TabEvent::Cancelled(scope));
+            return;
+        }
         if let Some((scope, _)) = self.controls.closing.take() {
             cx.emit(super::TabEvent::Cancelled(scope));
             return;
@@ -568,6 +578,9 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(self.controls.scan_close, Some((Scope::UpdateRestart, _))) {
+            self.controls.scan_close = None;
+        }
         if matches!(
             self.controls.dialog.as_ref().map(|d| &d.panel),
             Some(Panel::ConfirmClose {
@@ -1031,6 +1044,13 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Decision {
         self.commit_inline_editors(window, cx);
+        if let Some((pending, _)) = &self.controls.scan_close {
+            return if *pending == scope {
+                Decision::Prompted
+            } else {
+                Decision::Blocked
+            };
+        }
         if self
             .controls
             .closing
@@ -1060,6 +1080,29 @@ impl Viewer {
         if scope != Scope::UpdateRestart && (scope == Scope::Tab || !self.waiting_for_password()) {
             // Keep a password prompt while another tab can still cancel the window close.
             self.dismiss(window, cx);
+        }
+        if !survives
+            && let Some(shared) = self.shared().cloned()
+            && shared.update(cx, |doc, cx| doc.prepare_scan_close(cx))
+        {
+            // A tab's answers live only for this attempt. The other scopes retain
+            // theirs in the session. Never confirm changes seen during the wait.
+            let mut prior = (scope == Scope::Tab).then(|| Box::new(answers.clone()));
+            let watch = cx.observe(&shared, move |viewer, shared, cx| {
+                if !shared.update(cx, |doc, cx| doc.prepare_scan_close(cx)) {
+                    viewer.controls.scan_close = None;
+                    if let Some(answers) = prior.take() {
+                        cx.emit(super::TabEvent::ResumeTabClose(answers));
+                    } else {
+                        cx.emit(super::TabEvent::Discarded {
+                            scope,
+                            changes: Box::default(),
+                        });
+                    }
+                }
+            });
+            self.controls.scan_close = Some((scope, watch));
+            return Decision::Prompted;
         }
         let changes = Changes {
             scan: self.shared().filter(|_| !survives).and_then(|shared| {

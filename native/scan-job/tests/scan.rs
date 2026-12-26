@@ -848,11 +848,13 @@ fn b1_mediabox_fallback_render_preserves_right_leaf_and_keeps_cropbox_clipped(
                 "pageOverrides": {}
             }),
             preview: Some(1),
+            review: Some(serde_json::json!({"layoutDetectionComplete": false})),
             ..Default::default()
         },
     )?
     .preview
     .unwrap();
+    assert_eq!(crop_only_preview["pageMetadata"]["sourceBoxPending"], true);
     let crop_raw_w = crop_only_preview["rawWidthPx"].as_u64().unwrap();
     let crop_raw_h = crop_only_preview["rawHeightPx"].as_u64().unwrap();
     assert!(
@@ -888,6 +890,7 @@ fn b1_mediabox_fallback_render_preserves_right_leaf_and_keeps_cropbox_clipped(
     )?
     .preview
     .unwrap();
+    assert!(base_preview["pageMetadata"]["sourceBoxPending"].is_null());
     let preview_blob = host.scratch("output")?.unwrap();
     let raw_len = base_preview["rawLength"].as_u64().unwrap() as usize;
     let left_len = base_preview["outputs"][0]["length"].as_u64().unwrap() as usize;
@@ -1922,6 +1925,24 @@ fn open_detection_preview_does_not_size_canvas_from_unclassified_spreads(
     for output in outputs {
         assert_eq!(output["metadata"]["canvasPolicy"], "intrinsic");
     }
+    // Page two can supply its own spread before any other page has been
+    // checked. Neither this preview nor the canvas completes detection.
+    let measured = preview(serde_json::json!({
+        "layoutDetectionComplete": false,
+        "previewPageMinConfidence": 0.60
+    }))?;
+    let picture = measured.preview.unwrap();
+    assert_eq!(picture["pageNumber"], 2);
+    assert_eq!(picture["outputs"].as_array().unwrap().len(), 2);
+    let provisional = measured
+        .matched_size_review
+        .expect("the visible spread sizes the canvas");
+    assert_eq!(provisional["settled"], false);
+    assert!(
+        provisional["targetWidthPoints"].as_f64().unwrap()
+            < provisional["targetHeightPoints"].as_f64().unwrap()
+    );
+    assert!(!dir.join("record-1").exists());
     // Sheets detection has not reached yet abstain; the classified spread
     // sets a portrait half-sheet canvas, not the landscape scanned sheet.
     let review = preview(serde_json::json!({

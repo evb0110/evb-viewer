@@ -179,6 +179,8 @@ pub(super) struct Rendered {
     /// Its halves are final: from the records, chosen by hand, or clear from the page alone.
     /// Otherwise only the whole document can tell whether this sheet is a spread.
     pub(super) layout_known: bool,
+    /// A wider MediaBox may still replace the displayed CropBox.
+    pub(super) source_box_pending: bool,
     /// Layout choices that determined the regions of this picture.
     pub(super) layout: (LayoutMode, PageLayout, Option<crate::scan::settings::Split>),
 }
@@ -308,7 +310,7 @@ pub(super) enum ZoneDragMode {
 pub(super) struct SelectedZone {
     page: u32,
     generation: u64,
-    revision: u64,
+    counts: (usize, usize),
     kind: ZoneKind,
     index: usize,
     polygon: crate::scan::settings::ZonePolygon,
@@ -915,18 +917,14 @@ impl Viewer {
         if let Some(shared) = self.shared().cloned() {
             let pages = self.scan_page_count();
             let selected = self.scan_selected_zone(cx);
-            let counts = |viewer: &Self, cx: &App| {
-                let zones = viewer.scan_options(cx).page(viewer.scan.page).manual_zones;
-                (zones.picture.len(), zones.fill.len())
-            };
-            let before = selected.map(|_| counts(self, cx));
+            let moved = shared.read(cx).scan.next_step_moves_zone(redo);
             shared.update(cx, |document, cx| document.step_scan(pages, redo, cx));
-            // An undo of this view's resize keeps its keyboard handle. An insertion
-            // or deletion can change the meaning of every index.
-            if let Some((kind, index)) = selected
-                && before == Some(counts(self, cx))
-            {
-                self.scan_select_zone(kind, index, cx);
+            if let Some((kind, index)) = selected {
+                if moved {
+                    self.scan_select_zone(kind, index, cx);
+                } else if self.scan_selected_zone(cx).is_none() {
+                    self.scan.selected_zone = None;
+                }
             }
             self.record(json!({"event": "scan-history", "redo": redo}));
         }
@@ -1795,6 +1793,7 @@ mod tests {
                 outputs: Vec::new(),
                 detected: true,
                 layout_known: true,
+                source_box_pending: false,
                 layout: Default::default(),
             })
         };
@@ -2763,6 +2762,7 @@ mod tests {
                     ],
                     detected: true,
                     layout_known: true,
+                    source_box_pending: false,
                     layout: Default::default(),
                 };
                 let mut page_override = PageOverride::default();
@@ -3144,6 +3144,7 @@ mod tests {
                     }],
                     detected: true,
                     layout_known: true,
+                    source_box_pending: false,
                     layout: Default::default(),
                 });
                 viewer.scan.set_shown_rendered(shown);
@@ -3254,6 +3255,7 @@ mod tests {
             }],
             detected: true,
             layout_known: true,
+            source_box_pending: false,
             layout: Default::default(),
         };
         let needed = [(
@@ -3620,6 +3622,7 @@ mod tests {
                     }],
                     detected: true,
                     layout_known: true,
+                    source_box_pending: false,
                     layout: Default::default(),
                 }));
                 viewer.scan.image = Some(fitted);
@@ -3759,6 +3762,49 @@ mod tests {
     }
 
     #[gpui::test]
+    fn changing_the_ink_slider_keeps_the_selected_zone_for_delete(cx: &mut gpui::TestAppContext) {
+        use crate::scan::settings::ZonePolygon;
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-zone-ink", cx);
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(1440.), px(2200.)));
+        let first = ZonePolygon::rectangle(0.1, 0.2, 0.15, 0.2, 0);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.scan.advanced_open = true;
+                viewer.scan.zone_editing = true;
+                viewer.scan.zone_mode = ZoneToolMode::Fill;
+                viewer.scan.preview_view_mode = PreviewViewMode::Original;
+                viewer.scan_edit(
+                    |o| {
+                        o.edit_page(1, |page| {
+                            page.manual_zones.fill =
+                                vec![first.clone(), ZonePolygon::rectangle(0.5, 0.3, 0.2, 0.2, 0)];
+                        })
+                    },
+                    cx,
+                );
+                viewer.scan_select_zone(ZoneKind::Fill, 1, cx);
+            });
+        });
+        cx.run_until_parked();
+        let slider = cx.read(|cx| text(cx, "scanCleanup.advanced.bwThreshold.label"));
+        tab_to(&slider, cx);
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).scan_options(cx).thickness), 1);
+        let delete = cx.debug_bounds("scan-zone-delete").unwrap();
+        cx.simulate_click(delete.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).scan_options(cx).page(1).manual_zones.fill),
+            vec![first]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn zones_the_cut_the_content_box_and_the_placement_follow_the_arrow_keys(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -3807,6 +3853,7 @@ mod tests {
                 outputs: vec![half(Half::Left, 0.0), half(Half::Right, 0.5)],
                 detected: true,
                 layout_known: true,
+                source_box_pending: false,
                 layout: (LayoutMode::Auto, PageLayout::Auto, split),
             }));
         };
@@ -4210,6 +4257,7 @@ mod tests {
                     outputs: Vec::new(),
                     detected: true,
                     layout_known: true,
+                    source_box_pending: false,
                     layout: Default::default(),
                 }));
                 viewer.scan.image = Some(Bounds::new(
@@ -4383,6 +4431,7 @@ mod tests {
                     outputs,
                     detected: true,
                     layout_known: true,
+                    source_box_pending: false,
                     layout: Default::default(),
                 }));
 
@@ -5059,6 +5108,7 @@ mod tests {
                 }],
                 detected: false,
                 layout_known,
+                source_box_pending: false,
                 layout: Default::default(),
             })
         };
@@ -5170,6 +5220,7 @@ mod tests {
                     outputs: Vec::new(),
                     detected: true,
                     layout_known: true,
+                    source_box_pending: false,
                     layout: Default::default(),
                 }));
                 assert!(viewer.scan_geometry_matches(&viewer.scan_options(cx).page(1), cx));
@@ -5207,6 +5258,7 @@ mod tests {
                     outputs: Vec::new(),
                     detected: true,
                     layout_known: true,
+                    source_box_pending: false,
                     layout: Default::default(),
                 }));
                 let bounds = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(300.)));
@@ -5294,12 +5346,14 @@ mod tests {
                     "same-turn resized scan-list row must reuse retained 0-degree image"
                 );
 
+                assert!(viewer.scan_loading_original(0, cx).is_some());
                 // Turning page 1 to 90 or 180 degrees withholds the 0-degree image until ready.
                 for turn in [90u16, 180u16] {
                     viewer.scan_edit(|o| o.edit_page(1, |p| p.rotate_to(turn)), cx);
                     viewer.prepare_scan_rail(narrow, 1.0, cx);
                     let turned_key = viewer.scan.rail.items[0].key.clone().unwrap();
                     assert_eq!(turned_key.rotation, turn);
+                    assert!(viewer.scan_loading_original(turn, cx).is_none());
                     assert!(
                         viewer
                             .document
@@ -5331,8 +5385,12 @@ mod tests {
                     assert!(delivered_180);
                     assert!(doc.tiles.thumbnail_image(&turned_180).is_some());
                 }
+                assert!(viewer.scan_loading_original(180, cx).is_some());
             });
+            window.draw(cx).clear(cx);
         });
+        assert!(cx.debug_bounds("scan-preview-original-loading").is_some());
+        assert!(cx.debug_bounds("scan-cleaned").is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -5388,6 +5446,7 @@ mod tests {
                         }],
                         detected: true,
                         layout_known: true,
+                        source_box_pending: false,
                         layout: Default::default(),
                     })
                 };

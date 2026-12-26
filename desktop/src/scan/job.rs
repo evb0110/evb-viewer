@@ -722,6 +722,12 @@ pub fn preview_job_with_detail(
         || json!({"layoutDetectionComplete": false}),
         |records| records.review(options),
     );
+    // While the document is being checked, use the visible page's own
+    // measurement as soon as its layout is conclusive. Never publish it as a
+    // document record or as settled page-size evidence.
+    if records.is_none() && stage == "cleaned" && !options.preserve_original_quality {
+        review["previewPageMinConfidence"] = json!(PROVEN_LAYOUT_CONFIDENCE);
+    }
     if let Some(detail) = detail {
         review["detail"] = detail.clone();
     }
@@ -1037,6 +1043,27 @@ mod tests {
                 "detection": false, "review": {"layoutDetectionComplete": false},
             }})
         );
+        let options = Options::default();
+        let cleaned = preview_job(&options, None, 3, "cleaned");
+        let review = &cleaned["options"]["review"];
+        assert_eq!(review["layoutDetectionComplete"], false);
+        assert_eq!(review["previewPageMinConfidence"], PROVEN_LAYOUT_CONFIDENCE);
+        let dir = tempfile::tempdir().unwrap();
+        let records = Records::for_test(
+            dir.path(),
+            Basis {
+                input: dir.path().join("scan.pdf"),
+                file_revision: None,
+                copy_of: None,
+                generation: 1,
+            },
+            options.detection_signature(),
+            vec![],
+        );
+        let checked = preview_job(&options, Some(&records), 3, "cleaned");
+        let review = &checked["options"]["review"];
+        assert_eq!(review["layoutDetectionComplete"], true);
+        assert!(review["previewPageMinConfidence"].is_null());
     }
 
     #[test]

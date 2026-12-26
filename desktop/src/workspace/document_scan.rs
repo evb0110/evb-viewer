@@ -761,6 +761,32 @@ impl SharedDocument {
         })
     }
 
+    /// Give a last-view close the outcome of this document's write. A load in progress
+    /// must merge the saved choices before the worker can write the reader's changes.
+    pub fn prepare_scan_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.scan.writing_choices.is_some() {
+            return true;
+        }
+        if !self.scan.document_dirty
+            || self.scan.not_stored.is_some()
+            || self.scan.on_disk.is_none()
+            || session::profile(cx).is_none()
+        {
+            return false;
+        }
+        if self.scan.loading() {
+            return true;
+        }
+        self.store_document_choices(cx);
+        if self.scan.writing_choices.is_none() {
+            // An unreadable load or unavailable page mapping left the edit unwritten.
+            self.scan.not_stored = Some(NotStored::Failed);
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
     /// Stores this document's own choices on a worker, where its file is hashed. The write outlives
     /// the document; a quit waits for it (`session::preserve`).
     fn store_document_choices(&mut self, cx: &mut Context<Self>) {
@@ -793,6 +819,7 @@ impl SharedDocument {
         // Each write holds only what changed since the one before, so they go in order.
         let earlier = session::scan_writes(Some(&path), cx);
         let serial = session::scan_write_started(path, ended, cx);
+        self.scan.writing_choices = Some(serial);
         let executor = cx.background_executor().clone();
         let work = cx.background_executor().spawn(async move {
             if let Some(earlier) = earlier {
@@ -811,29 +838,31 @@ impl SharedDocument {
                     written => break written,
                 }
             };
-            let _ = done.send(());
             written.unwrap_or(Some(Err(NotStored::Failed)))
         });
         cx.spawn(async move |this, cx| {
             let written = work.await;
-            cx.update(|cx| session::scan_write_ended(serial, cx));
-            let _ = this.update(cx, |document, _| {
+            if let Some(written) = &written {
+                cx.update(|cx| {
+                    session::log(
+                        json!({"event": "scan-choices-written", "ok": written.is_ok(),
+                            "reason": written.as_ref().err().map(|reason| format!("{reason:?}"))}),
+                        cx,
+                    );
+                });
+            }
+            let _ = this.update(cx, |document, cx| {
+                if document.scan.writing_choices == Some(serial) {
+                    document.scan.writing_choices = None;
+                }
+                cx.notify();
                 let now = document.scan.on_disk.as_ref().map(|now| &now.file.revision);
                 if now == Some(&revision) && !matches!(written, Some(Err(_))) {
                     document.scan.carried_from = None;
                 }
-            });
-            let Some(written) = written else {
-                return;
-            };
-            cx.update(|cx| {
-                session::log(
-                    json!({"event": "scan-choices-written", "ok": written.is_ok(),
-                        "reason": written.as_ref().err().map(|reason| format!("{reason:?}"))}),
-                    cx,
-                );
-            });
-            let _ = this.update(cx, |document, cx| {
+                let Some(written) = written else {
+                    return;
+                };
                 // The next edit, Save or close tries again.
                 document.scan.document_dirty |= written.is_err();
                 let Some(on_disk) = &mut document.scan.on_disk else {
@@ -847,8 +876,10 @@ impl SharedDocument {
                 }
                 document.scan.not_stored = written.as_ref().err().copied();
                 document.know_file_hash(&revision, written.ok());
-                cx.notify();
             });
+            // An ordered successor must see this result applied first.
+            cx.update(|cx| session::scan_write_ended(serial, cx));
+            let _ = done.send(());
         })
         .detach();
     }
@@ -1144,10 +1175,25 @@ impl SharedDocument {
             }
         });
         if edited {
-            self.open_scan(pages, cx);
-            self.save_scan(cx);
-            cx.notify();
+            self.scan_edited(pages, cx);
         }
+    }
+
+    pub fn move_scan_zone(
+        &mut self,
+        pages: u32,
+        edit: impl FnOnce(&mut crate::scan::settings::Options),
+        cx: &mut Context<Self>,
+    ) {
+        if !self.scan_geometry_held(cx) && self.scan.move_zone(edit) {
+            self.scan_edited(pages, cx);
+        }
+    }
+
+    fn scan_edited(&mut self, pages: u32, cx: &mut Context<Self>) {
+        self.open_scan(pages, cx);
+        self.save_scan(cx);
+        cx.notify();
     }
 
     pub fn step_scan(&mut self, pages: u32, redo: bool, cx: &mut Context<Self>) {
@@ -2930,6 +2976,53 @@ mod tests {
                 doc.stop_scan_run(cx);
                 assert!(!doc.scan.has_queued_run());
                 assert_eq!(doc.scan.ran, Some(RunEnd::Stopped));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn an_open_review_checks_the_reopened_bytes_once_across_views(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("source.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let pages: Arc<[_]> = [crate::layout::PageBox {
+            view_box: [0.0, 0.0, 595.0, 842.0],
+            rotation: 0,
+            user_unit: 1.0,
+        }]
+        .into();
+        cx.update(|cx| {
+            install_test_session(dir.path().to_owned(), cx);
+            let document = opened(&pdf, cx);
+            document.update(cx, |doc, cx| {
+                doc.edits = Some(PilotEdit::new(pdf, None));
+                doc.scan.load_state = LoadState::Loaded;
+                let (basis, _) = doc.scan_basis().unwrap();
+                let serial = doc.scan.begin(basis.clone(), 1).serial;
+                let records = job::Records::for_test(
+                    dir.path(),
+                    basis,
+                    doc.scan.options.detection_signature(),
+                    vec![],
+                );
+                assert!(doc.scan.settle(serial, Ok(records)));
+                let view = gpui::WeakEntity::new_invalid();
+                doc.enter_scan(view.clone(), 1, cx);
+                let old = doc.generation;
+                assert!(doc.scan.current(old).is_some());
+                doc.advance_generation(None);
+                doc.reopened_pages(old, pages.clone(), cx);
+                assert!(doc.scan.detecting.is_none());
+                doc.reopened_pages(doc.generation, pages.clone(), cx);
+                let checking = doc.scan.detecting.as_ref().unwrap();
+                assert_eq!(checking.basis.generation, doc.generation);
+                let serial = checking.serial;
+                doc.reopened_pages(doc.generation, pages.clone(), cx);
+                assert_eq!(doc.scan.detecting.as_ref().unwrap().serial, serial);
+                doc.leave_scan(&view, cx);
+                doc.advance_generation(None);
+                doc.reopened_pages(doc.generation, pages, cx);
+                assert!(doc.scan.detecting.is_none());
             });
         });
     }

@@ -58,7 +58,7 @@ impl Changes {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Confirmations {
     documents: BTreeMap<u64, u64>,
     scan: BTreeMap<u64, u64>,

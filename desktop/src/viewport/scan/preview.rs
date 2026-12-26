@@ -474,6 +474,7 @@ impl Rendered {
             rotation,
             outputs,
             detected,
+            source_box_pending: !detected && page_metadata["sourceBoxPending"] == true,
             layout_known: detected
                 || layout != Default::default()
                 || job::layout_proven(page_metadata),
@@ -657,6 +658,13 @@ pub(super) fn detail_tile_geometry(
     );
     let clip_bounds = fitted.intersect(&fold_bounds);
     (tile_bounds, clip_bounds)
+}
+
+/// Originals rendered by the preview have no border. Rail pictures include
+/// the one-pixel edge that the reader's page painter clips.
+pub(super) enum WaitingPicture<'a> {
+    Preview(&'a Rendered),
+    Thumbnail(Arc<RenderImage>, (u32, u32)),
 }
 
 impl Viewer {
@@ -1897,23 +1905,52 @@ impl Viewer {
             .into_any_element()
     }
 
-    /// The source page while detection still has to find out how it is cut: faded, with a word
-    /// about it, so it does not pass for a cleaned page.
-    fn scan_detecting_stage(
+    /// Borrow the rail's original while the first preview is being made. The rail may
+    /// retain an older revision across Save, but the stage must show the current one.
+    pub(super) fn scan_loading_original(
+        &self,
+        turn: u16,
+        cx: &gpui::App,
+    ) -> Option<WaitingPicture<'static>> {
+        if self.shown_generation() != self.shared()?.read(cx).generation {
+            return None;
+        }
+        let key = self.scan_thumbnail_key_for(
+            self.scan.page,
+            turn,
+            self.scan.rail.raster_w.unwrap_or_default(),
+        )?;
+        let (shown, image) = self.document.as_ref()?.tiles.thumbnail_image(&key)?;
+        shown
+            .same_picture(&key)
+            .then(|| WaitingPicture::Thumbnail(image.clone(), shown.raster))
+    }
+
+    /// A read-only source picture until the preview or its layout is ready.
+    fn scan_waiting_stage(
         &self,
         theme: &Theme,
-        shown: &Rendered,
-        text: String,
+        picture: WaitingPicture<'_>,
+        text: Option<String>,
         scale: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let entity = cx.entity();
-        let image = shown.original.clone();
-        let (width, height) = (shown.turned.0 as f32, shown.turned.1 as f32);
+        let (id, image, (width, height), bordered) = match picture {
+            WaitingPicture::Preview(shown) => (
+                "scan-detecting",
+                shown.original.clone(),
+                shown.turned,
+                false,
+            ),
+            WaitingPicture::Thumbnail(image, raster) => {
+                ("scan-preview-original-loading", image, raster, true)
+            }
+        };
         let (zoom, pan, veil) = (self.scan.zoom, self.scan.pan, theme.page.opacity(0.6));
         div()
-            .id("scan-detecting")
-            .debug_selector(|| "scan-detecting".into())
+            .id(id)
+            .debug_selector(move || id.into())
             .relative()
             .flex_1()
             .min_w_0()
@@ -1922,7 +1959,7 @@ impl Viewer {
             .child(
                 canvas(
                     move |bounds, window, cx| {
-                        let unzoomed = fit(bounds, width, height);
+                        let unzoomed = fit(bounds, width as f32, height as f32);
                         let scale_factor = window.scale_factor();
                         entity.update(cx, |viewer, _| {
                             let ui = &mut viewer.scan.preview_ui;
@@ -1936,43 +1973,60 @@ impl Viewer {
                     },
                     move |_, fitted, window, _| {
                         paint_paper(window, fitted, zoom);
-                        let _ =
-                            window.paint_image(fitted, fitted, Default::default(), image, 0, false);
+                        if bordered {
+                            let _ = super::super::paint_page_picture(
+                                window,
+                                fitted,
+                                Default::default(),
+                                image,
+                            );
+                        } else {
+                            let _ = window.paint_image(
+                                fitted,
+                                fitted,
+                                Default::default(),
+                                image,
+                                0,
+                                false,
+                            );
+                        }
                         window.paint_quad(gpui::fill(fitted, veil));
                     },
                 )
                 .size_full(),
             )
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .id("scan-detecting-message")
-                            .message(Voice::Status, text.clone())
-                            .flex()
-                            .items_center()
-                            .gap(px(tokens::SPACE_5XL * scale))
-                            .px(px(tokens::SPACE_9XL * scale))
-                            .py(px(tokens::SPACE_5XL * scale))
-                            .rounded(px(tokens::RADIUS_MD))
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.chrome)
-                            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                            .text_color(theme.text)
-                            .child(crate::ui::motion::icon(
-                                "ph:circle-notch",
-                                px(tokens::ICON_SIZE_XS * scale),
-                                theme.primary,
-                            ))
-                            .child(text),
-                    ),
-            )
+            .when_some(text, |stage, text| {
+                stage.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .id("scan-detecting-message")
+                                .message(Voice::Status, text.clone())
+                                .flex()
+                                .items_center()
+                                .gap(px(tokens::SPACE_5XL * scale))
+                                .px(px(tokens::SPACE_9XL * scale))
+                                .py(px(tokens::SPACE_5XL * scale))
+                                .rounded(px(tokens::RADIUS_MD))
+                                .border_1()
+                                .border_color(theme.border)
+                                .bg(theme.chrome)
+                                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                                .text_color(theme.text)
+                                .child(crate::ui::motion::icon(
+                                    "ph:circle-notch",
+                                    px(tokens::ICON_SIZE_XS * scale),
+                                    theme.primary,
+                                ))
+                                .child(text),
+                        ),
+                )
+            })
             .into_any_element()
     }
 
@@ -2068,7 +2122,13 @@ impl Viewer {
                     .child(msg)
                     .into_any_element()
             } else if awaits_detection && !showing_original {
-                self.scan_detecting_stage(theme, shown, detecting_text.clone(), scale, cx)
+                self.scan_waiting_stage(
+                    theme,
+                    WaitingPicture::Preview(shown),
+                    Some(detecting_text.clone()),
+                    scale,
+                    cx,
+                )
             } else if showing_original {
                 let original_label = fill(
                     strings.text("scanCleanup.preview.originalAlt"),
@@ -2929,6 +2989,10 @@ impl Viewer {
                         ),
                 )
                 .into_any_element()
+        } else if let Some(original) = self.scan_loading_original(own.rotation_degrees, cx) {
+            let message =
+                waiting_shown.then(|| strings.text("scanCleanup.preview.loading").to_owned());
+            self.scan_waiting_stage(theme, original, message, scale, cx)
         } else if waiting_shown {
             let loading_text = if self.scan.shown_rendered().is_some() {
                 fill(

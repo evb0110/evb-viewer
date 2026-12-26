@@ -1100,7 +1100,9 @@ impl Viewer {
         Some(super::SelectedZone {
             page,
             generation: document.generation,
-            revision: document.scan.prefs_dirty,
+            // Unrelated edits (for example, the ink slider) keep the selection.
+            // A changed count can shift even identical rectangles into this slot.
+            counts: (zones.picture.len(), zones.fill.len()),
             kind,
             index,
             polygon,
@@ -1110,6 +1112,12 @@ impl Viewer {
 
     pub(super) fn scan_selected_zone(&self, cx: &App) -> Option<(ZoneKind, usize)> {
         let selected = self.scan.selected_zone.as_ref()?;
+        if self
+            .scan_current_preview(cx)
+            .is_some_and(|shown| shown.source_box_pending)
+        {
+            return None;
+        }
         let current = self.scan_zone_at(selected.kind, selected.index, cx)?;
         (&current == selected).then_some((selected.kind, selected.index))
     }
@@ -1141,24 +1149,31 @@ impl Viewer {
         }
         let polygon = ZonePolygon::rectangle(area.x, area.y, area.w, area.h, rotation);
         let page = self.scan.page;
-        self.scan_edit(
-            |o| {
-                o.edit_page(page, |p| {
-                    let slot = match kind {
-                        ZoneKind::Picture => p
-                            .manual_zones
-                            .picture
-                            .get_mut(index)
-                            .map(|zone| &mut zone.polygon),
-                        ZoneKind::Fill => p.manual_zones.fill.get_mut(index),
-                    };
-                    if let Some(slot) = slot {
-                        *slot = polygon.clone();
-                    }
-                })
-            },
-            cx,
-        );
+        let Some(shared) = self.shared().cloned() else {
+            return;
+        };
+        let pages = self.scan_page_count();
+        shared.update(cx, |document, cx| {
+            document.move_scan_zone(
+                pages,
+                |o| {
+                    o.edit_page(page, |p| {
+                        let slot = match kind {
+                            ZoneKind::Picture => p
+                                .manual_zones
+                                .picture
+                                .get_mut(index)
+                                .map(|zone| &mut zone.polygon),
+                            ZoneKind::Fill => p.manual_zones.fill.get_mut(index),
+                        };
+                        if let Some(slot) = slot {
+                            *slot = polygon.clone();
+                        }
+                    })
+                },
+                cx,
+            );
+        });
         self.scan_select_zone(kind, index, cx);
         self.record(json!({"event": "scan-zone-updated", "page": page, "kind": format!("{kind:?}"), "index": index}));
     }
@@ -1295,7 +1310,8 @@ impl Viewer {
     pub(super) fn scan_geometry_matches(&self, page: &PageOverride, cx: &gpui::App) -> bool {
         self.scan.shown_rendered().is_none()
             || self.scan_current_preview(cx).is_some_and(|sh| {
-                sh.rotation == page.rotation_degrees
+                !sh.source_box_pending
+                    && sh.rotation == page.rotation_degrees
                     && sh.layout.1 == page.layout_override
                     && self.shared().is_some_and(|shared| {
                         shared.read(cx).scan.options.layout_mode == sh.layout.0

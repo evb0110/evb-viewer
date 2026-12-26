@@ -390,7 +390,7 @@ impl<H: Host> Conversion<'_, '_, H> {
             mask: layers.as_ref().map(|l| l.0.as_slice()),
             background: layers.as_ref().map(|l| l.1.as_slice()),
         };
-        let (page, mut outputs) = job::render(
+        let (mut page, mut outputs) = job::render(
             p,
             rasters,
             Some(a as f64),
@@ -400,7 +400,16 @@ impl<H: Host> Conversion<'_, '_, H> {
         )?;
         drop(canonical);
         drop(layers);
-        let detail = &self.options.review.as_ref().unwrap_or(&V::Null)["detail"];
+        let review = self.options.review.as_ref().unwrap_or(&V::Null);
+        // The visible leaf can have a confident layout even when the document
+        // will choose the wider sheet. Coordinates on the two are not interchangeable.
+        if s.media.is_some()
+            && review["layoutDetectionComplete"] == false
+            && self.options.detection != Some(true)
+        {
+            page["sourceBoxPending"] = json!(true);
+        }
+        let detail = &review["detail"];
         if !detail.is_null() && !whole_page_detail(p, detail) {
             for base in &mut outputs {
                 let half = base.metadata["half"]
@@ -765,6 +774,23 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         let s = &mut sheets[index];
         let mut record = load_record(host, options, review, count, n)?;
         if keep {
+            if options.preview == Some(n)
+                && options.preview_stage == Some(PreviewStage::Cleaned)
+                && detection_open
+                && options.detection != Some(true)
+                && record.is_null()
+            {
+                if let Some(minimum) = review["previewPageMinConfidence"].as_f64() {
+                    record = detect::preview_record(
+                        host,
+                        &mut source,
+                        s,
+                        n,
+                        &options.settings,
+                        minimum,
+                    )?;
+                }
+            }
             if let Some(summary) = &anchor_summary {
                 let fallback = s.view(record["alternateView"] == true);
                 crate::anchors::apply_sheet(

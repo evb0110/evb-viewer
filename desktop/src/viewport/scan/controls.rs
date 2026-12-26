@@ -5154,6 +5154,42 @@ mod tests {
     }
 
     #[gpui::test]
+    fn undo_copy_to_all_does_not_select_the_restored_zone(cx: &mut gpui::TestAppContext) {
+        use super::super::ZoneKind;
+        use crate::scan::settings::ZonePolygon;
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-undo-copied-zone", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let document = viewer.document.as_mut().unwrap();
+                document.pages = vec![document.pages[0]; 2];
+                viewer.toggle_scan(window, cx);
+                let original = ZonePolygon::rectangle(0.6, 0.2, 0.2, 0.2, 0);
+                let copied = ZonePolygon::rectangle(0.1, 0.2, 0.2, 0.2, 0);
+                viewer.scan_edit(
+                    |o| {
+                        o.edit_page(1, |p| p.manual_zones.fill.push(copied.clone()));
+                        o.edit_page(2, |p| p.manual_zones.fill.push(original.clone()));
+                    },
+                    cx,
+                );
+                viewer.scan_copy_page_to_scope(CopyScope::All, cx);
+                viewer.scan_page_to(2, cx);
+                assert_eq!(viewer.scan_options(cx).page(2).manual_zones.fill, [copied]);
+                viewer.scan_select_zone(ZoneKind::Fill, 0, cx);
+                assert!(viewer.scan_selected_zone(cx).is_some());
+                viewer.scan_step(false, cx);
+                viewer.scan_delete_zone(cx);
+                assert_eq!(
+                    viewer.scan_options(cx).page(2).manual_zones.fill,
+                    [original]
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn document_layout_and_margins_take_effect_after_copy_to_all(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) =
             crate::viewport::tab::tests::uneditable_tab("scan-copy-all-doc-reconcile", cx);
@@ -5703,6 +5739,7 @@ mod tests {
                     outputs: Vec::new(),
                     detected: true,
                     layout_known: true,
+                    source_box_pending: false,
                     layout: Default::default(),
                 }));
                 v.scan.drag = Some(Drag {
