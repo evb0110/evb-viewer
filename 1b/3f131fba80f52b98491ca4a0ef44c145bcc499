@@ -1,0 +1,21 @@
+.github/workflows/process-look.yml
+  ai_agent 1,6,9,11-13,20-27
+desktop/scripts/windows/setup-test.ps1
+  s_e99045235de072::t_9746fc9c57fd99 258-262
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "1b3f131fba80f52b98491ca4a0ef44c145bcc499",
+  "prompts": {},
+  "sessions": {
+    "s_e99045235de072": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "08889cb6-3913-45bf-b46a-861fb2698c5a",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
