@@ -2378,6 +2378,8 @@ export default {
         agentMcpStatusStarting: 'Vérification de l’état',
         agentMcpStatusError: 'État indisponible',
         agentMcpEntryLeft: 'Le MCP externe est désactivé, mais son entrée figure toujours dans les réglages de Codex : {error}',
+        agentMcpEntryKept:
+            'Le MCP externe est désactivé, mais l’entrée « {name} » des réglages de Codex n’est plus telle qu’EVB Viewer l’a créée ; elle y figure donc toujours.',
         agentMcpServerName: 'Serveur',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Configuration automatique de Codex',
@@ -2680,6 +2682,10 @@ export default {
             fileBusy:
                 'Le fichier est utilisé par un autre programme, il n’a donc pas pu être écrit. Fermez ce programme et réessayez, ou choisissez « Enregistrer sous » pour enregistrer vos modifications ailleurs.',
             diskFull: 'Le disque est plein. Libérez de l’espace ou utilisez « Enregistrer sous » sur un autre disque.',
+            appDiskFull:
+                'Le disque qui contient les données de l’application est plein. L’application ne peut donc ni enregistrer ni protéger vos modifications. Gardez le document ouvert, libérez de l’espace sur le disque où se trouve ce dossier, puis réessayez : {path}',
+            temporaryDiskFull:
+                'Le disque qui contient les fichiers temporaires de l’application est plein. L’enregistrement n’a donc pas pu se terminer. Votre fichier est inchangé et vos modifications sont toujours ouvertes. Libérez de l’espace sur le disque où se trouve ce dossier, puis enregistrez à nouveau : {path}',
             writeFailed:
                 'Le fichier n’a pas pu être écrit. Vérifiez les autorisations d’écriture et l’espace libre, ou enregistrez-le ailleurs.',
             tooLarge: 'Ce PDF est trop volumineux pour qu’EVB Viewer puisse l’écrire.',
@@ -2842,6 +2848,11 @@ export default {
             convert: 'Échec de la conversion',
         },
         workspace: {
+            openTabsTitle: 'Les onglets ouverts n’ont pas pu être mémorisés',
+            openTabsDiskFull:
+                'Vos documents et leurs modifications sont en sécurité. L’application n’a pas pu mémoriser les onglets ouverts ou vos derniers réglages, car le disque qui contient ses propres données est plein. Libérez de l’espace sur le disque où se trouve ce dossier, puis quittez à nouveau. Si vous quittez maintenant, vos onglets ne se rouvriront peut-être pas la prochaine fois : {path}',
+            openTabsNotWritten:
+                'Vos documents et leurs modifications sont en sécurité. L’application n’a pas pu mémoriser les onglets ouverts ou vos derniers réglages. Essayez de quitter à nouveau. Si vous quittez maintenant, vos onglets ne se rouvriront peut-être pas la prochaine fois.',
             recoveryNoteTooLong: 'La note ouverte est trop longue pour être récupérée.',
             recoveryProtectionHint:
                 'Enregistrez {fileName} pour protéger ses dernières modifications. La copie de récupération n’a pas pu être créée.',

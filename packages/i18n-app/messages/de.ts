@@ -2385,6 +2385,8 @@ export default {
         agentMcpStatusStarting: 'Status wird geprüft',
         agentMcpStatusError: 'Status nicht verfügbar',
         agentMcpEntryLeft: 'Externes MCP ist ausgeschaltet, aber der Eintrag steht noch in den Codex-Einstellungen: {error}',
+        agentMcpEntryKept:
+            'Externes MCP ist ausgeschaltet, aber der Eintrag „{name}“ in den Codex-Einstellungen ist nicht mehr so, wie EVB Viewer ihn angelegt hat, und steht deshalb noch dort.',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Automatische Codex-Einrichtung',
@@ -2694,6 +2696,10 @@ export default {
                 'Die Datei wird gerade von einem anderen Programm verwendet, daher konnte sie nicht geschrieben werden. Schließen Sie das Programm und versuchen Sie es erneut, oder wählen Sie „Speichern unter“, um Ihre Änderungen an einem anderen Ort zu speichern.',
             diskFull:
                 'Der Datenträger ist voll. Geben Sie Speicherplatz frei oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
+            appDiskFull:
+                'Der Datenträger mit den eigenen Daten der App ist voll. Die App kann Ihre Änderungen daher weder speichern noch schützen. Lassen Sie das Dokument geöffnet, geben Sie auf dem Datenträger mit diesem Ordner Speicherplatz frei und versuchen Sie es erneut: {path}',
+            temporaryDiskFull:
+                'Der Datenträger mit den temporären Dateien der App ist voll, daher konnte das Speichern nicht abgeschlossen werden. Ihre Datei ist unverändert und Ihre Änderungen sind weiterhin geöffnet. Geben Sie auf dem Datenträger mit diesem Ordner Speicherplatz frei und speichern Sie erneut: {path}',
             writeFailed:
                 'Die Datei konnte nicht geschrieben werden. Prüfen Sie Schreibberechtigungen und freien Speicherplatz oder speichern Sie die Datei an einem anderen Ort.',
             tooLarge: 'Dieses PDF ist zu groß, als dass EVB Viewer es schreiben könnte.',
@@ -2866,6 +2872,11 @@ export default {
             convert: 'Konvertierung fehlgeschlagen',
         },
         workspace: {
+            openTabsTitle: 'Die geöffneten Tabs konnten nicht festgehalten werden',
+            openTabsDiskFull:
+                'Ihre Dokumente und deren Änderungen sind sicher. Die App konnte die geöffneten Tabs oder Ihre letzten Einstellungen nicht festhalten, weil der Datenträger mit ihren eigenen Daten voll ist. Geben Sie auf dem Datenträger mit diesem Ordner Speicherplatz frei und beenden Sie die App erneut. Wenn Sie jetzt beenden, werden Ihre Tabs beim nächsten Start möglicherweise nicht wieder geöffnet: {path}',
+            openTabsNotWritten:
+                'Ihre Dokumente und deren Änderungen sind sicher. Die App konnte die geöffneten Tabs oder Ihre letzten Einstellungen nicht festhalten. Versuchen Sie erneut, die App zu beenden. Wenn Sie jetzt beenden, werden Ihre Tabs beim nächsten Start möglicherweise nicht wieder geöffnet.',
             recoveryNoteTooLong: 'Die offene Notiz ist zu lang für die Wiederherstellung.',
             recoveryProtectionHint:
                 'Speichern Sie {fileName}, um die letzten Änderungen zu sichern. Eine Wiederherstellungskopie konnte nicht angelegt werden.',

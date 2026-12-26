@@ -528,7 +528,7 @@ pub(crate) struct Merged {
 pub(crate) fn merge_profile(from: &Path, profile: &Path) -> io::Result<Merged> {
     let mut merged = Merged::default();
     let files: [(&str, SyncImporter); 8] = [
-        ("settings.json", import_settings),
+        ("settings.json", import_settings_of_next),
         ("settings.json", import_next_settings),
         // First the check: reading the lists moves a damaged older one aside.
         (recent::OLDER_FILE, check_older_recent_files),
@@ -731,6 +731,15 @@ fn run_ocr_background_with_space(
 // ---- Part 1: Settings (`settings.json`)
 
 fn import_settings(stable_dir: &Path, next_dir: &Path) -> StepResult {
+    import_shared_settings(stable_dir, next_dir, false)
+}
+
+fn import_settings_of_next(from: &Path, profile: &Path) -> StepResult {
+    import_shared_settings(from, profile, true)
+}
+
+/// `from_next`: the settings of Next go to EVB Viewer, else those of EVB Viewer to Next.
+fn import_shared_settings(stable_dir: &Path, next_dir: &Path, from_next: bool) -> StepResult {
     let bytes = match read_stable_file(&stable_dir.join("settings.json"), MAX_JSON_BYTES) {
         ReadStable::Missing => return StepResult::Done { copied: false },
         ReadStable::Unsupported => return StepResult::Refused,
@@ -760,11 +769,12 @@ fn import_settings(stable_dir: &Path, next_dir: &Path) -> StepResult {
         ReadNextJson::Corrupt => return StepResult::Refused,
         ReadNextJson::IoError => return StepResult::Retry { copied: false },
     };
+    let mut changed =
+        crate::shell::unprotected_notice::take_over(&parsed, from_next, &mut next_value);
     let Some(next) = next_value.as_object_mut() else {
         return StepResult::Refused;
     };
 
-    let mut changed = false;
     let mut merge_if_missing = |key: &str, value: Option<Value>, default_val: &Value| {
         if next.contains_key(key) {
             return;
@@ -845,7 +855,6 @@ fn import_settings(stable_dir: &Path, next_dir: &Path) -> StepResult {
         ("systemTitleBar", false),
         ("optimizePdfOnSaveAs", false),
         ("assistantPanelEnabled", false),
-        ("suppressUnencryptedSaveNotice", false),
         ("penTabletMode", false),
         ("annotationKeepActive", false),
     ];
