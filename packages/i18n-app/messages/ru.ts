@@ -418,6 +418,7 @@ export default {
         keepJobRunning: 'Продолжить работу',
         closeAndStopJob: 'Закрыть и остановить',
         transferErrors: {
+            finishTyping: 'Завершите ввод текста перед перемещением вкладки.',
             targetWindowsUnavailable: 'Не удалось получить список других окон.',
             sourceChanged: 'Документ изменился во время перемещения вкладки.',
             rolledBack: 'Не удалось переместить вкладку. Документ и ваши изменения остались в этом окне.',

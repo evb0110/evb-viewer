@@ -38,6 +38,14 @@ enum FinishNote {
     Share,
 }
 
+/// In-memory undo state carried across a tab transfer while a note or text box stays open.
+#[derive(Clone)]
+pub(crate) struct DraftCarry {
+    history: crate::field::EditHistory,
+    session_undo_key: Option<u64>,
+    in_history: bool,
+}
+
 struct Draft {
     field: Entity<Field>,
     _changes: gpui::Subscription,
@@ -462,14 +470,36 @@ impl Editor {
         Some(note)
     }
 
+    pub(super) fn note_carry(&self, cx: &gpui::App) -> Option<DraftCarry> {
+        let draft = self.draft.as_ref()?;
+        Some(DraftCarry {
+            history: draft.field.read(cx).edit_history(),
+            session_undo_key: draft.session_undo_key,
+            in_history: draft.in_history,
+        })
+    }
+
     pub(super) fn draft_focus(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
         self.draft
             .as_ref()
             .map(|draft| draft.field.focus_handle(cx))
     }
 
-    pub(super) fn restore_note(&mut self, note: NoteDraft, cx: &mut Context<Viewer>) {
-        self.draft = Some(Draft::new(note, cx));
+    pub(super) fn restore_note(
+        &mut self,
+        note: NoteDraft,
+        carry: Option<DraftCarry>,
+        cx: &mut Context<Viewer>,
+    ) {
+        let mut draft = Draft::new(note, cx);
+        if let Some(carry) = carry {
+            draft.field.update(cx, |field, _| {
+                field.restore_edit_history(carry.history);
+            });
+            draft.session_undo_key = carry.session_undo_key;
+            draft.in_history = carry.in_history;
+        }
+        self.draft = Some(draft);
     }
 }
 
@@ -1395,6 +1425,10 @@ impl Viewer {
         {
             self.finish_note(FinishNote::Share, window, cx);
         }
+    }
+
+    pub(crate) fn note_field(&self) -> Option<&Entity<Field>> {
+        self.editor.draft.as_ref().map(|draft| &draft.field)
     }
 
     /// The close whose question is open here, or whose answer is being carried out.

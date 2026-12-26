@@ -991,6 +991,7 @@ export default {
         keepJobRunning: 'Laisser continuer',
         closeAndStopJob: 'Fermer et arrêter',
         transferErrors: {
+            finishTyping: 'Terminez la saisie du texte avant de déplacer cet onglet.',
             targetWindowsUnavailable: 'Impossible de lister les autres fenêtres.',
             sourceChanged: 'Le document a changé pendant le déplacement de l’onglet.',
             rolledBack: 'Impossible de déplacer l’onglet. Votre document et vos modifications restent dans cette fenêtre.',

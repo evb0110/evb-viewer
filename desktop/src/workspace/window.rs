@@ -3915,6 +3915,15 @@ impl WorkspaceWindow {
         let Some(viewer) = self.interactive_viewer(tab).cloned() else {
             return;
         };
+        // An input method owns both its marked text and the selection it replaces.
+        if viewer
+            .read(cx)
+            .note_field()
+            .is_some_and(|field| field.read(cx).is_composing())
+        {
+            self.notice("tabs.transferErrors.finishTyping", "", cx);
+            return;
+        }
         // The document carries the picture to the other window.
         let applied = viewer.update(cx, |viewer, cx| viewer.finish_image(true, cx));
         let snapshot = viewer.read(cx).snapshot(cx).filter(|_| applied);

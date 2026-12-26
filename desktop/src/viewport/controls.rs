@@ -640,6 +640,7 @@ impl Viewer {
     }
 
     pub(crate) fn accept(&mut self, opened: Opened, cx: &mut Context<Self>) {
+        self.tab.pending_note = None;
         self.controls.error = None;
         self.controls.copy_notice = None;
         self.controls.copy_task = None;
