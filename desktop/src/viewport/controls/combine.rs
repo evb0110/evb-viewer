@@ -66,6 +66,7 @@ pub(in crate::viewport) struct CombinedResult {
 
 /// A finished combined PDF kept in its existing `Combined` scratch holder because the app store
 /// refused it for a storage reason.
+#[derive(Clone)]
 pub(in crate::viewport) struct KeptCombined {
     combined: Arc<combine::Combined>,
     /// Stable across a refused first commit and every retry of these bytes.
@@ -113,7 +114,7 @@ enum CombinedOutcome {
 
 enum KeptAction {
     Picking,
-    Retrying,
+    Retrying(Stop),
     SavingCopy(Stop),
 }
 
@@ -275,7 +276,7 @@ impl CombinePage {
         if let Some((stop, _)) = &self.running {
             stop.stop();
         }
-        if let Some(KeptAction::SavingCopy(stop)) = &self.kept_action {
+        if let Some(KeptAction::SavingCopy(stop) | KeptAction::Retrying(stop)) = &self.kept_action {
             stop.stop();
         }
     }
@@ -493,8 +494,8 @@ impl Viewer {
             .is_some_and(|action| match action {
                 // After Stop the worker keeps its Arc through settlement. The
                 // reader can close with explicit discard even if an OS write hangs.
-                KeptAction::SavingCopy(stop) => !stop.stopped(),
-                KeptAction::Picking | KeptAction::Retrying => true,
+                KeptAction::SavingCopy(stop) | KeptAction::Retrying(stop) => !stop.stopped(),
+                KeptAction::Picking => true,
             })
     }
 
@@ -836,41 +837,52 @@ impl Viewer {
             cx.notify();
             return;
         };
-        let combined = Arc::clone(&kept.combined);
-        let adoption = kept.adoption.clone();
-        let name = kept.name.clone();
-        page.kept_action = Some(KeptAction::Retrying);
+        let kept = kept.clone();
+        let stop = Stop::default();
+        let worker = stop.clone();
+        page.kept_action = Some(KeptAction::Retrying(stop.clone()));
         page.notice = None;
         self.record(json!({"event": "combine-kept-retry-started"}));
         let task = cx.background_executor().spawn(async move {
-            PilotEdit::generated_in(&store, name.clone(), &combined.output.path, Some(adoption))
-                .map(|edits| CombinedResult {
-                    edits,
-                    name,
-                    pages: combined.pages,
-                    text_lost: combined.text_lost.clone(),
-                })
+            // The store's copy is one OS call. Check before it and again before
+            // handing off its committed revision. The worker owns the receipt
+            // even if the user confirms closing while that call is blocked.
+            let result = if worker.stopped() {
+                Err(Error::new("cancelled", "Job stopped"))
+            } else {
+                PilotEdit::generated_in(
+                    &store,
+                    kept.name.clone(),
+                    &kept.combined.output.path,
+                    Some(kept.adoption.clone()),
+                )
+            };
+            (kept, result)
         });
         cx.spawn(async move |this, cx| {
-            let mut outcome = Some(task.await);
-            let _ = this.update(cx, |viewer, cx| {
-                let matching = viewer
-                    .controls
-                    .combine_page
-                    .as_ref()
-                    .is_some_and(|page| matches!(page.kept_action, Some(KeptAction::Retrying)));
-                if !matching {
-                    return;
+            let (kept, result) = task.await;
+            let claimed = this.update(cx, |viewer, cx| {
+                let Some(page) = viewer.controls.combine_page.as_mut() else { return false };
+                if !matches!(&page.kept_action, Some(KeptAction::Retrying(active)) if active.same(&stop))
+                    || !page.kept.as_ref().is_some_and(|k| k.adoption == kept.adoption) {
+                    return false;
                 }
-                if let Some(page) = viewer.controls.combine_page.as_mut() {
-                    page.kept_action = None;
+                page.kept_action = None;
+                if stop.stopped() {
+                    // Keep the original result. Retry will recognize a completed
+                    // first manifest, and Discard will retire it.
+                    page.notice = None;
+                    cx.notify();
+                    return true;
                 }
-                match outcome.take().expect("one retry outcome") {
-                    Ok(opened) => {
-                        if let Some(page) = viewer.controls.combine_page.as_mut() {
-                            page.kept = None;
-                        }
-                        viewer.open_combined_result(opened, cx);
+                match result {
+                    Ok(edits) => {
+                        viewer.open_combined_result(CombinedResult {
+                            edits,
+                            name: kept.name.clone(),
+                            pages: kept.combined.pages,
+                            text_lost: kept.combined.text_lost.clone(),
+                        }, cx);
                     }
                     Err(error) => {
                         let detail = format!("[{}] {}", error.code, error.message);
@@ -887,9 +899,10 @@ impl Viewer {
                         cx.notify();
                     }
                 }
-            });
-            if let Some(Ok(unopened)) = outcome {
-                let _ = unopened.edits.retire(true);
+                true
+            }).unwrap_or(false);
+            if !claimed {
+                cx.update(|cx| kept.retire(cx));
             }
         })
         .detach();
@@ -977,7 +990,7 @@ impl Viewer {
         if self.controls.combine_page.as_ref().is_none_or(|page| {
             matches!(
                 page.kept_action,
-                Some(KeptAction::Retrying | KeptAction::SavingCopy(_))
+                Some(KeptAction::Retrying(_) | KeptAction::SavingCopy(_))
             )
         }) {
             return;
@@ -1071,12 +1084,16 @@ impl Viewer {
         cx.notify();
     }
 
-    fn stop_kept_copy(&mut self, cx: &mut Context<Self>) {
+    fn stop_kept_action(&mut self, cx: &mut Context<Self>) {
         let Some(page) = self.controls.combine_page.as_mut() else {
             return;
         };
-        if let Some(KeptAction::SavingCopy(stop)) = &page.kept_action {
+        if let Some(KeptAction::SavingCopy(stop) | KeptAction::Retrying(stop)) = &page.kept_action {
             stop.stop();
+            if matches!(page.kept_action, Some(KeptAction::Retrying(_))) {
+                cx.notify();
+                return;
+            }
             page.set_notice(
                 cx.global::<Settings>()
                     .active
@@ -1110,6 +1127,10 @@ impl Viewer {
         if let Some(page) = self.controls.combine_page.as_mut()
             && let Some(kept) = page.kept.take()
         {
+            if let Some(KeptAction::Retrying(stop)) = page.kept_action.take() {
+                stop.stop();
+                return; // The worker settles this ID when its store call returns.
+            }
             kept.retire(cx);
         }
     }
@@ -1834,7 +1855,9 @@ impl Viewer {
                 let message = strings.finished_pdf(&kept.folder, kept.size_bytes);
                 let retry_label = t("common.retry");
                 let copying = match &page.kept_action {
-                    Some(KeptAction::SavingCopy(stop)) => Some(stop.stopped()),
+                    Some(KeptAction::SavingCopy(stop) | KeptAction::Retrying(stop)) => {
+                        Some(stop.stopped())
+                    }
                     _ => None,
                 };
                 let (save_id, save_as_label) = match copying {
@@ -1903,7 +1926,7 @@ impl Viewer {
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                             if copying.is_some() {
-                                viewer.stop_kept_copy(cx);
+                                viewer.stop_kept_action(cx);
                             } else {
                                 viewer.combine_save_kept(cx);
                             }
@@ -3847,6 +3870,58 @@ mod tests {
     /// refuse overwriting original inputs, retry without running the engine again once space is
     /// free, and Save As elsewhere.
     #[gpui::test]
+    fn stopped_combine_retry_keeps_scratch_and_allows_confirmed_close(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::workspace::close::{Confirmations, Decision, Scope};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-stop-retry", cx);
+        let store = crate::store::Store::open(&dir.join("store")).unwrap();
+        let bytes = crate::whiteboard::build_blank_pdf(1);
+        for close in [false, true] {
+            let held = make_kept_for_test(
+                &dir.join("scratch"),
+                dir.join("Made.pdf"),
+                store.root().to_owned(),
+                vec![],
+                &bytes,
+            );
+            let path = held.combined.output.path.clone();
+            let folder = store.root().join("documents").join(&held.adoption);
+            view.update_in(cx, |viewer, window, cx| {
+                viewer.document = None;
+                viewer.status = crate::viewport::Status::Empty;
+                cx.global_mut::<session::Session>().store = Some(store.clone());
+                viewer.open_combine_page(window, cx);
+                viewer.combine_add_paths(vec![dir.join("input.pdf")], cx);
+                viewer.controls.combine_page.as_mut().unwrap().kept = Some(held);
+                viewer.combine_retry_kept(cx);
+                assert!(viewer.overlay(window, cx).is_some());
+                assert_eq!(
+                    viewer.may_close(Scope::Quit, false, &Confirmations::default(), window, cx),
+                    Decision::Blocked
+                );
+                viewer.stop_kept_action(cx);
+                assert_eq!(
+                    viewer.may_close(Scope::Quit, false, &Confirmations::default(), window, cx),
+                    Decision::Prompted
+                );
+                viewer.activate_row(usize::from(close), 1, window, cx);
+                if close {
+                    viewer.close_confirmed(cx);
+                }
+                assert!(path.exists());
+            });
+            cx.run_until_parked();
+            if !close {
+                assert_eq!(std::fs::read(&path).unwrap(), bytes);
+                view.update(cx, |viewer, cx| viewer.combine_discard_kept(cx));
+            }
+            assert!(!path.exists() && !folder.exists());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
     fn stopped_kept_copy_preserves_both_files_and_allows_confirmed_close(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -3879,7 +3954,7 @@ mod tests {
                     viewer.may_close(Scope::Quit, false, &Confirmations::default(), window, cx),
                     Decision::Blocked
                 );
-                viewer.stop_kept_copy(cx);
+                viewer.stop_kept_action(cx);
                 viewer.combine_discard_kept(cx);
                 assert!(path.exists());
                 for scope in [Scope::Tab, Scope::Quit, Scope::UpdateRestart] {
@@ -4084,7 +4159,7 @@ mod tests {
 
                 // While a retry is actively in flight, close and restart wait cleanly.
                 viewer.controls.combine_page.as_mut().unwrap().kept_action =
-                    Some(KeptAction::Retrying);
+                    Some(KeptAction::Retrying(Stop::default()));
                 assert_eq!(viewer.restart_state(cx), RestartState::Busy);
                 assert_eq!(
                     viewer.may_close(Scope::Tab, false, &Confirmations::default(), window, cx),
