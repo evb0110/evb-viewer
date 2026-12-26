@@ -257,12 +257,34 @@ type TokenRead = Box<dyn FnOnce() -> std::io::Result<String> + Send>;
 /// `None`: External MCP was switched off before the server served.
 type Started = Box<dyn FnOnce(Option<Result<(), String>>, &mut App)>;
 
+/// How long `start_servers` remembers a port it closed so an immediate reopen can retry
+/// `AddrInUse` while a starting child process still releases the old listening socket.
+const REBIND_MEMORY: Duration = Duration::from_secs(2);
+/// Bounded retry window when rebinding a port this app itself just closed.
+const REBIND_RETRY: Duration = Duration::from_secs(1);
+
+fn rebind_retry_for(port: u16, recent: Option<(u16, Instant)>, now: Instant) -> Duration {
+    if port != 0
+        && recent.is_some_and(|(closed_port, closed_at)| {
+            closed_port == port
+                && now
+                    .checked_duration_since(closed_at)
+                    .is_some_and(|elapsed| elapsed <= REBIND_MEMORY)
+        })
+    {
+        REBIND_RETRY
+    } else {
+        Duration::ZERO
+    }
+}
+
 /// Files and sockets of the external server, done by one worker in the order of the user's changes.
 /// Each job first closes the server of the one before.
 enum ServerJob {
     Open {
         access: Cancel,
-        open: Box<dyn FnOnce() -> std::io::Result<server::Running> + Send>,
+        port: u16,
+        open: Box<dyn FnOnce(Duration) -> std::io::Result<server::Running> + Send>,
         started: Started,
     },
     Close,
@@ -523,28 +545,44 @@ fn apply(cx: &mut App) {
 fn start_servers(mut jobs: mpsc::UnboundedReceiver<ServerJob>, cx: &mut App) {
     cx.spawn(async move |cx| {
         let mut serving: Option<Arc<server::Running>> = None;
+        let mut last_closed: Option<(u16, Instant)> = None;
         while let Some(job) = jobs.next().await {
             let before = serving.take();
             let (open, then) = match job {
                 ServerJob::Close => (None, None),
                 ServerJob::Open {
                     access,
+                    port,
                     open,
                     started,
-                } => (Some(open), Some((access, started))),
+                } => (Some((port, open)), Some((access, started))),
             };
-            let opened = cx
+            let previously_closed = last_closed;
+            let (closed, opened) = cx
                 .background_executor()
                 .spawn(async move {
-                    if let Some(before) = before {
+                    let closed = before.map(|before| {
+                        let port = before.server.port();
                         before.server.stop();
-                    }
-                    open.map(|open| open())
+                        (port, Instant::now())
+                    });
+                    let opened = open.map(|(port, open)| {
+                        let retry =
+                            rebind_retry_for(port, closed.or(previously_closed), Instant::now());
+                        open(retry)
+                    });
+                    (closed, opened)
                 })
                 .await;
+            if let Some(closed) = closed {
+                last_closed = Some(closed);
+            }
             let (Some(opened), Some((access, started))) = (opened, then) else {
                 continue;
             };
+            if !matches!(&opened, Err(error) if error.kind() == std::io::ErrorKind::Interrupted) {
+                last_closed = None;
+            }
             let opened = opened.map(Arc::new);
             serving = opened.as_ref().ok().cloned();
             cx.update(|cx| {
@@ -581,9 +619,10 @@ fn open_external(started: Started, cx: &mut App) {
     let token = assistant.var("EVB_MCP_TOKEN");
     let bridge = assistant.bridge.clone();
     let until = access.clone();
-    let open = move || server::start_external(&until, &profile, port, token, bridge);
+    let open = move |retry| server::start_external(&until, &profile, port, retry, token, bridge);
     let _ = assistant.servers.unbounded_send(ServerJob::Open {
         access,
+        port,
         open: Box::new(open),
         started,
     });
