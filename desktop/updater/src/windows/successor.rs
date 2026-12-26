@@ -9,7 +9,9 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS};
+use windows_sys::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, FILETIME,
+};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, RRF_RT_REG_SZ, RegCloseKey,
     RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW,
@@ -59,16 +61,27 @@ pub(super) fn registry_value(root: HKEY, key: &str, value: &str) -> io::Result<O
 
 /// How many values `key` has, none if there is no such key.
 fn registry_values(root: HKEY, key: &str) -> io::Result<u32> {
+    Ok(registry_key(root, key)?.0)
+}
+
+/// When a value of `key` was last written or deleted, in the time of Windows.
+pub(super) fn registry_written(root: HKEY, key: &str) -> io::Result<u64> {
+    Ok(registry_key(root, key)?.1)
+}
+
+/// The number of values and the last change. Both are 0 if there is no such key.
+fn registry_key(root: HKEY, key: &str) -> io::Result<(u32, u64)> {
     let key: Vec<u16> = OsStr::new(key).encode_wide().chain([0]).collect();
     let mut opened = std::ptr::null_mut();
     // SAFETY: a NUL-terminated name and a writable handle.
     match unsafe { RegOpenKeyExW(root, key.as_ptr(), 0, KEY_QUERY_VALUE, &mut opened) } {
         ERROR_SUCCESS => {}
-        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => return Ok(0),
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => return Ok((0, 0)),
         error => return Err(io::Error::from_raw_os_error(error as i32)),
     }
     let mut values = 0;
-    // SAFETY: the open key, which is closed once, and a writable count. All
+    let mut written = FILETIME::default();
+    // SAFETY: the open key, which is closed once, a writable count and time. All
     // that is not asked for is null.
     let status = unsafe {
         let status = RegQueryInfoKeyW(
@@ -83,13 +96,16 @@ fn registry_values(root: HKEY, key: &str) -> io::Result<u32> {
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            std::ptr::null_mut(),
+            &mut written,
         );
         RegCloseKey(opened);
         status
     };
     match status {
-        ERROR_SUCCESS => Ok(values),
+        ERROR_SUCCESS => Ok((
+            values,
+            (u64::from(written.dwHighDateTime) << 32) | u64::from(written.dwLowDateTime),
+        )),
         error => Err(io::Error::from_raw_os_error(error as i32)),
     }
 }
@@ -141,11 +157,12 @@ pub fn setup_unfinished() -> bool {
 /// or its entry for the next sign-in.
 fn repair_remains(scope: Scope) -> io::Result<bool> {
     let (root, record) = (root(scope), setup_record());
-    // A setup that succeeded can leave these two. They name an old version that
-    // the next one removes.
+    // A setup that succeeded can leave these three. Two name an old version that the
+    // next one removes. The third is its proof, if the record of the other scope
+    // was not its to delete.
     let mut harmless = 0;
-    for old_version in ["User", "Other"] {
-        harmless += u32::from(registry_value(root, &record, old_version)?.is_some());
+    for left in ["User", "Other", "Whole"] {
+        harmless += u32::from(registry_value(root, &record, left)?.is_some());
     }
     if registry_values(root, &record)? > harmless {
         return Ok(true);
@@ -576,6 +593,11 @@ mod tests {
         set(HKEY_CURRENT_USER, &record, "Other", "older");
         set(HKEY_LOCAL_MACHINE, &record, "User", "S-1-5-21-1");
         assert!(!setup_unfinished());
+        set(HKEY_CURRENT_USER, &record, "Whole", "proven");
+        assert!(!setup_unfinished());
+        set(HKEY_CURRENT_USER, &record, "Folder", "proven");
+        assert!(setup_unfinished());
+        delete(HKEY_CURRENT_USER, &record);
         delete(HKEY_LOCAL_MACHINE, &record);
 
         // A damaged record: what it replaced is not named, or named by nothing.
@@ -649,9 +671,20 @@ mod tests {
             set(root, &own, "Whole", other);
             set(second, &registered, "InstallLocation", folder);
             assert_eq!(judged(), "unknown");
+            // Its proof counts if it is the later one of the two.
+            let later = || std::thread::sleep(std::time::Duration::from_millis(100));
+            later();
+            set(second, &own, "Whole", other);
+            assert_eq!(judged(), "unknown");
+            set(second, &own, "Whole", folder);
+            assert_eq!(judged(), "whole");
+            later();
+            set(root, &own, "OldApp", "fingerprint");
+            assert_eq!(judged(), "unknown");
+            set(second, &registered, "InstallLocation", "nowhere");
+            assert_eq!(judged(), "incomplete");
             set(second, &own, "Folder", folder);
             assert_eq!(judged(), "incomplete");
-            set(second, &registered, "InstallLocation", "nowhere");
             delete(second, &own);
 
             // Setup holds this name as long as it runs, and its record can go.

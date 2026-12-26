@@ -20,7 +20,7 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenMutexW, OpenProcessToken, SYNCHRONIZATION_SYNCHRONIZE,
 };
 
-use super::successor::registry_value;
+use super::successor::{registry_value, registry_written};
 use super::{ENGINE_EXECUTABLE, Installation, Scope, installed_scope};
 use crate::{Blocked, Identity, Problem};
 
@@ -73,14 +73,12 @@ fn judge(install_dir: &Path) -> Installation {
         Identity::THIS_BUILD.windows_setup_key()
     );
     let registered = scope(install_dir);
-    for (hive, root) in [
-        (Scope::ThisUser, HKEY_CURRENT_USER),
-        (Scope::AllUsers, HKEY_LOCAL_MACHINE),
-    ] {
-        match open_record(install_dir, root, &record) {
+    let (user, all) = (HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE);
+    for (hive, root, other) in [(Scope::ThisUser, user, all), (Scope::AllUsers, all, user)] {
+        match open_record(install_dir, root, other, &record) {
             Ok(false) => {}
-            // Setup for the other scope can have installed here since, and may not
-            // settle this record. Which of the two came last is not recorded.
+            // A setup for the other scope has installed here at some time, without a
+            // word on which of the two came last.
             Ok(true) if registered.as_ref().is_ok_and(|scope| *scope != hive) => {
                 unclear = Some(format!("a record of a setup for {hive:?} is left"));
             }
@@ -95,8 +93,10 @@ fn judge(install_dir: &Path) -> Installation {
     unclear.map_or(Installation::Whole, Installation::Unknown)
 }
 
-/// Whether setup has started on this folder and not proven it whole since.
-fn open_record(install_dir: &Path, root: HKEY, record: &str) -> io::Result<bool> {
+/// Whether setup has started on this folder and not proven it whole since. A setup
+/// for the other scope proves it too, but only an administrator may then delete a
+/// record for all users.
+fn open_record(install_dir: &Path, root: HKEY, other: HKEY, record: &str) -> io::Result<bool> {
     let Some(folder) = registry_value(root, record, "Folder")? else {
         return Ok(false);
     };
@@ -106,7 +106,17 @@ fn open_record(install_dir: &Path, root: HKEY, record: &str) -> io::Result<bool>
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     }
-    Ok(registry_value(root, record, "Whole")?.as_deref() != Some(folder.as_str()))
+    let proven = |root| {
+        registry_value(root, record, "Whole").map(|whole| whole.as_deref() == Some(folder.as_str()))
+    };
+    if proven(root)? {
+        return Ok(false);
+    }
+    // An older proof says nothing about what was cut after it. One that cannot be
+    // read excuses nothing.
+    let later =
+        || Ok::<_, io::Error>(registry_written(other, record)? > registry_written(root, record)?);
+    Ok(!(proven(other).unwrap_or(false) && later()?))
 }
 
 /// Whether a setup of this app runs in this session. It holds a mutex with the
