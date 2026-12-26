@@ -7,7 +7,7 @@
 //! naming the backup and witnesses of both files; recovery reads it before anything treats a missing
 //! destination as new (section 10.2, power loss row).
 
-use super::{access, drill, fsio, witness};
+use super::{access, drill, fsio, reach, witness};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fmt;
@@ -202,6 +202,12 @@ pub fn journal_path(destination: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+fn remove_journal(destination: &Path) -> io::Result<()> {
+    let journal = journal_path(destination);
+    let _step = reach::step(&journal);
+    fsio::retry_windows(|| fs::remove_file(&journal))
+}
+
 struct Journal {
     backup: PathBuf,
     destination: Snapshot,
@@ -312,7 +318,10 @@ fn write_journal(destination: &Path, value: &Value) -> io::Result<()> {
         bytes.push(b'\n');
         fs::write(&temp, bytes)?;
         fsync_path(&temp);
-        fsio::retry_windows(|| fs::rename(&temp, &path))?;
+        {
+            let _step = reach::step(&path);
+            fsio::retry_windows(|| fs::rename(&temp, &path))?;
+        }
         fsio::sync_parent(&path);
         Ok(())
     })();
@@ -394,10 +403,11 @@ pub fn recover(destination: &Path) -> io::Result<bool> {
                     return Ok(());
                 }
                 attempt += 1;
+                let _step = reach::step(&journal.backup);
                 fs::remove_file(&journal.backup)
             })?;
         }
-        fsio::retry_windows(|| fs::remove_file(journal_path(destination)))?;
+        remove_journal(destination)?;
         return Ok(true);
     }
     if backup_state != PathState::File {
@@ -409,7 +419,7 @@ pub fn recover(destination: &Path) -> io::Result<bool> {
     assert_matches(&journal.backup, &journal.destination, content_only)?;
     fsio::move_to_missing(&journal.backup, destination, false)?;
     assert_matches(destination, &journal.destination, content_only)?;
-    fsio::retry_windows(|| fs::remove_file(journal_path(destination)))?;
+    remove_journal(destination)?;
     Ok(true)
 }
 

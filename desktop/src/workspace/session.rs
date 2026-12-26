@@ -1036,10 +1036,10 @@ pub(crate) fn save_log(cx: &mut App) {
                 else {
                     return Ok(None);
                 };
-                // The reader approved the file as it is now, not as the worker finds it.
+                let closed = std::time::SystemTime::now();
                 let (place, chosen) = (path.clone(), words.clone());
                 let file = files::run(place.clone(), cx.background_executor(), move || {
-                    LogFile::choose(path, records, &chosen)
+                    LogFile::choose_since(closed, path, records, &chosen)
                 })
                 .await?;
                 #[cfg(test)]

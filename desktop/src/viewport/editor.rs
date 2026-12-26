@@ -1949,9 +1949,12 @@ impl Viewer {
                 .await
                 .map_err(|e| Error::new("dialog", e))
                 .and_then(|value| value.map_err(|e| Error::new("dialog", e)));
+            let closed = std::time::SystemTime::now();
             let choice = match choice {
                 Ok(Some(path)) => Ok(Some(
                     files::run(path.clone(), cx.background_executor(), move || {
+                        #[cfg(test)]
+                        crate::store::drill::point("chooser-closed").unwrap();
                         let version = if changed.as_ref() == Some(&path) {
                             file_witness(&path, true)
                         } else {
@@ -1960,6 +1963,14 @@ impl Viewer {
                         // Asks the drive once more, so not on the window thread.
                         let version =
                             version.map_err(|error| classify_save_as_choice_error(&path, error));
+                        // The question of the system was not about this file, so the chooser asks again.
+                        let version = version.and_then(|version| {
+                            if version.is_some() && witness::came_since(&path, closed) {
+                                let error = crate::store::replace::changed();
+                                return Err(Error::new("conflict", error));
+                            }
+                            Ok(version)
+                        });
                         (path, version)
                     })
                     .await,
@@ -1982,6 +1993,10 @@ impl Viewer {
                             receipt.take(),
                             cx,
                         ),
+                        Err(error) if error.code == "conflict" => {
+                            viewer.save_refused_intent(error, SaveKind::SaveAs, cx);
+                            viewer.pick_save_as(Some(path), receipt.take(), cx);
+                        }
                         Err(error) => viewer.save_as_choice_failed(error, receipt.take(), cx),
                     },
                     Ok(None) => {

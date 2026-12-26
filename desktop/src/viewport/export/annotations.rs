@@ -212,13 +212,20 @@ impl Viewer {
                 None => None,
                 Some((source, form, choice)) => {
                     let choice = choice.await;
-                    // The reader approved the file as it is now. Nothing may be shown or queued
-                    // before its state is recorded.
+                    let closed = SystemTime::now();
                     let target = match choice {
-                        Ok(Ok(Some(path))) => Ok(Some(
-                            Target::choose(source, form, &path, &strings)
-                                .map(|target| (target, path)),
-                        )),
+                        Ok(Ok(Some(path))) => {
+                            let (place, words) = (path.clone(), strings.clone());
+                            // The drive can take its time to tell what is there.
+                            let work = move || {
+                                let target = Target::choose(source, form, &path, &words)?;
+                                crate::output::in_time(&path, closed, &words)?;
+                                Ok((target, path))
+                            };
+                            Ok(Some(
+                                files::run(place, cx.background_executor(), work).await,
+                            ))
+                        }
                         Ok(Ok(None)) => Ok(None),
                         _ => Err(()),
                     };

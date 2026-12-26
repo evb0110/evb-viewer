@@ -12,7 +12,7 @@ use crate::shell::status::{Message as _, Voice};
 use crate::{
     application::update,
     engine::Error,
-    jobs::{self, Stop},
+    jobs::{self, Stop, files},
     pilot_edit::{
         PilotEdit, combine,
         combine_progress::{self, Progress},
@@ -23,6 +23,7 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
+    store::reach,
     ui::{self, Heading as _, SwitchSize, ToastItem, ToastTone, TooltipExt as _, tokens},
     workspace::{
         close::{Job, JobKind},
@@ -113,6 +114,20 @@ fn icon_svg(name: &str, size: f32, color: Hsla) -> Option<gpui::Svg> {
             .text_color(color)
             .flex_none()
     })
+}
+
+/// A file and its size, 0 where nobody can read it.
+type Listed = (PathBuf, u64);
+
+/// Asks the drives, so only for a worker. One that does not answer has no size.
+fn listed(paths: Vec<PathBuf>) -> Vec<Listed> {
+    let size = |path: PathBuf| {
+        let file = path.clone();
+        let asked = move || std::fs::metadata(file).map(|found| found.len());
+        let size = reach::within(&path, reach::SILENCE, asked);
+        (path, size.and_then(Result::ok).unwrap_or(0))
+    };
+    paths.into_iter().map(size).collect()
 }
 
 /// Text order in which 2 comes before 10.
@@ -233,14 +248,13 @@ impl CombinePage {
     }
 
     /// Adds supported non-empty files to the queue. Returns the number of skipped inputs.
-    pub(super) fn add_paths(&mut self, paths: Vec<PathBuf>, strings: &Strings) -> usize {
+    pub(super) fn add_paths(&mut self, paths: Vec<Listed>, strings: &Strings) -> usize {
         if self.is_busy() {
             return 0;
         }
         self.reordered &= !self.files.is_empty();
         let mut skipped = 0usize;
-        for path in paths {
-            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        for (path, size) in paths {
             if !combine::combinable(&path) || size == 0 {
                 skipped += 1;
                 continue;
@@ -272,7 +286,7 @@ impl CombinePage {
 
     /// Adds files the file manager sent. It starts one process for each, and they arrive in any order,
     /// so these rows go by name among themselves. Rows the user added keep their places.
-    fn add_sent(&mut self, paths: Vec<PathBuf>, strings: &Strings) -> usize {
+    fn add_sent(&mut self, paths: Vec<Listed>, strings: &Strings) -> usize {
         let before = self.files.len();
         let skipped = self.add_paths(paths, strings);
         for file in &mut self.files[before..] {
@@ -357,7 +371,7 @@ impl CombinePage {
 impl Viewer {
     #[cfg(test)]
     pub(crate) fn queue_combine_for_test(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        self.combine_add_paths(paths, cx);
+        self.combine_list(listed(paths), CombinePage::add_paths, cx);
     }
 
     /// The files the Combine page lists; empty without one.
@@ -441,7 +455,24 @@ impl Viewer {
     fn combine_add(
         &mut self,
         paths: Vec<PathBuf>,
-        add: fn(&mut CombinePage, Vec<PathBuf>, &Strings) -> usize,
+        add: fn(&mut CombinePage, Vec<Listed>, &Strings) -> usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(first) = paths.first().cloned() else {
+            return;
+        };
+        let sizes = files::run(first, cx.background_executor(), move || listed(paths));
+        cx.spawn(async move |this, cx| {
+            let paths = sizes.await;
+            let _ = this.update(cx, |viewer, cx| viewer.combine_list(paths, add, cx));
+        })
+        .detach();
+    }
+
+    fn combine_list(
+        &mut self,
+        paths: Vec<Listed>,
+        add: fn(&mut CombinePage, Vec<Listed>, &Strings) -> usize,
         cx: &mut Context<Self>,
     ) {
         let strings = cx.global::<Settings>().active.strings.clone();
@@ -1726,11 +1757,11 @@ mod tests {
         std::fs::write(&second, b"synthetic PDF").unwrap();
         let strings = Strings::default();
         let mut page = CombinePage::new();
-        page.add_paths(vec![first.clone(), second], &strings);
+        page.add_paths(listed(vec![first.clone(), second]), &strings);
         let stop = Stop::default();
         page.running = Some((stop.clone(), Progress::new(2)));
         assert!(page.is_busy());
-        page.add_paths(vec![first], &strings);
+        page.add_paths(listed(vec![first]), &strings);
         assert!(!page.move_file(0, 1, &strings));
         assert!(!page.clear_files());
         assert!(!page.remove_file(0));
@@ -1754,12 +1785,12 @@ mod tests {
         };
         let strings = Strings::default();
         let mut page = CombinePage::new();
-        page.add_sent(file("scan 10.png"), &strings);
-        page.add_paths(file("cover.pdf"), &strings);
-        page.add_sent(file("scan 2.png"), &strings);
+        page.add_sent(listed(file("scan 10.png")), &strings);
+        page.add_paths(listed(file("cover.pdf")), &strings);
+        page.add_sent(listed(file("scan 2.png")), &strings);
         page.drag_from = Some(0);
-        page.add_sent(file("Scan 1.png"), &strings);
-        page.add_sent(file("scan.png"), &strings);
+        page.add_sent(listed(file("Scan 1.png")), &strings);
+        page.add_sent(listed(file("scan.png")), &strings);
         assert_eq!(
             page.file_names(),
             [
@@ -1775,13 +1806,13 @@ mod tests {
         assert_eq!(page.drag_from, Some(3), "the same file is dragged");
 
         assert!(page.move_file(4, 0, &strings));
-        page.add_sent(file("scan 3.png"), &strings);
+        page.add_sent(listed(file("scan 3.png")), &strings);
         assert_eq!(page.files[0].name, "scan 10.png");
         assert_eq!(page.files[5].name, "scan 3.png");
 
         assert!(page.clear_files());
-        page.add_sent(file("b.png"), &strings);
-        page.add_sent(file("a.png"), &strings);
+        page.add_sent(listed(file("b.png")), &strings);
+        page.add_sent(listed(file("a.png")), &strings);
         assert_eq!(page.file_names(), ["a.png", "b.png"]);
     }
 
@@ -1795,11 +1826,11 @@ mod tests {
         };
         let strings = Strings::default();
         let mut page = CombinePage::new();
-        page.add_sent(file("a.png"), &strings);
-        page.add_sent(file("b.png"), &strings);
+        page.add_sent(listed(file("a.png")), &strings);
+        page.add_sent(listed(file("b.png")), &strings);
         assert!(page.move_file(1, 0, &strings));
         let mut moved = page.moved();
-        moved.add_sent(file("c.png"), &strings);
+        moved.add_sent(listed(file("c.png")), &strings);
         assert_eq!(moved.file_names(), ["b.png", "a.png", "c.png"]);
     }
 
@@ -1843,7 +1874,7 @@ mod tests {
         let mut page = CombinePage::new();
         assert!(page.files.is_empty());
 
-        let skipped = page.add_paths(vec![a, b, empty, unsupported], &strings);
+        let skipped = page.add_paths(listed(vec![a, b, empty, unsupported]), &strings);
         assert_eq!(skipped, 2, "0-byte and unsupported files must be skipped");
         assert_eq!(page.file_names(), vec!["a.pdf", "b.jp2"]);
         assert!(!page.files[0].is_image);
@@ -1881,7 +1912,7 @@ mod tests {
                 viewer.document = None;
                 viewer.status = crate::viewport::Status::Empty;
                 viewer.open_combine_page(window, cx);
-                viewer.combine_add_paths(vec![input.clone()], cx);
+                viewer.queue_combine_for_test(vec![input.clone()], cx);
                 viewer.combine_event(
                     Ran::Done(Box::new(Err(Some(Error::new("input", input.display()))))),
                     cx,
@@ -1932,7 +1963,7 @@ mod tests {
             };
             update::test_support::install_mock(held, cx);
             viewer.open_combine_page(window, cx);
-            viewer.combine_add_paths(vec![file.clone()], cx);
+            viewer.queue_combine_for_test(vec![file.clone()], cx);
             let page = |viewer: &Viewer| {
                 let page = viewer.controls.combine_page.as_ref().unwrap();
                 (page.is_running(), page.notice.is_some(), page.files.len())
@@ -1968,7 +1999,7 @@ mod tests {
             assert!(viewer.overlay(window, cx).is_some());
 
             // Add files (simulating drag-and-drop or file picker) and verify render.
-            viewer.combine_add_paths(vec![f1, f2], cx);
+            viewer.queue_combine_for_test(vec![f1, f2], cx);
             assert_eq!(
                 viewer.controls.combine_page.as_ref().unwrap().file_names(),
                 vec!["one.pdf", "two.png"]
@@ -2671,7 +2702,7 @@ mod tests {
                 viewer.document = None;
                 viewer.status = crate::viewport::Status::Empty;
                 viewer.open_combine_page(window, cx);
-                viewer.combine_add_paths(vec![input.clone()], cx);
+                viewer.queue_combine_for_test(vec![input.clone()], cx);
                 let page = viewer.controls.combine_page.as_mut().unwrap();
                 page.running = Some((stop.clone(), Progress::new(1)));
                 cx.notify();

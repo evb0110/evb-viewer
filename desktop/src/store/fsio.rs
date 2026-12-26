@@ -84,6 +84,7 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
     if cfg!(windows) {
         return Ok(());
     }
+    let _step = super::reach::step(dir);
     sync_file(&File::open(dir)?)
 }
 
@@ -406,6 +407,7 @@ pub fn wide(path: &Path) -> io::Result<Vec<u16>> {
 /// `MOVEFILE_COPY_ALLOWED` it never copies.
 pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
     super::reach::still_wanted()?;
+    let _step = super::reach::step(source);
     #[cfg(unix)]
     let moved = {
         use std::ffi::CString;
@@ -495,6 +497,7 @@ fn move_by(
 ) -> io::Result<()> {
     #[cfg(test)]
     super::drill::testing::takes_name(target)?;
+    let _step = super::reach::step(source);
     // The inner result is final: a share can answer with an error after it moved the file.
     #[cfg(windows)]
     if let Ok(settled) = retry_windows(|| {
@@ -549,6 +552,7 @@ fn move_by(
 /// Moves `source` to `target` in one step of the volume that never replaces a file. Unlike
 /// `move_to_missing` it fails on a volume without such a step.
 pub fn create_from(source: &Path, target: &Path) -> io::Result<()> {
+    let _step = super::reach::step(source);
     let linked = super::drill::point("move-hard-link")
         .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
     match linked {
@@ -575,7 +579,10 @@ pub fn remove_on_drive(path: &Path) -> io::Result<()> {
     super::reach::still_wanted()?;
     let result = match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
-        Ok(_) => retry_windows(|| fs::remove_file(path)),
+        Ok(_) => {
+            let _step = super::reach::step(path);
+            retry_windows(|| fs::remove_file(path))
+        }
         Err(error) => Err(error),
     };
     match result {
