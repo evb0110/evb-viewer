@@ -399,6 +399,38 @@ pub fn keep_original_beside(
     keep_beside(source, target, cause, None)
 }
 
+/// The metadata and content witness of `source`, read undisturbed before an owed move is recorded.
+fn source_witness(source: &Path) -> io::Result<String> {
+    let Some(fact) = witness::path_fact(source)? else {
+        return Err(io::ErrorKind::NotFound.into());
+    };
+    let Some((content, _)) = witness::read_once(source, witness::content_of_file)? else {
+        return Err(replace::changed());
+    };
+    if witness::path_fact(source)?.as_deref() != Some(fact.as_str()) {
+        return Err(replace::changed());
+    }
+    Ok(format!("{fact} {content}"))
+}
+
+/// Whether `source` still holds `witness` and `kept` is absent in a reachable parent folder.
+fn failed_before_move(source: &Path, kept: &Path, witness: &str) -> bool {
+    let reachable = || {
+        kept.parent()
+            .is_some_and(|dir| !dir.as_os_str().is_empty() && fs::metadata(dir).is_ok())
+    };
+    if !reachable() {
+        return false;
+    }
+    let source_stayed = witness::path_fact(source)
+        .ok()
+        .flatten()
+        .is_some_and(|now| witness::same(Some(&now), Some(witness)));
+    let kept_missing =
+        fs::symlink_metadata(kept).is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+    source_stayed && kept_missing && reachable()
+}
+
 /// Where the list takes nothing, `owe` gets the name before the file does. Without it, or when that fails too,
 /// `source` stays where it is.
 fn keep_beside(
@@ -440,12 +472,15 @@ fn keep_beside(
             lock => lock?,
         };
         let mut owed = None;
-        let from_fact = cause.and_then(|_| witness::path_fact(source).ok().flatten());
+        let mut from_witness = None;
         if let Some(cause) = cause {
             if let Err(error) = kept_notices::expect(target, source, &kept, cause) {
-                let from = from_fact.as_deref().map(|fact| (source, fact));
                 let written = match &mut owe {
-                    Some(owe) => owe(&kept, from, cause, true),
+                    Some(owe) => source_witness(source).and_then(|witness| {
+                        owe(&kept, Some((source, &witness)), cause, true)?;
+                        from_witness = Some(witness);
+                        Ok(())
+                    }),
                     None => Err(error),
                 };
                 if written.is_err() {
@@ -461,9 +496,11 @@ fn keep_beside(
                 Ok(()) => return Ok(kept),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => {
-                    if let Some((owe, cause)) = owe.as_mut().zip(owed) {
-                        let from = from_fact.as_deref().map(|fact| (source, fact));
-                        let _ = owe(&kept, from, cause, false);
+                    if let Some((owe, cause)) = owe.as_mut().zip(owed)
+                        && let Some(witness) = from_witness.as_deref()
+                        && failed_before_move(source, &kept, witness)
+                    {
+                        let _ = owe(&kept, Some((source, witness)), cause, false);
                         kept_notices::left_at(source, &kept);
                     }
                     return Err(error);
@@ -477,10 +514,20 @@ fn keep_beside(
             fsio::remove_on_drive(source)?;
             return Ok(kept);
         }
+        if let Some(witness) = from_witness.as_deref() {
+            let source_stayed = witness::path_fact(source)
+                .ok()
+                .flatten()
+                .is_some_and(|now| witness::same(Some(&now), Some(witness)));
+            if !source_stayed {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+        }
         kept_notices::take_back(target, &kept);
-        if let Some((owe, cause)) = owe.as_mut().zip(owed) {
-            let from = from_fact.as_deref().map(|fact| (source, fact));
-            owe(&kept, from, cause, false)?;
+        if let Some((owe, cause)) = owe.as_mut().zip(owed)
+            && let Some(witness) = from_witness.as_deref()
+        {
+            owe(&kept, Some((source, witness)), cause, false)?;
         }
         get_lost(io::ErrorKind::AlreadyExists.into())?;
     }
@@ -605,7 +652,12 @@ pub fn settle(
     let folder = || match destination.parent() {
         // Windows also reports an unreachable share or drive as "not found". While the folder is away, a
         // missing file says nothing, and a staged save may have moved the original aside.
-        Some(folder) if published.is_some() => fs::metadata(folder).map(drop),
+        Some(folder)
+            if !folder.as_os_str().is_empty()
+                && (published.is_some() || record.is_owed() || record.is_installed()) =>
+        {
+            fs::metadata(folder).map(drop)
+        }
         _ => Ok(()),
     };
     folder()?;
@@ -644,34 +696,45 @@ pub fn settle(
                         Err(error) => Err(error),
                     }
                 };
-                if is_named
-                    && let Some((from_path, from_fact)) = record.kept_from()
-                    && Path::new(from_path).parent() == destination.parent()
-                    && witness::path_fact(Path::new(from_path))?.as_deref() == Some(from_fact)
-                {
-                    let from = Path::new(from_path);
-                    let cause = record.kept_cause();
-                    if fsio::is_proved_same_file(temp, from).unwrap_or(false) {
-                        kept_notices::expect(destination, temp, temp, cause)?;
-                        fsio::remove_on_drive(from)?;
-                        kept_originals.push((temp.to_owned(), cause));
-                    } else {
-                        regular_file(from)?;
-                        regular_file(destination)?;
-                        let kept = keep_beside(from, destination, Some(cause), None)?;
-                        kept_originals.push((kept, cause));
+                if is_named {
+                    if let Some((from_path, from_witness)) = record.kept_from() {
+                        let from = Path::new(from_path);
+                        let cause = record.kept_cause();
+                        if from.parent() == destination.parent()
+                            && witness::same(
+                                witness::path_fact(from)?.as_deref(),
+                                Some(from_witness),
+                            )
+                        {
+                            if fsio::is_proved_same_file(temp, from).unwrap_or(false) {
+                                kept_notices::expect(destination, temp, temp, cause)?;
+                                fsio::remove_on_drive(from)?;
+                                kept_originals.push((temp.to_owned(), cause));
+                            } else {
+                                regular_file(from)?;
+                                regular_file(destination)?;
+                                let kept = keep_beside(from, destination, Some(cause), None)?;
+                                kept_originals.push((kept, cause));
+                            }
+                        } else if let Some(expected_content) = witness::content_fact(from_witness)
+                            && regular_file(temp)?
+                            && witness::same_length(
+                                witness::path_fact(temp)?.as_deref(),
+                                Some(from_witness),
+                            )
+                            && witness::read_once(temp, witness::content_of_file)?
+                                .is_some_and(|(content, _)| content == expected_content)
+                        {
+                            kept_notices::expect(destination, temp, temp, cause)?;
+                            kept_originals.push((temp.to_owned(), cause));
+                        }
                     }
                 } else if regular_file(temp)? {
                     let cause = record.kept_cause();
-                    if is_named {
-                        kept_notices::expect(destination, temp, temp, cause)?;
-                        kept_originals.push((temp.to_owned(), cause));
-                    } else {
-                        // An absent destination is safe too. A directory or other special entry is not.
-                        regular_file(destination)?;
-                        let kept = keep_beside(temp, destination, Some(cause), None)?;
-                        kept_originals.push((kept, cause));
-                    }
+                    // An absent destination is safe too. A directory or other special entry is not.
+                    regular_file(destination)?;
+                    let kept = keep_beside(temp, destination, Some(cause), None)?;
+                    kept_originals.push((kept, cause));
                 }
             }
         } else if ours {

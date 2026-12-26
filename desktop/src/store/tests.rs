@@ -4739,6 +4739,185 @@ fn a_cut_before_an_owed_move_does_not_name_another_file() {
     assert_eq!(told(&profile, &book), [(second, KeptCause::FailedSave)]);
 }
 
+/// A cut before an owed move never announces another program's file at the proposed name even if the hidden
+/// source was removed or changed before recovery.
+#[test]
+fn a_cut_before_an_owed_move_does_not_name_another_file_when_the_source_goes() {
+    for source_removed in [true, false] {
+        let (fixture, profile) = listing("listed-refused-gone");
+        let list = kept_notices::path(&profile);
+        let book = PathBuf::from(resolved(&fixture.file("Book.pdf", ORIGINAL)));
+        let displaced = publication::displaced_path(&book);
+        let mut doc = fixture.open_from(&book);
+        fs::create_dir(&list).unwrap();
+        fs::write(&displaced, EXTERNAL).unwrap();
+        append(&mut doc, EDIT_A);
+        let first = book.with_file_name("Book (original).pdf");
+        let taken = first.clone();
+        hooks::on("kept-listed", move || {
+            fs::write(&taken, EDIT_B)?;
+            Err(io::Error::other(drill::Forced))
+        });
+        assert!(save_fails(&mut doc));
+        hooks::clear();
+        drop(doc);
+
+        if source_removed {
+            fs::remove_file(&displaced).unwrap();
+        } else {
+            fs::write(&displaced, EDIT_A).unwrap();
+        }
+        fs::remove_dir(&list).unwrap();
+        kept_notices::begin(&profile);
+        drop(fixture.reopen());
+        assert_eq!(fs::read(&first).unwrap(), EDIT_B);
+        assert_eq!(told(&profile, &book), [], "source_removed={source_removed}");
+    }
+}
+
+/// If the source witness cannot be read when the list refuses, no unconditional obligation is recorded and the
+/// source stays unmoved.
+#[test]
+fn an_unreadable_source_does_not_leave_an_unconditional_obligation() {
+    let (fixture, profile) = listing("listed-unreadable-source");
+    let list = kept_notices::path(&profile);
+    let book = PathBuf::from(resolved(&fixture.file("Book.pdf", ORIGINAL)));
+    let displaced = publication::displaced_path(&book);
+    let mut doc = fixture.open_from(&book);
+    fs::create_dir(&list).unwrap();
+    fs::write(&displaced, EXTERNAL).unwrap();
+    append(&mut doc, EDIT_A);
+    hooks::on("whole-read", || Err(io::Error::other(drill::Forced)));
+    assert!(save_fails(&mut doc));
+    hooks::clear();
+    assert!(
+        doc.snapshot().unsettled.is_none(),
+        "unreadable source must not leave an owed record: {:?}",
+        doc.snapshot().unsettled
+    );
+    assert_eq!(fs::read(&displaced).unwrap(), EXTERNAL);
+    assert!(!book.with_file_name("Book (original).pdf").exists());
+}
+
+/// An uncertain move error keeps the obligation so recovery still announces the kept version; a failure proven
+/// to be before the move removes the obligation.
+#[test]
+fn an_uncertain_move_error_keeps_the_obligation_until_recovery() {
+    // Uncertain move error: the volume moved the file and still reported an error.
+    {
+        let (fixture, profile) = listing("listed-uncertain-move");
+        let list = kept_notices::path(&profile);
+        let book = PathBuf::from(resolved(&fixture.file("Book.pdf", ORIGINAL)));
+        let displaced = publication::displaced_path(&book);
+        let mut doc = fixture.open_from(&book);
+        fs::create_dir(&list).unwrap();
+        fs::write(&displaced, EXTERNAL).unwrap();
+        append(&mut doc, EDIT_A);
+        let first = book.with_file_name("Book (original).pdf");
+        let (src, dst) = (displaced.clone(), first.clone());
+        #[cfg(windows)]
+        hooks::on("move-write-through", move || {
+            fs::rename(&src, &dst)?;
+            Err(io::Error::other(drill::Forced))
+        });
+        #[cfg(not(windows))]
+        hooks::on("move-linked", move || {
+            let _ = &dst;
+            fs::remove_file(&src)?;
+            Err(io::Error::other(drill::Forced))
+        });
+        assert!(save_fails(&mut doc));
+        hooks::clear();
+        assert_eq!(fs::read(&first).unwrap(), EXTERNAL);
+        assert!(!displaced.exists());
+        drop(doc);
+
+        fs::remove_dir(&list).unwrap();
+        kept_notices::begin(&profile);
+        drop(fixture.reopen());
+        assert_eq!(told(&profile, &book), [(first, KeptCause::FailedSave)]);
+    }
+
+    // Proven pre-move failure: source untouched, kept absent, parent reachable -> obligation cleared.
+    {
+        let (fixture, _profile) = listing("listed-pre-move-fail");
+        let list = kept_notices::path(&_profile);
+        let book = PathBuf::from(resolved(&fixture.file("Book.pdf", ORIGINAL)));
+        let displaced = publication::displaced_path(&book);
+        let mut doc = fixture.open_from(&book);
+        fs::create_dir(&list).unwrap();
+        fs::write(&displaced, EXTERNAL).unwrap();
+        append(&mut doc, EDIT_A);
+        for point in [
+            "move-write-through",
+            "move-hard-link",
+            "move-exclusive-rename",
+            "move-plain-rename",
+        ] {
+            hooks::on(point, || Err(io::Error::other(drill::Forced)));
+        }
+        assert!(save_fails(&mut doc));
+        hooks::clear();
+        assert!(
+            doc.snapshot().unsettled.is_none(),
+            "proven pre-move failure should clear obligation: {:?}",
+            doc.snapshot().unsettled
+        );
+        assert_eq!(fs::read(&displaced).unwrap(), EXTERNAL);
+        assert!(!book.with_file_name("Book (original).pdf").exists());
+    }
+}
+
+/// An owed obligation is not dropped while the destination's parent folder is unreachable.
+#[test]
+fn an_owed_obligation_stays_while_the_parent_folder_is_unreachable() {
+    let (fixture, profile) = listing("listed-parent-away");
+    let list = kept_notices::path(&profile);
+    let sub = fixture.files.join("share");
+    fs::create_dir_all(&sub).unwrap();
+    let book = sub.join("Book.pdf");
+    fs::write(&book, ORIGINAL).unwrap();
+    let book = PathBuf::from(resolved(&book));
+    let displaced = publication::displaced_path(&book);
+    let mut doc = fixture.open_from(&book);
+    fs::create_dir(&list).unwrap();
+    fs::write(&displaced, EXTERNAL).unwrap();
+    append(&mut doc, EDIT_A);
+    hooks::on("kept-listed", || Err(io::Error::other(drill::Forced)));
+    assert!(save_fails(&mut doc));
+    hooks::clear();
+    let mut record = doc.snapshot().unsettled.as_ref().unwrap()[0].clone();
+    record.witness = None;
+    drop(doc);
+
+    let away = fixture.files.join("away");
+    fs::rename(&sub, &away).unwrap();
+    // Even without a publication witness on the owed record, an unreachable parent must fail settle.
+    assert!(
+        publication::settle(&record, None).is_err(),
+        "settle must not accept missing files while parent folder is unreachable"
+    );
+    fs::remove_dir(&list).unwrap();
+    kept_notices::begin(&profile);
+    let reopened = fixture.reopen();
+    assert!(
+        reopened
+            .snapshot()
+            .unsettled
+            .as_ref()
+            .is_some_and(|left| !left.is_empty()),
+        "obligation must stay while parent folder is away"
+    );
+    drop(reopened);
+
+    fs::rename(&away, &sub).unwrap();
+    kept_notices::begin(&profile);
+    drop(fixture.reopen());
+    let first = book.with_file_name("Book (original).pdf");
+    assert_eq!(fs::read(&first).unwrap(), EXTERNAL);
+    assert_eq!(told(&profile, &book), [(first, KeptCause::FailedSave)]);
+}
+
 /// The Save is done although neither the list nor the document's own record takes the version an earlier one left.
 #[test]
 fn a_finished_save_is_not_unsaved_because_an_earlier_version_is_owed() {

@@ -124,11 +124,31 @@ fn record(name: &str) -> Option<Record> {
     any_record(name).filter(|record| record.cause != DISMISSED)
 }
 
-/// The receipt of a copy that another list has without one. It is the same each time that list is taken over.
-fn receipt_of(pdf: &str, kept: &str) -> String {
+/// The receipt of a copy that another list has without one, bound to both paths and its verified version.
+/// It is the same each time that list is taken over while the kept copy holds that version.
+fn receipt_of(pdf: &str, kept: &str, version: &str) -> String {
     use sha2::{Digest as _, Sha256};
-    let hash = Sha256::digest(format!("{pdf}\n{kept}"));
+    let hash = Sha256::digest(format!("{pdf}\n{kept}\n{version}"));
     hash[..8].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The verified content witness of a legacy kept copy on disk, bounded in time so a silent drive never
+/// holds up startup. `None` when the file is missing, unreadable, changing, or does not answer in time.
+fn legacy_version(kept: &Path) -> Option<String> {
+    if reach::is_known_silent(kept) {
+        return None;
+    }
+    let path = kept.to_path_buf();
+    reach::within(kept, reach::BRIEF, move || {
+        if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
+            return None;
+        }
+        witness::read_once(&path, witness::content_of_file)
+            .ok()
+            .flatten()
+            .map(|(content, _)| content)
+    })
+    .flatten()
 }
 
 fn now() -> u64 {
@@ -919,15 +939,24 @@ pub(super) fn merge(
         if copy.held == Held::Plain {
             copy.held = Held::Own;
         }
-        copy.taken = true;
-        copy.receipt = (copy.receipt).or_else(|| Some(receipt_of(&copy.pdf, &copy.kept)));
+        let orig_pdf = copy.pdf.clone();
+        let orig_kept = copy.kept.clone();
         let mut pdf = rename(&copy.pdf);
         copy.kept = rename(&copy.kept);
         if let Some((from, _)) = &mut copy.from {
             *from = rename(from);
         }
+        if copy.receipt.is_some() {
+            copy.taken = true;
+        } else if let Some(version) = legacy_version(Path::new(&copy.kept)) {
+            copy.taken = true;
+            copy.receipt = Some(receipt_of(&orig_pdf, &orig_kept, &version));
+        } else {
+            // Without a verified version, never suppress a possibly newer copy under the same name.
+            copy.taken = false;
+        }
         let wanted = if Path::new(&pdf).is_absolute() {
-            pdf = key_here(&pdf, is_lower(&copy.pdf), &copy.kept);
+            pdf = key_here(&pdf, is_lower(&orig_pdf), &copy.kept);
             Some(Wanted::new(Path::new(&pdf)))
         } else {
             None
@@ -937,22 +966,31 @@ pub(super) fn merge(
     let added: Vec<_> = added.collect();
     change(profile, |notices| {
         for (copy, wanted) in &added {
-            let is_known = notices.iter().any(|(key, kept)| {
-                let record = parts(key, kept).1.and_then(any_record);
-                record.is_some_and(|record| Some(record.receipt) == copy.receipt)
-            });
-            if is_known {
-                continue;
-            }
-            // The same one without a receipt gets the record, so that its end is known too.
-            for known in copies(notices) {
-                let same_pdf = known.pdf == copy.pdf
+            let same_pdf = |known: &Copy| {
+                known.pdf == copy.pdf
                     || wanted
                         .as_ref()
-                        .is_some_and(|wanted| wanted.claim(&known.pdf, &known.kept) == Claim::Sure);
-                if known.receipt.is_none() && known.kept == copy.kept && same_pdf {
-                    remove(notices, &known);
+                        .is_some_and(|wanted| wanted.claim(&known.pdf, &known.kept) == Claim::Sure)
+            };
+            if copy.receipt.is_some() {
+                let is_known = notices.iter().any(|(key, kept)| {
+                    let record = parts(key, kept).1.and_then(any_record);
+                    record.is_some_and(|record| Some(record.receipt) == copy.receipt)
+                });
+                if is_known {
+                    continue;
                 }
+                // The same one without a receipt gets the record, so that its end is known too.
+                for known in copies(notices) {
+                    if known.receipt.is_none() && known.kept == copy.kept && same_pdf(&known) {
+                        remove(notices, &known);
+                    }
+                }
+            } else if copies(notices)
+                .iter()
+                .any(|known| known.kept == copy.kept && same_pdf(known))
+            {
+                continue;
             }
             add(notices, copy.clone());
         }

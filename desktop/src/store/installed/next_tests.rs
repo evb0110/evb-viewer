@@ -1098,6 +1098,48 @@ fn a_notice_dismissed_after_a_cut_import_does_not_come_back() {
     }
 }
 
+/// Dismissing a legacy imported notice suppresses only that verified version: a newer version under the same
+/// name, or an unreadable/missing file whose version cannot be established during the retry, is shown.
+#[test]
+fn a_dismissed_legacy_notice_does_not_hide_a_new_or_unverified_version() {
+    for is_unverified in [false, true] {
+        let pair = Pair::filled();
+        let (book, kept) = (
+            pair.base.join("Told.pdf"),
+            pair.base.join("Told (original).pdf"),
+        );
+        write(&book, b"%PDF-1.7 told");
+        write(&kept, b"%PDF-1.7 before");
+        let entry = json!({ kept_notices::normalize_key(&book): text(&kept) }).to_string();
+        write(&kept_notices::path(&pair.next), entry.as_bytes());
+        let find = || kept_notices::find(&pair.profile, &book);
+        let dismiss = || kept_notices::forget(&pair.profile, &find()[0]).unwrap();
+
+        hooks::on("next-merged", || Err(io::ErrorKind::Interrupted.into()));
+        assert!(pair.run().is_err());
+        hooks::clear();
+        assert_eq!(find().len(), 1);
+        dismiss();
+        assert_eq!(find(), []);
+
+        let away = pair.base.join("away.pdf");
+        if is_unverified {
+            fs::rename(&kept, &away).unwrap();
+        } else {
+            write(&kept, b"%PDF-1.7 newer");
+        }
+        assert!(pair.run().unwrap());
+        if is_unverified {
+            fs::rename(&away, &kept).unwrap();
+        }
+        assert_eq!(
+            find().len(),
+            1,
+            "is_unverified={is_unverified}: dismissed legacy notice must not suppress a new or unverified copy"
+        );
+    }
+}
+
 #[test]
 fn an_interrupted_save_of_a_whiteboard_moves_with_it() {
     let pair = Pair::new();

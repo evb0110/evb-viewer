@@ -38,7 +38,7 @@ const PROTECTION_ENDED: &str = "evbProtectionEnded";
 const INSTALLED: &str = "evbInstalled";
 /// Why the version was kept that a finished Save still has to name.
 const OTHER_PROGRAM: &str = "evbOtherProgram";
-/// Where an owed kept version still was before it got its name, and its metadata fact.
+/// Where an owed kept version still was before it got its name, and its metadata and content witness.
 const KEPT_FROM: &str = "evbKeptFrom";
 
 #[derive(Clone, Copy)]
@@ -221,7 +221,7 @@ impl PendingPublish {
     }
 
     /// The record of a finished Save whose kept version the list of kept originals did not take (`is_owed`).
-    /// `from` names where the version still was before it got the name `kept`, and its metadata fact.
+    /// `from` names where the version still was before it got the name `kept`, and its metadata and content witness.
     pub(super) fn owed(
         destination: String,
         kept: &Path,
