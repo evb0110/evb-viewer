@@ -479,31 +479,25 @@ fn context_workers_throttles_during_memory_dip_and_recovers_to_max_workers() {
 #[cfg(all(test, not(target_family = "wasm")))]
 #[test]
 fn request_max_workers_separates_worker_ceiling_from_live_memory_mb() {
-    let request = Request {
+    let make = |cores, memory_mb, max_workers| Request {
         inputs: Vec::new(),
         scratch: String::new(),
         job: Job::Fingerprint,
-        cores: Some(4),
-        memory_mb: Some(200),
-        max_workers: Some(4),
+        cores,
+        memory_mb,
+        max_workers,
     };
+    let request = make(Some(4), Some(200), Some(4));
     // Worker ceiling follows max_workers (clamped to cores), while memory_mb
     // stays at the live 200 MiB grant so input/cache limits are never enlarged.
     assert_eq!(worker_count(&request), 4);
     assert_eq!(request.memory_mb, Some(200));
 
     // Omitting max_workers falls back to deriving workers from memory_mb.
-    let legacy = Request {
-        max_workers: None,
-        ..request.clone()
-    };
+    let legacy = make(Some(4), Some(200), None);
     assert_eq!(worker_count(&legacy), 1);
 
     // max_workers can never exceed the request's core allocation.
-    let capped = Request {
-        cores: Some(2),
-        max_workers: Some(8),
-        ..request
-    };
+    let capped = make(Some(2), Some(200), Some(8));
     assert_eq!(worker_count(&capped), 2);
 }
