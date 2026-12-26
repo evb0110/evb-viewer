@@ -15,6 +15,7 @@ use crate::{
     field::Field,
     shell::{
         settings::Settings,
+        status::{Message as StatusMessage, Voice},
         theme::{KeyboardControl, Theme},
     },
     ui::{Popover, TooltipExt as _, tokens},
@@ -352,7 +353,9 @@ pub(super) fn render_presets(
                 .text_size(px(tokens::TEXT_SIZE_KICKER))
                 .text_color(theme.text)
                 .when(disabled, |el| {
-                    el.opacity(tokens::OPACITY_DISABLED).cursor_default()
+                    el.opacity(tokens::OPACITY_DISABLED)
+                        .cursor_default()
+                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
                 })
                 .when(!disabled, |el| {
                     el.keyboard_control(theme)
@@ -551,6 +554,7 @@ pub(super) fn render_composer(
             div()
                 .id(("assistant-image", index))
                 .role(A11y::ListItem)
+                .aria_label(SharedString::from(name.clone()))
                 .relative()
                 .size(px(THUMBNAIL_SIZE))
                 .child(
@@ -682,8 +686,7 @@ pub(super) fn render_composer(
                 div()
                     .id("assistant-composer-error")
                     .debug_selector(|| "assistant-composer-error".to_owned())
-                    .role(A11y::Alert)
-                    .aria_label(SharedString::from(error.clone()))
+                    .message(Voice::Alert, error.clone())
                     .flex_none()
                     .max_h(px(f32::from(window.viewport_size().height) * 0.15))
                     .overflow_y_scroll()
@@ -781,6 +784,7 @@ pub(super) fn render_lightbox(
             cx,
             "assistant.expandedImagePreview",
         )))
+        .a11y_synthetic_children(|tree| tree.parent_node().set_modal())
         .absolute()
         .inset_0()
         .occlude()

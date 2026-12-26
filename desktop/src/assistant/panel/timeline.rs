@@ -11,6 +11,7 @@ use crate::{
     shell::{
         catalog::Strings,
         settings::Settings,
+        status::{Message as StatusMessage, Voice},
         theme::{KeyboardControl, Theme},
     },
     ui::{IconButton, tokens},
@@ -175,6 +176,37 @@ struct TimelineState {
     scroll_follow: ScrollFollowState,
     busy: bool,
     timer_task: Option<Task<()>>,
+    /// Session whose finalized assistant replies have already been recorded so
+    /// switching tabs or reopening history never re-announces older answers.
+    announced_session: Option<String>,
+    seen_finalized: HashSet<usize>,
+    /// Latest finalized assistant reply to announce via a polite live region.
+    live_reply: Option<(usize, String)>,
+}
+
+fn spoken_assistant_reply(message: &Message, strings: &Strings) -> Option<String> {
+    if message.role != Role::Assistant || !message.finalized {
+        return None;
+    }
+    let notice_body = message.notice.as_ref().map(|n| n.render(strings));
+    let body = notice_body.as_deref().unwrap_or(&message.text).trim();
+    let images = message.images.join(", ");
+    if body.is_empty() && images.is_empty() {
+        return None;
+    }
+    let role_label = strings.text("assistant.roleAssistant");
+    let mut label = if body.is_empty() {
+        role_label.to_owned()
+    } else {
+        format!("{role_label}: {body}")
+    };
+    if !images.is_empty() {
+        label = format!(
+            "{label} · {}: {images}",
+            strings.text("assistant.imageAttachments")
+        );
+    }
+    Some(label)
 }
 
 #[derive(Debug, PartialEq)]
@@ -416,17 +448,26 @@ fn render_working_status(
         || working_status_text(status, elapsed_secs, strings),
         |retry| retry_text(retry, strings),
     );
+    // Elapsed ticks stay quiet so screen readers are not interrupted every second;
+    // stopping and retry states use a distinct live id so Linux AT-SPI announces them.
+    let live = retry.is_some() || matches!(status, Status::Stopping);
     let mut row = div()
-        .id("assistant-status")
+        .id(if live {
+            "assistant-status-live"
+        } else {
+            "assistant-status"
+        })
         .debug_selector(|| "assistant-status".to_owned())
-        .role(A11y::Status)
-        .aria_label(SharedString::from(spoken.clone()))
+        .message(
+            if live { Voice::Status } else { Voice::Quiet },
+            spoken.clone(),
+        )
         .flex()
         .items_center()
         .py(px(tokens::SPACE_LG))
         .text_size(px(tokens::TEXT_SIZE_KICKER))
         .text_color(theme.muted);
-    if retry.is_some() || matches!(status, Status::Stopping) {
+    if live {
         row = row.child(spoken);
     } else {
         let template = strings.text("assistant.workingFor");
@@ -541,6 +582,44 @@ pub(super) fn render_timeline(
         scroll.scroll_to_bottom();
     }
 
+    let live_reply = {
+        let finalized_now: Vec<(usize, Option<String>)> = conversation_key
+            .and_then(|key| {
+                cx.global::<Assistant>()
+                    .chats
+                    .as_ref()
+                    .and_then(|chats| chats.get(key))
+            })
+            .map(|c| {
+                c.messages
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| m.role == Role::Assistant && m.finalized)
+                    .map(|(idx, m)| (idx, spoken_assistant_reply(m, strings)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        timeline_state.update(cx, |state, _| {
+            if state.announced_session != session_key {
+                state.announced_session = session_key.clone();
+                state.seen_finalized.clear();
+                state.live_reply = None;
+                for (idx, _) in finalized_now {
+                    state.seen_finalized.insert(idx);
+                }
+            } else {
+                for (idx, spoken) in finalized_now {
+                    if state.seen_finalized.insert(idx)
+                        && let Some(reply) = spoken
+                    {
+                        state.live_reply = Some((idx, reply));
+                    }
+                }
+            }
+            state.live_reply.clone()
+        })
+    };
+
     let conversation = conversation_key.and_then(|key| {
         cx.global::<Assistant>()
             .chats
@@ -556,6 +635,7 @@ pub(super) fn render_timeline(
         scroll,
         panel_copied,
         presets,
+        live_reply,
         &timeline_state,
         strings,
         theme,
@@ -573,6 +653,7 @@ fn render_timeline_contents(
     scroll: &ScrollHandle,
     panel_copied: Option<CopiedTarget>,
     presets: Option<AnyElement>,
+    live_reply: Option<(usize, String)>,
     timeline_state: &Entity<TimelineState>,
     strings: &Strings,
     theme: Theme,
@@ -746,8 +827,6 @@ fn render_timeline_contents(
                                 div()
                                     .id(("assistant-error", index))
                                     .debug_selector(move || format!("assistant-error-{index}"))
-                                    .role(A11y::Alert)
-                                    .aria_label(SharedString::from(rendered.clone()))
                                     .mb(px(tokens::SPACE_12XL))
                                     .px(px(tokens::SPACE_9XL))
                                     .py(px(tokens::SPACE_3XL))
@@ -773,6 +852,8 @@ fn render_timeline_contents(
                                             )
                                             .child(
                                                 div()
+                                                    .id(("assistant-error-text", index))
+                                                    .message(Voice::Alert, rendered.clone())
                                                     .flex_1()
                                                     .min_w_0()
                                                     .text_size(px(tokens::TEXT_SIZE_BODY_SM))
@@ -875,8 +956,7 @@ fn render_timeline_contents(
                                 div()
                                     .id(("assistant-notice", index))
                                     .debug_selector(move || format!("assistant-notice-{index}"))
-                                    .role(A11y::Status)
-                                    .aria_label(SharedString::from(rendered.clone()))
+                                    .message(Voice::Status, rendered.clone())
                                     .py(px(tokens::SPACE_3XL))
                                     .text_color(theme.muted)
                                     .text_size(px(tokens::TEXT_SIZE_KICKER))
@@ -1159,6 +1239,34 @@ fn render_timeline_contents(
             )
     });
 
+    let live_working_turn = conversation.and_then(|c| {
+        (c.busy() && !matches!(c.status, Status::Stopping) && c.retry.is_none())
+            .then(|| c.active_turn())
+            .flatten()
+    });
+    let live_reply_el = live_reply.map(|(idx, reply)| {
+        div()
+            .id(("assistant-reply-status", idx))
+            .absolute()
+            .top_0()
+            .left_0()
+            .size(px(1.))
+            .overflow_hidden()
+            .opacity(0.0)
+            .message(Voice::Status, reply)
+    });
+    let live_turn_el = live_working_turn.map(|turn| {
+        div()
+            .id(("assistant-turn-started", turn))
+            .absolute()
+            .top_0()
+            .left_0()
+            .size(px(1.))
+            .overflow_hidden()
+            .opacity(0.0)
+            .message(Voice::Status, strings.text("assistant.working").to_owned())
+    });
+
     crate::ui::vertical_scrollbar(
         div()
             .relative()
@@ -1168,6 +1276,8 @@ fn render_timeline_contents(
             .flex()
             .flex_col()
             .child(viewport)
+            .children(live_reply_el)
+            .children(live_turn_el)
             .children(scroll_to_end_pill),
         scroll,
     )
@@ -1930,5 +2040,156 @@ mod tests {
                 window.painted_quads().len()
             );
         });
+    }
+
+    #[gpui::test]
+    fn finalized_assistant_answers_and_alerts_speak_through_status_helper(cx: &mut TestAppContext) {
+        let owner = DocumentTab {
+            tab: "tab-spoken-answers".into(),
+            document: Some(11),
+        };
+        let (key, _dir) = cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            runtime::install_with(None, false, Vec::new(), cx);
+            super::super::ensure(&owner, cx);
+            install_test_chat(
+                &owner,
+                vec![
+                    test_message(Role::User, "Earlier question", None),
+                    test_message(Role::Assistant, "Earlier finalized history.", None),
+                ],
+                Vec::new(),
+                cx,
+            )
+        });
+        let harness_owner = owner.clone();
+        let key_ref = key.clone();
+        let handle = cx.open_window(size(px(380.), px(440.)), move |_, _| TimelineHarness {
+            owner: harness_owner,
+            key: key_ref,
+            scroll: ScrollHandle::new(),
+            force_released: false,
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.simulate_accessibility_activation();
+        let draw_nodes = |visual: &mut VisualTestContext| {
+            visual.refresh().unwrap();
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                crate::ui::a11y_nodes(window)
+            })
+        };
+
+        // 1. Initial render with existing history must NOT re-announce older replies.
+        let nodes = draw_nodes(&mut visual);
+        assert!(
+            !nodes.values().any(|n| {
+                n["aria"]["role"] == "Status"
+                    && n["aria"]["value"]
+                        .as_str()
+                        .is_some_and(|v| v.contains("Earlier finalized history."))
+            }),
+            "existing history must not re-announce on initial render: {nodes:?}"
+        );
+
+        // 2. While streaming an unfinalized reply, no reply status is emitted yet,
+        //    and the turn starts with a one-shot Working status while elapsed ticks stay quiet.
+        visual.update(|_, cx| {
+            let chat = cx
+                .global_mut::<Assistant>()
+                .chats
+                .as_mut()
+                .unwrap()
+                .open_for_test(&key, Driver::Codex);
+            chat.status = Status::Streaming;
+            chat.turn_started_at = Some(std::time::Instant::now());
+            chat.messages
+                .push(test_message(Role::User, "Summarize page 3", None));
+            chat.messages.push(Message::streaming(
+                Some("item-1".into()),
+                "Partial stream".into(),
+                false,
+                Some(2),
+            ));
+            cx.refresh_windows();
+        });
+        let nodes = draw_nodes(&mut visual);
+        assert!(
+            !nodes.values().any(|n| {
+                n["aria"]["role"] == "Status"
+                    && n["aria"]["value"]
+                        .as_str()
+                        .is_some_and(|v| v.contains("Partial stream"))
+            }),
+            "streaming deltas must not announce before finalizing: {nodes:?}"
+        );
+
+        // 3. Once the answer finalizes, a Status live region exposes both label and value.
+        visual.update(|_, cx| {
+            let chat = cx
+                .global_mut::<Assistant>()
+                .chats
+                .as_mut()
+                .unwrap()
+                .open_for_test(&key, Driver::Codex);
+            chat.status = Status::Idle;
+            let last = chat.messages.last_mut().unwrap();
+            last.append_delta(" completed.");
+            last.finalize();
+            // Also include an error card (with action button) and a neutral notice.
+            chat.messages.push(test_message(
+                Role::Notice,
+                "Fresh context",
+                Some(Notice::new(
+                    "dialogs.agentAssistant.freshContext",
+                    &[("provider", "Codex")],
+                )),
+            ));
+            chat.messages.push(test_message(
+                Role::Notice,
+                "Provider unavailable",
+                Some(Notice::new(
+                    "dialogs.agentAssistant.instanceUnavailable",
+                    &[("provider", "Codex")],
+                )),
+            ));
+            cx.refresh_windows();
+        });
+        let nodes = draw_nodes(&mut visual);
+        let has_spoken = |role: &str, needle: &str| {
+            nodes.values().any(|n| {
+                let aria = &n["aria"];
+                aria["role"] == role
+                    && aria["label"].as_str().is_some_and(|s| s.contains(needle))
+                    && aria["value"].as_str() == aria["label"].as_str()
+            })
+        };
+        assert!(
+            has_spoken("Status", "Partial stream completed."),
+            "finalized assistant answer must expose Status label+value: {nodes:?}"
+        );
+        assert!(
+            has_spoken("Status", "Codex"),
+            "neutral assistant notice must expose Status label+value: {nodes:?}"
+        );
+        assert!(
+            has_spoken("Alert", "Codex"),
+            "assistant error must expose Alert label+value: {nodes:?}"
+        );
+        // Error alert must be on a text-only node, never a container holding buttons.
+        for node in nodes.values() {
+            if node["aria"]["role"] == "Alert" {
+                let kids = node
+                    .get("children")
+                    .and_then(serde_json::Value::as_array)
+                    .map_or(0, Vec::len);
+                assert_eq!(
+                    kids, 0,
+                    "Alert node must not wrap interactive buttons: {node:?}"
+                );
+            }
+        }
     }
 }

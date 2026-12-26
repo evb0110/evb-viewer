@@ -5109,6 +5109,10 @@ impl Render for Viewer {
             None::<(u64, f32, Layer, crate::pilot_edit::NoteEdits)>,
         ));
         let links = Rc::new(Cell::new(Vec::new()));
+        let text_runs = Rc::new(std::cell::OnceCell::<(
+            u64,
+            Vec<crate::selection::layer::PublishedRun>,
+        )>::new());
         let reading = self.document.is_some() && scan.is_none();
         // A conversion's dialog holds the focus while it covers the view.
         let conversion = self.conversion_dialog(cx);
@@ -5117,7 +5121,39 @@ impl Render for Viewer {
             .role(Role::Document)
             .aria_label(pages)
             .when(reading && conversion.is_none(), |area| {
-                area.track_focus(&self.focus)
+                let text_runs = text_runs.clone();
+                let entity = entity.clone();
+                area.track_focus(&self.focus).on_a11y_action(
+                    accesskit::Action::SetTextSelection,
+                    move |data, window, cx| {
+                        let Some(accesskit::ActionData::SetTextSelection(selection)) = data else {
+                            return;
+                        };
+                        let Some((doc_id, runs)) = text_runs.get() else {
+                            return;
+                        };
+                        let Some((anchor, focus)) =
+                            crate::selection::layer::resolve_text_selection(runs, selection)
+                        else {
+                            return;
+                        };
+                        entity.update(cx, |viewer, cx| {
+                            if viewer.scan_open() {
+                                return;
+                            }
+                            let Some(doc) = &mut viewer.document else {
+                                return;
+                            };
+                            if doc.id != *doc_id {
+                                return;
+                            }
+                            if doc.text.select_accessible(anchor, focus) {
+                                window.focus(&viewer.focus, cx);
+                                cx.notify();
+                            }
+                        });
+                    },
+                )
             })
             .capture_any_mouse_down(cx.listener(|viewer, _, window, cx| {
                 if viewer.review_open() {
@@ -5127,15 +5163,26 @@ impl Render for Viewer {
             .a11y_synthetic_children({
                 let accessible = accessible.clone();
                 let links = links.clone();
-                let note_label = cx
-                    .global::<Settings>()
-                    .active
-                    .strings
-                    .text("annotations.text")
-                    .to_owned();
+                let text_runs = text_runs.clone();
+                let strings = &cx.global::<Settings>().active.strings;
+                let note_label = strings.text("annotations.text").to_owned();
+                let page_label = strings.text("searchResults.page").to_owned();
+                let no_text_label = strings.text("common.pageNoText").to_owned();
                 move |builder| {
                     if let Some((id, scale, text, note)) = accessible.take() {
-                        links.set(text.accessible(id, scale, note, &note_label, builder));
+                        let emitted = text.accessible(
+                            id,
+                            scale,
+                            note,
+                            crate::selection::layer::AccessibleLabels {
+                                note: &note_label,
+                                page: &page_label,
+                                no_text: &no_text_label,
+                            },
+                            builder,
+                        );
+                        links.set(emitted.actions);
+                        let _ = text_runs.set((id, emitted.runs));
                     }
                 }
             })

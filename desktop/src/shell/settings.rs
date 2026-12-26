@@ -58,6 +58,45 @@ fn auto_scale(display: f32) -> f32 {
     (1.0 + (1.0 / display - 1.0) * 0.4).clamp(0.85, 1.0)
 }
 
+/// Keeps the OS text scale factor within a range the chrome can lay out without clipping.
+fn normalize_text_scale(factor: f32) -> f32 {
+    if !factor.is_finite() || factor <= 1.0 {
+        1.0
+    } else {
+        factor.clamp(1.0, 1.5)
+    }
+}
+
+#[cfg(windows)]
+fn windows_text_scale() -> Option<f32> {
+    use windows_sys::Win32::{
+        Foundation::ERROR_SUCCESS,
+        System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
+    };
+    let subkey: Vec<u16> = "Software\\Microsoft\\Accessibility\0"
+        .encode_utf16()
+        .collect();
+    let value: Vec<u16> = "TextScaleFactor\0".encode_utf16().collect();
+    let mut percent = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: `subkey` and `value` are NUL-terminated UTF-16 strings; `percent` holds `size` bytes.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&raw mut percent).cast(),
+            &raw mut size,
+        )
+    };
+    if status != ERROR_SUCCESS || !(100..=225).contains(&percent) {
+        return None;
+    }
+    Some(percent as f32 / 100.0)
+}
+
 pub const ZOOMS: &[&str] = &["fit-width", "fit-height", "100", "125", "150"];
 
 /// `defaultViewMode` (`packages/contracts/settings.ts`, handoff 4 for B3).
@@ -599,6 +638,9 @@ pub struct Preferences {
     /// The display scale of the window being drawn or handling input; `follow_display` sets it.
     /// Windows draw one at a time, so each gets the size for its own display.
     display_scale: std::cell::Cell<f32>,
+    /// The system text scale factor (Linux XDG portal `text-scaling-factor`, Windows
+    /// `TextScaleFactor`), applied when UI scale is set to Automatic.
+    text_scale: std::cell::Cell<f32>,
     #[cfg(test)]
     scale_override: Option<f32>,
 }
@@ -717,6 +759,7 @@ impl Preferences {
                 .unwrap_or(0),
             follows_display: cfg!(all(windows, not(test))),
             display_scale: std::cell::Cell::new(1.0),
+            text_scale: std::cell::Cell::new(1.0),
             #[cfg(test)]
             scale_override: None,
         }
@@ -728,7 +771,14 @@ impl Preferences {
             return scale;
         }
         match SCALES[self.scale] {
-            ("auto", ..) if self.follows_display => auto_scale(self.display_scale.get()),
+            ("auto", ..) => {
+                let base = if self.follows_display {
+                    auto_scale(self.display_scale.get())
+                } else {
+                    1.0
+                };
+                base * self.text_scale.get()
+            }
             (_, _, scale) => scale,
         }
     }
@@ -737,6 +787,11 @@ impl Preferences {
     #[cfg(test)]
     pub fn follow_display_for_test(&mut self) {
         self.follows_display = true;
+    }
+
+    #[cfg(test)]
+    pub fn set_text_scale_for_test(&self, factor: f32) {
+        self.text_scale.set(normalize_text_scale(factor));
     }
 
     #[cfg(test)]
@@ -1110,6 +1165,7 @@ impl Settings {
         let shown = &cx.global::<Self>().active;
         reloaded.active.follows_display = shown.follows_display;
         reloaded.active.display_scale = shown.display_scale.clone();
+        reloaded.active.text_scale = shown.text_scale.clone();
         reloaded.usage_consent = cx.global::<Self>().usage_consent.clone();
         let ok = reloaded.error.is_none();
         let language_changed = reloaded.active.strings.language != prev_language;
@@ -1193,6 +1249,27 @@ impl Settings {
     pub fn follow_display(window: &gpui::Window, cx: &App) {
         let active = &cx.global::<Self>().active;
         active.display_scale.set(window.scale_factor());
+    }
+
+    /// Follows the OS text-size preference (GPUI's `text_scale_factor` on Linux/macOS and
+    /// `HKCU\Software\Microsoft\Accessibility\TextScaleFactor` on Windows). Returns `true` when the
+    /// active scale changed.
+    pub fn follow_text_scale(cx: &App) -> bool {
+        if cfg!(test) {
+            return false;
+        }
+        let platform = cx.text_scale_factor();
+        #[cfg(windows)]
+        let raw = if (platform - 1.0).abs() > f32::EPSILON {
+            platform
+        } else {
+            windows_text_scale().unwrap_or(platform)
+        };
+        #[cfg(not(windows))]
+        let raw = platform;
+        let next = normalize_text_scale(raw);
+        let active = &cx.global::<Self>().active;
+        (active.text_scale.replace(next) - next).abs() > f32::EPSILON
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2604,5 +2681,40 @@ mod tests {
         assert!(present.writable);
         assert!(present.active.dark);
         assert_eq!(fs::read(&stray_journal).unwrap(), b"{stray");
+    }
+
+    #[gpui::test]
+    fn automatic_scale_follows_system_text_size_and_preserves_it_across_reload(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let loaded = Settings::load(Some(dir.path()));
+        assert_eq!(loaded.active.scale_id(), "auto");
+        assert_eq!(loaded.active.scale(), 1.0);
+
+        // Larger system text scales Automatic mode cleanly up to 1.5x and ignores invalid/sub-1 values.
+        loaded.active.set_text_scale_for_test(1.25);
+        assert!((loaded.active.scale() - 1.25).abs() < 1e-6);
+        loaded.active.set_text_scale_for_test(2.25);
+        assert!((loaded.active.scale() - 1.5).abs() < 1e-6);
+        loaded.active.set_text_scale_for_test(f32::NAN);
+        assert_eq!(loaded.active.scale(), 1.0);
+        loaded.active.set_text_scale_for_test(0.75);
+        assert_eq!(loaded.active.scale(), 1.0);
+        loaded.active.set_text_scale_for_test(1.25);
+
+        cx.update(|cx| {
+            cx.set_global(loaded);
+            Settings::reload(cx);
+            assert!(
+                (cx.global::<Settings>().active.scale() - 1.25).abs() < 1e-6,
+                "reload must keep the active OS text scale"
+            );
+            // Explicit user UI scale presets stay exact.
+            Settings::set_preference(PreferenceEdit::UiScale(1), cx); // compact (0.9)
+            assert!((cx.global::<Settings>().active.scale() - 0.9).abs() < 1e-6);
+            Settings::set_preference(PreferenceEdit::UiScale(0), cx); // back to auto
+            assert!((cx.global::<Settings>().active.scale() - 1.25).abs() < 1e-6);
+        });
     }
 }

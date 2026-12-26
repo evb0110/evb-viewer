@@ -15,6 +15,7 @@ pub(in crate::selection) mod structure;
 
 pub(crate) use link::LinkTarget;
 use link::Target;
+pub use reading::{PublishedRun, resolve_text_selection};
 
 use super::{Inventory, Selection, Stop, copy::CopyRequest, geometry::Run};
 use crate::pilot_edit::{Note, NoteEdits};
@@ -1431,50 +1432,104 @@ impl Layer {
             paint_at(window, page.placement, quads, color);
         }
     }
+}
 
-    /// As in M03, supply real descendants for the platform accessibility
-    /// interfaces. Node IDs stay stable through zoom and view rotation.
-    /// Each page's annotations follow its text.
-    /// Returns each link and annotation node with what it opens.
+/// Text labels used when publishing pages into the accessibility tree.
+#[derive(Clone, Copy, Debug)]
+pub struct AccessibleLabels<'a> {
+    /// Localized label for a saved sticky note (`annotations.text`).
+    pub note: &'a str,
+    /// Localized page boundary template containing `{page}` (`searchResults.page`).
+    pub page: &'a str,
+    /// Localized message for a settled page without readable text (`common.pageNoText`).
+    pub no_text: &'a str,
+}
+
+/// Interactive targets and text runs published in one accessibility frame.
+#[derive(Default)]
+pub struct Accessible {
+    pub actions: Vec<PageAction>,
+    pub runs: Vec<PublishedRun>,
+}
+
+/// Applies a screen-reader `Action::SetTextSelection` onto the current selection layer.
+impl Layer {
+    pub fn select_accessible(&mut self, anchor: (usize, usize), focus: (usize, usize)) -> bool {
+        let (anchor_ceil, focus_ceil) = match anchor.cmp(&focus) {
+            std::cmp::Ordering::Less => (false, true),
+            std::cmp::Ordering::Greater => (true, false),
+            std::cmp::Ordering::Equal => (false, false),
+        };
+        let Some(anchor_offset) = self
+            .resident(anchor.0)
+            .and_then(|text| text.utf16_near_byte(anchor.1, anchor_ceil))
+        else {
+            return false;
+        };
+        let Some(focus_offset) = self
+            .resident(focus.0)
+            .and_then(|text| text.utf16_near_byte(focus.1, focus_ceil))
+        else {
+            return false;
+        };
+        let anchor_end = End {
+            page: anchor.0,
+            offset: anchor_offset,
+        };
+        let focus_end = End {
+            page: focus.0,
+            offset: focus_offset,
+        };
+        self.end();
+        self.set_focus(anchor_end, focus_end);
+        true
+    }
+}
+
+impl Layer {
+    /// Publishes every placed page's text, links, notes, and page boundaries
+    /// into the document's accessibility subtree.
     pub fn accessible(
         &self,
         document: u64,
         scale: f32,
         edits: NoteEdits,
-        note_label: &str,
+        labels: AccessibleLabels<'_>,
         builder: &mut A11ySubtreeBuilder,
-    ) -> Vec<PageAction> {
+    ) -> Accessible {
         let mut actions = Vec::new();
+        let mut runs = Vec::new();
         let mut selection = self.reading_selection();
         let device = |px: Pixels| f64::from(f32::from(px) * scale);
-        // Only snapshot and rewrite parent children when a placed page emits a
-        // nested tagged tree, keeping untagged documents at zero extra work.
-        let has_tagged = self.pages.values().any(|page| page.tagged_plan.is_some());
-        let mut top_children = has_tagged.then(|| builder.parent_node().children().to_vec());
+        // Wrap each placed page in a Region node so screen readers hear page
+        // boundaries while Document text ranges still flow continuously across pages.
+        let mut top_children = builder.parent_node().children().to_vec();
         let mut focused = None;
         for (&number, page) in &self.pages {
+            let b = page.placement.bounds;
+            let page_rect = accesskit::Rect {
+                x0: device(b.left()),
+                y0: device(b.top()),
+                x1: device(b.right()),
+                y1: device(b.bottom()),
+            };
+            let mut page_children = Vec::new();
             'text: {
-                let b = page.placement.bounds;
-                let page_rect = accesskit::Rect {
-                    x0: device(b.left()),
-                    y0: device(b.top()),
-                    x1: device(b.right()),
-                    y1: device(b.bottom()),
-                };
+                let mut tagged_has_content = false;
                 if let Some(plan) = &page.tagged_plan {
-                    if let Some(top) = &mut top_children {
-                        plan.emit(
-                            document,
-                            number,
-                            page.placement,
-                            scale,
-                            page_rect,
-                            builder,
-                            &mut selection,
-                            &mut actions,
-                            top,
-                        );
-                    }
+                    plan.emit(
+                        document,
+                        number,
+                        page.placement,
+                        scale,
+                        page_rect,
+                        builder,
+                        &mut selection,
+                        &mut actions,
+                        &mut runs,
+                        &mut page_children,
+                    );
+                    tagged_has_content = plan.has_meaningful_content();
                     // Tags that name no text on this page, as after OCR of a tagged scan, leave
                     // its text to be read as that of a page without tags.
                     if plan.speaks() {
@@ -1508,16 +1563,33 @@ impl Layer {
                             node.set_next_on_line(builder.synthetic_node_id(id_at(*next)));
                             previous = Some(id);
                         }
+                        let published = reading::PublishedRun::from_untagged(
+                            number,
+                            id,
+                            start,
+                            node.character_lengths(),
+                        );
                         let mut mapped = selection;
                         if let Some(range) = &mut mapped {
                             range.run(number, id, start, node.character_lengths());
                         }
                         if builder.push_child(id, node) {
                             selection = mapped;
-                            if let Some(top) = &mut top_children {
-                                top.push(id);
-                            }
+                            runs.push(published);
+                            page_children.push(id);
                         }
+                    }
+                } else if !tagged_has_content
+                    && !labels.no_text.is_empty()
+                    && (self.djvu_turns.is_some() || page.structure.is_some())
+                {
+                    let id = builder.synthetic_node_id((document, number, "empty"));
+                    let mut node = accesskit::Node::new(Role::Label);
+                    node.set_label(labels.no_text);
+                    node.set_value(labels.no_text);
+                    node.set_bounds(page_rect);
+                    if builder.push_child(id, node) {
+                        page_children.push(id);
                     }
                 }
                 // Untagged links still open their page.
@@ -1544,10 +1616,8 @@ impl Layer {
                         node.set_bounds(rect);
                     }
                     actions.push((id, Press::Link(key)));
-                    if builder.push_child(id, node)
-                        && let Some(top) = &mut top_children
-                    {
-                        top.push(id);
+                    if builder.push_child(id, node) {
+                        page_children.push(id);
                     }
                 }
             }
@@ -1561,7 +1631,7 @@ impl Layer {
                 let id =
                     builder.synthetic_node_id((document, "note", note.page, note.name.clone()));
                 let mut node = accesskit::Node::new(Role::Note);
-                node.set_label(note_label);
+                node.set_label(labels.note);
                 // AT-SPI exposes a Note as a comment without the Text interface.
                 // Its description is readable independently of the page text.
                 node.set_description(note.text.clone());
@@ -1571,10 +1641,8 @@ impl Layer {
                     page.placement.matrix,
                     scale,
                 ));
-                if builder.push_child(id, node)
-                    && let Some(top) = &mut top_children
-                {
-                    top.push(id);
+                if builder.push_child(id, node) {
+                    page_children.push(id);
                 }
             }
             for remark in edits.remarks.iter().filter(|remark| remark.page == number) {
@@ -1592,9 +1660,7 @@ impl Layer {
                     node.add_action(accesskit::Action::Focus);
                 }
                 if builder.push_child(id, node) {
-                    if let Some(top) = &mut top_children {
-                        top.push(id);
-                    }
+                    page_children.push(id);
                     if remark.focused {
                         focused = Some(id);
                     }
@@ -1604,6 +1670,16 @@ impl Layer {
                     };
                     actions.push((id, press));
                 }
+            }
+            let page_id = builder.synthetic_node_id((document, number, "page"));
+            let mut page_node = accesskit::Node::new(Role::Region);
+            page_node.set_label(labels.page.replace("{page}", &number.to_string()));
+            page_node.set_bounds(page_rect);
+            if !page_children.is_empty() {
+                page_node.set_children(page_children);
+            }
+            if builder.push_child(page_id, page_node) {
+                top_children.push(page_id);
             }
         }
         let focused = actions
@@ -1617,10 +1693,8 @@ impl Layer {
         if let Some(selection) = selection.and_then(reading::Reading::finish) {
             builder.parent_node().set_text_selection(selection);
         }
-        if let Some(top) = top_children {
-            builder.parent_node().set_children(top);
-        }
-        actions
+        builder.parent_node().set_children(top_children);
+        Accessible { actions, runs }
     }
 }
 

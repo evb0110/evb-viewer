@@ -18,6 +18,7 @@ use crate::{
     },
     shell::{
         settings::Settings,
+        status::{Message as StatusMessage, Voice},
         theme::{KeyboardControl, Theme},
     },
     ui::{self, Popover, PopoverAlign, PopoverSide, TooltipExt as _, popover, tokens},
@@ -1072,7 +1073,11 @@ fn render_picker_content(
                                     })
                             })
                             .when(!has_models, |el| {
-                                el.opacity(tokens::OPACITY_DISABLED).cursor_default()
+                                el.opacity(tokens::OPACITY_DISABLED)
+                                    .cursor_default()
+                                    .a11y_synthetic_children(|tree| {
+                                        tree.parent_node().set_disabled()
+                                    })
                             })
                             .size(px(36.0))
                             .flex()
@@ -1513,10 +1518,11 @@ fn render_picker_content(
                     && snapshot.tab != FAVORITES_TAB
                     && runtime::checking_indicator_shown(cx) =>
             {
+                let checking_text = text(cx, "assistant.statusChecking");
                 list_box = list_box.child(
                     div()
                         .id("assistant-picker-checking")
-                        .role(A11y::Status)
+                        .message(Voice::Status, checking_text.clone())
                         .flex()
                         .items_center()
                         .gap(px(tokens::SPACE_LG))
@@ -1528,7 +1534,7 @@ fn render_picker_content(
                             px(tokens::ICON_SIZE_XS),
                             theme.muted,
                         ))
-                        .child(text(cx, "assistant.statusChecking")),
+                        .child(checking_text),
                 );
             }
             Some(Catalog::Failed(why))
@@ -1536,10 +1542,10 @@ fn render_picker_content(
             {
                 let retry_inst = active_tab_inst.cloned();
                 let retry_label = text(cx, "assistant.turnRetry");
+                let err_text = format!("{} · {why}", text(cx, "assistant.statusUnavailable"));
                 list_box = list_box.child(
                     div()
                         .id("assistant-picker-error")
-                        .role(A11y::Alert)
                         .flex()
                         .flex_col()
                         .gap(px(tokens::SPACE_LG))
@@ -1565,14 +1571,13 @@ fn render_picker_content(
                                 )
                                 .child(
                                     div()
+                                        .id("assistant-picker-error-text")
+                                        .message(Voice::Alert, err_text.clone())
                                         .flex_1()
                                         .min_w_0()
                                         .whitespace_normal()
                                         .text_color(theme.text)
-                                        .child(format!(
-                                            "{} · {why}",
-                                            text(cx, "assistant.statusUnavailable")
-                                        )),
+                                        .child(err_text),
                                 ),
                         )
                         .when_some(retry_inst, |el, inst| {

@@ -847,6 +847,24 @@ impl TaggedPlan {
         self.nodes.iter().any(text)
     }
 
+    /// Whether the tags provide any spoken text, alternate text, description, or link.
+    pub(super) fn has_meaningful_content(&self) -> bool {
+        self.nodes.iter().any(|node| {
+            node.value
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty())
+                || node
+                    .label
+                    .as_deref()
+                    .is_some_and(|text| !text.trim().is_empty())
+                || node
+                    .description
+                    .as_deref()
+                    .is_some_and(|text| !text.trim().is_empty())
+                || node.link_action.is_some()
+        })
+    }
+
     /// Emits this page's nested accessibility subtree into `builder`, appending
     /// only its top-level node IDs into `top_children`.
     #[allow(clippy::too_many_arguments)]
@@ -860,6 +878,7 @@ impl TaggedPlan {
         builder: &mut A11ySubtreeBuilder,
         selection: &mut Option<reading::Reading>,
         actions: &mut Vec<PageAction>,
+        runs: &mut Vec<reading::PublishedRun>,
         top_children: &mut Vec<accesskit::NodeId>,
     ) {
         if self.roots.is_empty() {
@@ -932,10 +951,19 @@ impl TaggedPlan {
 
             if builder.push_child(id, node)
                 && planned.role == Role::TextRun
-                && let Some(sel) = selection.as_mut()
                 && let Some(value) = planned.value.as_deref()
             {
-                sel.marked_spans(page_number, id, value, &planned.selection_spans);
+                if let Some(sel) = selection.as_mut() {
+                    sel.marked_spans(page_number, id, value, &planned.selection_spans);
+                }
+                if let Some(published) = reading::PublishedRun::from_marked(
+                    page_number,
+                    id,
+                    value,
+                    &planned.selection_spans,
+                ) {
+                    runs.push(published);
+                }
             }
         }
 

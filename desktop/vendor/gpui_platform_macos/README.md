@@ -78,7 +78,13 @@ window's screen, again when the window or the screens change.
 **Help search field (EVB Viewer).** `set_system_menus` names the Help menu to AppKit in every
 language, beside the Window menu.
 
+**High-contrast appearances ([GPUI #818](https://github.com/zed-industries/gpui/pull/818)).**
+`src/window_appearance.rs` maps the four `NSAppearanceNameAccessibilityHighContrast*`
+appearances (Aqua, DarkAqua, VibrantLight, VibrantDark) to their light/dark/vibrant
+`WindowAppearance` variants instead of falling back to `Light` when macOS Increase Contrast is
+on. `window_appearance::tests::high_contrast_appearances_keep_light_or_dark_mode` covers it.
+
 Run the vendored tests from `desktop/` with
-`cargo test --locked -p evb-desktop -p gpui_platform_macos --lib -- termination_tests save_panel_tests`.
+`cargo test --locked -p evb-desktop -p gpui_platform_macos --lib -- termination_tests save_panel_tests window_appearance`.
 Remove each patch, and the local notice entry with the last one, when the
 pinned release contains it.

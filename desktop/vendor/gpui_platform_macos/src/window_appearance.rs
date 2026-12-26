@@ -1,36 +1,85 @@
-use crate::NSStringExt;
 use gpui::WindowAppearance;
-use objc2::{msg_send, rc::Retained, runtime::AnyObject};
-use objc2_app_kit::{NSAppearance, NSAppearanceNameVibrantDark, NSAppearanceNameVibrantLight};
-use objc2_foundation::NSString;
+use objc2_app_kit::{
+    NSAppearance, NSAppearanceName, NSAppearanceNameAccessibilityHighContrastAqua,
+    NSAppearanceNameAccessibilityHighContrastDarkAqua,
+    NSAppearanceNameAccessibilityHighContrastVibrantDark,
+    NSAppearanceNameAccessibilityHighContrastVibrantLight, NSAppearanceNameAqua,
+    NSAppearanceNameDarkAqua, NSAppearanceNameVibrantDark, NSAppearanceNameVibrantLight,
+};
 
 pub(crate) fn window_appearance_from_native(appearance: Option<&NSAppearance>) -> WindowAppearance {
     let Some(appearance) = appearance else {
         return WindowAppearance::Light;
     };
+    window_appearance_from_name(&appearance.name())
+}
+
+fn window_appearance_from_name(name: &NSAppearanceName) -> WindowAppearance {
+    // SAFETY: AppKit exports these NSAppearanceName constants for the life of the process.
     unsafe {
-        let name: Option<Retained<NSString>> = msg_send![appearance, name];
-        let Some(name) = name else {
-            return WindowAppearance::Light;
-        };
-        let name_ptr = Retained::as_ptr(&name).cast::<AnyObject>();
-        if name_ptr == std::ptr::from_ref(NSAppearanceNameVibrantLight).cast() {
+        if name == NSAppearanceNameVibrantLight
+            || name == NSAppearanceNameAccessibilityHighContrastVibrantLight
+        {
             WindowAppearance::VibrantLight
-        } else if name_ptr == std::ptr::from_ref(NSAppearanceNameVibrantDark).cast() {
+        } else if name == NSAppearanceNameVibrantDark
+            || name == NSAppearanceNameAccessibilityHighContrastVibrantDark
+        {
             WindowAppearance::VibrantDark
-        } else if name_ptr == NSAppearanceNameAqua {
+        } else if name == NSAppearanceNameAqua
+            || name == NSAppearanceNameAccessibilityHighContrastAqua
+        {
             WindowAppearance::Light
-        } else if name_ptr == NSAppearanceNameDarkAqua {
+        } else if name == NSAppearanceNameDarkAqua
+            || name == NSAppearanceNameAccessibilityHighContrastDarkAqua
+        {
             WindowAppearance::Dark
         } else {
-            println!("unknown appearance: {:?}", name_ptr.cast_mut().to_str());
+            println!("unknown appearance: {:?}", name);
             WindowAppearance::Light
         }
     }
 }
 
-#[link(name = "AppKit", kind = "framework")]
-unsafe extern "C" {
-    pub static NSAppearanceNameAqua: *mut AnyObject;
-    pub static NSAppearanceNameDarkAqua: *mut AnyObject;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn high_contrast_appearances_keep_light_or_dark_mode() {
+        // SAFETY: AppKit NSAppearanceName statics are valid for the process lifetime.
+        unsafe {
+            assert_eq!(
+                window_appearance_from_name(NSAppearanceNameAqua),
+                WindowAppearance::Light
+            );
+            assert_eq!(
+                window_appearance_from_name(NSAppearanceNameAccessibilityHighContrastAqua),
+                WindowAppearance::Light
+            );
+            assert_eq!(
+                window_appearance_from_name(NSAppearanceNameDarkAqua),
+                WindowAppearance::Dark
+            );
+            assert_eq!(
+                window_appearance_from_name(NSAppearanceNameAccessibilityHighContrastDarkAqua),
+                WindowAppearance::Dark
+            );
+            assert_eq!(
+                window_appearance_from_name(NSAppearanceNameVibrantLight),
+                WindowAppearance::VibrantLight
+            );
+            assert_eq!(
+                window_appearance_from_name(NSAppearanceNameAccessibilityHighContrastVibrantLight),
+                WindowAppearance::VibrantLight
+            );
+            assert_eq!(
+                window_appearance_from_name(NSAppearanceNameVibrantDark),
+                WindowAppearance::VibrantDark
+            );
+            assert_eq!(
+                window_appearance_from_name(NSAppearanceNameAccessibilityHighContrastVibrantDark),
+                WindowAppearance::VibrantDark
+            );
+        }
+    }
 }

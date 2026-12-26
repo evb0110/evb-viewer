@@ -289,9 +289,9 @@ mod tests {
         assert_eq!(dark.elevated, hex(0x302f2dff));
         assert_eq!(
             (light.error, dark.error),
-            (hex(0xe7000bff), hex(0xff6467ff))
+            (hex(0xce0011ff), hex(0xff6467ff))
         );
-        assert_eq!((light.info, dark.info), (hex(0x2b7fffff), hex(0x51a2ffff)));
+        assert_eq!((light.info, dark.info), (hex(0x065be4ff), hex(0x51a2ffff)));
         assert_eq!(
             (light.success, dark.success),
             (hex(0x086724ff), hex(0x54bf66ff))

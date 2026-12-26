@@ -374,6 +374,27 @@ impl Inventory {
             .map(|i| self.stops[i].utf16)
     }
 
+    /// Maps a UTF-8 byte offset onto a grapheme stop, rounding down (`ceil = false`)
+    /// or up (`ceil = true`) when an accessibility text run splits a cluster.
+    pub(in crate::selection) fn utf16_near_byte(&self, byte: usize, ceil: bool) -> Option<usize> {
+        if self.stops.is_empty() {
+            return None;
+        }
+        if let Ok(index) = self.stops.binary_search_by_key(&byte, |s| s.byte) {
+            return Some(self.stops[index].utf16);
+        }
+        let index = if ceil {
+            self.stops
+                .partition_point(|s| s.byte < byte)
+                .min(self.stops.len() - 1)
+        } else {
+            self.stops
+                .partition_point(|s| s.byte <= byte)
+                .saturating_sub(1)
+        };
+        Some(self.stops[index].utf16)
+    }
+
     /// The logical UTF-16 offset of a UTF-16 offset inside one item.
     fn item_offset(&self, entry: usize, unit: usize) -> Option<usize> {
         let run = self.runs.binary_search_by_key(&entry, |run| run.index);

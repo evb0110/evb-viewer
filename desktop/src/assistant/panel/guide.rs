@@ -7,6 +7,7 @@ use crate::{
     },
     shell::{
         settings::Settings,
+        status::{Message as StatusMessage, Voice},
         theme::{KeyboardControl, Theme},
     },
     ui::{Dialog, DialogButton, tokens},
@@ -252,8 +253,7 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
         .child(
             div()
                 .id("mcp-guide-status")
-                .role(A11y::Status)
-                .aria_label(SharedString::from(status.clone()))
+                .message(Voice::Status, status.clone())
                 .flex()
                 .items_start()
                 .gap(px(tokens::SPACE_SM * scale))

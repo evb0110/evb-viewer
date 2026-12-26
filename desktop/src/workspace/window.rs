@@ -720,6 +720,9 @@ impl WorkspaceWindow {
                 workspace.record_placement(window, cx);
                 ui::motion::follow_system(cx);
                 ui::contrast::follow_system(cx);
+                if Settings::follow_text_scale(cx) {
+                    cx.refresh_windows();
+                }
                 let settings_shown = workspace.has_visible_settings_page(cx);
                 crate::default_app::refresh_on_activation(settings_shown, cx);
                 session::set_front(window.window_handle(), cx);
