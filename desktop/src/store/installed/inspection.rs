@@ -220,10 +220,10 @@ fn files(dir: &Path) -> io::Result<Vec<String>> {
 }
 
 fn read(path: &Path) -> io::Result<Vec<u8>> {
-    // Same upper bound as --inspect-profile. A device or named pipe must
+    // A device or named pipe must
     // never enter a JSON reader or an external content check.
     let meta = path.symlink_metadata()?;
-    if !meta.is_file() || meta.len() > 512 * 1024 * 1024 {
+    if !meta.is_file() || meta.len() > fsio::MAX_RECORD {
         return Err(fsio::invalid("invalid document store record"));
     }
     fs::read(path)

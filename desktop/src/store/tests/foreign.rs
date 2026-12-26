@@ -1585,6 +1585,51 @@ fn a_damaged_or_doubtful_record_of_a_save_ends_no_other() {
     }
 }
 
+/// The file of a Save holds the work twice, one container deeper. Drafts that a start takes alone it takes from
+/// there too, and it still has a bound.
+#[test]
+fn a_record_of_a_save_holds_whatever_two_drafts_can() {
+    let fixture = Fixture::new("foreign-meanwhile-bounds");
+    let path = fixture.file("a.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&path);
+    doc.set_drafts(None, Some(draft("before")), DraftGuard::default())
+        .unwrap();
+    let file = doc.path("drafts-meanwhile-1.json");
+    let folder = doc.path("");
+    let reads = |bytes: &[u8]| crate::bounded_json::from_slice::<serde_json::Value>(bytes);
+    // The deepest drafts: around the list are three containers.
+    let deep = |lists: usize| {
+        let list = format!("{}{}", "[".repeat(lists), "]".repeat(lists));
+        format!(r#"{{"annotationRecovery":{{"payload":{{"deep":{list}}}}}}}"#)
+    };
+    let deepest = (1..2000).take_while(|n| reads(deep(*n).as_bytes()).is_ok());
+    let deepest = deepest.last().unwrap();
+    for (lists, is_read) in [(deepest, true), (deepest + 1, false)] {
+        let drafts = deep(lists);
+        fs::write(&file, format!(r#"{{"1":{drafts},"2":{drafts}}}"#)).unwrap();
+        let read = crate::store::meanwhile::read_manifest(&folder);
+        assert_eq!(read.is_ok(), is_read, "{lists} lists");
+    }
+    fs::write(&file, format!(r#"{{"1":{0},"2":{0}}}"#, deep(deepest))).unwrap();
+    drop(doc);
+    for start in 1..=2 {
+        let read = fixture.reopen().drafts().unwrap().unwrap();
+        assert_eq!(read, reads(deep(deepest).as_bytes()).unwrap(), "{start}");
+    }
+
+    // Empty space on the disk, which is refused before it is read.
+    let two = 2 * crate::store::fsio::MAX_RECORD;
+    let name = format!(r#"{{"{0}":,"{0}":}}"#, u64::MAX);
+    assert!(two + name.len() as u64 <= crate::store::meanwhile::MAX_STATES);
+    let next = folder.join("drafts-meanwhile-9.json");
+    let large = fs::File::create(&next).unwrap();
+    large
+        .set_len(crate::store::meanwhile::MAX_STATES + 1)
+        .unwrap();
+    let error = crate::store::meanwhile::read_manifest(&folder).unwrap_err();
+    assert!(error.to_string().contains("too large"), "{error}");
+}
+
 /// A Save fails after its writer learned the next revision, and that writer is slow. The reader corrects the
 /// text and saves again, over the same revision number. What the first writer leaves there, late or because it
 /// could not be removed, never replaces the corrected text.

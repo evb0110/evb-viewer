@@ -57,6 +57,9 @@ impl Meanwhile {
 const PREFIX: &str = "drafts-meanwhile-";
 const SUFFIX: &str = ".json";
 
+/// The largest file for all revisions that is read: two whole records and what names them.
+pub(super) const MAX_STATES: u64 = 2 * fsio::MAX_RECORD + 1024;
+
 /// The number a file name gives, and the revision where the file is of one alone.
 fn parse(name: &str) -> Option<(u64, Option<u64>)> {
     let name = name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
@@ -106,7 +109,15 @@ pub(super) fn adopted(
         if latest.as_ref().is_some_and(|(last, ..)| *last != number) {
             break;
         }
-        let bytes = fs::read(dir.join(name)).map_err(|error| {
+        let path = dir.join(name);
+        let length = path.metadata().map(|meta| meta.len());
+        let bytes = length.and_then(|length| {
+            if of.is_none() && length > MAX_STATES {
+                return Err(fsio::invalid("the record of a Save is too large"));
+            }
+            fs::read(&path)
+        });
+        let bytes = bytes.map_err(|error| {
             // It was listed, so it must not pass for a document that is gone.
             if fsio::is_missing(&error) {
                 io::Error::other(error)
@@ -150,8 +161,8 @@ pub(super) fn adopted(
 /// The states a file for all revisions holds. One that is damaged in any part is no answer at all: read as
 /// empty, it would end the records before it.
 fn states(bytes: &[u8]) -> io::Result<serde_json::Map<String, Value>> {
-    let states: serde_json::Map<String, Value> =
-        crate::bounded_json::from_slice(bytes).map_err(|error| fsio::invalid(error.to_string()))?;
+    let states = crate::bounded_json::files_from_slice(bytes)
+        .map_err(|error| fsio::invalid(error.to_string()))?;
     let is_whole = states.iter().all(|(revision, drafts)| {
         revision.parse::<u64>().is_ok()
             && (drafts.is_null() || drafts["annotationRecovery"]["payload"].is_object())
