@@ -4624,4 +4624,143 @@ mod tests {
             );
         });
     }
+
+    #[gpui::test]
+    fn escape_in_all_open_search_closes_only_invoking_pane_and_keeps_query_recall(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (alpha, beta, _req_a, _req_b) = cx.update(|cx| {
+            crate::field::install(cx);
+            crate::shell::commands::bind_keys(cx);
+            let options = test_session(cx);
+            let (alpha, seed_a, req_a) = make_pdf_seed(dir.path(), "alpha.pdf", 3, cx);
+            let (beta, seed_b, req_b) = make_pdf_seed(dir.path(), "beta.pdf", 4, cx);
+            window::open(options.clone(), vec![seed_a], None, cx);
+            window::open(options, vec![seed_b], None, cx);
+            (alpha, beta, req_a, req_b)
+        });
+        cx.run_until_parked();
+
+        let windows = cx.read(session::workspaces);
+        assert_eq!(windows.len(), 2);
+        let win1 = windows[0];
+        let win2 = windows[1];
+        let view_a = cx.read(|cx| win1.read(cx).unwrap().agent_tabs().1[0].3.clone());
+        let view_b = cx.read(|cx| win2.read(cx).unwrap().agent_tabs().1[0].3.clone());
+
+        win1.update(cx, |_, window, cx| {
+            window.activate_window();
+            view_a.update(cx, |v, cx| {
+                v.focus_search(window, cx);
+                v.set_search_scope(SearchScope::All, window, cx);
+                v.sync_query_field_text("old", window, cx);
+                v.submit_search(true, cx);
+            });
+        })
+        .unwrap();
+        win2.update(cx, |_, window, cx| {
+            view_b.update(cx, |v, cx| {
+                v.sync_all_search_panel("old", false, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        let key_a = DocKey::Shared(alpha.entity_id());
+        let key_b = DocKey::Shared(beta.entity_id());
+        deliver_results(key_a, vec![hit(1, 0, 0, "old")], false, cx);
+        deliver_results(key_b, vec![hit(2, 0, 0, "old")], false, cx);
+
+        win1.update(cx, |_, window, cx| {
+            window.activate_window();
+            view_a.update(cx, |v, cx| v.focus_search(window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            assert!(!view_a.read(cx).search_is_running(cx));
+            assert_eq!(view_a.read(cx).with_search_marks(cx, |m| m.len()), 1);
+            assert_eq!(view_b.read(cx).with_search_marks(cx, |m| m.len()), 1);
+        });
+
+        cx.simulate_keystrokes(win1.window(), "escape");
+        cx.run_until_parked();
+
+        win1.update(cx, |_, window, cx| {
+            let viewer_a = view_a.read(cx);
+            assert!(
+                !viewer_a.search_visible(),
+                "Escape in All open Search must close the invoking pane's sidebar"
+            );
+            assert!(
+                viewer_a.focus.is_focused(window),
+                "Escape in All open Search must return keyboard focus to the invoking pane"
+            );
+            assert!(
+                !viewer_a.has_active_search_marks(cx),
+                "Escape in All open Search must clear highlights in the invoking pane"
+            );
+            assert_eq!(viewer_a.with_search_marks(cx, |m| m.len()), 0);
+        })
+        .unwrap();
+
+        cx.read(|cx| {
+            let viewer_b = view_b.read(cx);
+            assert!(
+                viewer_b.search_visible() && viewer_b.in_all_search(),
+                "Escape in one pane must keep the other pane's All open search active"
+            );
+            assert_eq!(
+                viewer_b.with_search_marks(cx, |m| m.len()),
+                1,
+                "Escape in one pane must keep the other pane's highlights"
+            );
+            let sidebar_b = viewer_b.tab.sidebar.as_ref().expect("other sidebar open");
+            assert_eq!(sidebar_b.text, "old");
+            assert_eq!(sidebar_b.query.as_ref().unwrap().read(cx).text(), "old");
+
+            let all = AllSearch::try_entity(cx).unwrap();
+            let state = all.read(cx);
+            assert_eq!(state.raw_query, "old");
+            assert_eq!(
+                state
+                    .entries
+                    .iter()
+                    .find(|e| e.key == key_b)
+                    .expect("other pane entry kept")
+                    .results[0]
+                    .excerpt
+                    .matched,
+                "old"
+            );
+        });
+
+        // Reopening Search with Cmd/Ctrl+F in the invoking pane recalls its previous query.
+        win1.update(cx, |_, window, cx| {
+            view_a.update(cx, |viewer, cx| viewer.focus_search(window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let sidebar_a = view_a
+                .read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .expect("sidebar reopened");
+            assert!(sidebar_a.open && sidebar_a.panel == crate::viewport::tab::Panel::Search);
+            assert_eq!(
+                sidebar_a.text, "old",
+                "Escape in All open must keep sidebar.text for Cmd/Ctrl+F recall"
+            );
+            assert_eq!(
+                sidebar_a.query.as_ref().unwrap().read(cx).text(),
+                "old",
+                "Escape in All open must keep the query field text for Cmd/Ctrl+F recall"
+            );
+        });
+    }
 }
