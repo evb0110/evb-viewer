@@ -60,7 +60,7 @@ describe('desktop engine tests', () => {
             const result = run(program(`[ -d "$EVB_PAGES_CHECK_DIR" ] && [ -d "$EVB_NEXT_STORE_DIR" ] && echo '${passes}'`));
             expect(result.stderr).toBe('');
             expect(result.status).toBe(0);
-            expect(result.stdout).toContain('3 of 3 engine tests passed');
+            expect(result.stdout).toContain(`${ENGINE_TEST_MODULES.length} of ${ENGINE_TEST_MODULES.length} engine tests passed`);
         });
 
         it.each([

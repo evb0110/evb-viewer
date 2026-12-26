@@ -404,7 +404,10 @@ impl SharedDocument {
         }
         if let Some(edits) = self.edits.clone() {
             cx.background_executor()
-                .spawn(async move { edits.remember_content(CONTENT_AT_OPEN_BYTES) })
+                .spawn(async move {
+                    edits.remember_content(CONTENT_AT_OPEN_BYTES);
+                    edits.remember_sample(CONTENT_AT_OPEN_BYTES);
+                })
                 .detach();
         }
         let path = self.view_path();
