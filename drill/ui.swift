@@ -41,7 +41,7 @@ func click(_ n: Node) {
 }
 func shot(_ file: String) { let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", file]; try? p.run(); p.waitUntilExit() }
 func tabs() -> [Node] { tree().filter { $0.role.contains("Tab") && !$0.role.contains("TabGroup") && !$0.name.isEmpty } }
-let codes: [String: CGKeyCode] = ["s": 1, "w": 13, "q": 12, "o": 31, "return": 36, "escape": 53, "tab": 48, "space": 49]
+let codes: [String: CGKeyCode] = ["s": 1, "w": 13, "q": 12, "o": 31, "return": 36, "escape": 53, "tab": 48, "space": 49, "g": 5, "v": 9]
 var i = 2
 func next() -> String { guard i < args.count else { fail("missing argument") }; i += 1; return args[i - 1] }
 while i < args.count {
@@ -58,7 +58,7 @@ while i < args.count {
   case "key":
     let parts = next().split(separator: "+").map(String.init); front()
     guard let code = codes[parts.last!] else { fail("unknown key") }
-    for down in [true, false] { let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)!; e.flags = parts.contains("cmd") ? .maskCommand : []; e.post(tap: .cghidEventTap); Thread.sleep(forTimeInterval: 0.08) }
+    for down in [true, false] { let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)!; e.flags = (parts.contains("cmd") ? CGEventFlags.maskCommand : []).union(parts.contains("shift") ? .maskShift : []); e.post(tap: .cghidEventTap); Thread.sleep(forTimeInterval: 0.08) }
     Thread.sleep(forTimeInterval: 0.8)
   case "tour":
     let dir = next(); try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)

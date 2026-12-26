@@ -53,7 +53,8 @@ save) scenario save; [ "$(version)" = "$NEW_VERSION" ] || { say "FAIL native is 
   ui key cmd+q; sleep 4; screencapture -x "$S/quit.png"; say "still running after quit: '$(pid_of)'"; stop; open -a "$APP"; sleep 7; ui tabs shot "$S/second-start.png" | tee -a "$OUT/summary.txt"; quit_app
   left; bash drill/content.sh "$DOCS" | tee -a "$OUT/summary.txt"; bash drill/evidence.sh saved "$S" "$DOCS"; reached "save"; logs;;
 new) scenario new; [ "$(version)" = "$NEW_VERSION" ] || { say "FAIL native is not installed, nothing to save in"; continue; }; open -a "$APP"; sleep 7; touch /tmp/new.mark; sleep 1 # the document that was never saved, under the name the dialog suggests
-  ui tab new-document key cmd+s wait 3 shot "$S/dialog.png"; ui key return wait 4 shot "$S/after.png"; ui tabs | tee -a "$OUT/summary.txt"; quit_app
+  ui tab new-document key cmd+s wait 3 shot "$S/dialog.png"; printf %s "$DOCS" | pbcopy # the dialog opens at / (fault 20), so the user goes to the folder
+  ui key cmd+shift+g wait 2 key cmd+v wait 1 shot "$S/folder.png" key return wait 2 shot "$S/chosen.png" key return wait 4 shot "$S/after.png"; ui tabs | tee -a "$OUT/summary.txt"; quit_app
   f=$(find "$HOME" -name 'new-document*.pdf' -newer /tmp/new.mark -not -path '*/evb-viewer-state/*' 2>/dev/null | head -1); [ -n "$f" ] || say "FAIL the new document was not saved under its suggested name"
   [ -z "$f" ] || { say "new document saved: $f"; cp "$f" "$S/"; qpdf --check "$f" >/dev/null 2>&1 && qpdf --json --json-key=qpdf "$f" | tr -d '\n ' | grep -q 'Inanewdocument' && { say "ok the new document holds its text box"; LEFT=none; } || say "FAIL the saved new document lacks its text box"; }
   left; logs;;
