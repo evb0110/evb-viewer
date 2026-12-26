@@ -951,7 +951,7 @@ mod tests {
         assert_eq!(while_it_delivers(&file, || 7), Some(7));
         let drive = drills::Dead::in_reads(&file);
         assert_eq!(while_it_delivers(&file, || 7), None);
-        assert!(!is_silent(&file), "a later start or a click asks it again");
+        assert!(!is_known_silent(&file), "a later start or a click asks it again");
         drive.answer();
     }
 
