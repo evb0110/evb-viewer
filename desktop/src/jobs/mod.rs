@@ -146,7 +146,7 @@ impl Config {
         let engine = engine_path()?;
         let root = root();
         #[cfg(all(unix, not(target_os = "macos")))]
-        scratch::private_dir(&root)?;
+        own_root(&root)?;
         Ok(Self {
             engine,
             root,
@@ -154,6 +154,30 @@ impl Config {
             inactivity_timeout: DEFAULT_INACTIVITY_TIMEOUT,
         })
     }
+}
+
+/// The folder for job scratch cannot be used. The tools themselves are there.
+#[derive(Debug)]
+#[cfg_attr(any(not(unix), target_os = "macos"), allow(dead_code))]
+struct RootUnavailable(io::Error);
+
+impl std::fmt::Display for RootUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the folder for temporary files: {}", self.0)
+    }
+}
+
+impl std::error::Error for RootUnavailable {}
+
+pub fn is_root_unavailable(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<RootUnavailable>())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn own_root(root: &Path) -> io::Result<()> {
+    scratch::private_dir(root).map_err(|error| io::Error::new(error.kind(), RootUnavailable(error)))
 }
 
 /// Where job scratch lives.
@@ -393,6 +417,21 @@ impl Supervisor {
                 report_waiting: (Mutex::new(0), Condvar::new()),
             }),
         }
+    }
+
+    /// A completed job restored from the document owns scratch just like a fresh result.
+    pub fn restore_output(&self, bytes: &[u8]) -> io::Result<Output> {
+        let holder = OwnedScratch::create(&self.shared.config.root)?;
+        let path = holder.path().join("output");
+        fs::write(&path, bytes)?;
+        Ok(Output {
+            path,
+            _holder: holder,
+        })
+    }
+
+    pub fn engine(&self) -> &Path {
+        &self.shared.config.engine
     }
 
     /// Startup cleanup: removes job scratch whose owner ended and
@@ -1101,6 +1140,17 @@ fn keep_output(root: &Path, source: &Path) -> io::Result<Output> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, unix, not(target_os = "macos")))]
+#[test]
+fn a_folder_for_scratch_that_cannot_be_made_is_told_from_missing_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    fs::write(&file, b"").unwrap();
+    assert!(is_root_unavailable(&own_root(&file).unwrap_err()));
+    assert!(!is_root_unavailable(&io::ErrorKind::NotFound.into()));
+    own_root(&dir.path().join("jobs")).unwrap();
+}
 
 #[cfg(test)]
 mod capacity_tests {

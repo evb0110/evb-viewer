@@ -147,6 +147,135 @@ fn current(check: &Check) -> PathBuf {
         .map_or_else(|| check.edits.source(), |lease| lease.path.clone())
 }
 
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn combine_and_insert_name_the_signed_hybrid_input() {
+    use super::combine::{FileLoss, Lost, one_pdf};
+    let mut doc = check("cover", 1);
+    let contract = doc.source.with_file_name("contract.pdf");
+    write_pdf(&contract, vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /XFA 6 0 R /SigFlags 1 >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [4 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Sig /P 3 0 R /Rect [20 20 80 40] /T (Approval) /V 5 0 R >>".into(),
+        "<< /Type /Sig /ByteRange [0 5 10 5] /Contents (sample) >>".into(),
+        "<< /Length 6 >>\nstream\n<xdp/>\nendstream".into(),
+    ]);
+    let expected = [Lost::Signature, Lost::Xfa].map(|lost| FileLoss {
+        file: "contract.pdf".into(),
+        lost,
+    });
+    assert_eq!(
+        one_pdf(&[doc.source.clone(), contract.clone()]).unwrap().2,
+        expected
+    );
+    let prefix = doc.source.with_file_name("another-cover.pdf");
+    numbered(&prefix, 2);
+    let op = PageOp::Insert {
+        after: 0,
+        sources: vec![prefix, contract],
+    };
+    let ticket = doc
+        .edits
+        .begin_pages(op, &doc.revision, boxes(&doc))
+        .unwrap();
+    let done = doc.edits.finish_pages(ticket.run()).unwrap();
+    assert!(matches!(done, Paged::Done {losses, ..} if losses == expected));
+    doc.edits.retire(true).unwrap();
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn disabled_form_actions_name_the_input_in_combine_and_insert() {
+    use super::combine::{FileLoss, Lost, one_pdf};
+    let mut doc = check_pdf("form", |path| {
+        write_pdf(path, vec![
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /CO [4 0 R] >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [4 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /P 3 0 R /Rect [20 20 80 40] /T (Total) /V (30) /AA << /C 5 0 R /V 5 0 R /F 5 0 R >> >>".into(),
+            "<< /S /JavaScript /JS (event.value=event.target.name;) >>".into(),
+        ]);
+    });
+    let copy = doc.source.with_file_name("copy.pdf");
+    fs::copy(&doc.source, &copy).unwrap();
+    let expected = ["form.pdf", "copy.pdf"]
+        .into_iter()
+        .flat_map(|file| {
+            [Lost::Calculation, Lost::Formatting, Lost::Validation].map(|lost| FileLoss {
+                file: file.into(),
+                lost,
+            })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        one_pdf(&[doc.source.clone(), copy.clone()]).unwrap().2,
+        expected
+    );
+    let op = PageOp::Insert {
+        after: 0,
+        sources: vec![copy],
+    };
+    let ticket = doc
+        .edits
+        .begin_pages(op, &doc.revision, boxes(&doc))
+        .unwrap();
+    let done = doc.edits.finish_pages(ticket.run()).unwrap();
+    assert!(matches!(done, Paged::Done {losses, ..} if losses == expected));
+    doc.edits.retire(true).unwrap();
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn unsafe_form_buttons_are_named_even_on_the_original_document() {
+    use super::combine::{FileLoss, Lost, one_pdf};
+    let mut doc = check_pdf("buttons", |path| {
+        write_pdf(path, vec![
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [4 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /P 3 0 R /Rect [20 20 80 40] /T (Button) /A << /S /SubmitForm /F (https://example.invalid/) /Flags 256 >> /AA << /D << /S /ResetForm /Fields [(Missing)] >> /U << /S /JavaScript /JS (this.resetForm();) >> >> >>".into(),
+        ]);
+    });
+    let copy = doc.source.with_file_name("second.pdf");
+    fs::copy(&doc.source, &copy).unwrap();
+    let expected = ["buttons.pdf", "second.pdf"]
+        .into_iter()
+        .flat_map(|file| {
+            [Lost::Submit, Lost::Reset, Lost::Button].map(|lost| FileLoss {
+                file: file.into(),
+                lost,
+            })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        one_pdf(&[doc.source.clone(), copy.clone()]).unwrap().2,
+        expected
+    );
+    let english = crate::shell::catalog::Strings::new(crate::shell::catalog::language("en"));
+    let notice = crate::viewport::losses_in_files(&expected, &english);
+    for file in ["buttons.pdf", "second.pdf"] {
+        let line = notice.lines().find(|line| line.starts_with(file)).unwrap();
+        assert!(
+            line.contains("submission")
+                && line.contains("reset")
+                && line.contains("button actions"),
+            "{line}"
+        );
+    }
+    let op = PageOp::Insert {
+        after: 0,
+        sources: vec![copy],
+    };
+    let ticket = doc
+        .edits
+        .begin_pages(op, &doc.revision, boxes(&doc))
+        .unwrap();
+    let done = doc.edits.finish_pages(ticket.run()).unwrap();
+    assert!(matches!(done, Paged::Done {losses, ..} if losses == expected));
+    doc.edits.retire(true).unwrap();
+}
+
 /// A date that crosses midnight in UTC+4 must round trip as the same instant.
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
@@ -3727,7 +3856,7 @@ fn save_batches_mixed_families_with_page_edit_bookmarks_and_labels() {
             },
         )
         .unwrap(),
-        Paged::Done { text_lost, .. } if text_lost.is_empty()
+        Paged::Done { losses, .. } if losses.is_empty()
     ));
     let pages = boxes(&doc);
 

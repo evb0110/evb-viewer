@@ -459,7 +459,6 @@ impl Viewer {
         // Stable `PdfCropOverlay.vue`: `--app-crop-cutout-fill` dims outside the cutout.
         let cutout_fill = rgba(palette.bg).opacity(if active.dark { 0.48 } else { 0.55 });
         let hint = text(cx, "toolbar.cropHint");
-        let cancel = text(cx, "common.cancel");
         let area = match &crop.stage {
             Stage::Select(selection) => selection.area(),
             _ => None,
@@ -490,16 +489,11 @@ impl Viewer {
             .id(&dialog.focus)
             .track_focus(&dialog.focus)
             .role(Role::Dialog)
-            .aria_label(SharedString::from(hint.clone()))
+            .aria_label(SharedString::from(hint))
             .absolute()
             .inset_0()
             .occlude()
             .cursor(CursorStyle::Crosshair)
-            .flex()
-            .justify_center()
-            .items_start()
-            .px(pad(tokens::SPACE_9XL))
-            .pt(pad(10.0))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
@@ -571,20 +565,46 @@ impl Viewer {
                         .child(label),
                 )
             })
-            .when(area.is_none(), |el| {
-                el.child(crate::ui::motion::overlay_in(
+            .into_any_element()
+    }
+
+    /// Reserve the same row throughout selection so the page cannot move under a drag.
+    pub(in crate::viewport) fn crop_hint(
+        &self,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let Panel::Crop(crop) = &self.controls.dialog.as_ref()?.panel else {
+            return None;
+        };
+        let Stage::Select(selection) = &crop.stage else {
+            return None;
+        };
+        let dragging = selection.area().is_some();
+        let scale = cx.global::<Settings>().active.scale();
+        let pad = |value: f32| px(value * scale);
+        let hint = text(cx, "toolbar.cropHint");
+        let cancel = text(cx, "common.cancel");
+        Some(
+            div()
+                .flex_none()
+                .w_full()
+                .flex()
+                .justify_center()
+                .occlude()
+                .border_t_1()
+                .border_color(theme.border)
+                .bg(theme.chrome)
+                .child(
                     div()
                         .id("crop-hint")
-                        .debug_selector(|| "crop-hint".into())
+                        .when(!dragging, |el| el.debug_selector(|| "crop-hint".into()))
+                        .when(dragging, |el| el.invisible())
                         .flex()
                         .items_center()
                         .gap(pad(tokens::SPACE_3XL))
                         .max_w_full()
-                        .rounded(pad(tokens::SPACE_12XL))
-                        .border_1()
-                        .border_color(theme.border)
-                        .shadow_sm()
-                        .bg(theme.overlay)
+                        .bg(theme.chrome)
                         .text_color(theme.muted)
                         .text_size(pad(tokens::TEXT_SIZE_KICKER))
                         .px(pad(tokens::SPACE_9XL))
@@ -617,10 +637,9 @@ impl Viewer {
                                     viewer.dismiss(window, cx)
                                 })),
                         ),
-                    "crop-hint-in",
-                ))
-            })
-            .into_any_element()
+                )
+                .into_any_element(),
+        )
     }
 }
 
@@ -750,7 +769,7 @@ mod tests {
         use gpui::Modifiers;
 
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("crop-overlay", cx);
-        let page_bounds = cx.update(|window, cx| {
+        cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let target = viewer.document.as_ref().map(|doc| doc.id);
                 viewer.dispatch(
@@ -760,21 +779,14 @@ mod tests {
                     window,
                     cx,
                 );
-                viewer
-                    .document
-                    .as_ref()
-                    .unwrap()
-                    .text
-                    .placement(1)
-                    .unwrap()
-                    .bounds
             })
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
-        // Before dragging: hint pill and Cancel button are visible; no live dimensions yet.
-        assert!(cx.debug_bounds("crop-hint").is_some());
+        // The row must lie outside the entire interactive page surface, even at high zoom.
+        let surface = view.read_with(cx, |viewer, _| viewer.page_hitbox.as_ref().unwrap().bounds);
+        assert!(cx.debug_bounds("crop-hint").unwrap().top() >= surface.bottom());
         assert!(cx.debug_bounds("cancel-crop").is_some());
         assert!(cx.debug_bounds("crop-live-dimensions").is_none());
 
@@ -789,11 +801,21 @@ mod tests {
         assert!(hint.left() >= px(0.) && hint.right() <= one_line.width * 0.7);
         assert!(hint.size.height > one_line.height);
         assert!(cancel.right() <= hint.right());
+        assert!(
+            hint.top()
+                >= view.read_with(cx, |viewer, _| viewer
+                    .page_hitbox
+                    .as_ref()
+                    .unwrap()
+                    .bounds
+                    .bottom())
+        );
         cx.simulate_resize(wide);
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         // Start drag across page 1: hint hides and live dimensions pill appears.
+        let page_bounds = view.read_with(cx, |viewer, _| viewer.crop_bounds(1).unwrap());
         let start = page_bounds.origin + point(px(16.), px(16.));
         let mid = page_bounds.origin + point(px(96.), px(116.));
         cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
@@ -810,6 +832,10 @@ mod tests {
             "live dimensions pill should show while dragging"
         );
 
+        assert_eq!(
+            surface,
+            view.read_with(cx, |viewer, _| viewer.page_hitbox.as_ref().unwrap().bounds)
+        );
         // Escape cancels drag cleanly.
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();

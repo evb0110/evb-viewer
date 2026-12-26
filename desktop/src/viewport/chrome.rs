@@ -198,7 +198,7 @@ impl Viewer {
             editable: !kept && self.editable(),
             can_annotate: !kept && self.can_annotate(),
             has_path: !kept && self.saved_path(cx).is_some(),
-            tool: self.editor.tool.map(super::editor::Tool::action),
+            tool: self.tool_in_hand(cx).map(super::editor::Tool::action),
             dirty: self.unsaved(cx),
             undo: self.editor.image.is_some() || edits.is_some_and(PilotEdit::can_undo),
             redo: edits.is_some_and(PilotEdit::can_redo),

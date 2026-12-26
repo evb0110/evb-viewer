@@ -334,6 +334,10 @@ pub(super) struct SettingsPage {
 }
 
 impl SettingsPage {
+    pub(super) fn provider_modal_open(&self, cx: &App) -> bool {
+        self.assistant.read(cx).modal.is_some()
+    }
+
     pub(super) fn new(window: &mut Window, cx: &mut Context<Viewer>) -> Self {
         let active = &cx.global::<Settings>().active;
         let author_text = active.author_name.clone();
@@ -686,7 +690,7 @@ impl Viewer {
     }
 
     /// Brings the open Settings page to About, its last section.
-    #[cfg(any(test, not(target_os = "macos")))]
+    #[cfg(test)]
     pub(crate) fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = &mut self.controls.settings_page {
             page.about = None;
@@ -1274,7 +1278,9 @@ impl Viewer {
 
         if let Some(error_key) = settings.error {
             let error_message = t(match error_key {
-                "errors.settings.storageUnavailable" => "errors.settings.load",
+                "errors.settings.storageUnavailable" | "errors.settings.fileUnusable" => {
+                    "errors.settings.load"
+                }
                 key => key,
             });
             let retry_label = t("common.retry");
@@ -2028,7 +2034,7 @@ impl Viewer {
         // 4. Pen Tablet
         let pen_title = t("settings.penTablet");
         let pen_mode_label = t("annotations.penTabletMode");
-        let pen_mode_desc = t("annotations.penTabletModeDescription");
+        let pen_mode_desc = t("annotations.penTabletModeHelp");
         if matches_query(&query, &[&pen_title, &pen_mode_label, &pen_mode_desc]) {
             let mode_row = switch_with_help(
                 ui::Switch::new("settings-pen-tablet-mode", active.pen_tablet_mode)
@@ -2896,6 +2902,42 @@ mod tests {
             })
         });
         assert_eq!(saved(cx), "Ada\u{4f60}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn save_log_respects_the_provider_confirmation(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("provider-save-log", cx);
+        let profile = tempfile::tempdir().unwrap();
+        cx.update(|_, cx| {
+            crate::assistant::runtime::install_with(
+                Some(profile.path().to_owned()),
+                false,
+                Vec::new(),
+                cx,
+            )
+        });
+        open_on_empty_tab(&view, cx);
+        cx.simulate_input("codex");
+        cx.run_until_parked();
+        view.update_in(cx, |viewer, window, cx| {
+            let assistant = viewer
+                .controls
+                .settings_page
+                .as_ref()
+                .unwrap()
+                .assistant
+                .clone();
+            assistant.update(cx, |state, cx| state.confirm_remove(window, cx));
+            assert!(assistant.read(cx).modal.is_some());
+            viewer.open_save_log_dialog(window, cx);
+            assert_eq!(viewer.dialog_kind(), None);
+            assert!(viewer.menu_focus(window, cx).0.modal);
+            assistant.update(cx, |state, cx| state.close_modal(window, cx));
+            assert!(!viewer.menu_focus(window, cx).0.modal);
+            viewer.open_save_log_dialog(window, cx);
+            assert_eq!(viewer.dialog_kind(), Some("save-log"));
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3780,6 +3822,7 @@ mod tests {
             "about.thirdPartyNoticesLinkLabel",
             "errors.settings.load",
             "errors.settings.storageUnavailable",
+            "errors.settings.fileUnusable",
             "errors.settings.save",
             "djvu.bannerHint",
             "djvu.convertToPdf",
@@ -3789,7 +3832,7 @@ mod tests {
             "menu.paste",
             "menu.selectAll",
             "annotations.penTabletMode",
-            "annotations.penTabletModeDescription",
+            "annotations.penTabletModeHelp",
             "zoom.fitWidth",
             "zoom.fitHeight",
             "zoom.singlePage",

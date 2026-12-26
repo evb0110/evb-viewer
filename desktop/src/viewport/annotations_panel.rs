@@ -260,7 +260,7 @@ impl Viewer {
         let cols: usize = if inner_width <= 192.0 * scale { 4 } else { 6 };
         let visual_busy = self.visual_busy_shown(cx);
         let can_annotate = self.can_annotate() && !visual_busy;
-        let current_tool = self.editor.tool;
+        let current_tool = self.tool_in_hand(cx);
         // Measured from `PdfAnnotationToolbar.vue`: width 100% of column, height --app-control-height-md (36 px),
         // icon --app-space-14xl (17.6 px), gap --app-space-sm (4 px).
         let grid_gap = tokens::SPACE_SM * scale;
@@ -277,10 +277,11 @@ impl Viewer {
                 let is_active = if let Some(tool) = tool {
                     current_tool == Some(tool)
                 } else {
-                    current_tool.is_none() && self.editor.annotation_select
+                    current_tool.is_none() && !self.hand && !self.area_armed
                 };
                 let disabled = tool.is_some() && !can_annotate;
                 let label = labels.text(label_key).to_owned();
+                let stop_tip = format!("{label}\n{}", labels.text("annotations.pressAgainToStop"));
                 let entity = cx.entity();
                 let btn = ui::IconButton::new(id, icon, label)
                     .width(px(cell_width))
@@ -289,6 +290,9 @@ impl Viewer {
                     .radius(button_radius)
                     .pressed(is_active)
                     .disabled(disabled)
+                    .when(tool.is_some() && is_active, |btn| {
+                        btn.tooltip_text(stop_tip)
+                    })
                     .on_click(move |_, window, cx| {
                         entity.update(cx, |viewer, cx| {
                             viewer.after_note(window, cx, move |viewer, window, cx| {
@@ -302,13 +306,8 @@ impl Viewer {
                                     }
                                     viewer.arm(t, cx);
                                 } else {
-                                    viewer.hand = false;
-                                    viewer.drag = None;
-                                    viewer.area_armed = false;
-                                    viewer.editor.disarm();
-                                    viewer.editor.annotation_select = true;
+                                    viewer.choose_pointer(false, cx);
                                     viewer.record(json!({"event": "tool", "tool": "None"}));
-                                    cx.notify();
                                 }
                                 let target = viewer.focus_handle(cx);
                                 window.focus(&target, cx);

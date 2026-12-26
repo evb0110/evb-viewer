@@ -13,7 +13,7 @@ use crate::{
     field::{self, Field},
     layout::{Anchor, ViewMode},
     ledger::Tier,
-    pilot_edit::{NoteDraft, combine::LostText},
+    pilot_edit::{NoteDraft, combine::FileLoss},
     shell::{
         commands::{Action, Origin},
         settings::{PreferenceEdit, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Settings},
@@ -359,10 +359,10 @@ pub enum TabEvent {
     /// An explicit command such as Combine opens its result in front.
     OpenDocument {
         document: Entity<SharedDocument>,
-        text_lost: Vec<LostText>,
+        losses: Vec<FileLoss>,
     },
     /// A committed Insert converted a DjVu whose text was not kept in full.
-    DjvuTextLost(Vec<LostText>),
+    InsertLost(Vec<FileLoss>),
     /// Another view of this tab's document opens beside it, at `view`'s place.
     OpenView {
         document: Option<Entity<SharedDocument>>,
@@ -2837,6 +2837,7 @@ pub(super) mod tests {
             preview_cached_jpegs: std::collections::HashMap::new(),
             preview_cached_jpeg_bytes: 0,
             preview_loading_pages: std::collections::HashSet::new(),
+            preview_refused_bytes: std::collections::HashMap::new(),
             preview_writing_pages: std::collections::HashSet::new(),
             preview_warm_failed_pages: std::collections::HashSet::new(),
             idle_preview_in_flight: None,
@@ -3967,6 +3968,7 @@ pub(super) mod tests {
                     preview_cached_jpegs: std::collections::HashMap::new(),
                     preview_cached_jpeg_bytes: 0,
                     preview_loading_pages: std::collections::HashSet::new(),
+                    preview_refused_bytes: std::collections::HashMap::new(),
                     preview_writing_pages: std::collections::HashSet::new(),
                     preview_warm_failed_pages: std::collections::HashSet::new(),
                     idle_preview_in_flight: None,
