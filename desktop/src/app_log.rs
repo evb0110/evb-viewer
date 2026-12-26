@@ -240,8 +240,31 @@ pub fn emit(level: Level, args: fmt::Arguments<'_>) {
     emit_str(level, &raw);
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_LOG: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Capture only diagnostics from this test thread and export them through the normal filters.
+#[cfg(test)]
+pub(crate) fn capture_export(run: impl FnOnce()) -> String {
+    TEST_LOG.set(Some(Vec::new()));
+    run();
+    let lines = TEST_LOG.take().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config::default_in(dir.path().to_owned());
+    fs::write(config.log_path(), lines.join("\n")).unwrap();
+    snapshot(&config, dir.path(), None, "", None, LOG_EXPORT_LIMIT).unwrap()
+}
+
 pub fn emit_str(level: Level, message: &str) {
     let line = format_line(level, message);
+    #[cfg(test)]
+    TEST_LOG.with_borrow_mut(|log| {
+        if let Some(lines) = log {
+            lines.push(line.clone());
+        }
+    });
     write_stderr_line(&line);
     if let Some(sink) = SINK.get() {
         sink.enqueue(line, level == Level::Error);
