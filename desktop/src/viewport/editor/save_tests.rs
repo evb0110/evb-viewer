@@ -3128,7 +3128,7 @@ fn a_save_without_a_lock_offers_a_copy_and_retry_repeats_what_failed(
         fs::create_dir_all(&common).unwrap();
         name_locks::begin(&state);
         let picked = dir.join(format!("{case}-picked.pdf"));
-        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
         cx.run_until_parked();
         cx.simulate_new_path_selection(|_| Some(picked.clone()));
         cx.run_until_parked();
@@ -3161,7 +3161,7 @@ fn a_save_without_a_lock_offers_a_copy_and_retry_repeats_what_failed(
             cx.simulate_new_path_selection(|_| None);
             cx.run_until_parked();
             assert_eq!(fs::read(&source).unwrap(), original);
-            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
+            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
             cx.run_until_parked();
             cx.simulate_new_path_selection(|_| Some(picked.clone()));
             cx.run_until_parked();
