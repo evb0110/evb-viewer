@@ -1543,6 +1543,82 @@ fn a_save_as_to_the_name_of_a_kept_original_waits_until_it_is_there_for_good() {
     }
 }
 
+#[cfg(unix)]
+const KEEPS: &str = "EVB_TEST_KEEPS";
+#[cfg(unix)]
+const LIMITED: [&str; 3] = ["move-hard-link", "move-exclusive-rename", "s4-exchange"];
+
+/// Saves Scan.pdf, beside which an earlier version waits for a name of its own.
+#[cfg(unix)]
+#[test]
+fn keeping_child() {
+    let Some(limited) = std::env::var_os(KEEPS) else {
+        return;
+    };
+    let base = PathBuf::from(std::env::var_os(BASE_ENV).unwrap());
+    super::name_locks::begin(&base.join("state"));
+    let fixture = Fixture::at(base);
+    let book = fixture.file("Scan.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    fs::write(publication::displaced_path(&book), EXTERNAL).unwrap();
+    if limited == "yes" {
+        refuse_moves(&LIMITED);
+    }
+    assert_saved(&save(&mut doc));
+}
+
+/// The other way round: a Save As has the lock of a free name and is about to take it, when another process looks
+/// for the name of a version that it keeps. Its drive can answer it otherwise than the first one.
+#[cfg(unix)]
+#[test]
+fn a_kept_original_leaves_a_name_to_the_save_as_that_has_its_lock() {
+    for limited in ["yes", "no"] {
+        let fixture = Fixture::new(&format!("kept-behind-{limited}"));
+        super::name_locks::begin(&fixture.base.join("state"));
+        let store = Store::open(&fixture.base.join("other-profile")).unwrap();
+        let mut doc = elsewhere(&store, "other", &fixture.file("Other.pdf", ORIGINAL));
+        let target = fixture.files.join("Scan (original).pdf");
+        refuse_moves(&LIMITED);
+        let (base, asked) = (fixture.base.clone(), std::cell::Cell::new(false));
+        hooks::on("move-plain-rename", move || {
+            if asked.replace(true) {
+                return Ok(());
+            }
+            let child = Command::new(std::env::current_exe()?)
+                .args(["--exact", "store::tests::keeping_child"])
+                .env(KEEPS, limited)
+                .env(BASE_ENV, &base)
+                .output()?;
+            assert!(child.status.success(), "{child:?}");
+            Ok(())
+        });
+        let state = doc.state();
+        let saved = doc.save(SaveOptions {
+            expected: state.current.map(|current| current.id),
+            byte_revision: Some(state.byte_revision),
+            save_as: Some(&target),
+            save_as_expected: Expected::Missing,
+            ..SaveOptions::default()
+        });
+        hooks::clear();
+        assert_saved(&saved.unwrap());
+        let read = |name: &str| fs::read(fixture.files.join(name)).ok();
+        let names = fixture.beside();
+        assert_eq!(read("Scan.pdf"), Some(concat(&[ORIGINAL, EDIT_A])));
+        assert_eq!(
+            read("Scan (original).pdf"),
+            Some(concat(&[ORIGINAL, EDIT_B]))
+        );
+        assert_eq!(
+            read("Scan (original 2).pdf"),
+            Some(EXTERNAL.into()),
+            "{names:?}"
+        );
+        assert_eq!(names.len(), 4, "{names:?}");
+    }
+}
+
 /// A copy that is saved without a lock is there for others before its Save has ended. One of them can be in the
 /// middle of its own Save then, with the file moved aside.
 #[cfg(unix)]
@@ -4219,14 +4295,18 @@ fn a_save_by_the_short_name_keeps_the_long_one() {
     let mut short = [0u16; 1024];
     // SAFETY: the path ends with a zero, and the buffer has the length that is given.
     let length = unsafe { GetShortPathNameW(path.as_ptr(), short.as_mut_ptr(), 1024) };
+    assert!((1..1024).contains(&length), "{length}");
     let short = PathBuf::from(String::from_utf16_lossy(&short[..length as usize]));
     let short = long.with_file_name(short.file_name().unwrap());
-    if short == long {
-        eprintln!("SKIPPED: this volume gives no short names");
-        return;
-    }
+    // Without one this test would prove nothing, so it does not pass there.
+    assert_ne!(
+        short, long,
+        "the volume of the temporary folder gives no short names"
+    );
     assert_eq!(resolved(&short), long.to_string_lossy());
-    assert_eq!(super::place::slots(&[&short]).unwrap().len(), 2);
+    let slots = super::place::slots(&[&short]).unwrap();
+    assert_eq!(slots.len(), 2);
+    assert!(slots.is_superset(&super::place::slots(&[&long]).unwrap()));
     let mut doc = fixture.open_from(&short);
     append(&mut doc, EDIT_A);
     assert_saved(&save(&mut doc));
