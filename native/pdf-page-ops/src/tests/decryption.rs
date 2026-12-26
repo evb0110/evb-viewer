@@ -78,24 +78,26 @@ fn aesv2_r4_fixture(user_password: &str) -> Vec<u8> {
 }
 
 fn aesv3_r6_fixture(user_password: &str) -> Vec<u8> {
+    encrypt_fixture(aesv3_r6(user_password))
+}
+
+fn aesv3_r6(user_password: &str) -> lopdf::EncryptionVersion<'_> {
     use lopdf::encryption::crypt_filters::{Aes256CryptFilter, CryptFilter};
     let mut crypt_filters = BTreeMap::new();
     crypt_filters.insert(
         b"StdCF".to_vec(),
         std::sync::Arc::new(Aes256CryptFilter) as std::sync::Arc<dyn CryptFilter>,
     );
-    encrypt_fixture(
-        lopdf::EncryptionVersion::V5 {
-            encrypt_metadata: true,
-            crypt_filters,
-            file_encryption_key: &[7u8; 32],
-            stream_filter: b"StdCF".to_vec(),
-            string_filter: b"StdCF".to_vec(),
-            owner_password: "owner-secret",
-            user_password,
-            permissions: lopdf::Permissions::all(),
-        },
-    )
+    lopdf::EncryptionVersion::V5 {
+        encrypt_metadata: true,
+        crypt_filters,
+        file_encryption_key: &[7u8; 32],
+        stream_filter: b"StdCF".to_vec(),
+        string_filter: b"StdCF".to_vec(),
+        owner_password: "owner-secret",
+        user_password,
+        permissions: lopdf::Permissions::all(),
+    }
 }
 
 fn write_fixture(path: &Path, bytes: &[u8]) {
@@ -319,6 +321,87 @@ fn opens_an_owner_restricted_file_silently_by_decrypting_the_working_copy() {
     let _ = std::fs::remove_file(&input_path);
     let _ = std::fs::remove_file(&output_path);
     let _ = std::fs::remove_file(decrypt_outcome_sidecar_path(&output_path));
+}
+
+// #3614. Keep every encrypted object at its original offset. PDF null bytes
+// are whitespace, so a sparse gap before a classic xref needs only a new
+// startxref pointer. No large image allocation or checked-in file is needed.
+#[cfg(unix)]
+fn sparse_encrypted_page(path: &Path, password: &str, gap: u64) {
+    use std::io::{Seek, SeekFrom, Write};
+    let mut document = decryption_fixture_document();
+    document.version = "2.0".into();
+    document.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
+    let page = document.get_pages()[&1];
+    let content = document.add_object(Stream::new(dictionary! {}, b"0 0 50 50 re f".to_vec()));
+    let page = document.get_dictionary_mut(page).unwrap();
+    page.set("Resources", dictionary! {});
+    page.set("Contents", content);
+    let state = lopdf::EncryptionState::try_from(aesv3_r6(password)).unwrap();
+    document.encrypt(&state).unwrap();
+    let mut bytes = Vec::new();
+    document.save_to(&mut bytes).unwrap();
+    let xref = bytes.windows(6).rposition(|s| s == b"\nxref\n").unwrap() + 1;
+    let pointer = bytes.windows(9).rposition(|s| s == b"startxref").unwrap();
+    let mut file = std::fs::File::create(path).unwrap();
+    file.write_all(&bytes[..xref]).unwrap();
+    let offset = file.seek(SeekFrom::Start(xref as u64 + gap)).unwrap();
+    file.write_all(&bytes[xref..pointer]).unwrap();
+    writeln!(file, "startxref\n{offset}\n%%EOF").unwrap();
+    drop(file);
+    assert!(path_has_encryption_entry(path).unwrap());
+}
+
+#[cfg(unix)]
+fn check_empty_password_page(gap: u64) {
+    let files = RemovePdfFilesOnDrop([temp_pdf_path("owner-only"), temp_pdf_path("plain")]);
+    let [input, output] = &files.0;
+    sparse_encrypted_page(input, "", gap);
+    let report =
+        crate::test_requests::execute(Op::DecryptFile, &[input], Some(output), 0, &[], &[])
+            .expect("empty user password must yield a decrypted working copy");
+    let report: serde_json::Value = serde_json::from_slice(&report).unwrap();
+    assert_eq!(report["outcome"], "rewritten");
+    assert_eq!(report["wasEncrypted"], true);
+    let plain = Document::load(output).unwrap();
+    assert!(!plain.was_encrypted() && !plain.is_encrypted());
+    let pages = plain.get_pages();
+    assert_eq!(pages.len(), 1);
+    assert_eq!(
+        plain.get_page_content(pages[&1]).as_slice(),
+        b"0 0 50 50 re f\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn empty_password_page_opens_through_the_file_request() {
+    check_empty_password_page(1024 * 1024);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "#3614: the pinned reader refuses encrypted sources above 512 MiB before authentication"]
+fn empty_password_page_opens_above_512_mib() {
+    check_empty_password_page(512 * 1024 * 1024);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_large_password_required_file_never_publishes_an_unauthenticated_copy() {
+    let files = RemovePdfFilesOnDrop([temp_pdf_path("locked-large"), temp_pdf_path("plain")]);
+    let [input, output] = &files.0;
+    sparse_encrypted_page(input, "required", 512 * 1024 * 1024);
+    let error = crate::test_requests::execute(Op::DecryptFile, &[input], Some(output), 0, &[], &[])
+        .expect_err("opening without the required password");
+    assert!(
+        matches!(
+            error.downcast_ref::<NativeError>().unwrap().code,
+            NativeErrorCode::TooLarge | NativeErrorCode::NeedsPassword
+        ),
+        "{error}"
+    );
+    assert!(!output.exists());
 }
 
 #[test]
