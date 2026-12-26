@@ -445,6 +445,26 @@ impl Inventory {
         Some((self.stops[floor].utf16, self.stops.get(ceil)?.utf16))
     }
 
+    /// Permanent marks must agree with the indexed occurrence, including its surroundings.
+    /// The Assistant asks for text already clipped to the page view.
+    pub(crate) fn markup_quads(&mut self, hit: &crate::search::Hit) -> Option<Vec<[f64; 8]>> {
+        self.index_search([0.; 4]);
+        let search = self.search.as_ref()?;
+        let units: Vec<_> = search.text.encode_utf16().collect();
+        if !crate::search::visual::exact_hit(&units, hit, true) {
+            return None;
+        }
+        let (first, last) = search.range(hit.start_offset, hit.end_offset)?;
+        let from = self.item_offset(first.entry as usize, first.start as usize)?;
+        let to = self.item_offset(last.entry as usize, last.end as usize)?;
+        if from >= to {
+            return None;
+        }
+        // Without metrics, a partial run has no reliable permanent boundaries.
+        let quads = self.match_quads(from, to, true)?;
+        (!quads.is_empty()).then_some(quads)
+    }
+
     /// The word around a logical UTF-16 offset, as a double click selects it.
     pub fn word_at(&self, offset: usize) -> (usize, usize) {
         let Some(byte) = self
@@ -529,6 +549,7 @@ impl Inventory {
 
     /// Source item indices (including intervening marked content) and
     /// their logical UTF-8 ranges in page text, in engine order.
+    #[cfg(test)]
     pub fn items(&self) -> impl Iterator<Item = (usize, Range<usize>)> + '_ {
         self.runs.iter().map(|run| (run.index, run.bytes.clone()))
     }
@@ -576,6 +597,10 @@ impl Inventory {
     /// The quads that mark a search match. Unlike a selection, a match may begin or end inside a
     /// glyph that stands for several letters ("fi" in "office"): the mark covers the whole glyph.
     pub fn mark_quads(&self, start: usize, end: usize) -> Option<Vec<[f64; 8]>> {
+        self.match_quads(start, end, false)
+    }
+
+    fn match_quads(&self, start: usize, end: usize, permanent: bool) -> Option<Vec<[f64; 8]>> {
         let byte = |offset| {
             let stop = self.stops.binary_search_by_key(&offset, |s| s.utf16).ok()?;
             Some(self.stops[stop].byte)
@@ -589,7 +614,15 @@ impl Inventory {
             if run.bytes.start >= bytes.end {
                 break;
             }
-            run.append_quads(&run.whole(&bytes), &mut quads).ok()?;
+            let whole = run.whole(&bytes);
+            if permanent
+                && whole != bytes
+                && whole.start <= run.bytes.start
+                && whole.end >= run.bytes.end
+            {
+                return None;
+            }
+            run.append_quads(&whole, &mut quads).ok()?;
         }
         Some(quads)
     }

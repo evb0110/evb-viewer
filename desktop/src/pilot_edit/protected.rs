@@ -224,7 +224,7 @@ impl PilotEdit {
         }
         let mut edits = Self::new(PathBuf::from(source), Some(store.clone()));
         Arc::make_mut(&mut edits.history).set_revision(super::history_revision(&directory));
-        *edits.document.directory.lock().unwrap() = Some(directory);
+        *edits.document.hold() = Some(directory);
         Ok(edits)
     }
 

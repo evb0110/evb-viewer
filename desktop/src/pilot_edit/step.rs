@@ -213,7 +213,7 @@ impl StepTicket {
             removed_by_assistant,
         } = self;
         let shared = edits.document.clone();
-        let mut slot = shared.directory.lock().unwrap();
+        let mut slot = shared.hold();
         let document = slot.as_mut().ok_or_else(unavailable)?;
         // A worker's result is in the store and not in this history yet.
         if super::history_revision(document) != edits.history.revision() {

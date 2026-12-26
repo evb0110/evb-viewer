@@ -58,6 +58,8 @@ pub(crate) struct Readers {
     entries: Arc<Mutex<Vec<Weak<Reader>>>>,
     #[cfg(test)]
     open_gates: Arc<Mutex<VecDeque<OpenGate>>>,
+    #[cfg(test)]
+    start_gates: Arc<Mutex<VecDeque<OpenGate>>>,
     /// What the next open of a just written file gets instead of an engine.
     #[cfg(test)]
     written: Arc<Mutex<Option<Arc<Reader>>>>,
@@ -65,6 +67,7 @@ pub(crate) struct Readers {
 
 pub(super) struct Reader {
     grant: Grant,
+    lease: Option<Arc<ReadLease>>,
     revision: String,
     pages: std::sync::RwLock<Vec<PageBox>>,
     viewport_pages: Arc<[u32]>,
@@ -163,6 +166,19 @@ impl Readers {
         tx
     }
 
+    /// As `push_open_gate` for the next first open of a tab, which goes on when the sender goes.
+    #[cfg(test)]
+    pub(crate) fn push_start_gate(&self) -> futures::channel::oneshot::Sender<Result<(), Error>> {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        self.start_gates.lock().unwrap().push_back(rx);
+        tx
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_start_gate(&self) -> Option<OpenGate> {
+        self.start_gates.lock().unwrap().pop_front()
+    }
+
     #[cfg(test)]
     pub(super) fn take_open_gate(&self) -> Option<OpenGate> {
         self.open_gates.lock().unwrap().pop_front()
@@ -237,6 +253,7 @@ impl Readers {
         let page_count = pages.len();
         let reader = Arc::new(Reader {
             grant: grant.clone(),
+            lease: lease.clone(),
             revision,
             pages: std::sync::RwLock::new(pages),
             viewport_pages,
@@ -273,6 +290,10 @@ impl Readers {
 }
 
 impl Reader {
+    pub(super) fn lease(&self) -> Option<Arc<ReadLease>> {
+        self.lease.clone()
+    }
+
     pub(super) fn pages(&self) -> Vec<PageBox> {
         self.pages.read().unwrap().clone()
     }
@@ -345,7 +366,7 @@ impl Reader {
         grant.written().is_none()
             && self.revision == revision
             && self.grant.same_document(grant)
-            && self.djvu.is_some() == crate::djvu::is_djvu(&grant.path)
+            && self.djvu.is_some() == grant.is_djvu()
             // An indirect index grants siblings relative to its own directory.
             && (self.djvu.is_none() || self.grant.path == grant.path)
             && self.pid.load(Ordering::Acquire) != 0
@@ -381,6 +402,7 @@ impl Reader {
         let (wake, _) = mpsc::sync_channel(1);
         Arc::new(Self {
             grant,
+            lease: None,
             revision: "test".into(),
             pages: std::sync::RwLock::new(pages),
             viewport_pages: Arc::from([]),

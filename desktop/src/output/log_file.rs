@@ -12,6 +12,7 @@ use crate::{
 use std::{
     io::{self, Write as _},
     path::PathBuf,
+    time::SystemTime,
 };
 
 /// An approved destination for the log.
@@ -23,6 +24,18 @@ pub struct LogFile {
 }
 
 impl LogFile {
+    /// As `choose`, for a worker that begins after the chooser `closed`.
+    pub fn choose_since(
+        closed: SystemTime,
+        path: PathBuf,
+        records: PathBuf,
+        strings: &Strings,
+    ) -> Result<Self, OutputNotice> {
+        let file = Self::choose(path, records, strings)?;
+        super::in_time(&file.path, closed, strings)?;
+        Ok(file)
+    }
+
     /// Approves `path` with the file that is there now. Call it when the chooser closes. A name
     /// without `.txt` gets it, but then never replaces a file. `records` is a folder of the app.
     pub fn choose(

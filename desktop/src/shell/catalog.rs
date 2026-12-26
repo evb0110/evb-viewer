@@ -169,6 +169,7 @@ impl NoticeText {
             UserReason::ReadOnlyLabel => Self::Key("errors.annotation.readOnlyLabel"),
             UserReason::IncompleteThread => Self::Key("annotations.incompleteThread"),
             UserReason::LockedNote => Self::Key("errors.annotation.lockedNote"),
+            UserReason::LockedReply => Self::Key("errors.annotation.lockedReply"),
             UserReason::FreeTextEmpty => Self::Key("errors.annotation.enterText"),
             UserReason::TextBoxMoved => Self::Key("errors.annotation.textBoxMoved"),
             UserReason::FreeTextDraftKept => Self::Key("errors.annotation.draftKept"),
@@ -217,6 +218,9 @@ impl NoticeText {
             }
             UserReason::TemporaryDiskFull(folder) => {
                 Self::Path("errors.save.temporaryDiskFull", folder.clone())
+            }
+            UserReason::SaveUnknown(folder) => {
+                Self::Path("errors.save.otherUnknown", folder.clone())
             }
             UserReason::ChangeUncertain => Self::Key("errors.pageOps.uncertain"),
             UserReason::CapturePixels(limit) => Self::Limit("errors.capture.smallerPixels", *limit),
@@ -726,6 +730,7 @@ mod tests {
             UserReason::AnnotationGone,
             UserReason::ReadOnlyLabel,
             UserReason::LockedNote,
+            UserReason::LockedReply,
             UserReason::IncompleteThread,
             UserReason::FreeTextEmpty,
             UserReason::TextBoxMoved,
@@ -761,6 +766,7 @@ mod tests {
             UserReason::PublicationUncertain,
             UserReason::AppDiskFull("/app/data".into()),
             UserReason::TemporaryDiskFull("/tmp".into()),
+            UserReason::SaveUnknown("/app/data".into()),
             UserReason::ChangeUncertain,
             UserReason::CapturePixels(4096),
             UserReason::CaptureMiB(16),

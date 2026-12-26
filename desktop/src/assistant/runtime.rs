@@ -43,6 +43,15 @@ pub enum CopiedTarget {
     Code(usize, usize),
 }
 
+/// A send or preset waiting for the hidden provider check to finish.
+pub struct PendingSend {
+    pub instance: String,
+    pub viewer: Entity<crate::viewport::Viewer>,
+    pub window_id: u64,
+    pub outgoing: super::chat::Outgoing,
+    pub from_composer: bool,
+}
+
 pub struct Panel {
     pub open: bool,
     pub field: Entity<Field>,
@@ -68,6 +77,10 @@ pub struct Panel {
     pub choose_again: bool,
     /// Last copied transcript message or code block for "Copied" feedback (W39).
     pub copied: Option<CopiedTarget>,
+    /// Queued send/preset waiting for the provider's hidden check to finish.
+    pub pending_send: Option<PendingSend>,
+    /// True while an explicit "Try again" check is running for this panel.
+    pub checking_requested: bool,
 }
 
 /// An instance's reported models: read once, when the user first opens its
@@ -684,6 +697,8 @@ fn apply_assistant(enabled: bool, assistant: &mut Assistant) {
         assistant.embedded.lock().unwrap().take();
         for panel in assistant.panels.values_mut() {
             panel.open = false;
+            panel.pending_send = None;
+            panel.checking_requested = false;
         }
     }
 }
@@ -1109,6 +1124,24 @@ fn retire_documents(cx: &mut App) {
         }
     }
     let assistant = cx.global_mut::<Assistant>();
+    // When a document opens inside an empty tab whose assistant panel is already
+    // open, carry the open panel over to the new document owner before retiring
+    // the empty-tab entry.
+    for owner in &live {
+        if owner.document.is_none() || assistant.panels.contains_key(owner) {
+            continue;
+        }
+        let empty = DocumentTab {
+            tab: owner.tab.clone(),
+            document: None,
+        };
+        if !live.contains(&empty)
+            && let Some(panel) = assistant.panels.remove(&empty)
+            && panel.open
+        {
+            assistant.panels.insert(owner.clone(), panel);
+        }
+    }
     assistant.panels.retain(|owner, _| live.contains(owner));
     assistant
         .tab_choices
@@ -1163,6 +1196,8 @@ pub fn select_instance(owner: &DocumentTab, id: String, cx: &mut App) {
         if tab == owner {
             panel.instance = Some(id.clone());
             panel.choose_again = false;
+            panel.pending_send = None;
+            panel.checking_requested = false;
         } else if panel.instance.is_none() {
             panel.instance = prior.clone();
         }
@@ -1504,6 +1539,24 @@ fn saved(
         assistant.catalogs.remove(id);
         assistant.probes.remove(id);
         assistant.statuses.remove(id);
+        let default = assistant.default_instance();
+        for panel in assistant.panels.values_mut() {
+            let selected = if panel.choose_again {
+                None
+            } else {
+                panel.instance.as_deref().or(default.as_deref())
+            };
+            if selected == Some(id) {
+                panel.checking_requested = false;
+            }
+            if panel
+                .pending_send
+                .as_ref()
+                .is_some_and(|p| p.instance == id)
+            {
+                panel.pending_send = None;
+            }
+        }
         if let Some(chats) = assistant.chats.as_mut() {
             chats.retire_instance(id, instance.is_none());
         }
@@ -1719,17 +1772,56 @@ pub fn probe(instance: &Instance, cx: &mut App) {
                 Ok(report) => Catalog::Ready(report.models),
                 Err(error) => Catalog::Failed(super::sanitize(&error)),
             };
-            let assistant = cx.global_mut::<Assistant>();
+            let assistant = cx.global::<Assistant>();
             if assistant.probes.get(&id) != Some(&run) {
                 return;
             }
-            assistant.statuses.insert(id.clone(), status);
-            assistant.catalogs.insert(id, catalog);
-            trace(cx);
-            cx.refresh_windows();
+            finish_probe(&id, status, catalog, cx);
         }));
     });
     trace(cx);
+}
+
+pub(super) fn finish_probe(id: &str, status: Status, catalog: Catalog, cx: &mut App) {
+    let failed = matches!(catalog, Catalog::Failed(_)) || status.auth == Auth::SignedOut;
+    let pending: Vec<(DocumentTab, PendingSend)> = {
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.statuses.insert(id.to_owned(), status);
+        assistant.catalogs.insert(id.to_owned(), catalog);
+        let default = assistant.default_instance();
+        let mut waiting = Vec::new();
+        for (owner, panel) in &mut assistant.panels {
+            let selected = if panel.choose_again {
+                None
+            } else {
+                panel.instance.as_deref().or(default.as_deref())
+            };
+            if selected == Some(id) && panel.checking_requested {
+                panel.checking_requested = false;
+                if failed {
+                    panel.dismissed_banner = None;
+                }
+            }
+            if panel
+                .pending_send
+                .as_ref()
+                .is_some_and(|p| p.instance == id)
+            {
+                if failed {
+                    panel.dismissed_banner = None;
+                }
+                if let Some(item) = panel.pending_send.take() {
+                    waiting.push((owner.clone(), item));
+                }
+            }
+        }
+        waiting
+    };
+    for (owner, item) in pending {
+        super::panel::complete_pending_send(owner, item, cx);
+    }
+    trace(cx);
+    cx.refresh_windows();
 }
 
 /// Probes every enabled provider instance whose catalog is not yet ready or checking.
@@ -1768,6 +1860,12 @@ fn environment(assistant: &Assistant, profile: PathBuf) -> Arc<Environment> {
             Ok(slot.as_ref().expect("started").url())
         }),
     })
+}
+
+#[cfg(test)]
+pub(super) fn disconnect_provider_events(cx: &mut App) {
+    // A real provider worker cannot wake GPUI's single-threaded test scheduler.
+    cx.global_mut::<Assistant>().events = mpsc::unbounded().0;
 }
 
 /// The conversations, created on the first message.

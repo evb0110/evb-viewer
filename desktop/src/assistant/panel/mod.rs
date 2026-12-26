@@ -96,6 +96,17 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
     if cx.global::<Assistant>().panels.contains_key(owner) {
         return;
     }
+    let inherited_open = if owner.document.is_some() {
+        cx.global_mut::<Assistant>()
+            .panels
+            .get_mut(&DocumentTab {
+                tab: owner.tab.clone(),
+                document: None,
+            })
+            .is_some_and(|panel| std::mem::take(&mut panel.open))
+    } else {
+        false
+    };
     let width = cx.global::<Settings>().active.assistant_width as f32;
     let field = cx.new(|cx| Field::composer(composer::composer_field_width(width), cx));
     let search_label = text(cx, "assistant.searchModels");
@@ -103,7 +114,7 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
     let popover = crate::ui::Popover::new(cx);
     let picker_state = picker::PickerState::new(cx);
     let panel = Panel {
-        open: false,
+        open: inherited_open,
         field,
         scroll: ScrollHandle::new(),
         buttons: (0..4).map(|_| cx.focus_handle().tab_stop(true)).collect(),
@@ -117,6 +128,8 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
         instance: None,
         choose_again: false,
         copied: None,
+        pending_send: None,
+        checking_requested: false,
     };
     cx.global_mut::<Assistant>()
         .panels
@@ -128,9 +141,53 @@ pub fn is_open(tab: &str, viewer: &Viewer, cx: &App) -> bool {
         return false;
     }
     let owner = DocumentTab::of(tab.to_owned(), viewer, cx);
-    cx.try_global::<Assistant>()
-        .and_then(|assistant| assistant.panels.get(&owner))
-        .is_some_and(|panel| panel.open)
+    let Some(assistant) = cx.try_global::<Assistant>() else {
+        return false;
+    };
+    if let Some(panel) = assistant.panels.get(&owner) {
+        return panel.open;
+    }
+    owner.document.is_some()
+        && assistant
+            .panels
+            .get(&DocumentTab {
+                tab: owner.tab,
+                document: None,
+            })
+            .is_some_and(|panel| panel.open)
+}
+
+/// Keeps the panel open for `tab` without moving keyboard focus, e.g. when
+/// splitting a pane or opening a document into an empty tab while the panel is open.
+pub fn inherit_open(
+    was_open: bool,
+    tab: Option<&str>,
+    viewer: Option<&Entity<Viewer>>,
+    cx: &mut App,
+) {
+    if !was_open || !runtime::enabled(cx) {
+        return;
+    }
+    let Some((tab, viewer)) = tab.zip(viewer) else {
+        return;
+    };
+    let owner = DocumentTab::of(tab.to_owned(), viewer.read(cx), cx);
+    ensure(&owner, cx);
+    runtime::load_instances(cx);
+    #[cfg(not(test))]
+    runtime::probe_enabled(cx);
+    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&owner) {
+        panel.open = true;
+    }
+    cx.refresh_windows();
+}
+
+pub(super) fn complete_pending_send(
+    owner: DocumentTab,
+    pending: runtime::PendingSend,
+    cx: &mut App,
+) {
+    composer::complete_pending_send(owner, pending, cx);
 }
 
 pub(super) fn set_open(
@@ -153,6 +210,8 @@ pub(super) fn set_open(
             panel.open = open;
             if !open {
                 panel.expanded_image = None;
+                panel.pending_send = None;
+                panel.checking_requested = false;
             }
             (panel.field.clone(), panel.popover.clone())
         })
@@ -442,10 +501,11 @@ fn mount_with_state(
         .map(|i| (i.attachment.id, i.attachment.name.clone(), i.thumb.clone()))
         .collect();
     let composer_error = panel.error.clone();
+    let waiting_on_check = panel.pending_send.is_some();
     let target = std::rc::Rc::new(target);
 
     let presets_disabled =
-        !has_document || selected_instance(&owner, cx).is_none_or(|inst| !inst.enabled);
+        waiting_on_check || composer::provider_disabled_reason(&owner, has_document, cx).is_some();
     let presets = (has_document && !presets_by_input)
         .then(|| composer::render_presets(target.clone(), presets_disabled, theme, cx));
 
@@ -495,12 +555,15 @@ fn mount_with_state(
         target,
         has_document,
         presets_by_input,
+        waiting_on_check,
         conversation_status.as_ref(),
         field,
         popover_entity,
+        buttons[0].clone(),
         buttons[2].clone(),
         pasted,
         composer_error,
+        banner_el,
         theme,
         window,
         cx,
@@ -573,17 +636,6 @@ fn mount_with_state(
                     .on_action(|_: &PanelNext, window, cx| window.focus_next(cx))
                     .on_action(|_: &PanelPrevious, window, cx| window.focus_prev(cx))
                     .child(header_el)
-                    .when_some(banner_el, |el, banner| {
-                        el.child(
-                            div()
-                                .id("assistant-provider-notice-scroll")
-                                .min_h_0()
-                                .flex_shrink(1.)
-                                .max_h(px(f32::from(window.viewport_size().height) * 0.25))
-                                .overflow_y_scroll()
-                                .child(banner),
-                        )
-                    })
                     .children(secret_rows)
                     .child(messages)
                     .child(composer_el),

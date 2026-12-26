@@ -1557,6 +1557,50 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+  # Runs after the draft, so a tester gets the draft without waiting. A failure
+  # fails this run, and cut-next.mjs publishes only from a successful run.
+  check_mac_nightly:
+    name: Start, open and save in the signed Nightly
+    needs: [gate, package_native, draft_next]
+    if: ${{ success() && inputs.native_nightly && inputs.platforms == 'mac' }}
+    runs-on: macos-15
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout the signed revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.target_sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-release-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+          electron-cache: 'false'
+      - name: Download this run's signed Mac package
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          artifact-ids: ${{ needs.package_native.outputs.mac_arm64 }}
+          path: ${{ runner.temp }}/nightly
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Start the app, open a PDF, save a note and read it back
+        env:
+          EVB_NIGHTLY_CHECK: 'true'
+          EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
+          EVB_MACOS_DEVELOPER_TEAM_ID: ${{ vars.EVB_MACOS_DEVELOPER_TEAM_ID }}
+        run: node --import tsx scripts/release/rehearsal/nightlyCheck.ts "$RUNNER_TEMP/nightly"
+      - name: Keep the screen of a failed check
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: nightly-check-failure-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nightly/failure.png
+          if-no-files-found: ignore
+          retention-days: 7
+
   # The nine public desktop files of a native release, as one artifact. A dry
   # run ends here: installation drills take this artifact.
   native_release:

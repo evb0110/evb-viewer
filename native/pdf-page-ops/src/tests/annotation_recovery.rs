@@ -865,6 +865,190 @@ fn dangling_and_non_dictionary_annotations_leave_valid_entries_readable() {
 }
 
 #[test]
+fn moving_a_foreign_label_translates_its_paint_in_preview_and_both_writers() {
+    let ink = b"BT /Bold 12 Tf 2 10 Td (Label) Tj ET";
+    for turn in [0, 90, 180, 270] {
+        let (mut source, page) = create_test_document();
+        source.get_dictionary_mut(page).unwrap().set("Rotate", turn);
+        let font = source.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica-Bold"
+        });
+        let form = source.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 80.into(), 30.into()],
+                "Matrix" => vec![1.into(), 0.into(), 0.into(), 1.into(), 5.into(), 2.into()],
+                "Resources" => dictionary!{"Font" => dictionary!{"Bold" => font}}
+            },
+            ink.to_vec(),
+        ));
+        let root = source.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "FreeText", "P" => page,
+            "NM" => Object::string_literal("label"), "Contents" => Object::string_literal("Label"),
+            "Rect" => vec![10.into(), 20.into(), 90.into(), 50.into()],
+            "DA" => Object::string_literal("/Bold 12 Tf 0 g"), "AP" => dictionary!{"N" => form}
+        });
+        set_annots(&mut source, page, &[root]);
+        let parsed = collect_parsed_annotations(&source, "").unwrap();
+        let PdfAnnotationParseEntry::TextBox(label) = &parsed[0] else {
+            panic!("{parsed:?}")
+        };
+        assert_eq!(label.rotation, turn);
+        // Move the visible box to [60, 30, 140, 60]. Its layout turns about its centre.
+        let rect = if turn % 180 == 0 {
+            [60, 30, 140, 60]
+        } else {
+            [85, 5, 115, 85]
+        };
+        let plan = serde_json::json!({
+            "pageIndex":0, "stableKey":"label", "annotationId":format_pdf_object_ref(root),
+            "text":"Label", "rect":rect, "rotation":turn, "fontSize":12, "color":[0,0,0],
+            "originalAppearance":{"recoveryData":label.recovery_data}
+        });
+        let preview = serde_json::json!({
+            "page":{"view":[0,0,200,100],"rotation":turn,"userUnit":1},
+            "textBoxes":[{"textBox":plan}]
+        });
+        let preview =
+            build_text_box_appearance_pdf(serde_json::from_value(preview).unwrap()).unwrap();
+        let entry = &preview.metadata.text_boxes[0];
+        assert_eq!(entry.rect, [60., 30., 140., 60.]);
+        let check = |doc: &Document, id| {
+            let dict = doc.get_dictionary(id).unwrap();
+            let rect = parse_rect(dict.get(b"Rect").unwrap()).unwrap();
+            assert_eq!([rect.x1, rect.y1, rect.x2, rect.y2], entry.rect);
+            assert_eq!(
+                dict.get(b"DA").unwrap().as_str().unwrap(),
+                b"/Bold 12 Tf 0 g"
+            );
+            let ap = doc
+                .resolved(dict.get(b"AP").unwrap())
+                .unwrap()
+                .as_dict()
+                .unwrap();
+            let stream = doc
+                .resolved(ap.get(b"N").unwrap())
+                .unwrap()
+                .as_stream()
+                .unwrap();
+            assert_eq!(stream.content.as_slice(), ink);
+            let original = source.get_object(form).unwrap().as_stream().unwrap();
+            for key in [b"Matrix".as_slice(), b"BBox"] {
+                assert_eq!(
+                    stream.dict.get(key).unwrap(),
+                    original.dict.get(key).unwrap()
+                );
+            }
+        };
+        check(
+            &Document::load_mem(&preview.data).unwrap(),
+            parse_pdf_object_ref(&entry.annotation_id).unwrap(),
+        );
+        for append in [true, false] {
+            let mut mutations = NativeMutationsFile {
+                text_boxes: vec![serde_json::from_value(plan.clone()).unwrap()],
+                ..Default::default()
+            };
+            let moved = recovery_save(source.clone(), &mutations, append);
+            check(&moved, root);
+            if turn == 90 {
+                // The editor can turn the moved label in the same Save, or
+                // after saving just its translation. Left deliberately means
+                // zero here, the same number an old client might default to.
+                for angle in [0, 180] {
+                    let mut turned = plan.clone();
+                    turned.as_object_mut().unwrap().remove("originalAppearance");
+                    turned["rotation"] = serde_json::json!(angle);
+                    turned["pageRotation"] = serde_json::json!(turn);
+                    let request = |value| NativeMutationsFile {
+                        text_boxes: vec![serde_json::from_value(value).unwrap()],
+                        ..Default::default()
+                    };
+                    for base in [&source, &moved] {
+                        let saved = recovery_save(base.clone(), &request(turned.clone()), append);
+                        let parsed = collect_parsed_annotations(&saved, "").unwrap();
+                        let PdfAnnotationParseEntry::TextBox(label) = &parsed[0] else {
+                            panic!("{parsed:?}")
+                        };
+                        assert_eq!(label.rotation, angle);
+                        let dict = saved.get_dictionary(root).unwrap();
+                        let visible = parse_rect(dict.get(b"Rect").unwrap()).unwrap();
+                        assert_eq!(
+                            [visible.x1, visible.y1, visible.x2, visible.y2],
+                            [85., 5., 115., 85.]
+                        );
+                        // Undo the turn across Save. The original form must
+                        // return at its moved position, without EVB geometry.
+                        let restored = recovery_save(saved, &mutations, append);
+                        check(&restored, root);
+                        let parsed = collect_parsed_annotations(&restored, "").unwrap();
+                        assert!(
+                            matches!(&parsed[0], PdfAnnotationParseEntry::TextBox(label) if label.rotation == turn)
+                        );
+                        assert!(!restored
+                            .get_dictionary(root)
+                            .unwrap()
+                            .has(b"EVBTextGeometry"));
+                    }
+                    let mut old = turned.clone();
+                    old.as_object_mut().unwrap().remove("pageRotation");
+                    let mut wrong = turned.clone();
+                    wrong["pageRotation"] = serde_json::json!(270);
+                    let mut reuse = turned;
+                    reuse["originalAppearance"] = plan["originalAppearance"].clone();
+                    for stale in [old, wrong, reuse] {
+                        let invalid = request(stale);
+                        let mut copy = moved.clone();
+                        let date = "D:20260908120000Z";
+                        let error = if append {
+                            append_native_mutations_to_bytes(
+                                &saved_bytes(&mut copy),
+                                &invalid,
+                                date,
+                            )
+                            .map(drop)
+                            .expect_err("ambiguous turn must refuse append")
+                        } else {
+                            apply_native_mutations(&mut copy, &invalid, date).unwrap_err()
+                        };
+                        assert!(
+                            error
+                                .to_string()
+                                .contains("page-relative rotation was lost"),
+                            "{error}"
+                        );
+                    }
+                }
+            }
+            let edit = &mut mutations.text_boxes[0];
+            edit.original_appearance = None;
+            edit.text = "New".into();
+            let changed = recovery_save(moved, &mutations, append);
+            let dict = changed.get_dictionary(root).unwrap();
+            assert_eq!(
+                pdf_string_to_text(dict.get(b"Contents").unwrap()).as_deref(),
+                Some("New")
+            );
+            let ap = changed
+                .resolved(dict.get(b"AP").unwrap())
+                .unwrap()
+                .as_dict()
+                .unwrap();
+            assert_ne!(
+                changed
+                    .resolved(ap.get(b"N").unwrap())
+                    .unwrap()
+                    .as_stream()
+                    .unwrap()
+                    .content
+                    .as_slice(),
+                ink
+            );
+        }
+    }
+}
+
+#[test]
 fn original_text_box_appearance_survives_edit_save_undo_save_with_state_oc_and_metadata() {
     for append in [false, true] {
         for retained_source in [false, true] {

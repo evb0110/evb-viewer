@@ -10,7 +10,7 @@
 use super::lease;
 use super::manifest::PendingPublish;
 use super::replace::{self, PathState, Target};
-use super::{StoreError, access, attributes, drill, fsio, witness};
+use super::{StoreError, access, attributes, drill, fsio, reach, witness};
 use crate::bounded_json::is_place;
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
@@ -90,13 +90,16 @@ pub enum Expected {
     /// As `Missing`, and the file is created in one step that replaces nothing. A volume that cannot do that
     /// answers with a conflict.
     New,
+    /// As `New`, for a name that this Save makes up (`lease::fresh`), with its lock if there is one. Nobody else can
+    /// know it before the file is there, and then its Save can be under way. So this one looks for nothing beside it.
+    Fresh(#[allow(dead_code, reason = "held, never read")] Option<lease::DestinationLock>),
     Version(String),
 }
 
 impl Expected {
     pub fn version(&self) -> Option<&str> {
         match self {
-            Self::Any | Self::Missing | Self::New => None,
+            Self::Any | Self::Missing | Self::New | Self::Fresh(_) => None,
             Self::Version(version) => Some(version),
         }
     }
@@ -104,7 +107,7 @@ impl Expected {
     fn matches(&self, found: Option<&str>) -> bool {
         match self {
             Self::Any => true,
-            Self::Missing | Self::New => found.is_none(),
+            Self::Missing | Self::New | Self::Fresh(_) => found.is_none(),
             Self::Version(expected) => witness::same(found, Some(expected)),
         }
     }
@@ -314,9 +317,26 @@ pub(super) fn may_have_left(destination: &str, temp: Option<&str>) -> bool {
     let Some(folder) = folder.filter(|folder| folder.to_str().is_some_and(is_place)) else {
         return true;
     };
+    let folder = folder.to_owned();
+    let temp = temp.filter(|temp| is_place(temp)).map(PathBuf::from);
+    if reach::is_known_silent(Path::new(destination)) || reach::is_known_silent(&folder) {
+        return true;
+    }
+    // A plain limit. The folder can answer from memory for ever while its list never comes.
+    let asked = folder.clone();
+    let left = reach::within(&asked, reach::BRIEF, move || {
+        holds_left(&folder, temp.as_deref())
+    });
+    left.unwrap_or_else(|| {
+        reach::give_up(&asked);
+        true
+    })
+}
+
+fn holds_left(folder: &Path, temp: Option<&Path>) -> bool {
     let is_left =
-        |path: &str| !fs::symlink_metadata(path).is_err_and(|error| fsio::is_missing(&error));
-    if temp.is_some_and(|temp| is_place(temp) && is_left(temp)) {
+        |path: &Path| !fs::symlink_metadata(path).is_err_and(|error| fsio::is_missing(&error));
+    if temp.is_some_and(is_left) {
         return true;
     }
     let is_moved_aside = |name: &str| {
@@ -363,10 +383,16 @@ fn name_within(limit: usize, file_name: &str, suffix: &str) -> io::Result<String
 
 /// `keepOriginalBeside`: moves `source` to "<stem> (original)<ext>", then "(original 2)" and on, never over
 /// another file. A taken name that already is this file (a move a crash cut short) is used. Where the volume
-/// takes no name that long, the stem gives way: a name as long as that of `target` is one it takes.
+/// takes no name that long, the stem gives way: a name as long as that of `target` is one it takes. After too many
+/// free names that it could not get, it leaves `source` where it is.
 pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf> {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
     let mut limit = MAX_PATH_COMPONENT_BYTES;
+    let mut lost = 0;
+    let mut get_lost = |error| {
+        lost += 1;
+        if lost > 8 { Err(error) } else { Ok(()) }
+    };
     for copy in 1u32.. {
         let suffix = if copy == 1 {
             " (original)".to_string()
@@ -380,16 +406,31 @@ pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf>
             kept = target.with_file_name(name_within(limit, &name, &suffix)?);
             found = fsio::entry(&kept);
         }
-        let taken = found.is_ok();
         // One that is not proved to be this file, also because it cannot be read, is another file.
-        if !taken || fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
-            if taken {
-                fsio::remove(source)?;
-            } else {
-                fsio::move_to_missing(source, &kept, false)?;
+        if found.is_ok() && !fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
+            continue;
+        }
+        // Held until the other name is gone: another Save may take this one as soon as it is there.
+        let _lock = match lease::beside(&kept) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                get_lost(error)?;
+                continue;
             }
+            lock => lock?,
+        };
+        if found.is_err() {
+            match fsio::move_to_new(source, &kept) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                moved => return moved.map(|()| kept),
+            }
+        }
+        // Again, now that no other Save can replace it before the other name is gone.
+        if fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
+            drill::point("kept-proved")?;
+            fsio::remove_on_drive(source)?;
             return Ok(kept);
         }
+        get_lost(io::ErrorKind::AlreadyExists.into())?;
     }
     unreachable!("the copy counter is unbounded")
 }
@@ -419,7 +460,7 @@ fn settle_displaced(
             }
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
             Err(_) if fsio::is_proved_same_file(destination, &displaced).unwrap_or(false) => {
-                fsio::remove(&displaced)?;
+                fsio::remove_on_drive(&displaced)?;
                 fsio::sync_parent(destination);
                 return Ok(None);
             }
@@ -429,7 +470,7 @@ fn settle_displaced(
     }
     // In doubt it is another file: its bytes decide below, or it is kept.
     if fsio::is_proved_same_file(destination, &displaced).unwrap_or(false) {
-        fsio::remove(&displaced)?;
+        fsio::remove_on_drive(&displaced)?;
         fsio::sync_parent(destination);
         return Ok(None);
     }
@@ -452,7 +493,7 @@ fn settle_displaced(
         let removed =
             staging.filter(|staging| fsio::rename_to_missing(&displaced, staging).is_ok());
         drill::point("s5-set-aside")?;
-        fsio::remove(removed.unwrap_or(&displaced))?;
+        fsio::remove_on_drive(removed.unwrap_or(&displaced))?;
         fsio::sync_parent(destination);
         return Ok(None);
     }
@@ -494,7 +535,7 @@ pub fn settle(
     mut expected: Option<&mut dyn FnMut() -> io::Result<String>>,
 ) -> io::Result<Settled> {
     let destination = Path::new(&record.destination);
-    let _lock = lease::lock_destination(destination);
+    let _lock = lease::lock_destination(destination)?;
     replace::recover(destination)?;
     let published = record.witness.as_deref();
     let folder = || match destination.parent() {
@@ -521,7 +562,7 @@ pub fn settle(
                 same => same?,
             };
             if is_same {
-                staging_removed = fsio::remove(temp);
+                staging_removed = fsio::remove_on_drive(temp);
             } else {
                 drill::point("settle-apart")?;
                 // A recorded name that this volume refuses may still exist on the original drive.
@@ -554,7 +595,7 @@ pub fn settle(
             };
             if holds_only_staged(temp, is_staged) {
                 // Another program may still hold it: that must not keep the original under its hidden name.
-                staging_removed = fsio::remove(temp);
+                staging_removed = fsio::remove_on_drive(temp);
             } else {
                 // An exchange left the version it displaced at the staging name: keep it, never delete it.
                 match fsio::move_to_missing(temp, &displaced_path(destination), false) {
@@ -566,7 +607,7 @@ pub fn settle(
                         if fsio::is_proved_same_file(&displaced_path(destination), temp)
                             .unwrap_or(false) =>
                     {
-                        fsio::remove(temp)?;
+                        fsio::remove_on_drive(temp)?;
                     }
                     Err(_) => {
                         kept_originals.push(keep_original_beside(temp, destination)?);
@@ -654,7 +695,10 @@ pub fn publish(
     journal: Journal<'_>,
     kept_originals: &mut Vec<PathBuf>,
 ) -> Result<Outcome, StoreError> {
-    let _lock = lease::lock_destination(destination);
+    let is_fresh = matches!(expected, Expected::Fresh(_));
+    let _lock = (!is_fresh)
+        .then(|| lease::lock_destination(destination))
+        .transpose()?;
     let approved = Original::of_version(expected.version());
     let original = original.or(approved.as_ref());
     // Another document may have left it, or a Save reported as failed: it is not this Save's to remove.
@@ -666,7 +710,9 @@ pub fn publish(
         // The reader chose a free name: an old version put back there would refuse this Save.
         kept_originals.push(keep_original_beside(&displaced, destination)?);
     }
-    kept_originals.extend(keep_displaced(destination)?);
+    if !is_fresh {
+        kept_originals.extend(keep_displaced(destination)?);
+    }
     fsio::assert_no_symlink(destination)?;
     let existing = witness::path_fact(destination)?;
     if !expected.is_at(destination, original)? {
@@ -696,6 +742,7 @@ pub fn publish(
             Expected::Any => Target::Any,
             Expected::Missing => Target::Missing,
             Expected::New => Target::New,
+            Expected::Fresh(_) => Target::Fresh,
             Expected::Version(_) => {
                 backup = displaced_path(destination);
                 Target::BackUp(&backup)
@@ -733,14 +780,18 @@ pub fn publish(
             stamp,
             compared: None,
         };
-        let kept_original = settle_displaced(
-            destination,
-            expected.version(),
-            Some(&mut installed),
-            original,
-            kept.as_ref(),
-            Some(&temp),
-        )?;
+        let kept_original = if is_fresh {
+            None
+        } else {
+            settle_displaced(
+                destination,
+                expected.version(),
+                Some(&mut installed),
+                original,
+                kept.as_ref(),
+                Some(&temp),
+            )?
+        };
         Ok(if installed.witness().is_some() {
             Outcome::Published {
                 installed,
@@ -754,7 +805,7 @@ pub fn publish(
     })();
     // The caller hears that this Save failed, so the version it moved aside gets a name of its own now. What
     // cannot be moved stays for `settle`.
-    if result.is_err() {
+    if result.is_err() && !is_fresh {
         match keep_displaced(destination) {
             Ok(kept) => kept_originals.extend(kept),
             Err(error) => {
@@ -778,7 +829,7 @@ pub fn publish(
             })
         };
     if holds_only_staged(&temp, is_staged) {
-        let _ = drill::point("staged-removal").and_then(|()| fsio::remove(&temp));
+        let _ = drill::point("staged-removal").and_then(|()| fsio::remove_on_drive(&temp));
     }
     result
 }

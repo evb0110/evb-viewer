@@ -5,7 +5,6 @@ use super::text::{self, Content, Entry, PageText, ViewBox};
 use serde::Deserialize;
 use serde_json::Value;
 
-#[cfg(unix)]
 fn recv_within<T: Send + 'static>(
     mut rx: futures::channel::mpsc::UnboundedReceiver<T>,
     timeout: std::time::Duration,
@@ -58,14 +57,17 @@ print(json.dumps({"type":"result","result":{"output":None,"report":report}}))
 "#,
     );
     let mut pool = Pool::default();
+    let book = dir.path().join("book.pdf");
+    fs::write(&book, b"original").unwrap();
+    let revision = engine::file_revision(&book).unwrap();
     let source = Source::Pdf {
-        path: dir.path().join("book.pdf"),
+        grant: Grant::acquire(book.clone()).unwrap(),
         pages: 0,
     };
     let (search, receiver) = pool
-        .connect(source.clone(), "test", engine.clone())
+        .connect(source.clone(), &revision, engine.clone())
         .unwrap();
-    let (other, second) = pool.connect(source, "test", engine).unwrap();
+    let (other, second) = pool.connect(source, &revision, engine).unwrap();
     let wait_for = |file| {
         let deadline = Instant::now() + Duration::from_secs(30);
         while !dir.path().join(file).exists() {
@@ -102,7 +104,7 @@ print(json.dumps({"type":"result","result":{"output":None,"report":report}}))
         offset: Offset::At(0),
     });
     send(2, "next");
-    let (answer, _receiver) = recv_within(receiver, Duration::from_secs(30));
+    let (answer, receiver) = recv_within(receiver, Duration::from_secs(30));
     assert!(
         matches!(answer, Some(Event::Results { generation: 2, .. })),
         "{answer:?}"
@@ -111,6 +113,12 @@ print(json.dumps({"type":"result","result":{"output":None,"report":report}}))
     assert!(
         matches!(linked_answer, Some(Event::Results { generation: 1, .. })),
         "{linked_answer:?}"
+    );
+    fs::write(&book, b"replacement book").unwrap();
+    send(3, "next");
+    let (answer, _) = recv_within(receiver, Duration::from_secs(30));
+    assert!(
+        matches!(answer, Some(Event::Failed { generation: 3, message }) if message.code == "revision")
     );
 }
 
@@ -135,12 +143,14 @@ print(json.dumps({"type":"result","result":{"output":output,"report":report}}))
     );
     let scratch = Scratch::create().unwrap();
     let folder = scratch.path().to_owned();
+    let book = dir.path().join("book.pdf");
+    fs::write(&book, b"original").unwrap();
     let index = Index {
         source: Source::Pdf {
-            path: dir.path().join("book.pdf"),
+            grant: Grant::acquire(book.clone()).unwrap(),
             pages: 0,
         },
-        revision: "test".into(),
+        revision: engine::file_revision(&book).unwrap(),
         scratch,
         engine,
         next_output: AtomicU64::new(0),
@@ -236,6 +246,21 @@ fn bad_search_input_returns_the_catalogue_key_before_indexing() {
     }
 }
 
+#[test]
+fn non_ignored_subscribe_without_stand_in_does_not_spawn_worker() {
+    if std::env::args().any(|arg| arg == "--ignored" || arg == "--include-ignored") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let grant = super::Grant::acquire(path).unwrap();
+    let mut pool = super::Pool::default();
+    let source = super::Source::Pdf { grant, pages: 1 };
+    assert!(pool.subscribe(source, "rev-1").is_err());
+    assert!(!pool.has_worker());
+}
+
 #[derive(Deserialize)]
 struct Golden {
     pages: Vec<GoldenPage>,
@@ -267,16 +292,24 @@ fn read(line: &str) -> (Option<Content>, ViewBox) {
     (content, ViewBox::from_view(view))
 }
 
+/// The recorded text of a page. Electron cut the one recorded word that changes its font.
+fn in_one_word(text: &serde_json::Value) -> String {
+    text.as_str().unwrap().replace("o X ce", "oXce")
+}
+
 #[test]
 fn page_text_equals_the_typescript_projection() {
     let golden = golden();
     assert!(golden.pages.len() >= 40);
     for page in &golden.pages {
         let (content, view) = read(&page.line);
-        let actual = text::page_text(content.as_ref(), view);
+        let mut actual = text::page_text(content.as_ref(), view);
+        if let PageText::Text { text, .. } = &mut actual {
+            *text = text::joined(text);
+        }
         let expected = match page.result["status"].as_str().unwrap() {
             "available" => PageText::Text {
-                text: page.result["text"].as_str().unwrap().to_owned(),
+                text: in_one_word(&page.result["text"]),
                 incomplete: page.result["incompleteText"] == true,
             },
             _ => PageText::Unavailable,
@@ -308,8 +341,8 @@ fn indexed_text_equals_electrons_on_every_recorded_page() {
                 continue;
             };
             assert_eq!(
-                text,
-                indexed["text"].as_str().unwrap(),
+                text::joined(&text),
+                in_one_word(&indexed["text"]),
                 "{} {number}",
                 document.name
             );
@@ -343,11 +376,9 @@ fn every_mapped_unit_points_at_its_source_character() {
             // A unit copied unchanged names exactly itself; a repaired item
             // or a generated separator names a span of the item.
             if source.end == source.start + 1 && original.len() > 1 {
-                assert_eq!(
-                    original[source.start as usize], *unit,
-                    "{} {}",
-                    page.name, page.page
-                );
+                let read = original[source.start as usize];
+                let broken = read == u16::from(b'-') && *unit == text::BROKEN_LINE as u16;
+                assert!(read == *unit || broken, "{} {}", page.name, page.page);
             }
         }
     }
@@ -357,7 +388,7 @@ fn every_mapped_unit_points_at_its_source_character() {
 fn ocr_lines_and_djvu_zones_join_as_electron_does() {
     assert_eq!(
         text::ocr_lines_text(["\u{200f}السلام عليكم", "a hyphen-", "ated "].into_iter()),
-        "السلام عليكم\na hyphenated"
+        "السلام عليكم\na hyphen\u{ad}ated"
     );
     let (joined, spans) = text::djvu_text(
         &[
@@ -760,7 +791,7 @@ fn real_engine_search_preserves_ocr_plain_mixed_and_provisional_order() {
     // 1. Direct payload parity: `evb-ocr-text-only` == `with-evb-ocr-text`.
     let (events_tx, _events_rx) = futures::channel::mpsc::unbounded();
     let source = Source::Pdf {
-        path: pdf_path.clone(),
+        grant: crate::application::grant::Grant::acquire(pdf_path.clone()).unwrap(),
         pages: 14,
     };
     let index = Index {
@@ -809,7 +840,13 @@ fn real_engine_search_preserves_ocr_plain_mixed_and_provisional_order() {
     );
 
     // 2. End-to-end Search worker: OCR-text hit, plain hit, mixed hit, and provisional->final order.
-    let (search, mut receiver) = Pool::default().connect(source, "e2e", engine).unwrap();
+    let (search, mut receiver) = Pool::default()
+        .connect(
+            source,
+            &crate::engine::file_revision(&pdf_path).unwrap(),
+            engine,
+        )
+        .unwrap();
 
     // First query triggers cold build -> must emit provisional batches before final indexed window.
     search.query(Request {
@@ -918,7 +955,14 @@ fn worker_answers_windows_from_the_real_engine() {
     let path = std::path::PathBuf::from(std::env::var("M16_PDF").unwrap());
     let pages: u32 = std::env::var("M16_PAGES").unwrap().parse().unwrap();
     let revision = crate::engine::file_revision(&path).unwrap();
-    let (search, mut events) = Search::start(Source::Pdf { path, pages }, &revision).unwrap();
+    let (search, mut events) = Search::start(
+        Source::Pdf {
+            grant: crate::application::grant::Grant::acquire(path).unwrap(),
+            pages,
+        },
+        &revision,
+    )
+    .unwrap();
     let query = Query {
         text: std::env::var("M16_QUERY").unwrap(),
         ..Query::default()
@@ -1073,13 +1117,29 @@ fn the_index_answer_carries_what_it_could_not_take() {
     use serde_json::json;
     let window: Window = serde_json::from_value(json!({
         "results": [], "truncated": false, "pageCount": 9,
-        "coverage": {"pageCount": 9, "pagesScanned": 4, "pagesWritten": 4,
-            "truncated": true, "missingTextPageSample": []}
+        "coverage": {"pageCount": 9, "pagesScanned": 4, "pagesWritten": 3,
+            "truncated": true, "incompleteText": true, "missingTextPageSample": [2]}
     }))
     .unwrap();
     let coverage = window.coverage.unwrap();
-    assert!(coverage.truncated && !coverage.incomplete_text);
-    assert_eq!((coverage.pages_scanned, coverage.page_count), (4, 9));
+    assert!(coverage.truncated && coverage.incomplete_text);
+    assert_eq!(
+        (
+            coverage.pages_scanned,
+            coverage.page_count,
+            coverage.pages_written
+        ),
+        (4, 9, 3)
+    );
+    assert_eq!(coverage.missing_text_page_sample, vec![2]);
+
+    let line = serde_json::to_vec(&json!([
+        {"pageNumber": 1, "view": [0, 0, 600, 800]},
+        {"kind": "unsupported"},
+        null
+    ]))
+    .unwrap();
+    assert_eq!(super::pdf_line(&line).unwrap(), (1, PageText::Unavailable));
 }
 
 #[test]
@@ -1188,4 +1248,158 @@ fn a_refused_djvu_page_is_unavailable_but_a_changed_file_or_dead_worker_fails() 
     let ended = Some(Err(Error::new("exited", "gone")));
     assert_eq!(code(djvu_reply(3, ended, || Ok(()))), "exited");
     assert_eq!(code(djvu_reply(3, None, || Ok(()))), "timeout");
+}
+
+/// Items as the engine reads them from small pages written for this test.
+fn text_of(items: serde_json::Value) -> String {
+    let content: Content = serde_json::from_value(serde_json::json!({"items": items})).unwrap();
+    text::project(&content, ViewBox::from_view([0., 0., 400., 300.]))
+        .unwrap()
+        .text
+}
+
+#[test]
+fn a_word_goes_on_through_a_change_of_font_and_ends_at_a_gap() {
+    use serde_json::json;
+    let item = |text: &str, x: f64, y: f64, size: f64, width: f64, font: &str, dir: &str| {
+        json!({"str": text, "dir": dir, "transform": [size, 0, 0, size, x, y],
+            "width": width, "height": size, "fontName": font})
+    };
+    let pair = |x: f64, y: f64, size: f64| {
+        text_of(json!([
+            item("pre", 40., 200., 20., 28.9, "plain", "ltr"),
+            item("fix", x, y, size, 1.167 * size, "bold", "ltr"),
+        ]))
+    };
+    assert_eq!(pair(68.9, 200., 20.), "prefix");
+    assert_eq!(pair(68.9, 200., 12.), "prefix");
+    assert_eq!(pair(74.46, 200., 20.), "pre fix", "a real gap");
+    assert_eq!(pair(68.9, 207., 12.), "pre fix", "a raised note");
+    assert_eq!(pair(40., 200., 20.), "pre fix", "drawn over the first");
+    let rotated = |x: f64, y: f64| {
+        json!({"str": "fix", "dir": "ltr", "transform": [0, 20, -20, 0, x, y],
+            "width": 18., "height": 20., "fontName": "bold"})
+    };
+    let mut prefix = item("pre", 40., 200., 20., 28.9, "plain", "ltr");
+    assert_eq!(text_of(json!([prefix, rotated(68.9, 200.)])), "pre fix");
+    prefix["transform"] = json!([0, 20, -20, 0, 40, 200]);
+    assert_eq!(text_of(json!([prefix, rotated(40., 228.9)])), "prefix");
+    // The second piece of a right-to-left word lies to the left of the first.
+    let hebrew = |x: f64| {
+        text_of(json!([
+            item("של", 100., 200., 20., 20., "plain", "rtl"),
+            item("ום", x, 200., 20., 18., "bold", "rtl"),
+        ]))
+    };
+    assert_eq!(hebrew(82.), "שלום");
+    assert_eq!(hebrew(76.), "של ום");
+    assert_eq!(hebrew(120.), "של ום");
+}
+
+#[test]
+fn a_hyphen_at_a_line_end_stays_known_and_is_not_shown() {
+    let soft = "exam\u{ad} \r\n ple x";
+    assert_eq!(text::normalize(soft), "example x");
+    assert_eq!(
+        text::djvu_search_text(soft, &[(0, 4), (9, 12), (13, 14)]),
+        ("example x".to_string(), vec![(0, 4), (4, 7), (8, 9)])
+    );
+    let read = text::normalize("COVID- \r\n 19 exam-\nple soft\u{ad}ly well-known -");
+    assert_eq!(read, "COVID\u{ad}19 exam\u{ad}ple softly well-known -");
+    assert_eq!(text::joined(&read), "COVID19 example softly well-known -");
+    // A DjVu's words keep their places.
+    let (joined, spans) =
+        text::djvu_text(&[(Some(0), "exam-"), (Some(1), "ple"), (Some(1), "x")], "");
+    let (found, places) = text::djvu_search_text(&joined, &spans);
+    assert_eq!(found, "exam\u{ad}ple x");
+    assert_eq!(places, [(0, 5), (5, 8), (9, 10)]);
+}
+
+#[test]
+fn long_spaces_are_kept_except_around_a_hyphenated_line_break() {
+    let spaces = " ".repeat(100_000);
+    let raw = format!("a{spaces}long-{spaces}\r\n{spaces}word");
+    assert_eq!(text::normalize(&raw), format!("a{spaces}long\u{ad}word"));
+}
+
+#[test]
+fn a_replaced_pdf_fails_before_the_first_extraction() {
+    use super::*;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.pdf");
+    fs::write(&path, b"original").unwrap();
+    let revision = engine::file_revision(&path).unwrap();
+    let grant = Grant::acquire(path.clone()).unwrap();
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, b"replaced").unwrap();
+    File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(engine::file_revision(&path).unwrap(), revision);
+    let (search, events) = Pool::default()
+        .connect(Source::Pdf { grant, pages: 1 }, &revision, PathBuf::new())
+        .unwrap();
+    search.query(Request {
+        generation: 1,
+        query: Query {
+            text: "replacement".into(),
+            ..Query::default()
+        },
+        offset: Offset::At(0),
+    });
+    let (first, _) = recv_within(events, Duration::from_secs(30));
+    assert!(matches!(first, Some(Event::Failed {message, ..}) if message.code == "revision"));
+}
+
+#[test]
+fn cached_djvu_rejects_replaced_book_or_component() {
+    use super::*;
+    for replace_component in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let book = dir.path().join("book.djvu");
+        let part = dir.path().join("part.djvu");
+        fs::write(&book, b"index").unwrap();
+        fs::write(&part, b"page").unwrap();
+        let revision = engine::file_revision(&book).unwrap();
+        let index = Index {
+            source: Source::Djvu {
+                grant: Grant::acquire(book.clone()).unwrap(),
+                revision: revision.clone(),
+                components: vec![(
+                    engine::ComponentGrant {
+                        name: "part.djvu".into(),
+                        path: part.clone(),
+                    },
+                    crate::store::witness::path_fact(&part).unwrap().unwrap(),
+                )]
+                .into(),
+            },
+            revision,
+            scratch: Scratch::create().unwrap(),
+            engine: PathBuf::new(),
+            next_output: AtomicU64::new(0),
+        };
+        index.check_source().unwrap();
+        let replaced = if replace_component { part } else { book };
+        fs::remove_file(&replaced).unwrap();
+        fs::write(&replaced, b"replacement").unwrap();
+        assert!(index.check_source().is_err());
+    }
+}
+
+#[test]
+fn cancelling_during_a_silent_djvu_page_interrupts_the_wait() {
+    use super::*;
+    let stop = AtomicBool::new(false);
+    let (_tx, rx) = mpsc::channel::<()>();
+    let answer = wait_djvu_page(&stop, |timeout| {
+        assert!(timeout <= Duration::from_millis(50));
+        stop.store(true, Ordering::Relaxed);
+        rx.recv_timeout(timeout).ok()
+    });
+    assert!(matches!(answer, Err(error) if error.code == "cancelled"));
 }

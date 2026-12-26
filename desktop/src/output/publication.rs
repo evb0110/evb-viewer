@@ -9,7 +9,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -23,7 +23,7 @@ const TOLD: &str = "told";
 const MAX_PLAN_BYTES: u64 = 64 * 1024 * 1024;
 
 /// A place the reader approved, with the file that was there then. Only `select` makes one, and it is
-/// called when the chooser closes, so a worker cannot approve what it finds later.
+/// called once the chooser has closed. `output::in_time` refuses what came before that call.
 pub struct Destination {
     path: PathBuf,
     /// The `witness::choice` of the file the export may replace.
@@ -108,6 +108,7 @@ impl Destination {
     /// Only the exact path returned by the chooser can replace a file. A name that appears
     /// or changes while the engine renders has never been approved for replacement.
     pub(super) fn select(path: &Path, inputs: &[&Path], store: &Path) -> io::Result<Self> {
+        drill::point("chooser-closed")?;
         let path = fsio::resolve_destination(path)?;
         check_target(&path, store)?;
         // The one who asked for an earlier write may have stopped waiting for it, but it can still change
@@ -222,7 +223,7 @@ impl Destination {
         check: &dyn Fn() -> io::Result<()>,
         mut stage: impl FnMut(&mut Entry, usize) -> io::Result<()>,
     ) -> Result<Vec<PathBuf>, Failure> {
-        let _locks = targets_in_order(&targets);
+        let _locks = targets_in_order(&targets)?;
         let journal = OwnedScratch::create(&store.join("export-recovery"))?;
         let mut files = Vec::with_capacity(targets.len());
         let result = (|| -> io::Result<()> {
@@ -249,14 +250,12 @@ impl Destination {
 }
 
 // Lock in lookup-key order across windows, including case-insensitive volumes.
-fn targets_in_order(targets: &[Destination]) -> Vec<lease::DestinationLock> {
-    targets
+fn targets_in_order(targets: &[Destination]) -> io::Result<lease::DestinationLock> {
+    let targets = targets
         .iter()
-        .map(|target| lease::lookup_key(&target.path))
-        .collect::<BTreeSet<_>>()
-        .iter()
-        .map(|key| lease::lock_destination(Path::new(key)))
-        .collect()
+        .map(|target| (lease::lookup_key(&target.path), &target.path))
+        .collect::<BTreeMap<_, _>>();
+    lease::lock_destinations(targets.values().map(|path| path.as_path()))
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -479,7 +478,7 @@ impl Entry {
             )?;
         } else {
             current()?;
-            fsio::move_to_missing(&self.temp, &self.target, false)?;
+            fsio::move_to_new(&self.temp, &self.target)?;
             fsio::sync_parent(&self.target);
         }
         // A volume that lost the replaced file left no backup. The export is all there is.

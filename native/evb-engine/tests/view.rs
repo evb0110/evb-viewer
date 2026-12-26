@@ -1281,3 +1281,427 @@ fn a_page_of_many_curves_opens() {
         replies[1].header
     );
 }
+
+#[test]
+fn a_highlight_over_a_64mp_scan_renders_and_prints() {
+    use flate2::{write::ZlibEncoder, Compression};
+    use std::io::Write as _;
+
+    let scratch = Scratch::new("marked-64mp-scan");
+    let pdf_path = scratch.0.join("marked-scan.pdf");
+    let (width, height) = (8100usize, 8000usize);
+    let mut row = vec![0u8; width];
+    row[3500..].fill(255);
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+    for _ in 0..height {
+        encoder.write_all(&row).unwrap();
+    }
+    let scan_data = encoder.finish().unwrap();
+
+    let stream = |dict: &str, data: &[u8]| {
+        let mut obj = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        obj.extend_from_slice(data);
+        obj.extend_from_slice(b"\nendstream");
+        obj
+    };
+    let page_ops = b"q 100 0 0 100 0 0 cm /Scan Do Q";
+    let mark_ops = b"/GS gs 1 1 0 rg 40 40 20 20 re f";
+    let objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Scan 5 0 R >> >> /Contents 4 0 R /Annots [6 0 R] >>".to_vec(),
+        stream("", page_ops),
+        stream(
+            "/Type /XObject /Subtype /Image /Width 8100 /Height 8000 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode",
+            &scan_data,
+        ),
+        b"<< /Type /Annot /Subtype /Highlight /F 4 /Rect [40 40 60 60] /AP << /N 7 0 R >> >>".to_vec(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [40 40 60 60] /Resources << /ExtGState << /GS << /BM /Multiply /ca 1 >> >> >>",
+            mark_ops,
+        ),
+    ];
+    fs::write(&pdf_path, test_pdf(&objects)).unwrap();
+
+    let pixel = |rgba: &[u8], x: usize, y: usize| -> [u8; 4] {
+        let at = (y * 100 + x) * 4;
+        rgba[at..at + 4].try_into().unwrap()
+    };
+
+    // Display path: two adjacent view tiles across the highlight.
+    let render_half = |generation: u64, ty: f64| {
+        format!(
+            r#"{{"render":{{"generation":{generation},"page":1,"matrix":[1,0,0,-1,0,{ty}],"width":100,"height":50,"opaque":true,"slice":{{"intent":"display"}}}}}}"#
+        )
+    };
+    let replies = view(&[
+        open(&pdf_path, "marked-scan"),
+        render_half(1, 100.0),
+        render_half(2, 50.0),
+    ]);
+    assert_eq!(replies[0].header["type"], "opened", "{}", replies[0].header);
+    for (idx, row) in [(1usize, 45usize), (2, 5)] {
+        assert_eq!(
+            replies[idx].header["type"], "tile",
+            "{}",
+            replies[idx].header
+        );
+        assert_eq!(pixel(&replies[idx].payload, 25, row), [0, 0, 0, 255]);
+        assert_eq!(pixel(&replies[idx].payload, 50, row), [255, 255, 0, 255]);
+        assert_eq!(pixel(&replies[idx].payload, 80, row), [255, 255, 255, 255]);
+    }
+
+    // Print tile path (`renderPageTile` with print intent).
+    let (_, print_tile) = run_job(
+        &scratch.0,
+        &[&pdf_path],
+        json!({
+            "operation": "renderPageTile", "pages": [1],
+            "payload": {
+                "width": 100, "height": 100, "opaque": true,
+                "matrix": [1, 0, 0, -1, 0, 100],
+                "slice": {"intent": "print"}, "revision": "print-tile"
+            }
+        }),
+    );
+    let print_tile = print_tile.unwrap();
+    assert_eq!(pixel(&print_tile, 25, 50), [0, 0, 0, 255]);
+    assert_eq!(pixel(&print_tile, 50, 50), [255, 255, 0, 255]);
+    assert_eq!(pixel(&print_tile, 80, 50), [255, 255, 255, 255]);
+
+    // Print raster path (`image-export` print job using `ImageBudget::for_job`).
+    let print_scratch = scratch.0.join("print");
+    fs::create_dir_all(&print_scratch).unwrap();
+    let request = json!({
+        "inputs": [pdf_path], "scratch": print_scratch,
+        "job": {"kind": "image-export", "options": {
+            "source": "pdf", "format": "png", "print": true, "desktop": true,
+            "pageNumbers": [1], "printDpi": 72,
+        }}
+    });
+    let event = serde_json::to_value(run(
+        &serde_json::to_vec(&request).unwrap(),
+        &Control::default(),
+        &|_, _| {},
+    ))
+    .unwrap();
+    assert_eq!(event["type"], "result", "{event}");
+    let out = fs::read(print_scratch.join(event["result"]["output"].as_str().unwrap())).unwrap();
+    let decoder = png::Decoder::new(std::io::Cursor::new(out));
+    let mut reader = decoder.read_info().unwrap();
+    let mut rgb = vec![0u8; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut rgb).unwrap();
+    assert_eq!((info.width, info.height), (100, 100));
+    let rgb_at = |x: usize, y: usize| -> [u8; 3] {
+        let at = (y * 100 + x) * 3;
+        rgb[at..at + 3].try_into().unwrap()
+    };
+    assert_eq!(rgb_at(25, 50), [0, 0, 0]);
+    assert_eq!(rgb_at(50, 50), [255, 255, 0]);
+    assert_eq!(rgb_at(80, 50), [255, 255, 255]);
+}
+
+#[test]
+fn a_large_flate_form_photo_is_refused_in_print_job_and_unmarked_64mp_scan_renders() {
+    use flate2::{write::ZlibEncoder, Compression};
+    use std::io::Write as _;
+
+    let scratch = Scratch::new("scan-434-engine");
+    let stream = |dict: &str, data: &[u8]| {
+        let mut obj = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        obj.extend_from_slice(data);
+        obj.extend_from_slice(b"\nendstream");
+        obj
+    };
+    let flate = |row: &[u8], height: usize| {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        for _ in 0..height {
+            encoder.write_all(row).unwrap();
+        }
+        encoder.finish().unwrap()
+    };
+
+    // 1. Unmarked 64.8 MP scan (no annotations) renders in both view and print job.
+    let mut scan_row = vec![0u8; 8100];
+    scan_row[3500..].fill(255);
+    let scan_data = flate(&scan_row, 8000);
+    let unmarked_path = scratch.0.join("unmarked-scan.pdf");
+    let unmarked_objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Scan 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+        stream("", b"q 100 0 0 100 0 0 cm /Scan Do Q"),
+        stream(
+            "/Type /XObject /Subtype /Image /Width 8100 /Height 8000 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode",
+            &scan_data,
+        ),
+    ];
+    fs::write(&unmarked_path, test_pdf(&unmarked_objects)).unwrap();
+    let unmarked_replies = view(&[
+        open(&unmarked_path, "unmarked"),
+        render(1, 1, (100, 100), 1.0, r#"{"intent":"display"}"#),
+    ]);
+    assert_eq!(
+        unmarked_replies[1].header["type"], "tile",
+        "{}",
+        unmarked_replies[1].header
+    );
+    let digest = hex(&Sha256::digest(&unmarked_replies[1].payload));
+    println!("UNMARKED_64MP_TILE_SHA256={digest}");
+    // Every pixel in the left strip is black and in the right strip is white.
+    assert_eq!(
+        &unmarked_replies[1].payload[(50 * 100 + 25) * 4..(50 * 100 + 26) * 4],
+        &[0, 0, 0, 255]
+    );
+    assert_eq!(
+        &unmarked_replies[1].payload[(50 * 100 + 50) * 4..(50 * 100 + 51) * 4],
+        &[255, 255, 255, 255]
+    );
+
+    // 2. Hostile highlight (dash array + clip) over the 64.8 MP scan is refused.
+    let hostile_path = scratch.0.join("hostile-mark.pdf");
+    let hostile_objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Scan 5 0 R >> >> /Contents 4 0 R /Annots [6 0 R] >>".to_vec(),
+        stream("", b"q 100 0 0 100 0 0 cm /Scan Do Q"),
+        stream(
+            "/Type /XObject /Subtype /Image /Width 8100 /Height 8000 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode",
+            &scan_data,
+        ),
+        b"<< /Type /Annot /Subtype /Highlight /F 4 /Rect [40 40 60 60] /AP << /N 7 0 R >> >>".to_vec(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [40 40 60 60] /Resources << >>",
+            b"[1 1 1 1 1 1 1 1] 0 d 40 40 20 20 re W n 1 1 0 rg 40 40 20 20 re f",
+        ),
+    ];
+    fs::write(&hostile_path, test_pdf(&hostile_objects)).unwrap();
+    let hostile_replies = view(&[
+        open(&hostile_path, "hostile"),
+        render(1, 1, (100, 100), 1.0, r#"{"intent":"display"}"#),
+    ]);
+    assert_eq!(
+        hostile_replies[1].header["type"], "error",
+        "{}",
+        hostile_replies[1].header
+    );
+
+    // 3. Large Flate picture inside a Form XObject is refused in a job (0.2.0 behavior).
+    let form_photo_path = scratch.0.join("form-photo.pdf");
+    let photo_data = flate(&vec![0u8; 6000 * 3], 4000);
+    let form_photo_objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Frm 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+        stream("", b"q /Frm Do Q"),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /Photo 6 0 R >> >>",
+            b"q 100 0 0 100 0 0 cm /Photo Do Q",
+        ),
+        stream(
+            "/Type /XObject /Subtype /Image /Width 6000 /Height 4000 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode",
+            &photo_data,
+        ),
+    ];
+    fs::write(&form_photo_path, test_pdf(&form_photo_objects)).unwrap();
+    let print_scratch = scratch.0.join("print-form-photo");
+    fs::create_dir_all(&print_scratch).unwrap();
+    let request = json!({
+        "inputs": [form_photo_path], "scratch": print_scratch,
+        "job": {"kind": "image-export", "options": {
+            "source": "pdf", "format": "png", "print": true, "desktop": true,
+            "pageNumbers": [1], "printDpi": 72,
+        }}
+    });
+    let event = serde_json::to_value(run(
+        &serde_json::to_vec(&request).unwrap(),
+        &Control::default(),
+        &|_, _| {},
+    ))
+    .unwrap();
+    assert_eq!(event["type"], "error", "{event}");
+}
+
+#[test]
+fn markups_at_all_rotations_over_64mp_scan_render_and_print_while_foreign_forms_fail() {
+    use flate2::{write::ZlibEncoder, Compression};
+    use std::io::Write as _;
+
+    let scratch = Scratch::new("scan-438-rotations");
+    let stream = |dict: &str, data: &[u8]| {
+        let mut obj = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        obj.extend_from_slice(data);
+        obj.extend_from_slice(b"\nendstream");
+        obj
+    };
+    let mut scan_row = vec![0u8; 8100];
+    scan_row[3500..].fill(255);
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+    for _ in 0..8000 {
+        encoder.write_all(&scan_row).unwrap();
+    }
+    let scan_data = encoder.finish().unwrap();
+
+    let assert_has_markups = |pixels: &[u8], stride: usize, label: &str| {
+        let mut yellow = 0usize;
+        let mut blue = 0usize;
+        let mut red = 0usize;
+        let mut black = 0usize;
+        for px in pixels.chunks_exact(stride) {
+            let (r, g, b) = (px[0], px[1], px[2]);
+            if r > 200 && g > 200 && b < 50 {
+                yellow += 1;
+            } else if b > r.saturating_add(40) && b > g.saturating_add(40) {
+                blue += 1;
+            } else if r > g.saturating_add(40) && r > b.saturating_add(40) {
+                red += 1;
+            } else if r < 20 && g < 20 && b < 20 {
+                black += 1;
+            }
+        }
+        assert!(yellow > 100, "{label}: missing yellow highlight ({yellow})");
+        assert!(blue > 10, "{label}: missing blue underline ({blue})");
+        assert!(red > 10, "{label}: missing red strikeout ({red})");
+        assert!(black > 1000, "{label}: missing black scan half ({black})");
+    };
+
+    // 1. EVB Viewer Highlight, Underline, and StrikeOut at 0/90/180/270 deg.
+    for rotation in [0u32, 90, 180, 270] {
+        let pdf_path = scratch.0.join(format!("marked-rot-{rotation}.pdf"));
+        let page_dict = format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Rotate {rotation} /Resources << /XObject << /Scan 5 0 R >> >> /Contents 4 0 R /Annots [6 0 R 7 0 R 8 0 R] >>"
+        );
+        let objects = [
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            page_dict.into_bytes(),
+            stream("", b"q 100 0 0 100 0 0 cm /Scan Do Q"),
+            stream(
+                "/Type /XObject /Subtype /Image /Width 8100 /Height 8000 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode",
+                &scan_data,
+            ),
+            b"<< /Type /Annot /Subtype /Highlight /F 4 /Rect [50 70 90 85] /QuadPoints [50 85 90 85 50 70 90 70] /C [1 1 0] /CA 1 >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Underline /F 4 /Rect [50 45 90 60] /QuadPoints [50 60 90 60 50 45 90 45] /C [0 0 1] /CA 1 >>".to_vec(),
+            b"<< /Type /Annot /Subtype /StrikeOut /F 4 /Rect [50 20 90 35] /QuadPoints [50 35 90 35 50 20 90 20] /C [1 0 0] /CA 1 >>".to_vec(),
+        ];
+        fs::write(&pdf_path, test_pdf(&objects)).unwrap();
+
+        let replies = view(&[
+            open(&pdf_path, &format!("rot-{rotation}")),
+            render(1, 1, (100, 100), 1.0, r#"{"intent":"display"}"#),
+        ]);
+        assert_eq!(
+            replies[1].header["type"], "tile",
+            "rot {rotation} display: {}",
+            replies[1].header
+        );
+        assert_has_markups(&replies[1].payload, 4, &format!("rot {rotation} display"));
+
+        let print_scratch = scratch.0.join(format!("print-rot-{rotation}"));
+        fs::create_dir_all(&print_scratch).unwrap();
+        let request = json!({
+            "inputs": [&pdf_path], "scratch": print_scratch,
+            "job": {"kind": "image-export", "options": {
+                "source": "pdf", "format": "png", "print": true, "desktop": true,
+                "pageNumbers": [1], "printDpi": 72,
+            }}
+        });
+        let event = serde_json::to_value(run(
+            &serde_json::to_vec(&request).unwrap(),
+            &Control::default(),
+            &|_, _| {},
+        ))
+        .unwrap();
+        assert_eq!(event["type"], "result", "rot {rotation} print: {event}");
+        let out =
+            fs::read(print_scratch.join(event["result"]["output"].as_str().unwrap())).unwrap();
+        let decoder = png::Decoder::new(std::io::Cursor::new(out));
+        let mut reader = decoder.read_info().unwrap();
+        let mut rgb = vec![0u8; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut rgb).unwrap();
+        assert_eq!((info.width, info.height), (100, 100));
+        assert_has_markups(&rgb, 3, &format!("rot {rotation} print"));
+    }
+
+    // 2. Foreign Form under huge caller matrix or huge line width is refused (as in 0.2.0).
+    for (label, page_ops) in [
+        (
+            "huge-matrix",
+            b"q 100 0 0 100 0 0 cm /Scan Do Q q 100000 0 0 100000 0 0 cm /Foreign Do Q".as_slice(),
+        ),
+        (
+            "huge-line-width",
+            b"q 100 0 0 100 0 0 cm /Scan Do Q q 5000 w /Foreign Do Q".as_slice(),
+        ),
+    ] {
+        let pdf_path = scratch.0.join(format!("foreign-{label}.pdf"));
+        let objects = [
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Scan 5 0 R /Foreign 6 0 R >> >> /Contents 4 0 R >>".to_vec(),
+            stream("", page_ops),
+            stream(
+                "/Type /XObject /Subtype /Image /Width 8100 /Height 8000 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode",
+                &scan_data,
+            ),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << >>",
+                b"1 0 0 RG 40 50 m 60 50 l S",
+            ),
+        ];
+        fs::write(&pdf_path, test_pdf(&objects)).unwrap();
+        let replies = view(&[
+            open(&pdf_path, label),
+            render(1, 1, (100, 100), 1.0, r#"{"intent":"display"}"#),
+        ]);
+        assert_eq!(
+            replies[1].header["type"], "error",
+            "{label} display should fail: {}",
+            replies[1].header
+        );
+        let print_scratch = scratch.0.join(format!("print-foreign-{label}"));
+        fs::create_dir_all(&print_scratch).unwrap();
+        let request = json!({
+            "inputs": [&pdf_path], "scratch": print_scratch,
+            "job": {"kind": "image-export", "options": {
+                "source": "pdf", "format": "png", "print": true, "desktop": true,
+                "pageNumbers": [1], "printDpi": 72,
+            }}
+        });
+        let event = serde_json::to_value(run(
+            &serde_json::to_vec(&request).unwrap(),
+            &Control::default(),
+            &|_, _| {},
+        ))
+        .unwrap();
+        assert_eq!(event["type"], "error", "{label} print should fail: {event}");
+    }
+
+    // 3. Annotation with extreme placement scale (tiny BBox stretched to huge scale) is refused.
+    let stretched_path = scratch.0.join("stretched-placement.pdf");
+    let stretched_objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Scan 5 0 R >> >> /Contents 4 0 R /Annots [6 0 R] >>".to_vec(),
+        stream("", b"q 100 0 0 100 0 0 cm /Scan Do Q"),
+        stream(
+            "/Type /XObject /Subtype /Image /Width 8100 /Height 8000 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode",
+            &scan_data,
+        ),
+        b"<< /Type /Annot /Subtype /Highlight /F 4 /Rect [40 40 60 60] /AP << /N 7 0 R >> >>".to_vec(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 0.0001 0.0001] /Resources << >>",
+            b"1 1 0 rg 0 0 0.0001 0.0001 re f",
+        ),
+    ];
+    fs::write(&stretched_path, test_pdf(&stretched_objects)).unwrap();
+    let stretched_replies = view(&[
+        open(&stretched_path, "stretched"),
+        render(1, 1, (100, 100), 1.0, r#"{"intent":"display"}"#),
+    ]);
+    assert_eq!(
+        stretched_replies[1].header["type"], "error",
+        "extreme placement scale should fail: {}",
+        stretched_replies[1].header
+    );
+}

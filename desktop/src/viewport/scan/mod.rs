@@ -46,6 +46,9 @@ mod overlays;
 mod preview;
 mod rail;
 
+#[cfg(test)]
+mod deactivation_tests;
+
 use controls::NARROW_SETTINGS_HEIGHT;
 use overlays::nudge_alignment;
 use preview::{NARROW_PREVIEW_HEIGHT, PREVIEW_ZOOM_FIT, step_preview_zoom};
@@ -880,6 +883,13 @@ impl Viewer {
         self.scan.preview_ui.cleaned_cutter = None;
         self.scan.preview_ui.pan_drag = None;
         self.scan.measured = None;
+    }
+
+    /// Ends every held gesture of the workspace: drags keep the last committed choice.
+    pub(super) fn scan_cancel_pointer(&mut self) {
+        self.scan_clear_compare_original();
+        self.scan_cancel_drag();
+        self.scan.rail.thumb_drag = None;
     }
 
     /// Escape during a drag on the preview ends only that drag: nothing is committed on
@@ -5152,7 +5162,7 @@ mod tests {
                     path: dir.join("copy.pdf"),
                     fact: None,
                 };
-                view.update(cx, |viewer, cx| viewer.publish(copy, cx));
+                view.update(cx, |viewer, cx| viewer.publish_with_receipt(copy, None, cx));
             });
             cx.run_until_parked();
             cx.read(|cx| view.read(cx).scan_toast("tab-1", &view, cx))

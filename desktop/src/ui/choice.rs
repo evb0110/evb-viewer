@@ -990,7 +990,8 @@ impl RenderOnce for ChoiceRow {
         let states = Theme::new(theme.is_dark()).raised;
         let label = self.label.clone();
         let selected = self.selected;
-        let focused = self.keyboard_focus && window.last_input_was_keyboard();
+        let active = self.keyboard_focus;
+        let focused = active && window.last_input_was_keyboard();
         self.control(Role::Button)
             .rounded(pad(tokens::CONTROL_RADIUS))
             .px(pad(tokens::SPACE_6XL))
@@ -1001,10 +1002,10 @@ impl RenderOnce for ChoiceRow {
             .text_color(theme.foreground)
             .when(selected, |row| row.font_weight(FontWeight::SEMIBOLD))
             .control_states(states, selected)
+            .when(active, |row| row.aria_active_descendant())
             .when(focused, |row| {
                 // Reserve the outline inside the padding so focus cannot reflow the label.
-                row.aria_active_descendant()
-                    .border(pad(tokens::DROP_INDICATOR_HEIGHT))
+                row.border(pad(tokens::DROP_INDICATOR_HEIGHT))
                     .border_color(theme.primary)
                     .px(pad(tokens::SPACE_6XL - tokens::DROP_INDICATOR_HEIGHT))
                     .py(pad(tokens::SPACE_LG - tokens::DROP_INDICATOR_HEIGHT))
@@ -1074,13 +1075,14 @@ impl RadioGroup {
 }
 
 impl RenderOnce for RadioGroup {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scale = cx.global::<Settings>().active.scale();
         let pad = |size: f32| px(size * scale);
         let theme = cx.theme();
         let colors = crate::ui::contrast::palette(theme.is_dark());
         let disabled = self.disabled;
         let is_horizontal = self.orientation == RadioOrientation::Horizontal;
+        let keyboard_ring = window.last_input_was_keyboard();
         let items = self.options.into_iter().enumerate().map(|(index, option)| {
             let active = !disabled && self.active == Some(index);
             let label = option.label.clone();
@@ -1107,7 +1109,7 @@ impl RenderOnce for RadioGroup {
                             .border_color(theme.input)
                     },
                 )
-                .when(active, |circle| {
+                .when(active && keyboard_ring, |circle| {
                     circle.shadow(vec![
                         BoxShadow::new(px(0.), px(0.), theme.primary.opacity(0.25))
                             .spread_radius(pad(tokens::FOCUS_RING_WIDTH)),

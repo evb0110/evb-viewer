@@ -48,7 +48,7 @@ impl OcrBasis {
 impl PilotEdit {
     /// The bytes an OCR run reads now: what the views show.
     pub fn ocr_basis(&self) -> Result<OcrBasis, Error> {
-        let slot = self.document.directory.lock().unwrap();
+        let slot = self.document.hold();
         let document = slot.as_ref();
         if let Some(document) = document
             && let Some(current) = document.state().current
@@ -64,6 +64,8 @@ impl PilotEdit {
         let input = document
             .and_then(|document| document.state().destination)
             .map_or_else(|| self.source.clone(), PathBuf::from);
+        // The drive is asked without the directory.
+        drop(slot);
         Ok(OcrBasis {
             file_revision: Some(engine::file_revision(&input)?),
             input,
@@ -103,7 +105,7 @@ impl PilotEdit {
                 "Could not confirm that the file on disk is the same one.",
             )
         };
-        let mut slot = self.document.directory.lock().unwrap();
+        let mut slot = self.document.hold();
         // The first view may have opened a different file even before OCR started.
         let document = ensure_directory(&mut slot, &self.document, &self.source, revision)
             .map_err(|error| match error.code.as_str() {
