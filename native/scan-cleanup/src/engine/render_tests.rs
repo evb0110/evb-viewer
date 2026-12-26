@@ -4202,6 +4202,33 @@ mod tests {
     }
 
     #[test]
+    fn filling_the_right_page_of_a_scanned_spread_preserves_the_left_crop_and_pixels() {
+        let sheet = crate::io::png::decode_gray(
+            include_bytes!("../../tests/fixtures/split/spread-grammar-02.png"),
+            crate::DEFAULT_MAX_PIXELS,
+            crate::DEFAULT_MAX_DIMENSION,
+        )
+        .unwrap();
+        let mut options = CleanupOptions {
+            dpi: 107.62331838565024,
+            layout: crate::LayoutMode::TwoPage,
+            output_mode: OutputMode::Grayscale,
+            crop_content: true,
+            match_page_size: false,
+            ..CleanupOptions::default()
+        };
+        let before = clean_page(&sheet, &options, 0).unwrap().outputs;
+        options
+            .manual_zones
+            .fill
+            .push(normalized_box_polygon(0.6, 0.2, 0.9, 0.8));
+        let after = clean_page(&sheet, &options, 0).unwrap().outputs;
+        assert_eq!((before.len(), after.len()), (2, 2));
+        assert!(before[1].image != after[1].image);
+        assert!(before[0].image == after[0].image);
+    }
+
+    #[test]
     fn mixed_picture_zone_preserves_exact_source_tones_including_endpoints() {
         let mut gray = GrayImage::new(180, 120, 255);
         let mut color = RgbImage::new(180, 120, [255; 3]);
