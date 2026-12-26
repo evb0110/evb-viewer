@@ -283,10 +283,12 @@ pub fn is_proved_same_file(left: &Path, right: &Path) -> io::Result<bool> {
     let (Some(one), Some(two)) = (read(left)?, read(right)?) else {
         return Ok(false);
     };
+    super::drill::point("one-file-found")?;
     let id = one.told_ino();
     if id != two.told_ino() || (id != 0 && one.dev != two.dev) {
         return Ok(false);
     }
+    let changed = || io::Error::other("a file changed while it was compared");
     let seen = || io::Result::Ok((approval(left)?, approval(right)?));
     let before = seen()?;
     // Each file is once the one whose changes the reads would notice.
@@ -300,12 +302,15 @@ pub fn is_proved_same_file(left: &Path, right: &Path) -> io::Result<bool> {
     if matches!(same, Some((true, _))) {
         same = same_from(right, left)?;
     }
-    let (Some((same, _)), (Some(left), Some(right)), true) = (same, &before, seen()? == before)
-    else {
-        return Err(io::Error::other("a file changed while it was compared"));
+    let (Some((same, _)), (Some(one), Some(two)), true) = (same, &before, seen()? == before) else {
+        return Err(changed());
     };
-    if same && !(proves_unchanged(left, left) && proves_unchanged(right, right)) {
+    if same && !(proves_unchanged(one, one) && proves_unchanged(two, two)) {
         return Err(io::ErrorKind::Unsupported.into());
+    }
+    // The reads follow a link that took one of the names meanwhile.
+    if same && !(entry(left)?.is_file() && entry(right)?.is_file()) {
+        return Err(changed());
     }
     Ok(same)
 }

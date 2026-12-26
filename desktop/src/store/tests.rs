@@ -1214,6 +1214,37 @@ fn a_file_that_changes_during_the_comparison_proves_nothing() {
 }
 
 #[test]
+fn a_link_that_takes_a_name_during_the_comparison_proves_nothing() {
+    for has_ids in [true, false] {
+        let fixture = Fixture::new("one-file-link");
+        let staged = fixture.file("staged", ORIGINAL);
+        let target = fixture.files.join("target");
+        if !make_link(&staged, &target) {
+            return;
+        }
+        fs::remove_file(&target).unwrap();
+        if fs::hard_link(&staged, &target).is_err() {
+            return;
+        }
+        if !has_ids {
+            hooks::no_file_ids();
+        }
+        assert!(fsio::is_proved_same_file(&staged, &target).unwrap());
+        let (to, from) = (staged.clone(), target.clone());
+        hooks::on("one-file-found", move || {
+            fs::remove_file(&from)?;
+            assert!(make_link(&to, &from));
+            Ok(())
+        });
+        let found = fsio::is_proved_same_file(&staged, &target);
+        hooks::clear();
+        assert!(found.is_err(), "{found:?}");
+        assert_eq!(fs::read(&staged).unwrap(), ORIGINAL);
+        assert!(fs::symlink_metadata(&target).unwrap().is_symlink());
+    }
+}
+
+#[test]
 fn an_id_that_a_volume_repeats_does_not_make_two_files_one() {
     let fixture = Fixture::new("repeated-id");
     let left = fixture.file("left", ORIGINAL);
