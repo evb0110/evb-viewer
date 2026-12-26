@@ -253,6 +253,9 @@ struct Document {
     preview_cached_jpeg_bytes: usize,
     /// 1-based pages currently being read/decoded from `preview_cache`.
     preview_loading_pages: std::collections::HashSet<u32>,
+    /// 1-based pages whose last disk preview insert was refused by the ledger,
+    /// recording the exact raster byte size needed before retrying.
+    preview_refused_bytes: std::collections::HashMap<u32, u64>,
     /// 1-based pages whose background `preview_cache` write is in flight.
     preview_writing_pages: std::collections::HashSet<u32>,
     /// 1-based pages whose `preview_cache` write failed or was refused in this open pass.
@@ -814,6 +817,8 @@ pub struct Viewer {
     hand: bool,
     #[cfg(test)]
     render_count: Rc<Cell<usize>>,
+    #[cfg(test)]
+    preview_ram_decodes: Cell<usize>,
     drag: Option<Drag>,
     /// A middle or Cmd/Ctrl press on a link, waiting to open it in a new tab on release.
     link_tab_press: Option<(
@@ -939,6 +944,16 @@ fn idle_preview_raster(page_box: PageBox) -> Option<(u32, u32, f64, u16)> {
     Some((width, height, scale, page_box.rotation % 360))
 }
 
+/// Expected ledger byte reservation for a cached preview produced by `idle_preview_raster`.
+pub(super) fn idle_preview_bytes(page_box: PageBox) -> Option<u64> {
+    let (w, h, _, _) = idle_preview_raster(page_box)?;
+    Some(
+        (u64::from(w) + 2)
+            .saturating_mul(u64::from(h) + 2)
+            .saturating_mul(4),
+    )
+}
+
 impl Viewer {
     fn new(options: Options, tab_id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let log = cx
@@ -1005,6 +1020,8 @@ impl Viewer {
             hand: false,
             #[cfg(test)]
             render_count: Rc::new(Cell::new(0)),
+            #[cfg(test)]
+            preview_ram_decodes: Cell::new(0),
             drag: None,
             link_tab_press: None,
             area_armed: false,
@@ -1191,6 +1208,7 @@ impl Viewer {
             freed = freed.saturating_add(document.preview_cached_jpeg_bytes as u64);
             document.preview_cached_jpegs.clear();
             document.preview_cached_jpeg_bytes = 0;
+            document.preview_refused_bytes.clear();
             if let Some(cache) = &mut document.preview_cache
                 && cache.is_in_memory()
             {
@@ -1488,6 +1506,7 @@ impl Viewer {
             preview_cached_jpegs: std::collections::HashMap::new(),
             preview_cached_jpeg_bytes: 0,
             preview_loading_pages: std::collections::HashSet::new(),
+            preview_refused_bytes: std::collections::HashMap::new(),
             preview_writing_pages: std::collections::HashSet::new(),
             preview_warm_failed_pages: std::collections::HashSet::new(),
             idle_preview_in_flight: None,
@@ -1626,6 +1645,7 @@ impl Viewer {
                             match written {
                                 Ok(jpeg) => {
                                     doc.preview_cached_pages.insert(page);
+                                    doc.preview_refused_bytes.remove(&page);
                                     if !doc.preview_cached_jpegs.contains_key(&page)
                                         && doc.preview_cached_jpeg_bytes.saturating_add(jpeg.len())
                                             <= crate::preview_cache::MAX_IN_MEMORY_BYTES
@@ -4235,6 +4255,7 @@ impl Viewer {
                 doc.preview_loading_pages.remove(&page_num);
                 let Ok((w, h, bgra)) = decoded else {
                     doc.preview_cached_pages.remove(&page_num);
+                    doc.preview_refused_bytes.remove(&page_num);
                     return;
                 };
                 let Some(buffer) = image::RgbaImage::from_raw(w, h, bgra) else {
@@ -4250,9 +4271,12 @@ impl Viewer {
                 };
                 if doc
                     .tiles
-                    .insert_cached_thumbnail(key, image, &mut viewer.ledger)
+                    .insert_cached_thumbnail(key.clone(), image, &mut viewer.ledger)
                 {
+                    doc.preview_refused_bytes.remove(&page_num);
                     cx.notify();
+                } else if !doc.tiles.has_exact_or_larger_thumbnail(&key) {
+                    doc.preview_refused_bytes.insert(page_num, key.bytes());
                 }
             });
         })
