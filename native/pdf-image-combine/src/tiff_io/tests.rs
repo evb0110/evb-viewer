@@ -3439,38 +3439,11 @@ fn refusal(bytes: &[u8]) -> String {
 
 #[test]
 fn a_refused_tiff_names_its_reason_in_plain_words() {
-    // Compression, colour model, tiles, separate planes, chroma position, bit order, reason.
-    for (compression, photo, tiled, planar, position, fill_order, reason) in [
-        (7u16, 6u16, true, false, 1u16, 1u16, "its JPEG colors are stored in tiles"),
-        (7, 6, false, true, 1, 1, "its JPEG colors are stored separately"),
-        (
-            7,
-            6,
-            false,
-            false,
-            2,
-            1,
-            "its JPEG colors do not sit in the middle between the pixels (cosited YCbCr)",
-        ),
-        (6, 6, false, false, 1, 1, "it uses the old form of JPEG compression"),
-        (
-            5,
-            6,
-            false,
-            false,
-            1,
-            1,
-            "its colors are stored as brightness and color difference (YCbCr) without JPEG compression",
-        ),
-        (
-            1,
-            2,
-            false,
-            true,
-            1,
-            2,
-            "its colors are stored separately with the bits in reverse order",
-        ),
+    for (compression, planar, position, reason) in [
+        (7u16, true, 1u16, "its JPEG colors are stored separately"),
+        (7, false, 2, "its JPEG colors do not sit in the middle between the pixels (cosited YCbCr)"),
+        (6, false, 1, "it uses the old form of JPEG compression"),
+        (5, false, 1, "its colors are stored as brightness and color difference (YCbCr) without JPEG compression"),
     ] {
         let mut out = Cursor::new(Vec::new());
         let mut encoder = TiffEncoder::new(&mut out).unwrap();
@@ -3485,23 +3458,15 @@ fn a_refused_tiff_names_its_reason_in_plain_words() {
         dir.write_tag(Tag::ImageLength, 16u32).unwrap();
         dir.write_tag(Tag::BitsPerSample, &[8u16; 3][..]).unwrap();
         dir.write_tag(Tag::Compression, compression).unwrap();
-        dir.write_tag(Tag::PhotometricInterpretation, photo)
+        dir.write_tag(Tag::PhotometricInterpretation, 6u16)
             .unwrap();
-        dir.write_tag(Tag::FillOrder, fill_order).unwrap();
         dir.write_tag(Tag::SamplesPerPixel, 3u16).unwrap();
         dir.write_tag(Tag::PlanarConfiguration, if planar { 2u16 } else { 1 })
             .unwrap();
         dir.write_tag(Tag::Unknown(531), position).unwrap();
-        if tiled {
-            dir.write_tag(Tag::TileWidth, 16u32).unwrap();
-            dir.write_tag(Tag::TileLength, 16u32).unwrap();
-            dir.write_tag(Tag::TileOffsets, &offsets[..]).unwrap();
-            dir.write_tag(Tag::TileByteCounts, &counts[..]).unwrap();
-        } else {
-            dir.write_tag(Tag::RowsPerStrip, 16u32).unwrap();
-            dir.write_tag(Tag::StripOffsets, &offsets[..]).unwrap();
-            dir.write_tag(Tag::StripByteCounts, &counts[..]).unwrap();
-        }
+        dir.write_tag(Tag::RowsPerStrip, 16u32).unwrap();
+        dir.write_tag(Tag::StripOffsets, &offsets[..]).unwrap();
+        dir.write_tag(Tag::StripByteCounts, &counts[..]).unwrap();
         dir.finish().unwrap();
         assert_eq!(
             refusal(&out.into_inner()),
@@ -3766,13 +3731,13 @@ fn every_tile_kind_keeps_each_sample() {
                 actual == expected,
                 "{bits} bit x{channels} photometric {photo} tiles {compression}: samples differ"
             );
-            // Reversed tiles would come out wrong, so they are refused.
             layout.fill_order = 2;
-            let bytes = stored_fixture(SIZE, &layout, compression, &stored, None);
-            assert_eq!(
-                refusal(&bytes),
-                "scan.tif: this TIFF cannot be read, because the bits of its tiles are stored in reverse order"
-            );
+            let reversed: Vec<Vec<u8>> = stored
+                .iter()
+                .map(|tile| tile.iter().map(|b| b.reverse_bits()).collect())
+                .collect();
+            let bytes = stored_fixture(SIZE, &layout, compression, &reversed, None);
+            assert_eq!(streamed_samples(&bytes).unwrap(), expected);
         }
     }
 }

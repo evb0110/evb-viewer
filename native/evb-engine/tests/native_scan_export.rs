@@ -10,6 +10,9 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+#[path = "native_scan_export/format_matrix.rs"]
+mod format_matrix;
+
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {

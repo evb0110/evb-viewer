@@ -2314,10 +2314,6 @@ fn tiff_stream_plan<R: BufRead + Seek>(
         || !matches!(compression, 1 | 2 | 3 | 4 | 5 | 7 | 8 | 32773 | 32946)
         || (matches!(compression, 2..=4)
             && (bits != 1 || predictor != 1 || (!strips && compression != 4)))
-        // Tiles and planes go through the TIFF crate, which ignores FillOrder.
-        || (!matches!(compression, 2..=4)
-            && fill_order != 1
-            && (!strips || (planar && channels > 1)))
         || (predictor == 2 && (!matches!(compression, 5 | 8 | 32946) || !matches!(bits, 8 | 16)))
     {
         return Ok(None);
@@ -2601,8 +2597,6 @@ fn refused_tiff_layout<R: BufRead + Seek>(
         "it uses the old form of JPEG compression"
     } else if compression != 7 {
         "its colors are stored as brightness and color difference (YCbCr) without JPEG compression"
-    } else if tiled {
-        "its JPEG colors are stored in tiles"
     } else if is_tiff_planar(decoder) {
         "its JPEG colors are stored separately"
     } else if decoder
@@ -2992,7 +2986,7 @@ fn streamed_chunk_bytes<R: BufRead + Seek>(
     }
 }
 
-fn streamed_partial_planar_tile<R: BufRead + Seek>(
+fn streamed_plane<R: BufRead + Seek>(
     decoder: &mut Decoder<R>,
     plan: &TiffStreamPlan,
     chunk: u32,
@@ -3012,6 +3006,7 @@ fn streamed_partial_planar_tile<R: BufRead + Seek>(
             .checked_mul(h as usize)
             .ok_or("TIFF tile plane size overflow")?,
     );
+    let rows = if plan.strips { h } else { plan.rows_per_strip };
     let mut y = 0u32;
     let consume = |row: &mut [u8]| -> Result<()> {
         // Numeric predictor operates on a single plane, not interleaved RGB/A.
@@ -3046,13 +3041,13 @@ fn streamed_partial_planar_tile<R: BufRead + Seek>(
         plan.fill_order,
     )?;
     match plan.compression {
-        1 => raw_tiff_rows(input, &mut row, plan.rows_per_strip, consume)?,
-        5 => lzw_tiff_rows(input, &mut row, plan.rows_per_strip, consume)?,
-        32773 => packbits_tiff_rows(input, &mut row, plan.rows_per_strip, consume)?,
+        1 => raw_tiff_rows(input, &mut row, rows, consume)?,
+        5 => lzw_tiff_rows(input, &mut row, rows, consume)?,
+        32773 => packbits_tiff_rows(input, &mut row, rows, consume)?,
         8 | 32946 => {
-            deflate_tiff_rows(input, &mut row, plan.rows_per_strip, consume)?;
+            deflate_tiff_rows(input, &mut row, rows, consume)?;
         }
-        _ => return Err("Unsupported compressed partial planar TIFF tile".into()),
+        _ => return Err("Unsupported TIFF plane compression".into()),
     }
     Ok(result)
 }
@@ -3152,11 +3147,12 @@ fn streamed_planar_or_chunk_bytes<R: BufRead + Seek>(
     for channel in 0..channels {
         let chunk = index + channel as u32 * plan.chunks_per_plane;
         let partial = !plan.height.is_multiple_of(plan.rows_per_strip);
-        // LZW: see `streamed_tile`.
-        let plane = if !plan.strips && (partial || plan.compression == 5) {
+        // The library ignores FillOrder. Our row readers restore it before decompression.
+        let plane = if plan.fill_order == 2 || (!plan.strips && (partial || plan.compression == 5))
+        {
             let x = (index % plan.across) * plan.chunk_width;
             let y = (index / plan.across) * plan.rows_per_strip;
-            streamed_partial_planar_tile(
+            streamed_plane(
                 decoder,
                 plan,
                 chunk,
@@ -4757,6 +4753,7 @@ struct JpegTiffStreamPlan {
     width: u32,
     height: u32,
     rows: u32,
+    tile_width: Option<u32>,
     photo: u16,
     channels: u8,
     offsets: Vec<u64>,
@@ -4794,7 +4791,6 @@ fn jpeg_tiff_stream_plan<R: BufRead + Seek>(
     };
     if width == 0
         || height == 0
-        || decoder.get_chunk_type() != ChunkType::Strip
         || is_tiff_planar(decoder)
         || decoder
             .find_tag_unsigned::<u16>(Tag::SamplesPerPixel)?
@@ -4831,14 +4827,23 @@ fn jpeg_tiff_stream_plan<R: BufRead + Seek>(
     {
         return Ok(None);
     }
-    let rows = decoder
-        .find_tag_unsigned::<u32>(Tag::RowsPerStrip)?
-        .unwrap_or(height)
-        .min(height);
-    if rows == 0 {
-        return Err("JPEG TIFF strip height is zero".into());
+    let (tile_width, rows) = if decoder.get_chunk_type() == ChunkType::Tile {
+        let (w, h) = decoder.chunk_dimensions();
+        (Some(w), h)
+    } else {
+        let rows = decoder
+            .find_tag_unsigned::<u32>(Tag::RowsPerStrip)?
+            .unwrap_or(height);
+        (None, rows.min(height))
+    };
+    let chunk_width = tile_width.unwrap_or(width);
+    if rows == 0 || chunk_width == 0 {
+        return Err("JPEG TIFF chunk has zero size".into());
     }
-    let chunks = height.div_ceil(rows);
+    let chunks = height
+        .div_ceil(rows)
+        .checked_mul(width.div_ceil(chunk_width))
+        .ok_or("JPEG TIFF chunk count overflow")?;
     let table_len = decoder
         .image_ifd()
         .find_entry(Tag::JPEGTables)
@@ -4851,10 +4856,15 @@ fn jpeg_tiff_stream_plan<R: BufRead + Seek>(
     if metadata > limit {
         return Ok(None);
     }
-    let offsets = decoder.get_tag_u64_vec(Tag::StripOffsets)?;
-    let counts = decoder.get_tag_u64_vec(Tag::StripByteCounts)?;
+    let (offsets_tag, counts_tag) = if tile_width.is_some() {
+        (Tag::TileOffsets, Tag::TileByteCounts)
+    } else {
+        (Tag::StripOffsets, Tag::StripByteCounts)
+    };
+    let offsets = decoder.get_tag_u64_vec(offsets_tag)?;
+    let counts = decoder.get_tag_u64_vec(counts_tag)?;
     if offsets.len() != chunks as usize || counts.len() != offsets.len() {
-        return Err("JPEG TIFF strip count mismatch".into());
+        return Err("JPEG TIFF chunk count mismatch".into());
     }
     let file_len = decoder.inner().seek(SeekFrom::End(0))?;
     if offsets
@@ -4862,17 +4872,26 @@ fn jpeg_tiff_stream_plan<R: BufRead + Seek>(
         .zip(&counts)
         .any(|(&o, &n)| n == 0 || o.checked_add(n).is_none_or(|end| end > file_len))
     {
-        return Err("JPEG TIFF strip outside input".into());
+        return Err("JPEG TIFF chunk outside input".into());
     }
     let largest = counts.iter().copied().max().unwrap_or(0);
-    // The decoded strip, the 16-bit coefficients a progressive scan keeps for it, the same again in
+    // The decoded chunk, the 16-bit coefficients a progressive scan keeps for it, the same again in
     // reserve, and the stored copies.
-    let raw = u64::from(width)
+    let raw = u64::from(chunk_width)
         .saturating_mul(u64::from(rows))
         .saturating_mul(u64::from(channels));
     let mut estimated_peak_bytes = metadata
+        // The previous and filtered rows span the whole image width.
+        .saturating_add(u64::from(width) * u64::from(channels) * 2)
         .saturating_add(largest.saturating_mul(4))
         .saturating_add(raw.saturating_mul(5));
+    if tile_width.is_some() {
+        // Only one horizontal band is retained alongside the current tile.
+        let band = u64::from(width)
+            .saturating_mul(u64::from(rows.min(height)))
+            .saturating_mul(u64::from(channels));
+        estimated_peak_bytes = estimated_peak_bytes.saturating_add(band);
+    }
     let orientation = read_tiff_orientation(decoder);
     let raw_spill_bytes = if orientation == 1 {
         0
@@ -4905,6 +4924,7 @@ fn jpeg_tiff_stream_plan<R: BufRead + Seek>(
         width,
         height,
         rows,
+        tile_width,
         photo,
         channels,
         offsets,
@@ -4943,25 +4963,25 @@ fn validate_jpeg_tables(tables: &[u8]) -> Result<()> {
     }
     Ok(())
 }
-type DecodedJpegTiffStrip = (Vec<u8>, Vec<u8>, Option<Vec<u8>>, Option<bool>);
-fn decode_jpeg_tiff_strip<R: BufRead + Seek>(
+type DecodedJpegTiffChunk = (Vec<u8>, Vec<u8>, Option<Vec<u8>>, Option<bool>);
+fn decode_jpeg_tiff_chunk<R: BufRead + Seek>(
     decoder: &mut Decoder<R>,
     plan: &JpegTiffStreamPlan,
     index: usize,
     rows: u32,
-) -> Result<DecodedJpegTiffStrip> {
+) -> Result<DecodedJpegTiffChunk> {
     use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
     let count = usize::try_from(plan.counts[index])?;
     let mut stored = vec![0; count];
     let reader = decoder.inner();
     reader.seek(SeekFrom::Start(plan.offsets[index]))?;
     reader.read_exact(&mut stored)?;
-    // Padding after the end marker is not picture; a strip without the marker is cut off.
+    // Padding after the end marker is not picture; a chunk without the marker is cut off.
     let end = stored
         .windows(2)
         .rposition(|pair| pair == [0xff, 0xd9])
         .filter(|_| stored.starts_with(&[0xff, 0xd8]))
-        .ok_or("Invalid JPEG TIFF strip framing")?;
+        .ok_or("Invalid JPEG TIFF chunk framing")?;
     stored.truncate(end + 2);
     let jpeg = if plan.tables.is_empty() {
         stored
@@ -4979,11 +4999,9 @@ fn decode_jpeg_tiff_strip<R: BufRead + Seek>(
     let meta = evb_image_codecs::jpeg::parse_jpeg_metadata(&jpeg)?;
     // The last of several strips may hold a full RowsPerStrip; the rows below the picture are dropped.
     let full = plan.offsets.len() > 1 && meta.height == plan.rows;
-    if meta.width != plan.width
-        || (meta.height != rows && !full)
-        || meta.components != plan.channels
-    {
-        return Err("JPEG TIFF strip frame differs from TIFF geometry".into());
+    let width = plan.tile_width.unwrap_or(plan.width);
+    if meta.width != width || (meta.height != rows && !full) || meta.components != plan.channels {
+        return Err("JPEG TIFF chunk frame differs from TIFF geometry".into());
     }
     let output = if plan.channels == 1 {
         ColorSpace::Luma
@@ -4992,7 +5010,7 @@ fn decode_jpeg_tiff_strip<R: BufRead + Seek>(
     };
     let opts = DecoderOptions::default()
         .set_strict_mode(true)
-        .set_max_width(plan.width as usize)
+        .set_max_width(width as usize)
         .set_max_height(meta.height as usize)
         .jpeg_set_out_colorspace(output);
     let mut decoder = zune_jpeg::JpegDecoder::new_with_options(Cursor::new(&jpeg), opts);
@@ -5007,14 +5025,56 @@ fn decode_jpeg_tiff_strip<R: BufRead + Seek>(
     };
     let mut pixels = decoder
         .decode()
-        .map_err(|e| format!("JPEG TIFF strip is not decodable: {e}"))?;
-    let stride = plan.width as usize * plan.channels as usize;
+        .map_err(|e| format!("JPEG TIFF chunk is not decodable: {e}"))?;
+    let stride = width as usize * plan.channels as usize;
     if pixels.len() != stride * meta.height as usize {
-        return Err("Decoded JPEG TIFF strip size differs".into());
+        return Err("Decoded JPEG TIFF chunk size differs".into());
     }
     pixels.truncate(stride * rows as usize);
     Ok((jpeg, pixels, meta.icc_profile, transform))
 }
+/// Decode one strip or a row of tiles. Edge tiles include padding on the right and bottom.
+fn jpeg_tiff_band<R: BufRead + Seek>(
+    decoder: &mut Decoder<R>,
+    plan: &JpegTiffStreamPlan,
+    band: u32,
+    mut validate_profile: impl FnMut(Option<Vec<u8>>) -> Result<()>,
+    mut cancel: impl FnMut() -> Result<()>,
+) -> Result<Vec<u8>> {
+    let rows = plan.rows.min(plan.height - band * plan.rows);
+    let Some(width) = plan.tile_width else {
+        cancel()?;
+        let (_, pixels, profile, _) = decode_jpeg_tiff_chunk(decoder, plan, band as usize, rows)?;
+        validate_profile(profile)?;
+        return Ok(pixels);
+    };
+    let channels = usize::from(plan.channels);
+    let across = plan.width.div_ceil(width);
+    let stride = plan.width as usize * channels;
+    let mut pixels = vec![
+        0;
+        stride
+            .checked_mul(rows as usize)
+            .ok_or("JPEG TIFF band is too large")?
+    ];
+    for col in 0..across {
+        cancel()?;
+        let index = (band * across + col) as usize;
+        let (_, tile, profile, _) = decode_jpeg_tiff_chunk(decoder, plan, index, plan.rows)?;
+        validate_profile(profile)?;
+        let start = (col * width) as usize * channels;
+        let tile_stride = width as usize * channels;
+        let visible = tile_stride.min(stride - start);
+        for (dst, src) in pixels
+            .chunks_exact_mut(stride)
+            .zip(tile.chunks_exact(tile_stride))
+        {
+            dst[start..start + visible].copy_from_slice(&src[..visible]);
+        }
+    }
+    Ok(pixels)
+}
+
 fn decode_jpeg_tiff_frame<R: BufRead + Seek, W: Read + Write + Seek>(
     decoder: &mut Decoder<R>,
     sink: &mut W,
@@ -5052,7 +5112,7 @@ fn decode_jpeg_tiff_frame<R: BufRead + Seek, W: Read + Write + Seek>(
         }
         if let Some(prior) = &seen_jpeg_profile {
             if prior != &profile {
-                return Err("JPEG TIFF strip ICC profiles disagree".into());
+                return Err("JPEG TIFF chunk ICC profiles disagree".into());
             }
         } else {
             seen_jpeg_profile = Some(profile);
@@ -5061,9 +5121,12 @@ fn decode_jpeg_tiff_frame<R: BufRead + Seek, W: Read + Write + Seek>(
     };
     let offset = sink.stream_position()?;
     let stride = plan.width as usize * plan.channels as usize;
-    let (width, height, codec, data) = if plan.offsets.len() == 1 && orientation == 1 {
+    let (width, height, codec, data) = if plan.tile_width.is_none()
+        && plan.offsets.len() == 1
+        && orientation == 1
+    {
         cancel()?;
-        let (jpeg, _, profile, transform) = decode_jpeg_tiff_strip(decoder, &plan, 0, plan.height)?;
+        let (jpeg, _, profile, transform) = decode_jpeg_tiff_chunk(decoder, &plan, 0, plan.height)?;
         validate_profile(profile)?;
         sink.write_all(&jpeg)?;
         (
@@ -5078,11 +5141,8 @@ fn decode_jpeg_tiff_frame<R: BufRead + Seek, W: Read + Write + Seek>(
             },
         )
     } else if orientation != 1 {
-        for i in 0..plan.offsets.len() {
-            cancel()?;
-            let rows = plan.rows.min(plan.height - i as u32 * plan.rows);
-            let (_, pixels, profile, _) = decode_jpeg_tiff_strip(decoder, &plan, i, rows)?;
-            validate_profile(profile)?;
+        for band in 0..plan.height.div_ceil(plan.rows) {
+            let pixels = jpeg_tiff_band(decoder, &plan, band, &mut validate_profile, &mut cancel)?;
             sink.write_all(&pixels)?;
         }
         let raw_end = sink.stream_position()?;
@@ -5101,11 +5161,8 @@ fn decode_jpeg_tiff_frame<R: BufRead + Seek, W: Read + Write + Seek>(
         let mut previous = vec![0u8; stride];
         let mut filtered = vec![0u8; stride];
         let mut z = flate2::write::ZlibEncoder::new(&mut *sink, flate2::Compression::default());
-        for i in 0..plan.offsets.len() {
-            cancel()?;
-            let rows = plan.rows.min(plan.height - i as u32 * plan.rows);
-            let (_, pixels, profile, _) = decode_jpeg_tiff_strip(decoder, &plan, i, rows)?;
-            validate_profile(profile)?;
+        for band in 0..plan.height.div_ceil(plan.rows) {
+            let pixels = jpeg_tiff_band(decoder, &plan, band, &mut validate_profile, &mut cancel)?;
             for row in pixels.chunks_exact(stride) {
                 z.write_all(&[2])?;
                 for ((dst, &v), &p) in filtered.iter_mut().zip(row).zip(&previous) {
