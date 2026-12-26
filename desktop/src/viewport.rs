@@ -29,6 +29,7 @@ pub(crate) use figures::read_saved as read_saved_picture;
 mod find;
 mod health;
 mod input;
+mod link_tip;
 mod marked_words;
 mod page_entry;
 mod page_raster;
@@ -42,7 +43,7 @@ mod scrollbar;
 mod stretched;
 mod styles;
 pub(crate) use chrome::SharedChrome;
-pub(crate) use controls::{AgentSaveAnswer, ChoiceRow, RestartState};
+pub(crate) use controls::{AboutFrom, AgentSaveAnswer, ChoiceRow, RestartState};
 pub(crate) use export::text_lost_in_files;
 pub(crate) use reader::Readers;
 mod tab;
@@ -74,6 +75,7 @@ use crate::{
     shell::{settings::Settings, theme::Theme},
     tiles::{self, Delivery, PageReveal, TileKey, Tiles},
     viewport_djvu::Djvu,
+    worker,
 };
 use futures::{StreamExt, channel::mpsc as channel};
 use gpui::{
@@ -272,6 +274,11 @@ struct Document {
 impl Document {
     pub(in crate::viewport) fn xfa_form(&self) -> Option<crate::engine::XfaForm> {
         self.reader.catalog.as_ref()?.xfa_form
+    }
+
+    pub(in crate::viewport) fn document_extras(&self) -> Option<(bool, bool)> {
+        let catalog = self.reader.catalog.as_ref()?;
+        (!catalog.extras_unknown).then_some((catalog.has_attachments, catalog.has_metadata))
     }
 
     fn appearance_on(&self, page: u32) -> u64 {
@@ -504,11 +511,20 @@ impl Opened {
                 // session in parallel so the first page-shaped frame uses the
                 // final layout with no provisional-size zoom jump.
                 let (sizes, catalog, session) = thread::scope(|scope| {
-                    let catalog = scope.spawn(|| engine::read_pdf_catalog(&path).ok());
-                    let session = scope.spawn(|| Session::open(path.clone(), revision.clone()));
+                    // Without a thread each one is read here instead, after the sizes.
+                    let read_catalog = || engine::read_pdf_catalog(&path).ok();
+                    let catalog =
+                        worker::builder("evb-open-catalog").spawn_scoped(scope, read_catalog);
+                    let session = worker::builder("evb-open-session")
+                        .spawn_scoped(scope, || Session::open(path.clone(), revision.clone()));
                     let sizes = engine::read_page_sizes(&path)
                         .map_err(|error| application::pdf_open_error(&path, error));
-                    (sizes, catalog.join().ok().flatten(), session.join().ok())
+                    let catalog = match catalog {
+                        Ok(thread) => thread.join().ok().flatten(),
+                        Err(_) => read_catalog(),
+                    };
+                    let session = session.ok().and_then(|thread| thread.join().ok());
+                    (sizes, catalog, session)
                 });
                 let sizes = sizes?;
                 let viewport_pages: Arc<[u32]> = sizes
@@ -590,6 +606,8 @@ struct Frame {
     /// Pages that are painted, but miss rows of a damaged picture.
     damaged: Vec<(u32, Bounds<Pixels>)>,
     images: Vec<(Bounds<Pixels>, Arc<RenderImage>, Option<TileKey>)>,
+    /// Unsaved highlights, already multiplied into `images`: only bare paper still needs them.
+    highlights: Vec<annotations::PageMark>,
     /// `images` show the page before a turn. Everything placed by the new
     /// page's geometry (marks, annotations, notices) waits for its picture.
     /// A held zoom leaves this unset: its marks are placed on the shown picture.
@@ -600,6 +618,8 @@ struct Frame {
     area: Option<Bounds<Pixels>>,
     /// A visible page still waits for its sharp picture.
     waiting: bool,
+    /// Tiles in sight without their sharp picture.
+    missing: usize,
     /// The strip over the page column while pages pass too fast to draw.
     strip: Option<quiet::Strip>,
 }
@@ -728,6 +748,7 @@ impl Step {
 pub struct Viewer {
     controls: controls::Controls,
     editor: editor::Editor,
+    link_tip: link_tip::LinkTip,
     pilot: Option<pilot::Pilot>,
     focus: FocusHandle,
     options: Options,
@@ -738,6 +759,8 @@ pub struct Viewer {
     /// Rotated stand-ins of closed sessions and placed pictures no longer painted, awaiting
     /// `window.drop_image`.
     retired_stand_ins: Vec<Arc<RenderImage>>,
+    multiplied: annotations::Multiplied,
+    label_pictures: annotations::LabelPictures,
     status: Status,
     continuous: bool,
     view_mode: layout::ViewMode,
@@ -943,6 +966,7 @@ impl Viewer {
         let mut viewer = Self {
             controls: controls::Controls::new(cx),
             editor: editor::Editor::default(),
+            link_tip: Default::default(),
             pilot: options.pilot.then(|| pilot::Pilot::start(window, cx)),
             // The workspace focuses the selected tab. A new view can also open behind it.
             focus: cx.focus_handle().tab_stop(true),
@@ -951,6 +975,8 @@ impl Viewer {
             document: None,
             closing: Vec::new(),
             retired_stand_ins: Vec::new(),
+            multiplied: Default::default(),
+            label_pictures: Default::default(),
             status: Status::Empty,
             continuous: true,
             view_mode: layout::ViewMode::Single,
@@ -1180,6 +1206,8 @@ impl Viewer {
                 // Hidden views have no renderer references to retire on the next paint.
                 // Drop the handles now, as the ordinary hidden-view eviction does.
                 drop(document.tiles.release_hidden(&mut self.ledger));
+                self.multiplied.clear();
+                self.label_pictures.clear();
                 document.rotated_stand_ins.clear();
                 document.dropped_stand_ins.clear();
             }
@@ -1455,6 +1483,7 @@ impl Viewer {
             None
         };
         self.reset_djvu_banner();
+        self.link_tip = Default::default();
         self.document = Some(Document {
             grant,
             id,
@@ -1921,6 +1950,7 @@ impl Viewer {
             return;
         };
         drop(document.session);
+        self.retired_stand_ins.extend(self.label_pictures.retire());
         self.retired_stand_ins
             .extend(document.rotated_stand_ins.drain().map(|(_, image)| image));
         self.retired_stand_ins
@@ -1965,6 +1995,7 @@ impl Viewer {
         // Nobody waits for what the old session still answers.
         drop(replies);
         drop(session);
+        self.retired_stand_ins.extend(self.label_pictures.retire());
         self.retired_stand_ins
             .extend(rotated_stand_ins.drain().map(|(_, image)| image));
         self.retired_stand_ins.append(&mut dropped_stand_ins);
@@ -1991,6 +2022,8 @@ impl Viewer {
             return;
         };
         drop(document.session);
+        self.multiplied.clear();
+        self.label_pictures.clear();
         document.rotated_stand_ins.clear();
         document.dropped_stand_ins.clear();
         document.tiles.lost_in_flight(&mut self.ledger);
@@ -2727,7 +2760,12 @@ impl Viewer {
                     (-dx, -dy)
                 };
                 let notches = wheel::notches(event.delta);
+                let before = self.scroll;
                 self.scroll_delta(dx, dy, Some((now, notches)));
+                evb_pointer::frames::applied(
+                    [self.scroll.left - before.left, self.scroll.top - before.top],
+                    notches.is_some(),
+                );
             }
         }
         cx.notify();
@@ -2783,7 +2821,7 @@ impl Viewer {
         if !grace.is_zero() {
             // A continuous gesture follows the fingers with the stretched picture.
             self.clear_page_turn_hold();
-            self.zoom_settles = Some(Instant::now() + grace);
+            self.zoom_settles = Some(cx.background_executor().now() + grace);
             let wait = cx.background_executor().timer(grace);
             self.zoom_timer = Some(cx.spawn(async move |this, cx| {
                 wait.await;
@@ -3019,7 +3057,7 @@ impl Viewer {
                     .as_mut()
                     .is_some_and(|doc| doc.text.step_link(modifiers.shift, bounds));
                 if stepped_link {
-                    self.release_annotation_for_link();
+                    self.release_annotation_for_link(cx);
                     cx.stop_propagation();
                     cx.notify();
                 } else if self.step_note_marker(modifiers.shift, bounds, cx) {
@@ -3227,7 +3265,8 @@ impl Viewer {
         self.sync_whiteboard_flow(cx);
         let geometry = self.fit(viewport, scale_factor, cx);
         let now = cx.background_executor().now();
-        let driven = self.dragging_pages() || self.wheel.motion(now).moving;
+        let moving = self.wheel.motion(now).moving;
+        let driven = self.dragging_pages() || moving;
         let (top, height) = if self.continuous {
             (self.scroll.top, geometry.content_height)
         } else {
@@ -3271,9 +3310,7 @@ impl Viewer {
         if !holding && self.reveal_match() {
             return self.prepare(bounds, scale_factor, read_notes, cx);
         }
-        let settling = self
-            .zoom_settles
-            .is_some_and(|until| Instant::now() < until);
+        let settling = self.zoom_settles.is_some_and(|until| now < until);
         if !settling && self.engine_asks(cx).pages {
             self.zoom_settles = None;
             self.zoom_timer = None;
@@ -3305,7 +3342,15 @@ impl Viewer {
         {
             shown.places = places;
         }
-        self.last_prepare_ms = prepare_started.elapsed().as_secs_f64() * 1000.0;
+        let placing = prepare_started.elapsed().as_secs_f64();
+        self.last_prepare_ms = placing * 1000.0;
+        if moving {
+            evb_pointer::frames::view(evb_pointer::frames::View {
+                scroll: [self.scroll.left, self.scroll.top],
+                placing,
+                missing: frame.missing,
+            });
+        }
         frame
     }
 
@@ -4337,6 +4382,7 @@ impl Viewer {
             })
             .collect();
         let generation = self.shown_generation();
+        let damaged_pictures = self.damaged_picture_pages();
         let Some(document) = self.document.as_mut() else {
             return frame;
         };
@@ -4367,7 +4413,7 @@ impl Viewer {
                 frame.refused.push((probe.page, page_bounds));
                 continue;
             }
-            if document.tiles.damaged(&probe) {
+            if document.tiles.damaged(&probe) || damaged_pictures.contains(&probe.page) {
                 frame.damaged.push((probe.page, page_bounds));
             }
             // D33 complete reveal: paint a visible page's sharp raster only as
@@ -4385,6 +4431,7 @@ impl Viewer {
                         .into_iter()
                         .map(|(k, img)| (k.clone(), img.clone()))
                         .collect();
+                    frame.missing += page_keys.len() - sharp.len();
                     if sharp.len() < page_keys.len() {
                         all_complete = false;
                         frame.waiting = true;
@@ -4397,6 +4444,7 @@ impl Viewer {
                 PageReveal::StandIns(stand_ins) => {
                     all_complete = false;
                     frame.waiting = true;
+                    frame.missing += page_keys.len();
                     Resolved::StandIns(
                         stand_ins
                             .into_iter()
@@ -4407,6 +4455,7 @@ impl Viewer {
                 PageReveal::Shell => {
                     all_complete = false;
                     frame.waiting = true;
+                    frame.missing += page_keys.len();
                     Resolved::Shell
                 }
             };
@@ -4524,9 +4573,11 @@ impl Viewer {
     ) -> Vec<Arc<RenderImage>> {
         let mut dropped = Vec::new();
         if let Some(document) = self.document.as_mut() {
+            let mut first = 0;
             for key in keys {
-                document.tiles.painted(key, &mut self.ledger);
+                first += u32::from(document.tiles.painted(key, &mut self.ledger));
             }
+            evb_pointer::frames::uploads(first);
             dropped.extend(document.tiles.frame_painted(&mut self.ledger));
             dropped.append(&mut document.dropped_stand_ins);
         }
@@ -5155,6 +5206,7 @@ impl Render for Viewer {
         self.commit_open_if_ready(cx);
         self.sync_loading_delays(cx);
         self.load_pictures(cx);
+        self.load_label_pictures(cx);
         if self.controls.take_menu_stale() {
             self.commit_inline_editors(window, cx);
             self.close_menu(window, cx);
@@ -5220,7 +5272,7 @@ impl Render for Viewer {
         // GPUI invokes the document's accessibility callback after the
         // canvas has prepainted, so it sees exactly this frame's placements.
         let accessible = Rc::new(Cell::new(
-            None::<(u64, f32, Layer, crate::pilot_edit::NoteEdits)>,
+            None::<(u64, f32, Layer, crate::pilot_edit::NoteEdits, PageLabels)>,
         ));
         let links = Rc::new(Cell::new(Vec::new()));
         let reading = self.document.is_some() && scan.is_none();
@@ -5241,15 +5293,10 @@ impl Render for Viewer {
             .a11y_synthetic_children({
                 let accessible = accessible.clone();
                 let links = links.clone();
-                let note_label = cx
-                    .global::<Settings>()
-                    .active
-                    .strings
-                    .text("annotations.text")
-                    .to_owned();
+                let strings = cx.global::<Settings>().active.strings.clone();
                 move |builder| {
-                    if let Some((id, scale, text, note)) = accessible.take() {
-                        links.set(text.accessible(id, scale, note, &note_label, builder));
+                    if let Some((id, scale, text, note, labels)) = accessible.take() {
+                        links.set(text.accessible(id, scale, note, &strings, &labels, builder));
                     }
                 }
             })
@@ -5318,6 +5365,7 @@ impl Render for Viewer {
                                     window.is_a11y_active(),
                                     cx,
                                 );
+                                viewer.multiply_highlights(&mut frame, window);
                                 if window.is_a11y_active()
                                     && let Some(document) = &viewer.document
                                 {
@@ -5335,6 +5383,7 @@ impl Render for Viewer {
                                         scale_factor,
                                         document.text.clone(),
                                         notes,
+                                        document.labels.clone(),
                                     )));
                                 }
                                 let mut notices = if frame.held {
@@ -5363,11 +5412,23 @@ impl Render for Viewer {
                         }
                     },
                     move |_area, (frame, mut fading, notices, strip), window, cx| {
+                        evb_pointer::frames::painting(|| evb_pointer::frames::Limits {
+                            low_power: cx.power_mode() == gpui::PowerMode::LowPower,
+                            hot: matches!(
+                                cx.thermal_state(),
+                                gpui::ThermalState::Serious | gpui::ThermalState::Critical
+                            ),
+                            active: window.is_window_active(),
+                            scale: window.scale_factor(),
+                        });
                         for page in &frame.pages {
                             paint_paper(window, *page, frame.zoom);
                         }
                         for (page, label) in &frame.shell_labels {
                             paint_shell_page_label(*page, _area, label, window, cx);
+                        }
+                        for highlight in &frame.highlights {
+                            highlight.paint_on_paper(window);
                         }
                         let mut keys = Vec::with_capacity(frame.images.len());
                         // G08: a tile that cannot be painted is reported, not left white.
@@ -5532,6 +5593,7 @@ impl Render for Viewer {
             .children(self.image_controls(cx))
             .children(self.note_window(cx))
             .children(self.note_marker_tooltip(window, cx))
+            .children(self.link_tooltip(window, cx))
             .children(self.fullscreen_page_editor(window, cx))
             .children(self.page_entry_mark(cx))
             .children(self.capture_controls(theme, cx))
@@ -9751,7 +9813,7 @@ mod tests {
         assert!(!delay.is_shown());
         delay.force_elapsed_for_test(LOADING_REVEAL_DELAY - Duration::from_millis(1));
         // The set time stands still, however long a slow machine takes to look.
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(5)); // chance-ok: proves force_elapsed_for_test freezes elapsed time past the 1 ms margin
         assert!(!delay.is_shown());
         delay.force_elapsed_for_test(LOADING_REVEAL_DELAY);
         assert!(delay.is_shown());

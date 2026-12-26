@@ -469,11 +469,13 @@ fn l55_null_and_dangling_optionals_keep_notes_while_wrong_types_demote() {
     let null_reply = parse_annotations(&fixture_path("null-reply.pdf"));
     assert_eq!(null_reply.len(), 1);
     assert_eq!(null_reply[0]["kind"], "note");
+    assert_ne!(null_reply[0]["readOnly"], true);
     assert_eq!(null_reply[0]["contents"], "Ordinary note");
 
     let null_optionals = parse_annotations(&fixture_path("null-optionals.pdf"));
     assert_eq!(null_optionals.len(), 1);
     assert_eq!(null_optionals[0]["kind"], "note");
+    assert_ne!(null_optionals[0]["readOnly"], true);
     assert_eq!(
         null_optionals[0]["contents"],
         "note with null optional entries"
@@ -554,6 +556,7 @@ fn l55_null_and_dangling_optionals_keep_notes_while_wrong_types_demote() {
     let entries = parse_annotations(&synthetic);
     assert_eq!(entries.len(), 3);
     assert_eq!(entries[0]["kind"], "note");
+    assert_ne!(entries[0]["readOnly"], true);
     assert_eq!(entries[0]["name"], "dangling-optionals");
     assert_eq!(entries[0]["contents"], "dangling survives");
     assert!(entries[0]["author"].is_null());
@@ -566,6 +569,19 @@ fn l55_null_and_dangling_optionals_keep_notes_while_wrong_types_demote() {
     assert_eq!(entries[2]["kind"], "foreign");
     assert_eq!(entries[2]["name"], "wrong-author-type");
     assert_eq!(entries[2]["reason"], "/T must be a PDF string");
+
+    let edited = temp_path("l55-edited", "pdf");
+    let _edited = Cleanup(vec![edited.clone()]);
+    let payload = json!({"updates": [{
+        "objectNumber": entries[0]["objectNumber"],
+        "generationNumber": entries[0]["generationNumber"],
+        "text": "Edited note"
+    }]});
+    let saved = run_save_mutations(&synthetic, &edited, &payload, true);
+    assert!(saved.is_ok(), "{}", String::from_utf8_lossy(&saved.error));
+    let reopened = parse_annotations(&edited);
+    assert_eq!(reopened[0]["kind"], "note");
+    assert_eq!(reopened[0]["contents"], "Edited note");
 }
 
 #[test]

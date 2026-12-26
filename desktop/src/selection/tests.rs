@@ -1281,13 +1281,21 @@ impl gpui::Render for A11yProbeView {
         use gpui::{InteractiveElement, Role, StatefulInteractiveElement, Styled, div};
         let layer = self.layer.clone();
         let actions = self.actions.clone();
+        let strings = crate::shell::catalog::Strings::default();
         div()
             .id("probe-pages")
             .role(Role::Document)
             .aria_label("Pages")
             .size_full()
             .a11y_synthetic_children(move |builder| {
-                let emitted = layer.accessible(1, 1.0, Default::default(), "Text", builder);
+                let emitted = layer.accessible(
+                    1,
+                    1.0,
+                    Default::default(),
+                    &strings,
+                    &Default::default(),
+                    builder,
+                );
                 *actions.borrow_mut() = emitted;
             })
     }
@@ -1532,7 +1540,7 @@ fn tagged_pdf_preserves_nested_tables_lists_and_containers_in_a11y_tree(
         layer::PageData::decode(json!({
             "kind": "annotations",
             "annotations": [
-                {"subtype": "Link", "id": "19R", "rect": [72, 395, 160, 415], "url": "https://example.invalid"}
+                {"subtype": "Link", "id": "19R", "rect": [72, 395, 160, 415], "url": "https://user:secret@example.invalid"}
             ]
         })),
     );
@@ -1664,6 +1672,11 @@ fn tagged_pdf_preserves_nested_tables_lists_and_containers_in_a11y_tree(
     assert_eq!(figure["aria"]["label"].as_str(), Some("Sales chart"));
     let (_, link) = find_role("Link")[0];
     assert_eq!(link["aria"]["label"].as_str(), Some("Visit site"));
+    assert_eq!(
+        link["aria"]["description"],
+        "https://\u{2026}@example.invalid/"
+    );
+    assert!(!json_text.contains("user:secret"));
     assert!(
         link["aria"]["on_action"]
             .as_array()
@@ -2589,6 +2602,23 @@ fn a_djvu_is_selected_by_whole_words_across_lines() {
     }
     text.begin(pointer(140., 122.), 3);
     assert_eq!(text.copy_text(), "ran home");
+}
+
+#[test]
+fn words_of_a_djvu_are_searched_from_their_place_in_its_search_text() {
+    // Search reads "example\nrow": the joined word moves the ones after it.
+    let mut text = djvu_layer(djvu_page(
+        [612, 792],
+        "exam-\nple\nrow",
+        &[
+            ("word", 0, "exam-", [50., 700., 110., 720.]),
+            ("word", 1, "ple", [50., 660., 110., 680.]),
+            ("word", 2, "row", [50., 620., 110., 640.]),
+        ],
+    ));
+    text.begin(pointer(75., 162.), 2);
+    let phrase = text.selected_phrase().unwrap();
+    assert_eq!((phrase.text.as_str(), phrase.at), ("row", 8));
 }
 
 #[test]

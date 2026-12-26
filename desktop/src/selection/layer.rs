@@ -13,8 +13,8 @@ mod link;
 mod reading;
 pub(in crate::selection) mod structure;
 
-pub(crate) use link::LinkTarget;
 use link::Target;
+pub(crate) use link::{LinkTarget, address as link_address};
 
 use super::{Inventory, Selection, Stop, copy::CopyRequest, geometry::Run};
 use crate::pilot_edit::{Note, NoteEdits};
@@ -46,6 +46,26 @@ pub(in crate::selection) const LINK_BYTES: usize = 32 << 20;
 /// Structure and accessibility elements exposed per page (matching Stable's
 /// `MAX_STRUCT_TREE_NODES = 100_000`).
 pub(in crate::selection) const MAX_ELEMENTS: usize = 100_000;
+
+/// The longest selection that becomes a search query, in characters.
+const MAX_PHRASE: usize = 100;
+
+/// Selected words to search for, and where they start in the page's searchable
+/// text, in the UTF-16 units of `Hit::start_offset`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Phrase {
+    pub text: String,
+    pub page: u32,
+    pub at: usize,
+}
+
+/// Page text as the search index reads it, with line breaks as spaces.
+fn one_line(text: &str) -> String {
+    crate::search::text::normalize(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
 /// How a selection Copy should execute.
 #[derive(Debug, PartialEq, Eq)]
@@ -346,6 +366,10 @@ pub(crate) struct Layer {
     range: Option<(End, End)>,
     drag: Option<Drag>,
     focused_link: Option<LinkKey>,
+    // GPUI's debug tree omits the AccessKit node's active descendant. Share
+    // the emitted id with tests across the prepaint snapshot.
+    #[cfg(test)]
+    pub(crate) active_descendant: std::rc::Rc<std::cell::Cell<Option<accesskit::NodeId>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -828,12 +852,17 @@ impl Layer {
         self.pages.get(&number).map(|page| page.placement)
     }
 
+    /// The one-based pages laid out now, in order.
+    pub fn placed_pages(&self) -> impl Iterator<Item = usize> {
+        self.pages.keys().copied()
+    }
+
     /// A window position in the PDF space of page `number`, even off the page.
     pub fn pdf_point_on(&self, number: usize, position: Point<Pixels>) -> Option<[f64; 2]> {
         Some(self.pages.get(&number)?.placement.pdf_point(position))
     }
 
-    fn link_key(&self, position: Point<Pixels>) -> Option<LinkKey> {
+    pub fn link_key(&self, position: Point<Pixels>) -> Option<LinkKey> {
         let (number, point) = self.pdf_point(position)?;
         self.pages[&number]
             .links
@@ -890,7 +919,7 @@ impl Layer {
             .any(|(number, range)| *number == page && range.bytes.contains(&byte))
     }
 
-    fn link_bounds(&self, key: LinkKey) -> Option<Bounds<Pixels>> {
+    pub fn link_bounds(&self, key: LinkKey) -> Option<Bounds<Pixels>> {
         let page = self.pages.get(&key.page)?;
         let [l, b, r, t] = page.links.get(key.index)?.rect;
         let rect = bounds_of(&[[l, t, r, t, l, b, r, b]], page.placement.matrix, 1.)?;
@@ -906,6 +935,10 @@ impl Layer {
             Target::Ready(target) => Some(target.clone()),
             _ => None,
         }
+    }
+
+    pub fn focused_link(&self) -> Option<LinkKey> {
+        self.focused_link
     }
 
     pub fn focus_link(&mut self, key: LinkKey) {
@@ -1360,6 +1393,33 @@ impl Layer {
         }
     }
 
+    /// The selected words as one search query: only within one page, and only
+    /// while they are short enough to be a query.
+    pub fn selected_phrase(&self) -> Option<Phrase> {
+        let (a, b) = self.range.filter(|(a, b)| a != b)?;
+        let (first, last) = (a.min(b), a.max(b));
+        if self.streamed_all || first.page != last.page {
+            return None;
+        }
+        let page = self.resident(first.page)?;
+        let selected = self.slice_page(page, first.page, first, last)?;
+        // A line break can weigh more than the space it becomes.
+        if selected.utf16.len() > 4 * MAX_PHRASE {
+            return None;
+        }
+        let text = one_line(selected.text);
+        if text.is_empty() || text.chars().count() > MAX_PHRASE {
+            return None;
+        }
+        let blank = selected.text.len() - selected.text.trim_start().len();
+        let start = selected.utf16.start + selected.text[..blank].encode_utf16().count();
+        Some(Phrase {
+            text,
+            page: first.page as u32,
+            at: page.searchable_offset(start),
+        })
+    }
+
     #[cfg(test)]
     pub fn copy_text(&self) -> String {
         let selected = self.selected();
@@ -1479,7 +1539,8 @@ impl Layer {
         document: u64,
         scale: f32,
         edits: NoteEdits,
-        note_label: &str,
+        strings: &crate::shell::catalog::Strings,
+        labels: &crate::page_labels::PageLabels,
         builder: &mut A11ySubtreeBuilder,
     ) -> Vec<PageAction> {
         let mut actions = Vec::new();
@@ -1511,6 +1572,13 @@ impl Layer {
                             &mut selection,
                             &mut actions,
                             top,
+                            |key| {
+                                let Target::Ready(target) = &page.links.get(key.index)?.target
+                                else {
+                                    return None;
+                                };
+                                Some(target.label(strings, labels))
+                            },
                         );
                     }
                     // Tags that name no text on this page, as after OCR of a tagged scan, leave
@@ -1572,7 +1640,7 @@ impl Layer {
                     }
                     let id = builder.synthetic_node_id((document, number, "link", index));
                     let mut node = accesskit::Node::new(Role::Link);
-                    node.set_label(target.label());
+                    node.set_label(target.label(strings, labels));
                     node.add_action(accesskit::Action::Click);
                     node.add_action(accesskit::Action::Focus);
                     let [l, bt, r, t] = link.rect;
@@ -1599,7 +1667,7 @@ impl Layer {
                 let id =
                     builder.synthetic_node_id((document, "note", note.page, note.name.clone()));
                 let mut node = accesskit::Node::new(Role::Note);
-                node.set_label(note_label);
+                node.set_label(strings.text("annotations.text"));
                 // AT-SPI exposes a Note as a comment without the Text interface.
                 // Its description is readable independently of the page text.
                 node.set_description(note.text.clone());
@@ -1658,6 +1726,9 @@ impl Layer {
         if let Some(top) = top_children {
             builder.parent_node().set_children(top);
         }
+        #[cfg(test)]
+        self.active_descendant
+            .set(builder.parent_node().active_descendant());
         actions
     }
 }

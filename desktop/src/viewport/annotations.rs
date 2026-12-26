@@ -24,11 +24,17 @@ use gpui::{
 use serde_json::{Value, json};
 
 mod eraser;
+mod label_pictures;
+mod multiply;
+#[cfg(test)]
+mod page_tests;
 mod placement;
 mod settling;
 #[path = "../../../packages/contracts/text_markup_stroke.rs"]
 mod strokes;
 pub(super) use eraser::Eraser;
+pub(super) use label_pictures::LabelPictures;
+pub(super) use multiply::{Multiplied, PageMark};
 pub(super) use settling::Settling;
 
 /// A press that moves less is a click.
@@ -37,8 +43,8 @@ const CARRY_EDGE: f64 = 40.;
 const CARRY_STEP: f64 = 6.;
 const CARRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
 
-/// Edge scrolling belongs to the one current carry, never the wheel stream.
-pub(super) struct CarryScroll {
+/// Scrolls the page under a carry held at the edge. Dropping it stops the timer.
+struct CarryScroll {
     position: Point<Pixels>,
     shift: bool,
     _task: gpui::Task<()>,
@@ -63,7 +69,6 @@ pub(super) enum Grip {
 }
 
 /// One pointer gesture on an annotation: where it started and where the pointer is, in marker space.
-#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Carry {
     pub id: String,
     pub page_index: u32,
@@ -83,6 +88,8 @@ pub(super) struct Carry {
     open_on_click: bool,
     /// False for read-only notes that open on click but cannot be dragged.
     movable: bool,
+    /// Runs while the pointer rests near an edge the page continues behind.
+    scroll: Option<CarryScroll>,
 }
 
 impl Carry {
@@ -248,8 +255,8 @@ impl Document {
         let (page_index, _) = self.marker_at(position)?;
         let pin_radius = crate::ui::tokens::NOTE_ANCHOR_SIZE * 0.5;
         edits
-            .live()
-            .filter(|entity| entity.page_index == page_index && entity.kind == Kind::Note)
+            .on_page(page_index)
+            .filter(|entity| entity.kind == Kind::Note)
             .filter(|entity| {
                 self.note_pin_center(entity)
                     .is_some_and(|center| distance(position, center) <= pin_radius)
@@ -280,8 +287,7 @@ impl Document {
         let slop = self.annotation_slop(page_index as usize + 1);
         let pin_radius = crate::ui::tokens::NOTE_ANCHOR_SIZE * 0.5;
         edits
-            .live()
-            .filter(|entity| entity.page_index == page_index)
+            .on_page(page_index)
             .filter(|entity| match entity.kind {
                 Kind::Note => self
                     .note_pin_center(entity)
@@ -433,8 +439,8 @@ impl Viewer {
             inline: None,
             open_on_click: false,
             movable: true,
+            scroll: None,
         });
-        self.editor.carry_scroll = None;
         true
     }
 
@@ -466,8 +472,8 @@ impl Viewer {
             inline: Some(rect),
             open_on_click: false,
             movable: true,
+            scroll: None,
         });
-        self.editor.carry_scroll = None;
     }
 
     /// Modified presses on empty paper still extend text or zoom to an area.
@@ -584,7 +590,6 @@ impl Viewer {
         }
         if movable || is_note {
             self.document.as_mut().unwrap().text.clear();
-            self.editor.carry_scroll = None;
             self.editor.carry = Some(Carry {
                 id,
                 page_index,
@@ -597,6 +602,7 @@ impl Viewer {
                 inline: None,
                 open_on_click: is_note,
                 movable,
+                scroll: None,
             });
             return true;
         }
@@ -631,19 +637,17 @@ impl Viewer {
         let Some(carry) = self.editor.carry.as_mut() else {
             return false;
         };
-        let Some(doc) = &mut self.document else {
-            return false;
-        };
         if let Some(press) = carry.press {
             let delta = position - press;
             if f32::from(delta.x).hypot(f32::from(delta.y)) < DRAG_START {
                 return true;
             }
             carry.press = None;
-            if carry.movable && carry.inline.is_none() && self.editor.image.is_none() {
-                doc.refresh_slices(Some(&self.editor.selected));
-            }
+            self.hide_carried();
         }
+        let (Some(carry), Some(doc)) = (self.editor.carry.as_mut(), &self.document) else {
+            return false;
+        };
         if !carry.movable {
             return true;
         }
@@ -731,51 +735,55 @@ impl Viewer {
         shift: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.carry_scroll_delta(position) == (0., 0.) {
-            self.editor.carry_scroll = None;
+        let scrolls = self.carry_scroll_delta(position) != (0., 0.);
+        let Some(carry) = &mut self.editor.carry else {
             return;
-        }
-        if let Some(scroll) = self.editor.carry_scroll.as_mut() {
+        };
+        if !scrolls {
+            carry.scroll = None;
+        } else if let Some(scroll) = &mut carry.scroll {
             scroll.position = position;
             scroll.shift = shift;
-            return;
-        }
-        let task = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(CARRY_INTERVAL).await;
-                if !this
-                    .update(cx, |viewer, cx| viewer.tick_carry_scroll(cx))
-                    .unwrap_or(false)
-                {
-                    break;
+        } else {
+            let task = cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(CARRY_INTERVAL).await;
+                    if !this
+                        .update(cx, |viewer, cx| viewer.tick_carry_scroll(cx))
+                        .unwrap_or(false)
+                    {
+                        break;
+                    }
                 }
-            }
-        });
-        self.editor.carry_scroll = Some(CarryScroll {
-            position,
-            shift,
-            _task: task,
-        });
+            });
+            carry.scroll = Some(CarryScroll {
+                position,
+                shift,
+                _task: task,
+            });
+        }
     }
 
+    /// One step toward the held edge; false once there is nothing more to reveal.
     pub(super) fn tick_carry_scroll(&mut self, cx: &mut Context<Self>) -> bool {
         let Some((position, shift)) = self
             .editor
-            .carry_scroll
+            .carry
             .as_ref()
+            .and_then(|carry| carry.scroll.as_ref())
             .map(|scroll| (scroll.position, scroll.shift))
         else {
             return false;
         };
         let (dx, dy) = self.carry_scroll_delta(position);
-        if (dx, dy) == (0., 0.) {
-            self.editor.carry_scroll = None;
-            return false;
-        }
         let before = self.scroll;
-        self.scroll_by(dx, dy);
+        if (dx, dy) != (0., 0.) {
+            self.scroll_by(dx, dy);
+        }
         if self.scroll == before {
-            self.editor.carry_scroll = None;
+            if let Some(carry) = &mut self.editor.carry {
+                carry.scroll = None;
+            }
             return false;
         }
         self.carry_to(position, shift);
@@ -785,7 +793,6 @@ impl Viewer {
 
     /// Remove the transient display edit both on drop and on cancellation.
     pub(super) fn take_carry(&mut self) -> Option<Carry> {
-        self.editor.carry_scroll = None;
         let carry = self.editor.carry.take()?;
         if carry.press.is_none()
             && carry.inline.is_none()
@@ -963,8 +970,10 @@ impl Viewer {
             let Some(edits) = &doc.edits else {
                 return false;
             };
-            let mut markers: Vec<(u32, i32, i32, String)> = edits
-                .live()
+            let mut markers: Vec<(u32, i32, i32, String)> = doc
+                .text
+                .placed_pages()
+                .flat_map(|number| edits.on_page(number as u32 - 1))
                 .filter(|entity| entity.kind == Kind::Note)
                 .filter_map(|entity| {
                     let center = doc.note_pin_center(entity)?;
@@ -1031,14 +1040,16 @@ impl Viewer {
         if let Some(doc) = &mut self.document {
             doc.text.focus_link(key);
         }
-        self.release_annotation_for_link();
+        self.release_annotation_for_link(cx);
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
     /// Delete and the arrow keys act on the selected annotation, so none stays selected once a link
     /// has the keyboard.
-    pub(super) fn release_annotation_for_link(&mut self) {
+    pub(super) fn release_annotation_for_link(&mut self, cx: &mut Context<Self>) {
+        self.link_tip_leave(cx);
+        crate::ui::arm_tooltips(cx);
         self.editor.note_tooltip.clear_keyboard();
         self.editor.select(None);
     }
@@ -1106,13 +1117,15 @@ impl Viewer {
             .as_ref()
             .map_or(&[][..], |s| s.ids.as_slice());
         let mut painted = Vec::new();
-        for entity in doc.painted_annotations() {
+        let shown = places.iter().map(|place| place.number);
+        for entity in shown.flat_map(|number| doc.painted_on(number as u32 - 1)) {
             if self.editor.editing_label() == Some(entity.identity.id.as_str())
                 || erasing.contains(&entity.identity.id)
             {
                 continue;
             }
-            if paint_raster(window, doc, entity, Some(places), self.rotation)
+            if self.label_pictures.paint(window, doc, entity, Some(places))
+                || paint_raster(window, doc, entity, Some(places), self.rotation)
                 || paint_entity(window, doc, entity, Some(places), 1.0, dark, cx)
             {
                 painted.push(entity.page_index as usize + 1);
@@ -1142,14 +1155,16 @@ impl Viewer {
             .as_ref()
             .map_or(&[][..], |s| s.ids.as_slice());
         let mut painted = Vec::new();
-        for entity in doc.painted_annotations() {
+        let shown = doc.text.placed_pages();
+        for entity in shown.flat_map(|number| doc.painted_on(number as u32 - 1)) {
             if self.editor.editing_label() == Some(entity.identity.id.as_str())
                 || erasing.contains(&entity.identity.id)
                 || (carry.is_some() && self.editor.selected.contains(&entity.identity.id))
             {
                 continue;
             }
-            if paint_raster(window, doc, entity, None, self.rotation)
+            if self.label_pictures.paint(window, doc, entity, None)
+                || paint_raster(window, doc, entity, None, self.rotation)
                 || paint_entity(window, doc, entity, None, 1.0, dark, cx)
             {
                 painted.push(entity.page_index as usize + 1);
@@ -1197,7 +1212,9 @@ impl Viewer {
             if let Some(patch) = carry.selection_patch(entity, doc, window) {
                 moved.fields.extend(patch);
             }
-            if !paint_raster(window, doc, &moved, None, self.rotation) {
+            if !self.label_pictures.paint(window, doc, &moved, None)
+                && !paint_raster(window, doc, &moved, None, self.rotation)
+            {
                 paint_entity(window, doc, &moved, None, 0.7, dark, cx);
             }
             outline(
@@ -1582,6 +1599,8 @@ fn paint_entity(
         .and_then(Value::as_f64)
         .unwrap_or(1.0) as f32;
     window.with_content_mask(Some(ContentMask { bounds }), |window| match entity.kind {
+        // `multiply_highlights` put it into the page picture.
+        Kind::TextMarkup if multiply::is_highlight(entity) => {}
         Kind::TextMarkup => {
             let lines: Vec<Rect> =
                 serde_json::from_value(entity.fields["quadPoints"].clone()).unwrap_or_default();
@@ -1589,12 +1608,6 @@ fn paint_entity(
             let Some(ink) = color(entity.fields.get("color"), opacity * alpha) else {
                 return;
             };
-            if !matches!(subtype, "Underline" | "StrikeOut" | "Squiggly") {
-                for line in lines {
-                    fill(window, &placed.corners(line), ink);
-                }
-                return;
-            }
             let quads = lines.into_iter().map(|r| {
                 let (l, t, right, bottom) = (r.left, r.top, r.left + r.width, r.top + r.height);
                 [[l, t], [right, t], [l, bottom], [right, bottom]].map(|p| {

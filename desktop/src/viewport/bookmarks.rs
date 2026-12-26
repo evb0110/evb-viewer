@@ -18,6 +18,7 @@
 //! trigger shown on hover, on the selected/current row, and with keyboard focus.
 use super::{Source, Viewer};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     field::{self, Field},
     shell::{settings::Settings, theme::Theme},
@@ -45,6 +46,8 @@ const BOOKMARK_DRAG_EDGE_ZONE: f32 = 40.0;
 const BOOKMARK_AUTO_SCROLL_MAX_STEP: f32 = 20.0;
 const BOOKMARK_AUTO_SCROLL_INTERVAL: Duration = Duration::from_millis(16);
 const BOOKMARK_AUTO_EXPAND_DELAY: Duration = Duration::from_millis(550);
+/// Keep the outline steady for an ordinary double-click. The system interval can be longer.
+const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(500);
 const BOOKMARK_ACTION_TOOLTIP_DELAY: Duration = Duration::from_millis(800);
 use crate::history::metadata::MAX_BOOKMARK_DEPTH;
 
@@ -155,23 +158,6 @@ struct RemovalToast {
     /// `(document_id, edits_generation)` produced by the removal; any later edit or Undo clears
     /// the offer automatically so clicking Undo never undoes an unrelated change.
     source_key: (u64, u64),
-}
-
-/// Soft blue fill (at rest and hovered) for the current bookmark row.
-/// In a system contrast theme, falls back to the system palette's active fill.
-fn current_bookmark_fills(dark: bool) -> (u32, u32) {
-    if crate::ui::contrast::active() {
-        let tokens = crate::ui::contrast::palette(dark);
-        return (
-            tokens.toolbar_control_active_bg,
-            tokens.toolbar_control_active_bg,
-        );
-    }
-    if dark {
-        (0x3a43_47ff, 0x414b_52ff)
-    } else {
-        (0xdde2_e5ff, 0xd1d8_deff)
-    }
 }
 
 /// Drag handle icon colour: full-opacity muted ink so contrast stays >= 3:1 across light, dark,
@@ -406,6 +392,15 @@ pub(super) struct BookmarkMenuState {
     pub can_add_child: bool,
 }
 
+/// The branches that were open for the page a click left. They stay open while a second click can
+/// follow and while a rename is open, so the rows do not move away from under the pointer.
+struct HeldBranches {
+    open: BTreeSet<Path>,
+    /// No second click can follow any more.
+    over: bool,
+    _timer: Task<()>,
+}
+
 /// The panel's own state, kept with the tab's sidebar.
 pub(super) struct Outline {
     selection: Selection,
@@ -426,6 +421,7 @@ pub(super) struct Outline {
     /// marker until the page changes (Stable's `activeItemId`), without opening or closing
     /// any branch.
     marked: Option<(usize, Path)>,
+    held: Option<HeldBranches>,
     /// The `(document_id, edits_generation)` produced by this panel's own `edit_outline`, so
     /// external edits (Undo/Redo, linked view, agent) can be distinguished from local ones.
     local_source_key: Option<(u64, u64)>,
@@ -476,6 +472,7 @@ impl Default for Outline {
             scroll: UniformListScrollHandle::new(),
             active: None,
             marked: None,
+            held: None,
             local_source_key: None,
             row_height: 0.,
             drag: None,
@@ -1673,6 +1670,9 @@ impl Viewer {
         }
 
         outline.marked.take_if(|(on, _)| *on != page);
+        if outline.rename.is_none() {
+            outline.held.take_if(|held| held.over);
+        }
         let pending_new = match &outline.rename {
             Some(RenameState {
                 path,
@@ -1694,6 +1694,9 @@ impl Viewer {
             current.extend(active_paths.intersection(&cache.parents).cloned());
             if let Some(rename) = &outline.rename {
                 current.extend(ancestors(&rename.path));
+            }
+            if let Some(held) = &outline.held {
+                current.extend(held.open.intersection(&cache.parents).cloned());
             }
         }
         let shown_for = (
@@ -2628,8 +2631,85 @@ impl Viewer {
             outline.selection = Selection::single(Some(clicked.path.clone()));
             outline.marked = None;
         }
+        self.hold_branches(cx);
         self.go_to_bookmark(clicked, cx);
         cx.notify();
+    }
+
+    /// Keeps the rows in place until the second click of a double-click can no longer come.
+    fn hold_branches(&mut self, cx: &mut Context<Self>) {
+        let Some(outline) = self.outline() else {
+            return;
+        };
+        let Some(cache) = &outline.cache else {
+            return;
+        };
+        let (_, _, open, _) = &cache.shown_for;
+        outline.held = Some(HeldBranches {
+            open: open.clone(),
+            over: false,
+            _timer: cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(DOUBLE_CLICK_TIME).await;
+                let _ = this.update(cx, |viewer, cx| {
+                    if let Some(held) = viewer.outline().and_then(|outline| outline.held.as_mut()) {
+                        held.over = true;
+                        cx.notify();
+                    }
+                });
+            }),
+        });
+    }
+
+    /// The second click of a double-click renames the row in place. The first one already went to
+    /// the bookmark, so this does not go there again. No field opens while the document takes no
+    /// edit, nor for a file that may not be written. That answer can come late: by then the field
+    /// opens only while the bookmarks still have the focus, and on the bookmark that was clicked.
+    fn rename_clicked_bookmark(
+        &mut self,
+        clicked: &Row,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A slow double-click or a linked edit can put a different title under the pointer.
+        // Only the first click selects a bookmark.
+        if self.selected_bookmark().as_ref() != Some(&clicked.path) || !self.takes_rename() {
+            return;
+        }
+        let Some(file) = self.shared().map(|shared| shared.read(cx).destination()) else {
+            return;
+        };
+        let Some(target) = self.bookmark_identity(&clicked.path) else {
+            return;
+        };
+        // A file on a slow drive must not hold the window.
+        let writable = cx
+            .background_executor()
+            .spawn(async move { crate::store::publication::assert_writable(&file).is_ok() });
+        cx.spawn_in(window, async move |this, cx| {
+            if !writable.await {
+                return;
+            }
+            let _ = this.update_in(cx, |viewer, window, cx| {
+                let focused = viewer
+                    .tab
+                    .sidebar
+                    .as_ref()
+                    .is_some_and(|sidebar| sidebar.focuses.outline.is_focused(window));
+                if !focused || !viewer.takes_rename() {
+                    return;
+                }
+                let place = viewer.bookmark_target_path(&target, cx);
+                if place.is_some() && place == viewer.selected_bookmark() {
+                    viewer.start_rename(window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Whether a new title would be taken now: the edits are read and no job runs.
+    fn takes_rename(&self) -> bool {
+        self.editable() && !self.editor.busy()
     }
 
     fn bookmark_drag_press(&mut self, source: Path, start: Point<Pixels>, cx: &mut Context<Self>) {
@@ -3184,6 +3264,11 @@ impl Viewer {
         {
             return;
         }
+        // Keyboard navigation ends the pointer's double-click gesture. Resolve
+        // the range against the current page's branches before choosing a row.
+        if let Some(outline) = self.outline() {
+            outline.held = None;
+        }
         let Some((shown, _, is_djvu)) = self.sync_outline() else {
             return;
         };
@@ -3408,7 +3493,7 @@ impl Viewer {
                 .border_1()
                 .border_color(theme.border)
                 .when(!enabled, |b| b.opacity(0.45))
-                .when(enabled, |b| b.hover(move |s| s.bg(theme.selected)))
+                .when(enabled, |b| b.control_states(theme.bar, false))
                 .child(strings.text(key).to_owned())
         };
         let removed = roots(&chosen).len();
@@ -3630,14 +3715,8 @@ impl Viewer {
             let entity = cx.entity();
             let row_height = px(row_height);
             let color = |value: u32| -> gpui::Hsla { gpui::rgba(value).into() };
-            let chosen_bg = color(tokens.choice_selected_bg);
-            let chosen_border = color(tokens.choice_selected_border);
             let input_bg = color(tokens.bg);
-            let (current_bg_hex, current_hover_hex) = current_bookmark_fills(active.dark);
-            let current_bg = color(current_bg_hex);
-            let current_hover_bg = color(current_hover_hex);
             let grip_color = color(drag_grip_color(active.dark));
-            let contrast_on = crate::ui::contrast::active();
             let can_edit = editable;
             let root_end_active = matches!(drop_target, Some(DropDestination::RootEnd));
             // Only the current entry is marked, not the chain above it.
@@ -3745,8 +3824,8 @@ impl Viewer {
                                 return Some(
                                     button
                                         .tab_index(0)
-                                        .hover(move |style| style.bg(theme.hover))
-                                        .focus_visible(move |style| style.bg(theme.selected))
+                                        .control_states(theme.bar, false)
+                                        .focus_visible(move |style| style.bg(theme.bar.on))
                                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                             window.prevent_default();
                                             down.update(cx, |viewer, cx| {
@@ -3814,7 +3893,7 @@ impl Viewer {
                                     .items_center()
                                     .justify_center()
                                     .cursor_default()
-                                    .hover(move |s| s.bg(theme.row_action_hover))
+                                    .control_states(theme.row, false)
                                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                         cx.stop_propagation();
                                         let target = toggle_down_target.clone();
@@ -3874,30 +3953,12 @@ impl Viewer {
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .when(drag_source.is_some(), |d| d.cursor_grabbing())
                                 .when(drag_source.is_none(), crate::ui::navigation_cursor)
-                                // Plain rows highlight gently on hover; current row uses one soft
-                                // blue shape without a stripe; multi-selection keeps its group fill.
-                                .when(!multi_selected && !is_current, |d| {
-                                    d.hover(move |s| s.bg(theme.hover))
-                                })
+                                .control_states(theme.bar, is_current || multi_selected)
+                                .when(multi_selected, |d| d.border_color(theme.strong_border))
                                 .when(is_dragging, |d| d.opacity(0.55))
-                                .when(is_current && !multi_selected, |d| {
-                                    d.bg(current_bg)
-                                        .text_color(theme.primary)
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .when(contrast_on, |d| d.border_color(theme.primary))
-                                        .hover(move |s| s.bg(current_hover_bg))
-                                })
-                                .when(multi_selected, |d| {
-                                    d.bg(chosen_bg).border_color(chosen_border).when(
-                                        is_current,
-                                        |d| {
-                                            d.text_color(theme.primary)
-                                                .font_weight(gpui::FontWeight::BOLD)
-                                        },
-                                    )
-                                })
+                                .when(is_current, |d| d.font_weight(gpui::FontWeight::BOLD))
                                 .when(row_drop == Some(DropPosition::Child), |d| {
-                                    d.bg(current_bg).border_color(theme.primary)
+                                    d.bg(theme.bar.on).border_color(theme.primary)
                                 })
                                 // Shows the row the arrow keys are on, unless multi-selection does.
                                 .when(
@@ -3984,6 +4045,7 @@ impl Viewer {
                                 .on_click(move |event: &ClickEvent, window, cx| {
                                     let target = click_target.clone();
                                     let modifiers = event.modifiers();
+                                    let twice = event.click_count() == 2 && !modifiers.modified();
                                     entity_click.update(cx, |viewer, cx| {
                                         if let Some(outline) = viewer.outline()
                                             && outline.suppress_next_click
@@ -3997,7 +4059,11 @@ impl Viewer {
                                         else {
                                             return;
                                         };
-                                        viewer.bookmark_row_click(&clicked, modifiers, cx);
+                                        if twice {
+                                            viewer.rename_clicked_bookmark(&clicked, window, cx);
+                                        } else {
+                                            viewer.bookmark_row_click(&clicked, modifiers, cx);
+                                        }
                                     });
                                 });
                             if can_edit {
@@ -4041,6 +4107,7 @@ impl Viewer {
                                 ),
                                 None => entry.child(
                                     div()
+                                        .debug_selector(move || format!("bookmark-title-{index}"))
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
@@ -4080,13 +4147,11 @@ impl Viewer {
                                             .group_hover(row_group.clone(), |s| s.opacity(1.0))
                                     })
                                     .focus_visible(move |s| {
-                                        s.opacity(1.0)
-                                            .bg(theme.selected)
-                                            .border_color(theme.primary)
+                                        s.opacity(1.0).bg(theme.row.on).border_color(theme.primary)
                                     })
                                     .hover(move |s| {
                                         s.opacity(1.0)
-                                            .bg(theme.row_action_hover)
+                                            .bg(theme.row.hover)
                                             .border_color(theme.border)
                                     })
                                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -5371,6 +5436,275 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Presses the title of shown row `index` `count` times in a row.
+    fn press_title(index: usize, count: usize, cx: &mut gpui::VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let selector: &'static str = Box::leak(format!("bookmark-title-{index}").into_boxed_str());
+        let position = cx.debug_bounds(selector).expect("title").center();
+        for click_count in 1..=count {
+            title_click(position, click_count, cx);
+        }
+    }
+
+    fn title_click(position: Point<Pixels>, click_count: usize, cx: &mut gpui::VisualTestContext) {
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Default::default(),
+            click_count,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Default::default(),
+            click_count,
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// The first click goes to the bookmark, the second renames its row in place, and Enter
+    /// keeps the new title while Escape gives it up.
+    #[gpui::test]
+    fn a_double_click_on_a_title_renames_it_in_place(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = outline_tab("bookmarks-double-click", five(), cx);
+        let state = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, _| {
+                    let shown = viewer.sync_outline().expect("outline").0;
+                    let last = shown.last().expect("row").title.clone();
+                    let renaming = viewer.outline().expect("outline").rename.is_some();
+                    (viewer.page, renaming, last)
+                })
+            })
+        };
+        // A's child is shown on page 1, so D is the last of five rows.
+        let rows =
+            cx.update(|_, cx| view.update(cx, |viewer, _| viewer.sync_outline().unwrap().0.len()));
+        press_title(rows - 1, 1, cx);
+        assert_eq!(
+            state(cx),
+            (4, false, "D".into()),
+            "one click only goes there"
+        );
+
+        for (key, typed, kept) in [("enter", "Read", "Read"), ("escape", "Given up", "Read")] {
+            let last = cx.update(|_, cx| {
+                view.update(cx, |viewer, _| viewer.sync_outline().unwrap().0.len() - 1)
+            });
+            press_title(last, 2, cx);
+            assert!(state(cx).1, "the title is a field: {typed}");
+            cx.simulate_input(typed);
+            cx.simulate_keystrokes(key);
+            assert_eq!(state(cx), (4, false, kept.into()), "{typed}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The first click leaves the page whose branch was open. The rows below that branch stay in
+    /// place for the second click and the field; then the branch closes.
+    #[gpui::test]
+    fn a_double_click_stays_on_its_bookmark_when_a_branch_above_closes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = outline_tab("bookmarks-double-click-shift", five(), cx);
+        let state = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, _| {
+                    let rows = viewer.sync_outline().expect("outline").0.len();
+                    let page = viewer.page;
+                    let rename = viewer.outline().expect("outline").rename.as_ref();
+                    (page, rows, rename.map(|rename| rename.path.clone()))
+                })
+            })
+        };
+        let wait = |cx: &mut gpui::VisualTestContext| {
+            cx.executor().advance_clock(DOUBLE_CLICK_TIME * 2);
+            cx.run_until_parked();
+        };
+        assert_eq!(state(cx), (1, 5, None), "A, A1, B, C, D");
+        // Without the hold the second click falls on the row below, C.
+        press_title(2, 2, cx);
+        assert_eq!(state(cx), (2, 5, Some(vec![1])));
+        wait(cx);
+        assert_eq!(state(cx).1, 5, "the field stays where it opened");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(state(cx), (2, 4, None));
+
+        click(&view, "A", Default::default(), cx);
+        press_title(4, 1, cx);
+        assert_eq!(state(cx), (4, 5, None));
+        wait(cx);
+        assert_eq!(
+            state(cx),
+            (4, 4, None),
+            "one click closes it a moment later"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_slow_double_click_never_renames_a_different_row(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = outline_tab("bookmarks-slow-click", five(), cx);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let at = cx.debug_bounds("bookmark-title-2").unwrap().center();
+        title_click(at, 1, cx); // B
+        cx.executor().advance_clock(DOUBLE_CLICK_TIME * 2);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(chosen(&view, cx), ["B"]);
+        title_click(at, 2, cx); // C now occupies the same spot.
+        assert_eq!(chosen(&view, cx), ["B"]);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                assert!(viewer.outline().unwrap().rename.is_none());
+            })
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The write check of a file on a slow drive may answer after the user went on. The second click
+    /// is made here without its wait, then `meanwhile` happens, then the answer comes.
+    fn late_answer(
+        view: &gpui::Entity<Viewer>,
+        title: &str,
+        meanwhile: impl FnOnce(&mut Viewer, &mut Window, &mut Context<Viewer>),
+        cx: &mut gpui::VisualTestContext,
+    ) -> Option<(Path, String)> {
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let focus = viewer.tab.sidebar.as_ref().unwrap().focuses.outline.clone();
+                window.focus(&focus, cx);
+                let shown = viewer.sync_outline().expect("outline").0;
+                let row = shown.iter().find(|row| row.title == title).expect("row");
+                viewer.bookmark_row_click(row, Default::default(), cx);
+                viewer.rename_clicked_bookmark(row, window, cx);
+                assert!(viewer.outline().unwrap().rename.is_none(), "it waits");
+                meanwhile(viewer, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let _ = viewer.sync_outline();
+                let rename = viewer.outline().unwrap().rename.as_ref()?;
+                Some((rename.path.clone(), rename.field.read(cx).text().to_owned()))
+            })
+        })
+    }
+
+    #[gpui::test]
+    fn a_late_answer_opens_no_field_after_the_focus_went_elsewhere(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = outline_tab("bookmarks-late-focus", five(), cx);
+        let elsewhere = cx.update(|_, cx| cx.focus_handle());
+        let find = elsewhere.clone();
+        let renamed = late_answer(&view, "D", |_, window, cx| window.focus(&find, cx), cx);
+        assert_eq!(renamed, None);
+        cx.update(|window, _| assert!(elsewhere.is_focused(window), "the focus stays"));
+        // Nor on a row chosen since.
+        let other = |viewer: &mut Viewer, _: &mut Window, _: &mut Context<Viewer>| {
+            viewer.outline().unwrap().selection = Selection::single(Some(vec![1]));
+        };
+        assert_eq!(late_answer(&view, "D", other, cx), None);
+        // With nothing in between it opens.
+        let renamed = late_answer(&view, "D", |_, _, _| {}, cx);
+        assert_eq!(renamed, Some((vec![3], "D".into())));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_late_answer_renames_the_bookmark_that_was_clicked(cx: &mut gpui::TestAppContext) {
+        // A linked view changes the outline.
+        fn change(
+            edit: impl FnOnce(&mut Vec<Value>) + 'static,
+        ) -> impl FnOnce(&mut Viewer, &mut Window, &mut Context<Viewer>) {
+            move |viewer, _, cx| {
+                let shared = viewer.shared().expect("shared").clone();
+                shared.update(cx, |shared, cx| {
+                    let edits = shared.edits.as_mut().expect("edits");
+                    let mut next = edits.metadata().clone();
+                    edit(next.bookmarks.as_mut().expect("bookmarks"));
+                    edits.set_metadata(next).expect("metadata");
+                    cx.notify();
+                });
+            }
+        }
+        let (dir, view, cx) = outline_tab("bookmarks-late-outline", five(), cx);
+        let new = json!({"title": "New", "pageIndex": 0, "items": []});
+        // Another bookmark takes the place B had.
+        let renamed = late_answer(&view, "B", change(move |items| items.insert(1, new)), cx);
+        assert_eq!(renamed, Some((vec![2], "B".into())));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let gone = change(|items| {
+            items.remove(2);
+        });
+        assert_eq!(late_answer(&view, "B", gone, cx), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// While a job runs, before the edits are read, or on a file that may not be written, a
+    /// double-click still goes to the bookmark but opens no field.
+    #[gpui::test]
+    fn a_double_click_opens_no_field_on_a_document_that_takes_no_edit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = outline_tab("bookmarks-double-click-refused", five(), cx);
+        let file = dir.join("sample.pdf");
+        let read_only = |on: bool| {
+            let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+            permissions.set_readonly(on);
+            std::fs::set_permissions(&file, permissions).unwrap();
+        };
+        let paging = |on: bool, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let shared = view.read(cx).shared().expect("shared").clone();
+                shared.update(cx, |shared, cx| {
+                    shared.edits.as_mut().expect("edits").set_paging(on);
+                    cx.notify();
+                });
+            })
+        };
+        let look = |case: &str, opens: bool, cx: &mut gpui::VisualTestContext| {
+            click(&view, "A", Default::default(), cx);
+            let last = cx.update(|_, cx| {
+                view.update(cx, |viewer, _| viewer.sync_outline().unwrap().0.len() - 1)
+            });
+            press_title(last, 2, cx);
+            cx.run_until_parked();
+            let (page, renaming) = cx.update(|_, cx| {
+                view.update(cx, |viewer, _| {
+                    let renaming = viewer.outline().expect("outline").rename.is_some();
+                    (viewer.page, renaming)
+                })
+            });
+            assert_eq!((page, renaming), (4, opens), "{case}");
+        };
+
+        read_only(true);
+        look("read-only file", false, cx);
+        read_only(false);
+
+        let busy = |on: bool, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| view.update(cx, |viewer, _| viewer.set_editor_busy_for_test(on)))
+        };
+        busy(true, cx);
+        look("running job", false, cx);
+        busy(false, cx);
+
+        paging(true, cx);
+        look("page operation", false, cx);
+        paging(false, cx);
+
+        look("free document", true, cx);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     fn five() -> Vec<Value> {
         let leaf = |title: &str, page: u32| json!({"title": title, "pageIndex": page, "items": []});
         vec![
@@ -6468,7 +6802,7 @@ mod tests {
         for dark in [false, true] {
             let tokens = crate::ui::contrast::palette(dark);
             let grip = drag_grip_color(dark);
-            let (current_bg, current_hover) = current_bookmark_fills(dark);
+            let (current_bg, current_hover) = (tokens.state_bar_on, tokens.state_bar_on_hover);
             // Current bookmark fill is soft blue (blue channel > red channel).
             let [r, _, b, _] = current_bg.to_be_bytes();
             assert!(
@@ -6487,10 +6821,10 @@ mod tests {
             // Drag handle reaches >= 3.0 on every bookmark row surface.
             for (name, bg) in [
                 ("toolbar_bg", tokens.toolbar_bg),
-                ("chrome_hover", tokens.chrome_hover),
+                ("hover", tokens.state_bar_hover),
                 ("current_bg", current_bg),
                 ("current_hover", current_hover),
-                ("choice_selected_bg", tokens.choice_selected_bg),
+                ("pressed", tokens.state_bar_pressed),
             ] {
                 let ratio = contrast_ratio(grip, bg);
                 assert!(

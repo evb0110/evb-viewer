@@ -126,7 +126,7 @@ export default {
             mixedNote: 'Las zonas de imagen se aplican con el modo de salida «Texto + imágenes».',
             useMixedOutput: 'Usar salida mixta',
             delete: 'Eliminar la zona seleccionada',
-            resizeHandle: 'Cambiar el tamaño de la zona desde la {direction}',
+            resizeHandle: 'Cambiar el tamaño de la zona ({direction})',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'esquina superior izquierda',
@@ -431,9 +431,9 @@ export default {
         }),
         start: {
             copy: 'Crea una copia limpia. El original no cambia.',
-            checking: 'Comprobando páginas: {done} de {total}. Ya puede empezar.',
+            checking: 'Comprobando páginas: {done} de {total}. Ya puedes empezar.',
             step: 'Comprobando páginas',
-            ready: 'Listo. Inicie la limpieza o ajuste antes una página.',
+            ready: 'Listo. Inicia la limpieza o ajusta antes una página.',
             worthALook: plural({
                 one: 'Conviene mirar {count} página',
                 other: 'Conviene mirar {count} páginas',
@@ -1159,6 +1159,9 @@ export default {
         inventoryIncompleteTitle: 'Lista de anotaciones incompleta',
         inventoryIncompleteDocumentParseFailure: 'No se pudieron leer las anotaciones existentes de este PDF.',
         inventoryIncompleteUnreadablePages: 'Algunas páginas no se pudieron leer, por lo que sus anotaciones no aparecen en esta lista.',
+        incompleteThread: 'No se puede eliminar este comentario porque podrían faltar respuestas.',
+        inventoryIncompleteUnreadablePageAt: 'No se pudieron leer algunas anotaciones de la página {pages}.',
+        inventoryIncompleteUnreadablePagesAt: 'No se pudieron leer algunas anotaciones de las páginas {pages}.',
         inventoryIncompleteScanLimit:
             'Este documento es demasiado grande para analizarlo por completo, por lo que faltan algunas anotaciones en esta lista.',
         noAnnotationsFound: 'No se encontraron anotaciones.',
@@ -2033,7 +2036,11 @@ export default {
             other: '{count} resultados',
         }),
         forQuery: 'para «{query}»',
-        showingRange: 'Coincidencias {start}–{end}. Continúa con Siguiente o Anterior.',
+        showingRange: 'Coincidencias {start}–{end}. Continúa con «Siguiente coincidencia» o «Coincidencia anterior».',
+        position: '{current} de {total}',
+        positionPartial: '{current} de {total}+',
+        wrappedToFirst: 'Continúa desde el primer resultado',
+        wrappedToLast: 'Continúa desde el último resultado',
         page: 'Página {page}',
         pageWithCount: plural({
             one: 'Página {page} ({count} coincidencia)',
@@ -2092,6 +2099,7 @@ export default {
         citedPage: '(p. {page})',
         citedPages: '(pp. {first}–{last})',
         copySelectionToClipboard: 'Copiar selección al portapapeles',
+        searchInDocument: 'Buscar en el documento',
         markupSelection: 'Marcar selección',
         highlight: 'Resaltar',
         underline: 'Subrayar',
@@ -2216,6 +2224,8 @@ export default {
         unsavedChanges: 'Cambios sin guardar: haz clic para guardar',
         allSaved: 'Todos los cambios guardados',
         saveFailed: 'El último guardado falló',
+        retryCopy: 'Volver a guardar una copia…',
+        saveOriginal: 'Guardar en {name}',
         saveChanges: 'Guardar cambios',
         savingChanges: 'Guardando cambios',
         fileSizeUnknown: 'Tamaño: -',
@@ -2274,6 +2284,17 @@ export default {
         canceled: 'Operación de páginas cancelada. El documento no ha cambiado.',
         elapsed: 'Tiempo transcurrido: {time}',
         exportPages: 'Exportar páginas',
+        extractUnknown: 'No se pudieron comprobar los adjuntos ni los metadatos. Elige qué omitir.',
+        extractPageItems: 'Los elementos propios de cada página se conservan.',
+        extractShared: 'Una página u otro elemento aún usa los datos que se iban a omitir. No se creó el PDF.',
+        extractIncludesBoth:
+            'Los archivos adjuntos de todo el documento y los metadatos del documento se conservan en el nuevo PDF, salvo que decida omitirlos.',
+        extractIncludesAttachments: 'Los archivos adjuntos de todo el documento se conservan en el nuevo PDF, salvo que decida omitirlos.',
+        extractIncludesMetadata:
+            'Los metadatos del documento (como título, autor y fechas) se conservan en el nuevo PDF, salvo que decida omitirlos.',
+        extractOmitAttachments: 'Omitir los archivos adjuntos de todo el documento',
+        extractOmitMetadata: 'Omitir los metadatos del documento',
+        extractAction: 'Extraer…',
     },
     activity: {
         regionLabel: 'Tareas en curso',
@@ -2306,6 +2327,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Avisos de terceros',
         privacyPolicyLinkLabel: 'Política de privacidad',
         backToViewer: 'Volver al visor',
+        backTo: 'Volver a «{name}»',
     },
     settings: {
         search: 'Buscar en los ajustes',
@@ -2591,6 +2613,11 @@ export default {
         },
     },
     errors: {
+        disk: {
+            appFull: 'El disco donde EVB Viewer guarda sus datos está lleno. Libera espacio e inténtalo de nuevo.',
+            full: 'No hay suficiente espacio libre en el disco ni cuota para completar esta operación. Libera espacio e inténtalo de nuevo.',
+            temporaryFull: 'El disco para archivos temporales está lleno. Libera espacio e inténtalo de nuevo.',
+        },
         capture: {
             smallerPixels: 'Selecciona una zona más pequeña (máximo {limit} píxeles por lado).',
             smallerFile: 'Selecciona una zona más pequeña (máximo {limit} MiB en formato PNG).',
@@ -2639,6 +2666,8 @@ export default {
                 other: 'Has seleccionado {count} archivos y has superado el límite de {limit}. No se ha abierto ningún archivo.',
             }),
             openNotFound: 'No se pudo abrir «{name}». Puede que el archivo se haya movido o eliminado.',
+            onlineOnly: 'Este archivo solo está guardado en línea y no se pudo descargar. Comprueba tu conexión e inténtalo de nuevo.',
+            partDownloadFailed: 'No se pudo descargar una parte de este documento. Comprueba tu conexión e inténtalo de nuevo.',
             passwordPromptTitle: 'Se requiere una contraseña',
             passwordPromptDescription: 'Introduce la contraseña de «{name}» para abrir este PDF.',
             passwordPromptLabel: 'Contraseña',
@@ -2907,6 +2936,7 @@ export default {
             documentLeftOut: 'No se pudo recuperar un documento de una sesión anterior. Sus archivos se conservan en {path}.',
             documentExposed:
                 'No se pudo recuperar un documento de una sesión anterior. Sus archivos están en {path}. No inicies una versión anterior de EVB Viewer hasta que estos archivos se hayan movido a otra carpeta, porque los eliminaría.',
+            earlierDraftMissing: 'Falta el borrador anterior en {path}. Solo se pudieron recuperar los cambios legibles.',
             changesLeftOut:
                 'No se pudieron leer algunos cambios sin guardar. Los demás están abiertos y se conserva una copia completa en {path}.',
             windowLeftOut: 'No se pudieron volver a abrir las pestañas de una ventana anterior. Sus datos se conservan en {path}.',

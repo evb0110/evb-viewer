@@ -181,15 +181,20 @@ fn assistant_provider_notice_never_covers_input_or_send_at_minimum_window(
     });
 }
 
-#[gpui::test]
-fn assistant_does_not_send_an_image_while_composing_text(cx: &mut gpui::TestAppContext) {
+fn assistant_with_attachment(
+    cx: &mut gpui::TestAppContext,
+) -> (
+    tempfile::TempDir,
+    gpui::VisualTestContext,
+    crate::assistant::chat::DocumentTab,
+    gpui::Entity<field::Field>,
+) {
     use crate::assistant::{
         panel,
         providers::{Driver, Instance},
         runtime::{self, Assistant, Catalog},
     };
     use crate::shell::settings::PreferenceEdit;
-    use gpui::EntityInputHandler;
 
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("document.pdf");
@@ -269,6 +274,14 @@ fn assistant_does_not_send_an_image_while_composing_text(cx: &mut gpui::TestAppC
         (owner, field)
     });
     visual.dispatch_action(crate::field::Paste);
+    (root, visual, owner, field)
+}
+
+#[gpui::test]
+fn assistant_does_not_send_an_image_while_composing_text(cx: &mut gpui::TestAppContext) {
+    use crate::assistant::{panel, runtime::Assistant};
+    use gpui::EntityInputHandler;
+    let (_root, mut visual, owner, field) = assistant_with_attachment(cx);
     visual.update(|window, cx| {
         assert_eq!(cx.global::<Assistant>().panels[&owner].images.len(), 1);
         field.update(cx, |f, cx| {
@@ -299,6 +312,104 @@ fn assistant_does_not_send_an_image_while_composing_text(cx: &mut gpui::TestAppC
                 && node["aria"]["label"] == label
                 && !node["aria"]["on_action"].to_string().contains("Click")
         }));
+    });
+}
+
+#[gpui::test]
+fn assistant_keeps_the_message_and_image_until_restart_is_cancelled(cx: &mut gpui::TestAppContext) {
+    use crate::application::update::{self, StateSummary, test_support};
+    use crate::assistant::{
+        chat::{Key, Status},
+        providers::Driver,
+        runtime::{self, Assistant},
+    };
+    use gpui::EntityInputHandler;
+    let (_root, mut visual, owner, field) = assistant_with_attachment(cx);
+    let key = visual.update(|window, cx| {
+        let key = Key {
+            instance: runtime::selected_for(&owner, cx).unwrap(),
+            owner: owner.clone(),
+        };
+        runtime::chats(cx)
+            .unwrap()
+            .open_for_test(&key, Driver::Codex)
+            .status = Status::Streaming;
+        field.update(cx, |f, cx| {
+            f.replace_text_in_range(None, "Keep this", window, cx)
+        });
+        test_support::install_mock(
+            StateSummary::Rechecking {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        window.draw(cx).clear(cx);
+        key
+    });
+    let untouched = |cx: &App| {
+        let assistant = cx.global::<Assistant>();
+        assert!(
+            assistant
+                .chats
+                .as_ref()
+                .unwrap()
+                .get(&key)
+                .unwrap()
+                .queued()
+                .is_empty()
+        );
+        assert_eq!(field.read(cx).text(), "Keep this");
+        assert_eq!(assistant.panels[&owner].images.len(), 1);
+    };
+    visual.simulate_keystrokes("enter");
+    visual.read(untouched);
+    for id in ["assistant-send", "add-bookmarks"] {
+        let at = visual
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+            .center();
+        visual.simulate_click(at, gpui::Modifiers::none());
+        visual.read(untouched);
+    }
+    visual.update(|window, cx| {
+        let label = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .text("updates.restartingStatus");
+        assert!(
+            crate::ui::a11y_nodes(window)
+                .values()
+                .any(|node| node["aria"]["role"] == "Button"
+                    && node["aria"]["label"] == label
+                    && !node["aria"]["on_action"].to_string().contains("Click"))
+        );
+        test_support::set_state(
+            StateSummary::Held {
+                version: "0.2.1".into(),
+                refusal: false,
+            },
+            cx,
+        );
+        update::perform(update::Command::Cancel, cx);
+        window.focus(&gpui::Focusable::focus_handle(field.read(cx), cx), cx);
+        window.draw(cx).clear(cx);
+    });
+    visual.simulate_keystrokes("enter");
+    visual.read(|cx| {
+        let assistant = cx.global::<Assistant>();
+        assert_eq!(
+            assistant
+                .chats
+                .as_ref()
+                .unwrap()
+                .get(&key)
+                .unwrap()
+                .queued(),
+            vec!["Keep this"]
+        );
+        assert!(field.read(cx).text().is_empty());
+        assert!(assistant.panels[&owner].images.is_empty());
     });
 }
 
@@ -425,11 +536,13 @@ fn an_update_can_restart_after_a_restored_file_is_gone(cx: &mut gpui::TestAppCon
         let window = workspaces(cx)[0].read(cx).unwrap();
         window.agent_tabs().1[0].3.clone()
     });
-    let mut waits = 0;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !restarted.read(|cx| viewer.read(cx).settled()) {
         assert!(!restarted.read(can_restart), "the tab is still opening");
-        waits += 1;
-        assert!(waits < 500, "the missing file was never reported");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the missing file was never reported"
+        );
         std::thread::sleep(std::time::Duration::from_millis(10));
         restarted.run_until_parked();
     }
@@ -2050,24 +2163,30 @@ fn kept_original_notice_shows_on_open_until_dismissed(cx: &mut gpui::TestAppCont
     });
     assert_eq!(crate::store::kept_notices::find(&root, &pdf), [failed]);
 
-    // The copy of recovered changes a Save did not write is named until its notice is closed.
+    // The Save names all the copies, each until its own notice is closed.
     let store = root.join("document-store");
-    let drafts = root.join("drafts-1.json");
     std::fs::create_dir_all(store.join("documents/book")).unwrap();
-    std::fs::write(&drafts, b"{}").unwrap();
-    left_out::keep_changes(&store, "book", "drafts-1.json", &drafts).unwrap();
-    let copy = left_out::name_again(&store, "book").unwrap().unwrap();
-    let place = copy.to_string_lossy().into_owned();
-    cx.update(|cx| add_unsaved_copy_notice(copy.clone(), cx));
+    let mut places = Vec::new();
+    for name in ["drafts-1.json", "drafts-meanwhile-1.json"] {
+        let drafts = root.join(name);
+        std::fs::write(&drafts, name).unwrap();
+        let copy = left_out::keep_changes(&store, "book", name, &drafts).unwrap();
+        left_out::seen(&copy).unwrap();
+        places.push(copy.to_string_lossy().into_owned());
+    }
+    let copies = left_out::name_again(&store, "book").unwrap();
+    cx.update(|cx| add_unsaved_copy_notices(copies, cx));
     cx.run_until_parked();
-    let notices = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
-    let index = notices.iter().position(|n| n.contains(&place)).unwrap();
-    assert!(!left_out::untold(&store).is_empty());
-    cx.update(|cx| {
-        workspaces(cx)[0]
-            .update(cx, |workspace, _, cx| workspace.dismiss_notice(index, cx))
-            .unwrap();
-    });
+    for place in places {
+        let notices = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
+        let index = notices.iter().position(|n| n.contains(&place)).unwrap();
+        assert!(!left_out::untold(&store).is_empty());
+        cx.update(|cx| {
+            workspaces(cx)[0]
+                .update(cx, |workspace, _, cx| workspace.dismiss_notice(index, cx))
+                .unwrap();
+        });
+    }
     assert!(left_out::untold(&store).is_empty());
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -4797,11 +4916,13 @@ fn present_extracted(
         });
     });
     // The probe runs on its own thread.
-    let mut waits = 0;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     view.run_until_parked();
     while view.update(|_, cx| crate::application::pending(cx)) > 0 {
-        waits += 1;
-        assert!(waits < 500, "the extracted file was never presented");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the extracted file was never presented"
+        );
         std::thread::sleep(std::time::Duration::from_millis(10));
         view.run_until_parked();
     }
@@ -5760,6 +5881,17 @@ fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui:
     assert!(view.read(|cx| shared.read(cx).dirty()));
     read_text(Status::Idle, &mut view);
 
+    // Merely opening and cancelling a picker is not a failed copy.
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-shift-s"
+    } else {
+        "ctrl-shift-s"
+    });
+    view.run_until_parked();
+    assert!(view.did_prompt_for_new_path());
+    view.simulate_new_path_selection(|_| None);
+    view.run_until_parked();
+
     // Start Quit while the whiteboard has unsaved edits: must auto-save without
     // showing ConfirmClose and keep Session.quitting armed until save settles.
     cx.update(quit);
@@ -5952,7 +6084,7 @@ fn hidden_tab_does_not_report_stall_when_settings_opens_or_tab_is_backgrounded(
 }
 
 #[gpui::test]
-fn acknowledgements_opens_settings_at_about_beside_a_document(cx: &mut gpui::TestAppContext) {
+fn about_opens_settings_at_about_beside_a_document(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("help-about");
     let page = crate::layout::PageBox {
         view_box: [0., 0., 612., 792.],
@@ -5985,6 +6117,205 @@ fn acknowledgements_opens_settings_at_about_beside_a_document(cx: &mut gpui::Tes
             assert!(viewer.read(cx).is_settings_page());
         })
         .unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The tab Back leads to may have moved to another window, or be closed, while the page was open.
+#[gpui::test]
+fn back_from_acknowledgements_finds_a_tab_that_moved_or_stays_in_settings(
+    cx: &mut gpui::TestAppContext,
+) {
+    let names = ["alpha.pdf", "beta.pdf", "gamma.pdf"];
+    let (root, handle, mut view) = window_of("acknowledgements-moved", &names, cx);
+    view.simulate_accessibility_activation();
+    let tabs: Vec<String> = handle
+        .update(&mut view, |w, _, _| {
+            w.agent_tabs().1.iter().map(|tab| tab.0.clone()).collect()
+        })
+        .unwrap();
+    let open_from = |tab: &String, view: &mut gpui::VisualTestContext| {
+        handle
+            .update(view, |w, window, cx| {
+                w.activate_tab(tab, window, cx);
+                w.show_acknowledgements(window, cx);
+            })
+            .unwrap();
+        view.run_until_parked();
+    };
+    let back = |view: &mut gpui::VisualTestContext| {
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let label = view.update(|window, _| {
+            let tree: Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap().clone();
+            nodes
+                .values()
+                .filter_map(|node| node["aria"]["label"].as_str())
+                .find(|label| label.starts_with("Back to"))
+                .map(str::to_owned)
+        });
+        let button = view.debug_bounds("settings-about-back").expect("Back");
+        view.simulate_click(button.center(), gpui::Modifiers::none());
+        view.run_until_parked();
+        label.expect("a label")
+    };
+    let transfer = |tab: &String, target: window::Target, view: &mut gpui::VisualTestContext| {
+        handle
+            .update(view, |w, window, cx| w.transfer(tab, target, window, cx))
+            .unwrap();
+        view.run_until_parked();
+    };
+
+    // Beta moves to a window of its own, then alpha joins it and covers it.
+    open_from(&tabs[1], &mut view);
+    transfer(&tabs[1], window::Target::NewWindow, &mut view);
+    let other = view
+        .read(workspaces)
+        .into_iter()
+        .find(|window| *window != handle)
+        .expect("a second window");
+    transfer(&tabs[0], window::Target::Window(other), &mut view);
+    assert_eq!(shown(other, &mut view).0.as_ref(), Some(&tabs[0]));
+    assert_eq!(shown(handle, &mut view).1, 2, "gamma and the page");
+    let label = back(&mut view);
+    assert!(label.contains("beta.pdf"), "{label}");
+    assert_eq!(shown(other, &mut view).0.as_ref(), Some(&tabs[1]));
+    assert_eq!(shown(handle, &mut view), (Some(tabs[2].clone()), 1));
+
+    // Gamma closes: the button says Settings, and those are what it leads to.
+    open_from(&tabs[2], &mut view);
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.close_tab(&tabs[2], window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    assert_eq!(back(&mut view), "Back to Settings");
+    let (settings, about) = handle
+        .update(&mut view, |w, _, cx| {
+            let viewer = w.active_viewer().unwrap().read(cx);
+            (viewer.is_settings_page(), viewer.about_shown())
+        })
+        .unwrap();
+    assert_eq!((settings, about), (true, false));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Help > Acknowledgements opens that page itself, and its Back button names the page the user came
+/// from and leads there.
+#[gpui::test]
+fn acknowledgements_open_directly_and_back_leads_where_the_user_was(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("acknowledgements", &["alpha.pdf", "beta.pdf"], cx);
+    let state = |view: &mut gpui::VisualTestContext| {
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let (title, tabs, settings, about) = handle
+            .update(view, |workspace, _, cx| {
+                let viewer = workspace.active_viewer().unwrap().read(cx);
+                (
+                    viewer.shown_title(cx),
+                    workspace.agent_tabs().1.len(),
+                    viewer.is_settings_page(),
+                    viewer.about_shown(),
+                )
+            })
+            .unwrap();
+        (title, tabs, settings, about)
+    };
+    let back_label = |view: &mut gpui::VisualTestContext| {
+        view.update(|window, _| {
+            let tree: Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap().clone();
+            nodes
+                .values()
+                .filter_map(|node| node["aria"]["label"].as_str())
+                .find(|label| label.starts_with("Back to"))
+                .map(str::to_owned)
+        })
+    };
+    let press_back = |view: &mut gpui::VisualTestContext| {
+        let back = view.debug_bounds("settings-about-back").expect("Back");
+        view.simulate_click(back.center(), gpui::Modifiers::none());
+    };
+    view.simulate_accessibility_activation();
+    let (before, ..) = state(&mut view);
+
+    // From a document: the settings tab opened for the page goes with it.
+    view.update(|_, cx| cx.dispatch_action(&crate::shell::commands::Acknowledgements));
+    let (_, tabs, _, about) = state(&mut view);
+    assert_eq!((tabs, about), (3, true));
+    let label = back_label(&mut view).expect("a label");
+    assert!(label.contains(&before), "{label}");
+    // Asked again, it still knows where the user was.
+    view.update(|_, cx| super::show_acknowledgements(cx));
+    assert_eq!(back_label(&mut view), Some(label));
+    press_back(&mut view);
+    assert_eq!(state(&mut view), (before.clone(), 2, false, false));
+
+    // Escape takes the same route as Back.
+    view.update(|_, cx| super::show_acknowledgements(cx));
+    assert!(state(&mut view).3);
+    view.simulate_keystrokes("escape");
+    assert_eq!(state(&mut view), (before.clone(), 2, false, false));
+
+    // From the settings: back to them.
+    view.update(|_, cx| {
+        run_in_window(
+            crate::shell::commands::Action::Reader(crate::shell::catalog::Command::Settings),
+            cx,
+        )
+    });
+    let (_, tabs, settings, _) = state(&mut view);
+    assert_eq!((tabs, settings), (3, true));
+    view.update(|_, cx| super::show_acknowledgements(cx));
+    assert!(state(&mut view).3);
+    assert_eq!(back_label(&mut view).as_deref(), Some("Back to Settings"));
+    press_back(&mut view);
+    let (_, tabs, settings, about) = state(&mut view);
+    assert_eq!((tabs, settings, about), (3, true, false));
+
+    // Keyboard Shortcuts replaces Acknowledgements in the same settings tab.
+    view.update(|_, cx| super::show_acknowledgements(cx));
+    assert!(state(&mut view).3);
+    view.update(|_, cx| super::show_shortcuts(cx));
+    let (_, tabs, settings, about) = state(&mut view);
+    assert_eq!((tabs, settings, about), (3, true, false));
+    assert!(view.debug_bounds("settings-shortcuts-content").is_some());
+
+    // From a document while a settings tab is open elsewhere: that tab stays.
+    handle
+        .update(&mut view, |workspace, window, cx| {
+            let tab = workspace.agent_tabs().1[0].0.clone();
+            workspace.activate_tab(&tab, window, cx);
+        })
+        .unwrap();
+    let (first, ..) = state(&mut view);
+    view.update(|_, cx| super::show_acknowledgements(cx));
+    assert!(state(&mut view).3);
+    press_back(&mut view);
+    assert_eq!(state(&mut view), (first, 3, false, false));
+
+    // From the Start page: back to it, in the same tab.
+    view.update(|_, cx| run_in_window(crate::shell::commands::Action::NewTab, cx));
+    let (_, tabs, ..) = state(&mut view);
+    handle
+        .update(&mut view, |workspace, window, cx| {
+            // Without another settings tab the page opens in this one.
+            let viewer = workspace.agent_tabs().1;
+            let settings = viewer.iter().find(|(.., v)| v.read(cx).is_settings_page());
+            let id = settings.unwrap().0.clone();
+            workspace.close_tab(&id, window, cx);
+        })
+        .unwrap();
+    assert_eq!(state(&mut view).1, tabs - 1);
+    view.update(|_, cx| super::show_acknowledgements(cx));
+    let (_, now, _, about) = state(&mut view);
+    assert_eq!((now, about), (tabs - 1, true));
+    assert_eq!(back_label(&mut view).as_deref(), Some("Back to Start"));
+    press_back(&mut view);
+    let (title, now, settings, _) = state(&mut view);
+    assert_eq!((title.as_str(), now, settings), ("", tabs - 1, false));
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -6102,7 +6433,7 @@ fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::T
         })
         .unwrap();
 
-    // 1. From Start tab: click Help > Acknowledgements (exercises app-level session::show_about).
+    // 1. From Start, choose Acknowledgements on macOS or About on other platforms.
     handle
         .update(&mut view, |workspace, window, cx| {
             workspace.activate_tab(&start_tab, window, cx);
@@ -14078,4 +14409,71 @@ fn a_closed_window_ends_the_wait_for_its_opening_tabs(cx: &mut gpui::TestAppCont
         assert!(session.inspection.is_none(), "nothing is waited for");
         assert!(session.inspected.is_none(), "and nothing was proved");
     });
+}
+
+#[gpui::test]
+fn failed_copy_on_a_managed_board_blocks_automatic_save(cx: &mut gpui::TestAppContext) {
+    use crate::shell::{
+        catalog::Command,
+        commands::{Action, Origin},
+    };
+    let root = crate::store::testing::scratch("board-copy-quit");
+    let (shared, viewer) = open_unsaved_board(&root, cx);
+    cx.update(|cx| use_profile(Some(root.clone()), cx));
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let view = &mut gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.update(|window, cx| {
+        viewer.update(cx, |viewer, cx| {
+            viewer.run_action(Action::Reader(Command::SaveAs), Origin::Menu, window, cx);
+        })
+    });
+    view.run_until_parked();
+    assert!(view.did_prompt_for_new_path());
+    view.simulate_new_path_selection(|_| Some(root.join("invalid\0name.pdf")));
+    view.run_until_parked();
+    assert!(view.read(|cx| shared.read(cx).save_failed()));
+    view.update(|_, cx| quit(cx));
+    view.run_until_parked();
+    assert_eq!(
+        view.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close")
+    );
+    assert!(view.read(|cx| shared.read(cx).dirty()));
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    delete_profile(&root, cx);
+}
+
+#[gpui::test]
+fn save_failure_reaches_window_and_assistant_after_detach(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("save-detach");
+    let (shared, viewer) = open_unsaved_board(&root, cx);
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut wait = handle
+        .update(cx, |_, window, cx| {
+            viewer.update(cx, |viewer, cx| {
+                let wait = viewer.agent_save(window, cx);
+                assert!(shared.read(cx).saving);
+                viewer.release(cx);
+                wait
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let answer = cx.update(|cx| (wait.poll)(cx)).unwrap().unwrap_err();
+    let notices = cx.read(|cx| handle.read(cx).unwrap().notice_texts_for_test());
+    let name = cx.read(|cx| {
+        shared
+            .read(cx)
+            .destination()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    });
+    assert!(
+        answer.contains("No document store") && notices.iter().any(|notice| notice.contains(&name)),
+        "{answer}, {notices:?}"
+    );
+    delete_profile(&root, cx);
 }
