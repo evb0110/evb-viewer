@@ -57,8 +57,8 @@ enum State {
         findings: usize,
     },
     CheckFailed,
-    /// A cleanup was refused or failed: the interface key of why.
-    Failed(&'static str),
+    /// A cleanup was refused or failed: the reason and any page detail.
+    Failed(String),
     Running {
         serial: u64,
         filled: f32,
@@ -143,12 +143,14 @@ impl Viewer {
                 stopping: false,
             };
         }
-        let failed = self.scan.refused.or(match scan.ran {
-            Some(RunEnd::Failed(key)) => Some(key),
-            _ => None,
-        });
-        if let Some(key) = failed {
-            State::Failed(key)
+        if let Some(key) = self.scan.refused {
+            State::Failed(text(cx, key))
+        } else if let Some(RunEnd::Failed(key, detail)) = &scan.ran {
+            let reason = text(cx, key);
+            State::Failed(match detail {
+                Some(detail) => format!("{reason} ({detail})"),
+                None => reason,
+            })
         } else if let Some((done, total)) = checking {
             State::Checking { done, total }
         } else if matches!(scan.ended(document.generation), Some(Ended::Failed(_))) {
@@ -180,7 +182,7 @@ impl Viewer {
         self.scan.refused = None;
         if let Some(shared) = self.shared().cloned() {
             shared.update(cx, |document, cx| {
-                if matches!(document.scan.ran, Some(RunEnd::Failed(_))) {
+                if matches!(document.scan.ran, Some(RunEnd::Failed(..))) {
                     document.scan.ran = None;
                     cx.notify();
                 }
@@ -409,21 +411,13 @@ impl Viewer {
                         }),
                     ),
                 ),
-            State::Failed(key) => lines.child(
+            State::Failed(reason) => lines.child(
                 div()
                     .flex()
                     .items_start()
                     .w_full()
                     .gap(s(tokens::SPACE_SM))
-                    .child(
-                        quiet(
-                            "scan-run-failed",
-                            Voice::Alert,
-                            theme.error,
-                            strings.text(key).to_owned(),
-                        )
-                        .flex_1(),
-                    )
+                    .child(quiet("scan-run-failed", Voice::Alert, theme.error, reason).flex_1())
                     .child(
                         ui::IconButton::new("scan-dismiss-error", "ph:x", text(cx, "common.close"))
                             .size(s(tokens::CONTROL_HEIGHT_XS))

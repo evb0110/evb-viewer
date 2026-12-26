@@ -370,6 +370,17 @@ fn a_failed_check_offers_retry_and_a_failed_cleanup_can_be_dismissed(cx: &mut Te
     click(cx, "scan-retry");
     assert!(!shown(cx, "scan-check-failed"));
 
+    scan(&view, cx, |review, _| {
+        review.ran = Some(RunEnd::Failed(
+            "scanCleanup.errors.io",
+            Some("Page 3".into()),
+        ));
+    });
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    assert!(tree.contains("(Page 3)"));
+    click(cx, "icon-button:scan-dismiss-error");
+    assert!(!shown(cx, "scan-run-failed"));
+
     // Without edit state the press is refused, and the reason stands by the button.
     click(cx, "scan-cleanup");
     assert!(shown(cx, "scan-run-failed") && shown(cx, "scan-cleanup"));
