@@ -61,6 +61,57 @@ pub(crate) fn info(bundle: &Path) -> Result<BundleInfo, Error> {
     })
 }
 
+/// A strict signature check can overlook excluded names. Also require every
+/// regular file to appear in the resource seal, except the seal itself and
+/// the two files covered directly by the main code signature. A directory
+/// listed as nested code does not vouch for arbitrary children.
+pub(super) fn unsealed_file(app: &Path, executable: &str) -> io::Result<bool> {
+    let contents = app.join("Contents");
+    let seal = contents.join("_CodeSignature/CodeResources");
+    if !seal.symlink_metadata()?.is_file() {
+        return Err(io::Error::other("missing resource seal"));
+    }
+    let keys = run_tool(
+        PLUTIL,
+        &[
+            OsStr::new("-extract"),
+            OsStr::new("files2"),
+            OsStr::new("raw"),
+            OsStr::new("-expect"),
+            OsStr::new("dictionary"),
+            seal.as_os_str(),
+        ],
+        TOOL_TIMEOUT,
+    )?;
+    if !keys.status.success() || keys.stdout.is_empty() {
+        return Err(io::Error::other("cannot read resource seal"));
+    }
+    let listed: std::collections::HashSet<_> = keys.stdout.lines().map(Path::new).collect();
+    let main = contents.join("MacOS").join(executable);
+    let plist = contents.join("Info.plist");
+    let mut pending = vec![app.to_owned()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                pending.push(path);
+            } else if !kind.is_file()
+                || (path != seal
+                    && path != main
+                    && path != plist
+                    && !path
+                        .strip_prefix(&contents)
+                        .is_ok_and(|name| listed.contains(name)))
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Whether the bundle holds the Electron edition. The signature seals both
 /// paths, and no native package has either of them.
 pub(crate) fn is_electron(bundle: &Path) -> bool {

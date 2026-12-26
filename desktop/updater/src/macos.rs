@@ -68,6 +68,7 @@ pub use own_copy::{
 };
 pub use process::shipit_install_running;
 pub use signature::MacVerifier;
+pub use successor::next_bundle_contents;
 pub use swap::can_swap;
 
 #[cfg(feature = "fixture")]

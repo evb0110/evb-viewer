@@ -1947,7 +1947,8 @@ fn later(minutes: u64) -> SystemTime {
 }
 
 fn handover(pair: &Pair, identity: u8) {
-    let source = json!({"path": pair.base.join("Next.app"), "tree": vec![identity; 32]});
+    let source = json!({"path": pair.base.join("Next.app"), "tree": vec![identity; 32],
+        "folder": (1, identity, std::time::UNIX_EPOCH)});
     write(
         &pair.next.join(evb_desktop::updates::HANDOVER_FILE),
         source.to_string().as_bytes(),

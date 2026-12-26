@@ -109,6 +109,8 @@ pub fn beside_next() -> Result<Arc<dyn Place>, String> {
 pub struct NextInstallation {
     pub(crate) path: PathBuf,
     pub(crate) tree: [u8; 32],
+    #[cfg(target_os = "macos")]
+    pub(crate) folder: (u64, u64, std::time::SystemTime),
 }
 
 impl NextInstallation {
@@ -136,6 +138,13 @@ impl NextInstallation {
 
 #[cfg(any(windows, target_os = "macos"))]
 impl NextInstallation {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn folder_at(path: &Path) -> std::io::Result<(u64, u64, std::time::SystemTime)> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = path.symlink_metadata()?;
+        Ok((meta.dev(), meta.ino(), meta.created()?))
+    }
+
     pub(crate) fn at(path: &Path) -> std::io::Result<Self> {
         use sha2::{Digest, Sha256};
         use std::{fs, io};
@@ -209,6 +218,8 @@ impl NextInstallation {
         Ok(Self {
             path: path.to_owned(),
             tree: hash.finalize().into(),
+            #[cfg(target_os = "macos")]
+            folder: Self::folder_at(path)?,
         })
     }
 

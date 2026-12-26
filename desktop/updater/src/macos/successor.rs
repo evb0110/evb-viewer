@@ -523,20 +523,33 @@ pub(crate) fn remove_next(
         record,
         registered_bundles(Identity::Next.bundle_id()),
         source,
-        verified_next,
+        next_bundle_contents,
     )
 }
 
-fn verified_next(app: &Path) -> bool {
+/// Shared with the Next farewell window. Check off the UI thread before
+/// offering removal and again before moving to Trash. Only Ok permits it.
+/// The caller must separately establish that this is a private installation.
+pub fn next_bundle_contents(app: &Path) -> Result<(), NextApp> {
+    let info = bundle::info(app).map_err(|_| NextApp::Later)?;
+    if info.identifier != Identity::Next.bundle_id() {
+        return Err(NextApp::Later);
+    }
+    if bundle::unsealed_file(app, &info.executable).map_err(|_| NextApp::Later)? {
+        return Err(NextApp::Kept(app.to_owned()));
+    }
     let verifier = MacVerifier::new(app.to_owned());
-    let Ok(trust) =
-        own_policy().and_then(|policy| verifier.trust(&policy.of_product(Identity::Next)))
-    else {
-        return false;
-    };
+    let trust = own_policy()
+        .and_then(|policy| verifier.trust(&policy.of_product(Identity::Next)))
+        .map_err(|_| NextApp::Later)?;
     verifier
         .verify_bundle(app, trust, &trust.app_requirement())
-        .is_ok()
+        .map(|_| ())
+        .map_err(|_| NextApp::Later)
+}
+
+fn aside_for_next(app: &Path) -> PathBuf {
+    app.with_file_name(format!(".{}.removed-0", Identity::Next.bundle_id()))
 }
 
 /// Only the normal private installation can belong unambiguously to this
@@ -549,7 +562,7 @@ fn remove_next_with(
     record: &Path,
     registered: io::Result<Vec<PathBuf>>,
     source: &NextInstallation,
-    verified: impl FnOnce(&Path) -> bool,
+    verified: impl FnOnce(&Path) -> Result<(), NextApp>,
 ) -> Result<NextApp, Error> {
     let failed = |error| Error::io("looking for EVB Viewer Next", error);
     let Some(sibling) = own.parent() else {
@@ -587,15 +600,27 @@ fn remove_next_with(
             copies.insert(real);
         }
     }
+    let user = super::swap::this_user();
+    // A cut after rename may leave this exact folder out of sight. Never
+    // follow any path from a record or resume deletion. Still name added files.
+    let aside = aside_for_next(&private);
+    if user != 0
+        && source.path == private
+        && record.symlink_metadata().is_ok_and(|meta| meta.is_file())
+        && NextInstallation::folder_at(&aside).ok() == Some(source.folder)
+        && aside.canonicalize().is_ok_and(|real| real == aside)
+    {
+        return Ok(next_bundle_contents(&aside).err().unwrap_or(NextApp::Later));
+    }
     if copies.is_empty() {
         return Ok(NextApp::Gone);
     }
-    let user = super::swap::this_user();
     let device = fs::metadata(home).map_err(failed)?.dev();
     if user == 0
         || copies.len() != 1
         || source.path != private
         || !copies.contains(&private)
+        || NextInstallation::folder_at(&private).map_err(failed)? != source.folder
         || fs::metadata(&user_apps).map_err(failed)?.dev() != device
         || fs::metadata(&private).map_err(failed)?.dev() != device
         || fs::metadata(&user_apps).map_err(failed)?.uid() != user
@@ -603,8 +628,8 @@ fn remove_next_with(
     {
         return Ok(NextApp::Later);
     }
-    if !verified(&private) {
-        return Ok(NextApp::Later);
+    if let Err(kept) = verified(&private) {
+        return Ok(kept);
     }
     remove_app(source, record, bundle_idle)
 }
@@ -757,7 +782,7 @@ fn remove_app(
         return Ok(NextApp::Later);
     }
     let parent = app.parent().expect("the private app has a folder");
-    let aside = parent.join(format!(".{}.removed-0", Identity::Next.bundle_id()));
+    let aside = aside_for_next(app);
     if exists(&aside) || !source.claim(record).map_err(failed)? {
         return Ok(NextApp::Later);
     }
@@ -1306,7 +1331,7 @@ mod tests {
                 &case.record(),
                 registered,
                 &source,
-                |_| true,
+                |_| Ok(()),
             )
         };
         app(&shared, id, "shared");
@@ -1344,7 +1369,7 @@ mod tests {
                 &case.record(),
                 Ok(vec![]),
                 &source,
-                verified_next
+                next_bundle_contents
             )
             .unwrap(),
             NextApp::Later
@@ -1375,7 +1400,7 @@ mod tests {
                 &case.record(),
                 Ok(paths),
                 &source,
-                |_| true,
+                |_| Ok(()),
             )
             .unwrap()
         };
@@ -1391,6 +1416,72 @@ mod tests {
         app(&scratch, id, "scratch");
         fs::remove_dir_all(&other).unwrap();
         assert_eq!(retire(&own, vec![scratch]), NextApp::Gone);
+    }
+
+    #[test]
+    fn a_shared_next_in_use_stays_even_when_this_user_owns_it() {
+        let case = case();
+        let home = case.apps.parent().unwrap().join("home");
+        fs::create_dir(&home).unwrap();
+        let shared = case.apps.join(app_name(Identity::Next));
+        app(&shared, Identity::Next.bundle_id(), "shared");
+        // The shared installation can serve a different login session.
+        // Its eligibility must not depend on being able to see that process.
+        let mut busy = Running::start(&shared.join("Contents/Helpers/Busy.app"), "other");
+        let source = NextInstallation::at(&shared).unwrap();
+        let retire = || {
+            remove_next_with(
+                &case.staged,
+                &case.apps,
+                &home,
+                &case.record(),
+                Ok(vec![]),
+                &source,
+                |_| panic!("must not reach deletion"),
+            )
+            .unwrap()
+        };
+        assert_eq!(retire(), NextApp::Later);
+        assert!(busy.stays());
+        drop(busy);
+        assert_eq!(retire(), NextApp::Later);
+        assert_eq!(mark(&shared), "shared");
+    }
+
+    #[test]
+    fn added_files_are_named_before_removal_and_after_an_interrupted_move() {
+        let case = case();
+        let home = case.apps.parent().unwrap().join("home");
+        let next = home.join("Applications").join(app_name(Identity::Next));
+        let aside = aside_for_next(&next);
+        app(&next, Identity::Next.bundle_id(), "private");
+        let seal = next.join("Contents/_CodeSignature/CodeResources");
+        fs::create_dir_all(seal.parent().unwrap()).unwrap();
+        fs::write(&seal, r#"<plist version="1.0"><dict><key>files2</key><dict><key>Resources/mark</key><dict/></dict></dict></plist>"#).unwrap();
+        assert!(!bundle::unsealed_file(&next, "app").unwrap());
+        let source = NextInstallation::at(&next).unwrap();
+        let retire = || {
+            remove_next_with(
+                &case.staged,
+                &case.apps,
+                &home,
+                &case.record(),
+                Ok(vec![]),
+                &source,
+                next_bundle_contents,
+            )
+            .unwrap()
+        };
+        let extra = "Contents/Resources/notes.txt";
+        fs::write(next.join(extra), "mine").unwrap();
+        assert_eq!(retire(), NextApp::Kept(next.clone()));
+        assert_eq!(fs::read_to_string(next.join(extra)).unwrap(), "mine");
+        assert!(source.claim(&case.record()).unwrap());
+        fs::rename(&next, &aside).unwrap();
+        for _ in 0..2 {
+            assert_eq!(retire(), NextApp::Kept(aside.clone()));
+            assert_eq!(fs::read_to_string(aside.join(extra)).unwrap(), "mine");
+        }
     }
 
     #[test]
@@ -1411,7 +1502,7 @@ mod tests {
             &case.record(),
             Ok(vec![]),
             &NextInstallation::at(&user).unwrap(),
-            |_| true,
+            |_| Ok(()),
         );
         assert_eq!(result.unwrap(), NextApp::Later);
         assert!(running.stays());
