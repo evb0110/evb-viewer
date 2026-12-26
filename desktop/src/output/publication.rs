@@ -519,6 +519,8 @@ impl Entry {
         for path in [&self.temp, &self.target, &self.backup] {
             fsio::assert_no_symlink(path)?;
         }
+        // A file with the same bytes at the target is then another program's.
+        let mut never_left = false;
         // A crash during exchange can leave the displaced original at the staging name.
         if let Some(stat) = witness::path_stat(&self.temp)? {
             let is_staged = if self.staged.is_some() {
@@ -526,6 +528,7 @@ impl Entry {
             } else {
                 self.owns(&stat)
             };
+            never_left = is_staged && stat.nlink == 1;
             if is_staged || fsio::is_proved_same_file(&self.temp, &self.backup)? {
                 fs::remove_file(&self.temp)?;
             } else if self.staged.is_none() {
@@ -545,7 +548,7 @@ impl Entry {
         if self.staged.is_none() {
             return Ok(false);
         }
-        let installed = self.is_export_after(looks, &self.target)?;
+        let installed = !never_left && self.is_export_after(looks, &self.target)?;
         // Without the replaced file there is nothing to go back to: the export stays. So does one whose bytes
         // nothing proves, and the replaced file comes back beside it.
         let can_undo =
