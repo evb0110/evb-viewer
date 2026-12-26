@@ -2195,6 +2195,8 @@ export default {
         unsavedChanges: 'Unsaved changes – click to save',
         allSaved: 'All changes saved',
         saveFailed: 'Last save failed',
+        retryCopy: 'Retry saving a copy…',
+        saveOriginal: 'Save to {name}',
         saveChanges: 'Save changes',
         savingChanges: 'Saving changes',
         fileSizeUnknown: 'Size: -',
@@ -2571,6 +2573,11 @@ export default {
         },
     },
     errors: {
+        disk: {
+            appFull: 'The disk where EVB Viewer stores its data is full. Free up space and try again.',
+            full: 'Not enough free disk space or quota to finish this operation. Free up space and try again.',
+            temporaryFull: 'The disk for temporary files is full. Free up space and try again.',
+        },
         capture: {
             smallerPixels: 'Select a smaller region (at most {limit} pixels per side).',
             smallerFile: 'Select a smaller region (at most {limit} MiB as PNG).',
@@ -2617,6 +2624,8 @@ export default {
                 other: 'You tried to open {count} files, but the limit is {limit}. No files were opened.',
             }),
             openNotFound: '“{name}” could not be opened. It may have been moved or deleted.',
+            onlineOnly: 'This file is stored only online and could not be downloaded. Check your connection and try again.',
+            partDownloadFailed: 'Part of this document could not be downloaded. Check your connection and try again.',
             passwordPromptTitle: 'Password required',
             passwordPromptDescription: 'Enter the password for "{name}" to open this PDF.',
             passwordPromptLabel: 'Password',
@@ -2875,6 +2884,7 @@ export default {
             documentLeftOut: 'One document from an earlier session could not be brought over. Its files are kept in {path}.',
             documentExposed:
                 'One document from an earlier session could not be brought over. Its files are in {path}. Do not start an older version of EVB Viewer until these files are moved to another folder, because it would delete them.',
+            earlierDraftMissing: 'The earlier draft is missing from {path}. Only the readable changes could be recovered.',
             changesLeftOut: 'Some unsaved changes could not be read. The others are open, and a full copy is kept in {path}.',
             windowLeftOut: 'The tabs of one earlier window could not be reopened. Their record is kept in {path}.',
             storeLeftOut: 'Some work from an earlier session is in another folder. The app did not open it. It is kept in {path}.',

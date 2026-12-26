@@ -2224,6 +2224,8 @@ export default {
         unsavedChanges: 'Niet-opgeslagen wijzigingen – klik om op te slaan',
         allSaved: 'Alle wijzigingen opgeslagen',
         saveFailed: 'Laatste keer opslaan mislukt',
+        retryCopy: 'Kopie opnieuw opslaan…',
+        saveOriginal: 'Opslaan in {name}',
         saveChanges: 'Wijzigingen opslaan',
         savingChanges: 'Bezig met opslaan',
         fileSizeUnknown: 'Grootte: -',
@@ -2610,6 +2612,11 @@ export default {
         },
     },
     errors: {
+        disk: {
+            appFull: 'De schijf waarop EVB Viewer zijn gegevens opslaat is vol. Maak ruimte vrij en probeer het opnieuw.',
+            full: 'Onvoldoende vrije schijfruimte of quotum om deze bewerking te voltooien. Maak ruimte vrij en probeer het opnieuw.',
+            temporaryFull: 'De schijf voor tijdelijke bestanden is vol. Maak ruimte vrij en probeer het opnieuw.',
+        },
         capture: {
             smallerPixels: 'Selecteer een kleiner gebied (maximaal {limit} pixels per zijde).',
             smallerFile: 'Selecteer een kleiner gebied (maximaal {limit} MiB als PNG).',
@@ -2659,6 +2666,8 @@ export default {
                 other: 'U hebt {count} bestanden geselecteerd. Dat is meer dan de limiet van {limit}. Er zijn geen bestanden geopend.',
             }),
             openNotFound: '‘{name}’ kon niet worden geopend. Het bestand is mogelijk verplaatst of verwijderd.',
+            onlineOnly: 'Dit bestand staat alleen online en kon niet worden gedownload. Controleer uw verbinding en probeer het opnieuw.',
+            partDownloadFailed: 'Een deel van dit document kon niet worden gedownload. Controleer uw verbinding en probeer het opnieuw.',
             passwordPromptTitle: 'Wachtwoord vereist',
             passwordPromptDescription: 'Voer het wachtwoord voor ‘{name}’ in om deze PDF te openen.',
             passwordPromptLabel: 'Wachtwoord',
@@ -2932,6 +2941,7 @@ export default {
             documentLeftOut: 'Eén document uit een eerdere sessie kon niet worden overgenomen. De bestanden staan nog in {path}.',
             documentExposed:
                 'Eén document uit een eerdere sessie kon niet worden overgenomen. De bestanden staan in {path}. Start geen oudere versie van EVB Viewer totdat deze bestanden naar een andere map zijn verplaatst, want die zou ze verwijderen.',
+            earlierDraftMissing: 'Het eerdere concept ontbreekt op {path}. Alleen de leesbare wijzigingen konden worden hersteld.',
             changesLeftOut:
                 'Sommige niet-opgeslagen wijzigingen konden niet worden gelezen. De andere zijn geopend en een volledige kopie is bewaard in {path}.',
             windowLeftOut: 'De tabbladen van een eerder venster konden niet opnieuw worden geopend. De gegevens zijn bewaard in {path}.',
