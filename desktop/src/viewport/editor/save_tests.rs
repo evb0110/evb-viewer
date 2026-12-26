@@ -660,8 +660,12 @@ fn a_save_after_a_failed_save_as_writes_the_documents_own_file(cx: &mut gpui::Te
             .unwrap();
         drop(directory);
         let directory = DocumentDirectory::open(&store, case).unwrap();
-        let (edits, notes) =
+        let (mut edits, notes) =
             PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None).unwrap();
+        // The inert reader never reports the blank PDF's annotation inventory.
+        // Finish that read before clicking Save or Save As in the status bar.
+        let revision = crate::engine::file_revision(&edits.working().unwrap().path).unwrap();
+        edits.import(Vec::new(), &revision).unwrap();
         let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
         let (host, cx) = cx.add_window_view(|window, cx| {
             let shared = document::recovered(source.clone(), edits, notes, cx);
