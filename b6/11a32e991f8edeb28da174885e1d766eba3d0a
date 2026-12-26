@@ -1,0 +1,73 @@
+desktop/src/output/tests.rs
+  s_b23b612bb230f1::t_641b6a9230fecb 339-350
+docs/user/formats-and-languages.md
+  s_b23b612bb230f1::t_641b6a9230fecb 8-16
+README.md
+  s_b23b612bb230f1::t_641b6a9230fecb 54,83-86,123-126,128-131,136-150
+landing/app/pages/index.vue
+  s_b23b612bb230f1::t_641b6a9230fecb 1012,1019,1026,1030,1036,1041
+desktop/src/viewport/editor.rs
+  s_b23b612bb230f1::t_641b6a9230fecb 25,1883
+landing/app/locales/en.ts
+  s_b23b612bb230f1::t_641b6a9230fecb 156-157,381,383-384,390,440,447,450,456,459-460,464,473-477,483,493,527,553,556,567-568,570,572,574-580,584-585,589,605-610
+desktop/src/viewport/export/annotations.rs
+  s_b23b612bb230f1::t_641b6a9230fecb 191
+landing/app/locales/ru.ts
+  s_b23b612bb230f1::t_641b6a9230fecb 159,384,386-387,393,443,450,453,459,462-463,467-468,478-482,488,498,532,558,561,573,575-576,578,580-586,590-591,595,612-617
+docs/user/workspace.md
+  s_b23b612bb230f1::t_641b6a9230fecb 48-55,95-120
+desktop/src/viewport/pages.rs
+  s_b23b612bb230f1::t_641b6a9230fecb 27,806
+landing/app/locales/ptBr.ts
+  s_b23b612bb230f1::t_641b6a9230fecb 158,261,390,392-393,399,450,457,460,466,469-470,474-475,485-489,495,505,539,565,568,579-580,582-583,585,587-593,597-598,602,619-624
+docs/user/mcp-clients.md
+  s_b23b612bb230f1::t_641b6a9230fecb 12-16,22-25,32,36-43
+landing/app/locales/pt.ts
+  s_b23b612bb230f1::t_641b6a9230fecb 158,261,391,393-394,400,451,458,461,467,470-471,475-476,487-491,497,507,541,567,570,582,584-585,587-595,599-600,604,621-626
+desktop/src/viewport/controls/optimize.rs
+  s_b23b612bb230f1::t_641b6a9230fecb 1613
+desktop/src/output.rs
+  s_b23b612bb230f1::t_641b6a9230fecb 19-22,33-45,141
+landing/shared/seo.ts
+  s_b23b612bb230f1::t_641b6a9230fecb 64,89,95
+docs/user/pen-tablets.md
+  s_b23b612bb230f1::t_641b6a9230fecb 3-4,24-26,33-37,44-46
+landing/app/locales/de.ts
+  s_b23b612bb230f1::t_641b6a9230fecb 57,159,262,394,396-397,403,453,460,463,469,472-473,477-478,489-493,499,509,544,570,573,585,587-588,590,592-598,602-603,607,624-629
+tests/unit/server/landingSeoRoutes.test.ts
+  s_b23b612bb230f1::t_641b6a9230fecb 32-35,38-39
+landing/app/locales/fr.ts
+  s_b23b612bb230f1::t_641b6a9230fecb 160,263,394,396-397,403,454,461,464,470,473-474,478-479,490-494,500,510,545,571,574,586,588-589,591,593-599,603-604,608,625-630
+desktop/src/viewport/export.rs
+  s_b23b612bb230f1::t_641b6a9230fecb 248,1075,1085
+tests/integration/browser/landingBrowserEntry.test.ts
+  s_b23b612bb230f1::t_641b6a9230fecb 570,583-584,588-589,592
+landing/app/locales/nl.ts
+  s_b23b612bb230f1::t_641b6a9230fecb 157,260,385,387-388,394,444,451,454,460,463-464,468-469,479-483,489,499,533,559,562,574,576-577,579,581-587,591-592,596,613-618
+packages/i18n-core/privacyMessages.ts
+  s_b23b612bb230f1::t_641b6a9230fecb 49,65,97,113,146,162,195,211,243,259,290,306,338,354,386,402,434,450
+docs/user/assistant.md
+  s_b23b612bb230f1::t_641b6a9230fecb 60-62,69-72,113-116,130-135,168-175
+landing/app/pages/docs.vue
+  s_b23b612bb230f1::t_641b6a9230fecb 193,218,264,426-438,496-499,631-639
+landing/app/locales/it.ts
+  s_b23b612bb230f1::t_641b6a9230fecb 158,261,388,390-391,397,447,454,457,463,466-467,471-472,483-487,493,503,537,563,566,577-578,580-581,583,585-591,595-596,600,617-622
+landing/app/locales/es.ts
+  s_b23b612bb230f1::t_641b6a9230fecb 57,158,261,390,392-393,399,450,457,460,466,469-470,474-475,486-490,496,506,540,566,569,581,583-584,586,588-594,598-599,603,620-625
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "b611a32e991f8edeb28da174885e1d766eba3d0a",
+  "prompts": {},
+  "sessions": {
+    "s_b23b612bb230f1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "91608946-1568-48ca-9b1a-fcd50d53900e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
