@@ -283,7 +283,7 @@ const LOG_EXPORT_LIMIT: usize = 20_000_000;
 static LAST_UPDATE_HANDOFF: OnceLock<String> = OnceLock::new();
 
 pub(crate) fn record_update_handoff(result: &str) {
-    let safe = redact(result);
+    let safe = redact_private_paths(result);
     info(&format!("update handoff result: {safe}"));
     let _ = LAST_UPDATE_HANDOFF.set(safe);
 }
@@ -652,6 +652,39 @@ pub fn redact(input: &str) -> String {
     bearer_regex()
         .replace_all(&secrets_done, "$1 [redacted]")
         .into_owned()
+}
+
+/// Redacts secrets, credentials, URL queries/fragments, and private user home
+/// directory prefixes (both the current user's home directory and standard
+/// macOS/Linux/Windows user-home prefixes) to `~` while keeping relative suffixes.
+pub(crate) fn redact_private_paths(input: &str) -> String {
+    let mut safe = redact(input);
+    if let Some(pattern) = current_home_pattern() {
+        safe = pattern.replace_all(&safe, "~").into_owned();
+    }
+    private_user_home_regex()
+        .replace_all(&safe, "~")
+        .into_owned()
+}
+
+fn current_home_pattern() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    RE.get_or_init(|| {
+        dirs::home_dir()
+            .filter(|home| home.parent().is_some())
+            .map(|home| home_pattern(&home))
+    })
+    .as_ref()
+}
+
+fn private_user_home_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)(?:/Users/[^/\s"'<>|:,;)]+|/home/[^/\s"'<>|:,;)]+|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^/\\\s"'<>|:,;)]+)"#,
+        )
+        .expect("valid private user home regex")
+    })
 }
 
 fn collapse_newlines(input: &str) -> String {
