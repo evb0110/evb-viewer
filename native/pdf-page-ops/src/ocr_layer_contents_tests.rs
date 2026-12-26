@@ -429,7 +429,7 @@ fn non_rect_clip_paths_bound_image_coverage_accurately() {
         )
         .unwrap();
         let report: crate::ocr_layer::visibility::OcrTextVisibilityReport =
-            serde_json::from_str(&json).unwrap();
+            serde_json::from_slice(&json).unwrap();
         assert!(report.pages[0].painted_text);
         report.pages[0].image_coverage
     };

@@ -1463,6 +1463,7 @@ mod tests {
             let y1 = y0 + 12;
             for blobs in row_partitions {
                 let part = ps.new_part(RegionType::Text, ICoord::new(0, 1));
+                ps[part].type_ = PolyType::FlowingText;
                 for &(l, r) in *blobs {
                     let b = h.new_bbox(NIL);
                     h.bb[b as usize].bx = reflect_x(TBox { l, b: y0, r, t: y1 }, reflected_rtl);
