@@ -910,6 +910,12 @@ jobs:
           install-dependencies: 'false'
           ubuntu-package-group: pdf
 
+      - name: Stage OCR language data
+        if: ${{ matrix.needs_tessdata }}
+        uses: ./.github/actions/setup-tessdata
+        with:
+          save-cache: ${{ matrix.save_cache }}
+
       - name: Install Rust lint components
         if: ${{ matrix.workspace_checks || (matrix.save_cache && github.ref == 'refs/heads/main') }}
         run: |
@@ -1065,6 +1071,27 @@ jobs:
               ;;
           esac
           cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast "${extra_config_args[@]}" "${pkg_args[@]}" "${target_args[@]}"
+
+      - name: OCR staged-model tests
+        if: ${{ matrix.shard == 'other' && matrix.needs_tessdata }}
+        shell: bash
+        env:
+          CARGO_PROFILE_TEST_FAST_OPT_LEVEL: '1'
+        run: >-
+          cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast
+          --config 'profile.test-fast.package.evb-engine.opt-level=0'
+          --config 'profile.test-fast.package.evb-scan-job.opt-level=0'
+          -p evb-ocr --features staged-models --test staged
+
+      # evb-ocr-inference is excluded from native/Cargo.toml so its standalone
+      # manifest (zero dependencies, no Cargo.lock) runs its unit and iterator
+      # equivalence tests in a temp target dir without altering native/target.
+      - name: OCR inference tests
+        if: ${{ matrix.needs_ocr_inference }}
+        shell: bash
+        run: |
+          cargo test --manifest-path native/evb-ocr-inference/Cargo.toml --offline --target-dir "$RUNNER_TEMP/evb-ocr-inference-target"
+          rm -f native/evb-ocr-inference/Cargo.lock
 
       # Cargo builds some third-party crates with other features for the engine
       # shard. Put those in the shared cache too, or that shard rebuilds them.

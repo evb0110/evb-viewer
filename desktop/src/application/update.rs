@@ -2677,13 +2677,17 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
         Command::Install => begin_install(cx),
         Command::Cancel => {
             let owner = cx.global_mut::<Owner>();
-            if let Some(updates) = owner.source.live_mut()
-                && (updates.cancel_check() || updates.cancel_install())
-            {
-                owner.download_failed = false;
-                owner.last_error = None;
-                owner.clear_toast();
-                session::clear_update_restart(cx);
+            if let Some(updates) = owner.source.live_mut() {
+                let cancelled_check = updates.cancel_check();
+                let cancelled_install = !cancelled_check && updates.cancel_install();
+                if cancelled_check || cancelled_install {
+                    owner.download_failed = false;
+                    owner.last_error = None;
+                    owner.clear_toast();
+                    if cancelled_install {
+                        session::clear_update_restart(cx);
+                    }
+                }
             }
         }
     }

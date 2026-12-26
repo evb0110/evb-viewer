@@ -619,6 +619,18 @@ fn untrack_x11_urgency(x_window: xproto::Window) {
     URGENT_X11_WINDOWS.with_borrow_mut(|windows| windows.retain(|(id, _)| *id != x_window));
 }
 
+pub(crate) fn cancel_x11_attention_for(x_window: xproto::Window) {
+    let entry = URGENT_X11_WINDOWS.with_borrow_mut(|windows| {
+        let pos = windows.iter().position(|(id, _)| *id == x_window)?;
+        Some(windows.swap_remove(pos))
+    });
+    if let Some((x_window, weak_xcb)) = entry
+        && let Some(xcb) = weak_xcb.upgrade()
+    {
+        set_wm_hints_urgency(&xcb, x_window, false);
+    }
+}
+
 pub(crate) fn cancel_x11_attention() {
     let windows = URGENT_X11_WINDOWS.with_borrow_mut(std::mem::take);
     for (x_window, weak_xcb) in windows {
@@ -1170,6 +1182,7 @@ pub(crate) struct X11Window(pub X11WindowStatePtr);
 
 impl Drop for X11Window {
     fn drop(&mut self) {
+        untrack_x11_urgency(self.0.x_window);
         let mut state = self.0.state.borrow_mut();
 
         if let Some(parent) = state.parent.as_ref() {

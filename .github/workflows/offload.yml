@@ -154,6 +154,12 @@ jobs:
           install-dependencies: 'false'
           ubuntu-package-group: pdf
 
+      - name: Stage OCR language data (read-only)
+        if: ${{ inputs.filter == '' || inputs.filter == 'evb-engine' || inputs.filter == 'evb-ocr' }}
+        uses: ./.github/actions/setup-tessdata
+        with:
+          save-cache: 'false'
+
       - name: Identify qpdf cache key (arm64)
         if: ${{ runner.arch == 'ARM64' }}
         id: qpdf_cache_key
@@ -284,6 +290,16 @@ jobs:
             cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast --workspace --exclude evb-scan-cleanup
             RAYON_NUM_THREADS=1 cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast -p evb-scan-cleanup
           fi
+
+      - name: OCR staged-model tests
+        if: ${{ inputs.filter == '' || inputs.filter == 'evb-ocr' }}
+        run: cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast -p evb-ocr --features staged-models --test staged
+
+      - name: OCR inference tests
+        if: ${{ inputs.filter == '' || inputs.filter == 'evb-ocr' }}
+        run: |
+          cargo test --manifest-path native/evb-ocr-inference/Cargo.toml --offline --target-dir "$RUNNER_TEMP/evb-ocr-inference-target"
+          rm -f native/evb-ocr-inference/Cargo.lock
 
   desktop_build:
     name: Offload Desktop Native (${{ inputs.target == 'default' && 'linux-x64' || inputs.target }})
