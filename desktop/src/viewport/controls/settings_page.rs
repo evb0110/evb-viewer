@@ -951,11 +951,7 @@ impl Viewer {
                 .control_states(theme.bar.lifting(theme.text), is_active)
                 .child(
                     svg()
-                        .path(if is_active {
-                            crate::shell::icons::on(icon)
-                        } else {
-                            icon
-                        })
+                        .path(icon)
                         .size(px(tokens::ICON_SIZE_LG * scale))
                         .flex_none()
                         .text_color(icon_color),
