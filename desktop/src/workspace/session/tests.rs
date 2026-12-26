@@ -13920,6 +13920,10 @@ fn assistant_start_screen_stays_silent_on_check_announces_failure_above_composer
         }
     });
 
+    // Keep the in-memory provider fixture when Settings opens. A disk profile
+    // would reload real provider defaults and start probes off GPUI's test thread.
+    visual.update(|_, cx| cx.global_mut::<Assistant>().profile = None);
+
     // Clicking "Assistant settings" opens the Settings page.
     visual.simulate_click(settings_btn.center(), gpui::Modifiers::none());
     visual.run_until_parked();
