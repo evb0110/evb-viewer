@@ -330,7 +330,13 @@ fn a_stopped_extraction_writes_nothing() {
         .choose_copy(chosen.clone(), &Default::default())
         .unwrap();
     let error = source
-        .extract(vec![0], copy, &Default::default(), &stop)
+        .extract(
+            vec![0],
+            crate::output::ExtractOptions::default(),
+            copy,
+            &Default::default(),
+            &stop,
+        )
         .unwrap_err();
     assert_eq!(error.code, "cancelled");
     assert_eq!(fs::read(&chosen).unwrap(), b"older copy");
@@ -542,10 +548,16 @@ sys.stdout.flush()
             let copy = pdf_source
                 .choose_copy(extracted_out.clone(), &Strings::default())
                 .unwrap();
-            let path = pdf_source
-                .extract(vec![0], copy, &Strings::default(), &Stop::default())
+            let written = pdf_source
+                .extract(
+                    vec![0],
+                    ExtractOptions::default(),
+                    copy,
+                    &Strings::default(),
+                    &Stop::default(),
+                )
                 .unwrap();
-            assert_eq!(path, extracted_out);
+            assert_eq!(written.path, extracted_out);
         }),
     );
     assert_eq!(

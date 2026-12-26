@@ -379,6 +379,8 @@ struct InFlightState {
 struct InFlightEntry {
     state: Mutex<InFlightState>,
     ready: Condvar,
+    #[cfg(test)]
+    waiters_changed: Condvar,
 }
 
 #[derive(Default)]
@@ -409,6 +411,8 @@ impl EstimateStore {
         let mut guard = store_mutex.lock().unwrap_or_else(PoisonError::into_inner);
         let mut state = entry.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.waiters = state.waiters.saturating_sub(1);
+        #[cfg(test)]
+        entry.waiters_changed.notify_all();
         if state.waiters == 0 && state.result.is_none() {
             state.stopping = true;
             state.stop.stop();
@@ -456,6 +460,8 @@ impl EstimateStore {
                         .unwrap_or_else(PoisonError::into_inner);
                     if !state.stopping && state.result.is_none() {
                         state.waiters += 1;
+                        #[cfg(test)]
+                        in_flight.waiters_changed.notify_all();
                         Some(in_flight.clone())
                     } else {
                         None
@@ -472,6 +478,8 @@ impl EstimateStore {
                             stop: Stop::default(),
                         }),
                         ready: Condvar::new(),
+                        #[cfg(test)]
+                        waiters_changed: Condvar::new(),
                     });
                     guard.in_flight.insert(key.clone(), entry.clone());
                     Admission::Lead(entry)
@@ -566,6 +574,30 @@ impl EstimateStore {
             return Err(Error::new("cancelled", "DjVu estimate cancelled"));
         }
         result
+    }
+
+    #[cfg(test)]
+    fn wait_for_waiters(
+        store_mutex: &Mutex<Self>,
+        key: &EstimateKey,
+        target: usize,
+        timeout: Duration,
+    ) -> bool {
+        let entry = store_mutex
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .in_flight
+            .get(key)
+            .cloned();
+        let Some(entry) = entry else {
+            return target == 0;
+        };
+        let state = entry.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let (state, _) = entry
+            .waiters_changed
+            .wait_timeout_while(state, timeout, |s| s.waiters != target)
+            .unwrap_or_else(PoisonError::into_inner);
+        state.waiters == target
     }
 
     fn wait_in_flight(
@@ -846,18 +878,27 @@ mod tests {
         }];
 
         // Concurrent callers share one compute invocation.
+        let entered = Arc::new(std::sync::Barrier::new(2));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
         let s1 = store.clone();
         let k1 = key.clone();
         let c1 = calls.clone();
         let out1 = sample.clone();
+        let entered1 = entered.clone();
+        let release1 = release.clone();
         let t1 = std::thread::spawn(move || {
             EstimateStore::get_or_compute(&s1, k1, &Stop::default(), Instant::now(), |_| {
                 c1.fetch_add(1, Ordering::SeqCst);
-                std::thread::sleep(Duration::from_millis(80));
+                entered1.wait();
+                let (lock, cv) = &*release1;
+                let guard = lock.lock().unwrap();
+                let _ = cv
+                    .wait_timeout_while(guard, Duration::from_secs(30), |ready| !*ready)
+                    .unwrap();
                 Ok(out1)
             })
         });
-        std::thread::sleep(Duration::from_millis(15));
+        entered.wait();
         let s2 = store.clone();
         let k2 = key.clone();
         let c2 = calls.clone();
@@ -868,6 +909,15 @@ mod tests {
                 Ok(out2)
             })
         });
+        assert!(
+            EstimateStore::wait_for_waiters(&store, &key, 2, Duration::from_secs(30)),
+            "second caller must join in-flight estimate"
+        );
+        {
+            let (lock, cv) = &*release;
+            *lock.lock().unwrap() = true;
+            cv.notify_all();
+        }
         assert_eq!(t1.join().unwrap().unwrap(), sample);
         assert_eq!(t2.join().unwrap().unwrap(), sample);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -924,7 +974,7 @@ mod tests {
 
     #[test]
     fn reopening_before_old_exit_never_joins_stopping_estimate_and_preserves_siblings() {
-        use std::sync::{Arc, Barrier, Condvar, Mutex, atomic::AtomicBool};
+        use std::sync::{Arc, Condvar, Mutex, atomic::AtomicBool, mpsc};
 
         let store = Arc::new(Mutex::new(EstimateStore::default()));
         let key = EstimateKey {
@@ -947,7 +997,7 @@ mod tests {
         }];
 
         // 1. Reopen before old exit: old attempt observes stop but stays blocked until released.
-        let entered1 = Arc::new(Barrier::new(2));
+        let (entered1_tx, entered1_rx) = mpsc::channel();
         let observed_stop1 = Arc::new((Mutex::new(false), Condvar::new()));
         let release1 = Arc::new((Mutex::new(false), Condvar::new()));
         let permit1_held = Arc::new(AtomicBool::new(false));
@@ -957,7 +1007,6 @@ mod tests {
             let store = store.clone();
             let key = key.clone();
             let stop1 = stop1.clone();
-            let entered1 = entered1.clone();
             let observed_stop1 = observed_stop1.clone();
             let release1 = release1.clone();
             let permit1_held = permit1_held.clone();
@@ -965,8 +1014,8 @@ mod tests {
             std::thread::spawn(move || {
                 EstimateStore::get_or_compute(&store, key, &stop1, Instant::now(), |shared| {
                     permit1_held.store(true, Ordering::SeqCst);
-                    entered1.wait();
-                    let deadline = Instant::now() + Duration::from_secs(2);
+                    let _ = entered1_tx.send(());
+                    let deadline = Instant::now() + Duration::from_secs(30);
                     while !shared.stopped() && Instant::now() < deadline {
                         std::thread::sleep(Duration::from_millis(5));
                     }
@@ -977,9 +1026,13 @@ mod tests {
                     }
                     let (lock, cv) = &*release1;
                     let guard = lock.lock().unwrap();
-                    let _ = cv
-                        .wait_timeout_while(guard, Duration::from_millis(500), |ready| !*ready)
+                    let (guard, wait_result) = cv
+                        .wait_timeout_while(guard, Duration::from_secs(60), |ready| !*ready)
                         .unwrap();
+                    assert!(
+                        *guard && !wait_result.timed_out(),
+                        "old compute release gate expired before the test released it"
+                    );
                     permit1_held.store(false, Ordering::SeqCst);
                     // Even if the old worker produces a late result, it must not poison cache
                     // or remove the replacement in-flight entry.
@@ -988,13 +1041,15 @@ mod tests {
             })
         };
 
-        entered1.wait();
+        entered1_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("initial compute did not enter within 30 s");
         stop1.stop();
         {
             let (lock, cv) = &*observed_stop1;
             let guard = lock.lock().unwrap();
             let (guard, _) = cv
-                .wait_timeout_while(guard, Duration::from_secs(2), |seen| !*seen)
+                .wait_timeout_while(guard, Duration::from_secs(30), |seen| !*seen)
                 .unwrap();
             assert!(*guard, "last-waiter cancel must stop the old attempt");
         }
@@ -1003,17 +1058,17 @@ mod tests {
 
         // Reopen while old worker has NOT exited yet: must start a fresh attempt (caller 2),
         // and a concurrent caller 3 must still coalesce with caller 2 even after old exits.
-        let entered2 = Arc::new(Barrier::new(2));
+        let (entered2_tx, entered2_rx) = mpsc::channel();
         let release2 = Arc::new((Mutex::new(false), Condvar::new()));
         let compute2_calls = Arc::new(AtomicUsize::new(0));
 
         let t2 = {
             let store = store.clone();
             let key = key.clone();
-            let entered2 = entered2.clone();
             let release2 = release2.clone();
             let compute2_calls = compute2_calls.clone();
             let fresh_sample = fresh_sample.clone();
+            let permit1_held = permit1_held.clone();
             std::thread::spawn(move || {
                 EstimateStore::get_or_compute(
                     &store,
@@ -1026,12 +1081,20 @@ mod tests {
                             !shared.stopped(),
                             "fresh attempt must not inherit the old stop"
                         );
-                        entered2.wait();
+                        assert!(
+                            permit1_held.load(Ordering::SeqCst),
+                            "replacement compute must enter while the old cancelled compute still holds its permit"
+                        );
+                        let _ = entered2_tx.send(());
                         let (lock, cv) = &*release2;
                         let guard = lock.lock().unwrap();
-                        let _ = cv
-                            .wait_timeout_while(guard, Duration::from_secs(2), |ready| !*ready)
+                        let (guard, wait_result) = cv
+                            .wait_timeout_while(guard, Duration::from_secs(60), |ready| !*ready)
                             .unwrap();
+                        assert!(
+                            *guard && !wait_result.timed_out(),
+                            "replacement compute release gate expired before the test released it"
+                        );
                         Ok(fresh_sample)
                     },
                 )
@@ -1039,18 +1102,13 @@ mod tests {
         };
 
         // Wait until caller 2 has definitely entered its own compute (not joined old).
-        let t2_entered = {
-            let entered2 = entered2.clone();
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                entered2.wait();
-                let _ = tx.send(());
-            });
-            rx.recv_timeout(Duration::from_millis(600)).is_ok()
-        };
         assert!(
-            t2_entered,
+            entered2_rx.recv_timeout(Duration::from_secs(30)).is_ok(),
             "fresh caller must start a new compute rather than joining a stopping attempt"
+        );
+        assert!(
+            permit1_held.load(Ordering::SeqCst),
+            "old permit must still be held when replacement compute enters"
         );
 
         // Now let old attempt exit while caller 2 is still running.
@@ -1080,7 +1138,10 @@ mod tests {
                 })
             })
         };
-        std::thread::sleep(Duration::from_millis(30));
+        assert!(
+            EstimateStore::wait_for_waiters(&store, &key, 2, Duration::from_secs(30)),
+            "caller 3 must coalesce with caller 2"
+        );
         {
             let (lock, cv) = &*release2;
             *lock.lock().unwrap() = true;
@@ -1113,7 +1174,7 @@ mod tests {
             page_count: 5,
             components: Vec::new(),
         };
-        let entered_sib = Arc::new(Barrier::new(2));
+        let (entered_sib_tx, entered_sib_rx) = mpsc::channel();
         let release_sib = Arc::new((Mutex::new(false), Condvar::new()));
         let stop_leader = Stop::default();
         let saw_stop = Arc::new(AtomicBool::new(false));
@@ -1122,24 +1183,29 @@ mod tests {
             let store = store.clone();
             let key = key_sib.clone();
             let stop_leader = stop_leader.clone();
-            let entered_sib = entered_sib.clone();
             let release_sib = release_sib.clone();
             let saw_stop = saw_stop.clone();
             let fresh_sample = fresh_sample.clone();
             std::thread::spawn(move || {
                 EstimateStore::get_or_compute(&store, key, &stop_leader, Instant::now(), |shared| {
-                    entered_sib.wait();
+                    let _ = entered_sib_tx.send(());
                     let (lock, cv) = &*release_sib;
                     let guard = lock.lock().unwrap();
-                    let _ = cv
-                        .wait_timeout_while(guard, Duration::from_secs(2), |ready| !*ready)
+                    let (guard, wait_result) = cv
+                        .wait_timeout_while(guard, Duration::from_secs(60), |ready| !*ready)
                         .unwrap();
+                    assert!(
+                        *guard && !wait_result.timed_out(),
+                        "sibling compute release gate expired before the test released it"
+                    );
                     saw_stop.store(shared.stopped(), Ordering::SeqCst);
                     Ok(fresh_sample)
                 })
             })
         };
-        entered_sib.wait();
+        entered_sib_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("sibling leader compute did not enter within 30 s");
         let t_follow = {
             let store = store.clone();
             let key = key_sib.clone();
@@ -1150,23 +1216,16 @@ mod tests {
             })
         };
         // Wait until follower has joined the in-flight entry.
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < deadline {
-            let waiters = store
-                .lock()
-                .unwrap()
-                .in_flight
-                .get(&key_sib)
-                .map(|e| e.state.lock().unwrap().waiters)
-                .unwrap_or(0);
-            if waiters >= 2 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        // Cancel leader while follower survives.
+        assert!(
+            EstimateStore::wait_for_waiters(&store, &key_sib, 2, Duration::from_secs(30)),
+            "follower must join leader in-flight entry"
+        );
+        // Cancel leader while follower survives, and wait for the cancel watcher to leave.
         stop_leader.stop();
-        std::thread::sleep(Duration::from_millis(60));
+        assert!(
+            EstimateStore::wait_for_waiters(&store, &key_sib, 1, Duration::from_secs(30)),
+            "leader cancel watcher must leave in-flight entry"
+        );
         {
             let (lock, cv) = &*release_sib;
             *lock.lock().unwrap() = true;

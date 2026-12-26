@@ -485,15 +485,57 @@ fn the_prepared_page_key_boundary_and_interned_appearances() {
     assert_eq!(replies[9].payload, replies[1].payload);
 }
 
-/// Session input that stays open for a while after its last request.
-struct Pause<'a>(&'a [u8]);
+/// Output sink that counts flushed replies and arms idle-eviction observation
+/// only once the final expected reply has been flushed on `serve`'s loop thread.
+struct ArmAfterFlushes {
+    flushes: usize,
+    expected: usize,
+    picture_bytes: usize,
+    armed: std::rc::Rc<std::cell::Cell<bool>>,
+}
 
-impl std::io::Read for Pause<'_> {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        if self.0.is_empty() {
-            std::thread::sleep(std::time::Duration::from_secs(1));
+impl std::io::Write for ArmAfterFlushes {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flushes += 1;
+        if self.flushes == self.expected {
+            assert!(
+                evb_pdf_page_ops::prepared_tile_page_bytes() > self.picture_bytes,
+                "final tile reply must still hold the decoded picture before idle eviction"
+            );
+            self.armed.set(true);
         }
-        self.0.read(buffer)
+        Ok(())
+    }
+}
+
+/// Session input that stays genuinely open and silent after all initial
+/// requests until `serve`'s idle timeout fires its post-flush release hook,
+/// then verifies the cached bytes before closing with EOF.
+struct SilentUntilIdleInput<'a> {
+    bytes: &'a [u8],
+    picture_bytes: usize,
+    idle_bytes_rx: std::sync::mpsc::Receiver<usize>,
+}
+
+impl std::io::Read for SilentUntilIdleInput<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if !self.bytes.is_empty() {
+            return self.bytes.read(buffer);
+        }
+        let cached = self
+            .idle_bytes_rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("idle picture eviction did not fire within 30 s while input stayed silent");
+        assert!(
+            (1..self.picture_bytes).contains(&cached),
+            "idle timeout left cached bytes at {cached} (expected 1..{})",
+            self.picture_bytes
+        );
+        Ok(0)
     }
 }
 
@@ -516,7 +558,31 @@ fn an_oversized_picture_stays_decoded_for_a_run_of_tiles_only() {
     view(&[open(&pdf, "r"), tile(1, 1), tile(2, 2)]);
     assert!((picture..2 * picture).contains(&bytes()));
     let input = first.join("\n") + "\n";
-    serve(std::io::BufReader::new(Pause(input.as_bytes())), Vec::new()).unwrap();
+    let (idle_bytes_tx, idle_bytes_rx) = std::sync::mpsc::channel();
+    let armed = std::rc::Rc::new(std::cell::Cell::new(false));
+    evb_engine::view::serve_with_idle_hook(
+        std::io::BufReader::new(SilentUntilIdleInput {
+            bytes: input.as_bytes(),
+            picture_bytes: picture,
+            idle_bytes_rx,
+        }),
+        ArmAfterFlushes {
+            flushes: 0,
+            expected: first.len(),
+            picture_bytes: picture,
+            armed: armed.clone(),
+        },
+        || {
+            if armed.get() {
+                let _ = idle_bytes_tx.send(bytes());
+            }
+        },
+    )
+    .unwrap();
+    assert!(
+        armed.get(),
+        "all three replies must flush before closing the session"
+    );
     assert!((1..picture).contains(&bytes()), "the page itself stays");
 }
 

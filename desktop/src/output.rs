@@ -4,6 +4,7 @@ pub mod capture;
 pub mod djvu_convert;
 pub mod docx;
 mod extract;
+pub use extract::ExtractOptions;
 pub mod log_file;
 pub mod pdf_copy;
 mod printing;
@@ -387,6 +388,33 @@ fn run_job(
     Ok((output, report))
 }
 
+fn run_user_export_job(
+    owner: u64,
+    inputs: Vec<PathBuf>,
+    job: Value,
+    display_name: Option<String>,
+    stop: &Stop,
+    progress: &mut dyn FnMut(u32, u32),
+) -> Result<(Output, Value), Error> {
+    snapshot::check(stop)?;
+    let (output, report) = supervisor()?
+        .run_user_named(
+            Spec {
+                owner,
+                inputs,
+                job,
+                resumable: false,
+            },
+            jobs::UserJobKind::Export(stop.run()),
+            display_name,
+            stop,
+            progress,
+        )
+        .map_err(|error| error.unwrap_or_else(|| Error::new("cancelled", "Job stopped")))?;
+    let output = output.ok_or_else(|| Error::new("output", "Missing engine output"))?;
+    Ok((output, report))
+}
+
 fn process(
     owner: u64,
     inputs: Vec<PathBuf>,
@@ -397,7 +425,7 @@ fn process(
 ) -> Result<(Option<Output>, Value), Error> {
     snapshot::check(stop)?;
     supervisor()?
-        .run_named(
+        .run_background_named(
             Spec {
                 owner,
                 inputs,
@@ -509,7 +537,7 @@ impl Export {
             let snapshot = source.snapshot(stop)?;
             let job = self.job(format, djvu, &snapshot.components);
             let display_name = source.display_name();
-            let (mut output, report) = run_job(
+            let (mut output, report) = run_user_export_job(
                 source.owner,
                 snapshot.inputs,
                 job,
@@ -634,6 +662,7 @@ impl publication::Failure {
             io::ErrorKind::PermissionDenied => "errors.export.permissionDenied",
             io::ErrorKind::StorageFull => "errors.export.diskFull",
             io::ErrorKind::ResourceBusy => "errors.export.fileBusy",
+            io::ErrorKind::WouldBlock => "errors.export.alreadyRunning",
             _ => "errors.export.writeFailed",
         };
         OutputNotice::diagnostic(

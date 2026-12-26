@@ -326,7 +326,7 @@ fn print_annotation_appearance(document: &Document) -> Option<Vec<u8>> {
     }
 
     fn extract_browser_pdf_pages(data: &[u8], pages: &[u32]) -> Result<PageMutationBytes> {
-        page_structure_bytes(PageStructureEdit::Extract(pages), &[data])
+        page_structure_bytes(PageStructureEdit::extract(pages), &[data])
     }
 
     fn reorder_browser_pdf_pages(data: &[u8], pages: &[u32]) -> Result<PageMutationBytes> {

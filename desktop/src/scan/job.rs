@@ -462,13 +462,14 @@ pub fn detect(
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<Records, Option<engine::Error>> {
     let settings = options.engine_settings();
-    let (output, report) = supervisor.run(
+    let (output, report) = supervisor.run_user(
         Spec {
             owner,
             job: json!({"kind": "scan-detect", "options": {"settings": settings}}),
             inputs: vec![basis.input.clone()],
             resumable: true,
         },
+        crate::jobs::UserJobKind::ScanCleanup,
         stop,
         progress,
     )?;
@@ -676,6 +677,18 @@ pub struct Preview {
     pub outputs: Vec<PreviewOutput>,
     /// The detection records it used were current: its geometry is the review's, not provisional.
     pub detected: bool,
+}
+
+/// Confidence from which the engine keeps the layout a page has by itself. Below it the other
+/// pages of the document can still turn a sheet into a spread
+/// (`MANIFEST_RECONCILIATION_POLICY.minimum_confidence`).
+const PROVEN_LAYOUT_CONFIDENCE: f64 = 0.60;
+
+/// Whether the page alone, without the records of its document, settled its layout.
+pub fn layout_proven(page_metadata: &Value) -> bool {
+    page_metadata["layoutConfidence"]
+        .as_f64()
+        .is_some_and(|confidence| confidence >= PROVEN_LAYOUT_CONFIDENCE)
 }
 
 fn decode(bytes: &[u8]) -> Result<image::RgbaImage, engine::Error> {
@@ -979,13 +992,14 @@ pub fn convert(
         })?,
         None => (None, basis.input.clone()),
     };
-    let (output, report) = supervisor.run_with_progress(
+    let (output, report) = supervisor.run_user_with_progress(
         Spec {
             owner,
             job: convert_job(options, records, pages),
             inputs: vec![input, records.path().to_path_buf()],
             resumable: true,
         },
+        crate::jobs::UserJobKind::ScanCleanup,
         stop,
         progress,
     )?;
@@ -1005,6 +1019,15 @@ pub fn convert(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_proves_its_layout_only_with_enough_confidence() {
+        let proven = |confidence| layout_proven(&json!({ "layoutConfidence": confidence }));
+        assert!(proven(json!(0.60)) && proven(json!(1)));
+        // The engine caps an undecided layout at 0.50, and a whole sheet scores near 0.
+        assert!(!proven(json!(0.50)) && !proven(json!(0.0002)) && !proven(json!(null)));
+        assert!(!layout_proven(&json!({})));
+    }
 
     #[test]
     fn a_preview_without_records_says_detection_is_open() {

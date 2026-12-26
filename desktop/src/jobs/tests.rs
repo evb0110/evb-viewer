@@ -7,7 +7,7 @@
 
 use super::*;
 use serde_json::json;
-use std::{os::unix::fs::PermissionsExt, process::Command, time::Duration};
+use std::{process::Command, time::Duration};
 
 const FAKE_ENGINE: &str = r#"#!/usr/bin/env python3
 import json, os, sys, time
@@ -65,8 +65,7 @@ impl Fixture {
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
         let engine = base.join("fake-engine");
-        fs::write(&engine, FAKE_ENGINE).unwrap();
-        fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exec::write_script(&engine, FAKE_ENGINE);
         Self {
             root: base.join("jobs"),
             engine,
@@ -302,7 +301,7 @@ fn a_cancelled_job_leaves_no_child_and_no_scratch() {
 fn cancel_ends_an_engine_that_never_reads_its_request() {
     for resumable in [false, true] {
         let fixture = Fixture::new(&format!("deaf-{resumable}"));
-        fs::write(&fixture.engine, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        crate::test_exec::write_script(&fixture.engine, "#!/bin/sh\nexec sleep 60\n");
         let supervisor = fixture.supervisor(1);
         let (sender, updates) = mpsc::channel();
         let mut spec = spec(1, json!({}), resumable);
@@ -343,7 +342,16 @@ fn reports_of_a_cancelled_attempt_are_dropped() {
     // attempt reported meanwhile now arrives after its stop.
     {
         let mut state = supervisor.shared.lock();
-        thread::sleep(Duration::from_millis(50));
+        let (waiting, notify) = &supervisor.shared.report_waiting;
+        let guard = waiting.lock().unwrap();
+        let (guard, _) = notify
+            .wait_timeout_while(guard, Duration::from_secs(30), |count| *count == 0)
+            .unwrap();
+        assert!(
+            *guard > 0,
+            "the engine did not queue a report while the supervisor lock was held"
+        );
+        drop(guard);
         assert!(supervisor.shared.stop(&mut state, id, false));
     }
     let cancelled = ending(&updates);
@@ -747,6 +755,70 @@ fn active_jobs_reports_running_pid_progress_and_clears_on_end() {
 }
 
 #[test]
+fn ocr_panic_during_engine_progress_releases_the_job_under_the_app_hook() {
+    use crate::ocr::{chooser::Pages, models::Models, run};
+    const CHILD: &str = "EVB_TEST_OCR_HOOK";
+    if env::var_os(CHILD).is_none() {
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "jobs::tests::ocr_panic_during_engine_progress_releases_the_job_under_the_app_hook",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+    crate::install_panic_hook();
+    let fixture = Fixture::new("ocr-panic");
+    let supervisor = fixture.supervisor(1);
+    let input = fixture.engine.with_extension("pdf");
+    fs::write(&input, b"fake input").unwrap();
+    let (tx, rx) = mpsc::channel();
+    let active = supervisor.clone();
+    let _handle = run::start(
+        run::Request {
+            input,
+            pages: Pages::All { count: 2 },
+            settings: Default::default(),
+            owner: 1,
+        },
+        Models::new(fixture.root.join("models")),
+        supervisor.clone(),
+        move |event| match event {
+            run::Event::Phase(run::Phase::Processing { done: 1, .. }) => {
+                let pid = active.active_jobs()[0].engine_pid.unwrap();
+                tx.send(Ok(pid)).unwrap();
+                panic!("recognition progress failed");
+            }
+            run::Event::Finished(finish) => tx.send(Err(finish)).unwrap(),
+            _ => {}
+        },
+    )
+    .unwrap();
+    let Ok(pid) = rx.recv_timeout(Duration::from_secs(20)).unwrap() else {
+        panic!("no progress")
+    };
+    assert!(matches!(rx.recv_timeout(Duration::from_secs(20)).unwrap(),
+            Err(run::Finish::Failed { code, .. }) if code == "worker-crashed"));
+    let shared = &supervisor.shared;
+    let (state, _) = shared
+        .settled
+        .wait_timeout_while(shared.lock(), Duration::from_secs(5), |state| {
+            state.running > 0
+        })
+        .unwrap();
+    assert!(state.jobs.is_empty());
+    drop(state);
+    assert!(!alive(pid));
+    assert!(!supervisor.prevents_idle_sleep());
+    assert!(fixture.leftovers().is_empty());
+}
+
+#[test]
 fn ocr_distinguishes_supervisor_cancellation_from_engine_exit() {
     use crate::ocr::{chooser::Pages, models::Models, run};
 
@@ -774,7 +846,8 @@ fn ocr_distinguishes_supervisor_cancellation_from_engine_exit() {
                 run::Event::Finished(finish) => tx.send(finish).unwrap(),
                 run::Event::Phase(_) => {}
             },
-        );
+        )
+        .unwrap();
         let finish = rx.recv_timeout(Duration::from_secs(20)).unwrap();
         if count == 1 {
             assert!(matches!(finish, run::Finish::Failed { code, outline }
@@ -902,4 +975,198 @@ fn long_jobs_share_one_idle_sleep_blocker_until_the_last_worker_settles(
         "power management is best-effort"
     );
     assert!(supervisor.forget(eid));
+}
+
+#[test]
+fn active_jobs_classifies_user_jobs_apart_from_previews_and_reads() {
+    let fixture = Fixture::new("user-job-classification");
+    let supervisor = fixture.supervisor(4);
+    let submit = |kind: &str, owner, mut options: Value, user_job: Option<UserJobKind>| {
+        let path = fixture.pid_file(&format!("{kind}-{owner}"));
+        let gate = fs::File::create(&path).unwrap();
+        gate.lock().unwrap();
+        options["holdUntilReleased"] = json!(path);
+        let (send, recv) = mpsc::channel();
+        let mut job = spec(owner, options, false);
+        job.job["kind"] = json!(kind);
+        let id = supervisor
+            .submit_named(job, send, user_job, None, Lane::Normal)
+            .unwrap();
+        assert!(matches!(next(&recv).report, Report::Started { .. }));
+        (gate, recv, id)
+    };
+
+    let (g1, r1, id1) = submit(
+        "ocr",
+        11,
+        json!({"pages": {"pageCount": 10}}),
+        Some(UserJobKind::Ocr),
+    );
+    let (g2, r2, id2) = submit("scan-convert", 12, json!({"preview": 1}), None);
+    let (g3, r3, id3) = submit(
+        "pdf-operation",
+        13,
+        json!({"operation": "extractPages"}),
+        Some(UserJobKind::Export(77)),
+    );
+    let (g4, r4, id4) = submit(
+        "pdf-operation",
+        14,
+        json!({"operation": "readAnnotations"}),
+        None,
+    );
+
+    let active = supervisor.active_jobs();
+    let find = |id| active.iter().find(|job| job.id == id).unwrap();
+    assert_eq!(find(id1).user_job, Some(UserJobKind::Ocr));
+    assert_eq!(find(id1).owner, 11);
+    assert_eq!(find(id2).user_job, None, "scan preview is internal");
+    assert_eq!(
+        find(id3).user_job,
+        Some(UserJobKind::Export(77)),
+        "extractPages export is a user job"
+    );
+    assert_eq!(find(id3).detail.as_deref(), Some("extractPages"));
+    assert_eq!(find(id4).user_job, None, "readAnnotations is internal");
+
+    for (gate, recv, id) in [(g1, r1, id1), (g2, r2, id2), (g3, r3, id3), (g4, r4, id4)] {
+        drop(gate);
+        assert!(matches!(ending(&recv).report, Report::Completed { .. }));
+        assert!(supervisor.forget(id));
+    }
+}
+
+#[test]
+fn a_stalled_probe_cannot_keep_the_only_slot_or_block_the_next_page() {
+    use crate::pilot_edit::combine::{ProbeLane, ProbeStatus, probe_file};
+    let fixture = Fixture::new("probe-single-slot");
+    let supervisor = fixture.supervisor(1);
+    let (entered, started) = mpsc::channel();
+    let (release, blocked) = mpsc::channel();
+    let blocked = Mutex::new(blocked);
+    let reader = supervisor.clone();
+    let lane = ProbeLane::new_for_test(move |path, stop| {
+        if !reader.wait_for_idle(stop) {
+            return None;
+        }
+        if path.ends_with("held.tif") {
+            entered.send(()).unwrap();
+            // Model an OS read which cannot observe Stop until it returns.
+            let _ = blocked
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(30));
+        }
+        probe_file(path, stop)
+    });
+    let (tx, mut replies) = futures::channel::mpsc::unbounded();
+    lane.enqueue(1, 1, "held.tif".into(), tx.clone());
+    started.recv_timeout(Duration::from_secs(10)).unwrap();
+    lane.cancel(1, None);
+    let (events, updates) = mpsc::channel();
+    let id = supervisor
+        .submit(spec(8, json!({}), false), events)
+        .unwrap();
+    assert!(matches!(next(&updates).report, Report::Started { .. }));
+    assert!(matches!(ending(&updates).report, Report::Completed { .. }));
+    assert!(supervisor.forget(id));
+    let photo = fixture.engine.with_file_name("healthy.png");
+    image::RgbImage::new(2, 3).save(&photo).unwrap();
+    lane.enqueue(2, 1, photo, tx);
+    use futures::StreamExt;
+    let delivered = futures::executor::block_on(replies.next()).expect("healthy file blocked");
+    assert_eq!(delivered.generation, 2);
+    assert_eq!(delivered.outcome.status, ProbeStatus::Pages(1));
+    release.send(()).unwrap();
+}
+
+#[test]
+fn a_probe_waits_behind_real_work_and_can_be_cancelled_while_waiting() {
+    let fixture = Fixture::new("probe-priority");
+    let supervisor = fixture.supervisor(1);
+    let path = fixture.pid_file("held");
+    let gate = fs::File::create(&path).unwrap();
+    gate.lock().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let id = supervisor
+        .submit(spec(1, json!({"holdUntilReleased": path}), false), tx)
+        .unwrap();
+    assert!(matches!(next(&rx).report, Report::Started { .. }));
+    let reader = supervisor.clone();
+    let stop = Stop::default();
+    let token = stop.clone();
+    let waiter = thread::spawn(move || reader.wait_for_idle(&token));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while stop.lock().1.is_none() {
+        assert!(Instant::now() < deadline && !waiter.is_finished());
+        thread::yield_now();
+    }
+    stop.stop();
+    assert!(!waiter.join().unwrap());
+    drop(gate);
+    assert!(matches!(ending(&rx).report, Report::Completed { .. }));
+    assert!(supervisor.forget(id));
+    assert!(supervisor.wait_for_idle(&Stop::default()));
+}
+
+#[test]
+fn only_explicit_run_user_jobs_carry_user_job_kind() {
+    let fixture = Fixture::new("explicit-user-job-kind");
+    let supervisor = fixture.supervisor(2);
+
+    let internal_gate_path = fixture.pid_file("internal");
+    let internal_gate = fs::File::create(&internal_gate_path).unwrap();
+    internal_gate.lock().unwrap();
+
+    let user_gate_path = fixture.pid_file("user");
+    let user_gate = fs::File::create(&user_gate_path).unwrap();
+    user_gate.lock().unwrap();
+
+    let sup_i = supervisor.clone();
+    let internal_spec = Spec {
+        owner: 1,
+        job: json!({"kind": "djvu-to-pdf", "options": {"holdUntilReleased": internal_gate_path}}),
+        inputs: Vec::new(),
+        resumable: false,
+    };
+    let internal_thread =
+        thread::spawn(move || sup_i.run(internal_spec, &Stop::default(), &mut |_, _| {}));
+
+    let sup_u = supervisor.clone();
+    let user_spec = Spec {
+        owner: 2,
+        job: json!({"kind": "djvu-to-pdf", "options": {"holdUntilReleased": user_gate_path}}),
+        inputs: Vec::new(),
+        resumable: false,
+    };
+    let user_thread = thread::spawn(move || {
+        sup_u.run_user(
+            user_spec,
+            UserJobKind::Export(77),
+            &Stop::default(),
+            &mut |_, _| {},
+        )
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let active = supervisor.active_jobs();
+        if active.len() == 2 {
+            let internal = active.iter().find(|j| j.owner == 1).unwrap();
+            let user = active.iter().find(|j| j.owner == 2).unwrap();
+            assert_eq!(
+                internal.user_job, None,
+                "internal djvu-to-pdf helper must never enter Your jobs"
+            );
+            assert_eq!(user.user_job, Some(UserJobKind::Export(77)));
+            break;
+        }
+        assert!(Instant::now() < deadline, "both jobs did not become active");
+        thread::yield_now();
+    }
+
+    drop(internal_gate);
+    drop(user_gate);
+    assert!(internal_thread.join().unwrap().is_ok());
+    assert!(user_thread.join().unwrap().is_ok());
 }

@@ -32,13 +32,22 @@ pub enum ProcessKind {
     AssistantServer,
 }
 
+/// Only a unique run can be stopped after the sampled engine step has ended.
+/// A document ID is suitable for navigation, never for cancelling an export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopTarget {
+    Engine,
+    Combine(u64),
+    Export(u64),
+}
+
 /// Safe action associated with the row's End/Restart button.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EndAction {
     /// Restarts the document's `evb-engine view` process at the same page and zoom.
     RestartReader { document_key: u64 },
-    /// Cancels a durable background job via `jobs::Supervisor::cancel`.
-    CancelJob { job_id: u64 },
+    /// Cancels a background job via `jobs::Supervisor::cancel` and its logical owner if uncommitted.
+    CancelJob { job_id: u64, target: StopTarget },
     /// Stops an assistant provider's process tree and keeps the chat.
     StopAssistantProgram(crate::assistant::chat::Key),
 }
@@ -100,41 +109,57 @@ const VERSION_LIMIT: Duration = Duration::from_secs(5);
 #[derive(Default)]
 struct EngineVersion {
     answer: Option<Arc<OnceLock<Option<String>>>>,
+    #[cfg(test)]
+    limit: Option<Duration>,
 }
 
 impl EngineVersion {
     /// The version, or `None` while the engine has not answered. The first call asks `engine`.
     fn known(&mut self, engine: impl FnOnce() -> Option<PathBuf>) -> Option<String> {
+        let limit = self.limit();
         let answer = self.answer.get_or_insert_with(|| {
             let answer = Arc::new(OnceLock::new());
             if let Some(engine) = engine() {
                 let told = answer.clone();
                 std::thread::spawn(move || {
-                    let _ = told.set(probe_engine_version(&engine));
+                    let version = probe_engine_version_within(&engine, limit)
+                        .inspect_err(|error| {
+                            crate::app_log::warn(&format!("engine version: {error}"))
+                        })
+                        .ok()
+                        .flatten();
+                    let _ = told.set(version);
                 });
             }
             answer
         });
         answer.get().cloned().flatten()
     }
+
+    fn limit(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(limit) = self.limit {
+            return limit;
+        }
+        VERSION_LIMIT
+    }
 }
 
-fn probe_engine_version(engine: &Path) -> Option<String> {
+fn probe_engine_version_within(engine: &Path, limit: Duration) -> Result<Option<String>, String> {
     let mut command = std::process::Command::new(engine);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(
         &mut command,
         windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
     );
-    let output = bounded_command::output(command.arg("--version"), VERSION_LIMIT)
-        .inspect_err(|error| crate::app_log::warn(&format!("engine version: {error}")))
-        .ok()?;
+    let output = bounded_command::output(command.arg("--version"), limit)?;
     if !output.status.success() {
-        return None;
+        return Ok(None);
     }
-    let text = String::from_utf8(output.stdout).ok()?;
-    let trimmed = text.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    Ok(String::from_utf8(output.stdout).ok().and_then(|text| {
+        let trimmed = text.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }))
 }
 
 /// Reads the active graphics adapter and driver strings when reported by the platform window.
@@ -168,6 +193,39 @@ pub fn gpu_info(window: &gpui::Window) -> (Option<String>, Option<String>) {
             None => (None, None),
         }
     }
+}
+
+/// UI-thread descriptor for one user-started long job shown in Task Manager's "Your jobs" section.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UserJobDescriptor {
+    /// Stable row identifier across ticks.
+    pub id: String,
+    pub job_id: u64,
+    pub target: StopTarget,
+    pub owner: u64,
+    pub kind: ProcessKind,
+    /// Plain-word job title without the document name (the report prints this).
+    pub label: String,
+    /// Full document or file display name (wraps up to 2 lines in UI; omitted from reports).
+    pub document_name: Option<String>,
+    /// Whether an open tab owns this job and can be focused on click.
+    pub has_tab: bool,
+    /// Plain-word progress or queue state (e.g. "40 of 500 pages · about 12 min left", "Waiting").
+    pub status: String,
+    /// Progress fraction in `0.0..=1.0`, or `None` when indeterminate.
+    pub fraction: Option<f32>,
+    /// Root OS PID for this job's engine, or `None` while queued.
+    pub root_pid: Option<u32>,
+    pub can_stop: bool,
+}
+
+/// Sampled values for one user job (keeps process accounting honest and included in reports).
+#[derive(Clone, Debug, PartialEq)]
+pub struct UserJobSample {
+    pub descriptor: UserJobDescriptor,
+    pub memory_bytes: Option<u64>,
+    pub cpu_percent: Option<f64>,
+    pub process_count: usize,
 }
 
 /// Sampled values for one row.
@@ -204,7 +262,8 @@ pub struct CacheSummary {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     pub rows: Vec<RowSample>,
-    /// Honest sum of all numeric rows (distinct process trees, no double-counting).
+    pub jobs: Vec<UserJobSample>,
+    /// Honest sum of all numeric rows and user jobs (distinct process trees, no double-counting).
     pub total_memory_bytes: u64,
     /// Honest sum of CPU% across all sampled processes (`None` on the very first sample).
     pub total_cpu_percent: Option<f64>,
@@ -216,6 +275,34 @@ pub struct Snapshot {
     pub open_document_bytes: u64,
 }
 
+impl Snapshot {
+    /// All rows for the "Memory and processor" table: internal rows plus live user jobs
+    /// (reusing each job's already-sampled memory and CPU so Total matches the table exactly).
+    pub fn process_rows(&self, job_subtitle: &str) -> Vec<RowSample> {
+        let mut out = Vec::with_capacity(self.rows.len() + self.jobs.len());
+        out.extend(self.rows.iter().cloned());
+        for job in &self.jobs {
+            out.push(RowSample {
+                descriptor: RowDescriptor {
+                    id: job.descriptor.id.clone(),
+                    kind: job.descriptor.kind,
+                    label: job.descriptor.label.clone(),
+                    subtitle: job_subtitle.to_owned(),
+                    document_name: job.descriptor.document_name.clone(),
+                    root_pid: job.descriptor.root_pid,
+                    in_process: false,
+                    activity: job.descriptor.status.clone(),
+                    can_end: false,
+                    end_action: None,
+                },
+                memory_bytes: job.memory_bytes,
+                cpu_percent: job.cpu_percent,
+            });
+        }
+        out
+    }
+}
+
 /// Keeps the last processor times, so the next sample can tell the use in between.
 #[derive(Default)]
 pub struct Sampler {
@@ -225,26 +312,34 @@ pub struct Sampler {
 }
 
 impl Sampler {
-    /// Reads every row's process tree and the size of the open `files`. Off the UI thread.
-    pub fn sample(
+    /// Reads internal rows and user jobs as distinct process trees (no double-counting under App).
+    pub fn sample_with_jobs(
         &mut self,
         descriptors: Vec<RowDescriptor>,
+        jobs: Vec<UserJobDescriptor>,
         caches: CacheSummary,
         files: &[PathBuf],
     ) -> Snapshot {
-        let system = SystemSnapshot::capture(descriptors.iter().filter_map(|row| row.root_pid));
+        let system = SystemSnapshot::capture(
+            descriptors
+                .iter()
+                .filter_map(|row| row.root_pid)
+                .chain(jobs.iter().filter_map(|job| job.root_pid)),
+        );
         let now = Instant::now();
         let elapsed = self.previous_at.replace(now).map(|at| now - at);
 
-        // Every other row's process belongs to that row. The app's row takes what is left.
+        // Every other row's or job's process belongs to it. The app's row takes what is left.
         let row_roots: HashSet<u32> = descriptors
             .iter()
             .filter(|row| row.kind != ProcessKind::App)
             .filter_map(|row| row.root_pid)
+            .chain(jobs.iter().filter_map(|job| job.root_pid))
             .collect();
         let mut cpu_ns = HashMap::new();
         let mut snapshot = Snapshot {
             rows: Vec::with_capacity(descriptors.len()),
+            jobs: Vec::with_capacity(jobs.len()),
             total_memory_bytes: 0,
             total_cpu_percent: None,
             total_process_count: 0,
@@ -258,11 +353,11 @@ impl Sampler {
                 .map(|file| file.len())
                 .sum(),
         };
-        for descriptor in descriptors {
+        let mut measure = |root_pid: Option<u32>| -> (Option<u64>, Option<f64>, usize) {
             let mut memory_bytes = None;
             let mut used_ns = None;
-            let pids = descriptor
-                .root_pid
+            let mut count = 0usize;
+            let pids = root_pid
                 .map(|root| system.collect_subtree(root, &row_roots))
                 .unwrap_or_default();
             for pid in pids {
@@ -270,6 +365,7 @@ impl Sampler {
                     continue;
                 };
                 *memory_bytes.get_or_insert(0) += reading.memory_bytes;
+                count += 1;
                 snapshot.total_process_count += 1;
                 cpu_ns.insert(pid, reading.cpu_time_ns);
                 if let Some(before) = self.previous_cpu_ns.get(&pid) {
@@ -283,10 +379,23 @@ impl Sampler {
             if let Some(cpu) = cpu_percent {
                 *snapshot.total_cpu_percent.get_or_insert(0.0) += cpu;
             }
+            (memory_bytes, cpu_percent, count)
+        };
+        for descriptor in descriptors {
+            let (memory_bytes, cpu_percent, _) = measure(descriptor.root_pid);
             snapshot.rows.push(RowSample {
                 descriptor,
                 memory_bytes,
                 cpu_percent,
+            });
+        }
+        for descriptor in jobs {
+            let (memory_bytes, cpu_percent, process_count) = measure(descriptor.root_pid);
+            snapshot.jobs.push(UserJobSample {
+                descriptor,
+                memory_bytes,
+                cpu_percent,
+                process_count,
             });
         }
         self.previous_cpu_ns = cpu_ns;
@@ -480,11 +589,12 @@ pub fn format_report(
         snapshot.total_process_count
     );
 
-    let mut documents: Vec<&str> = Vec::new();
-
-    for row in &snapshot.rows {
-        let label = &row.descriptor.label;
-        let name = match row.descriptor.document_name.as_deref() {
+    fn anonymize<'a>(
+        documents: &mut Vec<&'a str>,
+        label: &str,
+        document_name: Option<&'a str>,
+    ) -> String {
+        match document_name {
             Some(document) => {
                 let known = documents.iter().position(|name| *name == document);
                 let index = known.unwrap_or_else(|| {
@@ -493,8 +603,18 @@ pub fn format_report(
                 });
                 format!("{label} (Document {})", index + 1)
             }
-            None => label.clone(),
-        };
+            None => label.to_owned(),
+        }
+    }
+
+    let mut documents: Vec<&str> = Vec::new();
+
+    for row in &snapshot.rows {
+        let name = anonymize(
+            &mut documents,
+            &row.descriptor.label,
+            row.descriptor.document_name.as_deref(),
+        );
         let mem = if row.descriptor.in_process {
             "in the app".into()
         } else {
@@ -511,6 +631,23 @@ pub fn format_report(
         };
         let activity = &row.descriptor.activity;
         let _ = writeln!(out, "  {name} | Memory: {mem} | CPU: {cpu} | {activity}");
+    }
+    for job in &snapshot.jobs {
+        let name = anonymize(
+            &mut documents,
+            &job.descriptor.label,
+            job.descriptor.document_name.as_deref(),
+        );
+        let mem = job
+            .memory_bytes
+            .map(&format_bytes)
+            .unwrap_or_else(|| "-".into());
+        let cpu = job
+            .cpu_percent
+            .map(|v| format!("{v:.1}%"))
+            .unwrap_or_else(|| "-".into());
+        let status = &job.descriptor.status;
+        let _ = writeln!(out, "  {name} | Memory: {mem} | CPU: {cpu} | {status}");
     }
     let total_cpu = snapshot
         .total_cpu_percent
@@ -601,7 +738,8 @@ mod tests {
         );
         let rows = vec![app, server.descriptor];
         let mut sampler = Sampler::default();
-        let first = sampler.sample(rows.clone(), CacheSummary::default(), &[]);
+        let first =
+            sampler.sample_with_jobs(rows.clone(), Vec::new(), CacheSummary::default(), &[]);
         assert!(first.rows[0].memory_bytes.unwrap() > 0);
         assert_eq!(first.rows[0].cpu_percent, None);
         assert_eq!(first.rows[1].memory_bytes, None);
@@ -609,7 +747,7 @@ mod tests {
             first.total_memory_bytes,
             first.rows[0].memory_bytes.unwrap()
         );
-        let second = sampler.sample(rows, CacheSummary::default(), &[]);
+        let second = sampler.sample_with_jobs(rows, Vec::new(), CacheSummary::default(), &[]);
         assert!(second.rows[0].cpu_percent.is_some());
         assert_eq!(second.total_cpu_percent, second.rows[0].cpu_percent);
     }
@@ -617,23 +755,43 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_stuck_engine_leaves_the_version_unknown_and_the_numbers_alone() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let dir = std::env::temp_dir().join(format!("evb-stuck-engine-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let engine = dir.join("engine");
-        // Its child keeps the output open after the engine itself is stopped.
-        std::fs::write(&engine, "#!/bin/sh\nsleep 12 &\nsleep 13\n").unwrap();
-        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let entered = dir.path().join("entered");
+        let gate = dir.path().join("gate");
+        let gate_c = CString::new(gate.as_os_str().as_bytes()).unwrap();
+        // SAFETY: valid NUL-terminated path and mode for a fresh FIFO inside tempdir.
+        assert_eq!(unsafe { libc::mkfifo(gate_c.as_ptr(), 0o600) }, 0);
+
+        let gated_engine = dir.path().join("gated-engine");
+        crate::test_exec::write_script(
+            &gated_engine,
+            &format!(
+                "#!/bin/sh\n: > '{}'\nIFS= read -r _ < '{}'\necho 'evb-engine 9.9.9'\n",
+                entered.display(),
+                gate.display()
+            ),
+        );
 
         let started = Instant::now();
         let mut sampler = Sampler::default();
-        assert_eq!(sampler.engine_version.known(|| Some(engine.clone())), None);
+        sampler.engine_version.limit = Some(Duration::from_secs(60));
+        // Exercise the production first-call entry on a fresh EngineVersion.
+        assert_eq!(
+            sampler.engine_version.known(|| Some(gated_engine.clone())),
+            None
+        );
         let app = RowDescriptor {
             root_pid: Some(std::process::id()),
             ..row("app", ProcessKind::App, "App", None, None, None).descriptor
         };
-        let snapshot = sampler.sample(vec![app], CacheSummary::default(), &[]);
-        assert!(started.elapsed() < Duration::from_secs(3));
+        let snapshot =
+            sampler.sample_with_jobs(vec![app], Vec::new(), CacheSummary::default(), &[]);
+        // chance-ok: gated engine probe is held at FIFO up to 60 s so returning under 30 s proves sample does not wait
+        assert!(started.elapsed() < Duration::from_secs(30));
         assert!(snapshot.total_memory_bytes > 0);
         assert_eq!(snapshot.engine_version, None);
         let report = format_report(&snapshot, &ReportContext::default(), |bytes| {
@@ -641,10 +799,100 @@ mod tests {
         });
         assert!(report.contains("Engine: unknown"));
 
+        // Require the child to have actually started and reached the held gate.
+        let entered_deadline = Instant::now() + Duration::from_secs(30);
+        while !entered.exists() {
+            assert!(
+                sampler
+                    .engine_version
+                    .answer
+                    .as_ref()
+                    .is_none_or(|a| a.get().is_none()),
+                "gated engine fixture exited before reaching the gate"
+            );
+            assert!(
+                Instant::now() < entered_deadline,
+                "gated engine fixture never started"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            sampler
+                .engine_version
+                .known(|| unreachable!("probe must already be started")),
+            None,
+            "held probe must remain unknown before release"
+        );
+        // Release the FIFO gate without blocking forever if the child exited after `entered`:
+        // open nonblocking, retry ENXIO ("no reader yet") under the deadline, and fail at once
+        // if the probe has already ended.
+        let finish_deadline = Instant::now() + Duration::from_secs(30);
+        let unblock = loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&gate)
+            {
+                Ok(file) => break file,
+                Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
+                    assert!(
+                        sampler
+                            .engine_version
+                            .answer
+                            .as_ref()
+                            .is_none_or(|a| a.get().is_none()),
+                        "gated engine fixture exited before opening the FIFO gate"
+                    );
+                    assert!(
+                        Instant::now() < finish_deadline,
+                        "gated engine fixture never opened the FIFO gate for reading"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("failed to open FIFO gate nonblocking: {error}"),
+            }
+        };
+        drop(unblock);
+        loop {
+            if let Some(version) = sampler
+                .engine_version
+                .known(|| unreachable!("probe must already be started"))
+            {
+                assert_eq!(version, "evb-engine 9.9.9");
+                break;
+            }
+            assert!(
+                sampler
+                    .engine_version
+                    .answer
+                    .as_ref()
+                    .is_none_or(|a| !matches!(a.get(), Some(None))),
+                "released engine fixture exited without reporting its version"
+            );
+            assert!(
+                Instant::now() < finish_deadline,
+                "released engine fixture never reported its version"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let engine = dir.path().join("engine");
+        // Its child keeps the output open after the engine itself is stopped.
+        let receipt = engine.with_extension("started");
+        crate::test_exec::write_script(
+            &engine,
+            "#!/bin/sh\nsleep 60 &\n: > \"$0.started\"\nexec sleep 61\n",
+        );
+
         let started = Instant::now();
-        assert_eq!(probe_engine_version(&engine), None);
-        assert!(started.elapsed() < VERSION_LIMIT + Duration::from_secs(3));
-        let _ = std::fs::remove_dir_all(dir);
+        let error = probe_engine_version_within(&engine, VERSION_LIMIT).unwrap_err();
+        assert!(receipt.exists(), "timeout fixture never started: {error}");
+        assert_eq!(
+            error,
+            format!("{engine:?} timed out after {} s", VERSION_LIMIT.as_secs())
+        );
+        // chance-ok: stuck engine and its pipe-holding child sleep 60 s so returning under VERSION_LIMIT + 30 s proves bounded_command stops the engine and returns without waiting on orphaned pipe readers
+        assert!(started.elapsed() < VERSION_LIMIT + Duration::from_secs(30));
     }
 
     #[test]
@@ -753,9 +1001,28 @@ mod tests {
                     None,
                 ),
             ],
-            total_memory_bytes: 6 * 1024 * 1024,
-            total_cpu_percent: Some(142.9),
-            total_process_count: 3,
+            jobs: vec![UserJobSample {
+                descriptor: UserJobDescriptor {
+                    id: "job:7".into(),
+                    job_id: 7,
+                    target: StopTarget::Engine,
+                    owner: 1,
+                    kind: ProcessKind::OcrJob,
+                    label: "Text recognition".into(),
+                    document_name: Some("SecretTaxReturn.pdf".into()),
+                    has_tab: true,
+                    status: "40 of 500 pages · about 12 min left".into(),
+                    fraction: Some(0.08),
+                    root_pid: None,
+                    can_stop: true,
+                },
+                memory_bytes: Some(4 * 1024 * 1024),
+                cpu_percent: Some(88.5),
+                process_count: 1,
+            }],
+            total_memory_bytes: 10 * 1024 * 1024,
+            total_cpu_percent: Some(231.4),
+            total_process_count: 4,
             caches: CacheSummary {
                 host_total_memory_bytes: Some(16 << 30),
                 host_available_memory_bytes: Some(8 << 30),
@@ -790,6 +1057,17 @@ mod tests {
         assert!(report.contains("Open documents: 1 (42 pages, 987654 B total)"));
         assert!(report.contains("Page reader (Document 1)"));
         assert!(report.contains("OCR (Document 1)"));
+        assert!(report.contains("Text recognition (Document 1)"));
+        assert!(report.contains("40 of 500 pages · about 12 min left"));
         assert!(report.contains("Memory: in the app | CPU: in the app"));
+
+        // `process_rows` includes running user jobs alongside internal rows so the table's
+        // Memory and Processor columns sum directly to the grand totals without double-counting.
+        let table_rows = snap.process_rows("Background job");
+        assert_eq!(table_rows.len(), snap.rows.len() + snap.jobs.len());
+        let sum_mem: u64 = table_rows.iter().filter_map(|r| r.memory_bytes).sum();
+        let sum_cpu: f64 = table_rows.iter().filter_map(|r| r.cpu_percent).sum();
+        assert_eq!(sum_mem, snap.total_memory_bytes);
+        assert!((sum_cpu - snap.total_cpu_percent.unwrap()).abs() < 0.001);
     }
 }
