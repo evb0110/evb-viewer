@@ -57,7 +57,7 @@ impl Rows {
         }
     }
 
-    fn same(self, a: usize, b: usize) -> bool {
+    pub(crate) fn same(self, a: usize, b: usize) -> bool {
         self.index(a) == self.index(b)
     }
 

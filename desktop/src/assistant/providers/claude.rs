@@ -11,7 +11,7 @@
 //! that exposes anything else is refused. Stop is the CLI's interrupt
 //! control request; resume is `--resume` with the session id.
 use super::{Event, Events, Session, Start};
-use crate::assistant::process::{Line, Provider, Spec, receive_before};
+use crate::assistant::process::{Children, Line, Provider, Spec, last_words, receive_before};
 use serde_json::{Value, json};
 use std::{
     sync::{Arc, Mutex, mpsc},
@@ -73,7 +73,7 @@ pub fn args(start: &Start) -> Vec<String> {
     args.push(disallowed_tools().join(","));
     // As the SDK's `claude_code` preset with `append`.
     args.push("--append-system-prompt".into());
-    args.push(super::role_prompt().into());
+    args.push(super::role_argument());
     // Model, effort and Fast mode are fixed for the process, as for the
     // SDK query; a change starts a new process that resumes the session.
     let settings = &start.settings;
@@ -173,6 +173,7 @@ pub fn start(start: Start, events: Events) -> Result<Claude, String> {
             args: args(&start).into_iter().map(Into::into).collect(),
             env,
             cwd: start.cwd,
+            within: Some(start.within),
         },
         lines,
     )
@@ -203,6 +204,28 @@ fn text_blocks(message: &Value) -> String {
         .join("")
 }
 
+/// Whether the CLI ended because the session to resume is not there: its files were removed, or the
+/// instance has another folder now. Older versions say it on stderr only.
+fn session_lost(message: &Value) -> bool {
+    let named = |text: &Value| text.as_str().is_some_and(names_lost_session);
+    message["startup_failure_reason"] == "resume_target_not_found"
+        || message["errors"]
+            .as_array()
+            .is_some_and(|all| all.iter().any(named))
+}
+
+fn names_lost_session(text: &str) -> bool {
+    text.contains("No conversation found with session ID")
+}
+
+fn retry(message: &Value) -> super::Retry {
+    super::Retry {
+        attempt: message["attempt"].as_u64().unwrap_or(1).max(1),
+        max: message["max_retries"].as_u64().unwrap_or(1).max(1),
+        status: message["error_status"].as_u64(),
+    }
+}
+
 fn pump(
     received: mpsc::Receiver<Line>,
     provider: std::sync::Weak<Mutex<Provider>>,
@@ -219,15 +242,17 @@ fn pump(
     };
     let mut checked = false;
     let mut current_message_id: Option<String> = None;
+    let mut retrying = false;
     let reason = loop {
         let line = match received.recv() {
             Ok(Line::Text(line)) => line,
             Ok(Line::Oversized) => break kill("Claude sent an oversized message.".into()),
             Ok(Line::Closed) | Err(_) => {
-                let detail = provider
-                    .upgrade()
-                    .map(|p| p.lock().unwrap().diagnostic())
-                    .unwrap_or_default();
+                let detail = last_words(&provider);
+                if !checked && names_lost_session(&detail) {
+                    let _ = events.send(Event::SessionLost);
+                    return;
+                }
                 break if detail.is_empty() {
                     "Claude exited.".into()
                 } else {
@@ -272,16 +297,30 @@ fn pump(
                     None => continue,
                 }
             }
+            "result"
+                if !checked
+                    && (session_lost(&message) || names_lost_session(&last_words(&provider))) =>
+            {
+                let _ = events.send(Event::SessionLost);
+                return;
+            }
             _ if !checked => {
                 break kill(
                     "Claude replied before reporting its tools; the session was refused.".into(),
                 );
             }
+            "system" if message["subtype"] == "api_retry" => {
+                retrying = true;
+                Event::Retrying(Some(retry(&message)))
+            }
             "stream_event" => {
                 let event = &message["event"];
                 if event["type"] == "message_start" {
                     current_message_id = event["message"]["id"].as_str().map(str::to_owned);
-                    continue;
+                    if !std::mem::take(&mut retrying) {
+                        continue;
+                    }
+                    Event::Retrying(None)
                 } else if event["type"] == "message_stop" {
                     current_message_id = None;
                     continue;
@@ -389,11 +428,16 @@ impl Session for Claude {
         }
         self.state.lock().unwrap().busy = true;
         let message = json!({"type": "user", "message": {"role": "user", "content": content}});
-        self.provider
+        let written = self
+            .provider
             .lock()
             .unwrap()
-            .write_line(&message.to_string())
-            .map_err(|e| format!("Claude stopped reading: {e}"))
+            .write_line(&message.to_string());
+        match written {
+            // The CLI has ended, and its last output says why (`pump`).
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+            other => other.map_err(|e| format!("Claude stopped reading: {e}")),
+        }
     }
 
     fn interrupt(&mut self) -> Result<(), String> {
@@ -436,7 +480,11 @@ impl Drop for Claude {
 /// The models Claude Code reports in its `initialize` control response, as
 /// the SDK's `initializationResult` reads them: no prompt is sent, so no
 /// model turn runs, and no session is written.
-pub fn probe(launch: super::Launch, cwd: &std::path::Path) -> Result<super::Report, String> {
+pub fn probe(
+    launch: super::Launch,
+    cwd: &std::path::Path,
+    within: &Children,
+) -> Result<super::Report, String> {
     refuse_reserved(&launch.launch_args)?;
     let mut args: Vec<std::ffi::OsString> = [
         "--print",
@@ -464,6 +512,7 @@ pub fn probe(launch: super::Launch, cwd: &std::path::Path) -> Result<super::Repo
             args,
             env: launch.env.clone(),
             cwd,
+            within: Some(within),
         },
         lines,
     )
@@ -525,5 +574,22 @@ mod tests {
         ] {
             assert!(refuse_reserved(&[bad.into()]).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_retry_carries_its_count_and_the_http_status() {
+        let read = |status: Value| {
+            retry(
+                &json!({"type": "system", "subtype": "api_retry", "attempt": 2,
+                "max_retries": 10, "retry_delay_ms": 1200, "error_status": status}),
+            )
+        };
+        let expected = |status| super::super::Retry {
+            attempt: 2,
+            max: 10,
+            status,
+        };
+        assert_eq!(read(json!(529)), expected(Some(529)));
+        assert_eq!(read(Value::Null), expected(None));
     }
 }

@@ -2,7 +2,7 @@
 //! original document target, including a menu left open during a save.
 use super::{
     Opened, PilotEdit, Source, Status, Viewer, Zoom,
-    bookmarks::BookmarkIdentity,
+    bookmarks::RowTarget,
     context_menu::{BookmarkChoice, CanvasChoice},
     export::annotations::TakeOut,
     pages::Targets,
@@ -19,7 +19,7 @@ use crate::{
     },
     ui,
     workspace::{
-        close::{Changes, Confirmations, Decision, Scope},
+        close::{Changes, Confirmations, Decision, Job, Scope},
         session,
     },
 };
@@ -32,6 +32,7 @@ use std::path::PathBuf;
 
 #[cfg(test)]
 mod a11y_tests;
+mod agent_save;
 mod combine;
 mod crop;
 mod equalize;
@@ -46,6 +47,7 @@ mod status_bar;
 mod stop_ocr;
 mod task_manager_page;
 mod view;
+pub(crate) use agent_save::AgentSaveAnswer;
 pub(super) use stop_ocr::AfterOcr;
 
 /// Stable's Annotate dropdown, also reachable through More when the toolbar folds.
@@ -92,7 +94,7 @@ pub(super) enum Choice {
     /// A canvas point context-menu action captured at right-click / Shift+F10 time (C3).
     Canvas(CanvasChoice),
     /// An outline (bookmark) context-menu action captured at right-click / Shift+F10 time (C3).
-    Bookmark(BookmarkIdentity, BookmarkChoice),
+    Bookmark(RowTarget, BookmarkChoice),
     SelectAllPages,
     InvertPageSelection,
     /// Copy or save the annotations the list shows.
@@ -161,6 +163,8 @@ enum Panel {
     Password(protected::PasswordDialog),
     /// M18: a Save of a protected PDF writes it without the protection.
     Unprotected(protected::UnprotectedDialog),
+    /// The Assistant wants to save over the file without pages it removed.
+    AgentSave(agent_save::AgentSaveDialog),
     /// A14 (M18): Optimize PDF.
     Optimize(Box<optimize::OptimizeDialog>),
     /// Searchable "More tools" directory sheet (`CompactTaskMenu.vue`).
@@ -275,6 +279,17 @@ pub(super) struct Controls {
 }
 
 impl Controls {
+    /// After a copy of the words under a mark: a warning if words may be missing, else none.
+    pub(super) fn say_marked_words_copied(&mut self, partial: bool) {
+        self.copy_notice =
+            partial.then_some((NoticeText::Key("annotations.partlyReadMarks"), None));
+    }
+
+    #[cfg(test)]
+    pub(super) fn copy_notice_key(&self) -> Option<&'static str> {
+        self.copy_notice.as_ref().map(|(notice, _)| notice.key())
+    }
+
     #[cfg(test)]
     pub(super) fn recent_query(&self, cx: &App) -> String {
         let (search, _) = self.recent_search.as_ref().unwrap();
@@ -351,9 +366,11 @@ impl Controls {
             Panel::Crop(_) => "crop",
             Panel::Equalize(_) => "equalize",
             Panel::Output(_) => "output",
+            Panel::Unprotected(_) => "unprotected",
             Panel::Optimize(_) => "optimize",
             Panel::MoreTools(_) => "more-tools",
             Panel::ConfirmClose { .. } => "confirm-close",
+            Panel::AgentSave(_) => "assistant-save",
             Panel::StopOcr(_) => "stop-ocr",
             _ => "other",
         })
@@ -432,7 +449,6 @@ impl Controls {
     }
 
     /// The first open menu row matching `predicate`, as a click on it would choose it.
-    #[cfg(test)]
     pub(super) fn menu_choice_matching(
         &self,
         predicate: impl Fn(&Choice) -> bool,
@@ -498,6 +514,7 @@ impl Viewer {
             || self.exporting()
             || self.converting()
             || self.combine_running()
+            || self.optimize_job().is_some()
             || matches!(self.capture, super::capture::Capture::Copying)
             || self.review_applying()
             || (self
@@ -664,7 +681,7 @@ impl Viewer {
 
     pub(super) fn copy_selection(&mut self, form: CopyForm, cx: &mut Context<Self>) {
         use crate::selection::{
-            copy::{collapse_paragraphs as collapse, copy_pdf_file},
+            copy::{TextSource, collapse_paragraphs as collapse, copy_file},
             layer::CopyPlan,
         };
         let collapse_paragraphs = form != CopyForm::Lines;
@@ -716,13 +733,14 @@ impl Viewer {
                 cx.notify();
             }
             CopyPlan::Portioned(request) => {
-                let target = if matches!(document.source, Source::Pdf(_)) {
-                    self.shared()
-                        .map(|_| (document.grant.clone(), document.revision.to_string()))
-                } else {
-                    None
+                let (grant, revision) = (document.grant.clone(), document.revision.to_string());
+                let source = match &document.source {
+                    Source::Pdf(_) => self.shared().map(|_| TextSource::pdf(grant, revision)),
+                    Source::Djvu(view) => {
+                        Some(TextSource::djvu(grant, revision, view.components.clone()))
+                    }
                 };
-                let Some((grant, revision)) = target else {
+                let Some(source) = source else {
                     self.controls.copy_notice =
                         Some((NoticeText::Key("errors.copy.notLoaded"), None));
                     cx.notify();
@@ -733,9 +751,7 @@ impl Viewer {
                 self.controls.copy_task = Some(cx.spawn(async move |this, cx| {
                     let result = cx
                         .background_executor()
-                        .spawn(async move {
-                            copy_pdf_file(grant, revision, &request, collapse_paragraphs)
-                        })
+                        .spawn(async move { copy_file(source, &request, collapse_paragraphs) })
                         .await;
                     let _ = this.update(cx, |viewer, cx| {
                         viewer.controls.copy_task = None;
@@ -898,6 +914,7 @@ impl Viewer {
             editable: !kept && self.editable(),
             can_annotate: !kept && self.can_annotate(),
             has_selection: document.is_some_and(|doc| doc.text.has_selection()),
+            can_step_match: self.can_step_match(cx),
             has_path: !kept && self.saved_path(cx).is_some(),
             annotation: self.editor.selected().is_some(),
             tool: self.editor.tool.map(super::editor::Tool::action),
@@ -985,8 +1002,7 @@ impl Viewer {
         self.busy_loading.force_elapsed_for_test(elapsed);
     }
 
-    /// Whether this view may close now. `survives`: another view keeps its document. Otherwise unsaved
-    /// work asks first, and the answer comes back as a `TabEvent`.
+    /// Whether the file has a whiteboard's name and place: its tools and controls follow that.
     pub(super) fn is_whiteboard(&self, cx: &App) -> bool {
         if let Some(shared) = self.shared() {
             return crate::whiteboard::is_whiteboard_path(&shared.read(cx).destination());
@@ -996,6 +1012,16 @@ impl Viewer {
             .is_some_and(|doc| crate::whiteboard::is_whiteboard_path(&doc.grant.path))
     }
 
+    /// Asked at each close, so a Save As decides it anew.
+    fn is_managed_board(&self, cx: &App) -> bool {
+        self.shared().is_some_and(|shared| {
+            let shared = shared.read(cx);
+            crate::whiteboard::is_managed(&shared.destination(), &session::whiteboard_root(cx))
+        })
+    }
+
+    /// Whether this view may close now. `survives`: another view keeps its document. Otherwise unsaved
+    /// work asks first, and the answer comes back as a `TabEvent`.
     pub fn may_close(
         &mut self,
         scope: Scope,
@@ -1036,34 +1062,42 @@ impl Viewer {
             self.dismiss(window, cx);
         }
         let changes = Changes {
+            scan: self.shared().filter(|_| !survives).and_then(|shared| {
+                let document = shared.read(cx);
+                document
+                    .scan
+                    .not_stored
+                    .map(|_| (document.key, document.scan.prefs_dirty))
+            }),
             document: self.shared().and_then(|shared| {
                 let shared = shared.read(cx);
                 let edits = shared.edits.as_ref()?;
-                (!survives && edits.dirty() && !shared.leaves_waiting())
+                // The next start brings back what was read back from the disk, still unsaved.
+                let kept = scope == Scope::UpdateRestart && shared.unsaved_work_proven();
+                (!survives && !kept && edits.dirty() && !shared.leaves_waiting())
                     .then_some((shared.key, edits.generation()))
             }),
             note: self
                 .unsaved_note_draft(cx)
                 .map(|note| (self.tab.id.clone(), note)),
             jobs: self
-                .shared()
-                .filter(|_| !survives)
-                .map(|shared| shared.read(cx).running_jobs())
-                .unwrap_or_default()
+                .running_jobs(survives, cx)
                 .into_iter()
                 .map(|(job, _)| job)
+                .chain(session::stopped_extractions(scope, cx))
                 .collect(),
         };
         if answers.covers(&changes) {
             return Decision::Ready;
         }
-        // ED-34 (C9), R02.3: a whiteboard saves on close without prompting.
+        // ED-34 (C9), R02.3, A36.01: a whiteboard the app manages saves on close without prompting.
         // Keep the caller's pending close state (`Session.quitting`,
         // `Session.closing`, `Session.restarting`) alive while the save runs, so
         // `settle_close` finishes the close or cancels cleanly. If `save_guarded`
         // refused synchronously, `controls.closing` is already cleared -> `Blocked`.
-        if self.is_whiteboard(cx)
+        if self.is_managed_board(cx)
             && changes.document.is_some()
+            && changes.scan.is_none()
             && changes.note.is_none()
             && changes.jobs.is_empty()
         {
@@ -1090,6 +1124,22 @@ impl Viewer {
         Decision::Prompted
     }
 
+    /// The long jobs that closing this view would stop, and the pages each has done of how many
+    /// once it counts them. A document's own jobs go on while another view `survives`.
+    pub(super) fn running_jobs(&self, survives: bool, cx: &App) -> Vec<(Job, Option<(u32, u32)>)> {
+        let document = self
+            .shared()
+            .filter(|_| !survives)
+            .map(|shared| shared.read(cx).running_jobs());
+        document
+            .into_iter()
+            .flatten()
+            .chain(self.export_job())
+            .chain(self.optimize_job().map(|job| (job, None)))
+            .chain(self.combine_job().map(|job| (job, None)))
+            .collect()
+    }
+
     /// Whether the open dialog keeps its view open: it has work running, or it is itself the
     /// question of another close. Any other dialog closes with its view.
     fn dialog_holds_close(&self, cx: &App) -> bool {
@@ -1097,21 +1147,20 @@ impl Viewer {
             return false;
         };
         self.controls.closing.is_some()
-            || self.exporting()
             || match &dialog.panel {
                 Panel::ConfirmClose { .. } => true,
                 Panel::Updates { .. } => update::held(cx),
-                Panel::Ocr(_) => self
-                    .shared()
-                    .is_some_and(|shared| shared.read(cx).ocr.active()),
                 Panel::Equalize(equalize) => equalize.is_running(),
                 Panel::Optimize(optimize) => optimize.working(),
                 Panel::Password(password) => password.checking,
-                Panel::ClearRecent
+                // A run goes on without its dialog, and the question of the close names it.
+                Panel::Ocr(_)
+                | Panel::ClearRecent
                 | Panel::Crop(_)
                 | Panel::Output(_)
                 | Panel::PrintConfirm { .. }
                 | Panel::Unprotected(_)
+                | Panel::AgentSave(_)
                 | Panel::StopOcr(_)
                 | Panel::MoreTools(_) => false,
             }
@@ -1203,7 +1252,12 @@ impl Viewer {
             update::DialogAction::Command(command) => {
                 if matches!(
                     command,
-                    update::Command::Defer | update::Command::Download | update::Command::Install
+                    update::Command::Defer
+                        | update::Command::Download
+                        | update::Command::DownloadForMe
+                        | update::Command::DownloadForAdministrator
+                        | update::Command::DownloadPage
+                        | update::Command::Install
                 ) {
                     // Dismiss on `self` before calling `update::perform`, because
                     // `session::close_updates_dialog` cannot re-entrantly borrow
@@ -1835,7 +1889,7 @@ impl Viewer {
     }
 
     /// Opens the anchored zoom popover with presets and inline custom zoom input.
-    pub(super) fn open_zoom_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_zoom_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.document.is_none()
             || shell::fullscreen(window)
             || self.controls.settings_page.is_some()
@@ -1915,6 +1969,13 @@ impl Viewer {
     /// values keep the previous value; open notes/labels keep their own lifecycle.
     pub(crate) fn commit_inline_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_inline_editors_except(false, window, cx);
+    }
+
+    /// Applies what every inline editor shows before the system ends the app, even the part of a bookmark title
+    /// an input method still composes: nobody can finish it.
+    pub(crate) fn keep_typed_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_rename(window, cx);
+        self.commit_inline_editors(window, cx);
     }
 
     /// Whether a field that changes the document holds a value `commit_inline_editors` would apply.
@@ -2106,6 +2167,7 @@ impl Viewer {
             Panel::Output(dialog) => ("output", dialog.ids()),
             Panel::Password(_) => ("password", self.password_rows(cx)),
             Panel::Unprotected(_) => ("unprotected", self.unprotected_rows()),
+            Panel::AgentSave(_) => ("assistant-save", vec!["cancel".into(), "save".into()]),
             Panel::Optimize(_) => ("optimize", self.optimize_rows()),
             Panel::MoreTools(sheet) => ("more-tools", sheet.row_ids()),
             Panel::ConfirmClose { .. } => ("confirm-close", Vec::new()),
@@ -2324,12 +2386,8 @@ impl Viewer {
         if !self.accepts_input() || !update::accepting(cx) {
             return;
         }
-        let targets = match page {
-            Some(page) => self.page_targets_at(page),
-            None => self.page_targets(),
-        };
         let focus = self.focus_state(window, cx);
-        let entries = self.page_menu_entries(targets, focus, cx);
+        let entries = self.page_menu_rows(page, focus, cx);
         let label = text(cx, "contextMenu.pageMenu");
         self.open_menu(
             label,
@@ -2339,6 +2397,31 @@ impl Viewer {
             window,
             cx,
         );
+    }
+
+    fn page_menu_rows(
+        &self,
+        page: Option<usize>,
+        focus: Focus,
+        cx: &App,
+    ) -> Vec<ui::MenuEntry<Choice>> {
+        let targets = match page {
+            Some(page) => self.page_targets_at(page),
+            None => self.page_targets(),
+        };
+        let mut entries = self.page_menu_entries(targets, focus, cx);
+        if page.is_some() && !focus.pdf && !entries.is_empty() {
+            // A DjVu page has no menu of its own when no text is selected.
+            let copy = ui::MenuItem::new(
+                Choice::Canvas(CanvasChoice::CopySelection),
+                text(cx, "contextMenu.copyTextToClipboard"),
+            )
+            .shortcut(Action::Copy.hint())
+            .disabled(true);
+            entries.insert(0, ui::MenuEntry::Separator);
+            entries.insert(0, copy.into());
+        }
+        entries
     }
 
     pub(super) fn dispatch(
@@ -2365,8 +2448,8 @@ impl Viewer {
     ) {
         use Action::*;
         use Command::*;
-        let receipt = if action == Reader(SaveAs) {
-            self.editor.pending_agent_save_as.take()
+        let receipt = if matches!(action, Reader(SaveAs) | RepairAndSave) {
+            self.editor.pending_agent_save.take()
         } else {
             None
         };
@@ -2415,7 +2498,7 @@ impl Viewer {
             // The action keeps its original target. Recheck availability on
             // completion, before recording or running it.
             self.after_note(window, cx, move |viewer, window, cx| {
-                viewer.editor.pending_agent_save_as = receipt;
+                viewer.editor.pending_agent_save = receipt;
                 viewer.dispatch_on(action, source, target, pages, window, cx);
             });
             return;
@@ -2531,15 +2614,9 @@ impl Viewer {
                 } else if self.focus.is_focused(window)
                     && !self.select_all_annotations(cx)
                     && let Some(document) = &mut self.document
+                    && document.text.select_all_document(document.pages.len())
                 {
-                    let selected = if matches!(document.source, Source::Pdf(_)) {
-                        document.text.select_all_document(document.pages.len())
-                    } else {
-                        document.text.select_all()
-                    };
-                    if selected {
-                        self.input("select-all", json!({}));
-                    }
+                    self.input("select-all", json!({}));
                 }
             }
             Find => self.focus_search(window, cx),
@@ -2585,15 +2662,18 @@ impl Viewer {
             PasteImage => {
                 self.paste_image(cx);
             }
-            Reader(Undo | Redo) => self.history(action == Reader(Redo), cx),
+            Reader(Undo | Redo) => {
+                // The Assistant's step does not take the reader away from the page.
+                self.step_history(action == Reader(Redo), source != Origin::Agent, None, cx)
+            }
             Reader(Save) => self.keep_note_open_then(window, cx, |viewer, window, cx| {
                 viewer.save_guarded(protected::Saving::Save, window, cx);
             }),
             Reader(SaveAs) => self.keep_note_open_then(window, cx, move |viewer, window, cx| {
                 viewer.save_guarded_with_receipt(protected::Saving::SaveAs, receipt, window, cx);
             }),
-            RepairAndSave => self.keep_note_open_then(window, cx, |viewer, window, cx| {
-                viewer.save_guarded(protected::Saving::Repair, window, cx);
+            RepairAndSave => self.keep_note_open_then(window, cx, move |viewer, window, cx| {
+                viewer.save_guarded_with_receipt(protected::Saving::Repair, receipt, window, cx);
             }),
             Edit => {
                 if !focus.sidebar {
@@ -2680,13 +2760,13 @@ impl Viewer {
             RotatePagesClockwise | RotatePagesCounterclockwise => {
                 let targets = pages.unwrap_or_else(|| self.selected_page_targets());
                 if !targets.pages.is_empty() {
-                    self.rotate_pages(action == RotatePagesClockwise, targets, cx);
+                    self.rotate_pages(action == RotatePagesClockwise, targets, None, cx);
                 }
             }
             DeletePages => {
                 let targets = pages.unwrap_or_else(|| self.selected_page_targets());
                 if !targets.pages.is_empty() {
-                    self.delete_pages(targets, cx);
+                    self.delete_pages(targets, None, cx);
                 }
             }
             ExtractPages => {
@@ -2709,6 +2789,7 @@ impl Viewer {
                     self.pages().len() as u32,
                     false,
                     self.shown_generation(),
+                    None,
                     cx,
                 ),
             },
@@ -2770,7 +2851,7 @@ impl Viewer {
         cx.notify();
     }
 
-    fn activate_row(
+    pub(super) fn activate_row(
         &mut self,
         index: usize,
         delta: isize,
@@ -2794,6 +2875,7 @@ impl Viewer {
             Panel::Equalize(_) => return,
             Panel::Password(_) => return self.password_row(index, window, cx),
             Panel::Unprotected(_) => return self.unprotected_row(index, window, cx),
+            Panel::AgentSave(_) => return self.agent_save_row(index, window, cx),
             Panel::StopOcr(_) if index == 1 => return self.stop_ocr_and_go_on(window, cx),
             Panel::StopOcr(_) => return self.dismiss(window, cx),
             Panel::Optimize(_) => return self.optimize_row(index, window, cx),
@@ -2804,8 +2886,8 @@ impl Viewer {
                 changes,
             } => {
                 let current = self.next_document == *target;
-                // The question about jobs alone has nothing to save: Keep running, or Close.
-                let close = if changes.only_jobs() { 1 } else { 2 };
+                // When there is nothing to save, the second button closes the tab.
+                let close = if changes.without_save() { 1 } else { 2 };
                 if index == 1 && close != 1 && current {
                     // Save, then close: commit any open note draft first, then save before closing.
                     let (scope, changes) = (*scope, changes.clone());
@@ -2864,9 +2946,9 @@ impl Viewer {
         if let Some(dialog) = &mut self.controls.dialog {
             let len = match &dialog.panel {
                 Panel::Updates { .. } => return self.updates_key(event, window, cx),
-                Panel::ClearRecent | Panel::StopOcr(_) => 2,
+                Panel::ClearRecent | Panel::AgentSave(_) | Panel::StopOcr(_) => 2,
                 Panel::PrintConfirm { .. } => return self.print_confirm_key(event, window, cx),
-                Panel::ConfirmClose { changes, .. } if changes.only_jobs() => 2,
+                Panel::ConfirmClose { changes, .. } if changes.without_save() => 2,
                 Panel::ConfirmClose { .. } => 3,
                 Panel::Crop(_) => return self.crop_key(event, window, cx),
                 Panel::Equalize(_) => {
@@ -2898,7 +2980,7 @@ impl Viewer {
                 }
                 Panel::Output(_) => return self.output_key(event, window, cx),
                 Panel::Password(_) => return self.password_key(event, window, cx),
-                Panel::Unprotected(_) => 4,
+                Panel::Unprotected(notice) => notice.len(),
                 Panel::Optimize(_) => return self.optimize_key(event, window, cx),
                 Panel::MoreTools(_) => return self.more_tools_key(event, window, cx),
                 Panel::Ocr(_) => unreachable!("handled above"),
@@ -3178,6 +3260,18 @@ fn menu_rows(
                                 } else {
                                     "Ctrl+M"
                                 }
+                            } else if action.as_any().is::<shell::commands::Guide>()
+                                && !cfg!(target_os = "macos")
+                            {
+                                "F1"
+                            } else if action.as_any().is::<crate::field::NextMatch>() {
+                                "F3"
+                            } else if action.as_any().is::<crate::field::PreviousMatch>() {
+                                if cfg!(target_os = "macos") {
+                                    "⇧F3"
+                                } else {
+                                    "Shift+F3"
+                                }
                             } else {
                                 ""
                             };
@@ -3236,6 +3330,94 @@ fn portioned_copy_reports_failure_even_if_tiles_change(cx: &mut gpui::TestAppCon
     });
     cx.run_until_parked();
     cx.read(|cx| assert!(view.read(cx).controls.copy_notice.is_some()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn the_text_of_a_djvu_is_copied_from_its_page_menu(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = super::tab::tests::editable_tab("copy-djvu", cx);
+    let at = |viewer: &Viewer, x: f64, y: f64| {
+        // From the page's top left, in its own pixels.
+        let place = viewer.document.as_ref().unwrap().text.placement(1).unwrap();
+        let [a, _, _, d, e, f] = place.matrix;
+        gpui::point(
+            gpui::px((a * x + e) as f32),
+            gpui::px((d * (1600. - y) + f) as f32),
+        )
+    };
+    view.update_in(cx, |viewer, _, cx| viewer.become_djvu_for_test(cx));
+    cx.run_until_parked();
+    view.update_in(cx, |viewer, window, cx| {
+        // A page without text: the pointer stays plain and Copy is there, but off.
+        let text = &mut viewer.document.as_mut().unwrap().text;
+        text.answer_djvu_for_test(
+            1,
+            json!({"text": "", "pageWidth": 1200, "pageHeight": 1600, "zones": []}),
+        );
+        let blank = at(viewer, 150., 120.);
+        let text = &viewer.document.as_ref().unwrap().text;
+        assert_eq!(text.cursor(blank), gpui::CursorStyle::Arrow);
+        let focus = viewer.focus_state(window, cx);
+        let copy = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .text("contextMenu.copyTextToClipboard")
+            .to_owned();
+        let rows = viewer.page_menu_rows(Some(1), focus, cx);
+        assert!(
+            matches!(&rows[0], ui::MenuEntry::Item(row) if row.label.as_ref() == copy.as_str())
+        );
+        viewer.canvas_context_menu(blank, window, cx);
+        assert!(viewer.controls.menu_open(cx));
+        assert!(!viewer.controls.choices(cx).contains(&"copy-selection"));
+
+        let word = |line: u32, text: &str, x: u32, y: u32| {
+            json!({"type": "word", "lineId": line, "text": text,
+                "xmin": x, "ymin": y, "xmax": x + 100, "ymax": y + 40})
+        };
+        let text = &mut viewer.document.as_mut().unwrap().text;
+        text.answer_djvu_for_test(
+            1,
+            json!({"text": "Good\nmorning", "pageWidth": 1200, "pageHeight": 1600,
+                "zones": [word(0, "Good", 100, 1460), word(1, "morning", 100, 1400)]}),
+        );
+        let (first, last) = (at(viewer, 110., 120.), at(viewer, 190., 180.));
+        let text = &mut viewer.document.as_mut().unwrap().text;
+        assert_eq!(text.cursor(first), gpui::CursorStyle::IBeam);
+        text.begin(first, 1);
+        text.extend(last);
+        text.end();
+        viewer.canvas_context_menu(first, window, cx);
+        assert_eq!(
+            viewer.controls.choices(cx),
+            [
+                "copy-selection",
+                "copy-selection-paragraphs",
+                "copy-selection-with-page"
+            ]
+        );
+    });
+    for (choice, expected) in [
+        (CanvasChoice::CopySelection, "Good\nmorning"),
+        (CanvasChoice::CopySelectionParagraphs, "Good morning"),
+        (CanvasChoice::CopySelectionWithPage, "Good morning (p. 1)"),
+    ] {
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.run_canvas_choice(choice, window, cx);
+        });
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some(expected));
+    }
+    // Select All takes the page's text.
+    view.update_in(cx, |viewer, window, cx| {
+        viewer.document.as_mut().unwrap().text.clear();
+        viewer.focus.focus(window, cx);
+        let document = viewer.document.as_ref().map(|document| document.id);
+        viewer.dispatch(Action::SelectAll, Origin::Keyboard, document, window, cx);
+        assert_eq!(viewer.selected_text_for_test(), "Good\nmorning");
+    });
     std::fs::remove_dir_all(dir).unwrap();
 }
 

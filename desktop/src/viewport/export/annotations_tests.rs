@@ -20,8 +20,15 @@ fn at(id: &str, page: u32, left: f64, top: f64) -> TakenOut {
     }
 }
 
+fn passage(text: &str, complete: bool) -> Passage {
+    Passage {
+        text: text.into(),
+        complete,
+    }
+}
+
 fn found(words: &[(&str, &str)]) -> Marked {
-    let entry = |(id, words): &(&str, &str)| (id.to_string(), Some(words.to_string()));
+    let entry = |(id, words): &(&str, &str)| (id.to_string(), Some(passage(words, true)));
     words.iter().map(entry).collect()
 }
 
@@ -278,5 +285,160 @@ fn the_button_waits_for_an_annotation_that_says_something(cx: &mut gpui::TestApp
     });
     press("icon-button:notes-take-out", cx);
     cx.update(|_, cx| assert!(!view.read(cx).controls.menu_open(cx)));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn marks_on_a_partly_readable_page_say_that_words_may_be_missing(cx: &mut gpui::TestAppContext) {
+    use crate::viewport::agent::Run;
+    let (dir, view, cx) = editable_tab("partial-marked-words", cx);
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            // The second mark stands on nothing that could be read.
+            let marks = vec![mark("bare", "", 0.18), mark("nothing", "", 0.7)];
+            edits.import(marks, "rev-1").unwrap();
+            viewer.commit_edits(edits, cx);
+            viewer.document.as_mut().unwrap().text =
+                crate::selection::tests::page_with_unreadable_text();
+            viewer.toggle_sidebar(window, cx);
+            viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            let run = viewer.agent_action(
+                "annotation.list",
+                &serde_json::Map::new(),
+                false,
+                window,
+                cx,
+            );
+            let Ok(Run::Done(reply)) = run else {
+                panic!("the page is on the screen");
+            };
+            assert_eq!(reply["previewTextComplete"], false);
+            let items = reply["annotations"].as_array().unwrap();
+            assert_eq!(items.len(), 2);
+            for item in items {
+                let words = if item["id"] == "bare" { "😀" } else { "" };
+                assert_eq!(item["previewText"], words);
+                assert_eq!(item["previewTextComplete"], false);
+            }
+            let copied = viewer.annotation_copy_text(&mark("bare", "", 0.18));
+            assert_eq!(copied, ("😀".to_owned(), true));
+            viewer.controls.say_marked_words_copied(copied.1);
+            assert_eq!(
+                viewer.controls.copy_notice_key(),
+                Some("annotations.partlyReadMarks")
+            );
+            viewer.take_out_annotations(TakeOut::Copy, cx);
+            let toast = viewer.export_toast("t", &cx.entity(), cx).unwrap();
+            let warning = "Some text under the marks could not be read, so words may be missing.";
+            assert_eq!(toast.description.as_deref(), Some(warning));
+        })
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn the_assistant_and_the_copy_of_a_mark_get_the_marked_words(cx: &mut gpui::TestAppContext) {
+    use crate::viewport::agent::Run;
+    let (dir, view, cx) = editable_tab("assistant-marked-words", cx);
+    cx.executor().allow_parking();
+    let words = |reply: &serde_json::Value, key: &str| {
+        let mut words: Vec<_> = reply[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                (
+                    item["id"].as_str().unwrap().to_owned(),
+                    item["previewText"].as_str().map(str::to_owned),
+                )
+            })
+            .collect();
+        words.sort();
+        words
+    };
+    let row = |id: &str, words: Option<&str>| (id.to_owned(), words.map(str::to_owned));
+    let mut wait = cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            show_two_highlights(viewer, window, cx);
+            let input = serde_json::Map::new();
+            let mut list = |viewer: &mut Viewer, action: &str, cx: &mut Context<Viewer>| {
+                viewer
+                    .agent_action(action, &input, false, window, cx)
+                    .unwrap()
+            };
+            let Run::Done(reply) = list(viewer, "annotation.list", cx) else {
+                panic!("the page is on the screen");
+            };
+            let both = [row("bare", Some("😀")), row("noted", Some("A😀"))];
+            assert_eq!(words(&reply, "annotations"), both);
+            assert_eq!(reply["previewTextComplete"], true);
+            let Run::Done(reply) = list(viewer, "annotation.list_notes", cx) else {
+                panic!("the page is on the screen");
+            };
+            assert_eq!(words(&reply, "notes"), [row("noted", Some("A😀"))]);
+
+            let copy = |viewer: &Viewer, id: &str, note: &str| {
+                viewer.annotation_copy_text(&mark(id, note, 0.18))
+            };
+            // The page's menu copies the note, or the words of a mark without one.
+            assert_eq!(copy(viewer, "noted", "Check"), ("Check".into(), false));
+            assert_eq!(copy(viewer, "bare", ""), ("😀".into(), false));
+
+            // A page away from the screen that cannot be read.
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            let mut far = mark("far away", "", 0.15);
+            far.page_index = 1;
+            edits
+                .import(vec![mark("bare", "", 0.18), far], "rev-1")
+                .unwrap();
+            viewer.commit_edits(edits, cx);
+            let Run::Wait(wait) = list(viewer, "annotation.list", cx) else {
+                panic!("the other page must be read first");
+            };
+            wait
+        })
+    });
+    cx.run_until_parked();
+    let reply = cx.update(|_, cx| (wait.poll)(cx)).unwrap().unwrap();
+    let list = words(&reply, "annotations");
+    assert!(list.contains(&row("bare", Some("😀"))), "{list:?}");
+    assert!(list.contains(&row("far away", None)), "{list:?}");
+    assert_eq!(reply["previewTextComplete"], false);
+    assert_eq!(reply["previewTextError"], json!(null));
+
+    // Another program replaces the file. The words from the screen stay, and the answers say why
+    // the others are missing.
+    std::fs::write(dir.join("sample.pdf"), b"%PDF-1.4 another book").unwrap();
+    let mut wait = cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let input = serde_json::Map::new();
+            let run = viewer.agent_action("annotation.list", &input, false, window, cx);
+            let Ok(Run::Wait(wait)) = run else {
+                panic!("the other page is still unread");
+            };
+            wait
+        })
+    });
+    cx.run_until_parked();
+    let reply = cx.update(|_, cx| (wait.poll)(cx)).unwrap().unwrap();
+    let list = words(&reply, "annotations");
+    assert!(list.contains(&row("bare", Some("😀"))), "{list:?}");
+    assert!(list.contains(&row("far away", None)), "{list:?}");
+    assert_eq!(reply["previewTextComplete"], false);
+    let error = reply["previewTextError"].as_str().unwrap();
+    assert!(error.starts_with("The file changed"), "{error}");
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.take_out_annotations(TakeOut::Copy, cx)
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let outcome = view.read(cx).export.outcome.as_ref().unwrap();
+        let warning = "The file changed while the marked text was being read. Open it again.";
+        assert_eq!(outcome.description.as_deref(), Some(warning));
+        assert!(outcome.warn);
+    });
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -16,7 +16,10 @@
 //!   three. The verdict is decided when the process starts, before any UI,
 //!   so a recovery path can act even when the new UI never comes up.
 //!
-//! One [`HealthStore`] per process owns both files and serializes every
+//! A third, `update-feed-silence.json`, says since when the update feed of this
+//! app has given no answer while the website itself did. It exists only then.
+//!
+//! One [`HealthStore`] per process owns these files and serializes every
 //! read-modify-write. The application's single-instance lock keeps other
 //! processes out; this module takes no cross-process lock. Each write goes to
 //! a sibling temporary file that is synced and then renamed over the record,
@@ -47,6 +50,9 @@ pub const CANDIDATE_RECORD_FILE: &str = "update-candidate-health.json";
 /// pending version. Also the number of failed candidate starts that make the
 /// candidate fail.
 pub const STARTUP_FAILURE_THRESHOLD: u32 = 3;
+pub const FEED_SILENCE_FILE: &str = "update-feed-silence.json";
+/// How long the move to EVB Viewer waits for an answer about a newer Next.
+pub const FEED_SILENCE_LIMIT_MS: i64 = 14 * 24 * 60 * 60 * 1000;
 /// `UPDATE_SUPPRESSION_TTL_MS`.
 pub const SUPPRESSION_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// `MAC_SHIPIT_INSTALL_GRACE_MS`: how long after the install request a start
@@ -335,6 +341,11 @@ impl Error for HealthError {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+struct FeedSilence {
+    since: i64,
+}
+
 type Clock = Box<dyn Fn() -> i64 + Send + Sync>;
 
 enum Stored<T> {
@@ -384,19 +395,24 @@ impl HealthStore {
     /// Writes the legacy marker. Call only after the session and every
     /// unsettled write are preserved, immediately before handing off to the
     /// verified installer. A held or cancelled quit never gets here. On error
-    /// do not install. A marker for the same version keeps its history.
+    /// do not install. A marker for the same version keeps its failed starts, but
+    /// the installer that runs now is the one of this request.
     pub fn commit_install(&self, pending_version: &str) -> Result<InstallCommit, HealthError> {
         let _guard = self.guard();
-        if self
+        let created_at = (self.clock)() as f64;
+        if let Some(marker) = self
             .read_legacy()
-            .is_some_and(|marker| marker.pending_version == pending_version)
+            .filter(|marker| marker.pending_version == pending_version)
         {
+            self.write_legacy(&LegacyMarker {
+                install_requested_at: created_at,
+                ..marker
+            })?;
             return Ok(InstallCommit {
                 pending_version: pending_version.to_owned(),
                 created_at: None,
             });
         }
-        let created_at = (self.clock)() as f64;
         let marker = LegacyMarker {
             pending_version: pending_version.to_owned(),
             install_requested_at: created_at,
@@ -429,12 +445,25 @@ impl HealthStore {
         Ok(true)
     }
 
-    /// The installer reported that it installed nothing because the release was
-    /// replaced. Removes its request so that this start is not counted as a
-    /// failed update. Call before [`Self::record_startup`].
-    pub fn withdraw_install(&self) -> Result<(), HealthError> {
+    /// The install that was asked for last and that no start has settled yet.
+    pub fn requested_install(&self) -> Option<LegacyMarker> {
         let _guard = self.guard();
-        self.remove(&self.legacy_marker_path())
+        self.read_legacy()
+    }
+
+    /// The installer reported that it did not install `version`, for a reason
+    /// that says nothing about it. Removes the request so that this start is not
+    /// counted as a failed update. A request for another version stays. Call
+    /// before [`Self::record_startup`].
+    pub fn withdraw_install(&self, version: &str) -> Result<(), HealthError> {
+        let _guard = self.guard();
+        if self
+            .read_legacy()
+            .is_some_and(|marker| same_version(&marker.pending_version, version))
+        {
+            self.remove(&self.legacy_marker_path())?;
+        }
+        Ok(())
     }
 
     /// Removes a marker for a version older than the running one, which was
@@ -467,17 +496,16 @@ impl HealthStore {
         installer_running: impl FnOnce() -> bool,
     ) -> Option<PendingHandoff> {
         let _guard = self.guard();
-        let marker = self.read_legacy()?;
+        let mut marker = self.read_legacy()?;
         let pending = normalize_version(&marker.pending_version);
         if pending.is_empty() || pending == normalize_version(current_version) {
             return None;
         }
-        let elapsed_ms = (self.clock)() as f64 - marker.install_requested_at;
-        if !elapsed_ms.is_finite()
-            || elapsed_ms < 0.0
-            || elapsed_ms >= grace_ms as f64
-            || !installer_running()
-        {
+        let now = (self.clock)() as f64;
+        // Not written, it is tried again at the next use.
+        let _ = self.settle_request_time(&mut marker, now);
+        let elapsed_ms = now - marker.install_requested_at;
+        if !elapsed_ms.is_finite() || elapsed_ms >= grace_ms as f64 || !installer_running() {
             return None;
         }
         Some(PendingHandoff {
@@ -646,7 +674,7 @@ impl HealthStore {
     /// the offered version exactly.
     pub fn suppressed_version(&self, current_version: &str) -> Result<Option<String>, HealthError> {
         let _guard = self.guard();
-        let Some(marker) = self.read_legacy() else {
+        let Some(mut marker) = self.read_legacy() else {
             return Ok(None);
         };
         if same_version(&marker.pending_version, current_version)
@@ -654,11 +682,44 @@ impl HealthStore {
         {
             return Ok(None);
         }
-        if (self.clock)() as f64 - marker.install_requested_at >= SUPPRESSION_TTL_MS as f64 {
+        let now = (self.clock)() as f64;
+        self.settle_request_time(&mut marker, now)?;
+        if now - marker.install_requested_at >= SUPPRESSION_TTL_MS as f64 {
             self.remove(&self.legacy_marker_path())?;
             return Ok(None);
         }
         Ok(Some(marker.pending_version))
+    }
+
+    pub fn feed_answered(&self) -> Result<(), HealthError> {
+        let _guard = self.guard();
+        self.remove(&self.directory.join(FEED_SILENCE_FILE))
+    }
+
+    /// The feed gave no answer. Call only if the website works otherwise, or a
+    /// computer without a network would count.
+    pub fn feed_did_not_answer(&self) -> Result<(), HealthError> {
+        let _guard = self.guard();
+        let now = (self.clock)();
+        // One from the future was written while the clock was ahead.
+        if self.feed_silent_since().is_some_and(|since| since <= now) {
+            return Ok(());
+        }
+        let record = serde_json::to_vec(&FeedSilence { since: now }).expect("one integer");
+        self.write_durably(&self.directory.join(FEED_SILENCE_FILE), &record)
+    }
+
+    /// Whether the feed has been silent for [`FEED_SILENCE_LIMIT_MS`].
+    pub fn feed_is_silent(&self) -> bool {
+        let _guard = self.guard();
+        self.feed_silent_since()
+            .is_some_and(|since| (self.clock)().saturating_sub(since) >= FEED_SILENCE_LIMIT_MS)
+    }
+
+    fn feed_silent_since(&self) -> Option<i64> {
+        let bytes = fs::read(self.directory.join(FEED_SILENCE_FILE)).ok()?;
+        let record: FeedSilence = serde_json::from_slice(&bytes).ok()?;
+        Some(record.since)
     }
 
     /// Reads the candidate verdict without writing. For a recovery path that
@@ -720,6 +781,16 @@ impl HealthStore {
             .and_then(|bytes| LegacyMarker::parse(&bytes))
     }
 
+    /// A request from the future was written while the clock was ahead. It
+    /// counts as made now, and its limits run from here on.
+    fn settle_request_time(&self, marker: &mut LegacyMarker, now: f64) -> Result<(), HealthError> {
+        if marker.install_requested_at <= now {
+            return Ok(());
+        }
+        marker.install_requested_at = now;
+        self.write_legacy(marker)
+    }
+
     fn write_legacy(&self, marker: &LegacyMarker) -> Result<(), HealthError> {
         self.write_durably(&self.legacy_marker_path(), &marker.to_bytes())
     }
@@ -768,7 +839,7 @@ impl HealthStore {
         };
         // Never unlink a colliding file if exclusive creation failed.
         let mut file = fs::File::create_new(&temporary).map_err(|source| fail("stage", source))?;
-        let staged = file.write_all(bytes).and_then(|()| file.sync_all());
+        let staged = file.write_all(bytes).and_then(|()| crate::sync_file(&file));
         drop(file);
         let staged = staged
             .map_err(|source| fail("stage", source))
@@ -843,7 +914,7 @@ fn is_staged_write(name: &str) -> bool {
 fn sync_directory(directory: &Path) {
     #[cfg(unix)]
     {
-        let _ = fs::File::open(directory).and_then(|handle| handle.sync_all());
+        let _ = fs::File::open(directory).and_then(|handle| crate::sync_file(&handle));
     }
     #[cfg(not(unix))]
     {

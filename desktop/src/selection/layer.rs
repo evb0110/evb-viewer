@@ -64,14 +64,12 @@ pub(crate) enum PageData {
     Structure(Option<Element>),
     PageIndex(Option<usize>),
     Destination(Value),
-    /// A DjVu `page-text` reply: the page's text zones (M16).
-    DjvuText(Value),
 }
 
 impl PageData {
     pub fn decode(mut data: Value) -> Option<Self> {
         if data.get("op").and_then(Value::as_str) == Some("page-text") {
-            return Some(Self::DjvuText(data.get_mut("value")?.take()));
+            return Inventory::from_data(data).ok().map(Self::Text);
         }
         match data.get("kind")?.as_str()? {
             "text" => Inventory::from_data(data).ok().map(Self::Text),
@@ -194,6 +192,10 @@ impl Inventory {
                 search.text.capacity()
                     + search.sources.capacity() * size_of::<crate::search::text::Source>()
             })
+            + self.zones.as_ref().map_or(0, |zones| {
+                zones.text.capacity() * size_of::<u16>()
+                    + zones.found.capacity() * size_of::<(usize, usize)>()
+            })
     }
 }
 
@@ -278,7 +280,30 @@ pub(crate) struct LinkKey {
     index: usize,
 }
 
-pub(crate) type LinkAction = (accesskit::NodeId, LinkKey);
+/// What an accessible node of the page does when it is pressed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Press {
+    Link(LinkKey),
+    /// The annotation with this id, which Tab reaches too when it is a sticky note.
+    Annotation {
+        id: String,
+        focusable: bool,
+    },
+}
+
+pub(crate) type PageAction = (accesskit::NodeId, Press);
+
+/// An annotation that is no text box, as the accessible page reads it after the page's text.
+#[derive(Clone)]
+pub(crate) struct Remark {
+    pub id: String,
+    pub page: usize,
+    pub role: Role,
+    pub name: String,
+    pub rect: [f64; 4],
+    /// Keyboard focus stands on this sticky note.
+    pub focused: bool,
+}
 
 #[derive(Clone, Copy)]
 enum Drag {
@@ -302,6 +327,9 @@ pub(crate) struct Layer {
     streamed_all: bool,
     pending: Option<(u64, usize, Read)>,
     pub read_notes: bool,
+    /// Set for a DjVu: the pages whose raw image is turned to show upright, by degrees. Such a
+    /// document has text to read, but no structure, notes or links.
+    pub djvu_turns: Option<Arc<BTreeMap<u32, u16>>>,
     range: Option<(End, End)>,
     drag: Option<Drag>,
     focused_link: Option<LinkKey>,
@@ -331,6 +359,7 @@ impl TextStatus {
 impl Layer {
     pub fn place(&mut self, placements: impl Iterator<Item = Placement>) {
         let mut old = std::mem::take(&mut self.pages);
+        let turns = self.djvu_turns.clone();
         for placement in placements {
             let number = placement.number;
             let mut page = old.remove(&number).unwrap_or_else(|| {
@@ -344,6 +373,7 @@ impl Layer {
                             // Text read off the page had no view box to index by.
                             if let Some(text) = Arc::get_mut(&mut text) {
                                 text.index_search(placement.view);
+                                text.place_zones(placement.view, turn_of(&turns, number));
                             }
                             State::Ready(text)
                         }),
@@ -378,6 +408,12 @@ impl Layer {
         }
     }
 
+    /// This view has read all the text on `number`, and there is some. A page it has not read, or only
+    /// in part, counts as one without.
+    pub fn has_text_on(&self, number: usize) -> bool {
+        self.status(number) == TextStatus::Ready
+    }
+
     pub fn reading(&self) -> bool {
         self.pending.is_some()
     }
@@ -387,11 +423,14 @@ impl Layer {
         self.pending.is_some_and(|(sent, _, _)| sent == generation)
     }
 
-    fn next_read(page: &Page, read_notes: bool) -> Option<(Read, u8)> {
+    fn next_read(&self, page: &Page) -> Option<(Read, u8)> {
         if matches!(page.state, State::Waiting) {
             return Some((Read::Text, 0));
         }
-        if let Some(start) = page.next_index.filter(|_| read_notes) {
+        if self.djvu_turns.is_some() {
+            return None;
+        }
+        if let Some(start) = page.next_index.filter(|_| self.read_notes) {
             return Some((Read::Annotations { start, notes: true }, 1));
         }
         if page.structure.is_none() {
@@ -439,12 +478,14 @@ impl Layer {
             .pages
             .iter()
             .filter_map(|(&number, page)| {
-                Self::next_read(page, self.read_notes).map(|(read, rank)| (number, read, rank * 2))
+                self.next_read(page)
+                    .map(|(read, rank)| (number, read, rank * 2))
             })
             .chain(self.missing().map(|number| (number, Read::Text, 1)))
             .min_by_key(|(number, _, rank)| (*rank, number.abs_diff(preferred)))
             .map(|(number, read, _)| (number, read))?;
         let query = match read {
+            Read::Text if self.djvu_turns.is_some() => super::djvu_text_query(number as u32),
             Read::Text => super::text_query(number as u32),
             Read::Structure => json!({"kind": "structure", "pageNumber": number}),
             Read::Annotations { start, .. } => json!({
@@ -454,6 +495,19 @@ impl Layer {
         };
         self.pending = Some((generation, number, read));
         Some(query)
+    }
+
+    /// Reads a DjVu page's text anew and answers, as its view session would.
+    #[cfg(test)]
+    pub fn answer_djvu_for_test(&mut self, number: usize, value: Value) {
+        if let Some(page) = self.pages.get_mut(&number) {
+            page.state = State::Waiting;
+        }
+        self.pending = Some((1, number, Read::Text));
+        self.receive(
+            1,
+            PageData::decode(json!({"op": "page-text", "value": value})),
+        );
     }
 
     pub fn lost_in_flight(&mut self) {
@@ -484,17 +538,30 @@ impl Layer {
         }
     }
 
-    /// The session has already checked the process epoch. The current plan
-    /// can have advanced without sending a new request during this read.
+    /// Whether `page` still waits for `read`. A page that left the view during
+    /// the read and came back starts over, so its cursors no longer match.
+    fn owes(page: &Page, read: Read) -> bool {
+        match read {
+            Read::Text => matches!(page.state, State::Waiting),
+            Read::Structure => page.structure.is_none(),
+            Read::Annotations { start, notes: true } => page.next_index == Some(start),
+            Read::Annotations {
+                start,
+                notes: false,
+            } => page.link_index == Some(start),
+            Read::Resolve(link) => page.links.get(link).is_some_and(|link| {
+                matches!(link.target, Target::Reference(..) | Target::Named(_))
+            }),
+        }
+    }
+
+    /// The session has already checked the process epoch. The view can have
+    /// scrolled during this read: a page that still waits for it keeps the
+    /// answer, as asking again would hold back the tiles that scrolled in.
     /// Returns the page whose text arrived.
-    pub fn receive(
-        &mut self,
-        generation: u64,
-        current: u64,
-        data: Option<PageData>,
-    ) -> Option<usize> {
+    pub fn receive(&mut self, generation: u64, data: Option<PageData>) -> Option<usize> {
         let (sent, number, read) = self.pending.take()?;
-        if sent != generation || sent != current {
+        if sent != generation {
             return None;
         }
         if matches!(read, Read::Text) && self.missing().any(|missing| missing == number) {
@@ -515,7 +582,7 @@ impl Layer {
             }
             return None;
         }
-        if !self.pages.contains_key(&number) {
+        if !(self.pages.get(&number)).is_some_and(|page| Self::owes(page, read)) {
             return None;
         }
         match (read, data) {
@@ -610,6 +677,7 @@ impl Layer {
                     Some(PageData::Text(mut text)) => {
                         let view = self.pages[&number].placement.view;
                         text.index_search(view);
+                        text.place_zones(view, turn_of(&self.djvu_turns, number));
                         let cost = text.retained_bytes();
                         // Evict off-screen retained pages furthest from this visible
                         // page before ever refusing a visible page's text.
@@ -715,6 +783,14 @@ impl Layer {
             .map(|page| page.placement)
             .find(|place| place.bounds.contains(&position))?;
         Some((place.number, place.pdf_point(position)))
+    }
+
+    /// The words of a shown page inside PDF rectangles, once its text is read.
+    pub fn words_in(&self, number: usize, rects: &[[f64; 4]]) -> String {
+        match self.pages.get(&number).map(|page| &page.state) {
+            Some(State::Ready(text)) => text.words_in(rects),
+            _ => String::new(),
+        }
     }
 
     /// Where a placed page is in the window, while it is laid out.
@@ -866,10 +942,17 @@ impl Layer {
             let State::Ready(text) = &self.pages[&anchor.page].state else {
                 return (anchor, anchor);
             };
-            let (start, end) = match clicks {
-                2 => text.word_at(anchor.offset),
-                n if n >= 3 => text.line_at(anchor.offset),
-                _ => return (anchor, anchor),
+            if clicks < 2 {
+                return (anchor, anchor);
+            }
+            let letter = self
+                .pdf_point(position)
+                .and_then(|(_, point)| text.letter_at(point))
+                .unwrap_or(anchor.offset);
+            let (start, end) = if clicks == 2 {
+                text.word_at(letter)
+            } else {
+                text.line_at(letter)
             };
             let at = |offset| End {
                 page: anchor.page,
@@ -1054,7 +1137,7 @@ impl Layer {
         true
     }
 
-    /// Selects every page `1..=page_count` of a multi-page PDF without eagerly
+    /// Selects every page `1..=page_count` of a document without eagerly
     /// caching all pages in `retained`; off-screen pages stream in portions on Copy.
     pub fn select_all_document(&mut self, page_count: usize) -> bool {
         if page_count == 0 {
@@ -1254,14 +1337,17 @@ impl Layer {
         out
     }
 
-    /// A search match's quads in the displayed PDF page.
+    /// A search match's quads on a displayed page.
     pub fn mark_quads(&self, mark: &Mark) -> Option<Vec<[f64; 8]>> {
         let State::Ready(text) = &self.pages.get(&mark.page)?.state else {
             return None;
         };
+        if self.djvu_turns.is_some() {
+            return text.zone_quads(mark.hit);
+        }
         let (start, end) =
             text.visual_hit_range(mark.visuals, mark.query, mark.results, mark.hit)?;
-        Some(text.select(start, end).ok()?.quads)
+        text.mark_quads(start, end)
     }
 
     /// A match's bounding box in window logical pixels.
@@ -1278,9 +1364,10 @@ impl Layer {
 
     pub fn paint(&self, window: &mut Window, marks: &[Mark]) {
         for mark in marks {
-            if let Some(quads) = self.mark_quads(mark) {
-                let color = if mark.current { CURRENT_MARK } else { MARK };
-                self.paint_quads(window, mark.page, &quads, color);
+            if let Some(quads) = self.mark_quads(mark)
+                && let Some(page) = self.pages.get(&mark.page)
+            {
+                paint_mark(window, page.placement, &quads, mark.current);
             }
         }
         for (number, selection) in self.visible_selected() {
@@ -1347,7 +1434,8 @@ impl Layer {
 
     /// As in M03, supply real descendants for the platform accessibility
     /// interfaces. Node IDs stay stable through zoom and view rotation.
-    /// Returns each link node with the page it opens, for its action.
+    /// Each page's annotations follow its text.
+    /// Returns each link and annotation node with what it opens.
     pub fn accessible(
         &self,
         document: u64,
@@ -1355,7 +1443,7 @@ impl Layer {
         edits: NoteEdits,
         note_label: &str,
         builder: &mut A11ySubtreeBuilder,
-    ) -> Vec<LinkAction> {
+    ) -> Vec<PageAction> {
         let mut actions = Vec::new();
         let mut selection = self.reading_selection();
         let device = |px: Pixels| f64::from(f32::from(px) * scale);
@@ -1363,88 +1451,125 @@ impl Layer {
         // nested tagged tree, keeping untagged documents at zero extra work.
         let has_tagged = self.pages.values().any(|page| page.tagged_plan.is_some());
         let mut top_children = has_tagged.then(|| builder.parent_node().children().to_vec());
+        let mut focused = None;
         for (&number, page) in &self.pages {
-            let b = page.placement.bounds;
-            let page_rect = accesskit::Rect {
-                x0: device(b.left()),
-                y0: device(b.top()),
-                x1: device(b.right()),
-                y1: device(b.bottom()),
-            };
-            if let Some(plan) = &page.tagged_plan {
-                if let Some(top) = &mut top_children {
-                    plan.emit(
-                        document,
-                        number,
-                        page.placement,
-                        scale,
-                        page_rect,
-                        builder,
-                        &mut selection,
-                        &mut actions,
-                        top,
-                    );
+            'text: {
+                let b = page.placement.bounds;
+                let page_rect = accesskit::Rect {
+                    x0: device(b.left()),
+                    y0: device(b.top()),
+                    x1: device(b.right()),
+                    y1: device(b.bottom()),
+                };
+                if let Some(plan) = &page.tagged_plan {
+                    if let Some(top) = &mut top_children {
+                        plan.emit(
+                            document,
+                            number,
+                            page.placement,
+                            scale,
+                            page_rect,
+                            builder,
+                            &mut selection,
+                            &mut actions,
+                            top,
+                        );
+                    }
+                    // Tags that name no text on this page, as after OCR of a tagged scan, leave
+                    // its text to be read as that of a page without tags.
+                    if plan.speaks() {
+                        break 'text;
+                    }
                 }
-                continue;
-            }
-            let text = match &page.state {
-                State::Waiting => continue,
-                State::Ready(text) if !text.text().trim().is_empty() => Some(text),
-                _ => None,
-            };
-            if page.structure.as_ref().and_then(Option::as_ref).is_some() {
-                continue;
-            }
-            if let Some(text) = text {
-                let nodes = text.text_nodes(page.placement.matrix, scale, page_rect, MAX_ELEMENTS);
-                let id_at = |start: usize| (document, number, "text", start);
-                let mut previous = None;
-                let mut nodes = nodes.into_iter().peekable();
-                while let Some((start, mut node)) = nodes.next() {
-                    let id = builder.synthetic_node_id(id_at(start));
-                    if let Some(previous) = previous.take() {
-                        node.set_previous_on_line(previous);
-                    }
-                    if let Some((next, _)) = nodes.peek()
-                        && !text.text()[..*next].ends_with('\n')
-                    {
-                        node.set_next_on_line(builder.synthetic_node_id(id_at(*next)));
-                        previous = Some(id);
-                    }
-                    let mut mapped = selection;
-                    if let Some(range) = &mut mapped {
-                        range.run(number, id, start, node.character_lengths());
-                    }
-                    if builder.push_child(id, node) {
-                        selection = mapped;
-                        if let Some(top) = &mut top_children {
-                            top.push(id);
+                let text = match &page.state {
+                    State::Waiting => break 'text,
+                    State::Ready(text) if !text.text().trim().is_empty() => Some(text),
+                    _ => None,
+                };
+                if page.tagged_plan.is_none()
+                    && page.structure.as_ref().and_then(Option::as_ref).is_some()
+                {
+                    break 'text;
+                }
+                if let Some(text) = text {
+                    let nodes =
+                        text.text_nodes(page.placement.matrix, scale, page_rect, MAX_ELEMENTS);
+                    let id_at = |start: usize| (document, number, "text", start);
+                    let mut previous = None;
+                    let mut nodes = nodes.into_iter().peekable();
+                    while let Some((start, mut node)) = nodes.next() {
+                        let id = builder.synthetic_node_id(id_at(start));
+                        if let Some(previous) = previous.take() {
+                            node.set_previous_on_line(previous);
+                        }
+                        if let Some((next, _)) = nodes.peek()
+                            && !text.text()[..*next].ends_with('\n')
+                        {
+                            node.set_next_on_line(builder.synthetic_node_id(id_at(*next)));
+                            previous = Some(id);
+                        }
+                        let mut mapped = selection;
+                        if let Some(range) = &mut mapped {
+                            range.run(number, id, start, node.character_lengths());
+                        }
+                        if builder.push_child(id, node) {
+                            selection = mapped;
+                            if let Some(top) = &mut top_children {
+                                top.push(id);
+                            }
                         }
                     }
                 }
-            }
-            // Untagged links still open their page.
-            for (index, link) in page.links.iter().enumerate() {
-                let Target::Ready(target) = &link.target else {
-                    continue;
-                };
-                let id = builder.synthetic_node_id((document, number, "link", index));
-                let mut node = accesskit::Node::new(Role::Link);
-                node.set_label(target.label());
-                node.add_action(accesskit::Action::Click);
-                node.add_action(accesskit::Action::Focus);
-                let [l, bt, r, t] = link.rect;
-                if let Some(rect) =
-                    bounds_of(&[[l, t, r, t, l, bt, r, bt]], page.placement.matrix, scale)
-                {
-                    node.set_bounds(rect);
-                }
-                actions.push((
-                    id,
-                    LinkKey {
+                // Untagged links still open their page.
+                for (index, link) in page.links.iter().enumerate() {
+                    let Target::Ready(target) = &link.target else {
+                        continue;
+                    };
+                    let key = LinkKey {
                         page: number,
                         index,
-                    },
+                    };
+                    if actions.iter().any(|(_, press)| *press == Press::Link(key)) {
+                        continue;
+                    }
+                    let id = builder.synthetic_node_id((document, number, "link", index));
+                    let mut node = accesskit::Node::new(Role::Link);
+                    node.set_label(target.label());
+                    node.add_action(accesskit::Action::Click);
+                    node.add_action(accesskit::Action::Focus);
+                    let [l, bt, r, t] = link.rect;
+                    if let Some(rect) =
+                        bounds_of(&[[l, t, r, t, l, bt, r, bt]], page.placement.matrix, scale)
+                    {
+                        node.set_bounds(rect);
+                    }
+                    actions.push((id, Press::Link(key)));
+                    if builder.push_child(id, node)
+                        && let Some(top) = &mut top_children
+                    {
+                        top.push(id);
+                    }
+                }
+            }
+            let saved = page.notes.iter().filter(|note| {
+                !edits
+                    .removed
+                    .iter()
+                    .any(|(page, name)| *page == note.page && name == &note.name)
+            });
+            for note in saved.chain(edits.added.iter().filter(|note| note.page == number)) {
+                let id =
+                    builder.synthetic_node_id((document, "note", note.page, note.name.clone()));
+                let mut node = accesskit::Node::new(Role::Note);
+                node.set_label(note_label);
+                // AT-SPI exposes a Note as a comment without the Text interface.
+                // Its description is readable independently of the page text.
+                node.set_description(note.text.clone());
+                node.set_value(note.text.clone());
+                node.set_bounds(structure::project_pdf_rect(
+                    note.rect,
+                    page.placement.matrix,
+                    scale,
                 ));
                 if builder.push_child(id, node)
                     && let Some(top) = &mut top_children
@@ -1452,65 +1577,59 @@ impl Layer {
                     top.push(id);
                 }
             }
+            for remark in edits.remarks.iter().filter(|remark| remark.page == number) {
+                let id = builder.synthetic_node_id((document, "annotation", remark.id.as_str()));
+                let mut node = accesskit::Node::new(remark.role);
+                node.set_label(remark.name.as_str());
+                node.set_bounds(structure::project_pdf_rect(
+                    remark.rect,
+                    page.placement.matrix,
+                    scale,
+                ));
+                node.add_action(accesskit::Action::Click);
+                let focusable = remark.role == Role::Button;
+                if focusable {
+                    node.add_action(accesskit::Action::Focus);
+                }
+                if builder.push_child(id, node) {
+                    if let Some(top) = &mut top_children {
+                        top.push(id);
+                    }
+                    if remark.focused {
+                        focused = Some(id);
+                    }
+                    let press = Press::Annotation {
+                        id: remark.id.clone(),
+                        focusable,
+                    };
+                    actions.push((id, press));
+                }
+            }
         }
-        if let Some((id, _)) = actions
+        let focused = actions
             .iter()
-            .find(|(_, key)| Some(*key) == self.focused_link)
-        {
-            builder.parent_node().set_active_descendant(*id);
+            .find(|(_, press)| matches!(press, Press::Link(key) if Some(*key) == self.focused_link))
+            .map(|(id, _)| *id)
+            .or(focused);
+        if let Some(id) = focused {
+            builder.parent_node().set_active_descendant(id);
         }
         if let Some(selection) = selection.and_then(reading::Reading::finish) {
             builder.parent_node().set_text_selection(selection);
-        }
-        let saved = self
-            .pages
-            .values()
-            .flat_map(|page| page.notes.iter())
-            .filter(|note| {
-                !edits
-                    .removed
-                    .iter()
-                    .any(|(page, name)| *page == note.page && name == &note.name)
-            });
-        for note in saved.chain(edits.added.iter()) {
-            let Some(page) = self.pages.get(&note.page) else {
-                continue;
-            };
-            let id = builder.synthetic_node_id((document, "note", note.page, note.name.clone()));
-            let mut node = accesskit::Node::new(Role::Note);
-            node.set_label(note_label);
-            // AT-SPI exposes a Note as a comment without the Text interface.
-            // Its description is readable independently of the page text.
-            node.set_description(note.text.clone());
-            node.set_value(note.text.clone());
-            let [l, b, r, t] = note.rect;
-            let [a, c, d, e, x, y] = page.placement.matrix;
-            // View transforms are quarter-turns. Opposite corners bound the note.
-            let device = |u, v| {
-                (
-                    (a * u + d * v + x) * f64::from(scale),
-                    (c * u + e * v + y) * f64::from(scale),
-                )
-            };
-            let (x0, y0) = device(l, b);
-            let (x1, y1) = device(r, t);
-            node.set_bounds(accesskit::Rect {
-                x0: x0.min(x1),
-                y0: y0.min(y1),
-                x1: x0.max(x1),
-                y1: y0.max(y1),
-            });
-            if builder.push_child(id, node)
-                && let Some(top) = &mut top_children
-            {
-                top.push(id);
-            }
         }
         if let Some(top) = top_children {
             builder.parent_node().set_children(top);
         }
         actions
     }
+}
+
+fn turn_of(turns: &Option<Arc<BTreeMap<u32, u16>>>, number: usize) -> u16 {
+    turns
+        .as_ref()
+        .and_then(|turns| turns.get(&(number as u32)))
+        .copied()
+        .unwrap_or(0)
 }
 
 fn bounds_of(quads: &[[f64; 8]], matrix: [f64; 6], scale: f32) -> Option<accesskit::Rect> {
@@ -1532,11 +1651,26 @@ fn bounds_of(quads: &[[f64; 8]], matrix: [f64; 6], scale: f32) -> Option<accessk
 }
 
 /// The search match colours: the current one and the others in the window.
-pub(crate) const CURRENT_MARK: u32 = 0xff8c0090;
-pub(crate) const MARK: u32 = 0xffd23f5c;
+const CURRENT_MARK: u32 = 0xff8c0090;
+const MARK: u32 = 0xffd23f5c;
+
+/// A search match, on a page of the layer or on a picture that outlives its page's text.
+pub(crate) fn paint_mark(
+    window: &mut Window,
+    placement: Placement,
+    quads: &[[f64; 8]],
+    current: bool,
+) {
+    paint_at(
+        window,
+        placement,
+        quads,
+        if current { CURRENT_MARK } else { MARK },
+    );
+}
 
 /// Fills page-space quads on a placed page, clipped to the page.
-pub(crate) fn paint_at(window: &mut Window, placement: Placement, quads: &[[f64; 8]], color: u32) {
+fn paint_at(window: &mut Window, placement: Placement, quads: &[[f64; 8]], color: u32) {
     paint_at_color(window, placement, quads, rgba(color).into());
 }
 
@@ -1565,7 +1699,7 @@ pub(crate) fn paint_at_color(
 }
 
 /// A quad set's bounding box in window logical pixels.
-pub(crate) fn window_rect(placement: Placement, quads: &[[f64; 8]]) -> Option<[f64; 4]> {
+fn window_rect(placement: Placement, quads: &[[f64; 8]]) -> Option<[f64; 4]> {
     let points: Vec<f64> = super::project(quads, placement.matrix).flatten().collect();
     let xs = points.iter().step_by(2);
     let ys = points.iter().skip(1).step_by(2);
@@ -1576,7 +1710,7 @@ pub(crate) fn window_rect(placement: Placement, quads: &[[f64; 8]]) -> Option<[f
 
 /// The vertical centre of `quads` on their page, from 0 at the top to 1,
 /// and their bounding box in window coordinates.
-pub(crate) fn quads_fraction(placement: Placement, quads: &[[f64; 8]]) -> Option<(f64, [f64; 4])> {
+fn quads_fraction(placement: Placement, quads: &[[f64; 8]]) -> Option<(f64, [f64; 4])> {
     let rect = window_rect(placement, quads)?;
     let [_, top, _, bottom] = rect;
     let bounds = placement.bounds;

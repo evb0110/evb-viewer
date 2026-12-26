@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
     compareSemverTags,
     isNightlyVersion,
+    isPrivateDrillVersion,
     isReleaseTagForChannel,
     parseNightlyTag,
     parseReleaseChannel,
@@ -66,6 +67,26 @@ describe('release channels', () => {
         }
     });
 
+    it('reserves drill versions above every release line, within the limits of a Windows version', () => {
+        for (const version of ['999.0.1', '999.0.65535']) {
+            expect(isPrivateDrillVersion(version)).toBe(true);
+            expect(compareSemverTags(`v${version}`, 'v0.2.0')).toBeGreaterThan(0);
+        }
+        for (const version of [
+            '0.1.638',
+            '0.2.0',
+            '0.2.1',
+            '999.0.0',
+            '999.0.01',
+            '999.0.65536',
+            '999.1.1',
+            '999.0.1-nightly.20261226.1',
+            null,
+        ]) {
+            expect(isPrivateDrillVersion(version), String(version)).toBe(false);
+        }
+    });
+
     it('orders the base version first, nightly date and numeric sequence next, and stable last', () => {
         const tags = [
             'v0.1.602',
@@ -73,7 +94,11 @@ describe('release channels', () => {
             'v0.1.603-nightly.20261215.10',
             'v0.1.603-nightly.20261216.1',
             'v0.1.603',
+            'v0.1.638-nightly.20261225.1',
             'v0.2.0-nightly.20260101.1',
+            'v0.2.0',
+            'v0.2.1-nightly.20261226.1',
+            'v0.2.1',
             'v0.10.0',
             'v1.0.0',
             'v1.0.9007199254740992',

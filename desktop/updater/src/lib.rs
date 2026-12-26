@@ -6,17 +6,22 @@
 //! it at handoff. Everything it trusts is pinned at build time; unsupported
 //! targets and trust paths are refused.
 //!
-//! Platform handoff lives in [`windows`] (launcher beside NSIS) and `macos`
-//! (signed helper); [`health`] owns the startup and failed-attempt markers.
+//! Platform handoff lives in [`windows`] (launcher beside NSIS), `macos`
+//! (signed helper) and [`linux`] (package installed by a root helper); [`health`] owns the startup and failed-attempt markers.
 
 #[cfg(all(feature = "fixture", not(debug_assertions)))]
 compile_error!("the `fixture` feature trusts a test CA and must never reach an optimized build");
 
+mod durable;
 pub mod health;
 mod identity;
+pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod mcp_proxy;
+mod problem;
 mod selector;
+pub mod successor;
 mod transport;
 mod version;
 pub mod windows;
@@ -24,9 +29,12 @@ pub mod windows;
 use std::fmt;
 use std::path::Path;
 
+pub use durable::{sync_file, sync_file_with};
 pub use identity::Identity;
+pub use problem::{Blocked, Problem};
 pub use selector::{
     Candidate, CheckRequest, STAGE_LOCK_FILE, Selection, StageLock, Updater, VerifiedStage,
+    staged_setup,
 };
 pub use version::{APP_VERSION, Channel, ReleaseTag};
 
@@ -69,6 +77,14 @@ impl Arch {
             Self::Arm64 => "arm64",
         }
     }
+
+    /// Debian's name, in package fields and in the names of debs.
+    fn debian(self) -> &'static str {
+        match self {
+            Self::X64 => "amd64",
+            Self::Arm64 => "arm64",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,37 +111,39 @@ impl Target {
         Some(Self { os, arch })
     }
 
-    /// The update assets of `tag` for this target. A dated Nightly belongs to
-    /// Next, which has its own files (D29). A Stable release is EVB Viewer
-    /// itself and uses the files that Electron reads too.
-    fn feed(self, tag: &ReleaseTag) -> Result<Feed, Refusal> {
+    /// The product pin disambiguates two installers with the same dated version.
+    fn feed(self, tag: &ReleaseTag, product: Channel) -> Result<Feed, Refusal> {
         let version = tag.version();
-        let (feed, product) = match tag.channel() {
-            Channel::Stable => ("latest", "EVB-Viewer"),
-            Channel::Nightly => ("next", "EVB-Viewer-Next"),
+        let (feed, product) = match (product, tag.channel()) {
+            (_, Channel::Stable) => ("latest", "EVB-Viewer"),
+            (Channel::Stable, Channel::Nightly) => ("native-nightly", "EVB-Viewer"),
+            (Channel::Nightly, Channel::Nightly) => ("next", "EVB-Viewer-Next"),
         };
         match (self.os, self.arch) {
             // Both ship Apple Silicon only.
             (Os::MacOs, Arch::Arm64) => Ok(Feed {
-                metadata: format!("{feed}-mac.yml"),
+                metadata: Some(format!("{feed}-mac.yml")),
                 artifact: format!("{product}-{version}-arm64.zip"),
             }),
             (Os::Windows, arch) => Ok(Feed {
-                metadata: format!("{feed}-win-{}.yml", arch.token()),
+                metadata: Some(format!("{feed}-win-{}.yml", arch.token())),
                 artifact: format!("{product}-{version}-{}-setup.exe", arch.token()),
             }),
             (Os::MacOs, Arch::X64) => {
                 Err(Refusal::UnsupportedTarget("macOS x64 has no update feed"))
             }
-            (Os::Linux, _) => Err(Refusal::UnsupportedTarget(
-                "Linux updates through its package manager",
-            )),
+            // GitHub's release record names, sizes and hashes the deb itself.
+            (Os::Linux, arch) => Ok(Feed {
+                metadata: None,
+                artifact: format!("{product}-{version}-{}.deb", arch.debian()),
+            }),
         }
     }
 }
 
 pub(crate) struct Feed {
-    pub metadata: String,
+    /// The electron-builder file beside the artifact. A deb has none.
+    pub metadata: Option<String>,
     pub artifact: String,
 }
 
@@ -142,6 +160,9 @@ pub enum PublisherPolicy {
     /// The authorized unenrolled Windows stage (docs/release-channels.md):
     /// GitHub's own asset digest over pinned TLS is the trust path.
     WindowsUnenrolled,
+    /// A deb carries no publisher signature. It takes the same trust path as
+    /// unenrolled Windows, once in the app and again as root.
+    LinuxPackage,
 }
 
 impl PublisherPolicy {
@@ -153,6 +174,17 @@ impl PublisherPolicy {
             option_env!("EVB_MACOS_DEVELOPER_TEAM_ID"),
             option_env!("EVB_WINDOWS_UPDATER_PUBLISHER"),
         )
+    }
+
+    /// The same publisher, for another of its products.
+    pub(crate) fn of_product(self, product: Identity) -> Self {
+        match self {
+            Self::MacDeveloperId { team_id, .. } => Self::MacDeveloperId {
+                team_id,
+                bundle_id: product.bundle_id(),
+            },
+            other => other,
+        }
     }
 
     fn from_pins(
@@ -193,9 +225,7 @@ impl PublisherPolicy {
                 }
                 Some(publisher) => Ok(Self::WindowsAuthenticode { publisher }),
             },
-            Os::Linux => Err(Refusal::UnsupportedTarget(
-                "Linux updates through its package manager",
-            )),
+            Os::Linux => Ok(Self::LinuxPackage),
         }
     }
 
@@ -208,6 +238,7 @@ impl PublisherPolicy {
                     Self::WindowsAuthenticode { .. } | Self::WindowsUnenrolled,
                     Os::Windows
                 )
+                | (Self::LinuxPackage, Os::Linux)
         )
     }
 }
@@ -231,7 +262,7 @@ pub enum PublisherEvidence {
     Verified {
         subject: String,
     },
-    /// Unenrolled Windows: bytes matched GitHub's SHA-256 over pinned TLS.
+    /// Unenrolled Windows and Linux: bytes matched GitHub's SHA-256 over pinned TLS.
     UnenrolledIndependentDigest,
 }
 
@@ -267,6 +298,8 @@ pub enum Refusal {
         staged: ReleaseTag,
         now: ReleaseTag,
     },
+    /// The feed names a newer oldest system than the one that runs.
+    SystemTooOld(ReleaseTag),
     /// The candidate does not move the running version forward.
     NotNewer {
         candidate: ReleaseTag,
@@ -301,6 +334,7 @@ impl Refusal {
             | Self::Integrity(_)
             | Self::Withdrawn { .. }
             | Self::Superseded { .. }
+            | Self::SystemTooOld(_)
             | Self::NotNewer { .. }
             | Self::Publisher(_) => Disposition::Discarded,
         }
@@ -321,6 +355,7 @@ impl fmt::Display for Refusal {
                 now: Some(now),
             } => write!(formatter, "{staged} was withdrawn; {now} is selected"),
             Self::Withdrawn { staged, now: None } => write!(formatter, "{staged} was withdrawn"),
+            Self::SystemTooOld(tag) => write!(formatter, "this system is too old for {tag}"),
             Self::Superseded { staged, now } => {
                 write!(formatter, "{staged} was superseded by {now}")
             }
@@ -340,7 +375,44 @@ impl std::error::Error for Refusal {}
 #[cfg(feature = "fixture")]
 pub mod fixture {
     //! Test-only construction against a loopback server and generated CA.
+    use std::cell::RefCell;
+    use std::io;
+    use std::path::PathBuf;
+
     use super::{Channel, PublisherPolicy, Target};
+
+    /// What the stage learns from the computer it is on, for the thread of one test.
+    #[derive(Clone)]
+    pub struct Computer {
+        /// The installers that unfinished setups need, for each time that the stage asks,
+        /// and the last one from then on. `None` if nobody can say.
+        pub awaited: Vec<Option<Vec<PathBuf>>>,
+        pub free_space: u64,
+    }
+
+    thread_local! {
+        static COMPUTER: RefCell<Option<Computer>> = const { RefCell::new(None) };
+    }
+
+    pub fn set_computer(computer: Computer) {
+        COMPUTER.with_borrow_mut(|it| *it = Some(computer));
+    }
+
+    pub(crate) fn awaited_setups() -> Option<io::Result<Vec<PathBuf>>> {
+        COMPUTER.with_borrow_mut(|it| {
+            let answers = &mut it.as_mut()?.awaited;
+            let awaited = if answers.len() > 1 {
+                answers.remove(0)
+            } else {
+                answers.first()?.clone()
+            };
+            Some(awaited.ok_or_else(|| io::Error::other("an entry that nobody understands")))
+        })
+    }
+
+    pub(crate) fn free_space() -> Option<u64> {
+        COMPUTER.with_borrow(|it| it.as_ref().map(|it| it.free_space))
+    }
 
     pub struct FixtureConfig {
         /// `https://127.0.0.1:<port>`.
@@ -350,6 +422,8 @@ pub mod fixture {
         pub policy: PublisherPolicy,
         /// The only channel this updater follows.
         pub channel: Channel,
+        /// As `Updater::for_successor`: only releases with the native app.
+        pub native_only: bool,
     }
 }
 
@@ -364,6 +438,10 @@ mod tests {
     const WIN_ARM: Target = Target {
         os: Os::Windows,
         arch: Arch::Arm64,
+    };
+    const LINUX: Target = Target {
+        os: Os::Linux,
+        arch: Arch::X64,
     };
 
     #[test]
@@ -386,6 +464,15 @@ mod tests {
             })
         );
         assert_eq!(
+            PublisherPolicy::from_pins(MAC, Some("ABCDE12345"), None)
+                .unwrap()
+                .of_product(Identity::Stable),
+            PublisherPolicy::MacDeveloperId {
+                team_id: "ABCDE12345",
+                bundle_id: "com.evb.viewer"
+            }
+        );
+        assert_eq!(
             PublisherPolicy::from_pins(WIN_ARM, None, Some("")),
             Ok(PublisherPolicy::WindowsUnenrolled)
         );
@@ -401,47 +488,56 @@ mod tests {
                 publisher: "Éditions EVB, Inc."
             })
         );
-        assert!(matches!(
-            PublisherPolicy::from_pins(
-                Target {
-                    os: Os::Linux,
-                    arch: Arch::X64
-                },
-                None,
-                None
-            ),
-            Err(Refusal::UnsupportedTarget(_))
-        ));
+        assert_eq!(
+            PublisherPolicy::from_pins(LINUX, None, None),
+            Ok(PublisherPolicy::LinuxPackage)
+        );
     }
 
     #[test]
     fn feed_names_bind_architecture_and_version() {
         let tag = ReleaseTag::parse_tag("v0.1.638").unwrap();
         let next = ReleaseTag::parse_tag("v0.1.638-nightly.20261225.1").unwrap();
+        let linux_arm = Target {
+            arch: Arch::Arm64,
+            ..LINUX
+        };
         for (target, tag, metadata, artifact) in [
             (
                 WIN_ARM,
                 &tag,
-                "latest-win-arm64.yml",
+                Some("latest-win-arm64.yml"),
                 "EVB-Viewer-0.1.638-arm64-setup.exe",
             ),
-            (MAC, &tag, "latest-mac.yml", "EVB-Viewer-0.1.638-arm64.zip"),
+            (
+                MAC,
+                &tag,
+                Some("latest-mac.yml"),
+                "EVB-Viewer-0.1.638-arm64.zip",
+            ),
+            (LINUX, &tag, None, "EVB-Viewer-0.1.638-amd64.deb"),
             (
                 WIN_ARM,
                 &next,
-                "next-win-arm64.yml",
+                Some("next-win-arm64.yml"),
                 "EVB-Viewer-Next-0.1.638-nightly.20261225.1-arm64-setup.exe",
             ),
             (
                 MAC,
                 &next,
-                "next-mac.yml",
+                Some("next-mac.yml"),
                 "EVB-Viewer-Next-0.1.638-nightly.20261225.1-arm64.zip",
             ),
+            (
+                linux_arm,
+                &next,
+                None,
+                "EVB-Viewer-Next-0.1.638-nightly.20261225.1-arm64.deb",
+            ),
         ] {
-            let feed = target.feed(tag).unwrap();
+            let feed = target.feed(tag, tag.channel()).unwrap();
             assert_eq!(
-                (feed.metadata.as_str(), feed.artifact.as_str()),
+                (feed.metadata.as_deref(), feed.artifact.as_str()),
                 (metadata, artifact)
             );
         }
@@ -450,7 +546,7 @@ mod tests {
                 os: Os::MacOs,
                 arch: Arch::X64
             }
-            .feed(&tag)
+            .feed(&tag, tag.channel())
             .is_err()
         );
     }

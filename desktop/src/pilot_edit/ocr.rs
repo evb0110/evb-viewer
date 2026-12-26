@@ -8,7 +8,8 @@
 //! and a Save finds them again by their `/NM` name. The drafts a crash keeps are rebound to the new
 //! revision in the same commit.
 use super::{
-    Error, NoteDrafts, PilotEdit, Slot, changed, ensure_directory, holds, recovery, store_error,
+    Error, NoteDrafts, PilotEdit, Slot, changed, ensure_directory, holds_content, recovery,
+    store_error,
 };
 use crate::{
     engine,
@@ -16,7 +17,6 @@ use crate::{
         directory::{Change, DraftsAfter, Mutation, MutationResult, Source},
         fsio,
         lease::ReadLease,
-        witness,
     },
 };
 use std::{
@@ -44,63 +44,75 @@ pub struct OcrBasis {
     pub lease: Option<ReadLease>,
     document: Arc<Slot>,
     /// The private copy a run of the file as opened reads instead of the file.
-    snapshot: OnceLock<engine::Scratch>,
+    snapshot: OnceLock<(engine::Scratch, String)>,
 }
 
 impl OcrBasis {
+    /// The store revision read. The file as opened becomes revision 1.
+    pub fn revision(&self) -> u64 {
+        self.expected.unwrap_or(1)
+    }
+
     /// The bytes the whole run reads. Another program can write to the file as opened at any time, so
     /// the run gets its own copy, and only of the version the document shows. Copies the file where
     /// the disk cannot share it: call it on a worker.
     pub fn settle(&self, stopped: &dyn Fn() -> bool) -> Result<PathBuf, Error> {
-        let Some(read) = &self.file_revision else {
+        if self.file_revision.is_none() {
             return Ok(self.input.clone());
-        };
-        let shown = match self.document.directory.lock().unwrap().as_mut() {
-            Some(directory) => self.document.destination(directory)?.is_some(),
-            None => self.opened_holds() || self.document.unchanged(&self.input).is_some(),
-        };
-        if !shown {
-            return Err(changed());
         }
-        let scratch = engine::Scratch::swept()?;
+        if let Some((scratch, _)) = self.snapshot.get() {
+            return Ok(scratch.path().join(SNAPSHOT));
+        }
+        let (fact, opened) = match self.document.directory.lock().unwrap().as_mut() {
+            Some(directory) => {
+                let (path, fact) = self.document.destination(directory)?.ok_or_else(changed)?;
+                if path != self.input || directory.snapshot().current.is_some() {
+                    return Err(changed());
+                }
+                (fact, self.document.opened_content(directory))
+            }
+            None => (
+                self.document.unchanged(&self.input).ok_or_else(changed)?,
+                self.document.content.get().cloned(),
+            ),
+        };
+        let scratch = engine::Scratch::create()?;
         let copy = scratch.path().join(SNAPSHOT);
         if fsio::clone_new_working(&self.input, &copy).is_err() {
             let _ = std::fs::remove_file(&copy);
             copy_stoppable(&self.input, &copy, stopped)?;
         }
-        if engine::file_revision(&self.input)? != *read {
-            return Err(changed());
+        if stopped() {
+            return Err(Error::new("cancelled", "OCR was stopped."));
         }
-        // A large file is not read when it opens. Its contents settle a new date at adoption.
-        if self.document.content.get().is_none() && self.opened_holds() {
-            let length = std::fs::metadata(&copy)?.len();
-            let _ = self
-                .document
-                .content
-                .set(witness::content_of_path(&copy, length)?);
+        let bytes = super::content(&mut File::open(&copy)?)?;
+        // A same-size rewrite can preserve the date. Where the opened bytes
+        // were not recorded, check the copy against the still-open version.
+        if let Some(opened) = opened {
+            if opened != bytes {
+                return Err(changed());
+            }
+        } else {
+            if holds_content(&self.input, &bytes).as_ref() != Some(&fact) {
+                return Err(changed());
+            }
+            if self.document.fact.as_ref() == Some(&fact)
+                && self.document.content.get_or_init(|| bytes.clone()) != &bytes
+            {
+                return Err(changed());
+            }
         }
-        let _ = self.snapshot.set(scratch);
-        Ok(copy)
+        let (scratch, _) = self.snapshot.get_or_init(|| (scratch, bytes));
+        Ok(scratch.path().join(SNAPSHOT))
     }
 
-    fn opened_holds(&self) -> bool {
-        let fact = self.document.fact.as_ref();
-        fact.is_some_and(|fact| holds(&self.input, fact))
-    }
-
-    /// Whether `file` holds the bytes the run read. Only the private copy can answer for another date:
-    /// without one the run may have read what the file held in between.
+    /// Without a snapshot (a correction) the engine read a mutable path.
+    /// Matching bytes at the end cannot vouch for what it read in between.
     fn read_from(&self, file: &Path, revision: &str) -> Result<bool, Error> {
-        if engine::file_revision(file)? == revision {
-            return Ok(true);
+        match self.snapshot.get() {
+            Some((_, bytes)) => Ok(holds_content(file, bytes).is_some()),
+            None => Ok(engine::file_revision(file)? == revision),
         }
-        let Some(snapshot) = self.snapshot.get() else {
-            return Ok(false);
-        };
-        let copy = snapshot.path().join(SNAPSHOT);
-        let length = std::fs::metadata(&copy)?.len();
-        Ok(std::fs::metadata(file)?.len() == length
-            && witness::content_of_path(file, length)? == witness::content_of_path(&copy, length)?)
     }
 }
 
@@ -151,6 +163,25 @@ impl PilotEdit {
         })
     }
 
+    /// Whether the document is still the one the run read, for a result that commits nothing.
+    /// `adopt_ocr` asks the same of a copy, under the directory lock. Call it on a worker.
+    pub fn ocr_holds(&self, basis: &OcrBasis) -> bool {
+        if !Arc::ptr_eq(&self.document, &basis.document)
+            || basis
+                .file_revision
+                .as_ref()
+                .is_some_and(|read| !basis.read_from(&basis.input, read).unwrap_or(false))
+        {
+            return false;
+        }
+        let slot = self.document.directory.lock().unwrap();
+        let current = slot
+            .as_ref()
+            .and_then(|document| document.state().current)
+            .map_or(1, |current| current.id);
+        current == basis.revision()
+    }
+
     /// Commits `candidate` as the working revision. `revision` is the file revision the document's
     /// first view read, which a new directory checks. Runs on a worker; `stopped` is asked last.
     pub fn adopt_ocr(
@@ -161,13 +192,16 @@ impl PilotEdit {
         notes: &NoteDrafts,
         stopped: &dyn Fn() -> bool,
     ) -> Result<Adopted, Error> {
+        if !Arc::ptr_eq(&self.document, &basis.document) {
+            return Err(changed());
+        }
         let changed = || Error::new("revision", "The document changed while OCR ran.");
         let mut slot = self.document.directory.lock().unwrap();
         let document = ensure_directory(&mut slot, &self.document, &self.source, revision)?;
         let state = document.state();
         // The run can have read the destination before its private copy became revision 1.
         let expected = state.current.as_ref().map(|current| current.id);
-        if expected.unwrap_or(1) != basis.expected.unwrap_or(1) {
+        if expected.unwrap_or(1) != basis.revision() {
             return Err(changed());
         }
         if let Some(read) = &basis.file_revision {
@@ -206,7 +240,7 @@ impl PilotEdit {
             MutationResult::Committed(revision) => {
                 // Undo needs both sides: keep them with every revision history already names.
                 let mut kept = self.history.file_revisions();
-                kept.extend([basis.expected.unwrap_or(1), revision.id]);
+                kept.extend([basis.revision(), revision.id]);
                 self.document.keep_revisions(document, kept);
                 Ok(Adopted { after: revision.id })
             }
@@ -248,6 +282,11 @@ impl PilotEdit {
         self.generation += 1;
         self.bytes += 1;
         self.moved = Some((self.bytes, super::PageChange::SameOrder));
+    }
+
+    /// The store revision of the bytes the edits are on. Undo and Redo of a file entry return to it.
+    pub fn file_revision(&self) -> u64 {
+        self.history.revision()
     }
 
     /// Which bytes are current, as a count of the file entries' changes: views reopen when it moves.

@@ -33,6 +33,7 @@ use crate::{
         SegmentedControl, Select, SelectChanged, SelectOption, Slider, SliderChanged, SliderRange,
         SliderReleased, TooltipExt as _, tokens,
     },
+    workspace::close::{Job, JobKind},
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable as _, FontWeight, Hsla, KeyDownEvent,
@@ -209,6 +210,8 @@ pub(in crate::viewport) struct OptimizeDialog {
     custom_dpi_chosen: bool,
     /// The PDF/A level the copy would lose, and whether the reader accepted it.
     pdfa: Option<(String, bool)>,
+    /// The document was opened with a password. Its working bytes no longer show it.
+    protected: bool,
     /// Background inspection result (`Some(None)` when inspection failed).
     inspection: Kept<PathBuf, Option<Inspection>>,
     state: State,
@@ -339,6 +342,7 @@ impl OptimizeDialog {
             notice_details_open: false,
             custom_dpi_chosen: false,
             pdfa: None,
+            protected: false,
             inspection: Kept::new(),
             state: State::Choosing,
             _run: None,
@@ -410,6 +414,10 @@ impl OptimizeDialog {
     }
 
     fn ineligible(&self) -> Option<&'static str> {
+        // Asked first: a failed inspection says nothing, and the bytes at hand are decrypted.
+        if self.protected {
+            return Some("encrypted");
+        }
         self.inspection.shown()?.as_ref()?.ineligible
     }
 
@@ -643,6 +651,26 @@ impl Viewer {
         }
     }
 
+    /// The Optimize run behind a hidden dialog, which ends with this view. A dialog on screen
+    /// holds the close itself.
+    pub(super) fn optimize_job(&self) -> Option<Job> {
+        let Some(Dialog {
+            panel: Panel::Optimize(dialog),
+            ..
+        }) = &self.controls.hidden_optimize
+        else {
+            return None;
+        };
+        let State::Running(run) = &dialog.state else {
+            return None;
+        };
+        (!run.stop.stopped()).then(|| Job {
+            document: 0,
+            kind: JobKind::Optimize,
+            run: run.stop.run(),
+        })
+    }
+
     /// The rows for the diagnostic log.
     pub(super) fn optimize_rows(&self) -> Vec<String> {
         match &self.controls.dialog {
@@ -680,6 +708,7 @@ impl Viewer {
         let Some((_, dialog)) = self.optimize_dialog() else {
             return;
         };
+        dialog.protected = protected;
         let read_path = path.clone();
         dialog.inspection.load_in(
             path,
@@ -1581,11 +1610,7 @@ impl Viewer {
         }
         dialog.is_saving = true;
         dialog.save_error = None;
-        let directory = source
-            .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
+        let directory = crate::output::folder(&source);
         let name = optimize::copy_name(&source);
         let response = cx.prompt_for_new_path(&directory, Some(&name));
         self.controls.set_picker(true);
@@ -1753,13 +1778,14 @@ impl Viewer {
                 source,
             )
         });
-        if current {
+        // Going on into the copy closes this document here, so it must not end a job or drop a note.
+        if current && !self.unsaved(cx) && self.running_jobs(false, cx).is_empty() {
             self.controls.dialog = None;
             // The tab continues with the smaller file; the source stays as it was.
             self.open(destination, cx);
             return;
         }
-        // Edited meanwhile: the copy is saved, and the tab keeps the edits.
+        // Edited meanwhile, or still at work: the copy is saved, and the tab keeps its document.
         let strings = &cx.global::<Settings>().active.strings;
         let sizes = strings
             .text("optimizePdf.savedSizes")
@@ -1789,7 +1815,7 @@ impl Viewer {
         let dark = active.dark;
         let scale = active.scale();
         let theme = Theme::new(dark);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let s = |v: f32| px(v * scale);
 
         let dirty = self.shared().is_some_and(|shared| shared.read(cx).dirty());
@@ -3629,7 +3655,7 @@ fn render_alert(
     scale: f32,
 ) -> AnyElement {
     let theme = Theme::new(dark);
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let s = |v: f32| px(v * scale);
 
     let accent: Hsla = match tone {
@@ -3935,6 +3961,30 @@ mod tests {
     }
 
     #[gpui::test]
+    fn closing_asks_before_it_stops_a_hidden_optimize(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::close::{Confirmations, Decision, Scope};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("optimize-ask", cx);
+        let stop = Stop::default();
+        let decision = view.update_in(cx, |viewer, window, cx| {
+            viewer.optimize_open(window, cx);
+            viewer.optimize_dialog().unwrap().1.state = State::Running(Run::new(stop.clone()));
+            viewer.dismiss(window, cx);
+            viewer.may_close(Scope::Tab, false, &Confirmations::default(), window, cx)
+        });
+        assert_eq!(decision, Decision::Prompted);
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).dialog_kind()),
+            Some("confirm-close")
+        );
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).dialog_kind()), None);
+        assert!(!stop.stopped());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn closing_keeps_a_running_optimize_and_drops_a_ready_one(cx: &mut gpui::TestAppContext) {
         use crate::workspace::close::{Confirmations, Decision, Scope};
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("optimize-close", cx);
@@ -4012,6 +4062,60 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(cx.read(path), source);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_copy_saved_while_ocr_reads_leaves_the_run_and_the_tab_alone(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ocr::{run::Phase, session::Status};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("optimize-ocr", cx);
+        let path = |cx: &App| view.read(cx).shared().unwrap().read(cx).destination();
+        let source = cx.read(path);
+        let copy = dir.join("sample-optimized.pdf");
+        std::fs::copy(&source, &copy).unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_open(window, cx);
+                let shared = viewer.shared().unwrap().clone();
+                let generation = shared.update(cx, |shared, _| {
+                    shared.ocr.status = Status::Running(Phase::Processing { done: 3, total: 9 });
+                    shared.generation
+                });
+                viewer.optimize_written((200, 100), generation, &source, copy.clone(), cx);
+                let (_, dialog) = viewer.optimize_dialog().expect("the report");
+                assert!(matches!(
+                    &dialog.state,
+                    State::Notice("optimizePdf.successTitle", _, None)
+                ));
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.read(path), source);
+        cx.read(|cx| assert!(view.read(cx).shared().unwrap().read(cx).ocr.active()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_protected_pdf_is_refused_when_its_inspection_failed(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("optimize-protected-uninspected", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let shared = viewer.shared().unwrap().clone();
+                for protected in [false, true] {
+                    shared.update(cx, |shared, _| shared.protected = protected);
+                    viewer.optimize_open(window, cx);
+                    let applied = viewer.optimize_apply_inspection(None, protected, window, cx);
+                    let source = shared.read(cx).view_path();
+                    let (_, dialog) = viewer.optimize_dialog().unwrap();
+                    dialog.inspection.set_ready(source, applied);
+                    assert_eq!(dialog.can_optimize(), !protected);
+                    assert_eq!(dialog.ineligible(), protected.then_some("encrypted"));
+                }
+            });
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 

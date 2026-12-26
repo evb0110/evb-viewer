@@ -29,6 +29,8 @@ const SHEET_WIDTH: f32 = 464.0;
 const COMPACT_WIDTH: f32 = 640.0;
 /// Minimum width of the wide-window `…` ordinary menu so Search tools fits comfortably.
 const WIDE_MENU_MIN_WIDTH: f32 = 260.0;
+/// The lowest window whose sheet names the document above the tools.
+const SUMMARY_MIN_HEIGHT: f32 = 320.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -925,7 +927,11 @@ impl Viewer {
         }
         let zoom_pct = self.zoom_percent();
         if zoom_pct > 0 {
-            parts.push(format!("{zoom_pct}%"));
+            parts.push(
+                strings
+                    .text("scanCleanup.preview.zoomValue")
+                    .replace("{zoom}", &zoom_pct.to_string()),
+            );
         }
         let details = (!parts.is_empty()).then(|| parts.join(" · "));
         (Some(title), details)
@@ -1368,7 +1374,9 @@ impl Viewer {
         }
 
         // Name and details share a line when wide and stack when narrow.
-        let summary = (!in_section && !filtering)
+        // In a short window they would leave the list less than one row.
+        let short = viewport.height < px(SUMMARY_MIN_HEIGHT * scale);
+        let summary = (!in_section && !filtering && !short)
             .then_some(sheet.document_title.as_ref())
             .flatten()
             .map(|doc_title| {
@@ -1634,6 +1642,9 @@ mod tests {
                 assert_eq!(viewer.zoom_label(), "113%");
                 let (_, details) = viewer.more_tools_document_summary(cx);
                 assert!(details.unwrap().ends_with("113%"));
+                let german =
+                    crate::shell::catalog::Strings::new(crate::shell::catalog::language("de"));
+                assert_eq!(viewer.zoom_text(&german), "113\u{a0}%");
                 viewer.open_zoom_popover(window, cx);
                 let field = viewer.controls.zoom_popover_field().unwrap();
                 assert_eq!(field.read(cx).text(), "113");
@@ -1744,6 +1755,15 @@ mod tests {
             max_scroll,
             px(0.),
             "compact sheet in a tall window must not scroll by a sliver"
+        );
+
+        // A 1366x768 screen at 300 %.
+        cx.simulate_resize(gpui::size(px(455.), px(230.)));
+        cx.run_until_parked();
+        let list = cx.debug_bounds("more-tools-list").unwrap();
+        assert!(
+            list.size.height >= px(2. * tokens::COMPACT_LIST_ROW_HEIGHT),
+            "a short window must show two tools at once: {list:?}"
         );
 
         cx.simulate_keystrokes("escape");

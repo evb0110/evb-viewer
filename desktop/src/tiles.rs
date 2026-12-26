@@ -379,6 +379,8 @@ pub struct Tiles<I> {
     /// Permanent reader refusals survive scrolling out of view. One key covers
     /// the whole raster, including rectangles that have never been requested.
     refusals: HashMap<u32, Vec<(TileKey, Error)>>,
+    /// Pages the engine drew without the last rows of a damaged picture.
+    damaged: HashMap<u32, Vec<TileKey>>,
     replan: bool,
     /// Retired tiles waiting for a frame painted without them.
     draining: Vec<(Option<I>, Lease, u64)>,
@@ -410,6 +412,7 @@ impl<I> Default for Tiles<I> {
             rail_in_flight: VecDeque::new(),
             rail_failures: HashMap::new(),
             refusals: HashMap::new(),
+            damaged: HashMap::new(),
             replan: false,
             draining: Vec::new(),
             plan: Vec::new(),
@@ -812,7 +815,9 @@ impl<I> Tiles<I> {
                 .saturating_add(2 << 20)
                 .clamp(16 << 20, 64 << 20)
         } else {
-            headroom_cpu.clamp(16 << 20, 48 << 20)
+            headroom_cpu
+                .saturating_mul(ledger.policy().read_ahead_views() as u64)
+                .clamp(16 << 20, 48 << 20)
         };
         let mut ahead_bytes: u64 = self
             .entries
@@ -1513,6 +1518,21 @@ impl<I> Tiles<I> {
                 .or_default()
                 .push((key, error));
             self.replan = true;
+        }
+    }
+
+    /// Whether this page is shown, but a picture on it misses rows.
+    pub fn damaged(&self, key: &TileKey) -> bool {
+        self.damaged
+            .get(&key.page)
+            .is_some_and(|keys| keys.iter().any(|old| old.same_picture(key)))
+    }
+
+    pub fn note_damaged(&mut self, key: &TileKey) {
+        if !self.damaged(key) {
+            let keys = self.damaged.entry(key.page).or_default();
+            keys.retain(|old| old.revision == key.revision);
+            keys.push(key.clone());
         }
     }
 
@@ -2668,6 +2688,7 @@ impl<I> Tiles<I> {
         self.rail_plan.clear();
         self.rail_failures.clear();
         self.refusals.clear();
+        self.damaged.clear();
         self.replan = false;
         self.ahead.clear();
         self.base_plan.clear();

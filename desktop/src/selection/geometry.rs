@@ -210,8 +210,66 @@ impl Run {
         }
     }
 
+    /// A DjVu text zone, in raw image pixels until [`Run::turn`] places it. The file names one box
+    /// for the whole zone, so its letters share the width evenly.
+    pub fn zone(index: usize, bytes: Range<usize>, text: &str, rect: [f64; 4]) -> Self {
+        let [left, bottom, right, top] = rect;
+        let letters = text
+            .grapheme_indices(true)
+            .map(|(i, letter)| Cluster {
+                bytes: bytes.start + i..bytes.start + i + letter.len(),
+                rtl: false,
+                end: 0.0,
+            })
+            .collect();
+        let mut clusters = in_visual_order(text, bytes.start, None, letters);
+        let count = clusters.len() as f64;
+        for (i, cluster) in clusters.iter_mut().enumerate() {
+            cluster.end = (i + 1) as f64 / count;
+        }
+        Self {
+            index,
+            bytes,
+            matrix: [right - left, 0.0, 0.0, top - bottom, left, bottom],
+            clusters,
+        }
+    }
+
+    /// Moves a zone from the raw image, `width` by `height`, onto the page that shows the image
+    /// turned by `turn` degrees. What lies outside the image is cut off.
+    pub fn turn(&mut self, turn: u16, (width, height): (f64, f64)) {
+        let [across, _, _, up, x, y] = self.matrix;
+        let (l, r) = (x.clamp(0.0, width), (x + across).clamp(0.0, width));
+        let (b, t) = (y.clamp(0.0, height), (y + up).clamp(0.0, height));
+        let [l, b, r, t] = match turn {
+            90 => [height - t, l, height - b, r],
+            180 => [width - r, height - t, width - l, height - b],
+            270 => [b, width - r, t, width - l],
+            _ => [l, b, r, t],
+        };
+        self.matrix = [(r - l).max(0.0), 0.0, 0.0, (t - b).max(0.0), l, b];
+    }
+
     pub fn cluster_bytes(&self) -> usize {
         self.clusters.capacity() * size_of::<Cluster>()
+    }
+
+    /// The bytes of each cluster whose middle lies in one of `rects` (left, bottom, right, top).
+    pub fn bytes_in<'a>(
+        &'a self,
+        rects: &'a [[f64; 4]],
+    ) -> impl Iterator<Item = Range<usize>> + 'a {
+        let mut start = 0.0;
+        self.clusters.iter().filter_map(move |cluster| {
+            let u = (start + cluster.end) / 2.0;
+            start = cluster.end;
+            let [a, b, c, d, x, y] = self.matrix;
+            let at = [a * u + c / 2.0 + x, b * u + d / 2.0 + y];
+            rects
+                .iter()
+                .any(|[l, b, r, t]| (*l..=*r).contains(&at[0]) && (*b..=*t).contains(&at[1]))
+                .then(|| cluster.bytes.clone())
+        })
     }
 
     /// The middle of each cluster in PDF units, with the text it stands for.
@@ -294,6 +352,16 @@ impl Run {
         [l + c, ly + d, r + c, ry + d, l, ly, r, ry]
     }
 
+    /// `range` with every cluster of this run that it cuts taken whole.
+    pub fn whole(&self, range: &Range<usize>) -> Range<usize> {
+        self.clusters
+            .iter()
+            .filter(|cluster| range.start < cluster.bytes.end && range.end > cluster.bytes.start)
+            .fold(range.clone(), |whole, cluster| {
+                whole.start.min(cluster.bytes.start)..whole.end.max(cluster.bytes.end)
+            })
+    }
+
     pub fn append_quads(
         &self,
         range: &Range<usize>,
@@ -335,17 +403,38 @@ fn clusters(item: &Item, style: &Style, offset: usize) -> Option<Vec<Cluster>> {
     let [a, b, c, d, ..] = item.transform;
     let em = a.hypot(b);
     let vertical = item.dir == Direction::Ttb;
-    let mut clusters = Vec::new();
+    let mut clusters: Vec<Cluster> = Vec::new();
+    // A glyph that stands for several letters gives none of them a width: the
+    // index of its cluster and the letters in it.
+    let mut unknown: Vec<(usize, usize)> = Vec::new();
     for (i, g) in item.str.grapheme_indices(true) {
         let advance = if vertical {
             c.hypot(d)
         } else if g == " " {
             item.space_width?
         } else {
-            let mut width = 0.0;
-            for ch in g.chars() {
-                width += f64::from(*style.char_widths.get(&ch)?);
-            }
+            let width: Option<f64> = g
+                .chars()
+                .map(|ch| style.char_widths.get(&ch).copied().map(f64::from))
+                .sum();
+            let Some(width) = width else {
+                let bytes = offset + i..offset + i + g.len();
+                match unknown.last_mut() {
+                    Some((at, letters)) if *at + 1 == clusters.len() => {
+                        clusters[*at].bytes.end = bytes.end;
+                        *letters += 1;
+                    }
+                    _ => {
+                        unknown.push((clusters.len(), 1));
+                        clusters.push(Cluster {
+                            bytes,
+                            rtl: false,
+                            end: 0.0,
+                        });
+                    }
+                }
+                continue;
+            };
             width * em / 1000.0
         };
         if advance <= 0.0 {
@@ -357,26 +446,24 @@ fn clusters(item: &Item, style: &Style, offset: usize) -> Option<Vec<Cluster>> {
             end: advance,
         });
     }
+    if !unknown.is_empty() {
+        // Such glyphs share what the others leave of the item's width.
+        let rest = item.width - clusters.iter().map(|cluster| cluster.end).sum::<f64>();
+        if rest.is_nan() || rest <= 0.0 {
+            return None;
+        }
+        let all: usize = unknown.iter().map(|(_, letters)| letters).sum();
+        for (at, letters) in unknown {
+            clusters[at].end = rest * letters as f64 / all as f64;
+        }
+    }
     if !vertical {
         let level = if item.dir == Direction::Rtl {
             Level::rtl()
         } else {
             Level::ltr()
         };
-        let bidi = ParagraphBidiInfo::new(&item.str, Some(level));
-        let levels = bidi.reordered_levels(0..item.str.len());
-        let cluster_levels: Vec<_> = clusters
-            .iter_mut()
-            .map(|cluster| {
-                let level = levels[cluster.bytes.start - offset];
-                cluster.rtl = level.is_rtl();
-                level
-            })
-            .collect();
-        clusters = ParagraphBidiInfo::reorder_visual(&cluster_levels)
-            .into_iter()
-            .map(|index| clusters[index].clone())
-            .collect();
+        clusters = in_visual_order(&item.str, offset, Some(level), clusters);
     }
     let mut total = 0.0;
     for cluster in &mut clusters {
@@ -390,4 +477,28 @@ fn clusters(item: &Item, style: &Style, offset: usize) -> Option<Vec<Cluster>> {
         cluster.end /= total;
     }
     Some(clusters)
+}
+
+/// Clusters from left to right, as `text` is drawn. Without a level the text's first strong letter
+/// gives the direction.
+fn in_visual_order(
+    text: &str,
+    offset: usize,
+    level: Option<Level>,
+    mut clusters: Vec<Cluster>,
+) -> Vec<Cluster> {
+    let bidi = ParagraphBidiInfo::new(text, level);
+    let levels = bidi.reordered_levels(0..text.len());
+    let cluster_levels: Vec<_> = clusters
+        .iter_mut()
+        .map(|cluster| {
+            let level = levels[cluster.bytes.start - offset];
+            cluster.rtl = level.is_rtl();
+            level
+        })
+        .collect();
+    ParagraphBidiInfo::reorder_visual(&cluster_levels)
+        .into_iter()
+        .map(|index| clusters[index].clone())
+        .collect()
 }
