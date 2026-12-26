@@ -1094,15 +1094,15 @@ mod tests {
             margin_top: 18.0,
             margin_bottom: 36.0,
         };
-        let mut order = Vec::new();
+        let order = std::cell::RefCell::new(Vec::new());
         let receipt = super::print_windows_using(
             &request,
             |_| {
-                order.push("open-dialog");
+                order.borrow_mut().push("open-dialog");
                 Ok(("fake-hdc", paper))
             },
             |_, scratch, job| {
-                order.push("prepare");
+                order.borrow_mut().push("prepare");
                 assert_eq!(job["options"]["operation"], "printLayoutFile");
                 assert_eq!(job["options"]["payload"]["scaling"], "shrink-to-fit");
                 assert_eq!(job["options"]["payload"]["target"]["kind"], "fixed-feed");
@@ -1119,14 +1119,14 @@ mod tests {
                 })
             },
             |printer, _, title, _| {
-                order.push("spool");
+                order.borrow_mut().push("spool");
                 assert_eq!(printer, "fake-hdc");
                 assert_eq!(title, "Letter.pdf");
                 Ok(serde_json::json!({ "route": "gdi" }))
             },
         )
         .unwrap();
-        assert_eq!(order, ["open-dialog", "prepare", "spool"]);
+        assert_eq!(*order.borrow(), ["open-dialog", "prepare", "spool"]);
         assert_eq!(receipt["prepared"], true);
 
         // Cancelling the dialog stops before touching the engine.
