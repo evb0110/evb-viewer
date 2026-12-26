@@ -1899,6 +1899,43 @@ mod tests {
             &cloud_inputs,
         );
         assert_eq!(scratch_err.code, "native-failure");
+        assert!(input_failure(&scratch_err).is_none());
+
+        // The engine has no code of its own for a picture that does not decode;
+        // attributed native-failure names the failed input, unattributed names none.
+        let picture = [
+            PathBuf::from("a/good.png"),
+            PathBuf::from("b/truncated.webp"),
+        ];
+        let attributed_picture = Error::new(
+            "native-failure",
+            format!(
+                "{INPUT_FAILURE_PREFIX}{}",
+                json!({
+                    "input": 1,
+                    "name": "engine-name.webp",
+                    "page": null,
+                    "detail": "WebP image is not decodable",
+                })
+            ),
+        );
+        let truncated = classify_input_error(attributed_picture, &picture);
+        let source = input_failure(&truncated).unwrap();
+        assert_eq!(
+            (
+                source.input,
+                source.name.as_str(),
+                source.page,
+                source.detail.as_str()
+            ),
+            (1, "truncated.webp", None, "WebP image is not decodable")
+        );
+        let unattributed = classify_input_error(
+            Error::new("native-failure", "WebP image is not decodable"),
+            &picture,
+        );
+        assert_eq!(unattributed.code, "native-failure");
+        assert!(input_failure(&unattributed).is_none());
     }
 
     #[test]
