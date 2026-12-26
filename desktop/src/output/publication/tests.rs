@@ -664,8 +664,10 @@ fn a_record_waits_while_an_earlier_process_can_still_change_one_of_its_files() {
     // Nor does an export of this process go there.
     assert!(refusal(&batch, &files[0].target).is_some());
 
+    // Its call has ended, and it takes its claim away.
     earlier.unlock().unwrap();
     drop(earlier);
+    fs::remove_file(claims_folder.join("earlier.lock")).unwrap();
     // While the files are put back they are claimed, so the next process would leave them alone too.
     let folder = claims_folder.clone();
     testing::on("export-settle", move || {
