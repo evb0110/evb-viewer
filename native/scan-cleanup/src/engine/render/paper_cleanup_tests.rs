@@ -348,3 +348,156 @@ fn a_row_wide_owned_band_takes_the_paper_above_and_below_it() {
     assert_eq!(page.get(10, 10), 230);
     assert_eq!(page.get(10, 38), 240);
 }
+
+#[test]
+fn dot_paper_keeps_printed_grid_but_whitens_dust() {
+    let mut page = GrayImage::new(360, 420, 238);
+    for y in (40..340).step_by(30) {
+        for x in (40..280).step_by(30) {
+            fill(&mut page, x..x + 2, y..y + 2, 190);
+        }
+    }
+    fill(&mut page, 330..332, 350..352, 190);
+    fill(&mut page, 263..265, 310..312, 190);
+    fill(&mut page, 40..280, 380..382, 190);
+    whiten_unmarked_paper(&mut page, None, calibration(), 150.);
+    for y in (40..340).step_by(30) {
+        for x in (40..280).step_by(30) {
+            for py in y..y + 2 {
+                for px in x..x + 2 {
+                    assert_eq!(page.get(px, py), 190, "dot ({px},{py}) lost");
+                }
+            }
+        }
+    }
+    assert_eq!(page.get(330, 350), 255);
+    assert_eq!(page.get(331, 351), 255);
+    assert_eq!(page.get(263, 310), 255);
+    assert_eq!(page.get(264, 311), 255);
+    assert_eq!(page.get(15, 15), 255);
+    for x in 40..280 {
+        assert_eq!(page.get(x, 380), 190);
+    }
+}
+
+#[test]
+fn dot_paper_grid_accepts_minor_jitter_without_retaining_unrelated_dust() {
+    let mut page = GrayImage::new(640, 600, 238);
+    let mut grid = Vec::new();
+    for row in 0..3 {
+        for col in 0..3 {
+            grid.push((99 + 30 * col + (row % 2) * 2, 99 + 31 * row + (col % 2) * 2));
+        }
+    }
+    let dirt = [
+        (400, 100),
+        (430, 100),
+        (400, 130),
+        (430, 130),
+        (410, 320),
+        (380, 320),
+        (440, 320),
+        (410, 290),
+        (410, 350),
+        (100, 500),
+        (130, 500),
+        (160, 500),
+        (190, 500),
+        (220, 500),
+        (545, 530),
+    ];
+    for &(x, y) in grid.iter().chain(dirt.iter()) {
+        fill(&mut page, x..x + 2, y..y + 2, 190);
+    }
+    whiten_unmarked_paper(&mut page, None, calibration(), 150.);
+    for (x, y) in grid {
+        assert_eq!(page.get(x, y), 190, "jittered grid dot ({x},{y})");
+    }
+    for (x, y) in dirt {
+        assert_eq!(page.get(x, y), 255, "non-grid dust ({x},{y})");
+    }
+    assert_eq!(page.get(15, 15), 255);
+}
+
+#[test]
+fn grayscale_output_keeps_printed_dot_ruling_and_removes_dust() {
+    let mut page = GrayImage::new(420, 480, 238);
+    for y in (50..350).step_by(36) {
+        for x in (50..290).step_by(36) {
+            fill(&mut page, x..x + 2, y..y + 2, 190);
+        }
+    }
+    // Dark glyphs establish a nonblank page but cannot support its upper dots.
+    for left in (55..260).step_by(18) {
+        fill(&mut page, left..left + 3, 400..412, 40);
+        fill(&mut page, left + 9..left + 12, 400..412, 40);
+        fill(&mut page, left..left + 12, 400..403, 40);
+    }
+    fill(&mut page, 365..367, 355..357, 190);
+    fill(&mut page, 50..280, 447..449, 190);
+    let options = crate::CleanupOptions {
+        dpi: 150.,
+        output_mode: crate::OutputMode::Grayscale,
+        layout: crate::LayoutMode::Single,
+        crop_content: false,
+        match_page_size: false,
+        normalize_illumination: false,
+        manual_skew_degrees: Some(0.),
+        margins_mm: None,
+        margins_pixels: Some([0.; 4]),
+        ..Default::default()
+    };
+    let result = crate::engine::render::clean_page(&page, &options, 0).unwrap();
+    assert_eq!(result.outputs.len(), 1);
+    let output = &result.outputs[0];
+    assert!(matches!(
+        &output.image,
+        crate::engine::render::CleanupRaster::Gray(_)
+    ));
+    let transform = output.metadata.forward_transform.unwrap();
+    let at_source = |x: usize, y: usize| {
+        let p = transform.apply(scan_primitives::Point::new(x as f64 + 0.5, y as f64 + 0.5));
+        assert!(
+            p.x >= 0.
+                && p.y >= 0.
+                && p.x < output.image.width() as f64
+                && p.y < output.image.height() as f64
+        );
+        output.image.get(p.x.floor() as usize, p.y.floor() as usize)
+    };
+    assert_eq!(
+        at_source(55, 400),
+        40,
+        "dark text must remain, not a blank verdict"
+    );
+    assert_eq!(at_source(365, 355), 255, "isolated dust");
+    assert_eq!(at_source(100, 447), 190, "solid ruling");
+    assert_eq!(at_source(15, 15), 255, "plain paper");
+    for y in (50..350).step_by(36) {
+        for x in (50..290).step_by(36) {
+            for py in y..y + 2 {
+                for px in x..x + 2 {
+                    assert_eq!(at_source(px, py), 190, "printed dot ({px},{py})");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn dot_paper_keeps_small_grid_with_interstitial_dust() {
+    let mut page = GrayImage::new(360, 360, 238);
+    for y in [99, 159, 219] {
+        for x in [99, 159, 219] {
+            fill(&mut page, x..x + 2, y..y + 2, 190);
+        }
+    }
+    fill(&mut page, 129..131, 99..101, 190);
+    whiten_unmarked_paper(&mut page, None, calibration(), 150.);
+    for y in [99, 159, 219] {
+        for x in [99, 159, 219] {
+            assert_eq!(page.get(x, y), 190, "grid dot ({x},{y}) lost");
+        }
+    }
+    assert_eq!(page.get(129, 99), 255, "interstitial dust");
+}

@@ -219,6 +219,14 @@ pub(crate) fn analyze_page(
             });
             (content, detected.diagnostics)
         };
+        let detected_content = detected_content.map(|content| {
+            options.content_over_annotations(
+                half,
+                region,
+                (prepared.full_width, prepared.full_height),
+                content,
+            )
+        });
         let print_landmarks = Some(crate::print_landmarks::measure_print_landmarks(
             crate::print_landmarks::LeafLandmarkInput {
                 working: &working,
@@ -1565,6 +1573,7 @@ struct ModePreservationInput<'a, 'p> {
 
 struct ModePreservationOutput {
     faint_stroke_masks: [Option<Arc<BinaryImage>>; 2],
+    light_writing: Option<Arc<BinaryImage>>,
     output_mode_recommendation: Option<OutputModeRecommendation>,
     chroma_picture_mask: Option<Arc<BinaryImage>>,
     significant_picture: bool,
@@ -1618,6 +1627,11 @@ fn resolve_mode_and_preservation(input: ModePreservationInput<'_, '_>) -> ModePr
             [None, None]
         }
     });
+    let light_writing =
+        (options.crop_content && render_policy.analyze_layout && !source_effectively_blank)
+            .then(|| crate::faint_core::light_writing(layout_normalized))
+            .flatten()
+            .map(Arc::new);
     let bw = resolved_output_mode == ResolvedOutputMode::Bw;
     let faint_stroke_masks = [
         preserved.filter(|_| bw),
@@ -1811,6 +1825,7 @@ fn resolve_mode_and_preservation(input: ModePreservationInput<'_, '_>) -> ModePr
 
     ModePreservationOutput {
         faint_stroke_masks,
+        light_writing,
         output_mode_recommendation,
         chroma_picture_mask,
         significant_picture,
@@ -2497,6 +2512,11 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     let faint_core = faint_stroke_masks[0]
         .as_deref()
         .map(|mask| Arc::new(crate::faint_core::printed_core(mask, &layout_normalized)));
+    // The crop keeps light writing in every mode, printed or not.
+    let [printed_faint_strokes, rejected_strokes] = faint_stroke_masks;
+    let kept_strokes = paste_domains(&domains, size, &modes, |mode| mode.light_writing.as_ref())
+        .or(printed_faint_strokes);
+    let faint_stroke_masks = [kept_strokes, rejected_strokes];
     let artifact = Arc::new(AnalysisArtifact {
         normalized,
         #[cfg(test)]

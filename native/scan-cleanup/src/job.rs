@@ -14,7 +14,7 @@ use crate::protocol::manifest_v3::{
 };
 use crate::{io::raster, CleanupOptions};
 use evb_native_support::{
-    bounded_io::deserialize_json_slice, job::Host, NativeError, NativeErrorCode,
+    bounded_io::deserialize_json_slice, job::Host, page_error, NativeError, NativeErrorCode,
 };
 use scan_primitives::parallel::{prelude::*, ThreadPool, ThreadPoolBuilder};
 use scan_primitives::GrayImage;
@@ -119,7 +119,8 @@ pub fn analyze(
                         } else {
                             &page.options
                         };
-                        validate_page_options(options, page.index, false)?;
+                        validate_page_options(options, page.index, false)
+                            .map_err(|error| page_error(page.index + 1, error.into()))?;
                         let key = format!(
                             "analysis-{}-{}-{}-{}",
                             canvas.is_some(),
@@ -142,13 +143,13 @@ pub fn analyze(
                                     input,
                                 }),
                                 Err(_) if alternate => prepared.push(Prepared::Ready(None)),
-                                Err(error) => return Err(error),
+                                Err(error) => return Err(page_error(page.index + 1, error).into()),
                             }
                         }
                     }
                     let classify_one = |item: Prepared| -> Result<
                         (Option<String>, Option<PageResultMetadata>),
-                        String,
+                        NativeError,
                     > {
                         match item {
                             Prepared::Ready(m) => Ok((None, m.map(|m| *m))),
@@ -164,7 +165,12 @@ pub fn analyze(
                                     &page
                                         .alternate
                                         .as_ref()
-                                        .ok_or_else(|| "Missing alternate view".to_string())?
+                                        .ok_or_else(|| {
+                                            page_error(
+                                                page.index + 1,
+                                                "Missing alternate view".into(),
+                                            )
+                                        })?
                                         .options
                                 } else {
                                     &page.options
@@ -185,7 +191,7 @@ pub fn analyze(
                                     true,
                                     &RUNNING,
                                 )
-                                .map_err(|e| e.to_string())?;
+                                .map_err(|error| page_error(page.index + 1, error))?;
                                 Ok((Some(key), Some(m)))
                             }
                         }

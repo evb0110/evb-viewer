@@ -1,8 +1,11 @@
 use evb_scan_cleanup::{
+    engine::analyze::analyze_page,
+    io::png::decode_image,
     split::{detect_split, FoldBand, LayoutClassification},
-    LayoutMode,
+    CleanupOptions, LayoutMode,
 };
 use scan_primitives::GrayImage;
+use std::{fs, path::Path};
 
 fn measured_fold_edges(gray: &GrayImage, cutter_x: f64) -> (f64, f64) {
     let result = detect_split(gray, 150.0, LayoutMode::Auto, Some(cutter_x));
@@ -55,4 +58,42 @@ fn carried_cutter_preserves_a_legacy_one_column_fold_band() {
     }
 
     assert_eq!(measured_fold_edges(&page, 500.0), (500.0, 501.0));
+}
+
+/// The left and right edge of both leaves' content on a public scan.
+fn content_edges(file: &str) -> [(f64, f64); 2] {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/split");
+    let scan = decode_image(&fs::read(root.join(file)).unwrap(), 10_000_000, 3_000).unwrap();
+    let options = CleanupOptions {
+        dpi: 113.6,
+        crop_content: true,
+        ..CleanupOptions::default()
+    };
+    let page = analyze_page(&scan.gray, &options).unwrap();
+    assert_eq!(page.outputs.len(), 2, "{file} is a spread");
+    [0, 1].map(|leaf| {
+        let output = &page.outputs[leaf];
+        let content = output.content_box.expect("the leaf has text");
+        let left = output.source_region.x + content.x;
+        (left, left + content.width)
+    })
+}
+
+#[test]
+fn marks_beside_a_leaf_stay_out_of_its_content_box() {
+    // Broken lines of the sheet's edge stand between the scan's border and
+    // the text: left at x 14 and right at x 1114 on the first scan, right up
+    // to x 1143 on the second.
+    let [left, right] = content_edges("spread-bilevel-edge-03.png");
+    assert!((95.0..=112.0).contains(&left.0), "first scan: {left:?}");
+    assert!(
+        (1_020.0..=1_045.0).contains(&right.1),
+        "first scan: {right:?}"
+    );
+
+    let [_, right] = content_edges("spread-bilevel-edge-05.png");
+    assert!(
+        (1_015.0..=1_040.0).contains(&right.1),
+        "second scan: {right:?}"
+    );
 }

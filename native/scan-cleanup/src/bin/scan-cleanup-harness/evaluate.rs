@@ -844,7 +844,7 @@ fn evaluate_content(
         return;
     }
     let iou = detected.map_or(0.0, |rect| rect_iou(expected_box, rect));
-    let lost = mask_pixels_outside(mask, detected);
+    let lost = mask_pixels_outside(mask, expected_box, detected);
     let truth_pixels = mask.count_black();
     let lost_fraction = lost as f64 / truth_pixels.max(1) as f64;
     let loss_limit = ((truth_pixels as f64 * CONTENT_LOSS_FRACTION).ceil() as usize).max(4);
@@ -1526,16 +1526,17 @@ fn rect_iou(left: Rect, right: Rect) -> f64 {
     }
 }
 
-fn mask_pixels_outside(mask: &BinaryImage, rect: Option<Rect>) -> usize {
-    let Some(rect) = rect else {
-        return mask.count_black();
-    };
+/// Ink of the true content that `rect` leaves out. Ink beside the content is dust.
+fn mask_pixels_outside(mask: &BinaryImage, content: Rect, rect: Option<Rect>) -> usize {
     let mut count = 0usize;
     for y in 0..mask.height() {
         for x in 0..mask.width() {
-            if mask.get(x, y) && !rect.contains(Point::new(x as f64 + 0.5, y as f64 + 0.5)) {
-                count += 1;
-            }
+            let pixel = Point::new(x as f64 + 0.5, y as f64 + 0.5);
+            count += usize::from(
+                mask.get(x, y)
+                    && content.contains(pixel)
+                    && !rect.is_some_and(|rect| rect.contains(pixel)),
+            );
         }
     }
     count

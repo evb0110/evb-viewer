@@ -142,6 +142,8 @@ const placementAnchorsSchema = SCAN_CLEANUP_PLACEMENT_ANCHORS_SCHEMA;
 const pageOutputSchema = v.pipe(
     v.object({
         contentBox: v.exactOptional(normalizedRectSchema),
+        /** `contentBox` without the annotations it was widened for. */
+        printedContentBox: v.exactOptional(normalizedRectSchema),
         detectedSkewDegrees: v.exactOptional(
             v.pipe(finite, v.minValue(SCAN_CLEANUP_MANUAL_SKEW_MIN_DEGREES), v.maxValue(SCAN_CLEANUP_MANUAL_SKEW_MAX_DEGREES)),
         ),

@@ -4011,10 +4011,41 @@ pub(crate) fn is_dark_background_ocr_candidate(source: &GrayImage) -> bool {
 /// this page-level polarity only for OCR preprocessing and keep the mask
 /// global: it is a shared raster decision, not a fixture-specific crop.
 pub(crate) fn dark_background_ocr_mask(source: &GrayImage) -> Option<BinaryImage> {
+    dark_background_ocr_mask_impl(source, None)
+}
+
+/// Polarity-only OCR retains small marks bracketed by nearby real glyphs.
+pub(crate) fn dark_background_ocr_polarity_mask(
+    source: &GrayImage,
+    dpi: f64,
+) -> Option<BinaryImage> {
+    dark_background_ocr_mask_impl(source, Some(dpi))
+}
+
+fn dark_background_ocr_mask_impl(
+    source: &GrayImage,
+    polarity_dpi: Option<f64>,
+) -> Option<BinaryImage> {
     let threshold = dark_background_ocr_threshold(source)?;
     let mask = threshold_global(source, threshold).invert();
-    let mask = ComponentMap::from_binary(&mask)
-        .retain(|component| component.area >= OCR_DARK_BACKGROUND_MIN_COMPONENT_AREA);
+    let components = ComponentMap::from_binary(&mask);
+    let mask = if let Some(dpi) = polarity_dpi {
+        let mut seeds = vec![false; components.components().len() + 1];
+        for component in components.components() {
+            seeds[component.label as usize] =
+                component.area >= OCR_DARK_BACKGROUND_MIN_COMPONENT_AREA;
+        }
+        // Specks alone must never establish a dark-cover foreground.
+        if !seeds.iter().any(|&seed| seed) {
+            return None;
+        }
+        let mut keep = seeds.clone();
+        protect_line_supported_marks_impl(components.components(), &seeds, dpi, &mut keep, true);
+        drop_marks_in_grain(&components, &seeds, dpi, &mut keep);
+        components.retain(|component| keep[component.label as usize])
+    } else {
+        components.retain(|component| component.area >= OCR_DARK_BACKGROUND_MIN_COMPONENT_AREA)
+    };
     (mask.count_black() > 0).then_some(mask)
 }
 
@@ -6323,6 +6354,16 @@ fn protect_line_supported_marks(
     dpi: f64,
     keep: &mut [bool],
 ) {
+    protect_line_supported_marks_impl(components, seeds, dpi, keep, false);
+}
+
+fn protect_line_supported_marks_impl(
+    components: &[scan_primitives::Component],
+    seeds: &[bool],
+    dpi: f64,
+    keep: &mut [bool],
+    local_glyph_reach: bool,
+) {
     // Cautious mode treats an entire bracketed text row as supporting evidence.
     // This protects long dot leaders and isolated punctuation without making
     // them graph bridges: they are retained but never added to the Dijkstra queue.
@@ -6386,6 +6427,11 @@ fn protect_line_supported_marks(
             if mark_center_y < anchor.y_min || mark_center_y > anchor.y_max {
                 continue;
             }
+            let horizontal_reach = if local_glyph_reach {
+                horizontal_reach.min(anchor.y_max.saturating_sub(anchor.y_min).max(2))
+            } else {
+                horizontal_reach
+            };
             if anchor.right < mark.left && mark.left - anchor.right - 1 <= horizontal_reach {
                 supported_left = true;
             }
@@ -6398,6 +6444,44 @@ fn protect_line_supported_marks(
         }
         if supported_left && supported_right {
             keep[label] = true;
+        }
+    }
+}
+
+/// A printed dot has few small marks around it. Grain between two letters looks
+/// like a dot to the row rule, but it comes in crowds.
+fn drop_marks_in_grain(map: &ComponentMap, seeds: &[bool], dpi: f64, keep: &mut [bool]) {
+    const MOST_MARKS_AROUND_A_DOT: usize = 8;
+    let cell = (24.0 * (dpi / 300.0).clamp(0.5, 4.0)).round() as usize;
+    let columns = map.width() / cell + 1;
+    let rows = map.height() / cell + 1;
+    let cell_of = |mark: &scan_primitives::Component| {
+        (
+            (mark.left + mark.right) / 2 / cell,
+            (mark.top + mark.bottom) / 2 / cell,
+        )
+    };
+    let marks = || {
+        map.components()
+            .iter()
+            .filter(|mark| mark.area >= 2 && !seeds[mark.label as usize])
+    };
+    let mut counts = vec![0usize; columns * rows];
+    for mark in marks() {
+        let (column, row) = cell_of(mark);
+        counts[row * columns + column] += 1;
+    }
+    for mark in marks() {
+        let (column, row) = cell_of(mark);
+        let around = (row.saturating_sub(1)..=(row + 1).min(rows - 1))
+            .flat_map(|y| {
+                (column.saturating_sub(1)..=(column + 1).min(columns - 1))
+                    .map(move |x| y * columns + x)
+            })
+            .map(|index| counts[index])
+            .sum::<usize>();
+        if around > MOST_MARKS_AROUND_A_DOT {
+            keep[mark.label as usize] = false;
         }
     }
 }

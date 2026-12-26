@@ -512,6 +512,12 @@ fn detect_content_at_analysis_scale(
                 calibration.content_despeckle_dpi(),
                 false,
             );
+            // Rescue reads the raw page, so it also finds the marks beside the
+            // leaf again. Those are the scan's, never the page's print.
+            let rescued = match effective_acquisition.as_ref() {
+                Some(acquisition) => rescued.subtract(acquisition),
+                None => rescued,
+            };
             // Rescue restores faint words and small print that despeckling
             // dropped, but it can also re-select isolated margin specks. Ink
             // surviving despeckling stays directly; thresholded ink that failed
@@ -592,6 +598,8 @@ fn detect_content_at_analysis_scale(
         analysis_picture_mask,
         &distance_peaks,
         calibration,
+        matches!(purpose, ContentAnalysisPurpose::Crop { .. })
+            && calibration.tells_print_from_dust(),
     );
     let mut retained = clustered.retained;
     let all_candidates_retained = clustered.all_candidates_retained;
@@ -1140,10 +1148,19 @@ fn cluster_content_blocks(
     picture_mask: Option<&BinaryImage>,
     distance_peaks: &[(usize, usize)],
     calibration: PageCalibration,
+    judge_marks: bool,
 ) -> ClusteredContent {
+    let print = judge_marks
+        .then(|| PagePrint::read(map, candidates, calibration))
+        .flatten();
+    let loose = match &print {
+        Some(print) => loose_marks(map, print, calibration),
+        None => vec![false; map.components().len() + 1],
+    };
     let mut candidate_labels = vec![false; map.components().len() + 1];
     for candidate in candidates {
-        candidate_labels[candidate.component.label as usize] = true;
+        let label = candidate.component.label as usize;
+        candidate_labels[label] = !loose[label];
     }
     let candidate_image = map.retain(|component| candidate_labels[component.label as usize]);
     let (dilation_x, dilation_y) = calibration.content_dilation();
@@ -1152,6 +1169,9 @@ fn cluster_content_blocks(
     let mut component_blocks = vec![0usize; map.components().len() + 1];
     for candidate in candidates {
         let component = candidate.component;
+        if loose[component.label as usize] {
+            continue;
+        }
         let block_label = content_block_label(map, component, &block_map);
         component_blocks[component.label as usize] = block_label;
         let block = &mut blocks[block_label];
@@ -1241,33 +1261,69 @@ fn cluster_content_blocks(
         .filter(|block| block.initialized)
         .max_by_key(|block| block.ink_area);
     let frame_band_bottom = block_map.height() / 20;
+    let mark_kinds = match &print {
+        Some(print) => classify_block_marks(
+            map,
+            print,
+            &component_blocks,
+            &blocks,
+            (block_map.width(), block_map.height()),
+            calibration,
+        ),
+        None => vec![BlockMarks::Ordinary; blocks.len()],
+    };
+    let mut kept_blocks = blocks
+        .iter()
+        .enumerate()
+        .map(|(label, block)| {
+            let top_furniture = primary_block.is_some_and(|primary| {
+                block.bottom < primary.top
+                    && block.bottom >= frame_band_bottom
+                    && axis_gap(block.left, block.right, primary.left, primary.right) == 0
+                    && block.width().saturating_mul(2) >= primary.width()
+            });
+            block.initialized
+                && fragmented_edge_continuations[label] == 0
+                && mark_kinds[label] != BlockMarks::RasterEnd
+                && (dominant[label] || top_furniture)
+        })
+        .collect::<Vec<_>>();
+    // Pale print breaks into one small block per line, so a headline may stand
+    // within reach of the next line only, not of a dominant block. A kept line
+    // of print supports its neighbors in turn; loose marks never do.
+    let mut supporters = (0..blocks.len())
+        .filter(|&label| {
+            kept_blocks[label] && (dominant[label] || mark_kinds[label] == BlockMarks::PrintedLine)
+        })
+        .collect::<Vec<_>>();
+    while let Some(supporter) = supporters.pop() {
+        for (label, block) in blocks.iter().enumerate() {
+            if kept_blocks[label]
+                || !block.initialized
+                || block.ink_area < 4
+                || fragmented_edge_continuations[label] != 0
+                || mark_kinds[label] == BlockMarks::RasterEnd
+                || !block_is_supported_outlier(
+                    block,
+                    &blocks[supporter],
+                    mark_kinds[label],
+                    calibration,
+                )
+            {
+                continue;
+            }
+            kept_blocks[label] = true;
+            if mark_kinds[label] == BlockMarks::PrintedLine {
+                supporters.push(label);
+            }
+        }
+    }
     let mut retained = vec![false; map.components().len() + 1];
     let mut all_candidates_retained = true;
     for candidate in candidates {
-        let component = candidate.component;
-        let block_label = component_blocks[component.label as usize];
-        if block_label == 0 {
-            all_candidates_retained = false;
-            continue;
-        }
-        let block = &blocks[block_label];
-        let supported_marginalia = block.ink_area >= 4
-            && blocks.iter().enumerate().any(|(other_label, other)| {
-                dominant.get(other_label).copied().unwrap_or(false)
-                    && block_is_supported_outlier(block, other, calibration)
-            });
-        let top_furniture = primary_block.is_some_and(|primary| {
-            block.bottom < primary.top
-                && block.bottom >= frame_band_bottom
-                && axis_gap(block.left, block.right, primary.left, primary.right) == 0
-                && block.width().saturating_mul(2) >= primary.width()
-        });
-        let keep = fragmented_edge_continuations[block_label] == 0
-            && (dominant[block_label]
-                || block.protected(calibration)
-                || supported_marginalia
-                || top_furniture);
-        retained[component.label as usize] = keep;
+        let label = candidate.component.label as usize;
+        let keep = kept_blocks[component_blocks[label]];
+        retained[label] = keep;
         all_candidates_retained &= keep;
     }
     let crop_artifact_sides = fragmented_edge_continuations
@@ -1283,6 +1339,369 @@ fn cluster_content_blocks(
         candidate_image,
         text_lines,
     }
+}
+
+/// What a content block can vouch for, judged by the size of its marks against
+/// the page's own print.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BlockMarks {
+    /// Several glyph-sized marks. Such a line vouches for the line beside it.
+    PrintedLine,
+    /// It may be print, but it vouches for nothing: a folio, a rule, a word.
+    Ordinary,
+    /// Off the lines of print, and less ink than the stem of a letter, or one or
+    /// two marks below a letter's height. Print of that size, a signature or a note sign, stands close to
+    /// its text.
+    Small,
+    /// A dark strip or corner at the end of the raster.
+    RasterEnd,
+}
+
+fn is_glyph_sized(component: &Component, nominal_height: f64) -> bool {
+    let width = (component.right - component.left + 1) as f64;
+    let height = (component.bottom - component.top + 1) as f64;
+    height >= 0.6 * nominal_height && height <= 4.0 * nominal_height && width <= 4.0 * height
+}
+
+fn classify_block_marks(
+    map: &ComponentMap,
+    print: &PagePrint,
+    component_blocks: &[usize],
+    blocks: &[BlockStats],
+    (page_width, page_height): (usize, usize),
+    calibration: PageCalibration,
+) -> Vec<BlockMarks> {
+    const PRINTED_LINE_GLYPHS: usize = 5;
+    let nominal = calibration.small_mark_text_height();
+    let edge_strip = (1.25 * nominal).round() as usize;
+    let mut glyphs = vec![0usize; blocks.len()];
+    let mut on_a_line = vec![false; blocks.len()];
+    for component in map.components() {
+        let block = component_blocks[component.label as usize];
+        glyphs[block] += usize::from(is_glyph_sized(component, nominal));
+        on_a_line[block] |= print.is_level_with_a_line(component);
+    }
+    blocks
+        .iter()
+        .zip(glyphs)
+        .zip(on_a_line)
+        .map(|((block, glyphs), on_a_line)| {
+            if !block.initialized || block.picture_mask_overlap_pixels > 0 {
+                return BlockMarks::Ordinary;
+            }
+            let (width, height) = (block.width(), block.height());
+            let above_or_below = block.bottom < edge_strip || block.top + edge_strip >= page_height;
+            let beside = block.right < edge_strip || block.left + edge_strip >= page_width;
+            let strip = (above_or_below && width >= 4 * height) || (beside && height >= 4 * width);
+            // A bar along the whole edge is left to the artifact trim, which
+            // also keeps pictures from bringing that side back.
+            let short = 2 * width < page_width && 2 * height < page_height;
+            let reaches_corner = (block.top < edge_strip
+                || block.bottom + edge_strip >= page_height)
+                && block.bottom.min(page_height - 1 - block.top) < page_height / 12;
+            let dark_corner =
+                reaches_corner && glyphs <= 1 && width.max(height) as f64 >= 2.0 * nominal;
+            let thin_strip = strip && (width.min(height) as f64) < 0.85 * nominal && glyphs < 3;
+            if short && (thin_strip || dark_corner) {
+                BlockMarks::RasterEnd
+            } else if glyphs >= PRINTED_LINE_GLYPHS {
+                BlockMarks::PrintedLine
+            } else if !on_a_line
+                && ((block.ink_area as f64) < nominal * calibration.stroke_width_px
+                    || (block.component_count <= 2 && (width.max(height) as f64) < 0.85 * nominal))
+            {
+                BlockMarks::Small
+            } else {
+                BlockMarks::Ordinary
+            }
+        })
+        .collect()
+}
+
+/// Dots that run level across the page join an entry to its page number.
+fn dot_leader_rows(
+    map: &ComponentMap,
+    detached: &BinaryImage,
+    marks: &[(&Component, usize)],
+    nominal_height: f64,
+) -> Vec<bool> {
+    const FEWEST_DOTS: usize = 5;
+    let rows = ComponentMap::from_binary(&dilate(
+        detached,
+        (1.5 * nominal_height).round() as usize,
+        0,
+    ));
+    let row_of = |component: &Component| content_block_label(map, component, &rows);
+    let mut dots = vec![0usize; rows.components().len() + 1];
+    for &(component, _) in marks {
+        dots[row_of(component)] += 1;
+    }
+    let mut leaders = vec![false; map.components().len() + 1];
+    for &(component, _) in marks {
+        let row = row_of(component);
+        let extent = &rows.components()[row - 1];
+        leaders[component.label as usize] = dots[row] >= FEWEST_DOTS
+            && (extent.bottom - extent.top + 1) as f64 <= 0.6 * nominal_height;
+    }
+    leaders
+}
+
+/// The broken hairline a scanner leaves along the edge of a leaf: fragments on
+/// one upright line down the page. Small signs in a margin can stand like that
+/// too, but level with the lines of print. An edge runs on between the lines.
+struct LeafEdges {
+    fragment_columns: Vec<Option<LeafEdgeColumn>>,
+    widest: usize,
+    minimum_extent: f64,
+}
+
+#[derive(Clone, Copy)]
+struct LeafEdgeColumn {
+    fragments: usize,
+    between_rows: usize,
+    top: usize,
+    bottom: usize,
+    right: usize,
+}
+
+impl LeafEdges {
+    fn build<'a>(
+        hairlines: impl Iterator<Item = &'a Component>,
+        ink_on_lines: &[usize],
+        width: usize,
+        nominal_height: f64,
+    ) -> Self {
+        let mut fragment_columns = vec![None; width];
+        let mut widest = 0;
+        for component in hairlines {
+            widest = widest.max(component.right - component.left + 1);
+            let column = fragment_columns[component.left].get_or_insert(LeafEdgeColumn {
+                fragments: 0,
+                between_rows: 0,
+                top: component.top,
+                bottom: component.bottom,
+                right: component.right,
+            });
+            let ink_between_rows = component.area - ink_on_lines[component.label as usize];
+            column.fragments += 1;
+            column.between_rows += usize::from(4 * ink_between_rows >= component.area);
+            column.top = column.top.min(component.top);
+            column.bottom = column.bottom.max(component.bottom);
+            column.right = column.right.max(component.right);
+        }
+        Self {
+            fragment_columns,
+            widest,
+            minimum_extent: 4.0 * nominal_height,
+        }
+    }
+
+    fn owns(&self, left: usize, right: usize) -> bool {
+        let first = left.saturating_sub(self.widest + 1);
+        let last = (right + 2).min(self.fragment_columns.len() - 1);
+        let columns = self.fragment_columns[first..=last]
+            .iter()
+            .flatten()
+            .filter(|column| column.right + 2 >= left);
+        let (mut fragments, mut between_rows, mut top, mut bottom) = (0, 0, usize::MAX, 0);
+        for column in columns {
+            fragments += column.fragments;
+            between_rows += column.between_rows;
+            top = top.min(column.top);
+            bottom = bottom.max(column.bottom);
+        }
+        fragments >= 3
+            && between_rows >= 2
+            && 2 * between_rows >= fragments
+            && bottom.saturating_sub(top) as f64 + 1.0 >= self.minimum_extent
+    }
+}
+
+fn is_hairline(component: &Component, nominal_height: f64) -> bool {
+    (component.right - component.left + 1) as f64 <= 0.35 * nominal_height
+}
+
+/// The least ink a letter leaves: a stem 0.6 of its height.
+fn letter_stem_area(calibration: PageCalibration) -> f64 {
+    0.6 * calibration.small_mark_text_height() * calibration.stroke_width_px
+}
+
+/// The page's own print, which tells where a lone mark may be print too.
+struct PagePrint {
+    letters: Vec<bool>,
+    /// Specks and hairlines, which are no letters by themselves.
+    small: Vec<bool>,
+    /// Pixels of each mark that lie on a line of print, or beside one.
+    ink_on_lines: Vec<usize>,
+}
+
+impl PagePrint {
+    fn read(
+        map: &ComponentMap,
+        candidates: &[ContentCandidate<'_>],
+        calibration: PageCalibration,
+    ) -> Option<Self> {
+        const FEWEST_LETTERS_OF_A_WORD: usize = 3;
+        let nominal = calibration.small_mark_text_height();
+        let stem_area = letter_stem_area(calibration);
+        let mut letters = vec![false; map.components().len() + 1];
+        let mut small = vec![false; map.components().len() + 1];
+        for candidate in candidates {
+            let component = candidate.component;
+            if candidate.picture_mask_overlap_pixels > 0 {
+                continue;
+            }
+            let side =
+                (component.right - component.left + 1).max(component.bottom - component.top + 1);
+            let speck = (side as f64) < 0.6 * nominal || (component.area as f64) < stem_area;
+            let is_small = speck || is_hairline(component, nominal);
+            letters[component.label as usize] = !is_small;
+            small[component.label as usize] = is_small;
+        }
+        // A line of print holds words. A blot or a bar down the page makes none,
+        // and neither does the edge of a leaf. Thin strokes side by side do.
+        let may_be_letter = |component: &Component| {
+            let label = component.label as usize;
+            let height = (component.bottom - component.top + 1) as f64;
+            let width = (component.right - component.left + 1) as f64;
+            // A letter of a large headline is broad, a bar is not.
+            let of_a_headline = height <= 3.0 * width && height <= map.height() as f64 / 8.0;
+            (height <= 4.0 * nominal || of_a_headline)
+                && (letters[label]
+                    || (small[label]
+                        && height >= 0.6 * nominal
+                        && component.area as f64 >= stem_area))
+        };
+        let reach = (1.25 * nominal).round() as usize;
+        let words = ComponentMap::from_binary(&dilate(&map.retain(may_be_letter), reach, 0));
+        let word_marks = map
+            .components()
+            .iter()
+            .filter(|component| may_be_letter(component))
+            .map(|component| (component.label, content_block_label(map, component, &words)))
+            .collect::<Vec<_>>();
+        let mut letters_in_word = vec![0usize; words.components().len() + 1];
+        for &(_, word) in &word_marks {
+            letters_in_word[word] += 1;
+        }
+        let mut in_word = vec![false; map.components().len() + 1];
+        for (label, word) in word_marks {
+            let extent = &words.components()[word - 1];
+            let width = (extent.right - extent.left + 1).saturating_sub(2 * reach);
+            if letters_in_word[word] >= FEWEST_LETTERS_OF_A_WORD && width as f64 >= nominal {
+                in_word[label as usize] = true;
+                letters[label as usize] = true;
+                small[label as usize] = false;
+            }
+        }
+        let line_letters = map.retain(|component| in_word[component.label as usize]);
+        // Without a line of print there is nothing to judge a mark against.
+        if line_letters.count_black() == 0 {
+            return None;
+        }
+        // The lines reach on into the margins, and a large headline to the
+        // accents over and under its letters.
+        let height = |component: &Component| component.bottom - component.top + 1;
+        let headlines = map.retain(|component| {
+            in_word[component.label as usize] && height(component) as f64 > 4.0 * nominal
+        });
+        let tallest = map
+            .components()
+            .iter()
+            .filter(|component| in_word[component.label as usize])
+            .map(height)
+            .max()
+            .unwrap_or(0);
+        let lines =
+            dilate(&line_letters, map.width() / 4, 0).or(&dilate(&headlines, 0, tallest / 2));
+        Some(Self {
+            letters,
+            small,
+            ink_on_lines: map.mask_counts_by_component(&lines),
+        })
+    }
+
+    fn is_level_with_a_line(&self, component: &Component) -> bool {
+        self.ink_on_lines[component.label as usize] > 0
+    }
+}
+
+/// Marks that stand away from every letter and show that they are no print: lone
+/// specks and sparse dust off the lines, and the broken hairline a scanner leaves
+/// along the edge of a leaf. The clustering below joins ink up to 6 mm apart, so
+/// one of these would otherwise move the edge of a text block. In doubt a mark is
+/// print: one level with a line always stays, as do an accent or a dot leader
+/// beside its letters, and the dense fragments of a pale word that broke up.
+fn loose_marks(map: &ComponentMap, print: &PagePrint, calibration: PageCalibration) -> Vec<bool> {
+    const FEWEST_FRAGMENTS_OF_A_WORD: usize = 6;
+    const FEWEST_PEN_STROKES: usize = 4;
+    let nominal = calibration.small_mark_text_height();
+    let stem_area = letter_stem_area(calibration);
+    let hairline = |component: &Component| is_hairline(component, nominal);
+    let small = &print.small;
+    let reach = (1.25 * nominal).round() as usize;
+    let near_letters = map.mask_counts_by_component(&dilate(
+        &map.retain(|component| print.letters[component.label as usize]),
+        reach,
+        reach,
+    ));
+    let stands_alone = |component: &Component| {
+        let label = component.label as usize;
+        small[label] && near_letters[label] == 0
+    };
+    let detached = map.retain(stands_alone);
+    let mut loose = vec![false; map.components().len() + 1];
+    if detached.count_black() == 0 {
+        return loose;
+    }
+    let groups = ComponentMap::from_binary(&dilate(&detached, reach, reach));
+    let marks = map
+        .components()
+        .iter()
+        .filter(|component| stands_alone(component))
+        .map(|component| (component, content_block_label(map, component, &groups)))
+        .collect::<Vec<_>>();
+    let leaders = dot_leader_rows(map, &detached, &marks, nominal);
+    let mut group_stats = vec![(0usize, 0usize, 0usize, false); groups.components().len() + 1];
+    for &(component, group) in &marks {
+        let (count, area, strokes, upright) = &mut group_stats[group];
+        let side = (component.right - component.left).max(component.bottom - component.top) + 1;
+        *count += 1;
+        *area += component.area;
+        *strokes += usize::from(side as f64 >= 0.6 * nominal);
+        *upright |= hairline(component)
+            && (component.bottom - component.top + 1) as f64 >= 0.6 * nominal
+            && component.area as f64 >= stem_area;
+    }
+    let leaf_edges = LeafEdges::build(
+        marks
+            .iter()
+            .map(|&(component, _)| component)
+            .filter(|component| hairline(component)),
+        &print.ink_on_lines,
+        map.width(),
+        nominal,
+    );
+    for &(component, group) in &marks {
+        let (count, area, strokes, upright) = group_stats[group];
+        let extent = &groups.components()[group - 1];
+        let box_area = (extent.right - extent.left + 1)
+            .saturating_sub(2 * reach)
+            .max(1)
+            * (extent.bottom - extent.top + 1)
+                .saturating_sub(2 * reach)
+                .max(1);
+        // A pencilled note is as thin as dust, but its strokes are letter-tall.
+        let scattered = !upright
+            && strokes < FEWEST_PEN_STROKES
+            && (count < FEWEST_FRAGMENTS_OF_A_WORD || area * 20 < box_area);
+        let on_leaf_edge = hairline(component) && leaf_edges.owns(component.left, component.right);
+        // Level with a line, a lone mark may be a sign or a full stop.
+        let off_rows = !print.is_level_with_a_line(component);
+        loose[component.label as usize] =
+            !leaders[component.label as usize] && ((scattered && off_rows) || on_leaf_edge);
+    }
+    loose
 }
 
 struct ClusteredContent {
@@ -2830,14 +3249,26 @@ fn binary_bounds(image: &BinaryImage) -> Option<PixelBounds> {
 fn block_is_supported_outlier(
     block: &BlockStats,
     dominant: &BlockStats,
+    marks: BlockMarks,
     calibration: PageCalibration,
 ) -> bool {
     let x_gap = axis_gap(block.left, block.right, dominant.left, dominant.right);
     let y_gap = axis_gap(block.top, block.bottom, dominant.top, dominant.bottom);
-    let x_overlaps = x_gap == 0;
-    let y_overlaps = y_gap == 0;
     let (vertical_gap, horizontal_gap) = calibration.content_block_gaps();
-    (x_overlaps && y_gap <= vertical_gap) || (y_overlaps && x_gap <= horizontal_gap)
+    match marks {
+        // All of a small mark lies close to the print, not only its near side.
+        BlockMarks::Small => {
+            (x_gap == 0 && y_gap + block.height() <= vertical_gap / 3)
+                || (y_gap == 0 && x_gap + block.width() <= horizontal_gap / 3)
+        }
+        // A headline may stand farther from its text than a stray mark may.
+        BlockMarks::PrintedLine => {
+            (x_gap == 0 && y_gap <= vertical_gap * 3 / 2) || (y_gap == 0 && x_gap <= horizontal_gap)
+        }
+        BlockMarks::Ordinary | BlockMarks::RasterEnd => {
+            (x_gap == 0 && y_gap <= vertical_gap) || (y_gap == 0 && x_gap <= horizontal_gap)
+        }
+    }
 }
 
 fn axis_gap(first_start: usize, first_end: usize, second_start: usize, second_end: usize) -> usize {
@@ -4711,6 +5142,179 @@ mod tests {
         let stray = [(60, 1555, 3, 15), (63, 1555, 4, 3)];
         assert_eq!(crop_of(&two_column_page(&dot)), bare, "dot");
         assert_eq!(crop_of(&two_column_page(&stray)), bare, "stray");
+    }
+
+    /// The page with `marks` on it has the box of the page without them.
+    fn assert_marks_set_no_edge(name: &str, marks: &[(usize, usize, usize, usize)]) {
+        assert_eq!(
+            crop_of(&two_column_page(marks)),
+            crop_of(&two_column_page(&[])),
+            "{name}"
+        );
+    }
+
+    #[test]
+    fn loose_specks_beside_the_text_set_no_edge() {
+        // 4 mm, 9 mm and 15 mm from the text, one of them as tall as a letter.
+        assert_marks_set_no_edge("one speck", &[(1143, 700, 3, 3)]);
+        assert_marks_set_no_edge("thin speck", &[(1144, 700, 2, 9)]);
+        assert_marks_set_no_edge("far blot", &[(1210, 900, 5, 9)]);
+        assert_marks_set_no_edge(
+            "sparse dust between the lines",
+            &[
+                (60, 406, 2, 2),
+                (72, 412, 2, 3),
+                (58, 436, 3, 2),
+                (75, 445, 2, 2),
+                (63, 465, 2, 2),
+                (70, 475, 3, 2),
+                (59, 494, 2, 2),
+            ],
+        );
+    }
+
+    #[test]
+    fn the_broken_edge_of_a_leaf_sets_no_edge() {
+        let fragments = [
+            (1172, 200, 2, 20),
+            (1172, 231, 2, 4),
+            (1173, 262, 2, 52),
+            (1172, 340, 2, 5),
+            (1172, 520, 2, 14),
+        ];
+        assert_marks_set_no_edge("leaf edge", &fragments);
+        // One unbroken bar of the same length is a change bar.
+        let bar = crop_of(&two_column_page(&[(1172, 200, 3, 150)]));
+        assert!(bar.right() >= 1175.0, "{bar:?}");
+    }
+
+    #[test]
+    fn a_dark_strip_at_the_end_of_the_sheet_sets_no_edge() {
+        assert_marks_set_no_edge("strip", &[(700, 6, 90, 3)]);
+        assert_marks_set_no_edge("corner", &[(1080, 6, 28, 26)]);
+        assert_marks_set_no_edge("thin leaf corner", &[(20, 1556, 4, 88), (20, 1640, 150, 4)]);
+    }
+
+    #[test]
+    fn small_print_beside_the_text_keeps_its_edge() {
+        // A note sign near the column, a verse number in the margin, a full stop
+        // after the last word and a vowel point below the last line.
+        let note = crop_of(&two_column_page(&[(1138, 700, 9, 9)]));
+        assert!(note.right() >= 1147.0, "{note:?}");
+        let mut verse = one(1190, 700).to_vec();
+        verse.extend([(1200, 700, 3, 14), (1209, 700, 3, 14), (1200, 700, 12, 3)]);
+        let verse = crop_of(&two_column_page(&verse));
+        assert!(verse.right() >= 1212.0, "{verse:?}");
+        // A thin numeral a word space from the end of its line.
+        let numeral = crop_of(&two_column_page(&[(1138, 700, 2, 14)]));
+        assert!(numeral.right() >= 1140.0, "{numeral:?}");
+        let stop = crop_of(&two_column_page(&[(1123, 709, 4, 4)]));
+        assert!(stop.right() >= 1127.0, "{stop:?}");
+        let vowel = crop_of(&two_column_page(&[(1110, 1513, 7, 4)]));
+        assert!(vowel.bottom() >= 1517.0, "{vowel:?}");
+    }
+
+    #[test]
+    fn small_signs_level_with_the_lines_are_print_and_not_a_leaf_edge() {
+        // An "i" beside three lines, all on one upright line in the margin.
+        let signs = [245, 535, 825]
+            .into_iter()
+            .flat_map(|top| [(1165, top, 3, 3), (1165, top + 5, 3, 9)])
+            .collect::<Vec<_>>();
+        let content = crop_of(&two_column_page(&signs));
+        assert!(content.right() >= 1168.0, "{content:?}");
+        // The same signs as bare stems, one of them broken.
+        let stems = [(1165, 245, 3, 14), (1165, 535, 3, 6), (1165, 825, 3, 14)];
+        let content = crop_of(&two_column_page(&stems));
+        assert!(content.right() >= 1168.0, "{content:?}");
+    }
+
+    #[test]
+    fn closing_punctuation_away_from_its_line_is_print() {
+        // Rows of print are 14 px high; this one starts at 535.
+        for (name, mark) in [
+            ("full stop", &[(1155, 545, 4, 4)][..]),
+            ("comma", &[(1156, 546, 3, 7)]),
+            ("closing quote", &[(1151, 535, 3, 5), (1156, 535, 3, 5)]),
+        ] {
+            let content = crop_of(&two_column_page(mark));
+            assert!(content.right() >= 1159.0, "{name}: {content:?}");
+        }
+        let every_line = (100..1500)
+            .step_by(29)
+            .map(|top| (1155, top + 10, 4, 4))
+            .collect::<Vec<_>>();
+        let content = crop_of(&two_column_page(&every_line));
+        assert!(content.right() >= 1159.0, "{content:?}");
+    }
+
+    #[test]
+    fn a_small_sign_beside_a_large_headline_is_print() {
+        for (name, scale) in [
+            ("7 mm letters", 3),
+            ("9 mm letters", 4),
+            ("14 mm letters", 6),
+        ] {
+            let beside = (1000 + 10 * scale, 200 + 7 * scale);
+            // An accent 2 mm above the third letter.
+            let above = (1000 - 40 * scale, 184);
+            for ((left, top), width, height) in [(beside, 4, 4), (beside, 3, 9), (above, 4, 4)] {
+                let mut page = GrayImage::new(1240, 1650, 255);
+                let mut fill = |left: usize, top: usize, width: usize, height: usize| {
+                    for y in top..top + height {
+                        for x in left..left + width {
+                            page.set(x, y, 0);
+                        }
+                    }
+                };
+                let letters = (0..36 * 36)
+                    .map(|at| (120 + at % 36 * 16, 400 + at / 36 * 29, 1))
+                    .chain((0..5).map(|at| (1000 - (5 - at) * 16 * scale, 200, scale)));
+                // Each letter is an "n": two stems and a bar.
+                for (left, top, scale) in letters {
+                    fill(left, top, 3 * scale, 14 * scale);
+                    fill(left + 9 * scale, top, 3 * scale, 14 * scale);
+                    fill(left, top, 12 * scale, 3 * scale);
+                }
+                fill(left, top, width, height);
+                let content = crop_of(&page);
+                assert!(
+                    content.right() >= (left + width) as f64 && content.y <= top as f64,
+                    "{name}, sign {width} by {height} at {left}, {top}: {content:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_headline_joined_to_its_text_by_light_lines_stays_in_the_crop() {
+        // Headline, two short entries, then the body. Only the entries stand
+        // within reach of the headline, and only the second within the body's.
+        let mut page = GrayImage::new(1240, 1650, 255);
+        let mut line = |left: usize, top: usize, letters: usize| {
+            for letter in 0..letters {
+                draw_glyph_line(&mut page, left + letter * 16, top, 1, 12, 14, 0);
+            }
+        };
+        line(500, 300, 8);
+        line(480, 400, 9);
+        line(470, 500, 9);
+        for row in 0..30 {
+            line(120, 600 + row * 29, 60);
+        }
+        let content = crop_of(&page);
+        assert!(content.y <= 300.0, "{content:?}");
+    }
+
+    #[test]
+    fn a_dot_leader_is_print_and_not_dust() {
+        let dots = (0..24)
+            .map(|dot| (200 + dot * 30, 1550, 3, 3))
+            .collect::<Vec<_>>();
+        let mut entry = dots.clone();
+        entry.extend(one(950, 1537));
+        let content = crop_of(&two_column_page(&entry));
+        assert!(content.bottom() >= 1553.0, "{content:?}");
     }
 
     #[test]

@@ -433,8 +433,8 @@ export const SCAN_CLEANUP_SUMMARY_WARNING_EVENT_SCHEMA = v.object({
 
 export type TScanCleanupSummaryWarningEvent = v.InferOutput<typeof SCAN_CLEANUP_SUMMARY_WARNING_EVENT_SCHEMA>;
 
-/** Positively observed source text omitted by unsafe output geometry. */
-const SCAN_CLEANUP_SOURCE_TEXT_OMISSION_SCHEMA = v.pipe(
+/** Source pages that lost something in the output. */
+const SCAN_CLEANUP_OMISSION_SCHEMA = v.pipe(
     v.object({
         count: v.pipe(summaryCount, v.minValue(1)),
         /** First source pages only; count includes every affected source page. */
@@ -444,7 +444,7 @@ const SCAN_CLEANUP_SOURCE_TEXT_OMISSION_SCHEMA = v.pipe(
         (value) =>
             value.pages.length === Math.min(value.count, 20) &&
             value.pages.every((page, index) => index === 0 || page > value.pages[index - 1]!),
-        'invalid scan-cleanup source text omission',
+        'invalid scan-cleanup omission',
     ),
 );
 
@@ -457,7 +457,10 @@ export const SCAN_CLEANUP_SUMMARY_SCHEMA = v.object({
     cropSkipped: summaryCount,
     excludedPages: summaryCount,
     blankPagesSkipped: summaryCount,
-    sourceTextOmission: v.optional(SCAN_CLEANUP_SOURCE_TEXT_OMISSION_SCHEMA),
+    /** Positively observed source text omitted by unsafe output geometry. */
+    sourceTextOmission: v.optional(SCAN_CLEANUP_OMISSION_SCHEMA),
+    /** Annotations the output pages do not show in full. */
+    annotationsOutsideCrop: v.optional(SCAN_CLEANUP_OMISSION_SCHEMA),
     /** The source structure tree could not safely survive this cleanup. */
     accessibilityTagsRemoved: v.optional(v.boolean()),
     /** Compact source layers desktop would reuse were rebuilt from the page raster. */

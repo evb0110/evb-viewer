@@ -22,6 +22,10 @@ pub(crate) const SPLIT_ANALYSIS_DPI: f64 = 150.0;
 const MAX_EVIDENCE_DISAGREEMENT: f64 = 0.04;
 const MAX_OFFCUT_WIDTH_FRACTION: f64 = 0.30;
 const EMPTY_OFFCUT_SCORE: f64 = 0.95;
+/// Most the background's tone may differ between the two sides of a leaf.
+const BACKGROUND_TONE_TOLERANCE: f64 = 6.0;
+/// Least the leaf's paper must differ from the background it lies on.
+const BACKGROUND_MIN_CONTRAST: f64 = 12.0;
 const MAX_UNANCHORED_OFFCUT_WIDTH_FRACTION: f64 = 0.18;
 const MIN_CUTTER_ANGLE_DEGREES: f64 = -7.0;
 const MAX_CUTTER_ANGLE_DEGREES: f64 = 7.0;
@@ -1065,6 +1069,7 @@ fn detect_split_impl(
     if let Some(result) = offcut_decision(
         gray,
         &analysis,
+        &spine_gray,
         offcut_whitespace,
         physical_spine,
         &mut diagnostics,
@@ -1594,6 +1599,7 @@ fn fold_band_without_measurement(diagnostics: &SplitDiagnostics) -> FoldBand {
 fn offcut_decision(
     original: &GrayImage,
     analysis: &AnalysisImage<'_>,
+    raw_gray: &GrayImage,
     whitespace: Option<Candidate>,
     physical_spine: Option<SoftGutterCandidate>,
     diagnostics: &mut SplitDiagnostics,
@@ -1621,6 +1627,11 @@ fn offcut_decision(
     let position = fold.x / analysis.gray.width().max(1) as f64;
     let discarded_fraction = position.min(1.0 - position);
     if discarded_fraction >= MAX_OFFCUT_WIDTH_FRACTION || fold.vertical_coverage < 0.52 {
+        return None;
+    }
+
+    if strip_is_background(raw_gray, fold.x) {
+        diagnostics.abstained = true;
         return None;
     }
 
@@ -1717,6 +1728,40 @@ fn offcut_decision(
         evidence_product,
         *diagnostics,
     ))
+}
+
+/// Whether the strip beyond `boundary_x` is what the leaf lies on rather than
+/// more paper: the same tone also shows beyond the leaf's opposite side, and
+/// the leaf between them has another one. The boundary is then the leaf's own
+/// edge. The test reads both sides alike, so turning the sheet cannot change it.
+/// It needs the raw tones: evening out the light brings leaf and background
+/// together.
+fn strip_is_background(gray: &GrayImage, boundary_x: f64) -> bool {
+    let width = gray.width();
+    let cutter = clamp_cutter(width, boundary_x);
+    let strip = cutter.min(width - cutter);
+    let median = |columns: std::ops::Range<usize>| {
+        let mut tones = [0usize; 256];
+        for y in 0..gray.height() {
+            for &tone in &gray.row(y)[columns.clone()] {
+                tones[usize::from(tone)] += 1;
+            }
+        }
+        let half = tones.iter().sum::<usize>() / 2;
+        let mut seen = 0;
+        tones
+            .iter()
+            .position(|&count| {
+                seen += count;
+                seen > half
+            })
+            .unwrap_or(0) as f64
+    };
+    let (left, right) = (median(0..strip), median(width - strip..width));
+    let leaf = median(strip..width - strip);
+    (left - right).abs() <= BACKGROUND_TONE_TOLERANCE
+        && (left - leaf).abs() >= BACKGROUND_MIN_CONTRAST
+        && (right - leaf).abs() >= BACKGROUND_MIN_CONTRAST
 }
 
 /// Find a physical boundary in either outer strip without requiring a white

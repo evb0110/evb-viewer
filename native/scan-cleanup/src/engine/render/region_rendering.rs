@@ -163,6 +163,7 @@ pub(crate) fn render_detail_page(
     tile_options.manual_content_boxes = Default::default();
     tile_options.automatic_skew_degrees = Default::default();
     tile_options.automatic_content_boxes = Default::default();
+    tile_options.annotation_rects = Default::default();
     tile_options.manual_zones = Default::default();
     // The tile has already replayed illumination above. Preserve the base
     // leaf's optional B&W contrast decision without normalizing again or
@@ -1983,6 +1984,7 @@ fn detect_region_content(
     // paper texture into false content. Manual content/picture/fill zones have
     // already vetoed this verdict in prepare_analysis_page.
     let force_clean_blank = source_effectively_blank;
+    let page_size = (normalized.width(), normalized.height());
     let detected = if force_clean_blank {
         CachedContentDetection {
             detected_content: None,
@@ -1996,7 +1998,12 @@ fn detect_region_content(
         let top = manual.y.clamp(0.0, working_height.saturating_sub(1) as f64);
         let right = manual.right().clamp(left + 1.0, working_width as f64);
         let bottom = manual.bottom().clamp(top + 1.0, working_height as f64);
-        let source_content = Rect::new(left, top, right - left, bottom - top);
+        let source_content = options.content_over_annotations(
+            half,
+            region,
+            page_size,
+            Rect::new(left, top, right - left, bottom - top),
+        );
         let deskewed_content = transform_rect_bounds(source_content, local_deskew_forward);
         let output_content = if let Some(model) = &dewarp_model {
             map_rect_bounds(deskewed_content, |point| {
@@ -2066,7 +2073,12 @@ fn detect_region_content(
             let top = source.y.clamp(0.0, working_height.saturating_sub(1) as f64);
             let right = source.right().clamp(left + 1.0, working_width as f64);
             let bottom = source.bottom().clamp(top + 1.0, working_height as f64);
-            Some(Rect::new(left, top, right - left, bottom - top))
+            Some(options.content_over_annotations(
+                half,
+                region,
+                page_size,
+                Rect::new(left, top, right - left, bottom - top),
+            ))
         });
         let detected_content = match (dewarp_model.as_ref(), source_content_box) {
             (None, Some(source)) => Some(transform_rect_bounds(source, local_deskew_forward)),
@@ -4546,7 +4558,13 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
     let mut emitted_output_mode = options.output_mode;
     let detected_dark_background_mask = options
         .ocr_mode
-        .then(|| dark_background_ocr_mask(&rendered_source_gray))
+        .then(|| {
+            if options.ocr_polarity_only {
+                crate::bw::dark_background_ocr_polarity_mask(&rendered_source_gray, options.dpi)
+            } else {
+                dark_background_ocr_mask(&rendered_source_gray)
+            }
+        })
         .flatten();
     if options.ocr_polarity_only {
         // `preprocessing=off` still needs a raster Tesseract can read. This

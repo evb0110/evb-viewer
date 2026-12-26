@@ -14,6 +14,7 @@ fn candidate(
         whitespace_score: 0.9,
         rotated_width: 240,
         rotated_height: 200,
+        rotated_dpi: 150.0,
         calibration_stroke_width_px: None,
         calibration_x_height_px: None,
         reconciliation_eligible: true,
@@ -252,6 +253,75 @@ fn change_of(actions: &[ReconciliationAction], index: usize) -> PageReconciliati
         .find(|action| action.index == index)
         .expect("the page is reconciled")
         .change
+}
+
+/// `page` scanned at `dpi` instead, on a sheet `width` inches at 150 dpi wide.
+fn measured_at(page: ReconciliationCandidate, width: f64, dpi: f64) -> ReconciliationCandidate {
+    let scale = dpi / 150.0;
+    let px = |value: f64| (value * scale).round();
+    ReconciliationCandidate {
+        rotated_width: px(width) as usize,
+        rotated_height: px(f64::from(page.rotated_height as u32)) as usize,
+        rotated_dpi: dpi,
+        cutter_x: page.cutter_x.map(|x| x / 240.0 * px(width)),
+        ..page
+    }
+}
+
+#[test]
+fn the_order_of_other_sheets_does_not_change_a_sheets_cohort() {
+    // Widths 1.5% apart: the middle sheet belongs with both, the outer two
+    // not with each other, so whichever came first used to own the middle.
+    let narrow = measured_at(spread_at(0.5), 1970.0, 150.0);
+    let middle = measured_at(abstaining(0.0), 2000.0, 150.0);
+    let wide = measured_at(
+        candidate(LayoutClassification::SingleUncutPage, 0.9, None, None),
+        2030.0,
+        150.0,
+    );
+    let prior_of_middle = |others: [ReconciliationCandidate; 5]| {
+        let mut pages = others.to_vec();
+        pages.push(middle);
+        let index = pages.len() - 1;
+        match change_of(
+            &reconcile_classification_batch(&pages, MANIFEST_RECONCILIATION_POLICY),
+            index,
+        ) {
+            PageReconciliation::Rerun { prior, .. } | PageReconciliation::Update { prior, .. } => {
+                (prior.dominant_layout, prior.cutter_ratio_median)
+            }
+        }
+    };
+    let spreads_first = prior_of_middle([narrow, narrow, narrow, wide, wide]);
+    let singles_first = prior_of_middle([wide, wide, narrow, narrow, narrow]);
+    assert_eq!(spreads_first, singles_first);
+    assert_eq!(
+        spreads_first,
+        (LayoutClassification::TwoPageSpread, Some(0.5))
+    );
+}
+
+#[test]
+fn a_sheet_analyzed_at_another_resolution_keeps_its_cohort() {
+    let calibrated = |page: ReconciliationCandidate, stroke, x_height| ReconciliationCandidate {
+        calibration_stroke_width_px: Some(stroke),
+        calibration_x_height_px: Some(x_height),
+        ..page
+    };
+    let fine = calibrated(measured_at(spread_at(0.5), 240.0, 150.0), 3.0, 12.0);
+    let coarse = measured_at(abstaining(0.0), 240.0, 100.0);
+    let actions = reconcile_classification_batch(
+        &[fine, fine, fine, fine, coarse],
+        MANIFEST_RECONCILIATION_POLICY,
+    );
+    let PageReconciliation::Rerun { prior, .. } = change_of(&actions, 4) else {
+        panic!("a fallback in a spread cohort must be analyzed again");
+    };
+    assert_eq!(prior.dominant_layout, LayoutClassification::TwoPageSpread);
+    // The prior is stated in the pixels of the sheet that reads it.
+    assert!(prior.applies_to_dimensions(coarse.rotated_width, coarse.rotated_height));
+    assert_eq!(prior.stroke_width_median_px, Some(2.0));
+    assert_eq!(prior.x_height_median_px, Some(8.0));
 }
 
 #[test]

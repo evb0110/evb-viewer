@@ -58,6 +58,11 @@ fn failure(error: &crate::engine::Error, options: &Options) -> &'static str {
     }
 }
 
+/// The engine's own words, when they say which page failed and why.
+fn failure_detail(error: &crate::engine::Error) -> Option<String> {
+    (error.message.starts_with("Page ")).then(|| error.message.chars().take(240).collect())
+}
+
 impl SharedDocument {
     /// Starts cleanup of every page, or of `pages`, with the review's records. If detection has not
     /// finished for the current document bytes and choices yet, queues the cleanup and ensures
@@ -205,7 +210,7 @@ impl SharedDocument {
                             crate::app_log::error(&format!(
                                 "cannot store scan cleanup output: {error}"
                             ));
-                            RunEnd::Failed("scanCleanup.errors.io")
+                            RunEnd::Failed("scanCleanup.errors.io", None)
                         }),
                     Ok(_) | Err(None) => Err(RunEnd::Stopped),
                     Err(Some(error)) => {
@@ -213,7 +218,10 @@ impl SharedDocument {
                             "scan cleanup failed: [{}] {}",
                             error.code, error.message
                         ));
-                        Err(RunEnd::Failed(failure(&error, &options)))
+                        Err(RunEnd::Failed(
+                            failure(&error, &options),
+                            failure_detail(&error),
+                        ))
                     }
                 };
                 // A stop that came while the output was being kept still wins: nothing opens.
@@ -280,7 +288,7 @@ impl SharedDocument {
                 "output": summary.output_pages, "spreads": summary.spreads_split,
                 "tagsRemoved": summary.accessibility_tags_removed == Some(true)}),
             Err(RunEnd::Stopped) => json!({"outcome": "stopped"}),
-            Err(RunEnd::Failed(code)) => json!({"outcome": "failed", "code": code}),
+            Err(RunEnd::Failed(code, _)) => json!({"outcome": "failed", "code": code}),
             Err(RunEnd::Opened(_)) => json!({"outcome": "opened"}),
         };
         let (end, made) = match result {
@@ -459,7 +467,7 @@ impl SharedDocument {
         );
         if settled && let Some(queued) = self.scan.queued_run.take() {
             if queued.basis.generation != self.generation {
-                self.scan.ran = Some(RunEnd::Failed("scanCleanup.documentChangedBeforeRun"));
+                self.scan.ran = Some(RunEnd::Failed("scanCleanup.documentChangedBeforeRun", None));
             } else {
                 match outcome_kind {
                     DetectionOutcome::Ready => {
@@ -502,14 +510,14 @@ impl SharedDocument {
                             Ok(())
                         })();
                         if let Err(key) = launched {
-                            self.scan.ran = Some(RunEnd::Failed(key));
+                            self.scan.ran = Some(RunEnd::Failed(key, None));
                         }
                     }
                     DetectionOutcome::Stopped => {
                         self.scan.ran = Some(RunEnd::Stopped);
                     }
                     DetectionOutcome::Failed => {
-                        self.scan.ran = Some(RunEnd::Failed("scanCleanup.detectAll.failed"));
+                        self.scan.ran = Some(RunEnd::Failed("scanCleanup.detectAll.failed", None));
                     }
                 }
             }
@@ -1196,6 +1204,12 @@ mod tests {
         assert_eq!(
             failure(&no_output, &Options::default()),
             "scanCleanup.errors.nativeFailure"
+        );
+        assert_eq!(failure_detail(&other), None);
+        let named = crate::engine::Error::new("failed", "Page 7: Missing scan plane path");
+        assert_eq!(
+            failure_detail(&named).as_deref(),
+            Some("Page 7: Missing scan plane path")
         );
     }
 
@@ -3039,7 +3053,7 @@ mod tests {
                 assert!(!doc.scan.has_queued_run());
                 assert_eq!(
                     doc.scan.ran,
-                    Some(RunEnd::Failed("scanCleanup.documentChangedBeforeRun"))
+                    Some(RunEnd::Failed("scanCleanup.documentChangedBeforeRun", None))
                 );
                 doc.working = None;
                 doc.edits.as_ref().unwrap().retire(true).unwrap();
@@ -3099,7 +3113,7 @@ mod tests {
                 assert!(doc.scan.run.is_none());
                 assert_eq!(
                     doc.scan.ran,
-                    Some(RunEnd::Failed("scanCleanup.documentChangedBeforeRun"))
+                    Some(RunEnd::Failed("scanCleanup.documentChangedBeforeRun", None))
                 );
             });
         });
