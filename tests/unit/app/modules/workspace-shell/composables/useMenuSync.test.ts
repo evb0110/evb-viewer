@@ -9,14 +9,14 @@ import {
     type IWorkspaceToolbarSnapshot,
 } from '@app/types/workspaceExpose';
 import type { ITabContextAvailability } from '@app/types/tabContextMenu';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 import { cast } from '@tests/helpers/cast';
 
 const mocks = vi.hoisted(() => ({
     setMenuDocumentState: vi.fn(async () => {}),
     setMenuTabCount: vi.fn(async () => {}),
 }));
-const mockPlatformApi = createElectronPlatformApiFixture({
+const mockPlatformApi = createBrowserPlatformApiFixture({
     documentMenu: {
         setMenuDocumentState: mocks.setMenuDocumentState,
         setMenuTabCount: mocks.setMenuTabCount,
@@ -50,20 +50,17 @@ function mountMenuSync(snapshot: IWorkspaceToolbarSnapshot) {
     view.publishToolbarSnapshot(snapshot);
     const tabs = ref([{ id: 'tab-1' }]);
     const availability = shallowRef<Record<string, ITabContextAvailability>>({});
-    const assistantPanelEnabled = ref(false);
     const activeDocumentSession = shallowRef(session);
     const activeDocumentView = computed(() => view);
     useMenuSync({
         activeDocumentView,
         activePaneId: ref('pane-1'),
-        assistantPanelEnabled,
         shellState: useWorkspaceShellState({ activeDocumentSession, activeDocumentView, tabs: cast(tabs) }),
         tabContextAvailabilityByPane: availability,
     });
     return {
         tabs,
         availability,
-        assistantPanelEnabled,
         publish: (overrides: Partial<IWorkspaceToolbarSnapshot>) =>
             view.publishToolbarSnapshot({ ...view.toolbarSnapshot.value, ...overrides }),
     };
@@ -115,21 +112,16 @@ describe('useMenuSync', () => {
         expect(mocks.setMenuDocumentState).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ isActualSizeActive: true }));
     });
 
-    it('enables tab, pane, transfer and assistant items from the active pane', async () => {
+    it('enables tab and pane items from the active pane', async () => {
         const menu = mountMenuSync(presentedSnapshot());
         await nextTick();
-        expect(mocks.setMenuDocumentState).toHaveBeenLastCalledWith(
-            expect.objectContaining({ canCloseTab: false, canCreatePane: false, canTransferActiveTab: false, canToggleAssistant: false }),
-        );
+        expect(mocks.setMenuDocumentState).toHaveBeenLastCalledWith(expect.objectContaining({ canCloseTab: false, canCreatePane: false }));
 
         menu.availability.value = {
-            'pane-1': cast<ITabContextAvailability>({ canClose: true, canMoveToWindow: true, splitEmpty: { right: true, down: false } }),
+            'pane-1': cast<ITabContextAvailability>({ canClose: true, splitEmpty: { right: true, down: false } }),
         };
-        menu.assistantPanelEnabled.value = true;
         await nextTick();
-        expect(mocks.setMenuDocumentState).toHaveBeenLastCalledWith(
-            expect.objectContaining({ canCloseTab: true, canCreatePane: true, canTransferActiveTab: true, canToggleAssistant: true }),
-        );
+        expect(mocks.setMenuDocumentState).toHaveBeenLastCalledWith(expect.objectContaining({ canCloseTab: true, canCreatePane: true }));
     });
 
     it('disables every commit while a job owns the document and keeps reading items live', async () => {

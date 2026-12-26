@@ -5,7 +5,7 @@ import type { ICropSelectionResult } from '@app/types/crop';
 import { requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import { marginsToDisplayNormalizedRect } from '@app/utils/pdfCropCoordinates';
 import { TEST_PDF_SAVE_BYTE_ROUTE_DECISION } from '@tests/unit/app/modules/pdf-viewer/runtime/save/testPdfSaveByteRouteDecision';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 
 type TCreateTextMarkupOptions = Parameters<IPdfViewerExpose['createTextMarkupFromText']>[0];
 type TCreatePointNoteOptions = Parameters<IPdfViewerExpose['createPointNoteAnnotation']>[0];
@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
     warn: vi.fn(),
 }));
 
-const platformApi = createElectronPlatformApiFixture({ pageOps: { getPageGeometry: mocks.getPageGeometry } });
+const platformApi = createBrowserPlatformApiFixture({ pageOps: { getPageGeometry: mocks.getPageGeometry } });
 vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
 vi.mock('@app/utils/browserLogger', () => ({
     BrowserLogger: {

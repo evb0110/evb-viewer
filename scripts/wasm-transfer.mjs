@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -8,7 +8,6 @@ import { EVB_ML_SIMD_ORACLE_PATH, SCAN_PRIMITIVES_SIMD_ORACLE_PATH } from './bui
 import { browserWasmCohorts } from './stage-browser-wasm.mjs';
 import {
     BROWSER_WASM_PUBLIC_PATHS,
-    DESKTOP_VIEWER_WASM,
     getPrebuiltWasmPublicPaths,
     PREBUILT_WASM_FILES,
     REQUIRED_WEB_WASM_ASSETS,
@@ -44,15 +43,6 @@ const BROWSER_ONLY_WASM_PATHS = [SCAN_PRIMITIVES_SIMD_ORACLE_PATH, EVB_ML_SIMD_O
 function transferWasmPaths(kind) {
     return kind === 'browser' ? [...WASM_PATHS, ...BROWSER_ONLY_WASM_PATHS] : WASM_PATHS;
 }
-const DESKTOP_RENDERER = 'nuxt-output/public/';
-const RELEASE_ROOTS = ['dist-electron', 'nuxt-output/public'];
-const RELEASE_ENTRYPOINTS = [
-    'dist-electron/main.js',
-    'dist-electron/preload.cjs',
-    'dist-electron/package.json',
-    'nuxt-output/public/electron/index.html',
-];
-const RELEASE_RENDERER_WASM_PATHS = DESKTOP_VIEWER_WASM.map((name) => `wasm/${name}`);
 const WORKFLOWS = { browser: 'ci.yml', release: 'release.yml' };
 const SHA = /^[a-f0-9]{40}$/u;
 const SHA256 = /^[a-f0-9]{64}$/u;
@@ -81,33 +71,6 @@ function fileEntry(root, relative) {
     }
     const bytes = readFileSync(file);
     return { path: relative, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
-}
-
-/** @param {string} relative */
-function isReleaseOutput(relative) {
-    const rendererPath = relative.startsWith(DESKTOP_RENDERER) ? relative.slice(DESKTOP_RENDERER.length) : '';
-    if (rendererPath.startsWith('pdf/') || rendererPath.startsWith('pdfjs/')) {
-        return false;
-    }
-    if (rendererPath.startsWith('wasm/') && !RELEASE_RENDERER_WASM_PATHS.includes(rendererPath)) {
-        return false;
-    }
-    return (
-        RELEASE_ROOTS.some((root) => relative.startsWith(`${root}/`)) &&
-        !relative.split('/').some((part) => part.startsWith('.')) &&
-        !/\.(?:map|meta\.json)$/u.test(relative)
-    );
-}
-
-/** @param {string} root @param {string} directory @returns {string[]} */
-function releaseOutputPaths(root, directory) {
-    return readdirSync(path.join(root, directory), { withFileTypes: true }).flatMap((entry) => {
-        const relative = `${directory}/${entry.name}`;
-        if (!entry.isDirectory() && !isReleaseOutput(relative)) {
-            return [];
-        }
-        return entry.isDirectory() ? releaseOutputPaths(root, relative) : [relative];
-    });
 }
 
 /** @param {string} root */
@@ -188,7 +151,6 @@ export function assertTransferredWasmOutput(sourceRoot, outputRoot) {
 /** @param {ITransferManifest} manifest @param {IExpectedTransfer} expected */
 function assertManifest(manifest, expected) {
     const { kind, commit, tree, tag, producer, recipe, abi, files } = manifest;
-    const release = kind === 'release';
     if (
         manifest.schemaVersion !== 1 ||
         kind !== expected.kind ||
@@ -215,10 +177,7 @@ function assertManifest(manifest, expected) {
     if (!Array.isArray(files)) {
         throw new Error('Transfer manifest has no file list');
     }
-    const required = new Set([
-        ...transferWasmPaths(kind),
-        ...(release ? [...RELEASE_ENTRYPOINTS, ...RELEASE_RENDERER_WASM_PATHS.map((relative) => `${DESKTOP_RENDERER}${relative}`)] : []),
-    ]);
+    const required = new Set(transferWasmPaths(kind));
     const seen = new Set();
     for (const entry of files) {
         const relative = entry.path;
@@ -227,7 +186,7 @@ function assertManifest(manifest, expected) {
             !key ||
             !memberPath(relative) ||
             seen.has(key) ||
-            (!required.has(relative) && !(release && isReleaseOutput(relative))) ||
+            !required.has(relative) ||
             !Number.isSafeInteger(entry.bytes) ||
             entry.bytes <= 0 ||
             !SHA256.test(entry.sha256)
@@ -239,16 +198,6 @@ function assertManifest(manifest, expected) {
     }
     if (required.size > 0) {
         throw new Error(`Transfer is missing required members: ${[...required].join(', ')}`);
-    }
-    if (release) {
-        const filesByPath = new Map(files.map((entry) => [entry.path, entry]));
-        for (const relative of RELEASE_RENDERER_WASM_PATHS) {
-            const publicFile = filesByPath.get(`public/${relative}`);
-            const rendererFile = filesByPath.get(`${DESKTOP_RENDERER}${relative}`);
-            if (!publicFile || !rendererFile || rendererFile.bytes !== publicFile.bytes || rendererFile.sha256 !== publicFile.sha256) {
-                throw new Error(`Release renderer WASM differs from transferred public WASM: ${DESKTOP_RENDERER}${relative}`);
-            }
-        }
     }
 }
 
@@ -288,8 +237,8 @@ export async function packWasmTransfer(root, archive, kind, tag = null) {
         await assertWasmAsset(path.join(root, 'public'), 'Transfer producer', asset);
     }
     const identity = checkoutIdentity(root);
-    const files = [...transferWasmPaths(kind), ...(kind === 'release' ? RELEASE_ROOTS.flatMap((dir) => releaseOutputPaths(root, dir)) : [])]
-        .sort()
+    const files = transferWasmPaths(kind)
+        .toSorted()
         .map((relative) => fileEntry(root, relative));
     const manifest = /** @type {ITransferManifest} */ ({
         schemaVersion: 1,

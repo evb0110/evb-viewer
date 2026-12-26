@@ -20,7 +20,6 @@ reviews:
     - "!.nuxt/**"
     - "!**/.nuxt/**"
     - "!dist/**"
-    - "!dist-electron/**"
     - "!dist-chrome-extension/**"
     - "!release/**"
     - "!coverage/**"
@@ -33,10 +32,6 @@ reviews:
         Flag observable regressions in Vue reactivity, lifecycle cleanup,
         concurrent updates, document identity, revision handling, and
         cross-consumer impact on shared rendering or session code.
-    - path: "electron/**"
-      instructions: >-
-        Check IPC sender and payload validation, process cleanup, path and
-        shell safety, and behavior across macOS, Windows, and Linux.
     - path: "native/**"
       instructions: >-
         Check memory and integer safety, malformed input handling, resource

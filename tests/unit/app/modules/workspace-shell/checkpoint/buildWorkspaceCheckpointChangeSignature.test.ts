@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { setBrowserPlatformApi } from '@app/utils/platform';
 import { setImmediate as nextEventLoopTurn } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { createApp, ref, shallowRef } from 'vue';
@@ -19,7 +20,7 @@ import {
     WorkspaceCheckpointCaptureError,
 } from '@app/modules/workspace-shell/checkpoint/buildWorkspaceCheckpoint';
 import { useWorkspaceCrashCheckpoint } from '@app/modules/workspace-shell/checkpoint/useWorkspaceCrashCheckpoint';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 
 function createSession(tabId: string) {
     return createWorkspaceDocumentController({
@@ -202,8 +203,7 @@ describe('useWorkspaceCrashCheckpoint', () => {
         options.documentSessionsByTabId.value['tab-a'].attachWorkspace('tab-a', workspace);
 
         const saveWorkspaceCheckpoint = vi.fn(async () => true);
-        const originalElectronApi = window.electronAPI;
-        window.electronAPI = createElectronPlatformApiFixture({ windowTabs: { saveWorkspaceCheckpoint } });
+        setBrowserPlatformApi(createBrowserPlatformApiFixture({ windowTabs: { saveWorkspaceCheckpoint } }));
         let checkpoint!: ReturnType<typeof useWorkspaceCrashCheckpoint>;
         const app = createApp({
             setup() {
@@ -229,11 +229,6 @@ describe('useWorkspaceCrashCheckpoint', () => {
             expect(saveWorkspaceCheckpoint).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ activeTabId: 'tab-b' }));
         } finally {
             app.unmount();
-            if (originalElectronApi === undefined) {
-                delete window.electronAPI;
-            } else {
-                window.electronAPI = originalElectronApi;
-            }
         }
     });
 
@@ -274,8 +269,7 @@ describe('useWorkspaceCrashCheckpoint', () => {
             savedLayouts.push(layout);
             return true;
         });
-        const originalElectronApi = window.electronAPI;
-        window.electronAPI = createElectronPlatformApiFixture({ windowTabs: { saveWorkspaceCheckpoint } });
+        setBrowserPlatformApi(createBrowserPlatformApiFixture({ windowTabs: { saveWorkspaceCheckpoint } }));
         let checkpoint!: ReturnType<typeof useWorkspaceCrashCheckpoint>;
         const app = createApp({
             setup() {
@@ -308,11 +302,6 @@ describe('useWorkspaceCrashCheckpoint', () => {
         } finally {
             finishWrite.resolve();
             app.unmount();
-            if (originalElectronApi === undefined) {
-                delete window.electronAPI;
-            } else {
-                window.electronAPI = originalElectronApi;
-            }
         }
     });
 });
@@ -320,8 +309,7 @@ describe('useWorkspaceCrashCheckpoint', () => {
 describe('useWorkspaceCrashCheckpoint write timing', () => {
     function mountCheckpoint(saveWorkspaceCheckpoint: (checkpoint: IWorkspaceCheckpoint) => Promise<boolean>) {
         const options = createSignatureOptions();
-        const originalElectronApi = window.electronAPI;
-        window.electronAPI = createElectronPlatformApiFixture({ windowTabs: { saveWorkspaceCheckpoint } });
+        setBrowserPlatformApi(createBrowserPlatformApiFixture({ windowTabs: { saveWorkspaceCheckpoint } }));
         let checkpoint!: ReturnType<typeof useWorkspaceCrashCheckpoint>;
         const app = createApp({
             setup() {
@@ -339,11 +327,6 @@ describe('useWorkspaceCrashCheckpoint write timing', () => {
             checkpoint,
             dispose() {
                 app.unmount();
-                if (originalElectronApi === undefined) {
-                    delete window.electronAPI;
-                } else {
-                    window.electronAPI = originalElectronApi;
-                }
             },
         };
     }

@@ -87,7 +87,7 @@ describe('browser integration shards', () => {
         expect(isNuxtAppReadyResponse(nuxtAppResponse, '<!DOCTYPE html><html><body><div id="__nuxt"></div></body></html>')).toBe(true);
     });
 
-    it('partitions the 13 esbuild-only specs from the 28 Nuxt UI specs with accurate shard flags', () => {
+    it('partitions the esbuild-only specs from the Nuxt UI specs with accurate shard flags', () => {
         const allSpecs = listBrowserSpecs();
         const esbuildSpecs = listEsbuildOnlyBrowserSpecs();
         const nuxtSpecs = listNuxtAppBrowserSpecs();

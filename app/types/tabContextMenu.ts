@@ -7,8 +7,6 @@ export interface ITabContextAvailability {
     splitEmpty: TDirectionalCommandAvailability;
     canClose: boolean;
     canCreate: boolean;
-    canMoveToNewWindow: boolean;
-    canMoveToWindow: boolean;
 }
 
 export type TTabContextCommand =
@@ -18,11 +16,6 @@ export type TTabContextCommand =
     | { kind: 'close-right' }
     | { kind: 'reveal-in-folder' }
     | { kind: 'copy-path' }
-    | { kind: 'move-to-new-window' }
-    | {
-          kind: 'move-to-window';
-          targetWindowId: number;
-      }
     | {
           kind: 'split';
           direction: TPaneDirection;

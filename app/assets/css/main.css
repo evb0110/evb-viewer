@@ -662,20 +662,15 @@
     --app-combine-file-row-columns: var(--app-combine-drag-handle-width) var(--app-document-icon-width) var(--app-document-icon-width)
         minmax(0, 1fr) auto;
     --app-tab-context-menu-min-width: 13.125rem;
+
+    /* Assistant tokens of the native app: desktop/scripts/tokens.mjs reads them from here. */
     --app-assistant-panel-default-width: 24rem;
     --app-assistant-message-max-height: 12rem;
-    --app-assistant-provider-icon-size: 1em;
     --app-assistant-image-preview-z-index: var(--app-z-preview);
     --app-assistant-image-preview-padding: var(--app-space-16xl);
-    --app-assistant-image-preview-image-max-height: 86vh;
     --app-assistant-image-preview-max-width: 72rem;
-
-    /* Chat messages, media and compact work rows. */
     --app-assistant-card-radius: var(--app-radius-2xl);
     --app-assistant-work-indent: 1.75rem;
-    --app-assistant-banner-max-height: min(18rem, 35vh);
-
-    /* Model picker geometry from T3 Code: rail w-11, list w-90, effort column w-48, body h-86.5. */
     --app-assistant-picker-height: 21.625rem;
     --app-assistant-picker-row-height: 2rem;
     --app-assistant-picker-stacked-list-height: 14rem;
@@ -1448,23 +1443,6 @@ body {
     min-height: var(--app-toolbar-row-height);
 }
 
-/* Native caption buttons stay fixed in device-independent pixels as the
-   reader UI scales. Reserve them outside the scrolling tab list. */
-html[data-integrated-title-bar] {
-    --app-tabbar-height: max(36px, 2.25rem);
-    --app-caption-start: env(titlebar-area-x, 0px);
-    --app-caption-end: max(0px, calc(100vw - var(--app-caption-start) - env(titlebar-area-width, calc(100vw - 144px))));
-    --app-window-menu-size: var(--app-tabbar-height);
-    --app-window-drag-space: 3rem;
-    --app-single-tab-width: var(--app-content-width-md);
-}
-
-html[data-integrated-title-bar][data-platform='darwin'] {
-    --app-caption-start: max(80px, env(titlebar-area-x, 0px));
-    --app-caption-end: 0px;
-    --app-window-menu-size: 0px;
-}
-
 /* Keep tab bars in their pane for focus, drag and drop and split transitions.
    Only panes on the top edge trade rows with the shared toolbar. Inherit the
    edge reservations down the split tree, including through maximized nodes. */
@@ -1477,29 +1455,8 @@ html:not([data-shell-layout='compact']) .app-shell-root:not(.is-zen-mode) {
 
     .editor-panes-host {
         --pane-tab-offset: calc(-1 * var(--app-toolbar-row-height));
-        --pane-tab-start: calc(var(--app-caption-start, 0px) + var(--app-window-menu-size, 0px));
-        --pane-tab-end: calc(var(--app-menubar-width, 0px) + var(--app-caption-end, 0px) + var(--app-window-drag-space, 0px));
-    }
-
-    /* The assistant starts below the shared toolbar. Its width already
-       reserves the window controls at the end of the title row. */
-    .workspace-assistant {
-        margin-block-start: var(--app-tabbar-height);
-        height: auto;
-    }
-
-    .workspace-assistant::before {
-        content: '';
-        position: absolute;
-        inset-inline: 0;
-        bottom: calc(100% + var(--app-toolbar-row-height));
-        height: var(--app-tabbar-height);
-        background: var(--app-tabbar-bg);
-        -webkit-app-region: drag;
-    }
-
-    .editor-panes-host:has(+ .workspace-assistant) {
-        --pane-tab-end: 0px;
+        --pane-tab-start: 0px;
+        --pane-tab-end: var(--app-menubar-width, 0px);
     }
 
     .editor-split {

@@ -289,6 +289,3 @@ export const BROWSER_WASM_ENGINES = [
         android: true,
     })),
 ];
-
-/** Only interactive readers run in the desktop renderer. */
-export const DESKTOP_VIEWER_WASM = ['evb-pdf-reader.wasm', 'evb-pdf-tile.wasm', 'evb-pdf-search.wasm', 'evb-djvu.wasm'];

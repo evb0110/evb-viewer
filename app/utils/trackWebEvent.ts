@@ -1,9 +1,8 @@
-import { hasElectronAPI } from '@app/utils/platform';
 import { buildUmamiPayload, parseUsageAnalyticsConfig, sendUsageEvent, type TUsageEventValue } from '@usageAnalytics';
 
 /** Sends a custom event only when hosted web analytics is enabled in the browser build. */
 export function trackWebEvent(name: string, properties: Record<string, TUsageEventValue | null>) {
-    if (typeof window === 'undefined' || hasElectronAPI()) {
+    if (typeof window === 'undefined') {
         return;
     }
 

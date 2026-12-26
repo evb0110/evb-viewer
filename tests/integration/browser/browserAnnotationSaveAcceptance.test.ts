@@ -4,7 +4,7 @@ import { createServer, type Server } from 'node:http';
 import { join, resolve } from 'node:path';
 import { build } from 'esbuild';
 import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrationChromium';
-import { createAnnotationFidelityFixtureBytes, readAnnotationFidelitySnapshot } from '@tests/e2e/electron/helpers/fixtures';
+import { createAnnotationFidelityFixtureBytes, readAnnotationFidelitySnapshot } from '@tests/helpers/annotationFidelityFixture';
 import { PDFDocument, PDFArray, PDFName } from 'pdf-lib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 

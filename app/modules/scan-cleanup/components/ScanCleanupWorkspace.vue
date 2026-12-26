@@ -468,7 +468,6 @@ const {
     documentKey = null,
     documentSessionKey = null,
     documentRevision = null,
-    sourceSha256 = null,
     pageSource = null,
     pageSourcePending = false,
     ownerId = null,
@@ -483,7 +482,6 @@ const {
     documentKey?: string | null;
     documentSessionKey?: string | null;
     documentRevision?: string | null;
-    sourceSha256?: string | null;
     pageSource?: IDocumentPageSource | null;
     pageSourcePending?: boolean;
     /** Stable per-tab owner id when view session state starts fresh. */
@@ -522,7 +520,6 @@ const workspaceSession = useScanCleanupWorkspaceSession({
     documentSessionKey: () => documentSessionKey,
     documentRevision: () => documentRevision,
     pageMapping: () => sessionState?.pageMapping,
-    sourceSha256: () => sourceSha256,
     ownerId: () => sessionState?.ownerId ?? ownerId ?? undefined,
     currentPage: () => currentPage,
     totalPages: () => totalPages,

@@ -212,6 +212,19 @@ afterAll(async () => {
     await closeChromiumBrowser(browser);
 });
 
+/** Opens the active document's sidebar when it is closed and shows one of its tabs. */
+export async function openSidebarTab(page: Page, name: RegExp) {
+    const tab = page.locator('.workspace-host[data-workspace-active="true"] [data-testid="document-sidebar"]').getByRole('tab', { name });
+    if (!(await tab.isVisible())) {
+        await page
+            .getByRole('button', { name: /sidebar/iu })
+            .first()
+            .click();
+    }
+    await tab.click();
+    await expect.poll(() => tab.getAttribute('aria-selected')).toBe('true');
+}
+
 export async function addNote(
     page: Page,
     text: string,

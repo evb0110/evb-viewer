@@ -1,5 +1,5 @@
 import { defineConfig } from 'vitest/config';
-import { defaultVitestMaxWorkers, electronE2ETeardownTimeoutMs, unitSlowTestThresholdMs, vitestProjects } from './vitest.shared.config.ts';
+import { defaultVitestMaxWorkers, vitestTeardownTimeoutMs, unitSlowTestThresholdMs, vitestProjects } from './vitest.shared.config.ts';
 
 export default defineConfig({
     test: {
@@ -7,12 +7,11 @@ export default defineConfig({
         maxWorkers: defaultVitestMaxWorkers,
         projects: vitestProjects,
         slowTestThreshold: unitSlowTestThresholdMs,
-        teardownTimeout: electronE2ETeardownTimeoutMs,
+        teardownTimeout: vitestTeardownTimeoutMs,
         coverage: {
             provider: 'v8',
             include: [
                 'app/**/*.{ts,vue}',
-                'electron/**/*.ts',
                 'packages/**/*.ts',
                 'packages/scan-cleanup/**/*.ts',
                 'scripts/**/*.{ts,mjs,cjs}',

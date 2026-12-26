@@ -5,11 +5,6 @@ import { createApp, defineComponent, h, nextTick, ref, type App } from 'vue';
 import TabBar from '@app/modules/workspace-shell/components/layout/TabBar.vue';
 import type { TTabView } from '@app/types/tabs';
 
-vi.mock('@app/utils/platformWindowTabs', () => ({
-    canUseNativeWindowTabTransfers: () => false,
-    getWindowTabsCapability: () => ({ listTargetWindows: async () => [] }),
-}));
-
 const SlotStub = defineComponent({
     inheritAttrs: false,
     setup:

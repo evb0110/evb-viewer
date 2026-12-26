@@ -29,8 +29,8 @@ vi.mock('@app/platform/browser-api/public', () => ({ loadBrowserPdfDocument: moc
 vi.mock('@app/utils/browserLogger', () => ({ BrowserLogger: mocks.browserLogger }));
 vi.mock('@app/utils/pdfRenderTrace', () => ({ logPdfRenderTrace: mocks.logPdfRenderTrace }));
 vi.mock('@app/utils/platform', async () => {
-    const { createElectronPlatformApiFixture } = await import('@tests/helpers/createElectronPlatformApiFixture');
-    const platformApi = createElectronPlatformApiFixture({ documentFiles: mocks.documentFiles });
+    const { createBrowserPlatformApiFixture } = await import('@tests/helpers/createBrowserPlatformApiFixture');
+    const platformApi = createBrowserPlatformApiFixture({ documentFiles: mocks.documentFiles });
     return { getPlatformAPI: () => platformApi };
 });
 

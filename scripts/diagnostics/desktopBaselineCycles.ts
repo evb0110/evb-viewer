@@ -11,7 +11,7 @@ import { once } from 'node:events';
 import { delay } from 'es-toolkit/promise';
 import * as v from 'valibot';
 import { getErrorMessage } from '@contracts/getErrorMessage';
-import { killSpawnedProcessTree } from '@scripts/electron-run/electronRunProcessTree';
+import { killSpawnedProcessTree } from '@scripts/lib/processTree';
 import { memoryMethodForPlatform, sampleProcessTreeMemory, type IProcessTreeMemorySample } from '@scripts/diagnostics/processTreeMemory';
 
 const CYCLES = 10;

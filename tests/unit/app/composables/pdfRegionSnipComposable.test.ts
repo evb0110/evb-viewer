@@ -212,7 +212,7 @@ describe('usePdfRegionSnip', () => {
         renderLayer.append(activeCanvas);
 
         const settle = createDeferred<void>();
-        const { app, snip, viewerContainer } = mountSnip({
+        const { app, snip, viewerContainer, selectAndConfirm } = mountSnip({
             prepare: async () => {
                 await settle.promise;
                 activeCanvas.width = 0;
@@ -239,9 +239,6 @@ describe('usePdfRegionSnip', () => {
             ],
         }));
 
-        const hadElectronApi = Object.prototype.hasOwnProperty.call(window, 'electronAPI');
-        const previousElectronApi: unknown = Reflect.get(window, 'electronAPI');
-        Reflect.set(window, 'electronAPI', {});
         vi.mocked(capturePdfRegionAsPngBlob).mockImplementation(async (request) => {
             request.assertCurrent();
             return {
@@ -250,20 +247,17 @@ describe('usePdfRegionSnip', () => {
             };
         });
         try {
-            const capturePromise = snip.captureApi.captureVisibleRegionAsPng({ left: 10, top: 10, right: 40, bottom: 40 });
+            const session = snip.startCaptureSession();
+            const confirmed = selectAndConfirm();
             await nextTick();
             expect(snip.state.value).toBe('preparing');
 
             settle.resolve();
-            const result = await capturePromise;
-            expect(result?.blob.size).toBeGreaterThan(0);
+            await confirmed;
+            await expect(session).resolves.toBe(true);
+            expect(output.clipboard?.size).toBeGreaterThan(0);
             expect(activeCanvas.width).toBe(800);
         } finally {
-            if (hadElectronApi) {
-                Reflect.set(window, 'electronAPI', previousElectronApi);
-            } else {
-                Reflect.deleteProperty(window, 'electronAPI');
-            }
             app.unmount();
         }
     });
@@ -277,7 +271,7 @@ describe('usePdfRegionSnip', () => {
         previewCanvas.getBoundingClientRect = () => new DOMRect(10, 10, 30, 30);
         renderLayer.append(previewCanvas);
 
-        const { app, snip, viewerContainer } = mountSnip();
+        const { app, snip, viewerContainer, selectAndConfirm } = mountSnip();
         viewerContainer.getBoundingClientRect = () => new DOMRect(0, 0, 100, 100);
         viewerContainer.append(renderLayer);
         vi.mocked(freezePdfRegionCapture).mockImplementation(() => ({
@@ -291,9 +285,6 @@ describe('usePdfRegionSnip', () => {
             ],
         }));
 
-        const hadElectronApi = Object.prototype.hasOwnProperty.call(window, 'electronAPI');
-        const previousElectronApi: unknown = Reflect.get(window, 'electronAPI');
-        Reflect.set(window, 'electronAPI', {});
         vi.mocked(capturePdfRegionAsPngBlob).mockImplementation(async (request) => {
             // Simulate canvas-only-refine swapping the 1x preview canvas for a 2x canvas at the same CSS rect.
             previewCanvas.width = 0;
@@ -311,14 +302,11 @@ describe('usePdfRegionSnip', () => {
             };
         });
         try {
-            const result = await snip.captureApi.captureVisibleRegionAsPng({ left: 10, top: 10, right: 40, bottom: 40 });
-            expect(result?.blob.size).toBeGreaterThan(0);
+            const session = snip.startCaptureSession();
+            await selectAndConfirm();
+            await expect(session).resolves.toBe(true);
+            expect(output.clipboard?.size).toBeGreaterThan(0);
         } finally {
-            if (hadElectronApi) {
-                Reflect.set(window, 'electronAPI', previousElectronApi);
-            } else {
-                Reflect.deleteProperty(window, 'electronAPI');
-            }
             app.unmount();
         }
     });
@@ -332,7 +320,7 @@ describe('usePdfRegionSnip', () => {
         previewCanvas.getBoundingClientRect = () => new DOMRect(10, 10, 30, 30);
         renderLayer.append(previewCanvas);
 
-        const { app, snip, viewerContainer } = mountSnip();
+        const { app, snip, viewerContainer, selectAndConfirm } = mountSnip();
         viewerContainer.getBoundingClientRect = () => new DOMRect(0, 0, 100, 100);
         viewerContainer.append(renderLayer);
         vi.mocked(freezePdfRegionCapture).mockImplementation(() => ({
@@ -346,24 +334,17 @@ describe('usePdfRegionSnip', () => {
             ],
         }));
 
-        const hadElectronApi = Object.prototype.hasOwnProperty.call(window, 'electronAPI');
-        const previousElectronApi: unknown = Reflect.get(window, 'electronAPI');
-        Reflect.set(window, 'electronAPI', {});
         vi.mocked(capturePdfRegionAsPngBlob).mockImplementation(async (request) => {
             previewCanvas.remove();
             request.assertCurrent();
             return null;
         });
         try {
-            await expect(snip.captureApi.captureVisibleRegionAsPng({ left: 10, top: 10, right: 40, bottom: 40 })).rejects.toThrow(
-                'The initiating capture view changed',
-            );
+            const session = snip.startCaptureSession();
+            await selectAndConfirm();
+            await expect(session).resolves.toBe(false);
+            expect(output.clipboard).toBeNull();
         } finally {
-            if (hadElectronApi) {
-                Reflect.set(window, 'electronAPI', previousElectronApi);
-            } else {
-                Reflect.deleteProperty(window, 'electronAPI');
-            }
             app.unmount();
         }
     });
@@ -379,22 +360,17 @@ describe('usePdfRegionSnip', () => {
             fragments: [],
         }));
 
-        const hadElectronApi = Object.prototype.hasOwnProperty.call(window, 'electronAPI');
-        const previousElectronApi: unknown = Reflect.get(window, 'electronAPI');
-        Reflect.set(window, 'electronAPI', {});
         try {
-            const capturePromise = snip.captureApi.captureVisibleRegionAsPng({ left: 10, top: 10, right: 40, bottom: 40 });
+            const session = snip.startCaptureSession();
+            snip.onPointerStart(createPayload(10, 10));
+            snip.onPointerEnd(createPayload(40, 40));
             await nextTick();
             viewerContainer.scrollTop = 120;
             settle.resolve();
 
-            await expect(capturePromise).rejects.toThrow('The initiating capture view changed');
+            await expect(session).resolves.toBe(false);
+            expect(capturePdfRegionAsPngBlob).not.toHaveBeenCalled();
         } finally {
-            if (hadElectronApi) {
-                Reflect.set(window, 'electronAPI', previousElectronApi);
-            } else {
-                Reflect.deleteProperty(window, 'electronAPI');
-            }
             app.unmount();
         }
     });

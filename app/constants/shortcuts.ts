@@ -1,5 +1,4 @@
 import type { TTranslationKey } from '@i18n-app';
-import { useRuntimeEnvironment } from '@app/composables/useRuntimeEnvironment';
 import { isMacClientPlatform } from '@app/utils/clientPlatform';
 
 export { isMacPlatformHint } from '@app/utils/clientPlatform';
@@ -13,8 +12,8 @@ interface IShortcutDef {
         key: string;
         modifiers: TModifier[];
     };
-    /** Present only in the desktop runtime; browser leaves these keys to the browser. */
-    desktopOnly?: true;
+    /** The browser keeps these keys for itself, so no label names them. */
+    keptByBrowser?: true;
     /** Listed in Settings' shortcut reference under this label. */
     helpLabelKey?: TTranslationKey;
 }
@@ -55,7 +54,7 @@ const SHORTCUTS = {
             key: '\u2190',
             modifiers: ['alt'],
         },
-        desktopOnly: true,
+        keptByBrowser: true,
         helpLabelKey: 'toolbar.navigateBack',
     },
     navigateForward: {
@@ -65,7 +64,7 @@ const SHORTCUTS = {
             key: '\u2192',
             modifiers: ['alt'],
         },
-        desktopOnly: true,
+        keptByBrowser: true,
         helpLabelKey: 'toolbar.navigateForward',
     },
     undo: {
@@ -158,8 +157,8 @@ const SHORTCUTS = {
     newWhiteboard: {
         key: 'B',
         modifiers: ['mod', 'shift'],
-        // Browsers keep Shift+Command+B for their bookmarks bar.
-        desktopOnly: true,
+        // Shift+Command+B shows the browser's bookmarks bar.
+        keptByBrowser: true,
         helpLabelKey: 'menu.newWhiteboard',
     },
 } as const satisfies Record<string, IShortcutDef>;
@@ -196,8 +195,8 @@ function shortcutKeyParts(def: IShortcutDef, isMac: boolean) {
     return [...getOrderedModifiers(activeDef.modifiers, isMac).map((m) => resolveModifierLabel(m, isMac)), activeDef.key];
 }
 
-export function getShortcutLabels(isMac = isMacClientPlatform(), isDesktop = false) {
-    return createShortcutRecord((_, def) => (def.desktopOnly && !isDesktop ? '' : shortcutKeyParts(def, isMac).join(isMac ? '' : '+')));
+export function getShortcutLabels(isMac = isMacClientPlatform()) {
+    return createShortcutRecord((_, def) => (def.keptByBrowser ? '' : shortcutKeyParts(def, isMac).join(isMac ? '' : '+')));
 }
 
 /** The labels Settings' shortcut reference uses, each one without parameters. */
@@ -206,9 +205,9 @@ type TShortcutHelpLabelKey = {
 }[TShortcutName];
 
 /** Settings' shortcut reference: the shortcuts with a help label, in registry order. */
-export function getShortcutHelpItems(isMac = isMacClientPlatform(), isDesktop = false) {
+export function getShortcutHelpItems(isMac = isMacClientPlatform()) {
     return Object.values<IShortcutDef>(SHORTCUTS).flatMap((def) =>
-        def.helpLabelKey === undefined || (def.desktopOnly && !isDesktop)
+        def.helpLabelKey === undefined || def.keptByBrowser
             ? []
             : [
                   {
@@ -230,12 +229,10 @@ function useMountedIsMac() {
 
 export const useShortcutHelpItems = () => {
     const isMac = useMountedIsMac();
-    const { isDesktopRuntime } = useRuntimeEnvironment();
-    return computed(() => getShortcutHelpItems(isMac.value, isDesktopRuntime.value));
+    return computed(() => getShortcutHelpItems(isMac.value));
 };
 
 export const useShortcutLabels = () => {
     const isMac = useMountedIsMac();
-    const { isDesktopRuntime } = useRuntimeEnvironment();
-    return computed(() => getShortcutLabels(isMac.value, isDesktopRuntime.value));
+    return computed(() => getShortcutLabels(isMac.value));
 };

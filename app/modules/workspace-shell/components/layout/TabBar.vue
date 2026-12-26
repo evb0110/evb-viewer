@@ -108,21 +108,15 @@
 import PaneSplitMenu from './PaneSplitMenu.vue';
 import { paneActionKey, type TPaneAction } from '@app/modules/workspace-shell/composables/useAppShellDirectionalTabs';
 import { resolveTabRow, startTabLabelKey } from '@app/modules/workspace-shell/composables/useTabRows';
-import { useFailureToast } from '@app/composables/useFailureToast';
-import { captureFailureForPresentation } from '@app/utils/failureReporter';
-import { BrowserLogger } from '@app/utils/browserLogger';
 import type { TTabView } from '@app/types/tabs';
 import { useTabDragReorder } from '@app/modules/workspace-shell/composables/useTabDragReorder';
 import { hasFocusLeftMenu } from '@app/utils/menuFocus';
 import type { TPaneDirection } from '@contracts/editorPanes';
 import { isBrowserDocumentRef } from '@app/utils/documentRef';
 import type { ITabContextAvailability, TDirectionalTabContextCommand, TTabContextCommand } from '@app/types/tabContextMenu';
-import type { IWindowTabTargetWindow } from '@contracts/windowTabs';
-import { canUseNativeWindowTabTransfers, getWindowTabsCapability } from '@app/utils/platformWindowTabs';
 import { hasNoShortcutModifiers } from '@app/utils/shortcutKey';
 
 const { t } = useTypedI18n();
-const { presentFailureToast } = useFailureToast();
 const SPLIT_DIRECTION_ORDER = ['right', 'down'] as const satisfies readonly TPaneDirection[];
 type TDirectionalAvailabilityKind = 'split' | 'splitEmpty';
 type TStaticCommandKind = Exclude<TTabContextCommand['kind'], 'split' | 'split-empty'>;
@@ -201,8 +195,6 @@ const contextMenu = ref<{
     y: 0,
     tabId: null,
 });
-const windowTransferTargets = shallowRef<IWindowTabTargetWindow[]>([]);
-const canUseNativeWindowTransfers = computed(() => canUseNativeWindowTabTransfers());
 const contextMenuAnchorStyle = computed(() => ({
     left: `${contextMenu.value.x}px`,
     top: `${contextMenu.value.y}px`,
@@ -251,8 +243,6 @@ function isStaticCommandEnabled(command: Exclude<TTabContextCommand, TDirectiona
         'close-right': canCloseToRight.value,
         'reveal-in-folder': canRevealClickedPath.value,
         'copy-path': canRevealClickedPath.value,
-        'move-to-new-window': canUseNativeWindowTransfers.value && (contextAvailability?.canMoveToNewWindow ?? tabs.length > 1),
-        'move-to-window': canUseNativeWindowTransfers.value && (contextAvailability?.canMoveToWindow ?? true),
     } satisfies Record<TStaticCommandKind, boolean>;
 
     return staticAvailabilityByKind[command.kind];
@@ -345,41 +335,6 @@ const fileActions = computed(() => {
     return actions;
 });
 
-const windowActions = computed(() => {
-    const actions: IContextMenuAction[] = [];
-    if (isCommandEnabled({ kind: 'move-to-new-window' })) {
-        actions.push({
-            key: 'move-to-new-window',
-            label: t('menu.moveTabToNewWindow'),
-            icon: 'i-ph-arrow-square-out',
-            command: { kind: 'move-to-new-window' },
-        });
-    }
-
-    actions.push(
-        ...windowTransferTargets.value.flatMap((targetWindow) => {
-            const command = {
-                kind: 'move-to-window',
-                targetWindowId: targetWindow.windowId,
-            } as const;
-            if (!isCommandEnabled(command)) {
-                return [];
-            }
-
-            return [
-                {
-                    key: `move-to-window-${targetWindow.windowId}`,
-                    label: `${t('menu.moveTabToWindow')}: ${targetWindow.label}`,
-                    icon: 'i-ph-arrow-square-out',
-                    command,
-                },
-            ];
-        }),
-    );
-
-    return actions;
-});
-
 const splitActions = computed(() =>
     buildDirectionalActions(
         'split',
@@ -408,9 +363,6 @@ const menuSections = computed(() => {
     }
     if (fileActions.value.length > 0) {
         sections.push({ actions: fileActions.value });
-    }
-    if (windowActions.value.length > 0) {
-        sections.push({ actions: windowActions.value });
     }
     return sections;
 });
@@ -592,34 +544,11 @@ function requestClose(tabId: string) {
     emit('close', tabId);
 }
 
-async function loadWindowTransferTargets() {
-    if (!canUseNativeWindowTransfers.value) {
-        windowTransferTargets.value = [];
-        return;
-    }
-
-    try {
-        windowTransferTargets.value = await getWindowTabsCapability().listTargetWindows();
-    } catch (error) {
-        windowTransferTargets.value = [];
-        BrowserLogger.warn('toolbar-transition', 'Failed to list target windows', error);
-        presentFailureToast({
-            ...captureFailureForPresentation({
-                code: 'RENDERER_TAB_TRANSFER_OPERATION_FAILED',
-                local: { source: 'toolbar-transition', message: 'Failed to list target windows', cause: error },
-            }),
-            title: t('tabs.transferErrors.targetWindowsUnavailable'),
-        });
-    }
-}
-
 function openTabContextMenu(event: MouseEvent, tabId: string) {
     contextMenu.value.visible = true;
     contextMenu.value.tabId = tabId;
     contextMenu.value.x = event.clientX;
     contextMenu.value.y = event.clientY;
-
-    void loadWindowTransferTargets();
 }
 
 // Keep the target for focus restoration after the menu closes.

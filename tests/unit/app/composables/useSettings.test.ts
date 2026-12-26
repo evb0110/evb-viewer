@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Ref } from 'vue';
 import type { ISettingsData } from '@contracts/shared';
 import { DEFAULT_SETTINGS, type TSettingsSavePatch } from '@contracts/settings';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 import { installNuxtStateTestStubs } from '@tests/unit/app/composables/installNuxtStateTestStubs';
 
 const mockGet = vi.fn<() => Promise<ISettingsData>>();
@@ -15,7 +15,7 @@ const mockOnChanged = vi.fn((listener: (settings: ISettingsData) => void) => {
 });
 const cookieStore = new Map<string, Ref<unknown>>();
 const stateStore = new Map<string, Ref<unknown>>();
-const mockPlatformApi = createElectronPlatformApiFixture({
+const mockPlatformApi = createBrowserPlatformApiFixture({
     settings: {
         get: mockGet,
         onChanged: mockOnChanged,
@@ -121,24 +121,6 @@ describe('useSettings', () => {
         await expect(save()).resolves.toBe(true);
 
         expect(mockSave).toHaveBeenCalledWith(expect.objectContaining({ locale: 'en' }));
-    });
-
-    it('starts from the UI scale main passed to the window before settings load', async () => {
-        vi.stubGlobal('window', {
-            electronAPI: createElectronPlatformApiFixture({
-                settings: {
-                    get: mockGet,
-                    save: mockSave,
-                },
-                startupUiScalePreference: 'large',
-            }),
-        });
-        const { useSettings } = await import('@app/composables/useSettings');
-        const { isLoaded, settings } = useSettings();
-
-        expect(isLoaded.value).toBe(false);
-        expect(settings.value.uiScale).toBe('large');
-        expect(mockGet).not.toHaveBeenCalled();
     });
 
     it('holds pre-hydration intent until recovery and persists only that field', async () => {

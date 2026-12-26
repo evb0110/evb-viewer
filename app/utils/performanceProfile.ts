@@ -1,4 +1,3 @@
-import { getRawElectronPlatformApi } from '@app/utils/electronPlatformBridge';
 import { readBrowserPerformanceModeSnapshot } from '@app/utils/browserSettingsPersistence';
 import {
     detectBrowserEngine,
@@ -217,30 +216,6 @@ export function resetPerformanceProfileCacheForTests() {
 }
 
 function readNavigatorPerformanceEnvironment(): IPerformanceProfileEnvironment {
-    // Only the desktop host reports hardware; the hosted build reads navigator.
-    const resourceProfile = getRawElectronPlatformApi()?.host.getResourceProfile() ?? null;
-    if (resourceProfile) {
-        const { gpuStatus, performanceMode, safeMode } = resourceProfile;
-        const softwareCanvas = usesSoftwareCanvasRendering(gpuStatus);
-        // Window 1 can launch before Electron's first gpu-info-update. Its
-        // startup snapshot then reports every canvas feature and WebGL off.
-        // Only a live accelerated context contradicts that snapshot. Software
-        // 2D with working WebGL is a legitimate configuration.
-        const allDisabled =
-            gpuStatus?.webgl === 'disabled_off' &&
-            gpuStatus['2d_canvas'] === 'disabled_software' &&
-            gpuStatus.gpu_compositing === 'disabled_software' &&
-            gpuStatus.rasterization === 'disabled_software';
-        const probe = performanceMode === 'auto' && !safeMode && (!softwareCanvas || allDisabled);
-        return {
-            hardwareConcurrency: resourceProfile.logicalCpus,
-            totalMemoryBytes: resourceProfile.totalRamBytes,
-            softwareGpu: probe ? detectBrowserSoftwareGpu(softwareCanvas) : softwareCanvas,
-            tier: resourceProfile.tier,
-            performanceMode,
-        };
-    }
-
     const performanceMode = readBrowserPerformanceModeSnapshot();
     // Node also defines navigator, so server rendering would read its own CPUs.
     if (typeof window === 'undefined' || typeof document === 'undefined' || typeof navigator === 'undefined') {
@@ -259,10 +234,6 @@ function readNavigatorPerformanceEnvironment(): IPerformanceProfileEnvironment {
     }
     if (typeof runtimeNavigator.hardwareConcurrency === 'number') {
         environment.hardwareConcurrency = runtimeNavigator.hardwareConcurrency;
-    }
-    const memoryInfo = getRawElectronPlatformApi()?.system.getMemoryInfo() ?? null;
-    if (typeof memoryInfo?.totalBytes === 'number') {
-        environment.totalMemoryBytes = memoryInfo.totalBytes;
     }
     if (performanceMode === 'auto') {
         environment.softwareGpu = detectBrowserSoftwareGpu();

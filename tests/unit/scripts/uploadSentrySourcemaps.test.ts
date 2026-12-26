@@ -29,8 +29,8 @@ describe('Sentry source map uploads', () => {
     });
 
     it('preserves explicit Electron directories and uses the CLI default URL prefix', () => {
-        expect(resolveSourcemapTargets(['dist-electron'], { VERCEL: '1' })).toEqual({
-            directories: ['dist-electron'],
+        expect(resolveSourcemapTargets(['dist-bundle'], { VERCEL: '1' })).toEqual({
+            directories: ['dist-bundle'],
             publicRoots: [],
             urlPrefix: null,
         });
@@ -90,8 +90,8 @@ describe('Sentry source map uploads', () => {
     });
 
     it('parses inject-only, upload-only, stage-dir, and deferred renderer env options', () => {
-        expect(parseSourcemapCliOptions(['--inject-only', 'dist-electron'], {})).toEqual({
-            directories: ['dist-electron'],
+        expect(parseSourcemapCliOptions(['--inject-only', 'dist-bundle'], {})).toEqual({
+            directories: ['dist-bundle'],
             mode: 'inject-only',
             stageDir: null,
             urlPrefixOverride: null,
@@ -108,10 +108,10 @@ describe('Sentry source map uploads', () => {
             stageDir: '.tmp/sentry-renderer-maps',
             urlPrefixOverride: null,
         });
-        expect(() => parseSourcemapCliOptions(['--inject-only', '--upload-only', 'dist-electron'], {})).toThrow(
+        expect(() => parseSourcemapCliOptions(['--inject-only', '--upload-only', 'dist-bundle'], {})).toThrow(
             /Cannot combine --inject-only and --upload-only/u,
         );
-        expect(() => parseSourcemapCliOptions(['--upload-only', '--stage-dir', '.tmp/maps', 'dist-electron'], {})).toThrow(
+        expect(() => parseSourcemapCliOptions(['--upload-only', '--stage-dir', '.tmp/maps', 'dist-bundle'], {})).toThrow(
             /Cannot combine --upload-only and --stage-dir/u,
         );
     });

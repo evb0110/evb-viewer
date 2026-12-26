@@ -1,5 +1,5 @@
 import type { IPdfRenderTraceEntry } from '@contracts/pdfDiagnostics';
-import { findInitialRenderAuthorityViolations } from '@tests/e2e/electron/helpers/viewerCommittedSurfaceContract';
+import { findInitialRenderAuthorityViolations } from '@tests/helpers/initialRenderAuthority';
 import type * as PdfPageRendererModule from '@app/modules/pdf-viewer/runtime/rendering/usePdfPageRenderer';
 import type { IPdfDocument, IPdfPage } from '@app/types/pdfDocument';
 // @vitest-environment happy-dom

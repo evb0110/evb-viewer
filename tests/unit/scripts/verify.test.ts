@@ -1,4 +1,4 @@
-import { globSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { globSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -18,7 +18,6 @@ interface IVerifyStep {
 interface IVerifyExports {
     buildVerifyPlan: (options: {
         cwd?: string;
-        electronBuildStale?: boolean;
         env?: NodeJS.ProcessEnv;
         fileExists?: (relativePath: string) => boolean;
         files: string[] | null;
@@ -180,13 +179,12 @@ describe('verify CLI and plan selection', () => {
         const noTestsPlan = verifyModule.buildVerifyPlan({
             env: {},
             fileExists: () => true,
-            files: ['app/components/Foo.vue', 'electron/main.ts'],
+            files: ['app/components/Foo.vue', 'scripts/verify.mjs'],
             mergeBase: 'abc1234',
             noTests: true,
         });
 
         expect(noTestsPlan.checks.some((step) => step.name.startsWith('vitest'))).toBe(false);
-        expect(noTestsPlan.prerequisites.some((step) => step.name === 'build:electron')).toBe(false);
         expect(noTestsPlan.checks.find((step) => step.name === 'typecheck')?.env).toBeUndefined();
     });
 
@@ -369,16 +367,6 @@ describe('verify CLI and plan selection', () => {
         expect(appPlanWithPartialWasm.prerequisites.some((step) => step.name === 'wasm')).toBe(true);
     });
 
-    it('stages the native supervisor before unit-electron tests only', () => {
-        const prerequisitesFor = (file: string, noTests = false) =>
-            verifyModule
-                .buildVerifyPlan({ env: {}, fileExists: () => true, files: [file], memoryBudgetMb: 16_384, mergeBase: 'abc1234', noTests })
-                .prerequisites.map((step) => step.name);
-        expect(prerequisitesFor('electron/engine.ts')).toContain('native-supervisor');
-        expect(prerequisitesFor('electron/engine.ts', true)).not.toContain('native-supervisor');
-        expect(prerequisitesFor('app/components/Foo.vue')).not.toContain('native-supervisor');
-    });
-
     it('serializes heavy checks and caps Cargo jobs under 6 GiB memory budgets', () => {
         const constrainedPlan = verifyModule.buildVerifyPlan({
             env: {},
@@ -393,7 +381,6 @@ describe('verify CLI and plan selection', () => {
         expect(constrainedPlan.checks.find((step) => step.name === 'typecheck')?.group).toBe('heavy');
         expect(constrainedPlan.checks.find((step) => step.name === 'typecheck')?.env).toBeUndefined();
         expect(constrainedPlan.checks.find((step) => step.name === 'vitest:unit-app')?.group).toBe('heavy');
-        expect(constrainedPlan.checks.find((step) => step.name === 'vitest')?.group).toBe('heavy');
         expect(constrainedPlan.checks.find((step) => step.name === 'lint:rust')?.group).toBe('heavy');
         expect(Number(constrainedPlan.checks.find((step) => step.name === 'lint:rust')?.env?.CARGO_BUILD_JOBS)).toBeLessThanOrEqual(2);
         expect(constrainedPlan.checks.find((step) => step.name === 'test:rust')?.group).toBe('heavy');
@@ -435,48 +422,6 @@ describe('verify CLI and plan selection', () => {
             nuxtPrepareNeeded: false,
         });
         expect(warmPlan.prerequisites.some((step) => step.name === 'nuxt-prepare')).toBe(false);
-    });
-
-    it('detects incomplete or stale Electron builds in isElectronBuildStale', async () => {
-        const root = mkdtempSync(path.join(tmpdir(), 'evb-electron-stale-'));
-        try {
-            mkdirSync(path.join(root, 'dist-electron'), { recursive: true });
-            mkdirSync(path.join(root, 'electron'), { recursive: true });
-            mkdirSync(path.join(root, 'packages'), { recursive: true });
-            mkdirSync(path.join(root, 'scripts'), { recursive: true });
-
-            // Having only main.js is incomplete and must be treated as stale.
-            writeFileSync(path.join(root, 'dist-electron', 'main.js'), 'export {};\n');
-            expect(verifyModule.isElectronBuildStale(root)).toBe(true);
-
-            const requiredOutputs = [
-                'dist-electron/main.js',
-                'dist-electron/preload.cjs',
-                'dist-electron/package.json',
-                'dist-electron/ephemeral-session-entry.mjs',
-            ];
-            const past = new Date(Date.now() - 60_000);
-            const now = new Date();
-            writeFileSync(path.join(root, 'electron', 'main.ts'), 'export {};\n');
-            utimesSync(path.join(root, 'electron', 'main.ts'), past, past);
-            writeFileSync(path.join(root, 'scripts', 'build-electron.mjs'), '{}\n');
-            utimesSync(path.join(root, 'scripts', 'build-electron.mjs'), past, past);
-
-            for (const rel of requiredOutputs) {
-                const filePath = path.join(root, rel);
-                mkdirSync(path.dirname(filePath), { recursive: true });
-                writeFileSync(filePath, 'built\n');
-                utimesSync(filePath, now, now);
-            }
-            expect(verifyModule.isElectronBuildStale(root)).toBe(false);
-
-            // Editing the build script invalidates the Electron bundle.
-            const future = new Date(Date.now() + 60_000);
-            utimesSync(path.join(root, 'scripts', 'build-electron.mjs'), future, future);
-            expect(verifyModule.isElectronBuildStale(root)).toBe(true);
-        } finally {
-            removeTemporaryDirectorySync(root);
-        }
     });
 
     it('detects direct and helper-imported isolation requirements for Vitest selective isolation', async () => {

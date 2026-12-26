@@ -84,11 +84,6 @@ playwright-report/
 test-results/
 auto-imports.d.ts
 
-# Large/manual regression fixtures live in the repo checkout but are opt-in and
-# intentionally excluded from git, Electron packages, and web deploys.
-tests/fixtures/electron/large-pdf-fixtures/*
-!tests/fixtures/electron/large-pdf-fixtures/README.md
-
 # Local scratch output and package-manager cache. `.env*` is not repeated here:
 # a second, broader env pattern after `!.env.example` would re-ignore the tracked
 # example file.
@@ -97,6 +92,4 @@ tests/fixtures/electron/large-pdf-fixtures/*
 
 # Electron-builder creates one directory per Windows Store target before it
 # writes the final AppX package into release/.
-/store-appx-win-x64/
-/store-appx-win-arm64/
 /store-artifacts/

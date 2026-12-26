@@ -57,11 +57,6 @@ interface ITabTransitionReportContext {
     tabId?: string;
 }
 
-interface IResolvedTabForAction {
-    tab: ITab;
-    pane: IEditorPaneState;
-}
-
 function serializeTransitionError(error: unknown) {
     if (error instanceof Error) {
         return {
@@ -79,9 +74,6 @@ interface IUseAppShellTabLifecycleResult {
     removeTabFromState: (tabId: string) => void;
     cleanupEmptyPanes: () => void;
     isSingletonPlaceholderCloseBlocked: (paneId: string, tabId: string) => boolean;
-    resolveTabForAction: (tabId: string | undefined) => IResolvedTabForAction | null;
-    closeTabInState: (paneId: string, tabId: string) => void;
-    handoffActiveTabBeforeClose: (paneId: string, tabId: string) => void;
     handleCloseTab: (paneId: string, tabId: string) => Promise<void>;
 }
 
@@ -266,28 +258,6 @@ export const useAppShellTabLifecycle = (options: IUseAppShellTabLifecycleOptions
         return !tabOccupied(tabId);
     }
 
-    function resolveTabForAction(tabId: string | undefined) {
-        const resolvedTabId = tabId ?? activeTabId.value ?? undefined;
-        if (!resolvedTabId) {
-            return null;
-        }
-
-        const tab = getTabById(resolvedTabId);
-        if (!tab) {
-            return null;
-        }
-
-        const pane = getPaneByTabId(resolvedTabId);
-        if (!pane) {
-            return null;
-        }
-
-        return {
-            tab,
-            pane,
-        };
-    }
-
     function scoreTabDocumentReadiness(tabId: string) {
         if (tabHasCloseableDocument(tabId)) {
             return 3;
@@ -390,17 +360,6 @@ export const useAppShellTabLifecycle = (options: IUseAppShellTabLifecycleOptions
         activateTab(paneId, tabId);
     }
 
-    function handoffActiveTabBeforeClose(paneId: string, tabId: string) {
-        const target = resolveCloseHandoffTarget(paneId, tabId);
-        if (target) {
-            activateHandoffTarget(target.paneId, target.tabId);
-        }
-    }
-
-    function closeTabInState(paneId: string, tabId: string) {
-        closeTab(paneId, tabId);
-    }
-
     /**
      * Removes the tab, then any pane left empty, and hands focus on. Removing
      * a split pane's last tab removes its pane: the grid replaces the split
@@ -423,7 +382,7 @@ export const useAppShellTabLifecycle = (options: IUseAppShellTabLifecycleOptions
             await fence();
         }
         if (pane && closesTab) {
-            closeTabInState(pane.paneId, tabId);
+            closeTab(pane.paneId, tabId);
         }
         cleanupEmptyPanes();
         activateCloseHandoff(handoff);
@@ -542,9 +501,6 @@ export const useAppShellTabLifecycle = (options: IUseAppShellTabLifecycleOptions
         removeTabFromState,
         cleanupEmptyPanes,
         isSingletonPlaceholderCloseBlocked,
-        resolveTabForAction,
-        closeTabInState,
-        handoffActiveTabBeforeClose,
         handleCloseTab,
     };
 };

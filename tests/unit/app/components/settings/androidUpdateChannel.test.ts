@@ -7,7 +7,7 @@ import SettingsUpdatesPanel from '@app/components/settings/SettingsUpdatesPanel.
 import { androidUpdatesCapability } from '@app/platform/android/androidUpdatesCapability';
 import { provideAppUpdates } from '@app/composables/useAppUpdates';
 import { setBrowserPlatformApi } from '@app/utils/platform';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 
 const stable = { supported: true, channel: 'stable', buildChannel: 'stable' } as const;
 const nightly = '0.1.614-nightly.20261215.1';
@@ -27,7 +27,7 @@ vi.mock('@capacitor/core', async (importOriginal) => ({
 beforeEach(() => {
     vi.stubGlobal('__EVB_ANDROID_SHELL__', true);
     vi.clearAllMocks();
-    setBrowserPlatformApi(createElectronPlatformApiFixture({ updates: androidUpdatesCapability }));
+    setBrowserPlatformApi(createBrowserPlatformApiFixture({ updates: androidUpdatesCapability }));
     native.getUpdateChannel.mockReset().mockResolvedValue(stable);
     native.setUpdateChannel.mockReset().mockResolvedValue(stable);
 });

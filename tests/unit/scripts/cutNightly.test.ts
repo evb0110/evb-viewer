@@ -362,8 +362,6 @@ describe('release workflow channel boundaries', () => {
         expect(invoke('nightly', 'fixture', 'fixture', 'ABCDEFGHIJ', '').stdout).toContain('repository pin');
         expect(invoke('nightly', 'fixture', 'fixture').status).toBe(0);
         expect(invoke('nightly', 'fixture', 'fixture', '').stdout).toContain('TeamIdentifier');
-        expect(step('package', 'Configure Windows signing').run).toContain('Refusing an unsigned enrolled Windows installer.');
-        expect(step('package', 'Verify Windows signature').run).toContain('$env:EVB_WINDOWS_UPDATER_PUBLISHER');
     });
     it.skipIf(process.platform === 'win32')('binds the same Stable witness before publication and after both Nightly modes', () => {
         const witness = step('finalize', 'stable_witness');
@@ -430,7 +428,9 @@ describe('release workflow channel boundaries', () => {
                     GITHUB_REF_PROTECTED: 'true',
                     INPUT_TAG: '',
                     NIGHTLY_READY: 'true',
-                    NIGHTLY_DESKTOP: step('gate', 'resolve').env?.NIGHTLY_DESKTOP,
+                    PUBLISH_NEXT: 'true',
+                    INPUT_CANDIDATE_SHA: sha,
+                    INPUT_VERSION: nightlyTag.slice(1),
                     DRY_RUN: 'false',
                     ...overrides,
                 },
@@ -450,7 +450,7 @@ describe('release workflow channel boundaries', () => {
                     GITHUB_REF_PROTECTED: 'true',
                     INPUT_TAG: '',
                     INPUT_CANDIDATE_SHA: '',
-                    INPUT_VERSION: '',
+                    INPUT_VERSION: ref.startsWith('refs/tags/') ? '' : '1.2.4',
                     DRY_RUN: ref.startsWith('refs/tags/') ? 'false' : 'true',
                 },
             });
@@ -495,7 +495,7 @@ describe('release workflow channel boundaries', () => {
         expect(workflow.jobs.prepare_shared?.outputs?.artifact_id).toBe('${{ steps.upload_shared.outputs.artifact-id }}');
         for (const [job, name] of [
             ['package_android', 'Download canonical shared build'],
-            ['finalize', 'Download shared Store inputs'],
+            ['finalize', 'Download shared WASM'],
         ] as const) {
             expect(step(job, name).with?.['artifact-ids']).toBe('${{ needs.prepare_shared.outputs.artifact_id }}');
             expect(step(job, name).with?.name).toBeUndefined();

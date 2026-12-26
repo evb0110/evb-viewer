@@ -6,13 +6,10 @@ import {
     getCapturedKeyDown,
     getCapturedOnEventFired,
     getCapturedPaste,
-    getPageShortcutsMocks,
     resetPageShortcutsTest,
     restorePageShortcutsTest,
     pressShortcut,
 } from '@tests/helpers/usePageShortcutsTestFixtures';
-
-const mocks = getPageShortcutsMocks();
 
 async function mountShortcuts(
     deps: Parameters<(typeof import('@app/modules/workspace-shell/composables/usePageShortcuts'))['usePageShortcuts']>[0],
@@ -30,29 +27,17 @@ describe('usePageShortcuts', () => {
         key: string;
         code?: string;
         command: 'handleZoomIn' | 'handleZoomOut' | 'handleActualSize' | 'handlePrint' | 'handleSave' | 'handleFitMode';
-        renderer?: boolean;
         hasPdf?: boolean;
         enabled?: boolean;
         capture?: boolean;
         argument?: 'width' | 'height';
     }>([
         { name: 'web print', key: 'p', command: 'handlePrint' },
-        { name: 'Electron save ownership', key: 's', command: 'handleSave', renderer: false },
         { name: 'web fit width', key: '1', code: 'Digit1', command: 'handleFitMode', argument: 'width' },
         { name: 'capture save before editable control', key: 's', command: 'handleSave', capture: true },
     ])(
         'routes $name',
-        async ({
-            key,
-            code = `Key${key.toUpperCase()}`,
-            command,
-            renderer = true,
-            hasPdf = true,
-            enabled = true,
-            capture = false,
-            argument,
-        }) => {
-            mocks.isBrowserPlatformActive.mockReturnValue(renderer);
+        async ({ key, code = `Key${key.toUpperCase()}`, command, hasPdf = true, enabled = true, capture = false, argument }) => {
             const deps = createDeps();
             if (!hasPdf) {
                 deps.pdfSrc.value = null;
@@ -72,11 +57,11 @@ describe('usePageShortcuts', () => {
                 capture ? getCapturedKeyDown() : getCapturedOnEventFired(),
             );
 
-            expect(preventDefault.mock.calls.length > 0).toBe(renderer);
+            expect(preventDefault).toHaveBeenCalled();
             if (capture) {
-                expect(stopPropagation).toHaveBeenCalledTimes(Number(renderer));
+                expect(stopPropagation).toHaveBeenCalledOnce();
             }
-            expect(deps[command]).toHaveBeenCalledTimes(Number(renderer && enabled));
+            expect(deps[command]).toHaveBeenCalledTimes(Number(enabled));
             if (argument) {
                 expect(deps[command]).toHaveBeenCalledWith(argument);
             }
@@ -84,7 +69,6 @@ describe('usePageShortcuts', () => {
     );
 
     it('routes web Cmd/Ctrl+S to save while focus is inside editable annotation UI', async () => {
-        mocks.isBrowserPlatformActive.mockReturnValue(true);
         const deps = createDeps();
         await mountShortcuts(deps);
 
@@ -102,7 +86,6 @@ describe('usePageShortcuts', () => {
     });
 
     it('ignores extra modifiers on web zoom, fit, and conflicting accelerator shortcuts', async () => {
-        mocks.isBrowserPlatformActive.mockReturnValue(true);
         const deps = createDeps();
         await mountShortcuts(deps);
 
@@ -220,7 +203,6 @@ describe('usePageShortcuts', () => {
     });
 
     it('leaves Delete, paging, Cmd+S and Cmd+B pressed inside a dialog to the dialog', async () => {
-        mocks.isBrowserPlatformActive.mockReturnValue(true);
         const deps = createDeps();
         vi.stubGlobal('Element', class ElementStub {});
         const dialogButton = { closest: (selector: string) => (selector.includes('dialog') ? dialogButton : null) };
@@ -261,7 +243,6 @@ describe('usePageShortcuts', () => {
         getCapturedOnEventFired()?.(composing);
         expect(deps.handleGoToPage).not.toHaveBeenCalled();
 
-        mocks.isBrowserPlatformActive.mockReturnValue(true);
         const composingSavePreventDefault = vi.fn();
         const composingSaveStopPropagation = vi.fn();
         const composingSave = createKeyboardEventFixture({
@@ -297,7 +278,7 @@ describe('usePageShortcuts', () => {
         expect(deps.handleGoToPage).not.toHaveBeenCalled();
     });
 
-    it('leaves Shift+Cmd/Ctrl+V to the Electron menu and to editable fields', async () => {
+    it('leaves Shift+Cmd/Ctrl+V to editable fields', async () => {
         const deps = createDeps();
         await mountShortcuts(deps);
         const pastePlainText = {
@@ -306,8 +287,6 @@ describe('usePageShortcuts', () => {
             shiftKey: true,
         } as const;
 
-        getCapturedOnEventFired()?.(createKeyboardEventFixture(pastePlainText));
-        mocks.isBrowserPlatformActive.mockReturnValue(true);
         const fakeInput = {
             isContentEditable: false,
             closest: (selector: string) => (selector.includes('input') ? fakeInput : null),

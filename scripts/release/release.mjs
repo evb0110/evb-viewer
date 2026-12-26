@@ -23,7 +23,7 @@ import { isReleaseTagForChannel } from './releaseTag.mjs';
 /** @type {Set<'patch'|'minor'|'major'>} */
 const LEVELS = new Set(['patch', 'minor', 'major']);
 const USAGE =
-    'Usage: pnpm release -- [patch|minor|major] [--level patch|minor|major] [--skip-web] [--from-nightly] [--native] [--dry-run]\n       pnpm release -- --resume-web vX.Y.Z [--skip-vercel] [--skip-yandex] [--skip-extension] [--dry-run]';
+    'Usage: pnpm release -- [patch|minor|major] [--level patch|minor|major] [--skip-web] [--from-nightly] [--dry-run]\n       pnpm release -- --resume-web vX.Y.Z [--skip-vercel] [--skip-yandex] [--skip-extension] [--dry-run]';
 const RELEASE_WORKTREE_KEEP_CONTENT = [
     'owner: pnpm release',
     'reason: persistent release worktree with warm caches and secret symlinks (.env.yandex.local, .vercel)',
@@ -79,7 +79,6 @@ function parseResumeArgs([tag = '', ...flags]) {
  *   skipWeb: boolean,
  *   fromNightly: boolean,
  *   dryRun: boolean,
- *   native?: true,
  *   resume?: {tag: string, skippedTargets: TPublishTargetId[]},
  * }}
  */
@@ -93,7 +92,6 @@ export function parseReleaseArgs(argv) {
     let skipWeb = false;
     let fromNightly = false;
     let dryRun = false;
-    let native = false;
 
     for (let index = 0; index < args.length; index += 1) {
         const arg = args[index];
@@ -106,10 +104,6 @@ export function parseReleaseArgs(argv) {
         }
         if (arg === '--from-nightly') {
             fromNightly = true;
-            continue;
-        }
-        if (arg === '--native') {
-            native = true;
             continue;
         }
         if (arg === '--dry-run') {
@@ -161,7 +155,6 @@ export function parseReleaseArgs(argv) {
         skipWeb,
         fromNightly,
         dryRun,
-        ...(native ? { native } : {}),
     };
 }
 
@@ -510,7 +503,6 @@ export async function runRelease(
             candidateSha: plan.candidateSha,
             version: plan.nextVersion,
             channel: 'stable',
-            ...(options.native ? { desktop: /** @type {const} */ ('native') } : {}),
         },
         { runCommand },
     );

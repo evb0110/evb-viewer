@@ -837,7 +837,7 @@ export function extractPageOcrMeasurement({ pageNumber, checkpoint, report, prep
 }
 
 /**
- * Compute viewport transform matching `electron/features/search/pdfTextExtraction.ts`.
+ * Compute viewport transform matching the retired app-side text extraction.
  * @param {readonly [number, number, number, number]} view
  * @param {0 | 90 | 180 | 270} rotation
  * @param {number} userUnit

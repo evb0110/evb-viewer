@@ -13,7 +13,6 @@ import { yieldToBrowser } from '@app/utils/yieldToBrowser';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { type IExpectedOutcome, type TExpectedOutcomeCode, getFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { PdfCombineCapabilityError } from '@contracts/pdfCombineErrors';
-import { getRawElectronPlatformApi } from '@app/utils/electronPlatformBridge';
 import { DjvuCanceledError, renderDjvuPage } from '@app/platform/browser-api/browserDjvuRasterizer';
 import { runBrowserEngine } from './runBrowserEngine';
 
@@ -50,36 +49,15 @@ function classifyBrowserDjvuExpectedOutcome(error: unknown): IExpectedOutcome | 
     return undefined;
 }
 
-function hasNativeDjvuBridge() {
-    const electronApi = getRawElectronPlatformApi() as { djvu?: unknown } | undefined;
-    const djvu = electronApi?.djvu;
-    if (!djvu || typeof djvu !== 'object') {
-        return false;
-    }
-
-    const bridge = djvu as Record<string, unknown>;
-    return ['getInfo', 'getPageSizes', 'estimateSizes', 'renderPagePreview', 'searchText'].every(
-        (method) => typeof bridge[method] === 'function',
-    );
-}
-
 export function assertBrowserDjvuSource(path: TDocumentRef, operation: TBrowserDjvuBoundaryOperation) {
     if (isBrowserDocumentRef(path)) {
         return;
     }
 
-    // Conversion accepts only browser documents.
-    // Other browser DjVu capabilities may retain their desktop compatibility
-    // worker when a native bridge exists, but they must refuse the path before
-    // any file read when that bridge is absent.
-    if (operation === 'convert' || !hasNativeDjvuBridge()) {
-        const operationDescription = operation === 'convert' ? 'conversion' : `${operation} worker access`;
-        throw new PdfCombineCapabilityError(
-            'native-unavailable',
-            `Native DjVu ${operationDescription} capability is unavailable for desktop path: ${path}`,
-            { operation: `djvu-${operation}` },
-        );
-    }
+    const operationDescription = operation === 'convert' ? 'conversion' : `${operation} worker access`;
+    throw new PdfCombineCapabilityError('native-unavailable', `DjVu ${operationDescription} is unavailable for path: ${path}`, {
+        operation: `djvu-${operation}`,
+    });
 }
 
 async function publishPdf(outputPath: TDocumentRef, token: TDocumentRevisionToken, pdf: Blob, signal: AbortSignal) {

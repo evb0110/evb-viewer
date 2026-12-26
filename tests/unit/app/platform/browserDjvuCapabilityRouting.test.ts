@@ -1,8 +1,9 @@
+import { setBrowserPlatformApi } from '@app/utils/platform';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { requireDocumentRef } from '@contracts/documentRef';
 import type { IDjvuOpenResult } from '@contracts/electronApiDjvu';
 import { requireRequestId } from '@contracts/shared';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 
 const mocks = vi.hoisted(() => ({
     createWorker: vi.fn(),
@@ -38,15 +39,15 @@ function openForViewing(djvuPath: string) {
 describe('browserDjvuCapability routing', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        const electronApi = createElectronPlatformApiFixture({
-            documentFiles: {
-                readFile: mocks.readFile,
-                readFileRange: mocks.readFileRange,
-                statFile: mocks.statFile,
-            },
-        });
-        Reflect.deleteProperty(electronApi.djvu, 'getInfo');
-        vi.stubGlobal('window', { electronAPI: electronApi });
+        setBrowserPlatformApi(
+            createBrowserPlatformApiFixture({
+                documentFiles: {
+                    readFile: mocks.readFile,
+                    readFileRange: mocks.readFileRange,
+                    statFile: mocks.statFile,
+                },
+            }),
+        );
         mocks.createWorker.mockRejectedValue(new Error('browser DjVu worker must not be created'));
         mocks.getPageSizes.mockResolvedValue([
             {
@@ -57,7 +58,7 @@ describe('browserDjvuCapability routing', () => {
         ]);
     });
 
-    it('refuses an absolute path without a native bridge before worker or file access', async () => {
+    it('refuses an absolute path before worker or file access', async () => {
         await expect(browserDjvuCapability.getPageSizes(requireDocumentRef('/tmp/native.djvu'))).rejects.toMatchObject({
             code: 'native-unavailable',
             name: 'PdfCombineCapabilityError',

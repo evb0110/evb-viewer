@@ -21,6 +21,8 @@ import { checkShippedNames, nativeSystemDllPattern, windowsSigning } from './pac
 import { findRejectedWindowsDlls } from './windows-dll-policy.mjs';
 
 const shipping = parse(readFileSync(new URL('../../electron-builder.yml', import.meta.url), 'utf8'));
+// What every released EVB Viewer is installed under. It never changes.
+const released = { appId: 'com.evb.viewer', productName: 'EVB Viewer' };
 const version = '0.0.1-nightly.20261220.2';
 const team = 'ABCDE12345';
 const env = {
@@ -69,7 +71,7 @@ test('Next stays isolated by default for all five targets', () => {
 test('Next releases keep a separate install, updater and profile on every target', () => {
     for (const [platform, arch] of targets) {
         const plan = rehearsal(platform, arch);
-        assert.notEqual(plan.appId, shipping.appId);
+        assert.notEqual(plan.appId, released.appId);
         assert.equal(plan.appId, 'com.evb.viewer.next');
         assert.equal(plan.legacyLauncher, undefined);
         assert.equal(plan.productName, 'EVB Viewer Next');
@@ -1207,8 +1209,8 @@ test('EVB Viewer takes the names and files an installed Electron version looks f
     const names = [];
     for (const [platform, arch] of targets) {
         const plan = packagePlan({ identity: 'stable', unsigned: true, platform, arch, version: release, env: {} });
-        assert.equal(plan.appId, shipping.appId);
-        assert.equal(plan.productName, shipping.productName);
+        assert.equal(plan.appId, released.appId);
+        assert.equal(plan.productName, released.productName);
         assert.equal(plan.packageName, 'evb-viewer');
         assert.equal(plan.executable, platform === 'linux' ? 'evb-viewer' : 'EVB Viewer');
         assert.equal(plan.expected.distribution, 'stable');
@@ -1531,7 +1533,7 @@ test('the updater knows the registry keys the Windows setups derive from their a
     const namespace = Buffer.from('50e065bc313411e69bab38c9862bdaf3', 'hex');
     const source = readFileSync(new URL('../updater/src/identity.rs', import.meta.url), 'utf8');
     for (const [names, appId] of [
-        ['Self::Stable | Self::Store', shipping.appId],
+        ['Self::Stable | Self::Store', released.appId],
         ['Self::Development | Self::Next', packagePlan({ platform: 'win32', arch: 'x64', developmentVersion: '0.1.0', env }).appId],
     ]) {
         const digest = createHash('sha1').update(namespace).update(appId).digest().subarray(0, 16);

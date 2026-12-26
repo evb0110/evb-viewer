@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const artifactRoots = ['dist-electron', 'nuxt-output', '.vercel/output', '.output'];
+const artifactRoots = ['nuxt-output', '.vercel/output', '.output'];
 
 const ignoredMissingRoots = new Set(artifactRoots);
 const allowedLicensePattern = /(?:^|[/\\])(?:LICENSE|LICENSE_[^/\\]+|LICENSE-[^/\\]+)(?:\.[^/\\]+)?$/iu;
@@ -45,7 +45,7 @@ export function collectPublicArtifactContentViolations(content, { target }) {
         violations.push('remote auth credential');
     }
     const endpoints = new Set(text.match(sentryEndpointPattern) ?? []);
-    // The desktop renderer reports through Electron main and carries no DSN.
+    // The packaged renderer carries no web DSN.
     // The SDK's own connectivity-check URL has no key and does not match.
     if (target === 'desktop-renderer' && endpoints.size > 0) {
         violations.push('web Sentry ingest endpoint in desktop renderer');
@@ -123,9 +123,6 @@ async function collectArtifactFiles(relativeRoot, root) {
 
 /** @param {string} relativeRoot @param {string} relativePath @returns {string} */
 function targetForArtifact(relativeRoot, relativePath) {
-    if (relativeRoot === 'dist-electron') {
-        return 'desktop';
-    }
     if (relativeRoot === 'nuxt-output' && relativePath.includes(`${path.sep}public${path.sep}`)) {
         return 'desktop-renderer';
     }

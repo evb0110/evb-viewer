@@ -11,12 +11,10 @@ import CombinePdfPage from '@app/modules/combine/components/CombinePdfPage.vue';
 import { requireDocumentRef } from '@contracts/documentRef';
 import { useCombinePdfOperation } from '@app/modules/combine/useCombinePdfOperation';
 import { useCombinePdfQueue } from '@app/modules/combine/useCombinePdfQueue';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 
 const mocks = vi.hoisted(() => ({
     combinePdfFiles: vi.fn(),
-    isCombineCancellationSupported: vi.fn(),
-    hasElectronAPI: vi.fn(() => false),
     savePdfAs: vi.fn(),
     getDocumentRevision: vi.fn(),
     cleanupFile: vi.fn(async () => {}),
@@ -47,10 +45,9 @@ vi.mock('@app/modules/combine/combinePdfFiles', () => ({
         }
     },
     combinePdfFiles: mocks.combinePdfFiles,
-    isCombineCancellationSupported: mocks.isCombineCancellationSupported,
     getCombinePdfCapabilities: () => ({ supportedExtensions: ['.pdf'] }),
 }));
-const platformApi = createElectronPlatformApiFixture({
+const platformApi = createBrowserPlatformApiFixture({
     documentFiles: {
         savePdfAs: mocks.savePdfAs,
         getDocumentRevision: mocks.getDocumentRevision,
@@ -59,8 +56,6 @@ const platformApi = createElectronPlatformApiFixture({
 });
 vi.mock('@app/utils/platform', () => ({
     getPlatformAPI: () => platformApi,
-    hasElectronAPI: mocks.hasElectronAPI,
-    isElectronRoutePath: () => false,
 }));
 vi.mock('@app/composables/useTypedI18n', () => ({
     useTypedI18n: () => ({
@@ -204,7 +199,7 @@ async function mountCombinePageStateMachine(openResult: (result: TOpenFileResult
                               'Discard',
                           )
                         : null,
-                    operation.canCancel.value && operation.phase.value === 'combining'
+                    operation.phase.value === 'combining'
                         ? h(
                               'button',
                               {
@@ -245,7 +240,6 @@ describe('mounted Combine PDF page state machine', () => {
         mocks.savePdfAs.mockResolvedValue('/tmp/saved.pdf');
         mocks.getDocumentRevision.mockImplementation(async (path: string) => ({ token: `current-revision-of:${path}` }));
         mocks.logError.mockReturnValue(mocks.failure);
-        mocks.isCombineCancellationSupported.mockReturnValue(true);
     });
 
     it('unlocks queue mutations after saving a failed-open result', async () => {

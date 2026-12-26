@@ -24,7 +24,6 @@ import {
     type IScanCleanupDocumentPreferencePatch,
     type IScanCleanupGlobalPreferences,
     type IScanCleanupGlobalPreferencePatch,
-    type IScanCleanupLegacyStorageExport,
 } from '@contracts/scan-cleanup/scanCleanupSettings';
 import {
     decodeScanCleanupPageOverride,
@@ -51,44 +50,6 @@ const browserStorage: IScanCleanupPreferenceStorage = {
 
 async function runSerializedScanCleanupPreferencesMutation<T>(mutate: () => T): Promise<T> {
     return runBrowserLock('__evb_scan_cleanup_preferences_storage_lock__', async () => mutate());
-}
-
-export function exportScanCleanupLegacyStorage(storage: IScanCleanupPreferenceStorage = browserStorage): IScanCleanupLegacyStorageExport {
-    return {
-        settingsRaw: storage.get(SETTINGS_KEY),
-        documentOverridesRaw: storage.get(OVERRIDES_KEY),
-        exportedAtMs: Date.now(),
-    };
-}
-
-/**
- * Removes legacy storage the file-backed store has adopted. Global settings
- * migrate on the first read. A document entry keyed by its path can only be
- * adopted once that document's source hash is known, so it stays until then.
- */
-export async function clearScanCleanupLegacyStorage(isDocumentAdopted: (legacyDocumentKey: string) => boolean) {
-    if (typeof window === 'undefined') {
-        return;
-    }
-    try {
-        await runSerializedScanCleanupPreferencesMutation(() => {
-            window.localStorage.removeItem(SETTINGS_KEY);
-            const remaining = Object.entries(loadDocumentEntries(browserStorage)).filter(
-                ([legacyDocumentKey]) => !isDocumentAdopted(legacyDocumentKey),
-            );
-            if (remaining.length === 0) {
-                window.localStorage.removeItem(OVERRIDES_KEY);
-            } else {
-                window.localStorage.setItem(OVERRIDES_KEY, JSON.stringify(Object.fromEntries(remaining)));
-            }
-        });
-    } catch {
-        // Best-effort cleanup after the file-backed store confirms migration.
-    }
-}
-
-export function hasScanCleanupLegacyDocumentEntry(legacyDocumentKey: string) {
-    return Object.hasOwn(loadDocumentEntries(browserStorage), legacyDocumentKey);
 }
 
 let legacyOverrideWarningShown = false;

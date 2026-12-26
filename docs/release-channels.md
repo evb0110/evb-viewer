@@ -1,6 +1,6 @@
 # Stable, Nightly and EVB Viewer Next
 
-The Electron desktop app has one installation and one update preference. In Settings → Updates,
+The desktop app has one installation and one update preference. In Settings → Updates,
 choosing Nightly opts into a less-tested feed and also receives newer Stable
 releases whenever Stable overtakes Nightly. Selecting Nightly does not install
 anything by itself. If the selected build is ahead of Stable, changing back to
@@ -62,7 +62,10 @@ valid signatures embedding that same publisher. Keep the pin configured in
 Stable while users may still be on Nightly, even if Nightly is paused. Never
 weaken signature verification once enrolled.
 
-## Manual cut for Electron and Android
+## Manual Nightly cut
+
+The Nightly channel carried the Electron app. The release gate refuses it until
+the native app has its own Nightly; the steps below describe the channel's rules.
 
 Use a clean checkout of `evb0110/evb-viewer` and the exact green main push.
 First run this read-only plan (it fetches Git refs; it does not dispatch):
@@ -113,19 +116,16 @@ a release that users can already download.
 
 ## Desktop app of a stable release
 
-`release.yml` has a `desktop` input: `electron` (default) or `native`. Both
-publish the same nine desktop file names, update files, Android files and Store
-inputs. The Store edition stays on Electron.
+A stable release carries the native desktop app. The Electron app, the way back
+to it and the Microsoft Store package are described in
+[The last Electron app](electron-way-back.md).
 
 - Rehearse without publishing: dispatch `release.yml` on protected `main` with
-  `desktop=native`, `dry_run=true`, the `version` to package and optionally an
-  older green `candidate_sha`. It signs five packages, checks all nine files and
-  keeps them for seven days as `native-release-<version>-<attempt>`. It creates
-  no draft or tag and writes nothing to the mirror.
-- Release: the first native Stable is 0.2.0: `pnpm release -- minor --native`.
-  Without `minor` the tool takes the next patch. In `cut-release.yml` the choice
-  is `desktop=native`. To resume an unpublished native tag, pass
-  `desktop=native` again; the default would rebuild it with Electron.
+  `dry_run=true`, the `version` to package and optionally an older green
+  `candidate_sha`. It signs five packages, checks all nine files and keeps them
+  for seven days as `native-release-<version>-<attempt>`. It creates no draft or
+  tag and writes nothing to the mirror.
+- Release: `pnpm release`, or `cut-release.yml`.
 - When the web apps or the extension fail after the desktop release, never run
   `pnpm release -- minor` again: it would make a new minor. The failure prints
   the command for what is left, such as
@@ -142,8 +142,8 @@ inputs. The Store edition stays on Electron.
   was there comes back if the new one ends before its first page. On Windows the
   setup and on Linux the package manager deletes the previous version, as in
   every update there.
-- Way back: publish a version above the installed native one with
-  `desktop=electron`, so 0.2.1 or higher after 0.2.0. A 0.1.x never replaces it.
+- Way back: a higher version from the `electron` branch, so 0.2.1 or higher after
+  0.2.0. See [The last Electron app](electron-way-back.md). A 0.1.x never replaces it.
   Installed native apps take it from the same update files on Windows and macOS.
   On macOS the native helper keeps the native app until Electron has run for 10
   seconds, because Electron cannot confirm its start. If it does not start, or
@@ -238,8 +238,8 @@ drill version to test the way back.
 
 ## Standalone EVB Viewer Next
 
-Next installs alongside the Electron app. It has its own profile and accepts
-only Next updates. Keep Stable, Electron Nightly, Android, mirrors and Store
+Next installs alongside EVB Viewer. It has its own profile and accepts
+only Next updates. Keep Stable, Nightly, Android, mirrors and Store
 separate. The shared release workflow permits one run at a time.
 
 For the private installation and recovery rehearsal, dispatch `release.yml`
@@ -249,7 +249,7 @@ both `android` and `publish_next` off.
 
 For a live Next release, use `next-v<next-patch>-nightly.YYYYMMDD.N` (sequence
 starts at 1 each UTC day; failed attempts, abandoned drafts, withdrawn releases
-and tags reserve their slots independently of Electron). Use an up-to-date
+and tags reserve their slots independently of Stable). Use an up-to-date
 `origin/main` checkout and run the four steps in order:
 
 1. **Merge to `main`.** Optional read-only check:
@@ -294,7 +294,7 @@ and draft EVB Viewer Next` (`draft_next`) finishes (`FREEZE OVER`),
    `make_latest=false` and re-verifies with the shared verifier. Repeating
    `--publish` on an already published version makes no changes.
 
-Check `/api/releases/next`, GitHub Latest and the Electron feeds after
+Check `/api/releases/next`, GitHub Latest and the Stable feeds after
 publication. To withdraw a public release, add its full `next-v` tag to
 `NUXT_RELEASE_WITHDRAWN_TAGS` on the landing service and publish a higher
 known-good Next build.
@@ -319,7 +319,7 @@ again, in one line.
   select, over the whole range since the last green push run
   (`scripts/ci/push-diff-base.sh`): also macOS and Windows desktop tests, the
   Windows executable, the desktop tests that need the real engine
-  (`scripts/ci/run-desktop-engine-tests.mjs`), Strict Build, Electron and browser tests, scan export
+  (`scripts/ci/run-desktop-engine-tests.mjs`), Strict Build, browser tests, scan export
   oracles, Windows PDF replacement and Android. Runs queue and are not
   cancelled; a pending run that a newer push replaces is covered by the newer
   one. A failed lane fails the run, which starts the repair agent.
@@ -343,16 +343,15 @@ again, in one line.
   `gh workflow run platform-breakpoint.yml --ref <branch>` to upload
   `evb-viewer-next-x86_64-pc-windows-msvc`, or run
   `pnpm run ci:offload -- --lane desktop-build --target win-x64`.
-- **Daily full runs and Stable/Android release safety:** Android, web/WASM, and
-  Electron lanes run after each merge on their own sources, run in full daily on
+- **Daily full runs and Stable/Android release safety:** Android and web/WASM
+  lanes run after each merge on their own sources, run in full daily on
   `main` (`ci.yml` `schedule` + `ci-nightly.yml`, syncing `ci-daily-failure`),
-  and are enforced in full before any Stable, Electron Nightly, or Android
-  release (`requireFullCiForDesktopFocus`). `release.yml`, `ci-nightly.yml`,
-  `store-appx.yml`, and `offload.yml` stay on `windows-2022` with full thin-LTO
+  and are enforced in full before any Stable or Android
+  release (`requireFullCiForDesktopFocus`). `release.yml`, `ci-nightly.yml`
+  and `offload.yml` stay on `windows-2022` with full thin-LTO
   `-O3` (`CGU=1`) release builds.
 - **Partial checkouts and helper archives:** Any script executed from a sparse
-  checkout or a `git archive` helper bundle (for example
-  `scripts/release/wait-for-shared-build.mjs` in `release.yml`) must ship every
+  checkout or a `git archive` helper bundle must ship every
   relative module it imports in that same checkout or archive, or the job fails
   at runtime with `ERR_MODULE_NOT_FOUND`. `tests/unit/scripts/releasePolicy.test.ts`
   and `tests/unit/scripts/workflowSubsetClosure.test.ts` enforce transitive

@@ -1,18 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
-import type { IpcRenderer } from 'electron';
+import { describe, expect, it } from 'vitest';
 import { DJVU_PLATFORM_FEATURE } from '@contracts/djvuPlatformFeature';
-import { IPC_INVOKE_REQUEST_ID_FIELD } from '@electron/platform-ipc/coreContract';
-import { requireDocumentRef } from '@contracts/documentRef';
-import { requirePageNumber } from '@contracts/pageNumbers';
 import { requireEpochMs } from '@contracts/timestamps';
 import { requireRequestId, type TRequestId } from '@contracts/shared';
-import { createPlatformFeaturePreloadClient } from '@electron/preload/ipcClient';
 import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import * as v from 'valibot';
 
-type TIpcRendererFixture = Pick<IpcRenderer, 'invoke' | 'on' | 'removeListener' | 'send'>;
-
-const channels = DJVU_PLATFORM_FEATURE.invokeChannels;
 const conversionFailure: IFailureReceipt = {
     eventId: '0123456789abcdef0123456789abcdef' as IFailureReceipt['eventId'],
     code: 'UNCLASSIFIED_MAIN_ERROR',
@@ -21,25 +13,8 @@ const conversionFailure: IFailureReceipt = {
 };
 
 describe('DjVu platform feature', () => {
-    it('leaves preview request validation to the main IPC boundary', async () => {
-        const invoke = vi.fn().mockResolvedValue({
-            bytes: new Uint8Array([1]),
-            width: 600,
-            height: 800,
-        });
-        const ipcRenderer = {
-            invoke,
-            on: vi.fn(),
-            removeListener: vi.fn(),
-            send: vi.fn(),
-        } satisfies TIpcRendererFixture;
-        const client = createPlatformFeaturePreloadClient(ipcRenderer, DJVU_PLATFORM_FEATURE);
+    it('bounds the preview request id', () => {
         const oversizedRequestId = 'x'.repeat(129);
-
-        // This deliberately invalid branded value reaches the client validator.
-        const invalidRequestId = oversizedRequestId as TRequestId;
-        await client.renderPagePreview(requireDocumentRef('/tmp/book.djvu'), requirePageNumber(1), { previewRequestId: invalidRequestId });
-        expect(invoke).toHaveBeenCalledOnce();
         expect(() =>
             v.parse(
                 DJVU_PLATFORM_FEATURE.methods.renderPagePreview.ipc.args,
@@ -199,45 +174,7 @@ describe('DjVu platform feature', () => {
         ).toBe(false);
     });
 
-    it('normalizes bounded native text-search requests before invoking main', async () => {
-        const invoke = vi.fn().mockResolvedValue({
-            results: [],
-            truncated: false,
-        });
-        const ipcRenderer = {
-            invoke,
-            on: vi.fn(),
-            removeListener: vi.fn(),
-            send: vi.fn(),
-        } satisfies TIpcRendererFixture;
-        const client = createPlatformFeaturePreloadClient(ipcRenderer, DJVU_PLATFORM_FEATURE);
-
-        await expect(
-            client.searchText(requireDocumentRef('/tmp/book.djvu'), 'needle', {
-                requestId: requireRequestId('djvu-search-1'),
-                pageCount: 431,
-                resultOffset: 'last',
-                wholeWord: true,
-            }),
-        ).resolves.toEqual({
-            results: [],
-            truncated: false,
-        });
-
-        expect(invoke).toHaveBeenCalledWith(
-            channels.searchText,
-            '/tmp/book.djvu',
-            'needle',
-            {
-                requestId: 'djvu-search-1',
-                resultOffset: 'last',
-                pageCount: 431,
-                matchCase: false,
-                wholeWord: true,
-                useRegex: false,
-            },
-            { [IPC_INVOKE_REQUEST_ID_FIELD]: expect.any(String) },
-        );
+    it('bounds text-search requests', () => {
         // This deliberately invalid branded value reaches the client validator.
         const invalidRequestId = 'x'.repeat(129) as TRequestId;
         expect(() =>

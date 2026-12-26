@@ -1013,12 +1013,12 @@ const DRAFT_JOBS = new Set([
     'Unit App & Core',
     'Unit App & Core (1/2)',
     'Unit App & Core (2/2)',
-    'Unit Electron & Scripts',
+    'Unit Scripts',
     'Unit Tests',
     'Typecheck And Unit Tests',
     'Build Browser WASM',
 ]);
-const NON_LANDING_WORKFLOWS = ['ci-nightly.yml', 'release.yml', 'store-appx.yml'];
+const NON_LANDING_WORKFLOWS = ['ci-nightly.yml', 'release.yml'];
 const PR_TRIGGER_ACTIONS = new Set(['opened', 'synchronize', 'labeled', 'reopened', 'ready_for_review']);
 
 /** @param {string | null | undefined} start @param {string | null | undefined} end */

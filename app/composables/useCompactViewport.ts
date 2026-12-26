@@ -1,5 +1,4 @@
-import { computed, onScopeDispose, ref, type Ref } from 'vue';
-import { isElectronRoutePath } from '@app/utils/platform';
+import { onScopeDispose, ref, type Ref } from 'vue';
 
 export const COMPACT_SHELL_MEDIA_QUERY = '(max-width: 640px), (pointer: coarse) and (max-height: 500px)';
 
@@ -53,8 +52,5 @@ export function applyDocumentCompactLayout(active: boolean) {
 }
 
 export function useCompactViewport() {
-    const route = useRoute();
-    const matches = acquireSharedCompactMedia();
-    const isCompactViewport = computed(() => !isElectronRoutePath(route.path) && matches.value);
-    return { isCompactViewport };
+    return { isCompactViewport: acquireSharedCompactMedia() };
 }

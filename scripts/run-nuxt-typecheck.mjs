@@ -142,7 +142,7 @@ export function resolveNuxtTypecheckRun({
 
     const cacheDir = path.resolve(workspaceDir, '.devkit', 'cache', 'typecheck');
     // `nuxi prepare` prepares Nitro, which empties Nitro's output directory.
-    // Keep that away from nuxt-output, the renderer build Electron E2E loads.
+    // Keep that away from nuxt-output, the build the browser tests load.
     childEnv.EVB_NUXT_OUTPUT_DIR ??= path.join(cacheDir, 'nuxt-output');
 
     const prepareKeyPath = path.join(cacheDir, 'prepare-key');

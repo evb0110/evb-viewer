@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { delay } from 'es-toolkit/promise';
 import { useExternalFileDrop } from '@app/modules/workspace-shell/composables/useExternalFileDrop';
 import { requireDocumentRef } from '@contracts/documentRef';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 import { readToastDescription, toastDescriptionContaining } from '@tests/helpers/toastDescription';
 
 type TCapturedListener = (event: DragEvent) => void;
@@ -21,8 +21,8 @@ const browserDocumentStoreMock = vi.hoisted(() => ({
 const cleanupFileMock = vi.hoisted(() => vi.fn(async (_path: string) => {}));
 
 vi.mock('@app/platform/browserDocumentStore', () => ({ browserDocumentStore: browserDocumentStoreMock }));
-function createTestElectronApi(overrides: Parameters<typeof createElectronPlatformApiFixture>[0] = {}) {
-    return createElectronPlatformApiFixture({
+function createTestPlatformApi(overrides: Parameters<typeof createBrowserPlatformApiFixture>[0] = {}) {
+    return createBrowserPlatformApiFixture({
         ...overrides,
         documentWorkingCopy: {
             ...overrides.documentWorkingCopy,
@@ -30,10 +30,10 @@ function createTestElectronApi(overrides: Parameters<typeof createElectronPlatfo
         },
     });
 }
-const platformApi = createTestElectronApi();
+const platformApi = createTestPlatformApi();
 vi.mock('@app/utils/platform', () => ({
-    getPlatformAPI: () => (typeof window !== 'undefined' && window.electronAPI ? window.electronAPI : platformApi),
-    isBrowserPlatformActive: () => !(typeof window !== 'undefined' && Boolean(window.electronAPI)),
+    getPlatformAPI: () => platformApi,
+    setBrowserPlatformApi: () => {},
 }));
 
 vi.mock('@vueuse/core', () => ({
@@ -113,14 +113,10 @@ describe('useExternalFileDrop', () => {
 
     it('opens supported dropped files', async () => {
         const openPathsInAppropriateTab = vi.fn(async (_paths: string[]) => {});
-        const pickerRegisterFilesForOpen = vi.fn(async (files: Array<{ name: string }>) =>
-            files.map((file) => (file.name === 'file-0' ? requireDocumentRef('/docs/a.pdf') : requireDocumentRef('/docs/b.djvu'))),
-        );
-
-        vi.stubGlobal('window', {
-            ...globalThis,
-            electronAPI: createTestElectronApi({ documentPicker: { registerFilesForOpen: pickerRegisterFilesForOpen } }),
-        });
+        browserDocumentStoreMock.registerFileWithOwnership.mockImplementation(async (file: File) => ({
+            ref: requireDocumentRef(file.name === 'file-0' ? '/docs/a.pdf' : '/docs/b.djvu'),
+            created: true,
+        }));
 
         useExternalFileDrop({ openPathsInAppropriateTab });
         capturedListeners.drop?.(createDragEvent(['/docs/a.pdf', '/docs/b.djvu']));
@@ -128,26 +124,15 @@ describe('useExternalFileDrop', () => {
         await flushDropQueue();
 
         expect(openPathsInAppropriateTab).toHaveBeenCalledWith(['/docs/a.pdf', '/docs/b.djvu']);
-        expect(pickerRegisterFilesForOpen).toHaveBeenCalledTimes(2);
     });
 
-    it.each([
-        {
-            error: new Error('ingestion failed'),
-            reason: 'errors.file.openDescription',
-        },
-    ])('reports $reason for failed registration and opens remaining valid files', async ({ error, reason }) => {
+    it('reports a failed registration and opens the remaining valid files', async () => {
         const openPathsInAppropriateTab = vi.fn(async (_paths: string[]) => {});
-        const registerFilesForOpen = vi.fn(async (files: Array<{ name: string }>) => {
-            if (files[0]?.name === 'file-0') {
-                throw error;
+        browserDocumentStoreMock.registerFileWithOwnership.mockImplementation(async (file: File) => {
+            if (file.name === 'file-0') {
+                throw new Error('ingestion failed');
             }
-            return [requireDocumentRef('/docs/b.pdf')];
-        });
-
-        vi.stubGlobal('window', {
-            ...globalThis,
-            electronAPI: createTestElectronApi({ documentPicker: { registerFilesForOpen } }),
+            return { ref: requireDocumentRef('/docs/b.pdf'), created: true };
         });
 
         useExternalFileDrop({ openPathsInAppropriateTab });
@@ -159,10 +144,10 @@ describe('useExternalFileDrop', () => {
             expect.objectContaining({
                 color: 'error',
                 title: 'errors.file.open',
-                description: toastDescriptionContaining(reason),
+                description: toastDescriptionContaining('errors.file.openDescription'),
             }),
         );
-        expect(readToastDescription(toastAddMock.mock.calls[0]?.[0]?.description)).not.toContain(error.message);
+        expect(readToastDescription(toastAddMock.mock.calls[0]?.[0]?.description)).not.toContain('ingestion failed');
         expect(openPathsInAppropriateTab).toHaveBeenCalledWith(['/docs/b.pdf']);
     });
 

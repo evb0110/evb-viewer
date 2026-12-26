@@ -30,16 +30,6 @@ export const PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS: Readonly<IBrowserImageResource
     maxSvgFilterPrimitives: 4_000,
 };
 
-export const ASSISTANT_IMAGE_RESOURCE_LIMITS: Readonly<IBrowserImageResourceLimits> = {
-    maxEncodedBytes: 10 * 1024 * 1024,
-    maxPixels: 20_000_000,
-    maxEdge: 8_192,
-    maxFrames: 10_000,
-    maxSvgBytes: 2 * 1024 * 1024,
-    maxSvgElements: 10_000,
-    maxSvgFilterPrimitives: 2_000,
-};
-
 const SVG_GZIP_MAX_BYTES = 4 * 1024 * 1024;
 
 function readByte(data: Uint8Array, offset: number) {

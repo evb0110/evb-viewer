@@ -85,7 +85,6 @@ import { ScanCleanupScissorsIcon } from '@app/modules/scan-cleanup/public/runtim
 import { isReaderPrintCommandDisabled } from '@app/utils/isReaderPrintCommandDisabled';
 import { isReaderCommandInMenu, type IReaderCommandSurface } from '@app/utils/readerCommandSurface';
 import { getReaderCommandMenuIcon } from '@app/utils/readerCommandIcons';
-import { useRuntimeEnvironment } from '@app/composables/useRuntimeEnvironment';
 import { useMenuFocusPreservation } from '@app/composables/useMenuFocusPreservation';
 import { useBackDismissal } from '@app/composables/androidBackStack';
 import { keepMovedFocus } from '@app/utils/menuFocus';
@@ -96,10 +95,6 @@ const {
     compactAppCommands,
     scanCleanupRunning,
     scanCleanupLabel,
-    canUseAssistant,
-    assistantAvailable,
-    assistantOpen,
-    assistantLabel,
     equalizePageWidths,
     documentBusy,
     fullscreenSupported,
@@ -112,10 +107,6 @@ const {
     compactAppCommands: IBrowserMenuCommandItem[];
     scanCleanupRunning: boolean;
     scanCleanupLabel: string;
-    canUseAssistant: boolean;
-    assistantAvailable: boolean;
-    assistantOpen: boolean;
-    assistantLabel: string;
     equalizePageWidths: boolean;
     documentBusy: boolean;
     fullscreenSupported: boolean;
@@ -142,7 +133,6 @@ const emit = defineEmits<{
     'export-tiff': [];
     'repair-save': [];
     'optimize-pdf': [];
-    'toggle-assistant': [];
     'toggle-text-review': [];
     'toggle-sidebar': [];
     'fit-width': [];
@@ -185,7 +175,6 @@ interface ICommand extends IBrowserMenuCommandItem {
 type TMenu = 'annotate' | 'scan' | 'directory';
 type TSection = (typeof COMPACT_MENU_PARTITION.documentSections)[number];
 const { t } = useTypedI18n();
-const { isBrowserRuntime } = useRuntimeEnvironment();
 const { isCompactViewport } = useCompactViewport();
 const { menuState, createMenuEventItem, sharePdfItems } = useBrowserMenuItems(close);
 
@@ -413,11 +402,7 @@ function fileItems(): ICommand[] {
             }),
         );
     }
-    if (isBrowserRuntime.value) {
-        items.push(
-            createMenuEventItem('onMenuCloseTab', t('menu.closeTab'), 'i-ph-x', { disabled: menuState.value?.canCloseTab !== true }),
-        );
-    }
+    items.push(createMenuEventItem('onMenuCloseTab', t('menu.closeTab'), 'i-ph-x', { disabled: menuState.value?.canCloseTab !== true }));
     return items;
 }
 
@@ -540,14 +525,6 @@ const workspaceItems = computed(() => [
     command(t('menu.openFile'), getReaderCommandMenuIcon('open-file'), () => emit('open-file')),
     command(t('menu.combineFiles'), 'i-ph-stack-plus', () => emit('combine-files')),
     ...compactAppCommands,
-    ...(canUseAssistant
-        ? [
-              command(assistantLabel, 'i-ph-sparkle', () => emit('toggle-assistant'), {
-                  checked: assistantOpen,
-                  disabled: !assistantAvailable,
-              }),
-          ]
-        : []),
 ]);
 
 const sidebarItem = computed(() =>

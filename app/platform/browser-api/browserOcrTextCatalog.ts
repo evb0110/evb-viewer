@@ -23,7 +23,7 @@ import { readOcrLayerLayout } from '@ocr-core/readOcrLayerLayout';
 import { range } from 'es-toolkit/math';
 
 // The PDF text layer is the document's only text; OCR writes into it. These
-// pages follow desktop's catalog (electron/features/ocr/main/documentText.ts):
+// pages follow desktop's catalog:
 // an EVB OCR layer reads in recognition order with its layout, any other page
 // reads whole-page MediaBox + ActualText via the shared `readPdfPageText`
 // owner.

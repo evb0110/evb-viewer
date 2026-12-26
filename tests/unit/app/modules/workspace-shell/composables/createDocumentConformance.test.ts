@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ref } from 'vue';
 import {
     createDocumentConformance,
     type IPdfConformanceIdleScheduler,
@@ -77,7 +76,6 @@ function revisionOf(documentRef: TDocumentRef, token: string): IDocumentRevision
 function createHarness(path = '/tmp/book.pdf') {
     const documentRef = requireDocumentRef(path);
     const state = createDocumentSessionState({
-        isDesktopRuntime: ref(true),
         document: createWorkspaceDocumentController({ tabId: 'tab-1' }),
         admitPdfSource: (intent) => createPdfSourceJob(intent, {}),
     });

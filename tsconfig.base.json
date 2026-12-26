@@ -32,7 +32,6 @@
       "@djvu-core/*": ["./packages/djvu-core/*"],
       "@ocr-core/*": ["./packages/ocr-core/*"],
       "@wasm-runtime/*": ["./packages/wasm-runtime/*"],
-      "@electron/*": ["./electron/*"],
       "@evb/scan-cleanup": ["./packages/scan-cleanup/index.ts"],
       "@evb/scan-cleanup/*": ["./packages/scan-cleanup/*"],
       "@root-package": ["./package.json"],
