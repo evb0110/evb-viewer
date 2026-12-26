@@ -1631,11 +1631,7 @@ impl Viewer {
         }
         dialog.is_saving = true;
         dialog.save_error = None;
-        let directory = source
-            .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
+        let directory = crate::output::folder(&source);
         let name = optimize::copy_name(&source);
         let response = cx.prompt_for_new_path(&directory, Some(&name));
         self.controls.set_picker(true);

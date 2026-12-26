@@ -89,7 +89,7 @@ impl Target {
                 }
             });
         match result {
-            Ok(()) => Ok(true),
+            Ok(_) => Ok(true),
             Err(Failure::Failed(_)) if stop.stopped() => Ok(false),
             Err(failure) => Err(failure.report(strings)),
         }
