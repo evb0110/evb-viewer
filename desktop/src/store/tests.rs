@@ -3507,26 +3507,17 @@ fn a_late_step_without_a_claim_keeps_the_store_until_it_has_ended() {
 #[test]
 fn a_step_still_under_way_after_the_release_keeps_its_record_and_its_file() {
     use super::{claims, lease};
-    let ways = [false, true].into_iter().flat_map(|step| {
-        [(false, false), (true, false), (false, true)].map(|(tries_to_save, is_next)| {
-            let step = if step { "s4-swap" } else { "s4-displace" };
-            (step, tries_to_save, is_next)
-        })
-    });
-    for (step, tries_to_save, is_next) in ways {
+    let ways = ["s4-displace", "s4-swap"]
+        .into_iter()
+        .flat_map(|step| [(step, false), (step, true)]);
+    for (step, tries_to_save) in ways {
         if step == "s4-swap" && !exchange_supported() {
             continue;
         }
         let (fixture, mut child) =
-            after_a_late_step(&format!("under-way-{step}-{tries_to_save}-{is_next}"), step);
+            after_a_late_step(&format!("under-way-{step}-{tries_to_save}"), step);
         let profile = fixture.base.join("profile-copy");
-        if is_next {
-            // The app that took the work of that profile over.
-            claims::begin(&fixture.base.join("own"));
-            assert!(claims::join(&profile));
-        } else {
-            claims::begin(&profile);
-        }
+        claims::begin(&profile);
         let book = fixture.files.join("Book.pdf");
         let edited = concat(&[ORIGINAL, EDIT_A]);
 
@@ -3567,10 +3558,8 @@ fn a_step_still_under_way_after_the_release_keeps_its_record_and_its_file() {
             assert_eq!(fs::read(&book).unwrap(), saved);
         }
         // Neither process leaves a claim.
-        for profile in [profile, fixture.base.join("own")] {
-            let left = super::fsio::list(&profile.join(claims::FOLDER)).unwrap();
-            assert!(left.is_empty(), "{left:?}");
-        }
+        let left = super::fsio::list(&profile.join(claims::FOLDER)).unwrap();
+        assert!(left.is_empty(), "{left:?}");
     }
 }
 
@@ -3875,15 +3864,13 @@ fn a_version_that_never_got_on_the_list_is_told_at_the_next_start() {
     kept_notices::begin(&profile);
     let mut doc = fixture.reopen();
     assert!(!doc.state().dirty);
-    let told = [
-        told(&profile, &book),
-        doc.take_kept_originals()
-            .into_iter()
-            .map(|it| (it.kept, it.cause))
-            .collect(),
-    ]
-    .concat();
+    let told = told(&profile, &book);
     assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].1, KeptCause::OtherProgram);
+    assert_eq!(doc.take_kept_originals().len(), 1, "the start says so");
+    // The obligation is met, so the start after that is quiet.
+    drop(doc);
+    assert!(fixture.reopen().take_kept_originals().is_empty());
     assert_ne!(fs::read(&told[0].0).unwrap(), ORIGINAL);
     assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
 }
@@ -3977,4 +3964,190 @@ fn a_copy_that_is_away_for_a_while_is_told_again() {
     assert_eq!(told(&profile, &book), []);
     fs::rename(&away, &kept).unwrap();
     assert_eq!(told(&profile, &book), [(kept, KeptCause::OtherProgram)]);
+}
+
+/// Two ways in which nobody can tell what another process still changes.
+#[cfg(unix)]
+fn hide_claims(folder: &Path, left: &Path, by_rights: bool) {
+    use std::os::unix::fs::PermissionsExt as _;
+    if by_rights {
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o0)).unwrap();
+    } else {
+        fs::write(left, b"cut off").unwrap();
+    }
+}
+
+/// The claim of another process is there and cannot be read. Its Save could still change any file, so only a name
+/// that nobody can have used is written, in this start and in the next one.
+#[cfg(unix)]
+#[test]
+fn while_a_claim_cannot_be_read_only_a_new_name_is_written() {
+    use super::{claims, lease};
+    use std::os::unix::fs::PermissionsExt as _;
+    for by_rights in [true, false] {
+        let fixture = Fixture::new(&format!("unknown-{by_rights}"));
+        let state = fixture.base.join("state");
+        let folder = state.join(claims::FOLDER);
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        // A Save that was cut with the original under its hidden name.
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        hooks::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
+        refuse_moves(&[
+            "move-write-through",
+            "move-hard-link",
+            "move-exclusive-rename",
+            "move-plain-rename",
+        ]);
+        assert!(save_fails(&mut doc));
+        hooks::clear();
+        drop(doc);
+        assert!(!book.exists());
+
+        let left = claims::testing::left(&state, &fixture.files.join("Else.pdf"));
+        let list = super::fsio::list(&folder).unwrap();
+        let list = list.iter().find(|name| name.ends_with(".json")).unwrap();
+        let list = folder.join(list);
+        let whole = fs::read(&list).unwrap();
+        hide_claims(&folder, &list, by_rights);
+        if by_rights && fs::read_dir(&folder).is_ok() {
+            return; // Nothing is hidden from this user.
+        }
+
+        let other = fixture.files.join("Other.pdf");
+        let mut copies: Vec<PathBuf> = Vec::new();
+        for edits in [&[ORIGINAL, EDIT_A][..], &[ORIGINAL, EDIT_A, EDIT_B]] {
+            // Each time as another start.
+            claims::begin(&state);
+            let mut doc = fixture.reopen();
+            if let Some(copy) = copies.last() {
+                lease::testing::forget(copy);
+                append(&mut doc, EDIT_B);
+            }
+            assert!(save_fails(&mut doc));
+            assert!(save_as(&mut doc, &other).is_err());
+            assert!(!other.exists() && !book.exists());
+            let refused = lease::lock_destination(&book).err().unwrap();
+            assert_eq!(claims::unknown(&refused), Some(&*folder));
+
+            let copy = lease::new_name(&fixture.files, "Book.pdf").unwrap();
+            assert_saved(&save_as(&mut doc, &copy).unwrap());
+            // How the cut Save ended is still unknown.
+            assert!(doc.state().dirty);
+            assert_eq!(fs::read(&copy).unwrap(), concat(edits));
+            copies.push(copy);
+        }
+        assert_eq!(fs::read(&copies[0]).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+
+        // Asked again each time, and nothing of it was touched here.
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        if !by_rights {
+            assert_eq!(fs::read(&list).unwrap(), b"cut off");
+        }
+        fs::write(&list, whole).unwrap();
+        assert!(lease::lock_destination(&fixture.files.join("Else.pdf")).is_err());
+        assert!(!fixture.reopen().state().dirty);
+        assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
+        drop(left);
+        assert!(super::fsio::list(&folder).unwrap().is_empty());
+    }
+}
+
+/// The folder can be on a drive of its own, which does not answer.
+#[test]
+fn a_look_at_the_claims_ends_in_time_and_counts_as_unknown() {
+    use super::{claims, lease, reach::drills};
+    let fixture = Fixture::new("claims-silent");
+    let state = fixture.base.join("state");
+    claims::begin(&state);
+    let folder = state.join(claims::FOLDER);
+    let drive = drills::Dead::new(&folder);
+    let since = std::time::Instant::now();
+    let refused = lease::lock_destination(&fixture.files.join("Book.pdf"));
+    assert_eq!(claims::unknown(&refused.err().unwrap()), Some(&*folder));
+    let copy = lease::new_name(&fixture.files, "Book.pdf").unwrap();
+    drop(lease::lock_destination(&copy).unwrap());
+    assert!(since.elapsed() < Duration::from_secs(20));
+    drive.answer();
+    drills::next_start(&folder);
+    lease::lock_destination(&fixture.files.join("Book.pdf")).unwrap();
+}
+
+/// Electron removes the folders of old profiles, which it knows by this start of their names.
+#[test]
+fn what_others_remove_is_never_the_folder_of_the_claims() {
+    assert!(!super::claims::FOLDER.starts_with("evb-viewer"));
+}
+
+#[cfg(unix)]
+const AT_ONCE: &str = "EVB_TEST_AT_ONCE";
+#[cfg(unix)]
+const ROUNDS: usize = 300;
+
+/// Takes the same file again and again, as fast as it can.
+#[cfg(unix)]
+#[test]
+fn at_once_child() {
+    if let Some(base) = std::env::var_os(AT_ONCE).map(PathBuf::from) {
+        take_at_once(&base, "child", "parent");
+    }
+}
+
+/// How often this process got the file. Never while the other one had it.
+#[cfg(unix)]
+fn take_at_once(base: &Path, me: &str, other: &str) -> usize {
+    use super::{claims, lease};
+    claims::begin(&base.join("state"));
+    fs::write(base.join(me), b"").unwrap();
+    wait_for(&base.join(other));
+    let (file, taken) = (base.join("Book.pdf"), base.join("taken"));
+    let mut got = 0;
+    for _ in 0..ROUNDS {
+        if let Ok(_lock) = lease::lock_destination(&file) {
+            got += 1;
+            fs::File::create_new(&taken).expect("the other process has the file too");
+            std::thread::yield_now();
+            fs::remove_file(&taken).unwrap();
+        }
+    }
+    got
+}
+
+/// Both make their claim before they look, so both can refuse, and none keeps its claim then.
+#[cfg(unix)]
+#[test]
+fn two_processes_never_have_one_file_at_once_and_a_refused_one_can_try_again() {
+    use super::{claims, lease};
+    let fixture = Fixture::new("at-once");
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "store::tests::at_once_child"])
+        .env(AT_ONCE, &fixture.base)
+        .spawn()
+        .unwrap();
+    let got = take_at_once(&fixture.base, "parent", "child");
+    assert!(child.wait().unwrap().success());
+    assert!(got > 0);
+    let folder = fixture.base.join("state").join(claims::FOLDER);
+    let left = super::fsio::list(&folder).unwrap();
+    assert!(left.is_empty(), "{left:?}");
+    lease::lock_destination(&fixture.base.join("Book.pdf")).unwrap();
+}
+
+/// The folder answers from memory, and its list never comes.
+#[test]
+fn a_look_for_what_a_save_left_has_a_plain_limit() {
+    use super::{publication, reach::drills};
+    let fixture = Fixture::new("left-silent");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    assert!(!publication::may_have_left(book.to_str().unwrap(), None));
+    let drive = drills::Dead::in_reads(&fixture.files);
+    let since = std::time::Instant::now();
+    assert!(publication::may_have_left(book.to_str().unwrap(), None));
+    assert!(since.elapsed() < Duration::from_secs(8));
+    // The next one in that folder does not wait again.
+    let since = std::time::Instant::now();
+    assert!(publication::may_have_left(book.to_str().unwrap(), None));
+    assert!(since.elapsed() < Duration::from_secs(1));
+    drive.answer();
+    drills::next_start(&fixture.files);
 }

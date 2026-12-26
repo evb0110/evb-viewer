@@ -2691,6 +2691,8 @@ export default {
             diskFull: 'Le disque est plein. Libérez de l’espace ou utilisez « Enregistrer sous » sur un autre disque.',
             appDiskFull:
                 'Le disque qui contient les données de l’application est plein. L’application ne peut donc ni enregistrer ni protéger vos modifications. Gardez le document ouvert, libérez de l’espace sur le disque où se trouve ce dossier, puis réessayez : {path}',
+            otherUnknown:
+                'Non enregistré : un autre enregistrement inachevé ne peut pas être identifié et pourrait encore modifier ce fichier. Vos modifications sont toujours ouvertes. Réessayez, redémarrez l’application ou enregistrez une copie sous un nouveau nom dans le dossier de votre choix. Le document peut ensuite rester indiqué comme non enregistré. Si cela persiste, vérifiez vos droits d’accès à ce dossier : {path}',
             temporaryDiskFull:
                 'Le disque qui contient les fichiers temporaires de l’application est plein. L’enregistrement n’a donc pas pu se terminer. Votre fichier est inchangé et vos modifications sont toujours ouvertes. Libérez de l’espace sur le disque où se trouve ce dossier, puis enregistrez à nouveau : {path}',
             writeFailed:

@@ -2673,6 +2673,8 @@ export default {
             diskFull: 'Il disco è pieno. Libera spazio o usa «Salva con nome» su un altro disco.',
             appDiskFull:
                 'Il disco con i dati dell’app è pieno, quindi l’app non può salvare né proteggere le modifiche. Lascia aperto il documento, libera spazio sul disco che contiene questa cartella e riprova: {path}',
+            otherUnknown:
+                'Non salvato: un altro salvataggio non terminato non può essere identificato e potrebbe ancora modificare questo file. Le modifiche sono ancora aperte. Riprova, riavvia l’app o salva una copia con un nuovo nome in una cartella a tua scelta. In seguito il documento può risultare ancora non salvato. Se il problema resta, controlla i tuoi diritti di accesso a questa cartella: {path}',
             temporaryDiskFull:
                 'Il disco con i file temporanei dell’app è pieno, quindi non è stato possibile completare il salvataggio. Il file è invariato e le modifiche sono ancora aperte. Libera spazio sul disco che contiene questa cartella e salva di nuovo: {path}',
             writeFailed: 'Impossibile scrivere il file. Controlla i permessi di scrittura e lo spazio libero, oppure salvalo altrove.',

@@ -17,7 +17,7 @@
 //! does not name, and settles a publish whose outcome is unknown.
 
 use super::installed::{inspection, next};
-use super::kept_notices::{KeptCause, KeptOriginal};
+use super::kept_notices::{self, KeptCause, KeptOriginal};
 use super::lease::{self, Leases, ReadLease};
 use super::manifest::{
     self, DOCUMENTS_DIR, Foreign, HistoryRevision, MANIFEST_NAME, Manifest, PendingPublish,
@@ -1897,6 +1897,31 @@ impl DocumentDirectory {
                 .into_iter()
                 .map(|kept| KeptOriginal::new(&destination, kept, KeptCause::FailedSave)),
         );
+        let mut owed = Vec::new();
+        for kept in &self.kept_originals {
+            if kept_notices::is_owed(&kept.kept) {
+                let destination = destination_text.clone();
+                owed.push(PendingPublish::owed(destination, &kept.kept, kept.cause));
+            }
+        }
+        if let Ok(publication::Outcome::Published {
+            kept_original: Some(kept),
+            ..
+        }) = &published
+            && kept_notices::is_owed(kept)
+        {
+            let destination = destination_text.clone();
+            owed.push(PendingPublish::owed(
+                destination,
+                kept,
+                KeptCause::OtherProgram,
+            ));
+        } else if !owed.is_empty() {
+            // Whatever becomes of this Save, the version before it has moved.
+            let mut next = self.manifest.clone();
+            next.unsettled.get_or_insert_default().append(&mut owed);
+            self.commit(next)?;
+        }
         let Progress {
             own,
             attempted,
@@ -1991,6 +2016,9 @@ impl DocumentDirectory {
                 if let Some(left) = left_staged {
                     let unsettled = next.unsettled.get_or_insert_default();
                     unsettled.push(left.installed());
+                }
+                if !owed.is_empty() {
+                    next.unsettled.get_or_insert_default().append(&mut owed);
                 }
                 // The file is saved and the version before it may be gone, so a failure from here on only
                 // leaves the record for the next start: the Save still counts as done.

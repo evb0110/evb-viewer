@@ -3053,3 +3053,48 @@ fn an_unrecognized_picture_uses_localized_format_help(cx: &mut gpui::TestAppCont
     });
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// Another process has a claim that cannot be read, so the file is not written. The notice names the folder, and
+/// its first button saves everything under a name of its own.
+#[gpui::test]
+fn a_save_that_may_meet_an_unknown_one_offers_a_copy(cx: &mut gpui::TestAppContext) {
+    use crate::store::claims;
+    let (dir, view, cx) = editable_tab("save-unknown", cx);
+    cx.update(|_, cx| view.update(cx, leave_open_edit));
+    let folder = dir.join("state").join(claims::FOLDER);
+    let key = cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            let reason = crate::engine::UserReason::SaveUnknown(folder.clone());
+            let error = crate::engine::Error::new("save-unknown", "").with_reason(reason);
+            viewer.save_refused(error, cx);
+            viewer.editor.notice.as_ref().unwrap().key()
+        })
+    });
+    assert_eq!(key, "errors.save.otherUnknown");
+    let copies = dir.join("copies");
+    fs::create_dir(&copies).unwrap();
+    for chosen in [None, Some(copies.clone())] {
+        cx.update(|window, cx| {
+            let toasts = view.read(cx).collect_toasts("tab-1", &view, cx);
+            let toast = toasts.into_iter();
+            let toast = { toast }.find(|toast| toast.id.as_ref() == "viewer-editor-tab-1");
+            let toast = toast.expect("the refusal stays until there is a copy");
+            let ids: Vec<_> = toast.actions.iter().map(|it| it.id.to_string()).collect();
+            assert_eq!(ids, ["save-new-copy", "save-again"]);
+            (toast.actions[0].on_click)(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(move |options| {
+            assert!(options.directories && !options.files);
+            chosen.map(|folder| vec![folder])
+        });
+        cx.run_until_parked();
+    }
+    let target = cx.read(|cx| view.read(cx).editor.last_publish_target.clone());
+    let target = target.flatten().expect("a Save As runs");
+    assert_eq!(target.parent(), Some(&*copies));
+    let name = target.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(name.ends_with(").pdf"), "{name}");
+    let _ = fs::remove_dir_all(dir);
+}

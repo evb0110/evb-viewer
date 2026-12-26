@@ -317,10 +317,18 @@ pub(super) fn may_have_left(destination: &str, temp: Option<&str>) -> bool {
     };
     let folder = folder.to_owned();
     let temp = temp.filter(|temp| is_place(temp)).map(PathBuf::from);
-    let mut asked = vec![folder.clone()];
-    asked.extend(temp.clone());
-    // A drive that does not answer says nothing either.
-    reach::work(&asked, move || holds_left(&folder, temp.as_deref())).unwrap_or(true)
+    if reach::is_known_silent(Path::new(destination)) || reach::is_known_silent(&folder) {
+        return true;
+    }
+    // A plain limit. The folder can answer from memory for ever while its list never comes.
+    let asked = folder.clone();
+    let left = reach::within(&asked, reach::BRIEF, move || {
+        holds_left(&folder, temp.as_deref())
+    });
+    left.unwrap_or_else(|| {
+        reach::give_up(&asked);
+        true
+    })
 }
 
 fn holds_left(folder: &Path, temp: Option<&Path>) -> bool {
@@ -380,6 +388,16 @@ pub fn keep_original_beside(
     target: &Path,
     cause: Option<KeptCause>,
 ) -> io::Result<PathBuf> {
+    keep_beside(source, target, cause, false)
+}
+
+/// `listed_first`: where the list takes nothing, `source` stays where it is.
+fn keep_beside(
+    source: &Path,
+    target: &Path,
+    cause: Option<KeptCause>,
+    listed_first: bool,
+) -> io::Result<PathBuf> {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
     let mut limit = MAX_PATH_COMPONENT_BYTES;
     for copy in 1u32.. {
@@ -399,7 +417,11 @@ pub fn keep_original_beside(
         // One that is not proved to be this file, also because it cannot be read, is another file.
         if !taken || fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
             if let Some(cause) = cause {
-                kept_notices::expect(target, &kept, cause);
+                let listed = kept_notices::expect(target, source, &kept, cause);
+                if listed.is_err() && listed_first {
+                    kept_notices::left_at(source, &kept);
+                    listed?;
+                }
                 drill::point("kept-listed")?;
             }
             if taken {
@@ -410,7 +432,7 @@ pub fn keep_original_beside(
                     .as_ref()
                     .is_err_and(|error| error.kind() == io::ErrorKind::AlreadyExists)
                 {
-                    kept_notices::take_back(&kept);
+                    kept_notices::take_back(target, &kept);
                 }
                 moved?;
             }
@@ -432,6 +454,7 @@ fn settle_displaced(
     original: Option<&Original>,
     kept: Option<&attributes::Attributes>,
     staging: Option<&Path>,
+    listed_first: bool,
 ) -> io::Result<Option<PathBuf>> {
     let displaced = displaced_path(destination);
     // Without a Save that has just installed its bytes, it is one that failed or never finished.
@@ -439,7 +462,12 @@ fn settle_displaced(
         Some(_) => KeptCause::OtherProgram,
         None => KeptCause::FailedSave,
     };
-    let keep_beside = || keep_original_beside(&displaced, destination, Some(cause)).map(Some);
+    // The Save is done, so the version may stay where it is. The record of the Save names it then.
+    let is_done = installed.is_some();
+    let keep_beside = || match keep_beside(&displaced, destination, Some(cause), listed_first) {
+        Err(_) if is_done && kept_notices::is_owed(&displaced) => Ok(Some(displaced.clone())),
+        kept => kept.map(Some),
+    };
     let Some(found) = witness::path_fact(&displaced)? else {
         return Ok(None);
     };
@@ -492,8 +520,8 @@ fn settle_displaced(
 }
 
 /// Puts back or keeps beside the destination what a Save that failed or never finished moved aside.
-fn keep_displaced(destination: &Path) -> io::Result<Option<PathBuf>> {
-    settle_displaced(destination, None, None, None, None, None)
+fn keep_displaced(destination: &Path, listed_first: bool) -> io::Result<Option<PathBuf>> {
+    settle_displaced(destination, None, None, None, None, None, listed_first)
 }
 
 /// Whether the staging name holds nothing of anyone else's: missing, or the staged copy by `is_staged`, which
@@ -540,26 +568,33 @@ pub fn settle(
     let mut staging_removed = Ok(());
     if let Some(temp) = record.temp.as_deref().map(Path::new) {
         let ours = temp.parent() == destination.parent()
-            && temp
-                .file_name()
-                .is_some_and(|name| replace::is_sibling_temp_name(&name.to_string_lossy()));
+            && (record.is_installed()
+                || (temp.file_name())
+                    .is_some_and(|name| replace::is_sibling_temp_name(&name.to_string_lossy())));
         if ours && record.is_installed() {
             // A link that took the destination's place can lead to the staging name: nothing moves then.
             fsio::assert_no_symlink(destination)?;
+            // One that has its name for good is only owed to the list.
+            let is_named = !replace::is_sibling_temp_name(
+                &temp.file_name().unwrap_or_default().to_string_lossy(),
+            ) && temp != displaced_path(destination);
             // The only name of these bytes, if another file took the destination's place since.
-            let is_same = match fsio::is_proved_same_file(temp, destination) {
-                // It would stay so at every start.
-                Err(error) if error.kind() == io::ErrorKind::Unsupported => false,
-                same => same?,
-            };
+            let is_same = !is_named
+                && match fsio::is_proved_same_file(temp, destination) {
+                    // It would stay so at every start.
+                    Err(error) if error.kind() == io::ErrorKind::Unsupported => false,
+                    same => same?,
+                };
             if is_same {
                 staging_removed = fsio::remove_on_drive(temp);
             } else if fsio::entry(temp).is_ok() {
-                kept_originals.push(keep_original_beside(
-                    temp,
-                    destination,
-                    Some(KeptCause::FailedSave),
-                )?);
+                let cause = record.kept_cause();
+                if is_named {
+                    kept_notices::expect(destination, temp, temp, cause)?;
+                    kept_originals.push(temp.to_owned());
+                } else {
+                    kept_originals.push(keep_beside(temp, destination, Some(cause), true)?);
+                }
             }
         } else if ours {
             // Its content decides where that is known: it can have changed with its size and time as they were.
@@ -590,11 +625,8 @@ pub fn settle(
                         fsio::remove_on_drive(temp)?;
                     }
                     Err(_) => {
-                        kept_originals.push(keep_original_beside(
-                            temp,
-                            destination,
-                            Some(KeptCause::FailedSave),
-                        )?);
+                        let cause = Some(KeptCause::FailedSave);
+                        kept_originals.push(keep_beside(temp, destination, cause, true)?);
                     }
                 }
             }
@@ -611,7 +643,7 @@ pub fn settle(
     {
         installed_content = Some(content);
     }
-    kept_originals.extend(keep_displaced(destination)?);
+    kept_originals.extend(keep_displaced(destination, true)?);
     let last = witness::path_fact(destination)?;
     folder()?;
     staging_removed?;
@@ -695,7 +727,7 @@ pub fn publish(
             Some(KeptCause::FailedSave),
         )?);
     }
-    kept_originals.extend(keep_displaced(destination)?);
+    kept_originals.extend(keep_displaced(destination, false)?);
     fsio::assert_no_symlink(destination)?;
     let existing = witness::path_fact(destination)?;
     if !expected.is_at(destination, original)? {
@@ -769,6 +801,7 @@ pub fn publish(
             original,
             kept.as_ref(),
             Some(&temp),
+            true,
         )?;
         Ok(if installed.witness().is_some() {
             Outcome::Published {
@@ -784,7 +817,7 @@ pub fn publish(
     // The caller hears that this Save failed, so the version it moved aside gets a name of its own now. What
     // cannot be moved stays for `settle`.
     if result.is_err() {
-        match keep_displaced(destination) {
+        match keep_displaced(destination, false) {
             Ok(kept) => kept_originals.extend(kept),
             Err(error) => {
                 stderr_line!(

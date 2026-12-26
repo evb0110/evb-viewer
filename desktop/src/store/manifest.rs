@@ -2,7 +2,7 @@
 //! directory. Decoding accepts exactly what `isManifest` accepts. Fields this version does not know are
 //! kept and written back, as the TypeScript store's object spreads keep them.
 
-use super::{fsio, signed, witness};
+use super::{fsio, kept_notices::KeptCause, signed, witness};
 use crate::bounded_json::is_place;
 use serde_json::{Map, Value};
 use std::{io, path::Path};
@@ -36,6 +36,8 @@ const DISCARDED: &str = "evbDiscarded";
 const PROTECTION_ENDED: &str = "evbProtectionEnded";
 /// In a publish record: its file is installed, and the staging name is a second name of it.
 const INSTALLED: &str = "evbInstalled";
+/// Why the version was kept that a finished Save still has to name.
+const OTHER_PROGRAM: &str = "evbOtherProgram";
 
 #[derive(Clone, Copy)]
 pub enum PreparedOpen {
@@ -216,6 +218,25 @@ impl PendingPublish {
         self
     }
 
+    /// The record of a finished Save whose kept version the list of kept originals did not take (`is_owed`).
+    pub(super) fn owed(destination: String, kept: &Path, cause: KeptCause) -> Self {
+        let mut owed = Self {
+            destination,
+            temp: Some(kept.to_string_lossy().into_owned()),
+            ..Self::default()
+        };
+        let is_other = cause == KeptCause::OtherProgram;
+        owed.extra.insert(OTHER_PROGRAM.into(), is_other.into());
+        owed.installed()
+    }
+
+    pub(super) fn kept_cause(&self) -> KeptCause {
+        match self.extra.get(OTHER_PROGRAM) {
+            Some(Value::Bool(true)) => KeptCause::OtherProgram,
+            _ => KeptCause::FailedSave,
+        }
+    }
+
     pub(super) fn is_installed(&self) -> bool {
         self.extra.get(INSTALLED) == Some(&Value::Bool(true))
     }
@@ -268,8 +289,10 @@ impl Manifest {
     /// Recovery may have consumed the drafts into working bytes before
     /// publication. Those bytes still need Save even with an empty history.
     pub fn needs_publication(&self) -> bool {
+        // A finished Save whose rest is still beside the PDF has saved it all the same.
+        let is_open = |record: &PendingPublish| !record.is_installed();
         self.pending_publish.is_some()
-            || self.unsettled.is_some()
+            || (self.unsettled.iter().flatten()).any(is_open)
             || self.current.as_ref().is_some_and(|current| {
                 !witness::same(current.witness.as_deref(), self.baseline.as_deref())
             })

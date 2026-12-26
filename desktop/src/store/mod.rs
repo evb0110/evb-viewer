@@ -277,7 +277,9 @@ impl Store {
                     None => crate::application::profile_root()?.join("document-store"),
                 };
                 let store = Self::open(&root).map_err(io::Error::other)?;
-                claims::begin(&crate::application::profile_root()?);
+                // The folder that this app has in common with Stable.
+                let state = guard::installed_state(&guard::Environment::current());
+                claims::begin(&state.map_or_else(crate::application::profile_root, Ok)?);
                 (store, None, None, Default::default())
             } else {
                 return Ok(None);

@@ -1,44 +1,46 @@
-//! Which files of the user this process can still change, said to the next start.
+//! Which files of the user a process of this app can still change, said to every other one.
 //!
 //! An exit gives the store away although a call to a drive may still hang, and nobody can take that call back:
-//! the drive can carry it out much later. The gate keeps such a thread out of our own files. This keeps the
-//! next owner away from the user's file until the call has ended. The next start opens the document from its
+//! the drive can carry it out much later. The gate keeps such a thread out of our own files. This keeps every
+//! other process away from the user's file until the call has ended. The next start opens the document from its
 //! private copy, but it neither settles the interrupted Save nor writes to that file while the claim is held.
 //!
-//! A claim is two files beside the store: a list of the places, and a lock that the system gives back when
-//! the last thread of the process is gone. The list is whole before the lock is taken, and the lock is
-//! taken before anything of the user changes. Only the owner of the store makes claims (`gate`), so whoever
-//! starts sees all of those before it. Whoever takes the work of another profile over reads its claims too
-//! (`join`). Within one process `lease` does the same without files.
+//! All claims of one user are in one folder, whichever app and profile they are of, so nobody has to know whose
+//! work was taken over from where. A claim is two files there: a list of the places, and a lock that the system
+//! gives back when the last thread of the process is gone. The list is whole before the lock is taken, and the
+//! lock is taken before anything of the user changes. Whoever wants a place makes the claim first and looks at
+//! the others then. So of two at once at least one sees the other, and takes its own claim back.
+//! Within one process `lease` does the same without files.
 //!
-//! Where no claim can be made the Save goes on, because it can be the reader's only way out. Then nothing would
-//! tell the next start of it, so this process keeps the store until the Save has ended.
-use super::{fsio, gate, place::Place};
+//! Two things can go wrong, and they are not the same:
+//! - The claims of others cannot be read. Then any file can be the one that another process still changes, so
+//!   nothing is written but to a name that is new (`lease::new_name`). Nobody can have claimed that one.
+//! - The own claim cannot be made. The Save goes on, because it can be the reader's only way out. Then nothing
+//!   would tell the next start of it, so this process keeps the store until the Save has ended.
+//!
+//! What cannot be read is never removed, renamed or replaced here.
+use super::{fsio, gate, place::Place, reach};
 use std::{
-    collections::BTreeSet,
+    fmt,
     fs::{self, File, OpenOptions, TryLockError},
     io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
 };
 
+/// Not a name that Electron takes for the folder of a profile, whose old ones it removes.
 pub(crate) const FOLDER: &str = "native-save-claims";
 const LOCK: &str = "lock";
 const NAMES: &str = "json";
+/// No process takes this long between the list and the lock of one claim.
+const SETTLED: Duration = Duration::from_secs(24 * 60 * 60);
 
-struct Earlier {
-    lock: PathBuf,
-    /// None where the list cannot be read: it could name any file.
-    places: Option<Vec<Place>>,
-}
-
+#[derive(Clone)]
 struct Claims {
     dir: PathBuf,
-    /// The folders, `dir` or those of joined profiles, whose claims are not known yet. While `dir` is one,
-    /// the next start may not be able to read any claim of this one either.
-    unread: Vec<PathBuf>,
-    /// Those of processes that have given the store away and are not gone yet.
-    earlier: Vec<Earlier>,
+    /// Leads the names of the claims of this process. `lease` knows more about those.
+    own: String,
 }
 
 #[cfg(not(test))]
@@ -64,113 +66,62 @@ fn with<T>(work: impl FnOnce(&mut Option<Claims>) -> T) -> T {
     CLAIMS.with_borrow_mut(work)
 }
 
-/// Reads the claims beside the store in `namespace` and makes those of this process there. For the owner of
-/// the store, before it settles or writes anything. A folder that cannot be read stops no start: it is tried
-/// again at each Save.
-pub(crate) fn begin(namespace: &Path) {
-    let dir = namespace.join(FOLDER);
-    let mut claims = Claims {
-        unread: vec![dir.clone()],
-        dir,
-        earlier: Vec::new(),
+/// From here on this process makes claims and looks at those of the others, in the folder that the apps of
+/// this user have in common. For the owner of a store, before it settles or writes anything.
+pub(crate) fn begin(state: &Path) {
+    let claims = Claims {
+        dir: state.join(FOLDER),
+        own: fsio::random_hex(8),
     };
-    claims.read();
+    let dir = claims.dir.clone();
+    reach::within(&claims.dir, reach::BRIEF, move || sweep(&dir));
     with(|current| *current = Some(claims));
 }
 
-/// Adds the claims of the processes that used `profile`, whose work this one takes over. Only reads there.
-/// False where they cannot be read: then nothing of that profile may be settled yet.
-#[must_use]
-pub(crate) fn join(profile: &Path) -> bool {
-    let dir = profile.join(FOLDER);
-    with(|claims| {
-        claims.as_mut().is_none_or(|claims| {
-            claims.unread.push(dir.clone());
-            claims.read();
-            !claims.unread.contains(&dir)
-        })
-    })
-}
-
-/// A joined profile has another name now.
-pub(crate) fn follow(from: &Path, to: &Path) {
-    with(|claims| {
-        let Some(claims) = claims else {
-            return;
-        };
-        let locks = claims.earlier.iter_mut().map(|claim| &mut claim.lock);
-        for path in locks.chain(&mut claims.unread) {
-            if let Ok(rest) = path.strip_prefix(from) {
-                *path = to.join(rest);
-            }
-        }
-    });
-}
-
-impl Claims {
-    fn read(&mut self) {
-        let (own, earlier) = (&self.dir, &mut self.earlier);
-        self.unread.retain(|dir| match earlier_in(dir) {
-            Ok(found) => {
-                if dir == own {
-                    sweep(dir, &found);
-                }
-                earlier.extend(found);
-                false
-            }
-            Err(error) => {
-                stderr_line!(
-                    "evb-viewer-next: the claims of earlier Saves cannot be read: {error}"
-                );
-                true
-            }
-        });
+/// Removes what processes that are gone left.
+fn sweep(dir: &Path) {
+    if !is_folder(dir).unwrap_or(false) {
+        return;
     }
-}
-
-fn earlier_in(dir: &Path) -> io::Result<Vec<Earlier>> {
-    fsio::assert_no_symlink(dir)?;
-    let locks = fsio::list(dir)?.into_iter().filter(|name| is(name, LOCK));
-    let held = locks
-        .map(|name| dir.join(name))
-        .filter(|lock| is_held(lock));
-    Ok(held
-        .map(|lock| {
-            let places = fs::read(lock.with_extension(NAMES)).ok();
-            let places = places.and_then(|places| serde_json::from_slice(&places).ok());
-            Earlier { lock, places }
-        })
-        .collect())
-}
-
-/// Removes what processes that are gone left in our own folder.
-fn sweep(dir: &Path, held: &[Earlier]) {
-    let held: BTreeSet<_> = held
-        .iter()
-        .flat_map(|claim| [claim.lock.clone(), claim.lock.with_extension(NAMES)])
-        .collect();
     for name in fsio::list(dir).unwrap_or_default() {
-        let file = dir.join(name);
-        if !held.contains(&file) {
+        let file = dir.join(&name);
+        let (lock, places) = (file.with_extension(LOCK), file.with_extension(NAMES));
+        let age = file.symlink_metadata().and_then(|meta| meta.modified());
+        let is_old = age.is_ok_and(|age| age.elapsed().is_ok_and(|age| age > SETTLED));
+        let is_readable = match read(&places) {
+            Ok(_) => true,
+            Err(error) => fsio::is_missing(&error),
+        };
+        if is_old && is_readable && !is_held(&lock) {
             let _ = fsio::remove(&file);
         }
     }
 }
 
-fn is(name: &str, extension: &str) -> bool {
-    Path::new(name)
-        .extension()
-        .is_some_and(|it| it == extension)
+/// False where nothing is, or something else than a folder: no claim can be in there.
+fn is_folder(dir: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(dir) {
+        // Whoever put a link there may have moved the claims.
+        Ok(meta) if meta.is_symlink() => Err(fsio::invalid("a link stands for the folder")),
+        Ok(meta) => Ok(meta.is_dir()),
+        Err(error) if fsio::is_missing(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
-/// Whether another process has the lock. One that cannot be asked counts as held.
+fn read(places: &Path) -> io::Result<Vec<Place>> {
+    Ok(serde_json::from_slice(&fs::read(places)?)?)
+}
+
+/// Whether a process has the lock. One that cannot be asked counts as held.
 fn is_held(lock: &Path) -> bool {
     let file = match OpenOptions::new().read(true).write(true).open(lock) {
         Err(error) if fsio::is_missing(&error) => return false,
         Err(_) => return true,
         Ok(file) => file,
     };
-    match file.try_lock() {
+    // Shared, so that two that look at the same time do not take each other for the owner.
+    match file.try_lock_shared() {
         Ok(()) => {
             // A fork in another thread can keep the file open until exec.
             let _ = file.unlock();
@@ -181,21 +132,86 @@ fn is_held(lock: &Path) -> bool {
     }
 }
 
-/// Whether a process before this one can still change one of `places`.
-pub(super) fn is_left(places: &[Place]) -> bool {
-    with(|claims| {
-        let Some(claims) = claims else {
-            return false;
-        };
-        claims.read();
-        claims.earlier.retain(|claim| is_held(&claim.lock));
-        claims.earlier.iter().any(|claim| {
-            (claim.places.as_ref()).is_none_or(|its| {
-                its.iter()
-                    .any(|its| places.iter().any(|place| its.may_be(place)))
-            })
-        })
-    })
+impl Claims {
+    /// Whether another process can still change one of `places`. An error says that nobody can tell.
+    fn has(&self, places: &[Place]) -> io::Result<bool> {
+        if !is_folder(&self.dir)? {
+            return Ok(false);
+        }
+        let mut unread = None;
+        for name in fsio::list(&self.dir)? {
+            let lock = self.dir.join(&name);
+            let is_other = lock.extension().is_some_and(|it| it == LOCK);
+            if !is_other || name.starts_with(&self.own) || !is_held(&lock) {
+                continue;
+            }
+            match read(&lock.with_extension(NAMES)) {
+                Ok(its) => {
+                    if (its.iter()).any(|its| places.iter().any(|place| its.may_be(place))) {
+                        return Ok(true);
+                    }
+                }
+                // Its process can have ended just now.
+                Err(_) if !is_held(&lock) => {}
+                Err(error) => unread = Some(error),
+            }
+        }
+        unread.map_or(Ok(false), Err)
+    }
+
+    /// Fails while another process can still change one of `places`, or while nobody can tell. The latter does
+    /// not matter for names that are `new`.
+    fn look(&self, places: &[Place], is_new: bool) -> io::Result<()> {
+        let (claims, places) = (self.clone(), places.to_vec());
+        // The folder of the user can be on a drive that does not answer too.
+        let found = reach::within(&self.dir, reach::BRIEF, move || claims.has(&places));
+        match found.unwrap_or_else(|| Err(io::ErrorKind::TimedOut.into())) {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(still_waits()),
+            Err(error) => {
+                stderr_line!("evb-viewer-next: the claims of other Saves cannot be read: {error}");
+                if is_new {
+                    return Ok(());
+                }
+                let unknown = Unknown(self.dir.clone());
+                Err(io::Error::new(io::ErrorKind::TimedOut, unknown))
+            }
+        }
+    }
+}
+
+pub(super) fn still_waits() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        "an earlier step on this file still waits for its drive",
+    )
+}
+
+/// Why nothing is written: the claims in this folder cannot be read.
+#[derive(Debug)]
+struct Unknown(PathBuf);
+
+impl fmt::Display for Unknown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "another unfinished Save cannot be identified: {} cannot be read",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for Unknown {}
+
+/// The folder that cannot be read, when that is what `error` says.
+pub(crate) fn unknown(error: &io::Error) -> Option<&Path> {
+    let unknown = error.get_ref()?.downcast_ref::<Unknown>()?;
+    Some(&unknown.0)
+}
+
+/// `Claims::look`, without a claim of its own.
+pub(super) fn look(places: &[Place], is_new: bool) -> io::Result<()> {
+    with(|claims| claims.clone()).map_or(Ok(()), |claims| claims.look(places, is_new))
 }
 
 /// How many Saves are under way that the next start would not know of.
@@ -231,36 +247,32 @@ pub(super) struct Files {
     file: File,
 }
 
-/// None in a session without a store of its own. Fails only once the store is given away.
-pub(super) fn take(places: &[Place]) -> io::Result<Option<Claim>> {
-    let own = with(|claims| {
-        let claims = claims.as_mut()?;
-        claims.read();
-        Some((claims.dir.clone(), claims.unread.contains(&claims.dir)))
-    });
-    let Some((dir, is_unread)) = own else {
+/// None in a session without a store of its own. Fails like `look`, and once the store is given away.
+pub(super) fn take(places: &[Place], is_new: bool) -> io::Result<Option<Claim>> {
+    let Some(claims) = with(|claims| claims.clone()) else {
         return Ok(None);
     };
-    // The exit counts the unprotected ones after this gate is closed and has drained.
-    let _write = gate::write()?;
-    let made = if is_unread {
-        Err(fsio::invalid("its folder cannot be read"))
-    } else {
-        make(&dir, places)
-    };
-    Ok(Some(match made {
-        Ok(files) => Claim::Held(files),
-        Err(error) => {
-            stderr_line!("evb-viewer-next: a Save goes on without its claim: {error}");
-            Claim::Unprotected(Unprotected::new())
+    let claim = {
+        // The exit counts the unprotected ones after this gate is closed and has drained.
+        let _write = gate::write()?;
+        let (dir, own, places) = (claims.dir.clone(), claims.own.clone(), places.to_vec());
+        let made = reach::within(&claims.dir, reach::BRIEF, move || make(&dir, &own, &places));
+        match made.unwrap_or_else(|| Err(io::ErrorKind::TimedOut.into())) {
+            Ok(files) => Claim::Held(files),
+            Err(error) => {
+                stderr_line!("evb-viewer-next: a Save goes on without its claim: {error}");
+                Claim::Unprotected(Unprotected::new())
+            }
         }
-    }))
+    };
+    claims.look(places, is_new)?;
+    Ok(Some(claim))
 }
 
 /// Leaves nothing behind when it fails.
-fn make(dir: &Path, places: &[Place]) -> io::Result<Files> {
+fn make(dir: &Path, own: &str, places: &[Place]) -> io::Result<Files> {
     fsio::ensure_dir(dir)?;
-    let lock = dir.join(format!("{}.{LOCK}", fsio::random_hex(16)));
+    let lock = dir.join(format!("{own}-{}.{LOCK}", fsio::random_hex(16)));
     // Another process reads it while this one lives, so it need not be on the disk for good.
     let file = fs::write(lock.with_extension(NAMES), serde_json::to_vec(places)?)
         .and_then(|()| OpenOptions::new().write(true).create_new(true).open(&lock))
@@ -268,8 +280,15 @@ fn make(dir: &Path, places: &[Place]) -> io::Result<Files> {
             let _ = fs::remove_file(lock.with_extension(NAMES));
         })?;
     let files = Files { lock, file };
-    // Without a lock the next start would take it for one that is gone.
-    files.file.try_lock()?;
+    let mut tries = 0;
+    // Another process that looks holds it for a moment. Without a lock everybody would take it for gone.
+    while let Err(error) = files.file.try_lock() {
+        tries += 1;
+        if tries > 100 || !matches!(error, TryLockError::WouldBlock) {
+            return Err(error.into());
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
     Ok(files)
 }
 
@@ -287,7 +306,7 @@ pub(crate) mod testing {
     use super::*;
 
     /// As another process leaves it, which can still change `file`. Until it is dropped.
-    pub(crate) fn left(profile: &Path, file: &Path) -> impl Drop + use<> {
-        make(&profile.join(FOLDER), &[Place::of(file)]).unwrap()
+    pub(crate) fn left(state: &Path, file: &Path) -> impl Drop + use<> {
+        make(&state.join(FOLDER), "other", &[Place::of(file)]).unwrap()
     }
 }
