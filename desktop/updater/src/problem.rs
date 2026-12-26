@@ -39,8 +39,8 @@ pub enum Problem {
     Interrupted,
     /// The new version is only complete after a restart of the computer.
     RestartComputer,
-    /// The package manager was cut off before it had finished with the new
-    /// version.
+    /// The package manager or setup was cut off before it had finished with the
+    /// new version.
     Incomplete,
     Other,
 }

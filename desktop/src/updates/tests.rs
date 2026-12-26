@@ -906,6 +906,7 @@ fn old_version_yields_to_launcher_then_suppresses_three_failed_starts() {
         install: probe.root.path().join("install"),
         store: probe.store(),
         rights: |_| None,
+        complete: |_| Some(true),
     });
     let start = || {
         Updates::assemble(
@@ -970,6 +971,7 @@ fn windows_manifest_matches_launcher_and_cancel_removes_preparation() {
         install: install.clone(),
         store: probe.store(),
         rights: |_| None,
+        complete: |_| Some(true),
     });
     let launch = Updates::assemble(
         admit(Some("direct"), ReleaseTag::parse_version("0.1.630")),
@@ -2257,6 +2259,14 @@ fn a_move_that_was_cut_is_settled_before_evb_viewer_is_offered_again() {
 fn after_windows_result(probe: &Probe, server: &Server, result: &str) -> Box<Updates> {
     fs::create_dir_all(&probe.dir).unwrap();
     fs::write(probe.dir.join(RESULT_FILE), result).unwrap();
+    windows_start(probe, server, |_| Some(true))
+}
+
+fn windows_start(
+    probe: &Probe,
+    server: &Server,
+    complete: fn(&Path) -> Option<bool>,
+) -> Box<Updates> {
     let launch = Updates::assemble(
         admit(Some("direct"), ReleaseTag::parse_version("0.1.630")),
         probe.settings(),
@@ -2267,6 +2277,7 @@ fn after_windows_result(probe: &Probe, server: &Server, result: &str) -> Box<Upd
                 install: probe.root.path().join("install"),
                 store: probe.store(),
                 rights: |_| None,
+                complete,
             }))
         },
     );
@@ -2346,6 +2357,54 @@ fn a_windows_result_says_why_and_counts_only_against_a_version_that_ran() {
         assert_eq!(previous.problem(), problem, "{result}");
         assert_eq!(report.legacy.is_some(), counted, "{result}");
         let _ = fs::remove_file(probe.store().legacy_marker_path());
+    }
+}
+
+/// Setup has put the program in place and not the engine, so the version that was
+/// asked for runs. Every start says so until setup has finished.
+#[test]
+fn a_windows_installation_that_is_not_complete_says_so_until_it_is() {
+    const GAVE_UP: &str = r#"{"outcome":"recovery-required","version":"0.1.630","code":2,"attempts":1,"problem":"other"}"#;
+    const INSTALLED: &str = r#"{"outcome":"installed","version":"0.1.630"}"#;
+    // Without a result: the first native start after an Electron version.
+    for (result, complete, incomplete) in [
+        (Some(GAVE_UP), Some(false), true),
+        (Some(GAVE_UP), None, true),
+        (Some(GAVE_UP), Some(true), false),
+        (Some(INSTALLED), Some(false), true),
+        (Some(INSTALLED), None, false),
+        (None, Some(false), true),
+        (None, None, false),
+        (None, Some(true), false),
+    ] {
+        let (probe, server) = (Probe::new(), feed());
+        let _commit = probe.store().commit_install("0.1.630").unwrap();
+        fs::create_dir_all(&probe.dir).unwrap();
+        if let Some(result) = result {
+            fs::write(probe.dir.join(RESULT_FILE), result).unwrap();
+        }
+        let start = |complete| {
+            let complete: fn(&Path) -> Option<bool> = match complete {
+                Some(true) => |_| Some(true),
+                Some(false) => |_| Some(false),
+                None => |_| None,
+            };
+            let app = windows_start(&probe, &server, complete);
+            let report = app.startup_report().unwrap();
+            let applied =
+                (report.legacy.as_ref()).is_some_and(|marker| marker.installation_applied);
+            let previous = report.previous_handoff.as_ref();
+            (previous.and_then(PreviousHandoff::problem), applied)
+        };
+        let expected = incomplete.then_some(Problem::Incomplete);
+        for _ in 0..2 {
+            let (problem, applied) = start(complete);
+            assert_eq!(problem, expected, "{result:?} {complete:?}");
+            // The notice is not shown for a version that counts as installed.
+            assert!(!incomplete || !applied, "{result:?} {complete:?}");
+        }
+        assert_eq!(start(Some(true)).0, None, "{result:?} {complete:?}");
+        assert!(!probe.dir.join(RESULT_FILE).exists());
     }
 }
 

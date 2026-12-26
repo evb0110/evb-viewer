@@ -604,6 +604,25 @@ mod tests {
         assert!(setup_unfinished());
         delete(HKEY_CURRENT_USER, &record);
 
+        // The running app asks about its own folder: the engine has to be there, and
+        // no setup may still be at work on it.
+        let whole = || super::super::complete(&ours);
+        let own = Identity::THIS_BUILD.windows_setup_key();
+        let own = format!(r"Software\{own}-setup");
+        fs::create_dir_all(&ours).unwrap();
+        assert_eq!(whole(), Some(false));
+        fs::write(ours.join(super::super::ENGINE_EXECUTABLE), "engine").unwrap();
+        assert_eq!(whole(), Some(true));
+        for root in ROOTS {
+            set(root, &own, "Folder", ours.to_str().unwrap());
+            assert_eq!(whole(), Some(false));
+            set(root, &own, "Folder", shared.to_str().unwrap());
+            assert_eq!(whole(), Some(true));
+            set_number(root, &own, "Folder");
+            assert_eq!(whole(), None);
+            delete(root, &own);
+        }
+
         set(HKEY_CURRENT_USER, &key, "InstallLocation", "nowhere");
         unclear("no folder");
         drop(registry);

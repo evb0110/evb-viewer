@@ -589,7 +589,13 @@ fn startup_report_toast(report: &updates::StartupReport) -> Option<UpdateToastKi
             "update startup install failed (running {APP_VERSION}): {problem:?}: {reason}"
         ));
         return Some(UpdateToastKind::Error {
-            key: blocked_install(problem.unwrap_or(Problem::Other)).0,
+            key: match (problem, previous) {
+                // Only the package manager of Linux can go on where it stopped.
+                (Some(Problem::Incomplete), Some(PreviousHandoff::Windows { .. })) => {
+                    "updates.setupIncomplete"
+                }
+                _ => blocked_install(problem.unwrap_or(Problem::Other)).0,
+            },
             version,
             reason,
             step: UpdateStep::Install,
@@ -2985,6 +2991,22 @@ mod tests {
     }
 
     #[test]
+    fn an_incomplete_windows_installation_is_repaired_with_setup() {
+        let mut report = startup_marker_report("0.1.631", 1.);
+        report.legacy = None;
+        report.previous_handoff = Some(PreviousHandoff::Windows {
+            outcome: "recovery-required".into(),
+            problem: Some(Problem::Incomplete),
+            relaunched: None,
+            raw: String::new(),
+        });
+        let Some(UpdateToastKind::Error { key, retry, .. }) = startup_report_toast(&report) else {
+            panic!("it says nothing")
+        };
+        assert_eq!((key, retry), ("updates.setupIncomplete", None));
+    }
+
+    #[test]
     fn a_release_replaced_while_the_launcher_ran_is_no_failure() {
         let mut report = startup_marker_report("0.1.626", 4.0);
         report.legacy = None;
@@ -3189,6 +3211,7 @@ mod tests {
                 "updates.installDidNotStart",
                 "updates.installInterrupted",
                 "updates.installRestartComputer",
+                "updates.setupIncomplete",
                 "updates.installSuppressed",
                 "errors.runtime.details",
                 "updates.networkUnavailable",

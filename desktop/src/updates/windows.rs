@@ -13,7 +13,12 @@ pub(super) struct Windows {
     pub(super) store: HealthStore,
     /// What stands in the way of a setup that replaces this folder.
     pub(super) rights: fn(&Path) -> Option<Blocked>,
+    /// Whether every file of this folder is in place, if that is known.
+    pub(super) complete: fn(&Path) -> Option<bool>,
 }
+
+/// What the launcher calls an installation that it could not finish.
+const INCOMPLETE: &str = "recovery-required";
 
 impl Windows {
     /// Older launchers do not say which version they were to install. It is the
@@ -49,12 +54,16 @@ pub(super) fn for_this_process(profile: PathBuf) -> Result<Arc<dyn Installer>, S
     if dir.starts_with(&install) || install.starts_with(&dir) {
         return Err("staging and installation directories overlap".into());
     }
+    // The launcher is started from there, and gets the other one to work with.
+    let dir = evb_updater::windows::plain_path(&dir)?;
+    let install = evb_updater::windows::plain_path(&install)?;
     let store = HealthStore::new(profile);
     Ok(Arc::new(Windows {
         dir,
         install,
         store,
         rights: evb_updater::windows::obstacle,
+        complete: evb_updater::windows::complete,
     }))
 }
 
@@ -98,21 +107,41 @@ impl Installer for Windows {
 
     fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String> {
         let path = self.dir.join(RESULT_FILE);
-        let file = match File::open(&path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e.to_string()),
-        };
         const LIMIT: u64 = 16 * 1024;
         let mut bytes = Vec::new();
-        file.take(LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        fs::remove_file(path).map_err(|e| e.to_string())?;
-        if bytes.len() as u64 > LIMIT {
-            return Ok(None);
+        let left = match File::open(&path) {
+            Ok(file) => {
+                file.take(LIMIT + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| e.to_string())?;
+                true
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e.to_string()),
+        };
+        let result = (bytes.len() as u64 <= LIMIT)
+            .then(|| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .flatten();
+        // That this version runs is not enough: setup can have put only the
+        // program in place. Without a word on it a launcher that gave up is right.
+        let gave_up = (result.as_ref())
+            .is_some_and(|value| value.get("outcome").is_some_and(|it| it == INCOMPLETE));
+        if !(self.complete)(&self.install).unwrap_or(!gave_up) {
+            // The result stays, so every start says so until the app is whole.
+            let previous = PreviousHandoff::Windows {
+                outcome: INCOMPLETE.into(),
+                problem: Some(Problem::Incomplete),
+                relaunched: None,
+                raw: result.map_or_else(
+                    || "the installation is not complete".into(),
+                    |value| value.to_string(),
+                ),
+            };
+            return Ok(Some((previous, Some(running.clone()))));
         }
-        let result = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
+        if left {
+            fs::remove_file(path).map_err(|e| e.to_string())?;
+        }
         Ok(result.and_then(|value| {
             let text = |name| value.get(name).and_then(serde_json::Value::as_str);
             let outcome = text("outcome")?.to_owned();

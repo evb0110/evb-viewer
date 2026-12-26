@@ -2406,6 +2406,8 @@ export default {
             'The last update is not finished: your system is still installing it. Wait a few minutes, then open the app again. If this does not end, restart the computer.',
         installIncomplete:
             'The update stopped halfway, so the app may not open any more. If the disk is full, free up some space. Then open a terminal and run “sudo dpkg --configure -a”. If the app still does not open, install it again from the website.',
+        setupIncomplete:
+            'The last update stopped halfway, so parts of the app may be missing. Your documents are safe. Download the setup from the website and run it to repair the app.',
         packagesBusy:
             'Another program is installing software right now, but your current version keeps working: try again in a few minutes, or download the version and install it yourself.',
         dependenciesMissing:

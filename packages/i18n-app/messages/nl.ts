@@ -2442,6 +2442,8 @@ export default {
             'De laatste update is niet voltooid: uw systeem is deze nog aan het installeren. Wacht een paar minuten en open de app dan opnieuw. Als dit niet eindigt, start u de computer opnieuw op.',
         installIncomplete:
             'De update is halverwege gestopt, dus de app gaat misschien niet meer open. Maak ruimte vrij als de schijf vol is. Open daarna een terminal en voer “sudo dpkg --configure -a” uit. Gaat de app nog steeds niet open, installeer deze dan opnieuw vanaf de website.',
+        setupIncomplete:
+            'De laatste update is halverwege gestopt, dus er ontbreken misschien onderdelen van de app. Uw documenten zijn veilig. Download het installatieprogramma van de website en voer het uit om de app te herstellen.',
         packagesBusy:
             'Een ander programma is op dit moment software aan het installeren, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw, of download de versie en installeer deze zelf.',
         dependenciesMissing:

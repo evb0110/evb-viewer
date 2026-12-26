@@ -2450,6 +2450,8 @@ export default {
             'A última atualização não terminou: o seu sistema ainda a está a instalar. Aguarde alguns minutos e abra novamente a aplicação. Se não terminar, reinicie o computador.',
         installIncomplete:
             'A atualização parou a meio, por isso a aplicação pode já não abrir. Se o disco estiver cheio, liberte espaço. Depois abra um terminal e execute “sudo dpkg --configure -a”. Se a aplicação continuar sem abrir, instale-a novamente a partir do site.',
+        setupIncomplete:
+            'A última atualização parou a meio, por isso podem faltar partes da aplicação. Os seus documentos estão seguros. Transfira o instalador a partir do site e execute-o para reparar a aplicação.',
         packagesBusy:
             'Outro programa está a instalar software neste momento, mas a sua versão atual continua a funcionar: tente novamente dentro de alguns minutos ou transfira a versão e instale-a manualmente.',
         dependenciesMissing:

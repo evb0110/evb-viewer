@@ -1,6 +1,7 @@
 //! Whether this user can get a setup past the question for an administrator.
 
 use std::ffi::c_void;
+use std::fs;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
@@ -16,7 +17,7 @@ use windows_sys::Win32::System::Registry::{
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use super::successor::registry_value;
-use super::{Scope, installed_scope};
+use super::{ENGINE_EXECUTABLE, Scope, installed_scope};
 use crate::{Blocked, Identity, Problem};
 
 /// What stands in the way of the setup that replaces `install_dir`. An
@@ -39,6 +40,29 @@ pub(super) fn scope(install_dir: &Path) -> Result<Scope, Blocked> {
         recorded(HKEY_CURRENT_USER),
         recorded(HKEY_LOCAL_MACHINE),
     )
+}
+
+/// Whether the app in `install_dir` is all there. The version it shows proves
+/// nothing, because the program alone can be the new one. Setup keeps a folder in
+/// its record from the first move until every file in it is proven
+/// (`build/installer.nsh`), however the app came to be started. `None` if that
+/// cannot be read.
+pub fn complete(install_dir: &Path) -> Option<bool> {
+    if !install_dir.join(ENGINE_EXECUTABLE).is_file() {
+        return Some(false);
+    }
+    let ours = fs::canonicalize(install_dir).ok()?;
+    let record = format!(
+        r"Software\{}-setup",
+        Identity::THIS_BUILD.windows_setup_key()
+    );
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let folder = registry_value(root, &record, "Folder").ok()?;
+        if folder.is_some_and(|folder| fs::canonicalize(folder).is_ok_and(|dir| dir == ours)) {
+            return Some(false);
+        }
+    }
+    Some(true)
 }
 
 /// The obstacle of any setup for all users.

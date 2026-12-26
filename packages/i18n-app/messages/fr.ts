@@ -2454,6 +2454,8 @@ export default {
             'La dernière mise à jour n’est pas terminée : votre système est encore en train de l’installer. Attendez quelques minutes, puis rouvrez l’application. Si cela ne se termine pas, redémarrez l’ordinateur.',
         installIncomplete:
             'La mise à jour s’est arrêtée en cours de route et l’application ne s’ouvrira peut-être plus. Si le disque est plein, libérez de l’espace. Ouvrez ensuite un terminal et exécutez « sudo dpkg --configure -a ». Si l’application ne s’ouvre toujours pas, réinstallez-la depuis le site web.',
+        setupIncomplete:
+            'La dernière mise à jour s’est arrêtée en cours de route et des parties de l’application manquent peut-être. Vos documents sont en sécurité. Téléchargez le programme d’installation depuis le site web et exécutez-le pour réparer l’application.',
         packagesBusy:
             'Un autre programme installe des logiciels en ce moment, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes, ou téléchargez la version et installez-la vous-même.',
         dependenciesMissing:

@@ -636,7 +636,10 @@ impl Updates {
             Ok((_, Some(PreviousHandoff::Linux(reply)), _)) => *reply != Reply::Installed,
             Ok((_, Some(previous), _)) => previous
                 .problem()
-                .is_some_and(|problem| problem.keeps_download() || problem == Problem::Changed),
+                .is_some_and(|problem| {
+                    problem.keeps_download()
+                        || matches!(problem, Problem::Changed | Problem::Incomplete)
+                }),
             _ => false,
         };
         // Another version can have been asked for since.
