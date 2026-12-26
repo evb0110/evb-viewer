@@ -607,7 +607,7 @@ fn write(profile: &Path, notice: &KeptOriginal) -> io::Result<String> {
     }
     drill::point("kept-synced")?;
     // The replacement of the list, also one that an earlier try made.
-    fsio::sync_dir(profile)?;
+    fsio::where_able(fsio::sync_dir(profile))?;
     Ok(key)
 }
 
