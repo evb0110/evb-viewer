@@ -268,15 +268,25 @@ impl Models {
         cancel: &Cancel,
         progress: &mut dyn FnMut(&Progress),
     ) -> Result<(), ModelError> {
-        let mut joined = Vec::new();
+        struct Waiters<'a> {
+            shared: &'a Shared,
+            joined: Vec<(&'static str, Arc<Mutex<Task>>)>,
+        }
+        impl Drop for Waiters<'_> {
+            fn drop(&mut self) {
+                for (code, task) in &self.joined {
+                    self.shared.leave(code, task);
+                }
+            }
+        }
+        let mut waiters = Waiters {
+            shared: &self.shared,
+            joined: Vec::new(),
+        };
         for code in registry::with_sublanguages(codes.iter().copied()) {
-            joined.push((code, self.join(code)));
+            waiters.joined.push((code, self.join(code)));
         }
-        let result = self.wait(&joined, cancel, progress);
-        for (code, task) in &joined {
-            self.shared.leave(code, task);
-        }
-        result
+        self.wait(&waiters.joined, cancel, progress)
     }
 
     fn join(&self, code: &'static str) -> Arc<Mutex<Task>> {
@@ -298,21 +308,21 @@ impl Models {
         drop(inner);
         let shared = self.shared.clone();
         let running = task.clone();
-        thread::spawn(move || {
-            let abort = lock(&running).abort.clone();
-            let result = shared.provide(code, &abort, &running);
-            let mut inner = shared.lock();
-            lock(&running).result = Some(result);
-            if inner
-                .tasks
-                .get(code)
-                .is_some_and(|task| Arc::ptr_eq(task, &running))
-            {
-                inner.tasks.remove(code);
-            }
-            drop(inner);
-            shared.changed.notify_all();
-        });
+        if thread::Builder::new()
+            .name("evb-ocr-model".into())
+            .spawn(move || {
+                let abort = lock(&running).abort.clone();
+                let result = shared.provide(code, &abort, &running);
+                shared.complete(code, &running, result);
+            })
+            .is_err()
+        {
+            self.shared.complete(
+                code,
+                &task,
+                Err(ModelError::new(code, "DOWNLOAD_FAILED", true)),
+            );
+        }
         task
     }
 
@@ -465,6 +475,20 @@ impl Shared {
 
     fn path(&self, code: &str) -> PathBuf {
         self.dir.join(format!("{code}.traineddata"))
+    }
+
+    fn complete(&self, code: &str, task: &Arc<Mutex<Task>>, result: Result<(), ModelError>) {
+        let mut inner = self.lock();
+        lock(task).result = Some(result);
+        if inner
+            .tasks
+            .get(code)
+            .is_some_and(|current| Arc::ptr_eq(current, task))
+        {
+            inner.tasks.remove(code);
+        }
+        drop(inner);
+        self.changed.notify_all();
     }
 
     fn leave(&self, code: &str, task: &Arc<Mutex<Task>>) {
@@ -664,14 +688,17 @@ impl Shared {
         let (tx, rx) = mpsc::channel();
         let agent = self.agent.clone();
         let url = pin.url.clone();
-        thread::spawn(move || {
+        let check_headers = move || {
             let _ = tx.send(
                 agent
                     .head(&url)
                     .call()
                     .map(|response| response.status().as_u16()),
             );
-        });
+        };
+        thread::Builder::new()
+            .spawn(check_headers)
+            .map_err(|_| ModelError::new(code, "DOWNLOAD_FAILED", true))?;
         let until = Instant::now() + self.timing.precheck;
         loop {
             if abort.load(Ordering::SeqCst) {
@@ -780,7 +807,7 @@ impl Shared {
         let agent = self.agent.clone();
         let url = pin.url.clone();
         // The body is read on its own thread, so a stall or a stop never waits on the socket.
-        thread::spawn(move || {
+        let read_body = move || {
             let response = match agent.get(&url).call() {
                 Ok(response) => response,
                 Err(error) => {
@@ -809,7 +836,10 @@ impl Shared {
                     return;
                 }
             }
-        });
+        };
+        thread::Builder::new()
+            .spawn(read_body)
+            .map_err(|_| ModelError::new(code, "DOWNLOAD_FAILED", true))?;
         let stall = self.timing.stall;
         let aborted = || ModelError::new(code, "DOWNLOAD_ABORTED", false);
         let mut waited = Instant::now();
