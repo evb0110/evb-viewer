@@ -17,13 +17,27 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSArray, NSData, NSString};
 use smallvec::SmallVec;
-use strum::IntoEnumIterator as _;
 #[cfg(test)]
 use uuid::Uuid;
 
 use gpui::{
     ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths, Image, ImageFormat, hash,
 };
+
+/// Preferred picture formats when the pasteboard carries several representations.
+/// Keeps raster formats (including TIFF) ahead of SVG so a mixed copy with an
+/// HTML-bearing SVG does not shadow a usable TIFF.
+const IMAGE_FORMATS: [ImageFormat; 9] = [
+    ImageFormat::Png,
+    ImageFormat::Jpeg,
+    ImageFormat::Webp,
+    ImageFormat::Tiff,
+    ImageFormat::Gif,
+    ImageFormat::Bmp,
+    ImageFormat::Svg,
+    ImageFormat::Ico,
+    ImageFormat::Pnm,
+];
 
 pub struct Pasteboard {
     inner: Retained<NSPasteboard>,
@@ -121,7 +135,7 @@ impl Pasteboard {
 
     fn read_image_from_pasteboard(&self) -> Option<ClipboardEntry> {
         let pasteboard_types = self.inner.types()?;
-        for format in ImageFormat::iter() {
+        for format in IMAGE_FORMATS {
             let kind = UTType::from(format);
             if !pasteboard_types.containsObject(kind.inner()) {
                 continue;
@@ -579,6 +593,59 @@ mod tests {
                 assert_eq!(img.bytes, png_bytes);
             }
             other => panic!("expected PNG Image, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_read_prefers_tiff_over_svg_beside_text() {
+        let pasteboard = Pasteboard::unique();
+        let caption = "diagram";
+        let svg_bytes = b"<svg><foreignObject><div>html</div></foreignObject></svg>";
+        let tiff_bytes = b"tiff-raster";
+        let svg_type = UTType::svg();
+
+        unsafe {
+            let types_array = NSArray::from_slice(&[
+                NSPasteboardTypeString,
+                svg_type.inner(),
+                NSPasteboardTypeTIFF,
+            ]);
+            pasteboard.inner.declareTypes_owner(&types_array, None);
+            let text_data = NSData::with_bytes(caption.as_bytes());
+            pasteboard
+                .inner
+                .setData_forType(Some(&text_data), NSPasteboardTypeString);
+            let svg_data = NSData::with_bytes(svg_bytes);
+            pasteboard
+                .inner
+                .setData_forType(Some(&svg_data), svg_type.inner());
+            let tiff_data = NSData::with_bytes(tiff_bytes);
+            pasteboard
+                .inner
+                .setData_forType(Some(&tiff_data), NSPasteboardTypeTIFF);
+        }
+
+        let picture = Wanted::Picture
+            .read(|| pasteboard.read())
+            .expect("should prefer TIFF over SVG");
+        assert_eq!(picture.entries.len(), 1);
+        match &picture.entries[0] {
+            ClipboardEntry::Image(img) => {
+                assert_eq!(img.format, ImageFormat::Tiff);
+                assert_eq!(img.bytes, tiff_bytes);
+            }
+            other => panic!("expected TIFF Image, got {:?}", other),
+        }
+
+        let both = pasteboard.read().expect("Wanted::Any should read both");
+        assert_eq!(both.entries.len(), 2);
+        assert_eq!(both.text().as_deref(), Some(caption));
+        match &both.entries[1] {
+            ClipboardEntry::Image(img) => {
+                assert_eq!(img.format, ImageFormat::Tiff);
+                assert_eq!(img.bytes, tiff_bytes);
+            }
+            other => panic!("expected TIFF Image, got {:?}", other),
         }
     }
 

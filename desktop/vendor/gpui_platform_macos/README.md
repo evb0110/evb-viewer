@@ -26,10 +26,11 @@ GPUI turns that off, and an alias to a PDF is then not selectable beside a list 
 **Pasteboard text and pictures (EVB Viewer).** `Pasteboard::read` respects
 `evb_pointer::clipboard::wanted()`: when both text and a picture are on the pasteboard
 (such as Safari Copy Image), `Wanted::Text` reads only text, `Wanted::Picture` reads only
-the best image format (PNG/JPEG/WebP before TIFF), and `Wanted::Any` returns both entries
-(`[String, Image]`) so callers that take images see the picture while text callers still read
-`item.text()`. Copied files (`NSFilenamesPboardType`) return `None` for `Wanted::Picture` and
-never expose Finder's TIFF file icon as an image. `pasteboard::tests` covers all cases.
+the best image format (PNG/JPEG/WebP/TIFF before GIF/BMP/SVG/ICO/PNM), and `Wanted::Any`
+returns both entries (`[String, Image]`) so callers that take images see the picture while
+text callers still read `item.text()`. Copied files (`NSFilenamesPboardType`) return `None`
+for `Wanted::Picture` and never expose Finder's TIFF file icon as an image.
+`pasteboard::tests` covers all cases.
 
 **Input method text.** `attributedSubstringForProposedRange:` returns an autoreleased string
 ([GPUI #959](https://github.com/zed-industries/gpui/pull/959)). GPUI 0.3.0 leaked each one.
