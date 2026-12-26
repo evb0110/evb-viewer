@@ -7,12 +7,13 @@
 //! - **Preview** (`scan-convert` with `preview`) renders one page twice, the original and then the
 //!   cleaned outputs, with the records when they fit and without them otherwise.
 //!
-//! A stop ends a job with nothing: no records, no preview. Every input is a path the caller holds a
-//! lease on for the job's length.
+//! A stop ends a job with nothing: no records, no preview. The caller leases working revisions.
+//! Conversion takes a private copy when the input is still the file the reader opened.
 use super::settings::{Half, Options, OutputMode, PageOverride, PerHalf, Rect};
 use crate::{
     engine,
     jobs::{self, OwnerId, Spec, Stop, Supervisor},
+    store::witness,
 };
 use serde_json::{Value, json};
 use std::{
@@ -313,6 +314,42 @@ impl Basis {
             || (self.generation == other.generation
                 && opened(self).is_some()
                 && opened(self) == opened(other))
+    }
+
+    /// The engine opens its input by name, possibly more than once. Copy from the handle we
+    /// checked before applying any edits. A leased working revision is already private.
+    fn conversion_input(
+        &self,
+        stop: &Stop,
+    ) -> Result<(Option<engine::Scratch>, PathBuf), engine::Error> {
+        let Some(revision) = &self.file_revision else {
+            return Ok((None, self.input.clone()));
+        };
+        let stale = || engine::Error::new("stale", "the scan changed");
+        let mut source = File::open(&self.input).map_err(|_| stale())?;
+        let before = witness::stat(&source)?;
+        if engine::handle_revision(&source)? != *revision {
+            return Err(stale());
+        }
+        let scratch = engine::Scratch::create()?;
+        let path = scratch.path().join("scan.pdf");
+        let mut copy = File::create_new(&path)?;
+        let mut left = before.size;
+        while left > 0 {
+            if stop.stopped() {
+                return Err(engine::Error::new("cancelled", "Scan cleanup stopped"));
+            }
+            let mut part = source.by_ref().take(left.min(1 << 20));
+            let copied = std::io::copy(&mut part, &mut copy)?;
+            if copied == 0 {
+                return Err(stale());
+            }
+            left -= copied;
+        }
+        if witness::stat(&source)? != before {
+            return Err(stale());
+        }
+        Ok((Some(scratch), path))
     }
 }
 
@@ -959,11 +996,7 @@ pub fn convert(
             format!("scan cleanup: {what}"),
         ))
     };
-    if !records.fits(basis, options)
-        || basis.file_revision.as_ref().is_some_and(|revision| {
-            engine::file_revision(&basis.input).as_ref().ok() != Some(revision)
-        })
-    {
+    if !records.fits(basis, options) {
         return Err(Some(engine::Error::new(
             "stale",
             "the detection no longer fits",
@@ -972,12 +1005,13 @@ pub fn convert(
     if stop.stopped() {
         return Err(None);
     }
-    let (_scratch, input) = match output_edits {
-        Some(edits) => edits.apply(&basis.input, stop).map_err(|error| {
-            // Stopped by the reader, which is no failure.
-            (!stop.stopped()).then_some(error)
-        })?,
-        None => (None, basis.input.clone()),
+    let unless_stopped = |error| (!stop.stopped()).then_some(error);
+    let (_source, input) = basis.conversion_input(stop).map_err(unless_stopped)?;
+    #[cfg(test)]
+    crate::store::drill::point("scan-input-checked").unwrap();
+    let (_edited, input) = match output_edits {
+        Some(edits) => edits.apply(&input, stop).map_err(unless_stopped)?,
+        None => (None, input),
     };
     let (output, report) = supervisor.run_with_progress(
         Spec {
