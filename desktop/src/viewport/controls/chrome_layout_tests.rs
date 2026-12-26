@@ -55,7 +55,7 @@ impl Render for Bars {
                 .child(viewer.header(width, window, cx))
                 .child(viewer.status_bar(window, cx))
                 .when(scan_sample(f32::from(width) as i32), |root| {
-                    root.child(viewer.scan_toolbar_element(cx))
+                    root.child(viewer.scan_toolbar_element(width, window, cx))
                 })
                 .child(
                     div()
@@ -374,7 +374,13 @@ fn settled_chrome_controls_fit() {
                     check_selected(
                         cx,
                         "scan-toolbar",
-                        &["scan-back", "scan-status"],
+                        &[
+                            "scan-back",
+                            "scan-title",
+                            "scan-status",
+                            "scan-preview-comparison",
+                            "scan-cleanup",
+                        ],
                         &case,
                         &mut failures,
                     );

@@ -8,14 +8,14 @@
 //! in [`SegmentedControl::on_change`].
 use super::tokens::{
     self, CONTROL_HEIGHT_SM, CONTROL_ICON_SM, CONTROL_RADIUS, DROP_INDICATOR_HEIGHT,
-    OPACITY_DISABLED, SPACE_3XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY_SM,
+    LINE_HEIGHT_TEXT, OPACITY_DISABLED, SPACE_3XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY_SM,
 };
 use crate::shell::{settings::Settings, theme::Theme};
 use crate::ui::ControlStates as _;
 use gpui::{
     App, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px, rgba, svg,
+    prelude::FluentBuilder, px, relative, rgba, svg,
 };
 use std::rc::Rc;
 
@@ -296,6 +296,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 .py(px(SPACE_SM * scale))
                 .text_color(fg)
                 .text_size(px(TEXT_SIZE_BODY_SM * scale))
+                .line_height(relative(LINE_HEIGHT_TEXT))
                 .font_weight(segment_label_weight(self.variant, is_selected))
                 .when(equal_widths || is_tabs, |el| {
                     el.whitespace_normal().text_center()

@@ -8,8 +8,9 @@
 //! Windows executable).
 use super::tokens::{
     CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, DROP_INDICATOR_HEIGHT,
-    FOCUS_RING_WIDTH, FONT_SIZE_XS, ICON_SIZE_SM, OPACITY_DISABLED, SELECT_CONTENT_MAX_HEIGHT,
-    SPACE_3XL, SPACE_6XL, SPACE_9XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY, TEXT_SIZE_BODY_SM,
+    FOCUS_RING_WIDTH, FONT_SIZE_XS, ICON_SIZE_SM, LINE_HEIGHT_TEXT, OPACITY_DISABLED,
+    SELECT_CONTENT_MAX_HEIGHT, SPACE_3XL, SPACE_6XL, SPACE_9XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY,
+    TEXT_SIZE_BODY_SM,
 };
 use crate::shell::{settings::Settings, theme::Theme};
 use crate::ui::{ControlStates as _, Held};
@@ -18,7 +19,7 @@ use gpui::{
     ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, ParentElement, PathBuilder, Pixels, Point, RenderOnce,
     Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, canvas, deferred,
-    div, point, prelude::FluentBuilder, px, rgb, size, svg,
+    div, point, prelude::FluentBuilder, px, relative, rgb, size, svg,
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -79,7 +80,11 @@ impl<T> SelectOption<T> {
     fn text(&self, id: &ElementId, whole: bool, theme: &Theme, scale: f32) -> gpui::Div {
         let Some(note) = &self.note else {
             return div()
-                .when(!whole, |el| el.truncate())
+                .when_else(
+                    whole,
+                    |el| el.min_w_0().whitespace_normal(),
+                    |el| el.truncate(),
+                )
                 .child(self.label.clone());
         };
         let id = id.clone();
@@ -561,6 +566,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                             } else {
                                 TEXT_SIZE_BODY_SM
                             } * scale))
+                            .line_height(relative(LINE_HEIGHT_TEXT))
                         },
                     )
                     .text_color(if is_placeholder {
@@ -641,6 +647,15 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                 let release_entity = self.entity.clone();
                 let hover_entity = self.entity.clone();
 
+                let align_first_line = wrap_rows || opt.description.is_some();
+                let vertical_pad = if align_first_line {
+                    (((CONTROL_HEIGHT_SM - TEXT_SIZE_BODY_SM * LINE_HEIGHT_TEXT) * 0.5)
+                        .max(SPACE_SM))
+                        * scale
+                } else {
+                    SPACE_SM * scale
+                };
+                let check_id = self.id.clone();
                 let mut row = div()
                     .id((self.id.clone(), SharedString::from(ix.to_string())))
                     .when(wrap_rows, |el| el.w_full().min_w_0())
@@ -651,11 +666,15 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                         el.aria_active_descendant()
                     })
                     .flex()
-                    .items_center()
-                    .gap(px(SPACE_3XL * scale))
+                    .when_else(
+                        align_first_line,
+                        |el| el.items_start(),
+                        |el| el.items_center(),
+                    )
+                    .gap(px(SPACE_LG * scale))
                     .min_h(px(CONTROL_HEIGHT_SM * scale))
                     .px(px(SPACE_3XL * scale))
-                    .py(px(SPACE_SM * scale))
+                    .py(px(vertical_pad))
                     .rounded(px(CONTROL_RADIUS - 1.))
                     .when(is_highlighted && !opt_disabled, |el| {
                         el.bg(theme.raised.hover)
@@ -685,7 +704,26 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                             return;
                         }
                         choose_entity.update(cx, |this, cx| this.choose_index(ix, window, cx));
-                    });
+                    })
+                    // Every row keeps the leading check's room, so options align under one column
+                    // and selecting never resizes the list.
+                    .child(
+                        div()
+                            .debug_selector(move || format!("{check_id}-option-{ix}-check"))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_none()
+                            .w(px(CONTROL_ICON_SM * scale))
+                            .h(px((TEXT_SIZE_BODY_SM * LINE_HEIGHT_TEXT * scale).round()))
+                            .child(
+                                svg()
+                                    .path("ph:check")
+                                    .size(px(CONTROL_ICON_SM * scale))
+                                    .text_color(theme.primary)
+                                    .when(!is_selected, |check| check.invisible()),
+                            ),
+                    );
 
                 if let Some(icon) = &opt.icon {
                     row = row.child(render_icon(icon, theme, scale));
@@ -699,6 +737,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                         scale,
                     )
                     .text_size(px(TEXT_SIZE_BODY_SM * scale))
+                    .line_height(relative(LINE_HEIGHT_TEXT))
                     .font_weight(if is_selected {
                         FontWeight::SEMIBOLD
                     } else {
@@ -717,24 +756,16 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                     text_col = text_col.child(
                         div()
                             .min_w_0()
+                            .mt(px((2. * scale).round()))
                             .when_else(wrap_rows, |el| el.whitespace_normal(), |el| el.truncate())
                             .text_size(px(FONT_SIZE_XS * scale))
+                            .line_height(relative(LINE_HEIGHT_TEXT))
                             .text_color(theme.muted)
                             .child(desc.clone()),
                     );
                 }
 
                 row = row.child(text_col);
-
-                // Every row keeps the check's room, so selecting never resizes the list.
-                row = row.child(
-                    svg()
-                        .path("ph:check")
-                        .size(px(CONTROL_ICON_SM * scale))
-                        .flex_none()
-                        .text_color(theme.primary)
-                        .when(!is_selected, |check| check.invisible()),
-                );
 
                 list = list.child(row);
             }

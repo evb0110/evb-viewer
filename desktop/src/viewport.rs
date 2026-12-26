@@ -5754,7 +5754,7 @@ impl Viewer {
             self.drawn_place = Default::default();
         }
         if self.scan_open() && self.shared().is_some() {
-            let bar = self.scan_toolbar_element(cx);
+            let bar = self.scan_toolbar_element(toolbar_width, window, cx);
             let menu = self.controls.menu_layer(cx);
             return (bar, None, menu);
         }
