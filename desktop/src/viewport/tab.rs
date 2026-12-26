@@ -364,8 +364,12 @@ pub enum TabEvent {
         path: Option<PathBuf>,
         view: Box<ViewState>,
     },
+    /// The PDF that Extract to New PDF wrote here opens in a new tab beside this one.
+    PagesExtracted(crate::output::pdf_copy::Written),
     /// A recent file opens in a new tab and this one stays.
     OpenInNewTab(PathBuf),
+    /// What became of files dropped on the page list, when not all of them went in.
+    DropNotice(String),
     /// A finished cleanup follows its source tab without interrupting another reader.
     ScanOutput {
         document: Entity<SharedDocument>,
@@ -808,6 +812,10 @@ impl Viewer {
     pub fn shows(&self, grant: &crate::application::grant::Grant, cx: &gpui::App) -> bool {
         if let Some(shared) = self.owner() {
             return shared.read(cx).shows(grant);
+        }
+        // What this tab will read or bring back is not known yet.
+        if grant.written().is_some() {
+            return false;
         }
         if let Some(cold) = &self.tab.cold {
             return crate::store::fsio::leads_to_one_file(&cold.path, &grant.path);

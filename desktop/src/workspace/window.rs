@@ -2229,8 +2229,10 @@ impl WorkspaceWindow {
                 continue;
             }
             let view = viewer.read(cx);
+            let extracted = view.extraction_notice().then(|| format!("export-{tab}"));
             for item in view.collect_toasts(tab, viewer, cx) {
-                push_unique(item.visible(false));
+                let shown = extracted.as_deref() == Some(item.id.as_ref());
+                push_unique(item.visible(shown));
             }
         }
         for tab in seen_tabs.iter().chain(self.tabs.keys()) {
@@ -2803,6 +2805,11 @@ impl WorkspaceWindow {
             TabEvent::DjvuTextLost(lost) => {
                 self.push_djvu_text_lost("insert-djvu-text", lost, cx);
             }
+            TabEvent::DropNotice(text) => {
+                let item =
+                    ui::ToastItem::new("page-list-drop", ui::ToastTone::Warning, text.clone());
+                self.toasts.update(cx, |host, cx| host.push(item, cx));
+            }
             TabEvent::OpenView {
                 document,
                 path,
@@ -2820,6 +2827,17 @@ impl WorkspaceWindow {
                 };
                 let id = self.add(seed, false, window, cx);
                 self.activate(&id, window, cx);
+            }
+            TabEvent::PagesExtracted(written) => {
+                if let Some(handle) = WorkspaceHandle::of(window.window_handle())
+                    && let Some(pane) = self.model.pane_of(tab).map(|pane| pane.id.clone())
+                {
+                    let target = crate::application::OpenTarget {
+                        window: handle,
+                        pane,
+                    };
+                    crate::application::submit_written(target, written.clone(), cx);
+                }
             }
             TabEvent::OpenInNewTab(path) => {
                 if let Some(pane) = self.model.pane_of(tab).map(|pane| pane.id.clone()) {
