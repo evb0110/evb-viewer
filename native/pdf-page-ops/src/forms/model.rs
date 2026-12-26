@@ -188,7 +188,7 @@ pub struct FormDefaultAppearance {
     pub fill_color: Option<Vec<f64>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "name", rename_all = "camelCase")]
 pub enum WidgetActionKind {
     JavaScript,
