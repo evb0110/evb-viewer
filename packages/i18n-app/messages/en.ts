@@ -2958,6 +2958,9 @@ export default {
         scopeSelected: 'Selected pages ({count})',
         apply: 'Apply Crop',
         removeCrop: 'Remove Crop',
+        mirrorMargins: 'Mirror left and right margins on odd and even pages',
+        previewEven: 'Even',
+        previewOdd: 'Odd',
     },
     equalizeSizes: {
         dialogTitle: 'Make Pages the Same Size',

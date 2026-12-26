@@ -3011,6 +3011,9 @@ export default {
         scopeSelected: 'Pagine selezionate ({count})',
         apply: 'Applica ritaglio',
         removeCrop: 'Rimuovi ritaglio',
+        mirrorMargins: 'Rispecchia i margini sinistro e destro sulle pagine pari e dispari',
+        previewEven: 'Pari',
+        previewOdd: 'Dispari',
     },
     equalizeSizes: {
         dialogTitle: 'Rendi le pagine della stessa dimensione',

@@ -2999,6 +2999,9 @@ export default {
         scopeSelected: 'Páginas seleccionadas ({count})',
         apply: 'Aplicar recorte',
         removeCrop: 'Quitar recorte',
+        mirrorMargins: 'Reflejar los márgenes izquierdo y derecho en páginas pares e impares',
+        previewEven: 'Pares',
+        previewOdd: 'Impares',
     },
     equalizeSizes: {
         dialogTitle: 'Igualar el tamaño de las páginas',

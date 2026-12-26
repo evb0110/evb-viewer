@@ -3076,6 +3076,9 @@ export default {
         scopeSelected: 'Выбранные страницы ({count})',
         apply: 'Обрезать',
         removeCrop: 'Убрать обрезку',
+        mirrorMargins: 'Зеркалить левое и правое поля на чётных и нечётных страницах',
+        previewEven: 'Чётные',
+        previewOdd: 'Нечётные',
     },
     equalizeSizes: {
         dialogTitle: 'Привести страницы к одному размеру',

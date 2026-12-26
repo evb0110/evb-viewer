@@ -3056,6 +3056,9 @@ export default {
         scopeSelected: 'Ausgewählte Seiten ({count})',
         apply: 'Zuschnitt anwenden',
         removeCrop: 'Zuschnitt entfernen',
+        mirrorMargins: 'Linken und rechten Rand auf ungeraden und geraden Seiten spiegeln',
+        previewEven: 'Gerade',
+        previewOdd: 'Ungerade',
     },
     equalizeSizes: {
         dialogTitle: 'Seiten auf gleiche Größe bringen',

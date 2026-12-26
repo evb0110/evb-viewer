@@ -10,7 +10,7 @@ use crate::{
     engine::Error,
     history::pages::PageMap,
     layout::{self, PageBox},
-    pilot_edit::{Margins, PageOp, Paged, extract_name},
+    pilot_edit::{CropMirror, Margins, PageOp, Paged, extract_name},
     shell::{
         catalog::Command,
         commands::{Action, Focus, Origin},
@@ -392,6 +392,13 @@ impl Viewer {
         if let PageOp::Insert { after, .. } = &op {
             event["after"] = json!(after);
         }
+        if let PageOp::Crop {
+            mirror: CropMirror::OppositeFrom { reference_page },
+            ..
+        } = &op
+        {
+            event["mirrorReference"] = json!(reference_page + 1);
+        }
         self.record(event);
         let started = shared.update(cx, |shared, cx| shared.run_pages(op, pages, generation, cx));
         let task = match started {
@@ -721,12 +728,17 @@ impl Viewer {
         &mut self,
         pages: Vec<u32>,
         margins: Option<Margins>,
+        mirror: CropMirror,
         generation: u64,
         agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
         let op = match margins {
-            Some(margins) => PageOp::Crop { pages, margins },
+            Some(margins) => PageOp::Crop {
+                pages,
+                margins,
+                mirror,
+            },
             None => PageOp::RemoveCrop { pages },
         };
         self.run_page_op_for(op, generation, agent, cx);

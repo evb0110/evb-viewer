@@ -3031,6 +3031,9 @@ export default {
         scopeSelected: 'Pages sélectionnées ({count})',
         apply: 'Appliquer le recadrage',
         removeCrop: 'Supprimer le recadrage',
+        mirrorMargins: 'Inverser les marges gauche et droite sur les pages paires et impaires',
+        previewEven: 'Paires',
+        previewOdd: 'Impaires',
     },
     equalizeSizes: {
         dialogTitle: 'Uniformiser la taille des pages',

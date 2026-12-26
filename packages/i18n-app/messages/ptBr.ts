@@ -3017,6 +3017,9 @@ export default {
         scopeSelected: 'Páginas selecionadas ({count})',
         apply: 'Aplicar recorte',
         removeCrop: 'Remover recorte',
+        mirrorMargins: 'Espelhar as margens esquerda e direita nas páginas pares e ímpares',
+        previewEven: 'Pares',
+        previewOdd: 'Ímpares',
     },
     equalizeSizes: {
         dialogTitle: 'Igualar o tamanho das páginas',

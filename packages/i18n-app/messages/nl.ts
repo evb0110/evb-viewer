@@ -3016,6 +3016,9 @@ export default {
         scopeSelected: "Geselecteerde pagina's ({count})",
         apply: 'Bijsnijden toepassen',
         removeCrop: 'Bijsnijden verwijderen',
+        mirrorMargins: 'Linker- en rechtermarge spiegelen op even en oneven pagina’s',
+        previewEven: 'Even',
+        previewOdd: 'Oneven',
     },
     equalizeSizes: {
         dialogTitle: 'Pagina’s dezelfde grootte geven',
