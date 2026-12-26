@@ -3659,3 +3659,28 @@ fn a_noted_name_that_another_file_took_is_not_told() {
         assert_eq!(noted.iter().map(|it| &it.kept).collect::<Vec<_>>(), [&kept]);
     }
 }
+
+/// A full disk of the store costs the message at most, never the Save.
+#[test]
+fn a_note_that_cannot_be_written_stops_no_save() {
+    let (fixture, profile, _) = telling("owed-note-full");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    foreign::change_at("s4-checked", &book);
+    hooks::on("s4-replaced", || {
+        hooks::on("commit", || Err(io::Error::other(drill::Forced)));
+        Ok(())
+    });
+    let SaveResult::Saved {
+        kept_original: Some(kept),
+        acknowledgment_error: None,
+        ..
+    } = save(&mut doc)
+    else {
+        panic!("the Save did not end");
+    };
+    hooks::clear();
+    assert!(kept.is_file() && !doc.state().dirty && !doc.snapshot().owes_notes());
+    assert!(kept_notices::find(&profile, &book).is_empty());
+}
