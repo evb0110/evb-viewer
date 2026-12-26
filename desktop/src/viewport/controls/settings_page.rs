@@ -2072,8 +2072,8 @@ impl Viewer {
             }
 
             let palette = crate::ui::contrast::palette(active.dark);
-            let primary_fg: gpui::Hsla = gpui::rgb(palette.primary_fg).into();
-            let primary_hover: gpui::Hsla = gpui::rgb(palette.primary_hover).into();
+            let primary_fg: gpui::Hsla = gpui::rgba(palette.primary_fg).into();
+            let primary_hover: gpui::Hsla = gpui::rgba(palette.primary_hover).into();
             let action_btn = |id: &'static str,
                               label: String,
                               primary: bool,

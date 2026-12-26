@@ -12,7 +12,7 @@ use super::{
     workspace::Workspace,
 };
 use serde_json::json;
-use std::{io, path::Path, sync::Arc};
+use std::{io, path::Path, sync::Arc, time::Duration};
 
 pub const PACKAGED_PORT: u16 = 38671;
 pub const DEVELOPMENT_PORT: u16 = 38672;
@@ -156,11 +156,14 @@ impl Running {
 }
 
 /// The external server: `EVB_MCP_TOKEN` when set, else the profile's token. It serves until `access`
-/// is cancelled.
+/// is cancelled. When `rebind_retry` is non-zero, `AddrInUse` on a fixed port is retried for up to
+/// that duration so an immediate reopen after closing the same port outlives a spawning child's
+/// inherited socket.
 pub fn start_external(
     access: &Cancel,
     profile: &Path,
     port: u16,
+    rebind_retry: Duration,
     configured_token: Option<String>,
     workspace: Arc<dyn Workspace>,
 ) -> io::Result<Running> {
@@ -171,13 +174,14 @@ pub fn start_external(
     let identity = identity(port, false, Some(profile));
     let served = identity.clone();
     let bearer = token.clone();
-    let server = http::Server::bind_until(access.clone(), port, move |port| {
-        Arc::new(McpHandler {
-            identity: Identity { port, ..served },
-            workspace,
-            auth: Auth::Bearer(bearer),
-        })
-    })?;
+    let server =
+        http::Server::bind_until_retrying(access.clone(), port, rebind_retry, move |port| {
+            Arc::new(McpHandler {
+                identity: Identity { port, ..served },
+                workspace,
+                auth: Auth::Bearer(bearer),
+            })
+        })?;
     Ok(Running { server })
 }
 
@@ -246,7 +250,15 @@ mod tests {
         let profile = tempfile::tempdir().unwrap();
         let fake = Arc::new(Fake::new(vec![tab("tab-a", "a.pdf", "r1")]));
         let access = Cancel::default();
-        let running = start_external(&access, profile.path(), 0, None, fake.clone()).unwrap();
+        let running = start_external(
+            &access,
+            profile.path(),
+            0,
+            Duration::ZERO,
+            None,
+            fake.clone(),
+        )
+        .unwrap();
         let port = running.server.port();
         let token = token::ensure(profile.path()).unwrap();
         assert_eq!(rpc(port, "wrong", "ping", json!({})).0, 401);
@@ -289,7 +301,15 @@ mod tests {
         running.server.stop();
         assert!(!http::serves_http(port));
         // Disabled then enabled again: same token, served again.
-        let running = start_external(&Cancel::default(), profile.path(), 0, None, fake).unwrap();
+        let running = start_external(
+            &Cancel::default(),
+            profile.path(),
+            0,
+            Duration::ZERO,
+            None,
+            fake,
+        )
+        .unwrap();
         assert_eq!(rpc(running.server.port(), &token, "ping", json!({})).0, 200);
     }
 
