@@ -79,7 +79,7 @@ pub(super) fn apply(
 /// Never rearrange an existing home. For a new one, configuration and
 /// sessions are shared where links are supported, but sign-in stays private.
 fn ensure_shadow(base: &Path, shadow: &Path) -> Result<(), Blocked> {
-    if base == shadow || crate::store::fsio::same_file(base, shadow) {
+    if base == shadow || crate::store::fsio::leads_to_one_file(base, shadow) {
         return Err(Blocked::Refused("dialogs.agentAssistant.shadowSameAsBase"));
     }
     match fs::symlink_metadata(shadow) {

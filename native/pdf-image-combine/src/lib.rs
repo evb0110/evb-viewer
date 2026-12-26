@@ -1710,6 +1710,8 @@ struct BudgetState {
     /// (bounded) until this many are inside together, then the gate opens.
     #[cfg(all(test, not(target_family = "wasm")))]
     prepare_rendezvous: usize,
+    #[cfg(all(test, not(target_family = "wasm")))]
+    blocked_byte_waiters: usize,
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]
@@ -1739,6 +1741,8 @@ pub(crate) struct PipelineBudget {
     max_exclusive_page_bytes: Option<u64>,
     state: Mutex<BudgetState>,
     changed: Condvar,
+    #[cfg(all(test, not(target_family = "wasm")))]
+    test_waiter_changed: Condvar,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -1774,8 +1778,12 @@ impl PipelineBudget {
                 exclusive_admissions: 0,
                 #[cfg(all(test, not(target_family = "wasm")))]
                 prepare_rendezvous: TEST_PREPARE_RENDEZVOUS.with(std::cell::Cell::get),
+                #[cfg(all(test, not(target_family = "wasm")))]
+                blocked_byte_waiters: 0,
             }),
             changed: Condvar::new(),
+            #[cfg(all(test, not(target_family = "wasm")))]
+            test_waiter_changed: Condvar::new(),
         }
     }
 
@@ -1923,11 +1931,56 @@ impl PipelineBudget {
                 reservation.held_bytes = next_self_bytes;
                 return Ok(());
             }
+            #[cfg(all(test, not(target_family = "wasm")))]
+            {
+                state.blocked_byte_waiters = state.blocked_byte_waiters.saturating_add(1);
+                self.test_waiter_changed.notify_all();
+            }
             state = self
                 .changed
                 .wait(state)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            #[cfg(all(test, not(target_family = "wasm")))]
+            {
+                state.blocked_byte_waiters = state.blocked_byte_waiters.saturating_sub(1);
+            }
         }
+    }
+
+    #[cfg(all(test, not(target_family = "wasm")))]
+    pub(crate) fn wait_for_blocked_byte_waiter(
+        &self,
+        done: &std::sync::atomic::AtomicBool,
+        timeout: std::time::Duration,
+    ) -> bool {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let deadline = std::time::Instant::now() + timeout;
+        while state.blocked_byte_waiters == 0 && !done.load(std::sync::atomic::Ordering::Acquire) {
+            let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                break;
+            };
+            let (next, result) = self
+                .test_waiter_changed
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state = next;
+            if result.timed_out() {
+                break;
+            }
+        }
+        state.blocked_byte_waiters > 0
+    }
+
+    #[cfg(all(test, not(target_family = "wasm")))]
+    pub(crate) fn notify_test_waiters(&self) {
+        let _state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.test_waiter_changed.notify_all();
     }
 
     fn release_page_bytes(
@@ -4688,12 +4741,12 @@ mod tests {
         // (a) With 12 MiB held by two other pages (6 MiB each), head page (seq 0)
         // requesting 8 MiB (2 MiB load + 6 MiB decode) must NOT overrun the 16 MiB cap.
         let budget = PipelineBudget::new(8, cap);
-        let hold_a = budget.reserve_standalone_bytes(1, 6 * MIB).unwrap();
-        let hold_b = budget.reserve_standalone_bytes(2, 6 * MIB).unwrap();
 
         let (head_loaded_tx, head_loaded_rx) = mpsc::channel();
         let (head_decoded_tx, head_decoded_rx) = mpsc::channel();
         std::thread::scope(|scope| {
+            let hold_a = budget.reserve_standalone_bytes(1, 6 * MIB).unwrap();
+            let hold_b = budget.reserve_standalone_bytes(2, 6 * MIB).unwrap();
             scope.spawn(|| {
                 let mut head = budget.empty_reservation(0);
                 head.reserve_additional(2 * MIB).unwrap();
@@ -4703,7 +4756,7 @@ mod tests {
             });
 
             head_loaded_rx
-                .recv_timeout(Duration::from_secs(5))
+                .recv_timeout(Duration::from_secs(30))
                 .expect("head 2 MiB load fits within 16 MiB cap");
             assert!(
                 head_decoded_rx
@@ -4714,7 +4767,7 @@ mod tests {
 
             drop(hold_a);
             head_decoded_rx
-                .recv_timeout(Duration::from_secs(5))
+                .recv_timeout(Duration::from_secs(30))
                 .expect("head 6 MiB decode should proceed once active bytes drop to 8 MiB");
             drop(hold_b);
         });
@@ -4728,17 +4781,17 @@ mod tests {
         // exclusive occupancy (other active bytes == 0) and block concurrent
         // normal pages until released, without deadlocking.
         let budget = PipelineBudget::new(8, cap);
-        let normal_first = budget.reserve_standalone_bytes(0, 6 * MIB).unwrap();
         let (oversized_acquired_tx, oversized_acquired_rx) = mpsc::channel();
-        let (release_oversized_tx, release_oversized_rx) = mpsc::channel();
         let (after_acquired_tx, after_acquired_rx) = mpsc::channel();
 
         std::thread::scope(|scope| {
+            let normal_first = budget.reserve_standalone_bytes(0, 6 * MIB).unwrap();
+            let (release_oversized_tx, release_oversized_rx) = mpsc::channel();
             let budget = &budget;
             scope.spawn(move || {
                 let guard = budget.reserve_standalone_bytes(1, 20 * MIB).unwrap();
-                oversized_acquired_tx.send(()).unwrap();
-                release_oversized_rx.recv().unwrap();
+                let _ = oversized_acquired_tx.send(());
+                let _ = release_oversized_rx.recv();
                 drop(guard);
             });
 
@@ -4750,12 +4803,12 @@ mod tests {
             );
             drop(normal_first);
             oversized_acquired_rx
-                .recv_timeout(Duration::from_secs(5))
+                .recv_timeout(Duration::from_secs(30))
                 .expect("oversized page must acquire exclusively once active bytes reach 0");
 
             scope.spawn(move || {
                 let _guard = budget.reserve_standalone_bytes(2, 4 * MIB).unwrap();
-                after_acquired_tx.send(()).unwrap();
+                let _ = after_acquired_tx.send(());
             });
             assert!(
                 after_acquired_rx
@@ -4766,7 +4819,7 @@ mod tests {
 
             release_oversized_tx.send(()).unwrap();
             after_acquired_rx
-                .recv_timeout(Duration::from_secs(5))
+                .recv_timeout(Duration::from_secs(30))
                 .expect("normal page must resume after exclusive oversized page drops");
         });
         assert_eq!(

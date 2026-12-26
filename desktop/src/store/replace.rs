@@ -362,7 +362,8 @@ pub fn recover(destination: &Path) -> io::Result<bool> {
                 }
                 assert_matches(&journal.backup, &journal.destination, content_only)?;
             }
-            let linked = require_backup && fsio::same_file(destination, &journal.backup);
+            let linked = require_backup
+                && fsio::is_proved_same_file(destination, &journal.backup).unwrap_or(false);
             if !linked {
                 let relaxed = Match {
                     allow_backup_metadata_change: true,
@@ -409,6 +410,30 @@ pub fn recover(destination: &Path) -> io::Result<bool> {
     assert_matches(destination, &journal.destination, content_only)?;
     fsio::retry_windows(|| fs::remove_file(journal_path(destination)))?;
     Ok(true)
+}
+
+/// Runs `read`, and if `path` is missing settles a present replacement journal before reading once
+/// more. A journal that cannot be settled returns an `ErrorKind::Other` error so callers treat the
+/// file as unreadable, never as missing or damaged content. Files that are not missing are
+/// untouched.
+pub fn read_recovered<T>(
+    path: &Path,
+    mut read: impl FnMut() -> io::Result<T>,
+) -> io::Result<Option<T>> {
+    match read() {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if fsio::is_missing(&error) => {
+            if !recover(path).map_err(io::Error::other)? {
+                return Ok(None);
+            }
+            match read() {
+                Ok(value) => Ok(Some(value)),
+                Err(error) if fsio::is_missing(&error) => Ok(None),
+                Err(error) => Err(error),
+            }
+        }
+        Err(error) => Err(error),
+    }
 }
 
 // ---- Replacement.
@@ -519,6 +544,8 @@ pub enum Target<'a> {
     /// A replaceable model cache keeps the staged file's usable permissions.
     Cache,
     Missing,
+    /// As `Missing`, and only on a volume that itself refuses to replace a file.
+    New,
     BackUp(&'a Path),
 }
 
@@ -594,6 +621,13 @@ pub fn atomic_replace(
         match fsio::move_to_missing(temp, destination, false) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(changed()),
             result => result?,
+        }
+        return installed(lost_rights);
+    }
+    if matches!(target, Target::New) {
+        if let Err(error) = fsio::create_from(temp, destination) {
+            log::warn!("The volume did not create the file: {error}");
+            return Err(changed());
         }
         return installed(lost_rights);
     }
@@ -719,6 +753,54 @@ fn journaled_replace(
         let _ = fs::remove_file(journal_path(destination));
     }
     Ok(())
+}
+
+/// Simulates a power cut during Electron 0.1.637's journaled Windows atomic replace
+/// (`electron/utils/atomicReplace.ts`): writes the exact v1 journal beside `destination`,
+/// then renames `destination` to its owned `.bak-<16 hex>` backup before the staged file moves in.
+#[cfg(test)]
+pub(crate) fn write_cut_01637_replace(
+    destination: &Path,
+    old_bytes: &[u8],
+    new_bytes: &[u8],
+) -> (PathBuf, PathBuf) {
+    let parent = destination.parent().expect("parent dir");
+    fs::create_dir_all(parent).unwrap();
+    let staged = parent.join(".0123456789abcdef.tmp");
+    let backup = PathBuf::from(format!(
+        "{}.bak-0123456789abcdef",
+        destination.to_string_lossy()
+    ));
+    let journal = journal_path(destination);
+    fs::write(destination, old_bytes).unwrap();
+    fs::write(&staged, new_bytes).unwrap();
+    let snapshot_of = |path: &Path, bytes: &[u8]| {
+        let stat = witness::path_stat(path).unwrap().unwrap();
+        assert!(bytes.len() as u64 <= SAMPLE_BYTES);
+        let mut hasher = Sha256::new();
+        hasher.update(format!("0:{}:", bytes.len()).as_bytes());
+        hasher.update(bytes);
+        json!({
+            "ctimeNs": stat.ctime_ns.to_string(),
+            "deviceId": stat.dev.to_string(),
+            "inode": stat.ino.to_string(),
+            "linkCount": stat.nlink.to_string(),
+            "mtimeNs": stat.mtime_ns.to_string(),
+            "sampleSha256": witness::hex(&hasher.finalize()),
+            "size": stat.size.to_string(),
+        })
+    };
+    let record = json!({
+        "version": 1,
+        "sourcePath": staged.to_string_lossy(),
+        "destinationPath": destination.to_string_lossy(),
+        "backupPath": backup.to_string_lossy(),
+        "destinationSnapshot": snapshot_of(destination, old_bytes),
+        "sourceSnapshot": snapshot_of(&staged, new_bytes),
+    });
+    fs::write(&journal, format!("{record}\n")).unwrap();
+    fs::rename(destination, &backup).unwrap();
+    (backup, journal)
 }
 
 #[cfg(all(test, unix))]

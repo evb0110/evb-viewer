@@ -79,7 +79,7 @@ impl Sketch {
         fields
     }
 
-    fn large_enough(&self) -> bool {
+    pub(super) fn large_enough(&self) -> bool {
         let (w, h) = (
             (self.end[0] - self.start[0]).abs(),
             (self.end[1] - self.start[1]).abs(),
@@ -482,8 +482,8 @@ impl Viewer {
         let Some(Tool::Shape(figure)) = self.editor.tool else {
             return false;
         };
-        let Some(doc) = &self.document else {
-            return false;
+        let Some(doc) = self.document.as_ref().filter(|_| self.can_annotate()) else {
+            return true;
         };
         if let Some((number, pdf)) = doc.text.pdf_point(position) {
             let at = marker_point(doc.pages[number - 1], pdf);

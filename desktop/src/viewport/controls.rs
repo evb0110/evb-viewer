@@ -2,7 +2,7 @@
 //! original document target, including a menu left open during a save.
 use super::{
     Opened, PilotEdit, Source, Status, Viewer, Zoom,
-    bookmarks::BookmarkIdentity,
+    bookmarks::RowTarget,
     context_menu::{BookmarkChoice, CanvasChoice},
     export::annotations::TakeOut,
     pages::Targets,
@@ -32,6 +32,7 @@ use std::path::PathBuf;
 
 #[cfg(test)]
 mod a11y_tests;
+mod agent_save;
 mod combine;
 mod crop;
 mod equalize;
@@ -46,6 +47,7 @@ mod status_bar;
 mod stop_ocr;
 mod task_manager_page;
 mod view;
+pub(crate) use agent_save::AgentSaveAnswer;
 pub(super) use stop_ocr::AfterOcr;
 
 /// Stable's Annotate dropdown, also reachable through More when the toolbar folds.
@@ -92,7 +94,7 @@ pub(super) enum Choice {
     /// A canvas point context-menu action captured at right-click / Shift+F10 time (C3).
     Canvas(CanvasChoice),
     /// An outline (bookmark) context-menu action captured at right-click / Shift+F10 time (C3).
-    Bookmark(BookmarkIdentity, BookmarkChoice),
+    Bookmark(RowTarget, BookmarkChoice),
     SelectAllPages,
     InvertPageSelection,
     /// Copy or save the annotations the list shows.
@@ -161,6 +163,8 @@ enum Panel {
     Password(protected::PasswordDialog),
     /// M18: a Save of a protected PDF writes it without the protection.
     Unprotected(protected::UnprotectedDialog),
+    /// The Assistant wants to save over the file without pages it removed.
+    AgentSave(agent_save::AgentSaveDialog),
     /// A14 (M18): Optimize PDF.
     Optimize(Box<optimize::OptimizeDialog>),
     /// Searchable "More tools" directory sheet (`CompactTaskMenu.vue`).
@@ -270,8 +274,8 @@ pub(super) struct Controls {
     update_status_focus: FocusHandle,
     /// The document whose XFA notice the reader closed: it is told once per open.
     pub(super) xfa_dismissed: Option<PathBuf>,
-    /// The notice that a form field cannot be filled in here is shown.
-    pub(super) form_notice: bool,
+    /// The open document showing the form-field notice.
+    pub(super) form_notice: Option<u64>,
     #[cfg(test)]
     pub(super) submitted_print_queue: Option<Option<String>>,
 }
@@ -325,7 +329,7 @@ impl Controls {
             recent_click: None,
             update_status_focus: cx.focus_handle(),
             xfa_dismissed: None,
-            form_notice: false,
+            form_notice: None,
             #[cfg(test)]
             submitted_print_queue: None,
         }
@@ -365,9 +369,11 @@ impl Controls {
             Panel::Crop(_) => "crop",
             Panel::Equalize(_) => "equalize",
             Panel::Output(_) => "output",
+            Panel::Unprotected(_) => "unprotected",
             Panel::Optimize(_) => "optimize",
             Panel::MoreTools(_) => "more-tools",
             Panel::ConfirmClose { .. } => "confirm-close",
+            Panel::AgentSave(_) => "assistant-save",
             Panel::StopOcr(_) => "stop-ocr",
             _ => "other",
         })
@@ -446,7 +452,6 @@ impl Controls {
     }
 
     /// The first open menu row matching `predicate`, as a click on it would choose it.
-    #[cfg(test)]
     pub(super) fn menu_choice_matching(
         &self,
         predicate: impl Fn(&Choice) -> bool,
@@ -912,6 +917,7 @@ impl Viewer {
             editable: !kept && self.editable(),
             can_annotate: !kept && self.can_annotate(),
             has_selection: document.is_some_and(|doc| doc.text.has_selection()),
+            can_step_match: self.can_step_match(cx),
             has_path: !kept && self.saved_path(cx).is_some(),
             annotation: self.editor.selected().is_some(),
             tool: self.tool_in_hand(cx).map(super::editor::Tool::action),
@@ -1059,10 +1065,19 @@ impl Viewer {
             self.dismiss(window, cx);
         }
         let changes = Changes {
+            scan: self.shared().filter(|_| !survives).and_then(|shared| {
+                let document = shared.read(cx);
+                document
+                    .scan
+                    .not_stored
+                    .map(|_| (document.key, document.scan.prefs_dirty))
+            }),
             document: self.shared().and_then(|shared| {
                 let shared = shared.read(cx);
                 let edits = shared.edits.as_ref()?;
-                (!survives && edits.dirty() && !shared.leaves_waiting())
+                // The next start brings back what was read back from the disk, still unsaved.
+                let kept = scope == Scope::UpdateRestart && shared.unsaved_work_proven();
+                (!survives && !kept && edits.dirty() && !shared.leaves_waiting())
                     .then_some((shared.key, edits.generation()))
             }),
             note: self
@@ -1085,6 +1100,7 @@ impl Viewer {
         // refused synchronously, `controls.closing` is already cleared -> `Blocked`.
         if self.is_managed_board(cx)
             && changes.document.is_some()
+            && changes.scan.is_none()
             && changes.note.is_none()
             && changes.jobs.is_empty()
         {
@@ -1137,17 +1153,17 @@ impl Viewer {
             || match &dialog.panel {
                 Panel::ConfirmClose { .. } => true,
                 Panel::Updates { .. } => update::held(cx),
-                Panel::Ocr(_) => self
-                    .shared()
-                    .is_some_and(|shared| shared.read(cx).ocr.active()),
                 Panel::Equalize(equalize) => equalize.is_running(),
                 Panel::Optimize(optimize) => optimize.working(),
                 Panel::Password(password) => password.checking,
-                Panel::ClearRecent
+                // A run goes on without its dialog, and the question of the close names it.
+                Panel::Ocr(_)
+                | Panel::ClearRecent
                 | Panel::Crop(_)
                 | Panel::Output(_)
                 | Panel::PrintConfirm { .. }
                 | Panel::Unprotected(_)
+                | Panel::AgentSave(_)
                 | Panel::StopOcr(_)
                 | Panel::MoreTools(_) => false,
             }
@@ -1241,6 +1257,8 @@ impl Viewer {
                     command,
                     update::Command::Defer
                         | update::Command::Download
+                        | update::Command::DownloadForMe
+                        | update::Command::DownloadForAdministrator
                         | update::Command::DownloadPage
                         | update::Command::Install
                 ) {
@@ -1956,6 +1974,13 @@ impl Viewer {
         self.commit_inline_editors_except(false, window, cx);
     }
 
+    /// Applies what every inline editor shows before the system ends the app, even the part of a bookmark title
+    /// an input method still composes: nobody can finish it.
+    pub(crate) fn keep_typed_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_rename(window, cx);
+        self.commit_inline_editors(window, cx);
+    }
+
     /// Whether a field that changes the document holds a value `commit_inline_editors` would apply.
     pub(super) fn has_typed_value(&self, cx: &App) -> bool {
         self.has_typed_style(cx)
@@ -2145,6 +2170,7 @@ impl Viewer {
             Panel::Output(dialog) => ("output", dialog.ids()),
             Panel::Password(_) => ("password", self.password_rows(cx)),
             Panel::Unprotected(_) => ("unprotected", self.unprotected_rows()),
+            Panel::AgentSave(_) => ("assistant-save", vec!["cancel".into(), "save".into()]),
             Panel::Optimize(_) => ("optimize", self.optimize_rows()),
             Panel::MoreTools(sheet) => ("more-tools", sheet.row_ids()),
             Panel::ConfirmClose { .. } => ("confirm-close", Vec::new()),
@@ -2425,8 +2451,8 @@ impl Viewer {
     ) {
         use Action::*;
         use Command::*;
-        let receipt = if action == Reader(SaveAs) {
-            self.editor.pending_agent_save_as.take()
+        let receipt = if matches!(action, Reader(SaveAs) | RepairAndSave) {
+            self.editor.pending_agent_save.take()
         } else {
             None
         };
@@ -2475,7 +2501,7 @@ impl Viewer {
             // The action keeps its original target. Recheck availability on
             // completion, before recording or running it.
             self.after_note(window, cx, move |viewer, window, cx| {
-                viewer.editor.pending_agent_save_as = receipt;
+                viewer.editor.pending_agent_save = receipt;
                 viewer.dispatch_on(action, source, target, pages, window, cx);
             });
             return;
@@ -2631,15 +2657,18 @@ impl Viewer {
             PasteImage => {
                 self.paste_image(cx);
             }
-            Reader(Undo | Redo) => self.history(action == Reader(Redo), cx),
+            Reader(Undo | Redo) => {
+                // The Assistant's step does not take the reader away from the page.
+                self.step_history(action == Reader(Redo), source != Origin::Agent, None, cx)
+            }
             Reader(Save) => self.keep_note_open_then(window, cx, |viewer, window, cx| {
                 viewer.save_guarded(protected::Saving::Save, window, cx);
             }),
             Reader(SaveAs) => self.keep_note_open_then(window, cx, move |viewer, window, cx| {
                 viewer.save_guarded_with_receipt(protected::Saving::SaveAs, receipt, window, cx);
             }),
-            RepairAndSave => self.keep_note_open_then(window, cx, |viewer, window, cx| {
-                viewer.save_guarded(protected::Saving::Repair, window, cx);
+            RepairAndSave => self.keep_note_open_then(window, cx, move |viewer, window, cx| {
+                viewer.save_guarded_with_receipt(protected::Saving::Repair, receipt, window, cx);
             }),
             Edit => {
                 if !focus.sidebar {
@@ -2727,13 +2756,13 @@ impl Viewer {
             RotatePagesClockwise | RotatePagesCounterclockwise => {
                 let targets = pages.unwrap_or_else(|| self.selected_page_targets());
                 if !targets.pages.is_empty() {
-                    self.rotate_pages(action == RotatePagesClockwise, targets, cx);
+                    self.rotate_pages(action == RotatePagesClockwise, targets, None, cx);
                 }
             }
             DeletePages => {
                 let targets = pages.unwrap_or_else(|| self.selected_page_targets());
                 if !targets.pages.is_empty() {
-                    self.delete_pages(targets, cx);
+                    self.delete_pages(targets, None, cx);
                 }
             }
             ExtractPages => {
@@ -2756,6 +2785,7 @@ impl Viewer {
                     self.pages().len() as u32,
                     false,
                     self.shown_generation(),
+                    None,
                     cx,
                 ),
             },
@@ -2817,7 +2847,7 @@ impl Viewer {
         cx.notify();
     }
 
-    fn activate_row(
+    pub(super) fn activate_row(
         &mut self,
         index: usize,
         delta: isize,
@@ -2841,6 +2871,7 @@ impl Viewer {
             Panel::Equalize(_) => return,
             Panel::Password(_) => return self.password_row(index, window, cx),
             Panel::Unprotected(_) => return self.unprotected_row(index, window, cx),
+            Panel::AgentSave(_) => return self.agent_save_row(index, window, cx),
             Panel::StopOcr(_) if index == 1 => return self.stop_ocr_and_go_on(window, cx),
             Panel::StopOcr(_) => return self.dismiss(window, cx),
             Panel::Optimize(_) => return self.optimize_row(index, window, cx),
@@ -2851,8 +2882,8 @@ impl Viewer {
                 changes,
             } => {
                 let current = self.next_document == *target;
-                // The question about jobs alone has nothing to save: Keep running, or Close.
-                let close = if changes.only_jobs() { 1 } else { 2 };
+                // When there is nothing to save, the second button closes the tab.
+                let close = if changes.without_save() { 1 } else { 2 };
                 if index == 1 && close != 1 && current {
                     // Save, then close: commit any open note draft first, then save before closing.
                     let (scope, changes) = (*scope, changes.clone());
@@ -2911,9 +2942,9 @@ impl Viewer {
         if let Some(dialog) = &mut self.controls.dialog {
             let len = match &dialog.panel {
                 Panel::Updates { .. } => return self.updates_key(event, window, cx),
-                Panel::ClearRecent | Panel::StopOcr(_) => 2,
+                Panel::ClearRecent | Panel::AgentSave(_) | Panel::StopOcr(_) => 2,
                 Panel::PrintConfirm { .. } => return self.print_confirm_key(event, window, cx),
-                Panel::ConfirmClose { changes, .. } if changes.only_jobs() => 2,
+                Panel::ConfirmClose { changes, .. } if changes.without_save() => 2,
                 Panel::ConfirmClose { .. } => 3,
                 Panel::Crop(_) => return self.crop_key(event, window, cx),
                 Panel::Equalize(_) => {
@@ -2945,7 +2976,7 @@ impl Viewer {
                 }
                 Panel::Output(_) => return self.output_key(event, window, cx),
                 Panel::Password(_) => return self.password_key(event, window, cx),
-                Panel::Unprotected(_) => 4,
+                Panel::Unprotected(notice) => notice.len(),
                 Panel::Optimize(_) => return self.optimize_key(event, window, cx),
                 Panel::MoreTools(_) => return self.more_tools_key(event, window, cx),
                 Panel::Ocr(_) => unreachable!("handled above"),
@@ -3224,6 +3255,18 @@ fn menu_rows(
                                     "⌘M"
                                 } else {
                                     "Ctrl+M"
+                                }
+                            } else if action.as_any().is::<shell::commands::Guide>()
+                                && !cfg!(target_os = "macos")
+                            {
+                                "F1"
+                            } else if action.as_any().is::<crate::field::NextMatch>() {
+                                "F3"
+                            } else if action.as_any().is::<crate::field::PreviousMatch>() {
+                                if cfg!(target_os = "macos") {
+                                    "⇧F3"
+                                } else {
+                                    "Shift+F3"
                                 }
                             } else {
                                 ""

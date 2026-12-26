@@ -383,6 +383,7 @@ import {
     useScanCleanupSettingsWidth,
 } from '@app/modules/scan-cleanup/composables/useScanCleanupPanelWidths';
 import { useScanCleanupWorkspaceSession } from '@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession';
+import { scanCleanupReadingOrderApplies } from '@app/modules/scan-cleanup/runtime/scanCleanupReadingOrderApplies';
 import {
     resolveScanCleanupPageFindingEvidence,
     resolveScanCleanupSizeReviewJump,
@@ -591,7 +592,6 @@ const {
     cancelRequested: detectionCancelRequested,
     confidenceByPage: detectedLayoutConfidenceByPage,
     detectAllPages,
-    detectionResultStoreId,
     error: detectionError,
     errorCode: detectionErrorCode,
     layoutDetectionComplete,
@@ -962,32 +962,13 @@ const hasDocumentOverrides = computed(
     () => Object.keys(settings.pageOverrides).length > 0 || !isDefaultScanCleanupPageOverride(allScopeDefaultOverride.value),
 );
 const hasPageTabOverrides = computed(() => pageTabPageNumbers.value.some((page) => settings.pageOverrides[String(page)] !== undefined));
-// Reading order only decides which half of a cut page comes first, so it shows
-// once a page is, or may be, cut into two: by the layout settings, a manual
-// cutter, or detection. A large document's detection keeps only a bounded
-// window of verdicts, so pages it has not reported may be spreads when they
-// inherit Auto or were set back to Auto on their own.
-const showReadingOrder = computed(() => {
-    if (settings.layoutMode === 'force-two-page' || settings.pageOverrideDefaults?.layoutOverride === 'spread') {
-        return true;
-    }
-    if (Object.values(settings.pageOverrides).some((override) => override.layoutOverride === 'spread' || override.manualSplit !== null)) {
-        return true;
-    }
-    const layoutByPage = authoritativeLayoutByPage.value;
-    for (const classification of layoutByPage.values()) {
-        if (classification === 'two-page-spread') {
-            return true;
-        }
-    }
-    if (settings.layoutMode !== 'auto' || detectionResultStoreId.value === null || layoutByPage.size >= previewTotalPages.value) {
-        return false;
-    }
-    return (
-        (settings.pageOverrideDefaults?.layoutOverride ?? 'auto') === 'auto' ||
-        existingOverridePages().some((page) => !layoutByPage.has(page) && settings.pageOverrides[String(page)]?.layoutOverride === 'auto')
-    );
-});
+const showReadingOrder = computed(() =>
+    scanCleanupReadingOrderApplies(settings, {
+        layoutByPage: authoritativeLayoutByPage.value,
+        settled: detectionTerminalStatus.value !== null,
+        totalPages: previewTotalPages.value,
+    }),
+);
 const scopeLayoutItems = computed(() =>
     documentTab.value
         ? layoutItems.value

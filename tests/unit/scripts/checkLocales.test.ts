@@ -8,6 +8,7 @@ import nl from '@i18n-app/messages/nl';
 import pt from '@i18n-app/messages/pt';
 import ptBr from '@i18n-app/messages/ptBr';
 import ru from '@i18n-app/messages/ru';
+import { isPluralMessage } from '@i18n-core';
 import { checkDesktopLocaleSource } from '@scripts/checkDesktopLocales';
 import { checkLocaleParity, checkNoEnglishSchemaFallbackImport } from '@scripts/checkLocales';
 
@@ -53,6 +54,77 @@ describe('locale parity checker', () => {
         expect(
             checkNoEnglishSchemaFallbackImport('landing', 'de.ts', "import en from './en';\nexport default {section: en.section};"),
         ).toEqual(['landing locale file "de.ts" imports the English schema as a fallback; define its keys explicitly']);
+    });
+
+    it('uses each shipped non-English locale’s own quotes and apostrophes consistently', () => {
+        function collectStrings(node: unknown, prefix = ''): Array<[string, string]> {
+            if (typeof node === 'string') {
+                return [[prefix, node]];
+            }
+            if (isPluralMessage(node)) {
+                return Object.entries(node.forms).map(([form, text]) => [`${prefix}[${form}]`, text]);
+            }
+            if (node && typeof node === 'object') {
+                return Object.entries(node).flatMap(([key, value]) => collectStrings(value, prefix ? `${prefix}.${key}` : key));
+            }
+            return [];
+        }
+
+        const proseExemptions = new Set(['searchResults.enterSearchHint', 'print.fileNamePages', 'print.fileNamePageSelection']);
+        const disallowedByLocale: ReadonlyArray<readonly [string, Record<string, unknown>, RegExp]> = [
+            ['de', de, /["'«»”]/u],
+            ['es', es, /["'„“”]/u],
+            ['fr', fr, /["'„“”]/u],
+            ['it', itMessages, /["'„“”]/u],
+            ['nl', nl, /["'«»„“”]/u],
+            ['pt', pt, /["'„“”]/u],
+            ['pt-BR', ptBr, /["'«»„]/u],
+            ['ru', ru, /["'„“”]/u],
+        ];
+
+        const violations = disallowedByLocale.flatMap(([locale, messages, pattern]) =>
+            collectStrings(messages)
+                .filter(([key, value]) => !proseExemptions.has(key) && pattern.test(value))
+                .map(([key, value]) => `${locale}.${key}: ${value}`),
+        );
+        expect(violations).toEqual([]);
+    });
+
+    it('keeps curly quotes and apostrophes out of generated file name templates in every language', () => {
+        const curlyPunctuation = /[‘’“”„«»]/u;
+        const violations = Object.entries({ de, en, es, fr, it: itMessages, nl, pt, ptBr, ru }).flatMap(([locale, messages]) => {
+            const templates: ReadonlyArray<readonly [string, string]> = [
+                ['print.fileNamePage', messages.print.fileNamePage],
+                ['print.fileNamePages', messages.print.fileNamePages],
+                ['print.fileNamePageSelection', messages.print.fileNamePageSelection],
+                ['menu.logFileName', messages.menu.logFileName],
+            ];
+            return templates.filter(([, value]) => curlyPunctuation.test(value)).map(([key, value]) => `${locale}.${key}: ${value}`);
+        });
+        expect(violations).toEqual([]);
+    });
+
+    it('keeps only non-redundant Portuguese plural zero forms that differ from other', () => {
+        function collectRedundantZero(node: unknown, prefix = ''): string[] {
+            if (isPluralMessage(node)) {
+                return node.forms.zero !== undefined && node.forms.zero === node.forms.other ? [prefix] : [];
+            }
+            if (node && typeof node === 'object') {
+                return Object.entries(node).flatMap(([key, value]) => collectRedundantZero(value, prefix ? `${prefix}.${key}` : key));
+            }
+            return [];
+        }
+
+        expect(collectRedundantZero(pt)).toEqual([]);
+        expect(collectRedundantZero(ptBr)).toEqual([]);
+    });
+
+    it('keeps status-bar save labels distinct and within the compact slot budget across locales', () => {
+        for (const [locale, messages] of Object.entries({ de, en, es, fr, it: itMessages, nl, pt, ptBr, ru })) {
+            expect(messages.status.savingChanges, `${locale}.status.savingChanges`).not.toBe(messages.status.saveChanges);
+            expect(messages.status.saveFailed.length, `${locale}.status.saveFailed`).toBeLessThanOrEqual(29);
+            expect(messages.status.savingChanges.length, `${locale}.status.savingChanges`).toBeLessThanOrEqual(29);
+        }
     });
 });
 

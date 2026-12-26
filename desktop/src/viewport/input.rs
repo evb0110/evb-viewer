@@ -18,6 +18,7 @@ pub(super) struct PointHit {
 impl Viewer {
     pub(super) fn cancel_pointer(&mut self, cx: &mut Context<Self>) {
         self.release_held_picture(cx);
+        self.form_press = None;
         self.cancel_capture(cx);
         self.cancel_annotation();
         self.editor.pen_hover = None;
@@ -202,6 +203,7 @@ impl Viewer {
                     }
                     viewer.drag = None;
                 }
+                viewer.form_press = None;
                 viewer.take_in_hand(source, cx);
                 if matches!(source, Pointer::Pen | Pointer::Eraser)
                     && viewer
@@ -297,6 +299,13 @@ impl Viewer {
                 if !viewer.hand && viewer.consume_held_page_press(event, window, cx) {
                     return;
                 }
+                // The text of the page can be selected and copied while a note stays open.
+                if !modifier && viewer.text_beside_note(event.position) {
+                    window.focus(&viewer.focus, cx);
+                    viewer.press_text(event, cx);
+                    cx.notify();
+                    return;
+                }
                 if (tool.is_some() || viewer.editor.composing())
                     && viewer.note_pointer(event.position, event.modifiers.shift, window, cx)
                 {
@@ -313,14 +322,22 @@ impl Viewer {
                         .and_then(|doc| doc.note_entity_at(event.position))
                         .is_some();
                 let placing = viewer.editor.image.is_some();
-                viewer.form_press = tool.is_none()
-                    && !placing
-                    && !viewer.area_armed
-                    && !modifier
-                    && viewer.document.as_ref().is_some_and(|doc| {
-                        doc.text.form_field_at(event.position)
+                let form_press = viewer
+                    .document
+                    .as_ref()
+                    .filter(|doc| {
+                        tool.is_none()
+                            && !placing
+                            && !viewer.area_armed
+                            && !modifier
+                            && !event.modifiers.shift
+                            && doc.text.form_field_at(event.position)
                             && doc.text.target_at(event.position).is_none()
-                    });
+                            && doc
+                                .entity_at_with_selection(event.position, &viewer.editor.selected)
+                                .is_none()
+                    })
+                    .map(|doc| (doc.id, event.position));
                 // The wheel's zoom modifier drags out an area (#2510).
                 if !viewer.area_armed
                     && (placing || (!draw && !viewer.hand))
@@ -346,6 +363,7 @@ impl Viewer {
                 {
                     viewer.input("annotation-carry", json!({}));
                 } else if viewer.hand {
+                    viewer.form_press = form_press;
                     viewer.dismiss_note_tooltip(cx);
                     viewer.wheel.fence();
                     viewer.input("pan-start", json!({}));
@@ -360,6 +378,7 @@ impl Viewer {
                 {
                     viewer.input("annotation-carry", json!({}));
                 } else {
+                    viewer.form_press = form_press;
                     viewer.press_text(event, cx);
                 }
                 cx.notify();
@@ -480,6 +499,19 @@ impl Viewer {
                 .on_mouse_up_out(button, cx.listener(Self::end_selection));
         }
         area
+    }
+
+    /// Whether a press here is on page text, with a note open and nothing else to do.
+    fn text_beside_note(&self, position: Point<Pixels>) -> bool {
+        self.editor.composing_sticky_note()
+            && self.editor.tool.is_none()
+            && !self.editor.busy()
+            && !self.hand
+            && !self.area_armed
+            && self.document.as_ref().is_some_and(|doc| {
+                doc.note_entity_at(position).is_none()
+                    && doc.text.cursor(position) == gpui::CursorStyle::IBeam
+            })
     }
 
     fn press_text(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
@@ -709,7 +741,7 @@ mod pointer_tests {
                 cx.run_until_parked();
                 cx.simulate_click(on_field, Modifiers::none());
                 cx.run_until_parked();
-                cx.read(|cx| view.read(cx).controls.form_notice)
+                cx.read(|cx| view.read(cx).controls.form_notice.is_some())
             };
             let field = |kind: &str, more: serde_json::Value| {
                 let mut field = json!({"subtype":"Widget","id":"f","rect":[100,680,150,720],
@@ -735,11 +767,13 @@ mod pointer_tests {
             view.update_in(cx, |viewer, _, cx| viewer.arm(Tool::Highlight, cx));
 
             assert!(click(field("Tx", json!({})), cx), "hand: {hand}");
-            let id = "viewer-form-tab";
+            let id = view.read_with(cx, |viewer, _| {
+                format!("viewer-form-tab-{}", viewer.document.as_ref().unwrap().id)
+            });
             let shown = |cx: &mut VisualTestContext| {
                 cx.update(|_, cx| {
                     let items = view.read(cx).collect_toasts("tab", &view, cx);
-                    items.into_iter().find(|item| item.id == id)
+                    items.into_iter().find(|item| item.id == id.as_str())
                 })
             };
             let notice = shown(cx).expect("the notice");
@@ -752,6 +786,9 @@ mod pointer_tests {
                 assert_eq!(viewer.editor.tool, Some(Tool::Text));
                 viewer.arm(Tool::Text, cx);
             });
+            // A delayed activation of the dismissed notice cannot arm a tool again.
+            cx.update(|window, cx| action(window, cx));
+            assert!(view.read_with(cx, |viewer, _| viewer.editor.tool.is_none()));
             assert!(!click(field("Ch", json!({})), cx), "once per document");
             let _ = std::fs::remove_dir_all(dir);
         }
@@ -929,6 +966,33 @@ mod pointer_tests {
     }
 
     #[gpui::test]
+    fn an_assistant_shape_that_no_save_can_write_is_refused(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("agent-shape", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                let mut create = |v: &mut Viewer, input: serde_json::Value| {
+                    let id = "annotation.create_shape";
+                    v.agent_action(id, input.as_object().unwrap(), false, window, cx)
+                };
+                // Points instead of fractions of the page: both corners end at the page corner.
+                let points =
+                    json!({"shape": "rectangle", "x": 100, "y": 200, "width": 50, "height": 20});
+                assert!(create(v, points).is_err());
+                assert_eq!(v.edit_snapshot().unwrap().1.live().count(), 0);
+
+                let strong = json!({"shape": "rectangle", "x": 0.1, "y": 0.2, "width": 0.3,
+                    "height": 0.2, "opacity": 50, "strokeWidth": -1});
+                assert!(create(v, strong).is_ok());
+                let edits = v.edit_snapshot().unwrap().1;
+                let shape = edits.live().next().unwrap();
+                assert_eq!(shape.fields["opacity"], 1.0);
+                assert!(shape.fields["strokeWidth"].as_f64().unwrap() > 0.);
+            })
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn annotation_parity_annotations_command_opens_and_checks_the_actual_sidebar_tab(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -946,6 +1010,45 @@ mod pointer_tests {
                 v.toggle_sidebar(window, cx);
                 assert!(!Edit.state(v.focus_state(window, cx)).selected);
             })
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn page_text_is_selected_and_copied_while_a_note_stays_open(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("text-beside-note", cx);
+        let [start, end] = mount(&view, cx, false);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.editor.tool = Some(crate::viewport::editor::Tool::Note);
+                // Away from the text, near the lower right corner of the page.
+                let area = viewer.page_hitbox.as_ref().unwrap().bounds;
+                let at = area.bottom_right() - point(px(60.), px(60.));
+                assert!(viewer.note_pointer(at, false, window, cx));
+                viewer.editor.tool = None;
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Draft");
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        // The keys of the page must not reach the open note.
+        cx.simulate_keystrokes("delete");
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.document.as_ref().unwrap().text.has_selection());
+                assert!(viewer.focus.is_focused(window));
+                assert_eq!(viewer.editor.note_draft(cx).unwrap().text, "Draft");
+                viewer.platform(crate::shell::commands::Action::Copy, window, cx);
+                assert_eq!(viewer.editor.note_draft(cx).unwrap().text, "Draft");
+            })
+        });
+        // Escape goes back to the note first, and only then closes it.
+        cx.simulate_keystrokes("escape");
+        cx.simulate_input("ed");
+        cx.read(|cx| {
+            assert_eq!(view.read(cx).editor.note_draft(cx).unwrap().text, "Drafted");
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -989,6 +1092,51 @@ mod pointer_tests {
                 assert!(viewer.edit_selected(window, cx));
                 assert_eq!(viewer.editor.note_draft(cx).unwrap().id(), note.id());
             })
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_menu_on_a_highlight_inside_selected_text_copies_the_selection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::commands::Action;
+        use crate::viewport::context_menu::CanvasChoice;
+        use crate::viewport::controls::Choice;
+        let (dir, view, cx) = editable_tab("selection-over-highlight", cx);
+        let [start, end] = mount(&view, cx, false);
+        cx.run_until_parked();
+        let drag = |cx: &mut gpui::VisualTestContext| {
+            cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        };
+        drag(cx);
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.run_canvas_choice(CanvasChoice::MarkupSelection(Action::Highlight), window, cx);
+            assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 1);
+        });
+        cx.run_until_parked();
+        drag(cx);
+        view.update_in(cx, |viewer, window, cx| {
+            // A drag that begins beside the highlight leaves it unselected.
+            viewer.editor.select(None);
+            let selected = viewer.selected_text_for_test();
+            assert!(!selected.is_empty());
+            // The middle of the word: its edge is a matter of rounding.
+            let inside = point((start.x + end.x) * 0.5, start.y);
+            viewer.canvas_context_menu(inside, window, cx);
+            assert_eq!(viewer.editor.selected.len(), 1);
+            let copy = viewer
+                .controls
+                .menu_choice_matching(
+                    |choice| matches!(choice, Choice::Canvas(CanvasChoice::CopySelection)),
+                    cx,
+                )
+                .expect("the selection's own Copy");
+            viewer.chosen(copy, window, cx);
+            let copied = cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(copied, Some(selected));
         });
         let _ = std::fs::remove_dir_all(dir);
     }

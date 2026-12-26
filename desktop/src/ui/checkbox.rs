@@ -287,7 +287,6 @@ impl RenderOnce for Checkbox {
             .or_else(|| self.label.clone())
             .unwrap_or_default();
         let on_click = self.on_change.clone();
-        let on_key = self.on_change.clone();
         let click_focus = handle.clone();
         let is_card = self.variant == CheckboxVariant::Card;
         let card_hover_bg = Hsla::from(rgba(palette.bg_elevated)).opacity(0.5);
@@ -353,15 +352,13 @@ impl RenderOnce for Checkbox {
                     handler(state.next_checked(), window, cx);
                 }
             })
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            .on_key_down(move |event: &KeyDownEvent, _, cx| {
                 if disabled {
                     return;
                 }
+                // GPUI makes the click itself when the key is released.
                 if event.keystroke.key.as_str() == "space" {
                     cx.stop_propagation();
-                    if let Some(handler) = &on_key {
-                        handler(state.next_checked(), window, cx);
-                    }
                 }
             })
             .child(
@@ -483,7 +480,7 @@ mod tests {
         assert_eq!(cx.debug_bounds("cb-card").unwrap(), card_before);
 
         // Space toggles the focused checkbox to unchecked without shifting layout.
-        cx.simulate_keystrokes("space");
+        crate::ui::switch::tests::activate_key(&mut cx, "space");
         cx.run_until_parked();
         assert_eq!(
             view.read_with(&cx, |h, _| h.state),
