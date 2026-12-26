@@ -272,6 +272,11 @@ impl Document {
         self.reader.catalog.as_ref()?.xfa_form
     }
 
+    pub(in crate::viewport) fn document_extras(&self) -> Option<(bool, bool)> {
+        let catalog = self.reader.catalog.as_ref()?;
+        (!catalog.extras_unknown).then_some((catalog.has_attachments, catalog.has_metadata))
+    }
+
     fn appearance_on(&self, page: u32) -> u64 {
         self.changed_pages
             .get(&page)

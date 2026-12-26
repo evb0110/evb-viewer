@@ -62,15 +62,46 @@ pub(crate) fn validate_browser_page_numbers(
     Ok(page_set)
 }
 
+/// Options controlling whether document-wide extras stay in an extracted PDF (#3578).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ExtractOptions {
+    pub(crate) include_attachments: bool,
+    pub(crate) include_metadata: bool,
+}
+
+impl Default for ExtractOptions {
+    fn default() -> Self {
+        Self {
+            include_attachments: true,
+            include_metadata: true,
+        }
+    }
+}
+
 /// What a page-structure edit does; its first input is the document edited.
 #[derive(Clone, Copy)]
 pub(crate) enum PageStructureEdit<'a> {
     Delete(&'a [u32]),
     DeleteAndPruneBookmarks(&'a [u32]),
-    Extract(&'a [u32]),
+    Extract {
+        pages: &'a [u32],
+        options: ExtractOptions,
+    },
     Reorder(&'a [u32]),
-    Insert { after_page: u32 },
+    Insert {
+        after_page: u32,
+    },
     Merge,
+}
+
+#[cfg(test)]
+impl<'a> PageStructureEdit<'a> {
+    pub(crate) fn extract(pages: &'a [u32]) -> Self {
+        Self::Extract {
+            pages,
+            options: ExtractOptions::default(),
+        }
+    }
 }
 
 /// A page-structure output before it is written: its objects, and for each
@@ -338,7 +369,7 @@ pub(crate) fn edit_page_structure<S: ByteSource>(
                 .collect::<Vec<_>>();
             page_subset(raw_sources, docs, page_lists, &kept, edit)?
         }
-        PageStructureEdit::Extract(pages) | PageStructureEdit::Reorder(pages) => {
+        PageStructureEdit::Extract { pages, .. } | PageStructureEdit::Reorder(pages) => {
             let reorder = matches!(edit, PageStructureEdit::Reorder(_));
             let label = if reorder {
                 "reorderPages"
@@ -655,7 +686,11 @@ fn page_subset<S: ByteSource>(
         "Type" => "Catalog",
         "Pages" => pages_id,
     };
-    preserve_single_source_document_metadata(&mut clone_context, 0, &mut catalog)?;
+    let extract_options = match edit {
+        PageStructureEdit::Extract { options, .. } => options,
+        _ => ExtractOptions::default(),
+    };
+    preserve_single_source_document_metadata(&mut clone_context, 0, &mut catalog, extract_options)?;
 
     // Build contributing sources in deterministic source order.
     let mut contributing_indices = Vec::new();
@@ -877,6 +912,60 @@ fn page_subset<S: ByteSource>(
         matches!(edit, PageStructureEdit::Insert { .. }),
     )?;
     clone_context.target.prune_objects();
+    if extract_options != ExtractOptions::default() {
+        // Removing the catalog edge is insufficient when a retained page,
+        // annotation or another catalog entry owns the same stream. Check
+        // source identities after pruning and before writing any output.
+        let source = sources[0];
+        let catalog = source.catalog()?;
+        let mut pending = Vec::new();
+        if !extract_options.include_metadata {
+            for value in [catalog.get(b"Metadata"), source.trailer.get(b"Info")]
+                .into_iter()
+                .flatten()
+            {
+                collect_object_references(value, &mut pending);
+            }
+        }
+        if !extract_options.include_attachments {
+            for value in [catalog.get(b"AF"), catalog.get(b"Collection")]
+                .into_iter()
+                .flatten()
+            {
+                collect_object_references(value, &mut pending);
+            }
+            if let Ok(names) = catalog.get(b"Names") {
+                let names = source.resolved(names)?;
+                if !names.is_null() {
+                    if let Ok(files) = names.as_dict()?.get(b"EmbeddedFiles") {
+                        collect_object_references(files, &mut pending);
+                    }
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if clone_context
+                .object_map
+                .get(&(0, id))
+                .is_some_and(|copy| clone_context.target.objects.contains_key(copy))
+            {
+                return Err(
+                    "Cannot omit shared PDF data: a retained page or document item still uses it"
+                        .into(),
+                );
+            }
+            let object = source
+                .objects
+                .get(&id)
+                .ok_or("Cannot verify omitted PDF data")?;
+            // For streams this visits only the dictionary, including /Params.
+            collect_object_references(object, &mut pending);
+        }
+    }
     let mut origins = clone_context
         .object_map
         .into_iter()
@@ -901,6 +990,7 @@ pub(crate) fn preserve_single_source_document_metadata(
     clone_context: &mut PageCloneContext,
     source_index: usize,
     catalog: &mut Dictionary,
+    options: ExtractOptions,
 ) -> Result<()> {
     let source_document = clone_context.source(source_index)?;
     let source_catalog = source_document.catalog()?.clone();
@@ -918,6 +1008,12 @@ pub(crate) fn preserve_single_source_document_metadata(
                 | b"Dests"
                 | b"Names"
         ) {
+            continue;
+        }
+        if !options.include_metadata && key.as_slice() == b"Metadata" {
+            continue;
+        }
+        if !options.include_attachments && matches!(key.as_slice(), b"AF" | b"Collection") {
             continue;
         }
         catalog.set(
@@ -970,6 +1066,8 @@ pub(crate) fn preserve_single_source_document_metadata(
                 if !pairs.is_empty() {
                     mapped_names.set("Dests", dictionary! { "Names" => pairs });
                 }
+            } else if !options.include_attachments && key.as_slice() == b"EmbeddedFiles" {
+                continue;
             } else {
                 mapped_names.set(
                     key.clone(),
@@ -1017,22 +1115,24 @@ pub(crate) fn preserve_single_source_document_metadata(
         }
     }
 
-    let source_info = clone_context
-        .source(source_index)?
-        .trailer
-        .get(b"Info")
-        .ok()
-        .cloned();
-    match source_info {
-        Some(Object::Reference(info_id)) => {
-            let new_info_id = clone_context.clone_indirect_object(source_index, info_id)?;
-            clone_context.target.trailer.set("Info", new_info_id);
+    if options.include_metadata {
+        let source_info = clone_context
+            .source(source_index)?
+            .trailer
+            .get(b"Info")
+            .ok()
+            .cloned();
+        match source_info {
+            Some(Object::Reference(info_id)) => {
+                let new_info_id = clone_context.clone_indirect_object(source_index, info_id)?;
+                clone_context.target.trailer.set("Info", new_info_id);
+            }
+            Some(info) => {
+                let info = clone_context.clone_object_references(source_index, info)?;
+                clone_context.target.trailer.set("Info", info);
+            }
+            None => {}
         }
-        Some(info) => {
-            let info = clone_context.clone_object_references(source_index, info)?;
-            clone_context.target.trailer.set("Info", info);
-        }
-        None => {}
     }
 
     Ok(())
