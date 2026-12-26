@@ -51,7 +51,7 @@ pub use handoff::{
 };
 pub use install::{
     LaunchServices, Launcher, Outcome, Recheck, Rechecked, Recovery, Timeouts, acknowledge_launch,
-    forget, obstacle, recover,
+    forget, obstacle, recover, report_launch,
 };
 pub use journal::{Journal, Phase};
 pub use process::shipit_install_running;

@@ -2334,6 +2334,7 @@ export default {
         agentMcpStatusServerStopped: 'The local MCP server is not running.',
         agentMcpStatusStarting: 'Checking status',
         agentMcpStatusError: 'Status unavailable',
+        agentMcpEntryLeft: 'External MCP is off, but its entry is still in the Codex settings: {error}',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Codex auto setup',
@@ -2419,7 +2420,7 @@ export default {
         installUpdateFolder:
             'EVB Viewer may not write to the folder where it keeps updates, but your current version keeps working: ask an administrator to give you access to that folder, or download the new version and install it yourself.',
         installStillRunning:
-            'The app had not closed completely, so the update was not installed, but your current version keeps working: try again, and restart your computer if it happens again.',
+            'Another program was still using the app’s files, so the update was not installed, but your current version keeps working: close programs that work with EVB Viewer, such as an AI assistant, then try again.',
         installUnverified:
             'The update could not be verified, so it was not installed, but your current version keeps working: check for updates again.',
         installChanged:
@@ -2808,7 +2809,7 @@ export default {
             save: 'Settings could not be written to storage. Try again.',
             refusalNotKeptTitle: 'A privacy choice is not saved',
             refusalNotKept:
-                'You turned off error reports or the usage count, but this could not be saved. At the next start it may be on again. Check write permissions and free disk space, then try again.',
+                'You turned off error reports, the usage count or External MCP, but this could not be saved. At the next start it may be on again. Check write permissions and free disk space, then try again.',
             quitAnyway: 'Quit anyway',
             storageFull: 'Storage is full. Free some space and try again.',
             storageUnavailable: 'Access to storage is blocked. Allow access and try again.',

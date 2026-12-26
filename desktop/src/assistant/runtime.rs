@@ -11,6 +11,7 @@ use super::{
     bridge::{Bridge, Job},
     chat::{Chats, DocumentTab, Environment, Tagged},
     codex_registration::{self as codex, State as Registration},
+    http::Cancel,
     models::{self, Choice, Model},
     process::Children,
     providers::{
@@ -83,7 +84,11 @@ pub struct Assistant {
     automation: bool,
     bridge: Arc<Bridge>,
     scopes: Scopes,
-    pub external: Option<server::Running>,
+    /// The external server, once it serves.
+    pub external: Option<Arc<server::Running>>,
+    /// Cancelling it ends the access to the external server at once, also of one that still starts.
+    access: Option<Cancel>,
+    servers: mpsc::UnboundedSender<ServerJob>,
     embedded: Arc<Mutex<Option<server::Running>>>,
     pub chats: Option<Chats>,
     events: mpsc::UnboundedSender<Tagged>,
@@ -132,9 +137,9 @@ pub struct Assistant {
     preferences_writable: bool,
     jobs: mpsc::UnboundedSender<Job>,
     applied: (bool, bool),
-    /// The first `apply` follows the stored settings without asking.
-    started: bool,
-    /// An External MCP change the user made in Settings, awaiting confirmation.
+    /// Codex is taking EVB's entry; a switch-off meanwhile removes it afterwards.
+    registering: bool,
+    /// What the user is asked about External MCP. Nothing is saved and nothing listens before the yes.
     pub pending: Option<Pending>,
     /// Windows that show the External MCP setup guide.
     pub(crate) guides: HashMap<u64, super::panel::OpenGuide>,
@@ -217,18 +222,48 @@ impl Assistant {
         server::configured_port(self.var("EVB_MCP_PORT").as_deref())
     }
 
-    fn external_token(&self, profile: &std::path::Path) -> std::io::Result<String> {
-        match self.var("EVB_MCP_TOKEN").filter(|t| !t.trim().is_empty()) {
-            Some(token) => Ok(token.trim().to_owned()),
-            None => super::token::ensure(profile),
+    /// Opens a question, at Cancel in every window: a key pressed for something else is no yes.
+    pub(crate) fn ask(&mut self, question: Pending) {
+        self.pending = Some(question);
+        for guide in self.guides.values_mut() {
+            guide.choice = 0;
         }
     }
+
+    /// Reads or writes a file, so it is for a worker.
+    fn external_token(&self, profile: PathBuf) -> TokenRead {
+        let configured = self.var("EVB_MCP_TOKEN");
+        Box::new(move || super::token::external(&profile, configured))
+    }
+
+    /// Ends the access to the external server. Its port is released by the worker.
+    fn close_external(&mut self) {
+        if let Some(access) = self.access.take() {
+            access.cancel();
+            self.external = None;
+            let _ = self.servers.unbounded_send(ServerJob::Close);
+        }
+    }
+}
+
+type TokenRead = Box<dyn FnOnce() -> std::io::Result<String> + Send>;
+/// `None`: External MCP was switched off before the server served.
+type Started = Box<dyn FnOnce(Option<Result<(), String>>, &mut App)>;
+
+/// Files and sockets of the external server, done by one worker in the order of the user's changes.
+/// Each job first closes the server of the one before.
+enum ServerJob {
+    Open {
+        access: Cancel,
+        open: Box<dyn FnOnce() -> std::io::Result<server::Running> + Send>,
+        started: Started,
+    },
+    Close,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pending {
     Enable,
-    Disable,
     /// Enabling needs Codex for the automatic registration, as in Electron.
     InstallCodex,
     /// Register EVB's entry again over one that no longer matches.
@@ -245,6 +280,8 @@ pub struct Guide {
     /// `None` while checking or when Codex is missing.
     pub registration: Option<Registration>,
     pub busy: bool,
+    /// The user switched External MCP off. What is still under way or failed is about Codex's entry.
+    pub off: bool,
     pub error: Option<String>,
     pub copied: Option<&'static str>,
 }
@@ -319,7 +356,7 @@ pub fn task_manager_info(cx: &App) -> TaskManagerAssistantInfo {
     };
     TaskManagerAssistantInfo {
         programs,
-        external_server: assistant.external.as_ref().map(info),
+        external_server: assistant.external.as_deref().map(info),
         embedded_server: assistant
             .embedded
             .try_lock()
@@ -371,6 +408,8 @@ pub fn install_with(
     .detach();
     let (keyring, keyring_jobs) = mpsc::unbounded();
     start_keyring(keyring_jobs, cx);
+    let (servers, server_jobs) = mpsc::unbounded();
+    start_servers(server_jobs, cx);
     super::panel::bind(cx);
     let stored_prefs = profile
         .as_deref()
@@ -393,6 +432,8 @@ pub fn install_with(
         preferences_writable,
         scopes: Scopes::default(),
         external: None,
+        access: None,
+        servers,
         embedded: Arc::default(),
         chats: None,
         events,
@@ -411,7 +452,7 @@ pub fn install_with(
         test_keyring: None,
         panels: HashMap::new(),
         applied: (false, false),
-        started: false,
+        registering: false,
         pending: None,
         guides: Default::default(),
         guide: Guide::default(),
@@ -447,37 +488,99 @@ fn apply(cx: &mut App) {
     let active = &cx.global::<Settings>().active;
     let wanted = (active.assistant, active.agent_mcp);
     let assistant = cx.global_mut::<Assistant>();
-    let Some(profile) = assistant.profile.clone() else {
+    if assistant.profile.is_none() {
         return;
-    };
-    if wanted.1 == assistant.applied.1 && assistant.pending != Some(Pending::Repair) {
-        assistant.pending = None;
     }
     if wanted.0 != assistant.applied.0 {
         apply_assistant(wanted.0, assistant);
         assistant.applied.0 = wanted.0;
     }
-    if wanted.1 != assistant.applied.1 {
-        if assistant.started {
-            // A change in Settings needs a confirmation if Codex is installed.
-            discover_codex(Some(wanted.1), cx);
-        } else {
-            // Startup follows the stored setting without running a shell or a CLI.
-            let port = assistant.port();
-            let token = assistant.var("EVB_MCP_TOKEN");
-            match server::start_external(&profile, port, token, assistant.bridge.clone()) {
-                Ok(running) => {
-                    assistant.external = Some(running);
-                    assistant.guide.error = None;
-                }
-                Err(error) => assistant.guide.error = Some(error.to_string()),
+    if wanted.1 && !assistant.applied.1 {
+        // A yes from the settings file. A new one starts the server itself (`register_external`).
+        // This runs no shell and no CLI.
+        assistant.applied.1 = true;
+        let failed = |started: Option<Result<(), String>>, cx: &mut App| {
+            if let Some(Err(error)) = started {
+                cx.global_mut::<Assistant>().guide.error = Some(error);
             }
-            assistant.applied.1 = true;
-        }
+        };
+        open_external(Box::new(failed), cx);
+    } else if !wanted.1 && assistant.applied.1 {
+        assistant.close_external();
+        assistant.applied.1 = false;
+        assistant.guide.error = None;
     }
-    cx.global_mut::<Assistant>().started = true;
     trace_guide(cx);
     cx.refresh_windows();
+}
+
+fn start_servers(mut jobs: mpsc::UnboundedReceiver<ServerJob>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let mut serving: Option<Arc<server::Running>> = None;
+        while let Some(job) = jobs.next().await {
+            let before = serving.take();
+            let (open, then) = match job {
+                ServerJob::Close => (None, None),
+                ServerJob::Open {
+                    access,
+                    open,
+                    started,
+                } => (Some(open), Some((access, started))),
+            };
+            let opened = cx
+                .background_executor()
+                .spawn(async move {
+                    if let Some(before) = before {
+                        before.server.stop();
+                    }
+                    open.map(|open| open())
+                })
+                .await;
+            let (Some(opened), Some((access, started))) = (opened, then) else {
+                continue;
+            };
+            let opened = opened.map(Arc::new);
+            serving = opened.as_ref().ok().cloned();
+            cx.update(|cx| {
+                // Ended meanwhile: the job that closes it follows.
+                let result = (!access.is_cancelled()).then(|| {
+                    let assistant = cx.global_mut::<Assistant>();
+                    assistant.external = Some(opened.map_err(|error| error.to_string())?);
+                    assistant.guide.error = None;
+                    Ok(())
+                });
+                started(result, cx);
+                trace_guide(cx);
+                cx.refresh_windows();
+            });
+        }
+    })
+    .detach();
+}
+
+/// Starts the external server unless it serves already.
+fn open_external(started: Started, cx: &mut App) {
+    let assistant = cx.global_mut::<Assistant>();
+    if assistant.external.is_some() {
+        return started(Some(Ok(())), cx);
+    }
+    let Some(profile) = assistant.profile.clone() else {
+        return;
+    };
+    let access = Cancel::default();
+    if let Some(before) = assistant.access.replace(access.clone()) {
+        before.cancel();
+    }
+    let port = assistant.port();
+    let token = assistant.var("EVB_MCP_TOKEN");
+    let bridge = assistant.bridge.clone();
+    let until = access.clone();
+    let open = move || server::start_external(&until, &profile, port, token, bridge);
+    let _ = assistant.servers.unbounded_send(ServerJob::Open {
+        access,
+        open: Box::new(open),
+        started,
+    });
 }
 
 fn apply_assistant(enabled: bool, assistant: &mut Assistant) {
@@ -494,19 +597,48 @@ fn apply_assistant(enabled: bool, assistant: &mut Assistant) {
 
 /// The server, URL, snippets and Codex state the guide shows.
 pub fn refresh_guide(cx: &mut App) {
-    discover_codex(None, cx);
+    discover_codex(false, cx);
 }
 
-/// Login profiles and CLI discovery can take seconds. On return, check that
-/// the user still wants the change before presenting its confirmation.
-fn discover_codex(change: Option<bool>, cx: &mut App) {
+/// Asks the user to allow External MCP. Until the yes nothing is saved and nothing listens, so a
+/// question that ends in any other way leaves it off.
+pub fn ask_external(cx: &mut App) {
+    if !cx.has_global::<Assistant>() || cx.global::<Settings>().active.agent_mcp {
+        return;
+    }
+    let assistant = cx.global::<Assistant>();
+    if assistant.pending.is_some() {
+        // Another window may show it.
+        show_question(cx);
+    } else if !assistant.guide.busy {
+        discover_codex(true, cx);
+    }
+}
+
+/// Shows the question in the window in front. False if no window can.
+fn show_question(cx: &mut App) -> bool {
+    if !cx.has_global::<crate::workspace::session::Session>() {
+        return true;
+    }
+    crate::workspace::session::front(cx).is_some_and(|front| {
+        front
+            .update(cx, |_, window, cx| super::panel::show_guide(window, cx))
+            .is_ok()
+    })
+}
+
+/// Login profiles and CLI discovery can take seconds. `ask`: the user wants to
+/// switch External MCP on, and the question depends on whether Codex is there.
+fn discover_codex(ask: bool, cx: &mut App) {
     let assistant = cx.global_mut::<Assistant>();
     if assistant.profile.is_none() {
         return;
     }
     let shell = assistant.shell.clone();
-    if change.is_none() {
-        assistant.guide.busy = true;
+    assistant.guide.busy = true;
+    if ask {
+        assistant.guide.off = false;
+        assistant.guide.error = None;
     }
     let task = cx
         .background_executor()
@@ -514,35 +646,18 @@ fn discover_codex(change: Option<bool>, cx: &mut App) {
     cx.spawn(async move |cx| {
         let codex = task.await;
         cx.update(|cx| {
-            if let Some(enable) = change {
-                if cx.global::<Settings>().active.agent_mcp != enable {
-                    return;
-                }
-                let assistant = cx.global_mut::<Assistant>();
-                if assistant.applied.1 == enable || assistant.pending.is_some() {
-                    return;
-                }
-                assistant.pending = Some(match (enable, codex.is_some()) {
-                    (true, false) => Pending::InstallCodex,
-                    (true, true) => Pending::Enable,
-                    (false, true) => Pending::Disable,
-                    (false, false) => {
-                        // Without Codex, disabling just closes the server.
-                        assistant.external = None;
-                        assistant.guide.error = None;
-                        assistant.applied.1 = false;
-                        trace_guide(cx);
-                        cx.refresh_windows();
-                        return;
-                    }
+            let enabled = cx.global::<Settings>().active.agent_mcp;
+            let assistant = cx.global_mut::<Assistant>();
+            assistant.guide.busy = assistant.registering;
+            if ask && !enabled && assistant.pending.is_none() {
+                assistant.ask(if codex.is_some() {
+                    Pending::Enable
+                } else {
+                    Pending::InstallCodex
                 });
-                if cx.has_global::<crate::workspace::session::Session>()
-                    && let Some(front) = crate::workspace::session::front(cx)
-                {
-                    let _ = front.update(cx, |_, window, cx| super::panel::show_guide(window, cx));
+                if !show_question(cx) {
+                    cx.global_mut::<Assistant>().pending = None;
                 }
-            } else {
-                cx.global_mut::<Assistant>().guide.busy = false;
             }
             populate_guide(codex, cx);
             trace_guide(cx);
@@ -550,6 +665,7 @@ fn discover_codex(change: Option<bool>, cx: &mut App) {
         });
     })
     .detach();
+    cx.refresh_windows();
 }
 
 fn populate_guide(codex: Option<codex::Codex>, cx: &mut App) {
@@ -561,25 +677,30 @@ fn populate_guide(codex: Option<codex::Codex>, cx: &mut App) {
     let identity = server::identity(port, false, Some(&profile));
     let url = format!("http://127.0.0.1:{port}");
     let launch = std::env::current_exe().map(|exe| codex::launch(&exe, &url));
-    let token = assistant.external_token(&profile);
+    let token = assistant.external_token(profile);
     let guide = &mut assistant.guide;
     guide.server = identity.name.clone();
     guide.url = url;
-    guide.snippets = match (&launch, &token) {
-        (Ok(launch), Ok(token)) => codex::snippets(&identity.name, launch, token).into(),
-        _ => Vec::new(),
-    };
     guide.codex = codex.as_ref().map(|cli| cli.program.clone());
     guide.registration = None;
-    let (Some(codex), Ok(launch), Ok(token)) = (codex, launch, token) else {
-        return;
-    };
     let name = identity.name;
-    let task = cx
-        .background_executor()
-        .spawn(async move { codex.state(&name, &launch, &token) });
+    let token = cx.background_executor().spawn(async move { token() });
     cx.spawn(async move |cx| {
-        let state = task.await;
+        let token = token.await;
+        cx.update(|cx| {
+            cx.global_mut::<Assistant>().guide.snippets = match (&launch, &token) {
+                (Ok(launch), Ok(token)) => codex::snippets(&name, launch, token).into(),
+                _ => Vec::new(),
+            };
+            cx.refresh_windows();
+        });
+        let (Some(codex), Ok(launch), Ok(token)) = (codex, launch, token) else {
+            return;
+        };
+        let state = cx
+            .background_executor()
+            .spawn(async move { codex.state(&name, &launch, &token) })
+            .await;
         cx.update(|cx| {
             let guide = &mut cx.global_mut::<Assistant>().guide;
             match state {
@@ -596,95 +717,81 @@ fn populate_guide(codex: Option<codex::Codex>, cx: &mut App) {
     .detach();
 }
 
-/// The user's answer to a pending External MCP change.
+/// The user's answer to the open question. Closing it in any way is a no, which changes nothing.
 pub fn answer(confirmed: bool, cx: &mut App) {
     let Some(pending) = cx.global_mut::<Assistant>().pending.take() else {
         return;
     };
-    match (pending, confirmed) {
-        (Pending::InstallCodex, open) => {
-            if open {
-                cx.open_url(codex::INSTALL_URL);
-            }
-            Settings::set_agent_mcp(false, cx);
+    if confirmed {
+        match pending {
+            Pending::InstallCodex => cx.open_url(codex::INSTALL_URL),
+            Pending::Enable | Pending::Repair => register_external(cx),
         }
-        (Pending::Enable, false) => Settings::set_agent_mcp(false, cx),
-        (Pending::Repair, false) => {}
-        (Pending::Repair, true) => change_external(true, cx),
-        (Pending::Disable, false) => Settings::set_agent_mcp(true, cx),
-        (Pending::Enable, true) => change_external(true, cx),
-        (Pending::Disable, true) => change_external(false, cx),
     }
     trace_guide(cx);
     cx.refresh_windows();
 }
 
-/// Starts or stops the server and adds or removes EVB's Codex entry; a
-/// failed registration puts both the server and the setting back.
-fn change_external(enable: bool, cx: &mut App) {
+/// After the yes: saves the setting, starts the server and adds EVB's Codex entry. If one of them
+/// fails, the setting goes back, and the server with it.
+fn register_external(cx: &mut App) {
+    let was_on = cx.global::<Settings>().active.agent_mcp;
     let assistant = cx.global_mut::<Assistant>();
-    let Some(profile) = assistant.profile.clone() else {
+    if assistant.profile.is_none() {
         return;
-    };
-    let port = assistant.port();
-    let url = format!("http://127.0.0.1:{port}");
-    if enable && assistant.external.is_none() {
-        match server::start_external(
-            &profile,
-            port,
-            assistant.var("EVB_MCP_TOKEN"),
-            assistant.bridge.clone(),
-        ) {
-            Ok(running) => assistant.external = Some(running),
-            Err(error) => {
-                assistant.guide.error = Some(error.to_string());
-                Settings::set_agent_mcp(false, cx);
-                return;
-            }
-        }
     }
-    assistant.applied.1 = enable;
+    assistant.applied.1 = true;
+    assistant.registering = true;
+    assistant.guide.off = false;
     assistant.guide.busy = true;
     assistant.guide.error = None;
-    let name = server::identity(port, false, Some(&profile)).name;
-    let shell = assistant.shell.clone();
-    let launch = std::env::current_exe()
-        .map(|exe| codex::launch(&exe, &url))
-        .map_err(|e| e.to_string());
-    let token = assistant
-        .external_token(&profile)
-        .map_err(|e| e.to_string());
-    let task = cx.background_executor().spawn(async move {
-        let (Some(codex), launch, token) = (providers::codex_cli(&shell), launch?, token?) else {
-            return Ok(None);
+    Settings::set_agent_mcp(true, cx);
+    let started = move |started: Option<Result<(), String>>, cx: &mut App| {
+        let error = match started {
+            Some(Ok(())) => return register_codex(cx),
+            Some(Err(error)) => Some(error),
+            None => None,
         };
-        if enable {
-            codex
-                .register(&name, &launch, &token)
-                .map(|()| Some(Registration::Configured))
-        } else {
-            codex.unregister(&name, &launch, &token).map(Some)
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.registering = false;
+        assistant.guide.busy = false;
+        match error {
+            None => unregister_external(cx),
+            Some(error) => {
+                assistant.guide.error = Some(error);
+                if !was_on {
+                    put_back(cx);
+                }
+            }
         }
-    });
+    };
+    open_external(Box::new(started), cx);
+}
+
+/// What the yes began did not work.
+fn put_back(cx: &mut App) {
+    let assistant = cx.global_mut::<Assistant>();
+    assistant.close_external();
+    assistant.applied.1 = false;
+    Settings::set_agent_mcp(false, cx);
+}
+
+fn register_codex(cx: &mut App) {
+    let task = change_codex(true, cx);
     cx.spawn(async move |cx| {
-        let result: Result<Option<Registration>, String> = task.await;
+        let result = task.await;
         cx.update(|cx| {
+            let enabled = cx.global::<Settings>().active.agent_mcp;
             let assistant = cx.global_mut::<Assistant>();
+            assistant.registering = false;
             assistant.guide.busy = false;
             match result {
-                Ok(state) => {
-                    if !enable {
-                        assistant.external = None;
-                    }
-                    assistant.guide.registration = state;
-                }
+                // Switched off while Codex took the entry.
+                _ if !enabled => unregister_external(cx),
+                Ok(state) => assistant.guide.registration = state,
                 Err(error) => {
                     assistant.guide.error = Some(super::sanitize(&error));
-                    if enable {
-                        assistant.external = None;
-                        assistant.applied.1 = false;
-                        Settings::set_agent_mcp(false, cx);
-                    }
+                    put_back(cx);
                 }
             }
             trace_guide(cx);
@@ -694,9 +801,89 @@ fn change_external(enable: bool, cx: &mut App) {
     .detach();
 }
 
+/// Switches External MCP off: the access ends and the setting is saved at once. The port and EVB's
+/// Codex entry go afterwards, and an entry that stays is reported.
+pub fn end_external(cx: &mut App) {
+    if !cx.has_global::<Assistant>() {
+        return Settings::set_agent_mcp(false, cx);
+    }
+    let assistant = cx.global_mut::<Assistant>();
+    assistant.close_external();
+    assistant.applied.1 = false;
+    assistant.pending = None;
+    assistant.guide.off = true;
+    assistant.guide.error = None;
+    let registering = assistant.registering;
+    Settings::set_agent_mcp(false, cx);
+    if !registering {
+        unregister_external(cx);
+    }
+    trace_guide(cx);
+    cx.refresh_windows();
+}
+
+fn unregister_external(cx: &mut App) {
+    let assistant = cx.global_mut::<Assistant>();
+    if assistant.profile.is_none() {
+        return;
+    }
+    assistant.guide.busy = true;
+    let task = change_codex(false, cx);
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        cx.update(|cx| {
+            let left = cx
+                .global::<Settings>()
+                .active
+                .strings
+                .text("settings.agentMcpEntryLeft")
+                .to_owned();
+            let guide = &mut cx.global_mut::<Assistant>().guide;
+            guide.busy = false;
+            match result {
+                Ok(state) => guide.registration = state,
+                Err(error) => {
+                    guide.error = Some(left.replace("{error}", &super::sanitize(&error)));
+                }
+            }
+            trace_guide(cx);
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+}
+
+/// Adds or removes EVB's entry in Codex's settings. `None`: there is no Codex.
+fn change_codex(add: bool, cx: &mut App) -> gpui::Task<Result<Option<Registration>, String>> {
+    let assistant = cx.global::<Assistant>();
+    let profile = assistant.profile.clone().unwrap_or_default();
+    let port = assistant.port();
+    let url = format!("http://127.0.0.1:{port}");
+    let name = server::identity(port, false, Some(&profile)).name;
+    let shell = assistant.shell.clone();
+    let launch = std::env::current_exe()
+        .map(|exe| codex::launch(&exe, &url))
+        .map_err(|e| e.to_string());
+    let token = assistant.external_token(profile);
+    cx.background_executor().spawn(async move {
+        let launch = launch?;
+        let token = token().map_err(|e| e.to_string())?;
+        let Some(codex) = providers::codex_cli(&shell) else {
+            return Ok(None);
+        };
+        if add {
+            codex
+                .register(&name, &launch, &token)
+                .map(|()| Some(Registration::Configured))
+        } else {
+            codex.unregister(&name, &launch, &token).map(Some)
+        }
+    })
+}
+
 /// Re-registers EVB's entry after the user confirms (Repair).
 pub fn repair(cx: &mut App) {
-    cx.global_mut::<Assistant>().pending = Some(Pending::Repair);
+    cx.global_mut::<Assistant>().ask(Pending::Repair);
     cx.refresh_windows();
 }
 
@@ -710,7 +897,7 @@ pub fn shutdown(cx: &mut App) {
         chats.shutdown();
     }
     assistant.probing.end();
-    assistant.external = None;
+    assistant.close_external();
     assistant.embedded.lock().unwrap().take();
 }
 

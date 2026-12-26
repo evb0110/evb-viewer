@@ -2384,6 +2384,7 @@ export default {
         agentMcpStatusServerStopped: 'Der lokale MCP-Server läuft nicht.',
         agentMcpStatusStarting: 'Status wird geprüft',
         agentMcpStatusError: 'Status nicht verfügbar',
+        agentMcpEntryLeft: 'Externes MCP ist ausgeschaltet, aber der Eintrag steht noch in den Codex-Einstellungen: {error}',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Automatische Codex-Einrichtung',
@@ -2474,7 +2475,7 @@ export default {
         installUpdateFolder:
             'EVB Viewer darf nicht in den Ordner schreiben, in dem es Updates ablegt, Ihre aktuelle Version funktioniert aber weiter: Bitten Sie einen Administrator um Zugriff auf diesen Ordner, oder laden Sie die neue Version herunter und installieren Sie sie selbst.',
         installStillRunning:
-            'Die App war noch nicht vollständig beendet, deshalb wurde das Update nicht installiert. Ihre aktuelle Version funktioniert weiter: Versuchen Sie es erneut und starten Sie den Computer neu, falls es wieder passiert.',
+            'Ein anderes Programm hat die Dateien der App noch verwendet, deshalb wurde das Update nicht installiert. Ihre aktuelle Version funktioniert weiter: Schließen Sie Programme, die mit EVB Viewer arbeiten, zum Beispiel einen KI-Assistenten, und versuchen Sie es erneut.',
         installUnverified:
             'Das Update konnte nicht überprüft werden und wurde deshalb nicht installiert, Ihre aktuelle Version funktioniert aber weiter: Suchen Sie erneut nach Updates.',
         installChanged:
@@ -2904,7 +2905,7 @@ export default {
             save: 'Die Einstellungen konnten nicht gespeichert werden. Versuchen Sie es erneut.',
             refusalNotKeptTitle: 'Eine Datenschutzauswahl ist nicht gespeichert',
             refusalNotKept:
-                'Sie haben Fehlerberichte oder die Nutzungszählung ausgeschaltet, aber das konnte nicht gespeichert werden. Beim nächsten Start kann beides wieder eingeschaltet sein. Prüfen Sie die Schreibrechte und den freien Speicherplatz und versuchen Sie es erneut.',
+                'Sie haben Fehlerberichte, die Nutzungszählung oder externes MCP ausgeschaltet, aber das konnte nicht gespeichert werden. Beim nächsten Start kann das wieder eingeschaltet sein. Prüfen Sie die Schreibrechte und den freien Speicherplatz und versuchen Sie es erneut.',
             quitAnyway: 'Trotzdem beenden',
             storageFull: 'Der Speicher ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
             storageUnavailable: 'Der Speicherzugriff ist blockiert. Erlauben Sie den Zugriff und versuchen Sie es erneut.',

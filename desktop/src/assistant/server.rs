@@ -155,21 +155,23 @@ impl Running {
     }
 }
 
-/// The external server: `EVB_MCP_TOKEN` when set, else the profile's token.
+/// The external server: `EVB_MCP_TOKEN` when set, else the profile's token. It serves until `access`
+/// is cancelled.
 pub fn start_external(
+    access: &Cancel,
     profile: &Path,
     port: u16,
     configured_token: Option<String>,
     workspace: Arc<dyn Workspace>,
 ) -> io::Result<Running> {
-    let token = match configured_token.filter(|t| !t.trim().is_empty()) {
-        Some(token) => token.trim().to_owned(),
-        None => token::ensure(profile)?,
-    };
+    let token = token::external(profile, configured_token)?;
+    if access.is_cancelled() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
     let identity = identity(port, false, Some(profile));
     let served = identity.clone();
     let bearer = token.clone();
-    let server = http::Server::bind(port, move |port| {
+    let server = http::Server::bind_until(access.clone(), port, move |port| {
         Arc::new(McpHandler {
             identity: Identity { port, ..served },
             workspace,
@@ -243,7 +245,8 @@ mod tests {
     fn external_server_authenticates_identifies_and_releases_its_port() {
         let profile = tempfile::tempdir().unwrap();
         let fake = Arc::new(Fake::new(vec![tab("tab-a", "a.pdf", "r1")]));
-        let mut running = start_external(profile.path(), 0, None, fake.clone()).unwrap();
+        let access = Cancel::default();
+        let running = start_external(&access, profile.path(), 0, None, fake.clone()).unwrap();
         let port = running.server.port();
         let token = token::ensure(profile.path()).unwrap();
         assert_eq!(rpc(port, "wrong", "ping", json!({})).0, 401);
@@ -286,7 +289,7 @@ mod tests {
         running.server.stop();
         assert!(!http::serves_http(port));
         // Disabled then enabled again: same token, served again.
-        let running = start_external(profile.path(), 0, None, fake).unwrap();
+        let running = start_external(&Cancel::default(), profile.path(), 0, None, fake).unwrap();
         assert_eq!(rpc(running.server.port(), &token, "ping", json!({})).0, 200);
     }
 
