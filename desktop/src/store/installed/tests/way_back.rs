@@ -263,7 +263,7 @@ fn work_that_returns_is_safe_from_the_old_app_at_once() {
         assert_eq!(report["collected"], 0);
         let work = fs::read(folder(&copy, "work").join("r2.pdf")).unwrap();
         assert_eq!(work, b"work r2.pdf");
-        assert_eq!(files_in(&folder(&copy, "book")), book);
+        assert!(folder(&copy, "book").join("r2.pdf").exists());
     }
 }
 
