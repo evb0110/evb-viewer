@@ -833,6 +833,44 @@ fn missing_objects(doc: &Document) -> bool {
     })
 }
 
+// One unreadable entry can force a rebuild of the entire index. A later
+// revision can select an earlier definition, so scanning in file order must
+// not replace an object the original index successfully read.
+fn check_rebuilt_index(index: lopdf::xref::Xref, rebuilt: &Document) -> Result<()> {
+    use XrefEntry::{Compressed, Normal};
+
+    for (number, entry) in index.entries {
+        let same = match (entry, rebuilt.reference_table.get(number)) {
+            (
+                Normal { offset, generation },
+                Some(Normal {
+                    offset: at,
+                    generation: g,
+                }),
+            ) => {
+                offset == *at
+                    && generation == *g
+                    && rebuilt.objects.contains_key(&(number, generation))
+            }
+            (
+                Compressed { container, index },
+                Some(Compressed {
+                    container: id,
+                    index: slot,
+                }),
+            ) => container == *id && index == *slot && rebuilt.objects.contains_key(&(number, 0)),
+            _ => false,
+        };
+        if !same {
+            return Err(domain_error(
+                NativeErrorCode::CorruptXref,
+                format!("Repair would change the selected version of PDF object {number}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn load(bytes: &[u8], warnings: &mut Vec<String>) -> Result<(Document, Vec<ObjectId>)> {
     let doc = load_document(bytes, warnings, load_pdf_bytes)?;
     let pages = page_ids(&doc)?;
@@ -906,13 +944,25 @@ fn load_document(
         Ok(doc) if !damaged => doc,
         Err(error) if !damaged => return Err(error),
         loaded => {
-            // Keeps the refusal only: two parsed copies of a large file are too much.
-            let first = loaded.err();
+            // Keep only the locations of objects we could read, never two
+            // parsed copies of a large file.
+            let first = loaded.map(|mut doc| {
+                doc.reference_table.entries.retain(|&number, entry| {
+                    generation_of(entry)
+                        .is_some_and(|generation| doc.objects.contains_key(&(number, generation)))
+                });
+                doc.reference_table
+            });
             match (parse(&recovery::without_index(bytes)), first) {
-                (Ok(doc), _) => doc,
+                (Ok(doc), original) => {
+                    if let Ok(index) = original {
+                        check_rebuilt_index(index, &doc)?;
+                    }
+                    doc
+                }
                 // A rebuild that finds no document says less than the first refusal,
                 // and a damaged page tree is what the repair can still mend.
-                (Err(rebuild), Some(first))
+                (Err(rebuild), Err(first))
                     if !rebuild.is::<NativeError>() || is_page_tree_error(first.as_ref()) =>
                 {
                     return Err(first)

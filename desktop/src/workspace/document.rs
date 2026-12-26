@@ -46,8 +46,34 @@ mod scan;
 /// one is read after its first edit.
 const CONTENT_AT_OPEN_BYTES: u64 = 64 << 20;
 
-/// What a save command writes, kept when it failed. The next Save repeats only a failed repair: after a failed
-/// Save As the document still belongs to its own file.
+/// A failure remembers the command, never a destination or a replacement approval.
+/// Save As can fail before the picker even returns a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveKind {
+    Save,
+    SaveAs,
+    Repair,
+}
+
+/// Two refusals of the same command still belong to different attempts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SaveFailure {
+    pub kind: SaveKind,
+    pub owner: Option<(gpui::EntityId, u64)>,
+    attempt: u64,
+}
+
+impl SaveFailure {
+    pub fn new(kind: SaveKind, owner: Option<(gpui::EntityId, u64)>, cx: &mut App) -> Self {
+        Self {
+            kind,
+            owner,
+            attempt: session::next_key(cx),
+        }
+    }
+}
+
+/// The target and approval belong only to the publication currently being requested.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FailedSave {
     Save,
@@ -65,6 +91,16 @@ pub enum FailedSave {
 pub struct ScanProgressChanged;
 
 impl gpui::EventEmitter<ScanProgressChanged> for SharedDocument {}
+
+impl FailedSave {
+    pub fn kind(&self) -> SaveKind {
+        match self {
+            Self::Save => SaveKind::Save,
+            Self::SaveAs { .. } => SaveKind::SaveAs,
+            Self::Repair => SaveKind::Repair,
+        }
+    }
+}
 
 pub struct SharedDocument {
     /// Unique for the process; the key of each view's navigation history.
@@ -87,14 +123,16 @@ pub struct SharedDocument {
     /// The version of the destination's file the edits were made on.
     version: Option<String>,
     pub saving: bool,
-    saving_intent: Option<FailedSave>,
+    saving_intent: Option<SaveKind>,
     /// Where edits and notes go meanwhile.
     during_save: Option<DuringSave>,
     /// The last Save could not write recovered metadata that waits for a read of the PDF, and the reader
     /// was told so.
     saved_without_waiting: bool,
     /// Set while the most recent save attempt on this document failed (C5).
-    pub failed_save: Option<FailedSave>,
+    pub failed_save: Option<SaveFailure>,
+    /// A failed copy still needs a decision on close, even if an explicit Save also failed.
+    pub unresolved_copy: bool,
     pub requires_save_as: bool,
     /// The document is a repaired copy that may lack pages of its damaged file.
     pub pages_missing: bool,
@@ -114,7 +152,7 @@ pub struct SharedDocument {
     /// Page boxes of the open PDF, for file-border rounding during annotation import.
     pages: std::sync::Arc<[crate::layout::PageBox]>,
     preview_pages_generation: u64,
-    /// Completeness of the background annotation inventory once settled (ED-36).
+    /// Interrupted reads have no live annotation history yet.
     inventory: Option<AnnotationInventory>,
     /// The document's OCR settings and run (M20).
     pub ocr: crate::ocr::session::Session,
@@ -270,6 +308,7 @@ impl SharedDocument {
             during_save: None,
             saved_without_waiting: false,
             failed_save: None,
+            unresolved_copy: false,
             views: 0,
             scan_views: Vec::new(),
             notes: NoteDrafts::new(),
@@ -300,6 +339,32 @@ impl SharedDocument {
 
     pub fn save_failed(&self) -> bool {
         self.failed_save.is_some()
+    }
+
+    /// Keep the diagnosis visible, but a new chooser ends the earlier retry's authority.
+    pub fn disarm_retry(&mut self, cx: &mut Context<Self>) {
+        if let Some(failure) = &mut self.failed_save
+            && failure.owner.take().is_some()
+        {
+            cx.notify();
+        }
+    }
+
+    pub fn refuse_save(
+        &mut self,
+        kind: SaveKind,
+        owner: Option<(gpui::EntityId, u64)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.unresolved_copy |= kind == SaveKind::SaveAs;
+        self.failed_save = Some(SaveFailure::new(kind, owner, cx));
+        cx.notify();
+    }
+
+    pub fn clear_save_failure(&mut self, cx: &mut Context<Self>) {
+        self.unresolved_copy = false;
+        self.failed_save = None;
+        cx.notify();
     }
 
     /// The catalog and inventory use the page count the reader opened.
@@ -342,12 +407,14 @@ impl SharedDocument {
 
     /// Completeness of the background annotation inventory, once settled (ED-36).
     pub fn inventory(&self) -> Option<&AnnotationInventory> {
-        self.inventory.as_ref()
+        self.inventory
+            .as_ref()
+            .or_else(|| self.edits.as_ref()?.inventory())
     }
 
     /// Whether the last read of the file's annotations failed.
     pub fn annotations_unreadable(&self) -> bool {
-        self.inventory.as_ref().is_some_and(|inventory| {
+        self.inventory().is_some_and(|inventory| {
             inventory
                 .omissions
                 .contains(&crate::pilot_edit::InventoryOmission::DocumentParseFailure)
@@ -504,7 +571,9 @@ impl SharedDocument {
                     .text("bookmarks.untitled"),
             );
             edits.import_metadata(metadata);
-            Ok((count, inventory))
+            let report = inventory.to_json();
+            edits.set_inventory(inventory);
+            Ok((count, report))
         });
         if was_recovering
             && result.is_ok()
@@ -531,8 +600,8 @@ impl SharedDocument {
                 return;
             }
         };
-        let inv_json = inventory.to_json();
-        self.inventory = Some(inventory);
+        let inv_json = inventory;
+        self.inventory = None;
         session::log(
             serde_json::json!({
                 "event": "annotations-read",
@@ -1284,7 +1353,7 @@ impl SharedDocument {
             )));
         }
         let unread = self.importing.is_none()
-            && self.inventory.is_some()
+            && self.inventory().is_some()
             && self
                 .edits
                 .as_ref()
@@ -1337,7 +1406,7 @@ impl SharedDocument {
         );
         self.saving = ticket.is_ok();
         if self.saving {
-            self.saving_intent = Some(intent);
+            self.saving_intent = Some(intent.kind());
             self.failed_save = None;
             let stored = self.drafts.stored.take();
             self.drafts.reset();
@@ -1385,19 +1454,19 @@ impl SharedDocument {
             during.end();
         }
         let intent = self.saving_intent.take();
-        let save_as = matches!(intent, Some(FailedSave::SaveAs { .. }));
+        let save_as = intent == Some(SaveKind::SaveAs);
         let kept_originals = std::mem::take(&mut done.kept_originals);
         let receipt = done.take_receipt();
-        let left_out = done.left_out.take();
+        let left_out = std::mem::take(&mut done.left_out);
         let edits = self.edits.as_mut().expect("a Save ran on edits");
         let result = edits.finish_save(done);
         self.saved_without_waiting = result.is_ok() && edits.metadata_waits();
-        self.failed_save = if result.is_err() {
-            intent.or(Some(FailedSave::Save))
-        } else {
-            None
-        };
         let projection = edits.projection();
+        if result.is_ok() {
+            self.clear_save_failure(cx);
+        } else if let Some(kind) = intent {
+            self.refuse_save(kind, None, cx);
+        }
         // A Save that wrote nothing (refused before any commit, such as `save-as` for a document with no
         // file) leaves the bytes as they were: the views keep them, and a Save As it led to still finds
         // the same document when its dialog returns.
@@ -1434,9 +1503,7 @@ impl SharedDocument {
             self.refresh_previews(cx);
         }
         session::remember_kept_originals(kept_originals, cx);
-        if let Some(copy) = left_out {
-            session::add_unsaved_copy_notice(copy, cx);
-        }
+        session::add_unsaved_copy_notices(left_out, cx);
         cx.notify();
         result
     }

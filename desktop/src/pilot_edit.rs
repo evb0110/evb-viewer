@@ -942,21 +942,22 @@ pub struct SaveDone {
     /// What this save, or settling a prior interrupted publish, kept beside a destination, so the UI
     /// can persist and display kept-original notices (ED-24).
     pub kept_originals: Vec<KeptOriginal>,
-    /// The copy of changes that never came back, on the first Save since.
-    pub left_out: Option<PathBuf>,
+    /// The copies of changes that never came back, on the first Save since.
+    pub left_out: Vec<PathBuf>,
 }
 
-/// Keep every source of unread changes. The next Save names the last copy, which can
-/// hold the only intact text of a note that could not be read from the newer draft.
+/// Keep the draft being read before considering an earlier source that may no longer exist.
 fn keep_draft_copies(store: &Store, directory: &DocumentDirectory) -> Result<(), String> {
-    for name in directory.draft_files() {
-        store::installed::left_out::keep_changes(
-            store.root(),
-            directory.id(),
-            name,
-            &directory.path(name),
-        )
-        .map_err(|error| format!("the unsaved changes cannot be kept: {error}"))?;
+    use store::installed::left_out;
+    let mut files = directory.draft_files();
+    let Some(name) = files.next() else {
+        return Ok(());
+    };
+    let failed = |error| format!("the unsaved changes cannot be kept: {error}");
+    left_out::keep_changes(store.root(), directory.id(), name, &directory.path(name))
+        .map_err(failed)?;
+    if let Some(earlier) = files.next() {
+        left_out::keep_earlier(store.root(), directory.id(), earlier).map_err(failed)?;
     }
     Ok(())
 }
@@ -1580,6 +1581,14 @@ impl PilotEdit {
         kinds::read(path, &Stop::default())
     }
 
+    pub(crate) fn inventory(&self) -> Option<&AnnotationInventory> {
+        self.history.inventory.as_ref()
+    }
+
+    pub(crate) fn set_inventory(&mut self, inventory: AnnotationInventory) {
+        Arc::make_mut(&mut self.history).inventory = Some(inventory);
+    }
+
     /// Applying edits and page operations require the inventory of the original bytes.
     pub fn ready(&self) -> bool {
         self.baseline == Baseline::Ready
@@ -2201,7 +2210,10 @@ impl PilotEdit {
                     };
                     Some(patch)
                 }
-                Delete => Some(serde_json::Map::new()),
+                Delete => {
+                    self.check_thread_delete(entity)?;
+                    Some(serde_json::Map::new())
+                }
             };
             if let Some(patch) = patch {
                 batch.push((id.to_owned(), patch, matches!(edit, Delete)));
@@ -2217,9 +2229,21 @@ impl PilotEdit {
         Ok(true)
     }
 
+    fn check_thread_delete(&self, entity: &Entity) -> Result<(), Error> {
+        if entity.identity.pdf_ref.is_some() && self.inventory().is_some_and(|read| !read.complete)
+        {
+            return Err(Error::new(
+                "incomplete-thread",
+                "Cannot delete this comment because some replies may be missing.",
+            )
+            .with_reason(crate::engine::UserReason::IncompleteThread));
+        }
+        Ok(())
+    }
+
     /// Deletes a live annotation as one undoable command.
     pub fn remove(&mut self, id: &str) -> Result<(), Error> {
-        self.editable_entity(id)?;
+        self.check_thread_delete(self.editable_entity(id)?)?;
         Arc::make_mut(&mut self.history)
             .delete(id, now())
             .map_err(|error| Error::new("history", error))?;
@@ -2264,7 +2288,7 @@ impl PilotEdit {
     /// The live annotations the bytes hold.
     pub fn saved_count(&self) -> usize {
         self.live()
-            .filter(|entity| entity.identity.pdf_ref.is_some())
+            .filter(|entity| entity.identity.pdf_ref.is_some() || entity.persisted_revision >= 0)
             .count()
     }
 
@@ -3306,7 +3330,7 @@ impl SaveTicket {
                 result: Ok(saved()),
                 kept_pictures: Vec::new(),
                 kept_originals: Vec::new(),
-                left_out: None,
+                left_out: Vec::new(),
             };
         }
         if let Some(path) = &save_as
@@ -3319,7 +3343,7 @@ impl SaveTicket {
                 result: Err(store_error(error)),
                 kept_pictures: Vec::new(),
                 kept_originals: Vec::new(),
-                left_out: None,
+                left_out: Vec::new(),
             };
         }
         let mut slot = document.directory.lock().unwrap();
@@ -3383,12 +3407,12 @@ impl SaveTicket {
             (Some(store), Some(directory)) if result.is_ok() => {
                 store::installed::left_out::name_again(store.root(), directory.id()).unwrap_or_else(
                     |error| {
-                        log::warn!("Cannot name the copy of unsaved changes: {error}");
-                        None
+                        log::warn!("Cannot name the copies of unsaved changes: {error}");
+                        Vec::new()
                     },
                 )
             }
-            _ => None,
+            _ => Vec::new(),
         };
         SaveDone {
             pending,
@@ -3896,7 +3920,7 @@ fn write(
             Err(lost_picture(input, written, pages, &error, stop).unwrap_or(error))
         })
         .map_err(|error| match slot {
-            // The engine writes a whole new copy there first.
+            // A copy needs scratch space, but the engine also reads the original.
             Some(_) if error.user_reason.is_none() && !stopped() => {
                 let needed = std::fs::metadata(input).map_or(0, |file| file.len());
                 name_full_disk(error, &std::env::temp_dir(), needed)
@@ -3909,16 +3933,8 @@ fn write(
 /// the real error.
 fn name_full_disk(mut error: Error, folder: &Path, needed: u64) -> Error {
     if is_full_disk(&error.message) {
-        return Error::new(
-            "temporary-disk-full",
-            format!(
-                "Nothing was written. Your edits are still open. {}",
-                error.message
-            ),
-        )
-        .with_reason(crate::engine::UserReason::TemporaryDiskFull(
-            folder.to_owned(),
-        ));
+        // The child process did not say which file failed.
+        return Error::new("disk-full", error.message);
     }
     if store::installed::available_space(folder).is_ok_and(|free| free < needed) {
         error.message = format!(
@@ -3930,9 +3946,24 @@ fn name_full_disk(mut error: Error, folder: &Path, needed: u64) -> Error {
     error
 }
 
+/// A failure creating a scratch directory under `crate::jobs::root()` positively
+/// identifies the temporary volume when the OS reports full disk or quota.
+pub(crate) fn scratch_error(error: std::io::Error) -> Error {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+    ) {
+        Error::new("temporary-disk-full", error).with_reason(
+            crate::engine::UserReason::TemporaryDiskFull(crate::jobs::root()),
+        )
+    } else {
+        error.into()
+    }
+}
+
 /// The engine is another process: of its I/O error only the text comes back, which ends with the number
 /// the system gave.
-fn is_full_disk(message: &str) -> bool {
+pub(crate) fn is_full_disk(message: &str) -> bool {
     use std::io::{Error, ErrorKind::*};
     message
         .rsplit_once("(os error ")
@@ -4176,8 +4207,12 @@ fn bindings(report: &Value, written: &[Entity]) -> Result<Vec<Binding>, Error> {
     Ok(bindings)
 }
 
-fn write_error_code(error: &std::io::Error) -> &'static str {
+pub(crate) fn write_error_code(error: &std::io::Error) -> &'static str {
+    use crate::application::online;
     use std::io::ErrorKind::*;
+    if let Some(code) = online::cloud_io_code(error) {
+        return code;
+    }
     match error.kind() {
         _ if cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)) => "file-busy",
         ResourceBusy | ExecutableFileBusy | WouldBlock => "file-busy",
@@ -4201,16 +4236,47 @@ fn save_error(error: StoreError, target: Option<&Path>, baseline: Option<&str>) 
     {
         return Error::new("file-busy", cause);
     }
+    let target_rofs = matches!(
+        &error,
+        StoreError::Publication(failure)
+            if failure.external_write_committed == Some(false)
+            && matches!(
+                &failure.cause,
+                StoreError::Io(cause) if cause.kind() == std::io::ErrorKind::ReadOnlyFilesystem
+            )
+    );
+    let target_online_only = full_store(&error).is_none()
+        && matches!(
+            &error,
+            StoreError::Publication(failure)
+                if failure.external_write_committed == Some(false)
+                && matches!(
+                    &failure.cause,
+                    StoreError::Io(cause)
+                        if write_error_code(cause) == "publication"
+                        && target.is_some_and(|path| {
+                            crate::application::online::is_online_only_failure(path, cause)
+                        })
+                )
+        );
     let mut error = store_error(error);
     // As in Stable, distinguish an unwritable file from its folder only
     // after a denial. The store's probe never creates or truncates.
     if error.code == "permission-denied"
+        && !target_rofs
         && target.is_some_and(|path| {
-            store::publication::assert_writable(path)
-                .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+            if crate::application::online::is_online_only(path) {
+                std::fs::symlink_metadata(path).is_ok_and(|meta| meta.permissions().readonly())
+            } else {
+                store::publication::assert_writable(path)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+            }
         })
     {
         error.code = "file-read-only".into();
+    }
+    if target_online_only && error.code == "publication" {
+        error.code = "online-only".into();
     }
     error
 }
@@ -4722,5 +4788,83 @@ mod save_as_optimize_tests {
             "expected complexity error, got: {}",
             err.message
         );
+    }
+
+    #[test]
+    fn save_error_reports_online_only_for_recall_failure_without_hiding_local_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("cloud.pdf");
+        std::fs::write(&target, b"%PDF-1.4\n").unwrap();
+        let recall_timeout = || {
+            StoreError::publication(
+                StoreError::Io(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "cloud recall timed out",
+                )),
+                Some(false),
+                None,
+            )
+        };
+        // Normal local timeout stays publication.
+        assert_eq!(
+            save_error(recall_timeout(), Some(&target), None).code,
+            "publication"
+        );
+        // Online-only placeholder recall failure reports online-only.
+        let _online = crate::application::online::FakeOnline::mark(&target);
+        assert_eq!(
+            save_error(recall_timeout(), Some(&target), None).code,
+            "online-only"
+        );
+        // Uncertain publication outcome stays uncertain even for an online-only target.
+        let uncertain = StoreError::publication(
+            StoreError::Io(std::io::Error::other("interrupted")),
+            None,
+            None,
+        );
+        let mapped = save_error(uncertain, Some(&target), None);
+        assert_eq!(
+            mapped.user_reason,
+            Some(crate::engine::UserReason::PublicationUncertain)
+        );
+    }
+
+    #[test]
+    fn save_error_does_not_rewrite_store_readonly_or_permission_errors_to_online_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("cloud.pdf");
+        std::fs::write(&target, b"%PDF-1.4\n").unwrap();
+        let _online = crate::application::online::FakeOnline::mark(&target);
+
+        assert_eq!(
+            save_error(
+                StoreError::Invalid("bad manifest".into()),
+                Some(&target),
+                None
+            )
+            .code,
+            "store"
+        );
+        let rofs = StoreError::publication(
+            StoreError::Io(std::io::Error::from(std::io::ErrorKind::ReadOnlyFilesystem)),
+            Some(false),
+            None,
+        );
+        assert_eq!(
+            save_error(rofs, Some(&target), None).code,
+            "permission-denied"
+        );
+        let denied = StoreError::publication(
+            StoreError::Io(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+            Some(false),
+            None,
+        );
+        assert_ne!(save_error(denied, Some(&target), None).code, "online-only");
+        let full = StoreError::publication(
+            StoreError::Io(std::io::Error::from(std::io::ErrorKind::StorageFull)),
+            Some(false),
+            None,
+        );
+        assert_eq!(save_error(full, Some(&target), None).code, "disk-full");
     }
 }
