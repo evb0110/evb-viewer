@@ -612,6 +612,7 @@ export default {
         sourceTextOmittedMorePages: '{pages} en nog {remaining}',
         accessibilityTagsRemoved:
             'De toegankelijkheidstags zijn verwijderd, omdat de opgeschoonde pagina’s niet meer overeenkomen met de oorspronkelijke documentstructuur.',
+        reducedPageMargins: 'De marges van pagina {page} zijn verkleind zodat de inhoud past.',
         sourceLayersReconstructed:
             'De oorspronkelijke compacte tekstlagen zijn opnieuw opgebouwd uit de paginabeelden, dus het bestand kan groter zijn dan in de desktop-app.',
     },

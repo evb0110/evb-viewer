@@ -109,6 +109,7 @@ pub struct MatchedSizeEntry {
     pub width_points: f64,
     pub height_points: f64,
     pub scale_percent: Option<f64>,
+    pub paper_fit: bool,
 }
 
 /// Document-level matched-size review reported by `scan-detect` (`IScanCleanupMatchedSizeReview`).
@@ -177,6 +178,7 @@ impl MatchedSizeReview {
                             role,
                             width_points: item["widthPoints"].as_f64().unwrap_or(0.0),
                             height_points: item["heightPoints"].as_f64().unwrap_or(0.0),
+                            paper_fit: item["paperFit"] == true,
                             scale_percent: item
                                 .get("scalePercent")
                                 .and_then(Value::as_f64)
@@ -886,6 +888,41 @@ pub fn preview(
     })
 }
 
+/// One source page whose scale or requested margins changed during cleanup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SizeNotice {
+    Fitted(u32, u16),
+    ReducedMargins(u32),
+}
+
+// Preserve source numbering and ignore unrelated or grouped warnings. Both
+// halves of a spread may report the same shared scale.
+fn size_notices<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<std::collections::BTreeSet<SizeNotice>, D::Error> {
+    use serde::Deserialize;
+    let warnings = Vec::<Value>::deserialize(deserializer)?;
+    Ok(warnings
+        .iter()
+        .filter_map(|warning| {
+            let page = u32::try_from(warning["pageNumber"].as_u64()?)
+                .ok()
+                .filter(|n| *n > 0)?;
+            let event = &warning["event"];
+            match event["code"].as_str()? {
+                "matched-canvas-paper-downscaled" | "matched-canvas-content-fitted" => {
+                    let tenths = u16::try_from(event["scalePercentTenths"].as_u64()?).ok()?;
+                    (1..1000)
+                        .contains(&tenths)
+                        .then_some(SizeNotice::Fitted(page, tenths))
+                }
+                "matched-canvas-margins-reduced" => Some(SizeNotice::ReducedMargins(page)),
+                _ => None,
+            }
+        })
+        .collect())
+}
+
 /// `SCAN_CLEANUP_SUMMARY_SCHEMA`: what a run reports about its output.
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -904,6 +941,8 @@ pub struct Summary {
     pub source_layers_reconstructed: Option<bool>,
     #[serde(default)]
     pub warnings: Vec<String>,
+    #[serde(default, rename = "warningEvents", deserialize_with = "size_notices")]
+    pub size_notices: std::collections::BTreeSet<SizeNotice>,
 }
 
 impl Summary {

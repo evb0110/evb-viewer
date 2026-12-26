@@ -1071,11 +1071,10 @@ pub(crate) fn canvas_fit_for(
         let paper_w = paper_width.max(1.0) / options.placement_dpi() * 72.0;
         let paper_h = paper_height.max(1.0) / options.placement_dpi() * 72.0;
         let scale = (canvas.width_points / paper_w).min(canvas.height_points / paper_h);
-        let undersized = !options.crop_content
-            && (paper_w / canvas.width_points * canvas.width_px as f64
-                > canvas.width_px as f64 + CANVAS_GRID_TOLERANCE_PX
-                || paper_h / canvas.height_points * canvas.height_px as f64
-                    > canvas.height_px as f64 + CANVAS_GRID_TOLERANCE_PX);
+        let undersized = paper_w / canvas.width_points * canvas.width_px as f64
+            > canvas.width_px as f64 + CANVAS_GRID_TOLERANCE_PX
+            || paper_h / canvas.height_points * canvas.height_px as f64
+                > canvas.height_px as f64 + CANVAS_GRID_TOLERANCE_PX;
         (scale, undersized)
     };
     let expected_w = canvas.width_points / 72.0 * options.placement_dpi();
@@ -1108,6 +1107,15 @@ pub(crate) fn canvas_fit_for(
         absorb_axis(ml, mr, canvas.width_px, scaled_width);
         absorb_axis(mt, mb, canvas.height_px, scaled_height);
     }
+    // Ignore one pixel of grid rounding, but report actual whitespace
+    // consumed to keep the content at full scale.
+    let margins_reduced = margins_reduced
+        || requested_before_fit
+            .iter()
+            .zip(requested_margins)
+            .map(|(before, after)| before.saturating_sub(after))
+            .sum::<usize>()
+            > 1;
     let [margin_left, margin_top, margin_right, margin_bottom] = requested_margins;
     let inner_width = canvas
         .width_px
@@ -1575,7 +1583,7 @@ pub(crate) fn plan_canvas_placement(
     // TopCenter fallback, and wide crops on portrait sheets stay anchored.
     let letterboxed_landscape_sheet = raw_ink_anchor.is_some()
         && half == PageHalf::Full
-        && (overflow || undersized_paper)
+        && (overflow || (undersized_paper && !options.crop_content))
         && paper_width > paper_height
         && canvas.height_px > canvas.width_px;
     let ink_anchor = raw_ink_anchor.filter(|_| !letterboxed_landscape_sheet);
@@ -2570,7 +2578,7 @@ pub(crate) fn canvas_warning_to_protocol(
             ..
         } => CleanupWarningEvent::MatchedCanvasPaperDownscaled {
             unit: WarningExtentUnit::Px,
-            scale_percent_tenths: crate::engine::render::quantize_decimal(paper_scale * 100.0, 1),
+            scale_percent_tenths: crate::engine::render::fitted_percent_tenths(paper_scale),
             document_canvas_width,
             document_canvas_height,
             paper_width,

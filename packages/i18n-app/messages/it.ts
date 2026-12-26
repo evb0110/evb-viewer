@@ -611,6 +611,7 @@ export default {
         sourceTextOmittedMorePages: '{pages} e altre {remaining}',
         accessibilityTagsRemoved:
             'I tag di accessibilità sono stati rimossi perché le pagine pulite non corrispondono più alla struttura originale del documento.',
+        reducedPageMargins: 'I margini della pagina {page} sono stati ridotti per far entrare il contenuto.',
         sourceLayersReconstructed:
             'I livelli di testo compatti originali sono stati ricostruiti dalle immagini delle pagine, quindi il file può risultare più grande che nell’app desktop.',
     },

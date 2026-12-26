@@ -6,8 +6,8 @@
 //! decision onto the preview's pixel canvas, so the preview and the assembled
 //! page are one program.
 use crate::domain::geometry::{AppliedMargins, PageHalf};
-use crate::engine::render::{quantize_decimal_half_up, CleanupWarningEvent, WarningExtentUnit};
 use crate::engine::render::{AnalysisOutputMetadata, CleanupMetadata};
+use crate::engine::render::{CleanupWarningEvent, WarningExtentUnit};
 use crate::protocol::manifest_v3::DocumentCanvas;
 use crate::{CleanupOptions, OrthogonalRotation, PageAlignment};
 use scan_primitives::Rect;
@@ -590,6 +590,9 @@ fn margin_frames(
             absorb_axis(&mut left_px, &mut right_px, grid_width.get(), scaled_w);
             absorb_axis(&mut top_px, &mut bottom_px, grid_height.get(), scaled_h);
         }
+        let reduced = reduced
+            || left + top + right + bottom
+                > left_px + top_px + right_px + bottom_px + GRID_TOLERANCE_PX.get();
         let visual = Insets {
             left: points_per_pixel_x * left_px,
             top: points_per_pixel_y * top_px,
@@ -681,7 +684,6 @@ pub(crate) fn plan_lossless_page(
     // Margins are fitted on the pixel grid this page's raster would carry,
     // which is the grid the raster route fits them on.
     let dpi = page.source_dpi;
-    let (page_grid_width, page_grid_height) = grid_at_dpi(phys_box_width, phys_box_height, dpi);
     let (margins_requested, fit_margins) =
         margin_frames(canvas, dpi, options, display_degrees, unit);
     // The raster route's rule: margins frame detected content, so an output
@@ -752,14 +754,10 @@ pub(crate) fn plan_lossless_page(
         }
         let fit = shared_spread_fit.unwrap_or(leaf_fit);
         let scale = paper_scale * fit;
-        if !options.crop_content
-            && (page_grid_width * (paper_width / box_width) > page_grid_width + GRID_TOLERANCE_PX
-                || page_grid_height * (paper_height / box_height)
-                    > page_grid_height + GRID_TOLERANCE_PX)
-        {
+        if paper_scale < 1. - CONTENT_SCALE_EPSILON {
             warning_events.push(CleanupWarningEvent::MatchedCanvasPaperDownscaled {
                 unit: WarningExtentUnit::Pt,
-                scale_percent_tenths: quantize_decimal_half_up(paper_scale * 100.0, 1),
+                scale_percent_tenths: crate::engine::render::fitted_percent_tenths(paper_scale),
                 document_canvas_width: phys_box_width.get(),
                 document_canvas_height: phys_box_height.get(),
                 paper_width: Some(paper_width.to_phys(unit).get()),
@@ -1201,6 +1199,57 @@ mod tests {
         assert!(placement
             .warning_events
             .contains(&CleanupWarningEvent::MatchedCanvasMarginsUnavailable));
+    }
+
+    #[test]
+    fn a_sheet_without_a_detected_box_reports_paper_reduction_on_both_routes() {
+        let canvas = DocumentCanvas {
+            width_points: 600.,
+            height_points: 800.,
+            width_px: 600,
+            height_px: 800,
+        };
+        let options = CleanupOptions {
+            dpi: 72.,
+            crop_content: true,
+            match_page_size: true,
+            ..Default::default()
+        };
+        let raster = crate::engine::output_geometry::plan_canvas_placement_for(
+            900,
+            1200,
+            900.,
+            1200.,
+            false,
+            &options,
+            PageHalf::Full,
+            &canvas,
+        );
+        assert!(raster.undersized_paper);
+        assert_eq!((raster.content_width, raster.content_height), (600, 800));
+        let mut outputs = [output(
+            PageHalf::Full,
+            Rect::new(0., 0., 900., 1200.),
+            (900, 1200),
+        )];
+        outputs[0].content_box = None;
+        plan_lossless_page(
+            &mut outputs,
+            &page(900., 1200., 0),
+            OrthogonalRotation::None,
+            &options,
+            Some(canvas),
+            false,
+        );
+        let placed = outputs[0].pdf_placement.as_ref().unwrap();
+        assert!((placed.content_transform.unwrap().scale - raster.paper_scale).abs() < 1e-9);
+        assert!(placed.warning_events.iter().any(|e| matches!(
+            e,
+            CleanupWarningEvent::MatchedCanvasPaperDownscaled {
+                scale_percent_tenths: 667,
+                ..
+            }
+        )));
     }
 
     #[test]
@@ -1991,7 +2040,7 @@ mod tests {
             outputs.pop().unwrap().pdf_placement.unwrap()
         };
 
-        // 2.0 pt overflow (<= 2.5 pt and <= 25% of 56.7 pt margins): absorbed, no scale, no warning.
+        // 2.0 pt overflow (<= 2.5 pt and <= 25% of 56.7 pt margins): absorbed, no scale, reported margin adjustment.
         let absorbed = run(302.0);
         assert!(
             !absorbed.content_scaled,
@@ -2002,8 +2051,8 @@ mod tests {
             "absorbed page must stay unscaled"
         );
         assert!(
-            absorbed.warning_events.is_empty(),
-            "absorbed page must emit no fitted warning: {:?}",
+            absorbed.warning_events == [CleanupWarningEvent::MatchedCanvasMarginsReduced],
+            "absorbed page must report only the margin adjustment: {:?}",
             absorbed.warning_events
         );
 
@@ -2044,7 +2093,9 @@ mod tests {
         );
         let rot_absorbed = rot_outputs.pop().unwrap().pdf_placement.unwrap();
         assert!(
-            !rot_absorbed.content_scaled && rot_absorbed.warning_events.is_empty(),
+            !rot_absorbed.content_scaled
+                && rot_absorbed.warning_events
+                    == [CleanupWarningEvent::MatchedCanvasMarginsReduced],
             "rotated 2.0 pt overflow must also be absorbed without scaling"
         );
     }

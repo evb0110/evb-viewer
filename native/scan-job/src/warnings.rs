@@ -74,7 +74,7 @@ impl Warnings {
                     }
                 }
                 Event::MatchedCanvasMarginsReduced => {
-                    "Matched page size reduced requested margins because they leave no drawable canvas".into()
+                    "Matched page size reduced the requested margins to fit the content".into()
                 }
                 Event::MatchedCanvasMarginsUnavailable => {
                     "Requested margins were not applied because content detection or cropping is unavailable".into()

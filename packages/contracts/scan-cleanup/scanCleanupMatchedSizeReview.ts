@@ -48,6 +48,7 @@ const SCAN_CLEANUP_MATCHED_SIZE_REVIEW_ENTRY_SCHEMA = v.strictObject({
     widthPoints: positivePoints,
     heightPoints: positivePoints,
     scalePercent: v.optional(scalePercent),
+    paperFit: v.optional(v.boolean()),
 });
 
 /**

@@ -733,6 +733,26 @@ async function handleTerminalState(state: TScanCleanupJobState) {
                     .filter(([, count]) => count > 0)
                     .map(([fact, count]) => t(`scanCleanup.summaryDetails.${fact}`, { count })),
             ];
+            const sizeNotices = new Set<string>();
+            for (const { event, pageNumber } of summary.warningEvents ?? []) {
+                if (pageNumber === undefined) {
+                    continue;
+                }
+                if (event.code === 'matched-canvas-margins-reduced') {
+                    sizeNotices.add(t('scanCleanup.reducedPageMargins', { page: pageNumber }));
+                } else if (
+                    (event.code === 'matched-canvas-paper-downscaled' || event.code === 'matched-canvas-content-fitted') &&
+                    event.scalePercentTenths !== undefined &&
+                    event.scalePercentTenths > 0 &&
+                    event.scalePercentTenths < 1000
+                ) {
+                    const percent = new Intl.NumberFormat(terminalDependencies.locale(), { maximumFractionDigits: 1 }).format(
+                        event.scalePercentTenths / 10,
+                    );
+                    sizeNotices.add(t('scanCleanup.preview.sizeReview.fittedBothPercent', { page: pageNumber, percent }));
+                }
+            }
+            notices.push(...sizeNotices);
             const omission = state.summary.sourceTextOmission;
             if (omission && omission.count > 0) {
                 notices.push(
@@ -756,14 +776,15 @@ async function handleTerminalState(state: TScanCleanupJobState) {
             }
             // A completion that lost something stays as long as a failure, so
             // the reader has time to read what changed.
-            const lostSourceContent = Boolean(
+            const showWarning = Boolean(
+                sizeNotices.size ||
                 state.summary.sourceTextOmission?.count ||
                 state.summary.accessibilityTagsRemoved ||
                 state.summary.sourceLayersReconstructed,
             );
             terminalDependencies.toast.add({
-                color: lostSourceContent ? 'warning' : 'success',
-                ...(lostSourceContent ? { duration: FAILURE_TOAST_DURATION_MS } : {}),
+                color: showWarning ? 'warning' : 'success',
+                ...(showWarning ? { duration: FAILURE_TOAST_DURATION_MS } : {}),
                 title: terminalDependencies.t(state.partial ? 'scanCleanup.completedPartialTitle' : 'scanCleanup.completedTitle'),
                 description: notices.join(' '),
                 actions: [

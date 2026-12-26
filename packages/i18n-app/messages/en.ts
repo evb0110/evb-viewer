@@ -1377,6 +1377,7 @@ export default {
         sourceTextOmittedMorePages: '{pages} and {remaining} more',
         accessibilityTagsRemoved:
             'Accessibility tags were removed because the cleaned pages no longer match the original document structure.',
+        reducedPageMargins: 'Page {page} needed smaller margins to fit the content.',
         sourceLayersReconstructed:
             'The original compact text layers were rebuilt from the page images, so the file may be larger than the desktop app makes it.',
     },

@@ -609,6 +609,7 @@ export default {
         sourceTextOmittedMorePages: '{pages} y {remaining} más',
         accessibilityTagsRemoved:
             'Se eliminaron las etiquetas de accesibilidad porque las páginas limpiadas ya no coinciden con la estructura original del documento.',
+        reducedPageMargins: 'Se redujeron los márgenes de la página {page} para que cupiera el contenido.',
         sourceLayersReconstructed:
             'Las capas de texto compactas originales se reconstruyeron a partir de las imágenes de las páginas, por lo que el archivo puede ser más grande que en la aplicación de escritorio.',
     },

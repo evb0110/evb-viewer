@@ -311,6 +311,15 @@ fn size_sentence(entry: &MatchedSizeEntry, strings: &Strings) -> String {
     if entry.role == SizeReviewRole::FittedToCanvas
         && let Some(scale) = entry.scale_percent.filter(|v| v.is_finite() && *v > 0.0)
     {
+        if entry.paper_fit {
+            return fill(
+                strings.text("scanCleanup.preview.sizeReview.fittedBothPercent"),
+                &[
+                    ("page", entry.page.to_string()),
+                    ("percent", strings.format_decimal(scale, 1)),
+                ],
+            );
+        }
         let key = match entry.axes {
             SizeReviewAxes::Width => "scanCleanup.pages.size.fittedWidthPercent",
             SizeReviewAxes::Height => "scanCleanup.pages.size.fittedHeightPercent",
@@ -676,6 +685,7 @@ mod tests {
             role: SizeReviewRole::SetsSize,
             width_points: 700.0,
             height_points: 800.0,
+            paper_fit: false,
             scale_percent: None,
         };
         let mut page = PageOverride::default();
@@ -789,6 +799,7 @@ mod tests {
             role: SizeReviewRole::FittedToCanvas,
             width_points: 205.4,
             height_points: 108.0,
+            paper_fit: false,
             scale_percent: Some(54.4),
         };
         let mut page = PageOverride {
@@ -818,6 +829,20 @@ mod tests {
     }
 
     #[test]
+    fn paper_review_names_the_insert_without_advising_crop_confirmation() {
+        let review = MatchedSizeReview::from_value(&serde_json::json!({
+            "settled":true,"totalCount":1,"targetWidthPoints":600,"targetHeightPoints":800,
+            "entries":[{"pageNumber":4,"half":"whole","role":"fitted-to-canvas","axes":"both",
+                "widthPoints":900,"heightPoints":1200,"paperFit":true,"scalePercent":66.7}]
+        }))
+        .unwrap();
+        let strings = Strings::new(0);
+        let text = size_sentence(&review.entries[0], &strings);
+        assert!(text.contains("Page 4 was scaled to 66.7%"), "{text}");
+        assert!(!text.contains("crop"));
+    }
+
+    #[test]
     fn crop_and_height_outliers_ask_matched_size_while_uncut_spread_asks_layout_size() {
         let strings = Strings::new(0);
         let record = sample_record(10);
@@ -831,6 +856,7 @@ mod tests {
             role: SizeReviewRole::FittedToCanvas,
             width_points: 116.0,
             height_points: 150.0,
+            paper_fit: false,
             scale_percent: Some(86.2),
         };
         assert_eq!(
@@ -856,6 +882,7 @@ mod tests {
             role: SizeReviewRole::FittedToCanvas,
             width_points: 100.0,
             height_points: 250.0,
+            paper_fit: false,
             scale_percent: Some(60.0),
         };
         assert_eq!(
@@ -871,6 +898,7 @@ mod tests {
             role: SizeReviewRole::FittedToCanvas,
             width_points: 200.0,
             height_points: 150.0,
+            paper_fit: false,
             scale_percent: Some(50.0),
         };
         assert_eq!(
@@ -920,6 +948,7 @@ mod tests {
                     role: SizeReviewRole::FittedToCanvas,
                     width_points: 100.0,
                     height_points: 150.0,
+                    paper_fit: false,
                     scale_percent: Some(71.4),
                 },
                 MatchedSizeEntry {
@@ -929,6 +958,7 @@ mod tests {
                     role: SizeReviewRole::FittedToCanvas,
                     width_points: 140.0,
                     height_points: 100.0,
+                    paper_fit: false,
                     scale_percent: Some(71.4),
                 },
             ],

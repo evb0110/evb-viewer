@@ -653,6 +653,7 @@ struct ClassifiedPage {
     produced_count: usize,
     crop_vote_weight: usize,
     outputs: Vec<CroppedOutput>,
+    paper_halves: Vec<CanvasHalf>,
 }
 
 // Only remove isolated automatic boxes on the dominant stock. Count a
@@ -744,20 +745,13 @@ impl ReviewTracker {
         self.canvas.1 = self.canvas.1.max(size.1);
     }
 
-    fn entries(
-        &self,
-        canvas: DocumentCanvas,
-        scale: Option<f64>,
-        lossless: bool,
-    ) -> (Vec<V>, usize) {
+    fn entries(&self, canvas: DocumentCanvas, scale: Option<f64>, lossless: bool) -> Vec<V> {
         let mut entries = Vec::new();
-        let mut count = 0;
         for sheet in self.outputs.chunk_by(|a, b| a.page_number == b.page_number) {
             let fit = sheet
                 .iter()
                 .map(|o| o.fit(canvas, scale, lossless))
                 .fold(1., f64::min);
-            let before = entries.len();
             for o in sheet {
                 let size = (o.width_points, o.height_points);
                 let (role, axes) = if fit < 1. - 1e-9 {
@@ -792,9 +786,8 @@ impl ReviewTracker {
                 }
                 entries.push(entry);
             }
-            count += usize::from(entries.len() > before);
         }
-        (entries, count)
+        entries
     }
 }
 
@@ -970,6 +963,7 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
     let produced_count = halves.len().max(1);
     let mut crop_vote_weight = 0;
     let mut outputs = Vec::new();
+    let mut paper_halves = Vec::new();
     if p.options.crop_content {
         let margins = p.options.margins_mm.unwrap_or_default();
         let dx = (margins.left_mm + margins.right_mm) * 72. / 25.4;
@@ -1001,9 +995,13 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
                 }
             } else if measured {
                 skipped_blank += 1;
+            } else if evidence_compatible || !detection_open {
+                paper_halves.push(half);
             }
         }
         crop_vote_weight = produced_count.saturating_sub(skipped_blank);
+    } else {
+        paper_halves = halves;
     }
     Some(ClassifiedPage {
         key,
@@ -1011,6 +1009,7 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
         produced_count,
         crop_vote_weight,
         outputs,
+        paper_halves,
     })
 }
 
@@ -1021,6 +1020,7 @@ pub struct CanvasAccumulator {
     cropped_votes: PaperTally,
     cropped_cohorts: std::collections::BTreeMap<Option<Cell>, CroppedCohort>,
     crops: Vec<(Option<Cell>, CroppedOutput)>,
+    papers: Vec<(u32, CanvasHalf, Size)>,
     review: Option<ReviewTracker>,
     dpi: f64,
     detection_open: bool,
@@ -1036,6 +1036,7 @@ impl CanvasAccumulator {
             cropped_votes: PaperTally::default(),
             cropped_cohorts: std::collections::BTreeMap::new(),
             crops: Vec::new(),
+            papers: Vec::new(),
             review: None,
             dpi: 1.,
             detection_open,
@@ -1055,6 +1056,9 @@ impl CanvasAccumulator {
         if page.crop_vote_weight > 0 {
             self.cropped_votes
                 .add(page.key, page.size, page.crop_vote_weight);
+        }
+        for half in page.paper_halves {
+            self.papers.push(((p.index + 1) as u32, half, page.size));
         }
         let explicit_margins = override_for(settings, p.index + 1)["marginsMm"].is_object();
         for mut output in page.outputs {
@@ -1170,10 +1174,31 @@ impl CanvasAccumulator {
         if !emit_review {
             return (Some(canvas), None);
         }
-        let (named, total_count) = self
+        let mut named = self
             .review
             .map(|tracker| tracker.entries(canvas, scale, lossless))
             .unwrap_or_default();
+        // An uncropped output uses the oriented paper, even when detection
+        // abstained on just one sheet of an otherwise cropped book.
+        for (page, half, (w, h)) in self.papers {
+            let fit = (self.w / w).min(self.h / h);
+            if fit >= 1. - 1e-9 {
+                continue;
+            }
+            let Some(axes) = axes_for(w > self.w, h > self.h) else {
+                continue;
+            };
+            named.push(json!({
+                "pageNumber":page, "half":half.review_label(), "axes":axes.as_str(),
+                "role":"fitted-to-canvas", "paperFit":true,
+                "widthPoints":w, "heightPoints":h,
+                "scalePercent":evb_scan_cleanup::engine::render::fitted_percent_tenths(fit) as f64 / 10.
+            }));
+        }
+        named.sort_by_key(|entry| entry["pageNumber"].as_u64());
+        let total_count = named
+            .chunk_by(|a, b| a["pageNumber"] == b["pageNumber"])
+            .count();
         let mut review = json!({
             "appliedPolicy": applied_policy,
             "settled": settled,
@@ -1381,6 +1406,32 @@ mod tests {
         }
         acc.begin_review();
         acc.finish_with_review(true, false, true).1.unwrap()
+    }
+
+    #[test]
+    fn review_includes_uncropped_paper_when_other_pages_have_detected_content() {
+        let settings = json!({"layoutMode":"force-single","outputMode":"color","crop":true,"matchPageSize":true,
+            "marginsMm":{"leftMm":0,"topMm":0,"rightMm":0,"bottomMm":0}});
+        let mut acc = CanvasAccumulator::new(false);
+        for index in 0..4 {
+            let sheet =
+                Sheet::new(&json!({"widthPoints":900.,"heightPoints":1200.}), true).unwrap();
+            let mut record = json!({"pagePlanEvidence":{"pageNumber":index+1,"rotationDegrees":0,"outputs":{"full":{}}}});
+            if index < 3 {
+                record["pagePlanEvidence"]["outputs"]["full"]["contentBox"] =
+                    json!({"rotationDegrees":0,"widthNormalized":2./3.,"heightNormalized":2./3.});
+            }
+            acc.add(
+                &sheet.page(index, &settings, &record, false).unwrap(),
+                &record,
+                &settings,
+            );
+        }
+        acc.begin_review();
+        let review = acc.finish_with_review(true, false, true).1.unwrap();
+        assert_eq!(review["totalCount"], 1);
+        assert_eq!(review["entries"][0]["pageNumber"], 4);
+        assert_eq!(review["entries"][0]["scalePercent"], 66.7);
     }
 
     #[test]

@@ -615,6 +615,7 @@ export default {
         sourceTextOmittedMorePages: '{pages} und {remaining} weitere',
         accessibilityTagsRemoved:
             'Barrierefreiheits-Tags wurden entfernt, weil die bereinigten Seiten nicht mehr zur ursprünglichen Dokumentstruktur passen.',
+        reducedPageMargins: 'Auf Seite {page} wurden die Ränder verkleinert, damit der Inhalt auf die Seite passt.',
         sourceLayersReconstructed:
             'Die ursprünglichen kompakten Textebenen wurden aus den Seitenbildern neu erstellt, daher kann die Datei größer sein als in der Desktop-App.',
     },

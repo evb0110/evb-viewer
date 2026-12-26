@@ -609,6 +609,7 @@ export default {
         sourceTextOmittedMorePages: '{pages} et {remaining} autres',
         accessibilityTagsRemoved:
             'Les balises d’accessibilité ont été supprimées, car les pages nettoyées ne correspondent plus à la structure d’origine du document.',
+        reducedPageMargins: 'Les marges de la page {page} ont été réduites pour faire tenir le contenu.',
         sourceLayersReconstructed:
             'Les calques de texte compacts d’origine ont été reconstruits à partir des images des pages ; le fichier peut donc être plus volumineux qu’avec l’application de bureau.',
     },

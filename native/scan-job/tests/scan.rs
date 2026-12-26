@@ -1221,6 +1221,103 @@ fn make_lined_pgm(w_px: usize, h_px: usize) -> Vec<u8> {
 }
 
 #[test]
+fn matched_paper_names_the_reduced_insert_in_review_and_both_exports(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use evb_pdf_image_combine::*;
+    use serde_json::json;
+    let ordinary = make_lined_pgm(600, 800);
+    let insert = make_lined_pgm(900, 1200);
+    let sheets = (1..=4).map(|n| {
+        let (w, h, data) = if n == 4 {
+            (900., 1200., &insert)
+        } else {
+            (600., 800., &ordinary)
+        };
+        PageSpec::Image {
+            page_size: Some(PdfPageSize {
+                width_points: w,
+                height_points: h,
+            }),
+            placement: None,
+            rotation_degrees: 0,
+            image: ImageSpec {
+                source: InputSource::Bytes {
+                    file_name: "sheet.pgm",
+                    data,
+                },
+                compression: ImageCompression::Auto,
+                processing: ImageProcessing::None,
+                size_guardrail: None,
+            },
+            frames: FramePolicy::ExactlyOne,
+        }
+    });
+    let input = write_pdf(Vec::new(), sheets, &PdfBuildOptions::default(), |_| {})?;
+    for preserve in [false, true] {
+        let dir =
+            std::env::temp_dir().join(format!("scan-insert-{preserve}-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let host = Files {
+            src: dir.join("input.pdf"),
+            dir,
+        };
+        fs::write(&host.src, &input)?;
+        let settings = json!({
+            "layoutMode":"force-single","outputMode":"color","crop":false,
+            "matchPageSize":true,"preserveOriginalQuality":preserve,
+            "marginsMm":{"leftMm":0,"topMm":0,"rightMm":0,"bottomMm":0}
+        });
+        let detection = detect(
+            &host,
+            &DetectOptions {
+                settings: settings.clone(),
+            },
+        )?;
+        host.rename("output", "records")?;
+        let review = detection.matched_size_review.unwrap();
+        assert_eq!(review["totalCount"], 1);
+        let entry = &review["entries"][0];
+        assert_eq!(entry["pageNumber"], 4);
+        assert_eq!(entry["paperFit"], true);
+        assert_eq!(entry["scalePercent"], 66.7);
+        let options = ConvertOptions {
+            settings,
+            detection: Some(true),
+            ..Default::default()
+        };
+        let preview = convert(
+            &host,
+            &ConvertOptions {
+                preview: Some(1),
+                ..options.clone()
+            },
+        )?;
+        assert_eq!(
+            preview.matched_size_review.unwrap()["entries"],
+            review["entries"]
+        );
+        let summary = convert(&host, &options)?.summary.unwrap();
+        assert_eq!(summary.output_pages, 4);
+        let reductions: Vec<_> = summary
+            .warning_events
+            .iter()
+            .filter(|row| row["event"]["code"] == "matched-canvas-paper-downscaled")
+            .collect();
+        assert_eq!(reductions.len(), 1, "{:?}", summary.warning_events);
+        assert_eq!(reductions[0]["pageNumber"], 4);
+        assert_eq!(reductions[0]["event"]["scalePercentTenths"], 667);
+        let bytes = fs::read(host.dir.join("output"))?;
+        let mut pdf = evb_pdf_page_ops::ScanSource::open(&bytes)?;
+        let info: serde_json::Value = serde_json::from_slice(&pdf.inspect(4, 4)?)?;
+        let page = &info["pages"][0];
+        assert!((page["widthPoints"].as_f64().unwrap() - 600.).abs() < 0.1);
+        assert!((page["heightPoints"].as_f64().unwrap() - 800.).abs() < 0.1);
+        fs::remove_dir_all(host.dir)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn matched_page_size_is_independent_of_narrow_minority_crop_position(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use evb_pdf_image_combine::*;

@@ -536,6 +536,9 @@ describe('scan-cleanup matched-size findings and scale notices', () => {
             heightPoints: 150,
             scalePercent: 99.4,
         };
+        expect(
+            scanCleanupPageSizeSentence(mockT, { ...nearFull, pageNumber: requirePageNumber(4), paperFit: true, scalePercent: 66.7 }, 'de'),
+        ).toBe('scanCleanup.preview.sizeReview.fittedBothPercent:page=4,percent=66,7');
         expect(scanCleanupPageSizeSentence(mockT, nearFull, 'de')).toContain('percent=99,4');
         expect(scanCleanupPageSizeSentence(mockT, nearFull)).toBe('scanCleanup.pages.size.fittedWidthPercent:percent=99.4');
         expect(

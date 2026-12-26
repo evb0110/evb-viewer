@@ -284,7 +284,8 @@ const FITTED_PERCENT_SENTENCE_KEYS = {
 /** Why the page matters to the matched page size, in one sentence. */
 export function scanCleanupPageSizeSentence(
     t: TTranslateFn,
-    entry: Pick<IScanCleanupMatchedSizeReviewEntry, 'role' | 'axes'> & Partial<Pick<IScanCleanupMatchedSizeReviewEntry, 'scalePercent'>>,
+    entry: Pick<IScanCleanupMatchedSizeReviewEntry, 'role' | 'axes'> &
+        Partial<Pick<IScanCleanupMatchedSizeReviewEntry, 'scalePercent' | 'paperFit' | 'pageNumber'>>,
     locale = 'en',
 ) {
     if (
@@ -293,7 +294,11 @@ export function scanCleanupPageSizeSentence(
         Number.isFinite(entry.scalePercent) &&
         entry.scalePercent > 0
     ) {
-        return t(FITTED_PERCENT_SENTENCE_KEYS[entry.axes], { percent: formatScalePercent(entry.scalePercent, locale) });
+        const percent = formatScalePercent(entry.scalePercent, locale);
+        if (entry.paperFit && entry.pageNumber !== undefined) {
+            return t('scanCleanup.preview.sizeReview.fittedBothPercent', { page: entry.pageNumber, percent });
+        }
+        return t(FITTED_PERCENT_SENTENCE_KEYS[entry.axes], { percent });
     }
     return t(SIZE_SENTENCE_KEYS[entry.role][entry.axes]);
 }
