@@ -1090,7 +1090,6 @@ impl Viewer {
         let description = self
             .document
             .as_ref()
-            .filter(|_| self.entry.is_empty())
             .and_then(|doc| doc.labels.description(self.page))
             .unwrap_or_else(|| page.clone());
         let value = format!("{description}{ordinal} / {count}");
