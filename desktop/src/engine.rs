@@ -1285,7 +1285,7 @@ impl ViewProcess {
         );
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn fail_with_hook(self, error: &Error, before_end: impl FnOnce() + Send + 'static) {
         self.fail_inner(error, before_end);
     }
