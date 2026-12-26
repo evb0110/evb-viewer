@@ -49,7 +49,8 @@ SOFTWARE.
   License: Apache-2.0 OR MIT
   Copyright (c) The Hayro Authors
 
-- vello_cpu 0.4.0, vello_common 0.4.0
+- vello_cpu 0.4.0 (locally patched at `crates/vello-cpu-compat` of
+  https://github.com/evb0110/evb-pdf-rs), vello_common 0.4.0
   Upstream: https://github.com/linebender/vello
   License: Apache-2.0 OR MIT
   Copyright 2020 the Vello Authors
