@@ -366,6 +366,22 @@ pub(super) struct MenuSnapshot {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum CopyNotice {
+    /// Verified on disk; dismissing marks it as told.
+    Checked(PathBuf),
+    /// Exists on disk, but could not be checked yet; dismissing does not mark it as told.
+    Unchecked(PathBuf),
+}
+
+impl CopyNotice {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Checked(path) | Self::Unchecked(path) => path,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct WindowNotice {
     pub id: u64,
     pub text: String,
@@ -373,8 +389,8 @@ pub(super) struct WindowNotice {
     pub persistent: bool,
     /// If set, dismissing this notice forgets this persisted kept-original notice (ED-24).
     pub kept_original: Option<KeptOriginal>,
-    /// A copy of unsaved changes. Its notice counts as told once dismissed.
-    pub copy: Option<PathBuf>,
+    /// A copy of unsaved changes. A checked copy's notice counts as told once dismissed.
+    pub copy: Option<CopyNotice>,
     /// The folder of a document that cannot open yet. Its notice comes at every start until the reader
     /// wants to hear no more of it.
     pub unproved: Option<PathBuf>,
@@ -1937,14 +1953,14 @@ impl WorkspaceWindow {
     pub(super) fn add_copy_notice(
         &mut self,
         key: &'static str,
-        copy: PathBuf,
+        copy: CopyNotice,
         cx: &mut Context<Self>,
     ) {
-        let text = left_out::notice(&cx.global::<Settings>().active.strings, key, &copy);
+        let text = left_out::notice(&cx.global::<Settings>().active.strings, key, copy.path());
         let shown = self
             .notices
             .iter()
-            .position(|notice| notice.copy.as_ref() == Some(&copy));
+            .position(|notice| notice.copy.as_ref().map(CopyNotice::path) == Some(copy.path()));
         let notice = WindowNotice {
             id: shown.map_or(self.next_notice_id, |index| self.notices[index].id),
             text,
@@ -1964,6 +1980,28 @@ impl WorkspaceWindow {
         }
         session::log(json!({"event": "unsaved-copy-notice-shown"}), cx);
         cx.notify();
+    }
+
+    /// Whether this window is currently displaying a copy notice for `copy`.
+    pub(super) fn has_copy_notice(&self, copy: &Path) -> bool {
+        self.notices
+            .iter()
+            .any(|notice| notice.copy.as_ref().map(CopyNotice::path) == Some(copy))
+    }
+
+    /// Replaces an unchecked copy notice once its file can be verified, without clobbering
+    /// an already-checked notice (for example one shown after Save).
+    pub(super) fn promote_unchecked_copy_notice(&mut self, copy: PathBuf, cx: &mut Context<Self>) {
+        if self.notices.iter().any(
+            |notice| matches!(&notice.copy, Some(CopyNotice::Checked(shown)) if shown == &copy),
+        ) {
+            return;
+        }
+        self.add_copy_notice(
+            "errors.workspace.changesLeftOut",
+            CopyNotice::Checked(copy),
+            cx,
+        );
     }
 
     /// Names the `folder` of a document that cannot open yet.
@@ -2475,7 +2513,7 @@ impl WorkspaceWindow {
     fn dismiss_notice_by_id(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(index) = self.notices.iter().position(|notice| notice.id == id) {
             let removed = self.notices.remove(index);
-            if let Some(copy) = &removed.copy
+            if let Some(CopyNotice::Checked(copy)) = &removed.copy
                 && let Err(error) = left_out::seen(copy)
             {
                 stderr_line!("evb-viewer-next: a copy of unsaved changes is named again: {error}");
