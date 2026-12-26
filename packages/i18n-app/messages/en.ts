@@ -1932,6 +1932,7 @@ export default {
         discardPending: 'Discard the result',
         keptTitle: 'The combined PDF is ready',
         keptClosingTitle: 'Discard the combined PDF?',
+        recoveredCopy: 'A combined PDF was left in the app. Check whether you already saved a copy.',
         unverifiedCopy: 'EVB Viewer could not clear the earlier working copy. It may appear when you reopen the app.',
         keptClosingDescription: 'Closing discards the finished combined PDF.',
         leaveWhileRunning: 'Cancel combining or wait for it to finish first.',

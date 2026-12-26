@@ -2249,7 +2249,11 @@ fn adopt_combined(
     inputs: Vec<PathBuf>,
     stop: &Stop,
 ) -> Result<CombinedOutcome, Option<Error>> {
-    let adoption = crate::store::fsio::random_uuid();
+    let adoption = format!(
+        "{}{}",
+        combine::ADOPTION_PREFIX,
+        crate::store::fsio::random_uuid()
+    );
     match PilotEdit::generated_in(
         store,
         name.clone(),
@@ -3420,6 +3424,8 @@ mod tests {
                 "errors.disk.finishedPdfWrite",
                 "combinePdf.keptClosingTitle",
                 "combinePdf.keptClosingDescription",
+                "combinePdf.unverifiedCopy",
+                "combinePdf.recoveredCopy",
                 "combinePdf.leaveWhileRunning",
                 "combinePdf.matchImagePageWidths",
                 "combinePdf.matchImagePageWidthsHint",
@@ -3693,6 +3699,19 @@ mod tests {
                 .unwrap()
                 .count(),
             1
+        );
+        // Exit before the adoption reaches a tab or a discard can settle.
+        // The next claim keeps the PDF and warns once. A tab that already
+        // owns it on the following start no longer needs that warning.
+        let checkpoints = crate::workspace::checkpoint::Checkpoints::new(store.clone());
+        let claim = checkpoints.plan_claim().unwrap();
+        assert!(claim.recovered_combine);
+        assert_eq!(claim.documents(), 1);
+        checkpoints.write("w-1", &claim.windows[0]).unwrap();
+        assert!(!checkpoints.plan_claim().unwrap().recovered_combine);
+        assert_eq!(
+            std::fs::read(&made.edits.projection().working.unwrap().path).unwrap(),
+            bytes
         );
         made.edits.retire(true).unwrap();
         std::fs::remove_dir_all(root).unwrap();

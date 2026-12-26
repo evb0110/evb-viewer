@@ -1971,6 +1971,7 @@ export default {
         discardPending: 'Ergebnis verwerfen',
         keptTitle: 'Das zusammengeführte PDF ist fertig',
         keptClosingTitle: 'Zusammengeführtes PDF verwerfen?',
+        recoveredCopy: 'Eine zusammengefügte PDF ist in der App geblieben. Prüfen Sie, ob Sie bereits eine Kopie gespeichert haben.',
         unverifiedCopy: 'EVB Viewer konnte die frühere Arbeitskopie nicht entfernen. Sie erscheint möglicherweise beim nächsten Start.',
         keptClosingDescription: 'Beim Schließen wird das fertige zusammengeführte PDF verworfen.',
         leaveWhileRunning: 'Brechen Sie das Zusammenführen ab oder warten Sie, bis es abgeschlossen ist.',

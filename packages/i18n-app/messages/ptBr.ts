@@ -1952,6 +1952,7 @@ export default {
         discardPending: 'Descartar o resultado',
         keptTitle: 'O PDF combinado está pronto',
         keptClosingTitle: 'Descartar o PDF combinado?',
+        recoveredCopy: 'Um PDF combinado ficou no aplicativo. Confira se você já salvou uma cópia.',
         unverifiedCopy: 'O EVB Viewer não conseguiu remover a cópia de trabalho anterior. Ela pode reaparecer ao reabrir o aplicativo.',
         keptClosingDescription: 'Ao fechar, o PDF combinado concluído é descartado.',
         leaveWhileRunning: 'Cancele a combinação ou aguarde até que ela termine.',

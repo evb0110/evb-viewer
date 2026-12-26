@@ -1959,6 +1959,7 @@ export default {
         discardPending: 'Resultaat verwijderen',
         keptTitle: 'De samengevoegde PDF is klaar',
         keptClosingTitle: 'Samengevoegde PDF verwijderen?',
+        recoveredCopy: 'Er is een samengevoegde pdf in de app achtergebleven. Controleer of u al een kopie hebt opgeslagen.',
         unverifiedCopy: 'EVB Viewer kon de eerdere werkkopie niet verwijderen. Deze kan weer verschijnen wanneer u de app opnieuw opent.',
         keptClosingDescription: 'Door te sluiten wordt de voltooide samengevoegde PDF verwijderd.',
         leaveWhileRunning: 'Annuleer het samenvoegen of wacht tot het klaar is.',

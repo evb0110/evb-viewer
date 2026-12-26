@@ -19,6 +19,9 @@ use std::{
     time::Instant,
 };
 
+/// A name for startup notices only. It never proves a copy can be removed.
+pub(crate) const ADOPTION_PREFIX: &str = "combine-";
+
 /// Each image page 210 mm wide when the reader asks for equal widths (`PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS`).
 pub const MATCHED_IMAGE_PAGE_WIDTH_POINTS: f64 = 595.276;
 

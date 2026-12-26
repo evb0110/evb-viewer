@@ -2539,6 +2539,7 @@ pub async fn start(
     });
     let mut restored = 0;
     let mut session_restore_issue = false;
+    let mut recovered_combine = false;
     let mut kept_originals = Vec::new();
     if let Some(checkpoints) = checkpoints {
         let profile = profile_dir.clone();
@@ -2554,6 +2555,7 @@ pub async fn start(
         match task.await {
             Ok((mut restore, checkpoints)) => {
                 empty_start &= restore.claim.starts_without_a_visible_document();
+                recovered_combine = restore.claim.recovered_combine;
                 if !restore.claim.unreadable.is_empty() {
                     session_restore_issue = true;
                     let count = restore.claim.unreadable.len();
@@ -2751,6 +2753,15 @@ pub async fn start(
                 .strings;
             startup_notices.push(unread.notice(strings));
         });
+    }
+    if recovered_combine {
+        startup_notices.push(cx.update(|cx| {
+            cx.global::<crate::shell::settings::Settings>()
+                .active
+                .strings
+                .text("combinePdf.recoveredCopy")
+                .to_owned()
+        }));
     }
     if session_restore_issue {
         cx.update(|cx| {

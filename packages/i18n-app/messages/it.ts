@@ -1958,6 +1958,7 @@ export default {
         discardPending: 'Scarta il risultato',
         keptTitle: 'Il PDF unito è pronto',
         keptClosingTitle: 'Scartare il PDF unito?',
+        recoveredCopy: 'Nell’app è rimasto un PDF unito. Verifica se ne hai già salvato una copia.',
         unverifiedCopy: 'EVB Viewer non ha potuto eliminare la copia di lavoro precedente. Potrebbe riapparire alla riapertura dell’app.',
         keptClosingDescription: 'Chiudendo verrà scartato il PDF unito completato.',
         leaveWhileRunning: 'Annulla l’unione o attendi che termini.',

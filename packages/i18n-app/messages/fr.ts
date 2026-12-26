@@ -1965,6 +1965,7 @@ export default {
         discardPending: 'Abandonner le résultat',
         keptTitle: 'Le PDF fusionné est prêt',
         keptClosingTitle: 'Abandonner le PDF fusionné ?',
+        recoveredCopy: 'Un PDF fusionné est resté dans l’application. Vérifiez si vous en avez déjà enregistré une copie.',
         unverifiedCopy:
             'EVB Viewer n’a pas pu supprimer la copie de travail précédente. Elle peut réapparaître à la prochaine ouverture de l’application.',
         keptClosingDescription: 'La fermeture abandonne le PDF fusionné terminé.',
