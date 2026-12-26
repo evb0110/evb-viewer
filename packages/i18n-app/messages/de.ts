@@ -1458,6 +1458,10 @@ export default {
             one: '{count} Seite wird mit {layout} und {orientation} gedruckt.',
             other: '{count} Seiten werden mit {layout} und {orientation} gedruckt.',
         }),
+        actualSizeHint:
+            'Die tatsächliche Größe zentriert Seiten und Doppelseiten im druckbaren Bereich. Bei Beschnitt wird der Druck gestoppt.',
+        actualSizeTooLarge: 'Die Seite würde abgeschnitten. Wählen Sie größeres Papier oder verkleinern Sie zu große Seiten.',
+        paperChanged: 'Der Drucker hat die Papiereinstellungen geändert. Prüfen Sie das Papier und drucken Sie erneut.',
         summaryWithScaling: plural({
             one: '{count} Seite wird mit {layout}, {orientation} und {scaling} gedruckt.',
             other: '{count} Seiten werden mit {layout}, {orientation} und {scaling} gedruckt.',

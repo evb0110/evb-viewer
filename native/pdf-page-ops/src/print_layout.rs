@@ -46,7 +46,7 @@ impl PrintLayoutOptions {
             orientation,
             scaling: PrintScaling::Fit,
             direction: PrintDirection::Ltr,
-            target: TargetPaper::FixedSheet(PrintPaper::a4()),
+            target: TargetPaper::LegacyA4,
         }
     }
 }
@@ -84,6 +84,11 @@ impl WirePrintPaper {
             if !margin.is_finite() || margin < 0.0 {
                 return Err("Print paper margins must be non-negative finite numbers".into());
             }
+        }
+        if self.margin_left + self.margin_right >= self.width
+            || self.margin_top + self.margin_bottom >= self.height
+        {
+            return Err("Print margins leave no printable area".into());
         }
         Ok(PrintPaper {
             width: self.width,
@@ -1176,7 +1181,7 @@ fn build_print_layout_with_spellings(
     let mut sheet_ids = Vec::new();
     let page_sizes: Vec<(f64, f64)> = placed.iter().map(PlacedPage::display_size).collect();
     let clip_mode = match options.target {
-        TargetPaper::Natural => SheetClipMode::None,
+        TargetPaper::LegacyA4 | TargetPaper::Natural => SheetClipMode::None,
         TargetPaper::FixedSheet(_) => SheetClipMode::ContentStream,
         TargetPaper::FixedFeed(_) => SheetClipMode::CropBox,
     };
@@ -1188,6 +1193,12 @@ fn build_print_layout_with_spellings(
         options.scaling,
         options.target,
     ) {
+        if options.scaling == PrintScaling::ActualSize
+            && (plan.content.width > plan.printable.width
+                || plan.content.height > plan.printable.height)
+        {
+            return Err("Actual size exceeds the printable area".into());
+        }
         let sheet = Sheet {
             width: plan.width,
             height: plan.height,
@@ -2269,6 +2280,67 @@ mod tests {
     }
 
     #[test]
+    fn fitted_bottom_rule_survives_asymmetric_letter_crop() {
+        let mut raw = Vec::new();
+        page_document(&[(
+            PdfRect {
+                x2: 700.,
+                y2: 1070.,
+                ..letter()
+            },
+            0,
+        )])
+        .save_to(&mut raw)
+        .unwrap();
+        for scaling in ["fit", "shrink-to-fit"] {
+            let options = serde_json::to_vec(&serde_json::json!({
+                "viewMode":"single","orientation":"auto","scaling":scaling,
+                "target":{"kind":"fixed-feed","paper":{"width":612,"height":792,"marginLeft":18,"marginRight":18,"marginTop":18,"marginBottom":36}}
+            })).unwrap();
+            let mut result = Vec::new();
+            print_layout_to_source(
+                raw.as_slice(),
+                raw.len() as u64,
+                &[],
+                &options,
+                |_| Ok(Vec::new()),
+                &mut result,
+            )
+            .unwrap();
+            let doc = Document::load_mem(&result).unwrap();
+            let id = doc.get_pages()[&1];
+            let crop = read_box(&doc, doc.get_dictionary(id).unwrap(), b"CropBox")
+                .unwrap()
+                .unwrap();
+            let stream = String::from_utf8(doc.get_page_content(id)).unwrap();
+            assert_eq!(crop.y1, 36.);
+            assert!(stream.contains(" 36 cm /P0 Do"), "{stream}");
+            // Render the printable rectangle at 72 dpi. The blue ten-point mark
+            // at the source origin completely disappears with the old 9 pt shift.
+            let slice = crate::pdf_source::viewer::read_viewer_slice(
+                result.as_slice(),
+                result.len() as u64,
+                1,
+                br#"{"intent":"display"}"#,
+            )
+            .unwrap();
+            let rgba = evb_pdf_tile::SinglePageSlice::open(slice)
+                .unwrap()
+                .render_tile(
+                    576,
+                    738,
+                    evb_pdf_tile::TileBackground::OpaqueWhite,
+                    [1., 0., 0., -1., -18., 774.],
+                )
+                .and_then(evb_pdf_tile::Rendered::complete)
+                .unwrap();
+            assert!(rgba[735 * 576 * 4..]
+                .chunks_exact(4)
+                .any(|pixel| pixel[0] < 50 && pixel[2] > 200));
+        }
+    }
+
+    #[test]
     fn json_payload_supports_natural_fixed_sheet_and_fixed_feed_targets() {
         let mut two_letter = page_document(&[(letter(), 0), (letter(), 0)]);
         let mut raw = Vec::new();
@@ -2335,9 +2407,31 @@ mod tests {
             }
         }))
         .unwrap();
-        let (feed_pages, wrote_feed, _) = print_layout_to_source(
+        assert!(print_layout_to_source(
             raw.as_slice(),
-            u64::try_from(raw.len()).unwrap(),
+            raw.len() as u64,
+            &[1],
+            &feed_payload,
+            |_| Ok(Vec::new()),
+            &mut feed_sink
+        )
+        .unwrap_err()
+        .contains("printable area"));
+        assert!(feed_sink.is_empty());
+        let mut small = Vec::new();
+        page_document(&[(
+            PdfRect {
+                x2: 500.,
+                y2: 550.,
+                ..letter()
+            },
+            0,
+        )])
+        .save_to(&mut small)
+        .unwrap();
+        let (feed_pages, wrote_feed, _) = print_layout_to_source(
+            small.as_slice(),
+            small.len() as u64,
             &[1],
             &feed_payload,
             |_| Ok(Vec::new()),
@@ -2359,7 +2453,10 @@ mod tests {
         assert!((feed_crop[3] - 829.92).abs() < 0.05);
         let feed_stream = String::from_utf8_lossy(&feed_doc.get_page_content(feed_id)).into_owned();
         // Explicit landscape on portrait-fed paper rotates 90 degrees CCW (0 1 -1 0 ... cm).
-        assert!(feed_stream.contains("0 1 -1 0 "), "{feed_stream}");
+        assert!(
+            feed_stream.contains("0 1 -1 0 572.6 182.96 cm"),
+            "{feed_stream}"
+        );
 
         // FixedSheet with margins keeps full MediaBox without CropBox and clips the content stream.
         let mut sheet_sink = Vec::new();
@@ -2406,7 +2503,7 @@ mod tests {
         assert_eq!(legacy.view_mode, PrintViewMode::Facing);
         assert_eq!(legacy.orientation, PrintOrientation::Auto);
         assert_eq!(legacy.scaling, PrintScaling::Fit);
-        assert_eq!(legacy.target, TargetPaper::FixedSheet(PrintPaper::a4()));
+        assert_eq!(legacy.target, TargetPaper::LegacyA4);
 
         let (defaults, is_legacy) =
             parse_print_layout_options(br#"{"viewMode":"single","orientation":"portrait"}"#)
@@ -2417,6 +2514,7 @@ mod tests {
         assert_eq!(defaults.target, TargetPaper::Natural);
 
         for invalid in [
+            br#"{"viewMode":"single","orientation":"auto","target":{"kind":"fixed-feed","paper":{"width":612,"height":792,"marginLeft":600,"marginRight":12}}}"#.as_slice(),
             br#"{"viewMode":"single","orientation":"auto","unknown":true}"#.as_slice(),
             br#"{"viewMode":"single","orientation":"auto","scaling":"bogus"}"#.as_slice(),
             br#"{"viewMode":"single","orientation":"auto","target":{"kind":"fixed-feed","paper":{"width":0,"height":792}}}"#.as_slice(),

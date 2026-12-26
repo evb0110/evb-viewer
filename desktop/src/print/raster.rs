@@ -1,5 +1,6 @@
 //! Windows GDI consumes one prepared sheet at a time. Keep the engine's
 //! page and pixel limits local to that sheet, even for a long print job.
+use crate::output::{Orientation, Scaling};
 use crate::{
     engine::{Error, Outcome, Scratch},
     jobs::Stop,
@@ -29,64 +30,13 @@ pub(super) struct PageSize {
 }
 
 /// What the printer reports of its paper, in device pixels.
+#[derive(PartialEq)]
 pub(super) struct Paper {
     pub(super) dpi: (f64, f64),
     pub(super) size: (f64, f64),
     pub(super) printable: (f64, f64),
     /// Where the printable area starts on the paper. Drawing starts there.
     pub(super) offset: (f64, f64),
-}
-
-impl Paper {
-    /// Converts Win32 `GetDeviceCaps` device-pixel metrics into PDF points
-    /// (1/72 inch) for `printLayoutFile` (`TargetPaper::FixedFeed`).
-    pub(super) fn to_print_paper(&self) -> Result<crate::output::PrintPaper, Error> {
-        let valid = |v: f64| v.is_finite() && v > 0.0;
-        if !valid(self.dpi.0)
-            || !valid(self.dpi.1)
-            || !valid(self.printable.0)
-            || !valid(self.printable.1)
-        {
-            return Err(Error::new(
-                "printer",
-                "printer reported invalid paper metrics",
-            ));
-        }
-        let offset_x = if self.offset.0.is_finite() && self.offset.0 >= 0.0 {
-            self.offset.0
-        } else {
-            0.0
-        };
-        let offset_y = if self.offset.1.is_finite() && self.offset.1 >= 0.0 {
-            self.offset.1
-        } else {
-            0.0
-        };
-        // Some virtual drivers report PHYSICALWIDTH/PHYSICALHEIGHT as 0; fall
-        // back to printable + offset so margins remain non-negative.
-        let size_x = if valid(self.size.0) && self.size.0 >= self.printable.0 {
-            self.size.0
-        } else {
-            self.printable.0 + offset_x
-        };
-        let size_y = if valid(self.size.1) && self.size.1 >= self.printable.1 {
-            self.size.1
-        } else {
-            self.printable.1 + offset_y
-        };
-        let clamped_offset_x = offset_x.min((size_x - self.printable.0).max(0.0));
-        let clamped_offset_y = offset_y.min((size_y - self.printable.1).max(0.0));
-        let sx = 72.0 / self.dpi.0;
-        let sy = 72.0 / self.dpi.1;
-        Ok(crate::output::PrintPaper {
-            width: size_x * sx,
-            height: size_y * sy,
-            margin_left: clamped_offset_x * sx,
-            margin_right: (size_x - clamped_offset_x - self.printable.0).max(0.0) * sx,
-            margin_top: clamped_offset_y * sy,
-            margin_bottom: (size_y - clamped_offset_y - self.printable.1).max(0.0) * sy,
-        })
-    }
 }
 
 /// Where a page goes in the printable area, in device pixels.
@@ -98,15 +48,82 @@ pub(super) struct Place {
     pub(super) size: (f64, f64),
 }
 
-/// Maps a pre-composed sheet raster (rendered from `/CropBox`, the printer's
-/// printable area) across the full GDI printable rectangle without re-scaling
-/// or re-rotating in the rasterizer.
-pub(super) fn place_printable(paper: &Paper) -> Place {
-    Place {
-        turned: false,
-        origin: (0.0, 0.0),
-        size: paper.printable,
+impl Paper {
+    pub(super) fn verify(&self, current: &Self) -> Result<(), Error> {
+        if self != current {
+            return Err(Error::new(
+                "paper-changed",
+                "Printer settings changed. Check the paper and print again.",
+            ));
+        }
+        Ok(())
     }
+}
+
+/// Rasterize the natural sheet only. Paper and margins affect destination pixels,
+/// never the engine's render size or the queue retry budget.
+pub(super) fn placement(
+    page: &PageSize,
+    paper: &Paper,
+    orientation: Orientation,
+    scaling: Scaling,
+) -> Result<Place, Error> {
+    let valid_axis = |dpi: f64, size: f64, span: f64, offset: f64| {
+        dpi > 0.
+            && span > 0.
+            && (scaling != Scaling::ActualSize || (offset >= 0. && size >= offset + span))
+    };
+    if !valid_axis(paper.dpi.0, paper.size.0, paper.printable.0, paper.offset.0)
+        || !valid_axis(paper.dpi.1, paper.size.1, paper.printable.1, paper.offset.1)
+    {
+        return Err(Error::new("paper-changed", "Invalid printer dimensions"));
+    }
+    let fit = |width_pts: f64, height_pts: f64| {
+        let natural_w = width_pts / 72.0 * paper.dpi.0;
+        let natural_h = height_pts / 72.0 * paper.dpi.1;
+        let scale = (paper.printable.0 / natural_w).min(paper.printable.1 / natural_h);
+        let scale = match scaling {
+            Scaling::ShrinkToFit => scale.min(1.),
+            Scaling::Fit => scale,
+            Scaling::ActualSize => 1.,
+        };
+        (scale, (natural_w * scale, natural_h * scale))
+    };
+    let (upright, size) = fit(page.width_pts, page.height_pts);
+    let (sideways, turned_size) = fit(page.height_pts, page.width_pts);
+    // A gain of less than one percent is rounding, not a reason to turn a page.
+    let fits =
+        |size: (f64, f64)| size.0 <= paper.printable.0 + 1e-6 && size.1 <= paper.printable.1 + 1e-6;
+    let physical = (paper.size.0 / paper.dpi.0, paper.size.1 / paper.dpi.1);
+    let turned = match orientation {
+        Orientation::Portrait => physical.0 > physical.1,
+        Orientation::Landscape => physical.0 < physical.1,
+        Orientation::Auto if scaling == Scaling::ActualSize => !fits(size) && fits(turned_size),
+        Orientation::Auto => sideways > upright * 1.01,
+    };
+    let size = if turned { turned_size } else { size };
+    if scaling == Scaling::ActualSize && !fits(size) {
+        return Err(Error::new(
+            "actual-size",
+            "Actual size exceeds the printable area",
+        ));
+    }
+    let middle = |paper: f64, offset: f64, printable: f64, size: f64| {
+        if scaling == Scaling::ActualSize {
+            return ((printable - size) / 2.).max(0.);
+        }
+        ((paper - size) / 2.0 - offset)
+            .min(printable - size)
+            .max(0.0)
+    };
+    Ok(Place {
+        turned,
+        origin: (
+            middle(paper.size.0, paper.offset.0, paper.printable.0, size.0),
+            middle(paper.size.1, paper.offset.1, paper.printable.1, size.1),
+        ),
+        size,
+    })
 }
 
 /// Below this small text is soft on paper.
@@ -422,8 +439,75 @@ mod tests {
     use super::*;
     use std::fs;
 
-    /// A4 at 600 dpi with the margins of a common laser printer: 100 pixels at the left, the right
-    /// and the top, 300 at the bottom.
+    fn place(page: &PageSize, paper: &Paper) -> Place {
+        placement(page, paper, Orientation::Auto, Scaling::ShrinkToFit).unwrap()
+    }
+
+    #[test]
+    fn actual_size_centres_within_margins_and_refuses_clipping_or_changed_metrics() {
+        let paper = a4();
+        let actual = |p: &PageSize| placement(p, &paper, Orientation::Auto, Scaling::ActualSize);
+        let ruler = actual(&page(500., 780.)).unwrap();
+        assert!((ruler.origin.1 - 58.).abs() < 1e-6);
+        assert_eq!(ruler.size.1, 6500.);
+        assert!(actual(&page(575., 570.)).unwrap().turned);
+        assert_eq!(actual(&page(800., 900.)).unwrap_err().code, "actual-size");
+        paper.verify(&a4()).unwrap();
+        for changed in [
+            Paper {
+                offset: (101., 100.),
+                ..a4()
+            },
+            Paper {
+                printable: (4759., 6616.),
+                ..a4()
+            },
+            Paper {
+                dpi: (300., 600.),
+                ..a4()
+            },
+            Paper {
+                size: (5100., 6600.),
+                ..a4()
+            },
+        ] {
+            assert_eq!(paper.verify(&changed).unwrap_err().code, "paper-changed");
+        }
+        let invalid = Paper {
+            size: (0., 0.),
+            ..a4()
+        };
+        assert!(
+            placement(
+                &page(100., 100.),
+                &invalid,
+                Orientation::Auto,
+                Scaling::ActualSize
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_large_sheet_does_not_lower_letter_resolution_or_move_its_centre() {
+        let paper = Paper {
+            dpi: (600., 600.),
+            size: (9600., 13800.),
+            printable: (9600., 13800.),
+            offset: (0., 0.),
+        };
+        let letter = page(612., 792.);
+        let placed = place(&letter, &paper);
+        assert_eq!(resolution(&paper), 600);
+        assert_eq!(placed.size, (5100., 6600.));
+        assert_eq!(placed.origin, (2250., 3600.));
+        let fit = placement(&letter, &paper, Orientation::Portrait, Scaling::Fit).unwrap();
+        assert_eq!(fit.size.0, 9600.);
+        let landscape =
+            placement(&letter, &paper, Orientation::Landscape, Scaling::ActualSize).unwrap();
+        assert_eq!(landscape.size, (6600., 5100.));
+    }
+
     fn a4() -> Paper {
         Paper {
             dpi: (600., 600.),
@@ -433,73 +517,59 @@ mod tests {
         }
     }
 
-    #[test]
-    fn device_caps_convert_to_print_paper_points_including_non_square_dpi_and_fallbacks() {
-        let approx = |a: f64, b: f64| assert!((a - b).abs() < 1e-2, "{a} != {b}");
-
-        let a4_pt = a4().to_print_paper().unwrap();
-        approx(a4_pt.width, 595.2);
-        approx(a4_pt.height, 841.92);
-        approx(a4_pt.margin_left, 12.0);
-        approx(a4_pt.margin_right, 12.0);
-        approx(a4_pt.margin_top, 12.0);
-        approx(a4_pt.margin_bottom, 36.0);
-
-        let non_square = Paper {
-            dpi: (360., 180.),
-            size: (3060., 1980.),
-            printable: (2880., 1890.),
-            offset: (90., 45.),
+    fn page(width_pts: f64, height_pts: f64) -> PageSize {
+        PageSize {
+            width_pts,
+            height_pts,
         }
-        .to_print_paper()
-        .unwrap();
-        approx(non_square.width, 612.0);
-        approx(non_square.height, 792.0);
-        approx(non_square.margin_left, 18.0);
-        approx(non_square.margin_right, 18.0);
-        approx(non_square.margin_top, 18.0);
-        approx(non_square.margin_bottom, 18.0);
-
-        // Virtual driver reporting zero PHYSICALWIDTH/PHYSICALHEIGHT falls back to printable + offset.
-        let virtual_driver = Paper {
-            dpi: (600., 600.),
-            size: (0., 0.),
-            printable: (5100., 6600.),
-            offset: (0., 0.),
-        }
-        .to_print_paper()
-        .unwrap();
-        approx(virtual_driver.width, 612.0);
-        approx(virtual_driver.height, 792.0);
-        approx(virtual_driver.margin_left, 0.0);
-        approx(virtual_driver.margin_bottom, 0.0);
-
-        // Invalid DPI or printable size is refused rather than producing NaN/Inf.
-        assert!(
-            Paper {
-                dpi: (0., 600.),
-                ..a4()
-            }
-            .to_print_paper()
-            .is_err()
-        );
-        assert!(
-            Paper {
-                printable: (4760., 0.),
-                ..a4()
-            }
-            .to_print_paper()
-            .is_err()
-        );
     }
 
     #[test]
-    fn place_printable_fills_the_printable_area_without_turning() {
+    fn a_landscape_page_fills_portrait_paper() {
+        let upright = place(&page(595.28, 841.89), &a4());
+        let turned = place(&page(841.89, 595.28), &a4());
+        assert!(!upright.turned);
+        assert!(
+            (turned.size.0 - upright.size.0).abs() < 1.
+                && (turned.size.1 - upright.size.1).abs() < 1.,
+            "a landscape page is printed at {:?}, an upright one at {:?}",
+            turned.size,
+            upright.size
+        );
+        assert!(turned.turned);
+        // The same the other way round: an upright page on paper set to landscape.
+        let landscape = Paper {
+            dpi: (600., 600.),
+            size: (7016., 4960.),
+            printable: (6616., 4760.),
+            offset: (100., 100.),
+        };
+        assert!(place(&page(595.28, 841.89), &landscape).turned);
+        assert!(!place(&page(841.89, 595.28), &landscape).turned);
+    }
+
+    #[test]
+    fn a_page_that_gains_nothing_is_not_turned() {
+        // A square page, and a small landscape one that fits as it is.
+        for (width, height) in [(900., 900.), (300., 200.)] {
+            assert!(!place(&page(width, height), &a4()).turned);
+        }
+        let small = place(&page(300., 200.), &a4());
+        assert_eq!(small.size.0.round(), 2500., "natural size");
+    }
+
+    #[test]
+    fn a_page_is_centred_on_the_paper_and_stays_where_the_printer_prints() {
         let paper = a4();
-        let placed = place_printable(&paper);
-        assert!(!placed.turned);
-        assert_eq!(placed.origin, (0.0, 0.0));
-        assert_eq!(placed.size, paper.printable);
+        let small = place(&page(300., 200.), &paper);
+        let top = paper.offset.1 + small.origin.1;
+        let bottom = paper.size.1 - top - small.size.1;
+        assert!((top - bottom).abs() < 1., "{top} above, {bottom} below");
+        for (width, height) in [(595.28, 841.89), (841.89, 595.28), (2384., 3370.)] {
+            let Place { origin, size, .. } = place(&page(width, height), &paper);
+            assert!(origin.0 >= 0. && origin.0 + size.0 <= paper.printable.0 + 1e-6);
+            assert!(origin.1 >= 0. && origin.1 + size.1 <= paper.printable.1 + 1e-6);
+        }
     }
 
     #[test]
@@ -594,29 +664,33 @@ mod tests {
         assert_eq!(page.cut(&areas[1])[24..], [0, 0, 9, 0]);
     }
 
-    /// The same black mark, printed from a printable sheet of 600 and of 300 dpi: it stands
+    /// The same black mark, printed from a page of 600 and of 300 dpi, upright and turned: it stands
     /// where the whole page would put it, within a pixel of the page.
     #[test]
     fn neither_the_resolution_nor_white_left_out_moves_anything() {
-        for paper in [
-            a4(),
-            Paper {
-                dpi: (360., 180.),
-                size: (3060., 1980.),
-                printable: (2880., 1890.),
-                offset: (90., 45.),
-            },
+        let plotter = Paper {
+            dpi: (600., 600.),
+            size: (9600., 13800.),
+            printable: (9600., 13800.),
+            offset: (0., 0.),
+        };
+        for (width, height, paper) in [
+            (595.28, 841.89, a4()),
+            (841.89, 595.28, a4()),
+            (300., 200., a4()),
+            (612., 792., plotter),
         ] {
-            let place = place_printable(&paper);
-            // The mark in inches from the left and the top of the printable box.
+            let place = place(&page(width, height), &paper);
+            // The mark in inches from the left and the top of the page as it lies on the paper.
             let mark = [(1.5, 2.25), (1., 1.5)];
-            let printable_pts = (
-                paper.printable.0 / paper.dpi.0 * 72.,
-                paper.printable.1 / paper.dpi.1 * 72.,
-            );
+            let upright = if place.turned {
+                (height, width)
+            } else {
+                (width, height)
+            };
             for dpi in [600., LEAST_DPI as f64] {
                 let pixels = |points: f64| (points / 72. * dpi).round() as u32;
-                let (across, down) = (pixels(printable_pts.0), pixels(printable_pts.1));
+                let (across, down) = (pixels(upright.0), pixels(upright.1));
                 let stride = (across as usize).next_multiple_of(4);
                 let mut rows = vec![255; stride * down as usize];
                 let edge = |inches: f64| (inches * dpi) as usize;
@@ -630,9 +704,8 @@ mod tests {
                     rows,
                 };
                 let areas = page.areas(&place);
-                let scale_x = place.size.0 / (printable_pts.0 / 72.);
-                let scale_y = place.size.1 / (printable_pts.1 / 72.);
-                let near = |found: i32, origin: f64, inches: f64, scale: f64| {
+                let scale = place.size.0 / (upright.0 / 72.);
+                let near = |found: i32, origin: f64, inches: f64| {
                     let wanted = origin + inches * scale;
                     assert!(
                         (f64::from(found) - wanted).abs() <= 2.,
@@ -653,8 +726,8 @@ mod tests {
                     };
                     let first = row.iter().position(|&level| level == 0).unwrap();
                     let last = row.iter().rposition(|&level| level == 0).unwrap();
-                    near(on_paper(first), place.origin.0, mark[0].0, scale_x);
-                    near(on_paper(last + 1), place.origin.0, mark[0].1, scale_x);
+                    near(on_paper(first), place.origin.0, mark[0].0);
+                    near(on_paper(last + 1), place.origin.0, mark[0].1);
                 }
                 for pair in areas.windows(2) {
                     assert_eq!(pair[0].rows.end, pair[1].rows.start);
@@ -668,12 +741,7 @@ mod tests {
                     .position(|row| row[..first.columns.len()].contains(&0))
                     .unwrap();
                 let ink = ink * first.down.len() / first.rows.len();
-                near(
-                    first.down.start + ink as i32,
-                    place.origin.1,
-                    mark[1].0,
-                    scale_y,
-                );
+                near(first.down.start + ink as i32, place.origin.1, mark[1].0);
             }
         }
     }
@@ -863,7 +931,13 @@ mod tests {
         assert!(Bitmap::queued(&areas.iter().map(whole).collect::<Vec<_>>()) > QUEUE);
 
         // The strips meet on the paper, whatever each of them is.
-        let place = place_printable(&a4());
+        let place = place(
+            &PageSize {
+                width_pts: 595.28,
+                height_pts: 841.89,
+            },
+            &a4(),
+        );
         let mut seams = 0;
         for pair in page.areas(&place).windows(2) {
             if pair[0].rows.end == pair[1].rows.start {
@@ -895,17 +969,15 @@ mod tests {
     #[test]
     fn a_sheet_that_is_not_taken_is_drawn_again_at_the_least_resolution() {
         let mut seen = Vec::new();
-        let mut places = Vec::new();
+
         let run = |scratch: &Scratch, job: Value| sheet_at(None, scratch, job);
-        draw(3, 600, &Stop::default(), run, |png, _size, dpi| {
-            places.push(place_printable(&a4()));
+        draw(3, 600, &Stop::default(), run, |png, _, dpi| {
             let number = u32::from_be_bytes(png.try_into().unwrap());
             seen.push((number, dpi));
             Ok(number != 2 || dpi == LEAST_DPI)
         })
         .unwrap();
         assert_eq!(seen, [(1, 600), (2, 600), (2, LEAST_DPI), (3, 600)]);
-        assert!(places.iter().all(|place| *place == places[0]));
     }
 
     // Echo the requested sheet number as its content marker. A whole-book

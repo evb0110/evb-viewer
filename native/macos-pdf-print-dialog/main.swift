@@ -41,7 +41,8 @@ if arguments.count == 1 && arguments[0] == "--version" {
 
 var saveURL: URL? = nil
 var jobTitle: String? = nil
-var scaling: ScalingOption = .shrinkToFit
+// Electron passes no scale. Native callers explicitly request shrink-to-fit.
+var scaling: ScalingOption = .fit
 var orientation: OrientationOption = .auto
 var sourcePath: String? = nil
 
@@ -131,11 +132,65 @@ case .landscape:
     autoRotate = false
 }
 
-guard let operation = document.printOperation(
-    for: printInfo,
-    scalingMode: scaling.pdfKitMode,
-    autoRotate: autoRotate
-) else {
+// At 1:1 the hardware margins determine both the centre and the limit.
+// Check all selected sheets before starting a job, including the blank cover slot.
+final class ActualSizeView: NSView {
+    let pdf: PDFDocument
+    let rotate: Bool
+
+    init(_ pdf: PDFDocument, _ info: NSPrintInfo, rotate: Bool) {
+        self.pdf = pdf
+        self.rotate = rotate
+        super.init(frame: NSRect(origin: .zero, size: info.paperSize))
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    override func knowsPageRange(_ range: NSRangePointer) -> Bool {
+        range.pointee = NSRange(location: 1, length: pdf.pageCount)
+        return true
+    }
+
+    override func rectForPage(_ page: Int) -> NSRect { bounds }
+    override func locationOfPrintRect(_ rect: NSRect) -> NSPoint { .zero }
+
+    func placement(_ page: PDFPage, in area: CGRect) -> (CGSize, Bool)? {
+        let box = page.bounds(for: .cropBox)
+        let size = box.applying(page.transform(for: .cropBox)).standardized.size
+        if size.width <= area.width && size.height <= area.height {
+            return (size, false)
+        }
+        if rotate && size.height <= area.width && size.width <= area.height {
+            return (CGSize(width: size.height, height: size.width), true)
+        }
+        return nil
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let job = NSPrintOperation.current, let context = NSGraphicsContext.current?.cgContext,
+              let page = pdf.page(at: job.currentPage - 1) else { return }
+        let area = job.printInfo.imageablePageBounds
+        guard let (size, turned) = placement(page, in: area) else { return }
+        context.saveGState()
+        context.translateBy(x: area.midX - size.width / 2, y: area.midY - size.height / 2)
+        if turned {
+            context.translateBy(x: size.width, y: 0)
+            context.rotate(by: .pi / 2)
+        }
+        page.draw(with: .cropBox, to: context)
+        context.restoreGState()
+    }
+}
+
+let operation: NSPrintOperation
+if scaling == .actualSize {
+    let view = ActualSizeView(document, printInfo, rotate: autoRotate)
+    operation = NSPrintOperation(view: view, printInfo: printInfo)
+} else if let job = document.printOperation(
+    for: printInfo, scalingMode: scaling.pdfKitMode, autoRotate: autoRotate
+) {
+    operation = job
+} else {
     FileHandle.standardError.write(Data("unable to create print operation\n".utf8))
     exit(66)
 }
@@ -153,10 +208,32 @@ if !autoRotate {
 }
 operation.printPanel.options = panelOptions
 
-operation.showsPrintPanel = saveURL == nil
+operation.showsPrintPanel = false
 operation.showsProgressPanel = saveURL == nil
 if saveURL == nil {
     application.activate(ignoringOtherApps: true)
+    let response = operation.printPanel.runModal(with: operation.printInfo)
+    if response != NSApplication.ModalResponse.OK.rawValue { exit(2) }
+}
+
+if let view = operation.view as? ActualSizeView {
+    let info = operation.printInfo
+    view.setFrameSize(info.paperSize)
+    info.scalingFactor = 1
+    info.leftMargin = 0
+    info.rightMargin = 0
+    info.topMargin = 0
+    info.bottomMargin = 0
+    let settings = info.dictionary()
+    let all = (settings[NSPrintInfo.AttributeKey.allPages] as? Bool) ?? true
+    let first = all ? 1 : (settings[NSPrintInfo.AttributeKey.firstPage] as? Int ?? 1)
+    let last = all ? document.pageCount : (settings[NSPrintInfo.AttributeKey.lastPage] as? Int ?? document.pageCount)
+    for index in 0..<document.pageCount where index + 1 >= first && index + 1 <= last {
+        guard let page = document.page(at: index), view.placement(page, in: info.imageablePageBounds) != nil else {
+            FileHandle.standardError.write(Data("Actual size exceeds the printable area on sheet \(index + 1)\n".utf8))
+            exit(3)
+        }
+    }
 }
 
 let completed = operation.run()
@@ -169,22 +246,9 @@ if completed {
 }
 
 let sessionError = PMSessionError(PMPrintSession(operation.printInfo.pmPrintSession()))
-let disposition = operation.printInfo.jobDisposition
-let userCancelled: Bool
-if saveURL != nil {
-    // `--save-to` runs without any panel, so an incomplete run is always a failure.
-    userCancelled = false
-} else if sessionError == OSStatus(kPMCancel) || sessionError == OSStatus(userCanceledErr) {
-    userCancelled = true
-} else if sessionError != noErr {
-    userCancelled = false
-} else {
-    // Without a PrintCore error, AppKit cancels the panel either by updating
-    // `jobDisposition` to `.cancel` or leaving `.spool` untouched before spooling.
-    userCancelled = disposition == .cancel || disposition == .spool
-}
-
-if userCancelled {
+// The panel has already been accepted. An unexplained failure while
+// spooling is not evidence of cancellation.
+if saveURL == nil && (sessionError == OSStatus(kPMCancel) || sessionError == OSStatus(userCanceledErr)) {
     exit(2)
 }
 

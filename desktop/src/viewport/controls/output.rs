@@ -145,6 +145,7 @@ pub(super) struct OutputDialog {
     _range_focus: gpui::Subscription,
     _range_blur: gpui::Subscription,
     range_touched: bool,
+    reveal_choice: std::cell::Cell<bool>,
 }
 
 /// Parses a typed comma list of [`page_range::span`]s:
@@ -198,10 +199,17 @@ pub(crate) fn print_summary(s: &Strings, print: Print, selected_pages: usize) ->
     let layout = s.text(layout_key(print.layout));
     let orientation = s.text(orientation_key(print.orientation));
     let scaling = s.text(scaling_key(print.scaling));
-    s.count("print.summaryWithScaling", selected_pages)
-        .replace("{layout}", layout)
-        .replace("{orientation}", orientation)
-        .replace("{scaling}", scaling)
+    s.count(
+        if Print::SUPPORTS_SCALING {
+            "print.summaryWithScaling"
+        } else {
+            "print.summary"
+        },
+        selected_pages,
+    )
+    .replace("{layout}", layout)
+    .replace("{orientation}", orientation)
+    .replace("{scaling}", scaling)
 }
 
 impl OutputDialog {
@@ -218,7 +226,12 @@ impl OutputDialog {
         match self.target {
             Target::File(Format::Pdf) => rows.push(Row::Bookmarks),
             Target::Docx | Target::File(Format::MultipageTiff) => {}
-            Target::Print(_) => rows.extend([Row::Layout, Row::Orientation, Row::Scaling]),
+            Target::Print(_) => {
+                rows.extend([Row::Layout, Row::Orientation]);
+                if Print::SUPPORTS_SCALING {
+                    rows.push(Row::Scaling);
+                }
+            }
             Target::File(Format::Png | Format::Jpeg | Format::Tiff) => rows.push(Row::Format),
         }
         rows.extend([Row::Apply, Row::Cancel]);
@@ -327,6 +340,7 @@ impl OutputDialog {
     }
 
     fn print_options(
+        reveal: Option<&gpui::ScrollHandle>,
         options: Print,
         active_row: Option<Row>,
         window: &Window,
@@ -357,6 +371,30 @@ impl OutputDialog {
                 )
                 .child(choices)
         };
+        // The dialog body has a single nested child. Reveal the actual option
+        // after wrapping, rather than indexing the body with logical row numbers.
+        let reveal_selected = |choices: gpui::Div, row: Row, index: usize| {
+            let Some(scroll) = reveal.filter(|_| active_row == Some(row)).cloned() else {
+                return choices;
+            };
+            choices.on_children_prepainted(move |children, window, cx| {
+                let Some(bounds) = children.get(index) else {
+                    return;
+                };
+                let viewport = scroll.bounds();
+                let delta = (bounds.top() - viewport.top()).min(px(0.))
+                    + (bounds.bottom() - viewport.bottom()).max(px(0.));
+                if delta != px(0.) {
+                    let scroll = scroll.clone();
+                    window.defer(cx, move |window, _| {
+                        let mut offset = scroll.offset();
+                        offset.y -= delta;
+                        scroll.set_offset(offset);
+                        window.refresh();
+                    });
+                }
+            })
+        };
         let list = || div().flex().flex_col().gap(pad(tokens::SPACE_3XS));
         let mut layouts = list();
         for (index, mode) in [
@@ -369,6 +407,9 @@ impl OutputDialog {
         {
             let entity = cx.entity();
             let selected = options.layout == mode;
+            if selected {
+                layouts = reveal_selected(layouts, Row::Layout, index);
+            }
             layouts = layouts.child(
                 ui::ChoiceRow::new(
                     ("print-layout-option", index),
@@ -390,6 +431,9 @@ impl OutputDialog {
         {
             let entity = cx.entity();
             let selected = options.orientation == orientation;
+            if selected {
+                orientations = reveal_selected(orientations, Row::Orientation, index);
+            }
             orientations = orientations.child(
                 ui::ChoiceRow::new(
                     ("print-orientation-option", index),
@@ -419,6 +463,9 @@ impl OutputDialog {
         {
             let entity = cx.entity();
             let selected = options.scaling == scaling;
+            if selected {
+                scalings = reveal_selected(scalings, Row::Scaling, index);
+            }
             scalings = scalings.child(
                 ui::ChoiceRow::new(
                     ("print-scaling-option", index),
@@ -457,14 +504,16 @@ impl OutputDialog {
                         orientations,
                     )),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .pt(pad(tokens::SPACE_3XL))
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(group("print-scaling-group", "print.scalingLabel", scalings)),
-            )
+            .when(Print::SUPPORTS_SCALING, |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .pt(pad(tokens::SPACE_3XL))
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .child(group("print-scaling-group", "print.scalingLabel", scalings)),
+                )
+            })
     }
 
     fn djvu_info_ok(&self) -> Option<&DjvuConvertInfo> {
@@ -684,6 +733,7 @@ impl Viewer {
         };
         let is_djvu = matches!(target, Target::File(Format::Pdf));
         let dialog = OutputDialog {
+            reveal_choice: Default::default(),
             target,
             scope,
             selection,
@@ -1222,7 +1272,15 @@ impl Viewer {
             "tab" | "down" | "up" if !in_field || key == "tab" => {
                 let back = key == "up" || (key == "tab" && event.keystroke.modifiers.shift);
                 *selected = (*selected + if back { rows.len() - 1 } else { 1 }) % rows.len();
-                scroll.scroll_to_item(*selected);
+                if matches!(d.target, Target::Print(_)) {
+                    if rows[*selected].cycles() {
+                        d.reveal_choice.set(true);
+                    } else if !matches!(rows[*selected], Row::Apply | Row::Cancel) {
+                        scroll.set_offset(gpui::point(px(0.), px(0.)));
+                    }
+                } else {
+                    scroll.scroll_to_item(*selected);
+                }
                 // The chosen Range is its text field.
                 if key == "tab" && rows[*selected] == Row::Range && d.scope == Row::Range {
                     window.focus(&d.field.focus_handle(cx), cx);
@@ -1231,9 +1289,13 @@ impl Viewer {
                 }
             }
             "left" | "right" if !in_field && row.cycles() => {
+                d.reveal_choice.set(true);
                 self.choose_row(row, if key == "left" { -1 } else { 1 }, window, cx)
             }
-            "enter" | "space" if !in_field && !event.is_held => self.choose_row(row, 1, window, cx),
+            "enter" | "space" if !in_field && !event.is_held => {
+                d.reveal_choice.set(row.cycles());
+                self.choose_row(row, 1, window, cx)
+            }
             _ => {}
         }
         cx.notify();
@@ -1555,17 +1617,32 @@ impl Viewer {
         let mut summary = Some(summary);
         if let Target::Print(options) = d.target {
             body = body
-                .child(OutputDialog::print_options(options, active_row, window, cx))
+                .child(OutputDialog::print_options(
+                    d.reveal_choice.replace(false).then_some(&dialog.scroll),
+                    options,
+                    active_row,
+                    window,
+                    cx,
+                ))
                 .children(summary.take())
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(pad(tokens::FONT_SIZE_XS))
-                        .line_height(gpui::relative(tokens::LINE_HEIGHT_XS))
-                        .text_color(theme.muted)
-                        .whitespace_normal()
-                        .child(s.text("print.systemDialogHint").to_owned()),
-                );
+                .when(Print::SUPPORTS_SCALING, |el| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .text_size(pad(tokens::FONT_SIZE_XS))
+                            .line_height(gpui::relative(tokens::LINE_HEIGHT_XS))
+                            .text_color(theme.muted)
+                            .whitespace_normal()
+                            .child(
+                                s.text(if options.scaling == Scaling::ActualSize {
+                                    "print.actualSizeHint"
+                                } else {
+                                    "print.systemDialogHint"
+                                })
+                                .to_owned(),
+                            ),
+                    )
+                });
         }
 
         // DjVu Convert dialog: shared RadioCardGroup (table variant), Disclosure for
@@ -1851,8 +1928,13 @@ impl Viewer {
             })
         })
         .disabled(apply_disabled);
-        ui::Dialog::new(&dialog.focus, title)
-            .width(target_width)
+        let modal = ui::Dialog::new(&dialog.focus, title).width(target_width);
+        let modal = if print {
+            modal.body_scroll(&dialog.scroll)
+        } else {
+            modal
+        };
+        modal
             .keyboard(false)
             .selected(footer_selected)
             .close_ring(active_row == Some(Row::Close))
@@ -1901,7 +1983,11 @@ mod tests {
         };
         assert_eq!(
             print_summary(&en, single, 1),
-            "Printing 1 page with Single pages, Auto orientation, and Shrink oversized pages."
+            if Print::SUPPORTS_SCALING {
+                "Printing 1 page with Single pages, Auto orientation. Scale · Shrink oversized pages."
+            } else {
+                "Printing 1 page with Single pages and Auto orientation."
+            }
         );
         let facing = Print {
             layout: ViewMode::FacingFirstSingle,
@@ -1910,7 +1996,11 @@ mod tests {
         };
         assert_eq!(
             print_summary(&en, facing, 5),
-            "Printing 5 pages with Facing with first page single, Landscape orientation, and Actual size."
+            if Print::SUPPORTS_SCALING {
+                "Printing 5 pages with Facing with first page single, Landscape orientation. Scale · Actual size."
+            } else {
+                "Printing 5 pages with Facing with first page single and Landscape orientation."
+            }
         );
         assert_eq!(facing.sheets(5), 3);
     }
@@ -1970,7 +2060,10 @@ mod tests {
             "print-layout-option-1",
             "print-orientation-option-2",
             "print-scaling-option-2",
-        ] {
+        ]
+        .into_iter()
+        .take(if Print::SUPPORTS_SCALING { 3 } else { 2 })
+        {
             let bounds = cx.debug_bounds(id).unwrap();
             cx.simulate_click(bounds.center(), Modifiers::none());
             cx.run_until_parked();
@@ -1986,8 +2079,8 @@ mod tests {
                 Target::Print(Print {
                     layout: ViewMode::Facing,
                     orientation: Orientation::Landscape,
-                    scaling: Scaling::ActualSize,
-                })
+                    scaling,
+                }) if scaling == if Print::SUPPORTS_SCALING {Scaling::ActualSize} else {Scaling::ShrinkToFit}
             ));
             if scope == Row::Range {
                 assert_eq!(output.pages(cx), Some(vec![1]));
@@ -2032,7 +2125,10 @@ mod tests {
             "print-layout-option-1",
             "print-orientation-option-2",
             "print-scaling-option-2",
-        ] {
+        ]
+        .into_iter()
+        .take(if Print::SUPPORTS_SCALING { 3 } else { 2 })
+        {
             cx.simulate_keystrokes("tab");
             cx.run_until_parked();
             let active = cx.debug_bounds(id).unwrap();
@@ -2050,38 +2146,70 @@ mod tests {
             });
             cx.read(|cx| check(cx, Row::Range));
         }
-        // Left/Right on Scaling cycles ShrinkToFit -> Fit -> ActualSize and wraps cleanly.
-        cx.simulate_keystrokes("right");
-        cx.run_until_parked();
-        cx.read(|cx| {
-            let dialog = view.read(cx).controls.dialog.as_ref().unwrap();
-            let Panel::Output(output) = &dialog.panel else {
-                panic!("print")
-            };
-            assert!(matches!(
-                output.target,
-                Target::Print(Print {
-                    scaling: Scaling::ShrinkToFit,
-                    ..
-                })
-            ));
-        });
-        cx.simulate_keystrokes("left");
-        cx.run_until_parked();
-        cx.read(|cx| check(cx, Row::Range));
+        if Print::SUPPORTS_SCALING {
+            // Left/Right on Scaling cycles ShrinkToFit -> Fit -> ActualSize and wraps cleanly.
+            cx.simulate_keystrokes("right");
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let dialog = view.read(cx).controls.dialog.as_ref().unwrap();
+                let Panel::Output(output) = &dialog.panel else {
+                    panic!("print")
+                };
+                assert!(matches!(
+                    output.target,
+                    Target::Print(Print {
+                        scaling: Scaling::ShrinkToFit,
+                        ..
+                    })
+                ));
+            });
+            cx.simulate_keystrokes("left");
+            cx.run_until_parked();
+            cx.read(|cx| check(cx, Row::Range));
 
+            cx.update(|_, cx| {
+                cx.set_global(Settings::load(Some(&dir)));
+                Settings::set_preference(crate::shell::settings::PreferenceEdit::UiScale(4), cx);
+            });
+            cx.simulate_resize(size(px(480.), px(380.)));
+            cx.run_until_parked();
+            cx.simulate_keystrokes("right left");
+            cx.run_until_parked();
+            let selected = cx.debug_bounds("print-scaling-option-2").unwrap();
+            let visible = cx.read(|cx| {
+                view.read(cx)
+                    .controls
+                    .dialog
+                    .as_ref()
+                    .unwrap()
+                    .scroll
+                    .bounds()
+            });
+            assert!(
+                selected.top() >= visible.top() && selected.bottom() <= visible.bottom(),
+                "{selected:?} {visible:?}"
+            );
+            cx.update(|_, cx| {
+                Settings::set_preference(crate::shell::settings::PreferenceEdit::UiScale(2), cx);
+            });
+        } else {
+            assert!(cx.debug_bounds("print-scaling-option-0").is_none());
+        }
         cx.simulate_resize(size(px(480.), px(800.)));
         cx.run_until_parked();
         let last_layout = cx.debug_bounds("print-layout-option-2").unwrap();
         let first_orientation = cx.debug_bounds("print-orientation-option-0").unwrap();
         let last_orientation = cx.debug_bounds("print-orientation-option-2").unwrap();
-        let first_scaling = cx.debug_bounds("print-scaling-option-0").unwrap();
-        let last_scaling = cx.debug_bounds("print-scaling-option-2").unwrap();
+
         assert_eq!(first_orientation.left(), last_layout.left());
         assert!(first_orientation.top() > last_layout.bottom());
-        assert_eq!(first_scaling.left(), last_orientation.left());
-        assert!(first_scaling.top() > last_orientation.bottom());
-        assert!(last_scaling.top() > first_scaling.bottom());
+        if Print::SUPPORTS_SCALING {
+            let first_scaling = cx.debug_bounds("print-scaling-option-0").unwrap();
+            let last_scaling = cx.debug_bounds("print-scaling-option-2").unwrap();
+            assert_eq!(first_scaling.left(), last_orientation.left());
+            assert!(first_scaling.top() > last_orientation.bottom());
+            assert!(last_scaling.top() > first_scaling.bottom());
+        }
         let cancel = cx.debug_bounds("dialog-button-0").unwrap();
         cx.simulate_click(cancel.center(), Modifiers::none());
         cx.run_until_parked();

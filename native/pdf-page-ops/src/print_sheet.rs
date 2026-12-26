@@ -5,7 +5,9 @@
 
 const A4_WIDTH_PT: f64 = 595.28;
 const A4_HEIGHT_PT: f64 = 841.89;
+#[cfg(test)]
 const PT_PER_INCH: f64 = 72.0;
+#[cfg(test)]
 const MM_PER_INCH: f64 = 25.4;
 
 /// A gain smaller than one percent is treated as rounding rather than a reason
@@ -54,8 +56,7 @@ pub enum PrintScaling {
     ShrinkToFit,
     /// Scale uniformly up or down to fill the printable area.
     Fit,
-    /// Print at 1:1 (scale 1.0), centred on the physical sheet and clipped to
-    /// the printable bounds.
+    /// Print at 1:1 (scale 1.0), centred in the printable area.
     ActualSize,
 }
 
@@ -124,6 +125,7 @@ impl PrintPaper {
 
     /// Builds a paper description from physical size and a top-left printable
     /// area in points (as reported by GDI or Direct2D after unit conversion).
+    #[cfg(test)]
     pub fn from_printable(
         width: f64,
         height: f64,
@@ -150,6 +152,7 @@ impl PrintPaper {
 
     /// Builds a paper description from millimeter values (as returned by the
     /// XDG Print portal `page-setup` dictionary).
+    #[cfg(test)]
     pub fn from_millimeters(
         width_mm: f64,
         height_mm: f64,
@@ -171,6 +174,7 @@ impl PrintPaper {
 
     /// Builds a paper description from device pixel counts and DPI (as reported
     /// by Windows `GetDeviceCaps`).
+    #[cfg(test)]
     pub fn from_device_pixels(
         dpi: (f64, f64),
         size: (f64, f64),
@@ -250,6 +254,8 @@ impl PrintPaper {
 /// How the output sheet size relates to the printer's paper.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TargetPaper {
+    /// Original text protocol, including its spread and sub-point sizing rules.
+    LegacyA4,
     /// Size each sheet to the natural bounding box of the page or spread so a
     /// downstream system dialog (such as macOS `NSPrintPanel`) chooses paper.
     Natural,
@@ -411,6 +417,53 @@ fn plan_one_sheet(
     };
 
     match target {
+        TargetPaper::LegacyA4 => {
+            let single = view_mode == PrintViewMode::Single;
+            let landscape = match orientation {
+                PrintOrientation::Auto => !single || natural_w > natural_h,
+                PrintOrientation::Landscape => true,
+                PrintOrientation::Portrait => false,
+            };
+            let paper = PrintPaper::a4().oriented(landscape);
+            let scale = if single {
+                (paper.width / natural_w.max(1.0)).min(paper.height / natural_h.max(1.0))
+            } else {
+                (paper.width / natural_w).min(paper.height / natural_h)
+            };
+            let x = (paper.width - natural_w * scale) / 2.0;
+            let y = (paper.height - natural_h * scale) / 2.0;
+            let content = SheetRect {
+                x,
+                y,
+                width: natural_w * scale,
+                height: natural_h * scale,
+            };
+            let slots = local_slots
+                .into_iter()
+                .map(|(page_index, lx, _, w, h)| SlotPlacement {
+                    page_index,
+                    x: x + lx * scale,
+                    y: if single {
+                        y
+                    } else {
+                        paper.height - y - h * scale
+                    },
+                    width: w * scale,
+                    height: h * scale,
+                    scale,
+                    turned: false,
+                })
+                .collect();
+            SheetPlan {
+                width: paper.width,
+                height: paper.height,
+                printable: paper.printable_rect(),
+                content,
+                scale,
+                turned: false,
+                slots,
+            }
+        }
         TargetPaper::Natural => {
             let slots = local_slots
                 .into_iter()
@@ -498,8 +551,14 @@ fn place_on_sheet(
     let scale = compute_scale(eff_w, eff_h, printable.width, printable.height, scaling);
     let drawn_w = eff_w * scale;
     let drawn_h = eff_h * scale;
-    let origin_x = center_axis(paper.width, printable.x, printable.width, drawn_w);
-    let origin_y = center_axis(paper.height, printable.y, printable.height, drawn_h);
+    let origin_x = center_axis(paper.width, printable.x, printable.width, drawn_w, scaling);
+    let origin_y = center_axis(
+        paper.height,
+        printable.y,
+        printable.height,
+        drawn_h,
+        scaling,
+    );
 
     let slots = local_slots
         .iter()
@@ -580,16 +639,16 @@ fn should_turn_for_boxes(
             turned > upright * AUTO_TURN_GAIN
         }
         PrintScaling::ActualSize => {
+            let fits = |b: (f64, f64)| content_w <= b.0 && content_h <= b.1;
+            if fits(upright_box) || fits(turned_box) {
+                return !fits(upright_box);
+            }
             let upright_visible = content_w.min(upright_box.0) * content_h.min(upright_box.1);
             let turned_visible = content_w.min(turned_box.0) * content_h.min(turned_box.1);
             if turned_visible > upright_visible * AUTO_TURN_GAIN {
                 return true;
             }
             if upright_visible > turned_visible * AUTO_TURN_GAIN {
-                return false;
-            }
-            let clipped = content_w > upright_box.0 || content_h > upright_box.1;
-            if !clipped {
                 return false;
             }
             let upright_fit = (upright_box.0 / content_w).min(upright_box.1 / content_h);
@@ -599,19 +658,13 @@ fn should_turn_for_boxes(
     }
 }
 
-/// Centres `drawn` on the physical sheet of length `sheet`. When `drawn` fits
-/// inside the printable span `[printable_start, printable_start + printable_len]`,
-/// clamps inside it so asymmetric hardware margins never clip a fitted page.
-/// When `drawn` exceeds the printable span (Actual Size), keeps the true
-/// physical centre so 1:1 rulers and margins do not shift off-centre.
-fn center_axis(sheet: f64, printable_start: f64, printable_len: f64, drawn: f64) -> f64 {
-    let centered = (sheet - drawn) / 2.0;
-    if drawn <= printable_len {
-        let upper = (printable_start + printable_len - drawn).max(printable_start);
-        centered.clamp(printable_start, upper)
-    } else {
-        centered
+fn center_axis(sheet: f64, start: f64, span: f64, drawn: f64, scaling: PrintScaling) -> f64 {
+    let remaining = span - drawn;
+    if scaling == PrintScaling::ActualSize {
+        return start + remaining / 2.0;
     }
+    // A fitted edge can overshoot by one ULP. Subtract before adding the margin.
+    ((sheet - drawn) / 2.0).clamp(start, start + remaining.max(0.0))
 }
 
 fn positive_dimension(value: f64) -> f64 {
@@ -738,7 +791,7 @@ mod tests {
     }
 
     #[test]
-    fn actual_size_keeps_exact_scale_and_physical_centre_with_asymmetric_margins() {
+    fn actual_size_keeps_exact_scale_and_printable_centre_with_asymmetric_margins() {
         let paper = asymmetric_a4();
         let actual = plan_sheets(
             &[A4],
@@ -753,9 +806,9 @@ mod tests {
         approx(plan.scale, 1.0);
         approx(plan.content.width, A4.0);
         approx(plan.content.height, A4.1);
-        // Physical centre, NOT shifted upward by the 36 pt bottom hardware margin.
+
         approx(plan.content.x, (paper.width - A4.0) / 2.0);
-        approx(plan.content.y, (paper.height - A4.1) / 2.0);
+        approx(plan.content.y, 36.0 + (plan.printable.height - A4.1) / 2.0);
         assert!(plan.content.y < plan.printable.y);
 
         // Contrast with ShrinkToFit: scales down (~0.943) to stay strictly inside printable area.
@@ -814,10 +867,10 @@ mod tests {
         );
         assert!(!small[0].turned);
         approx(small[0].scale, 1.0);
-        // Centred vertically on the physical sheet even with asymmetric margins.
+
         let bottom = small[0].content.y;
         let top = paper.height - bottom - small[0].content.height;
-        approx(top, bottom);
+        approx(top - paper.margin_top, bottom - paper.margin_bottom);
     }
 
     #[test]
@@ -936,29 +989,58 @@ mod tests {
     }
 
     #[test]
-    fn center_axis_handles_exact_printable_fit_with_floating_point_rounding() {
-        // 12.0 + 571.28 - 571.28 evaluates to 11.999999999999943 in IEEE-754 f64.
-        let origin = center_axis(595.28, 12.0, 571.28, 571.28);
-        approx(origin, 12.0);
-
-        let paper = PrintPaper {
-            width: 595.28,
-            height: 841.89,
-            margin_left: 12.0,
-            margin_right: 12.0,
-            margin_top: 12.0,
-            margin_bottom: 36.0,
-        };
-        let sheets = plan_sheets(
-            &[(571.28, 793.89)],
-            PrintViewMode::Single,
-            PrintDirection::Ltr,
-            PrintOrientation::Portrait,
-            PrintScaling::Fit,
-            TargetPaper::FixedFeed(paper),
+    fn exact_and_rounded_fits_respect_asymmetric_margins() {
+        let start = 113.0 * 0.12;
+        let span = 595.2 - start - 12.0;
+        assert_eq!(
+            center_axis(595.2, start, span, span, PrintScaling::Fit),
+            start
         );
-        approx(sheets[0].content.x, 12.0);
-        approx(sheets[0].content.y, 36.0);
+        let paper = PrintPaper::from_printable(612., 792., 18., 18., 576., 738.);
+        for scaling in [PrintScaling::Fit, PrintScaling::ShrinkToFit] {
+            let plans = plan_sheets(
+                &[(700., 1070.)],
+                PrintViewMode::Single,
+                PrintDirection::Ltr,
+                PrintOrientation::Auto,
+                scaling,
+                TargetPaper::FixedFeed(paper),
+            );
+            approx(plans[0].slots[0].y, 36.);
+        }
+        let actual = |page, paper| {
+            plan_sheets(
+                &[page],
+                PrintViewMode::Single,
+                PrintDirection::Ltr,
+                PrintOrientation::Auto,
+                PrintScaling::ActualSize,
+                TargetPaper::FixedFeed(paper),
+            )
+            .remove(0)
+        };
+        assert!(actual((580., 576.), paper).turned);
+        let page = actual((500., 780.), asymmetric_a4());
+        approx(page.content.y, 42.96);
+        assert_eq!(page.scale, 1.);
+    }
+
+    #[test]
+    fn legacy_auto_keeps_spreads_landscape_and_single_page_denominator() {
+        let plan = |pages: &[(f64, f64)], mode| {
+            plan_sheets(
+                pages,
+                mode,
+                PrintDirection::Ltr,
+                PrintOrientation::Auto,
+                PrintScaling::Fit,
+                TargetPaper::LegacyA4,
+            )
+            .remove(0)
+        };
+        approx(plan(&[(200., 800.); 2], PrintViewMode::Facing).width, A4.1);
+        approx(plan(&[(601., 600.)], PrintViewMode::Single).width, A4.1);
+        approx(plan(&[(0.5, 0.5)], PrintViewMode::Single).scale, A4.0);
     }
 
     #[test]

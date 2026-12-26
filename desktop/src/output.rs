@@ -11,8 +11,6 @@ mod publication;
 #[cfg(test)]
 pub use printing::Warning;
 pub use printing::{Orientation, Prepared, Print, Scaling};
-#[cfg(any(windows, test))]
-pub use printing::{PrintPaper, PrintTarget};
 #[cfg(test)]
 pub(crate) use publication::tests::{Cut, Interrupted};
 pub(crate) use publication::{Recovered, recover};

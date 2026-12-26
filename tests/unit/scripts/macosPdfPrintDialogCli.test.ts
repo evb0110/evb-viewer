@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -22,11 +22,11 @@ function runHelper(args: string[]) {
     });
 }
 
-function makePdf(widthPt: number, heightPt: number, contentStream = '0 0 0 rg 10 10 100 100 re f'): Buffer {
+function makePdf(widthPt: number, heightPt: number, contentStream = '0 0 0 rg 10 10 100 100 re f', boxes = ''): Buffer {
     const objects = [
         '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
         '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
-        `3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${widthPt} ${heightPt}] /Contents 4 0 R >>\nendobj\n`,
+        `3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${widthPt} ${heightPt}] ${boxes} /Contents 4 0 R >>\nendobj\n`,
         `4 0 obj\n<< /Length ${Buffer.byteLength(contentStream, 'utf8')} >>\nstream\n${contentStream}\nendstream\nendobj\n`,
     ];
     let pdf = '%PDF-1.4\n';
@@ -105,6 +105,73 @@ macOsDescribe('macOS PDF print dialog CLI', () => {
             rmSync(dir, { recursive: true, force: true });
         }
     });
+
+    it('stops an oversized actual-size sheet before writing any output', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'evb-print-oversize-'));
+        try {
+            const source = join(dir, 'drawing.pdf');
+            const output = join(dir, 'output.pdf');
+            writeFileSync(source, makePdf(4200, 3600));
+            const result = runHelper(['--save-to', output, '--scaling', 'actual-size', source]);
+            expect(result.status).toBe(3);
+            expect(result.stderr).toContain('printable area');
+            expect(existsSync(output)).toBe(false);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('preserves a rotated, cropped ruler at 1:1 and keeps the no-flag Electron fit', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'evb-print-ruler-'));
+        try {
+            const source = join(dir, 'ruler.pdf');
+            writeFileSync(source, makePdf(400, 300, '0 0 0 rg 150 100 100 100 re f', '/CropBox [50 50 350 250] /Rotate 90'));
+            const outputs = ['actual-size', 'shrink-to-fit', 'fit', 'legacy'].map((mode) => {
+                const output = join(dir, mode + '.pdf');
+                const result = runHelper(['--save-to', output, ...(mode === 'legacy' ? [] : ['--scaling', mode]), source]);
+                expect({ status: result.status, stderr: result.stderr }).toEqual({ status: 0, stderr: '' });
+                return output;
+            });
+            const probe = spawnSync('swift', ['-', ...outputs], {
+                input: `
+import CoreGraphics
+import Foundation
+for path in CommandLine.arguments.dropFirst() {
+    let pdf = CGPDFDocument(URL(fileURLWithPath: path) as CFURL)!
+    let page = pdf.page(at: 1)!
+    let box = page.getBoxRect(.mediaBox)
+    let width = Int(box.width.rounded(.up)), height = Int(box.height.rounded(.up))
+    let image = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
+    image.setFillColor(gray: 1, alpha: 1)
+    image.fill(box)
+    image.drawPDFPage(page)
+    let bytes = image.data!.assumingMemoryBound(to: UInt8.self)
+    var left = width, right = -1
+    for y in 0..<height {
+        for x in 0..<width where bytes[y * width + x] < 128 {
+            left = min(left, x)
+            right = max(right, x)
+        }
+    }
+    print(right - left + 1)
+}
+`,
+                encoding: 'utf8',
+                timeout: 30000,
+            });
+            expect(probe.status, probe.stderr).toBe(0);
+            const [actual, shrink, fit, legacy] = probe.stdout.trim().split(/\s+/u).map(Number);
+            expect(actual).toBeGreaterThanOrEqual(99);
+            expect(actual).toBeLessThanOrEqual(101);
+            expect(shrink).toBeGreaterThanOrEqual(99);
+            expect(shrink).toBeLessThanOrEqual(101);
+            expect(fit).toBeGreaterThan(101);
+            expect(legacy).toBe(fit);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    }, 45000);
 
     it('prints headlessly with --title, --scaling, and --orientation options', () => {
         const dir = mkdtempSync(join(tmpdir(), 'evb-print-dialog-opts-'));

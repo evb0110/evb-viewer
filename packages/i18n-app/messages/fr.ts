@@ -1455,6 +1455,10 @@ export default {
             one: 'Impression de {count} page avec {layout} et l’orientation {orientation}.',
             other: 'Impression de {count} pages avec {layout} et l’orientation {orientation}.',
         }),
+        actualSizeHint:
+            'En taille réelle, les pages sont centrées dans la zone imprimable. Si elles risquent d’être coupées, l’impression s’arrête.',
+        actualSizeTooLarge: 'La page serait coupée. Choisissez un papier plus grand ou réduisez les grandes pages.',
+        paperChanged: 'L’imprimante a modifié les réglages du papier. Vérifiez le papier et relancez l’impression.',
         summaryWithScaling: plural({
             one: 'Impression de {count} page avec {layout}, orientation {orientation} et {scaling}.',
             other: 'Impression de {count} pages avec {layout}, orientation {orientation} et {scaling}.',

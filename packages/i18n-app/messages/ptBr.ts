@@ -1451,6 +1451,9 @@ export default {
             one: 'Imprimindo {count} página com layout {layout} e orientação {orientation}.',
             other: 'Imprimindo {count} páginas com layout {layout} e orientação {orientation}.',
         }),
+        actualSizeHint: 'No tamanho real, as páginas ficam centralizadas na área de impressão. Se houver cortes, a impressão para.',
+        actualSizeTooLarge: 'A página seria cortada. Escolha um papel maior ou reduza as páginas grandes.',
+        paperChanged: 'A impressora mudou as configurações do papel. Verifique o papel e imprima novamente.',
         summaryWithScaling: plural({
             one: 'Imprimindo {count} página com layout {layout}, orientação {orientation} e {scaling}.',
             other: 'Imprimindo {count} páginas com layout {layout}, orientação {orientation} e {scaling}.',
