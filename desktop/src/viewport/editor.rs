@@ -2158,7 +2158,7 @@ impl Viewer {
     }
 }
 
-fn classify_save_as_choice_error(path: &Path, error: std::io::Error) -> Error {
+fn classify_save_as_choice_error(path: &std::path::Path, error: std::io::Error) -> Error {
     let code = match crate::pilot_edit::write_error_code(&error) {
         "publication" if crate::application::online::is_online_only_failure(path, &error) => {
             "online-only"

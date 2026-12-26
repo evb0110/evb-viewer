@@ -506,7 +506,7 @@ fn failed_save_as_dialog_or_probe_asks_again_without_writing(cx: &mut gpui::Test
                 })
             });
         } else {
-            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
+            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
             cx.run_until_parked();
             // An invalid path fails the actual witness probe before publication.
             cx.simulate_new_path_selection(|_| Some(dir.join("bad\0name.pdf")));
