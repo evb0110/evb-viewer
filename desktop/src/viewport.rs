@@ -4291,6 +4291,7 @@ impl Viewer {
             })
             .collect();
         let generation = self.shown_generation();
+        let damaged_pictures = self.damaged_picture_pages();
         let Some(document) = self.document.as_mut() else {
             return frame;
         };
@@ -4321,7 +4322,7 @@ impl Viewer {
                 frame.refused.push((probe.page, page_bounds));
                 continue;
             }
-            if document.tiles.damaged(&probe) {
+            if document.tiles.damaged(&probe) || damaged_pictures.contains(&probe.page) {
                 frame.damaged.push((probe.page, page_bounds));
             }
             // D33 complete reveal: paint a visible page's sharp raster only as
