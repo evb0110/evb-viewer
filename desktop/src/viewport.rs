@@ -7179,8 +7179,12 @@ mod tests {
         });
     }
 
+    /// The reader answers "cancelled" only to a view that withdrew the tile, so
+    /// the answer starts no pause: a view that wants the tile again (a quick
+    /// turn back) asks for it at once. Work the engine cancels while a view still
+    /// wants it rests in the reader instead (`reader::tests`).
     #[gpui::test]
-    fn cancelled_visible_tile_retries_after_a_pause(cx: &mut gpui::TestAppContext) {
+    fn a_cancelled_tile_is_asked_again_at_once(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = tab::tests::editable_tab("cancelled-tile", cx);
         let key = cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
@@ -7205,11 +7209,6 @@ mod tests {
                 key
             })
         });
-        cx.run_until_parked();
-        cx.executor().advance_clock(Duration::from_millis(100));
-        cx.run_until_parked();
-        assert!(cx.read(|cx| view.read(cx).retry_delayed()));
-        cx.executor().advance_clock(Duration::from_millis(150));
         cx.run_until_parked();
         cx.update(|_, cx| {
             view.update(cx, |viewer, _| {
