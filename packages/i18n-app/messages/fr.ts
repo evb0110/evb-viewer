@@ -1162,6 +1162,9 @@ export default {
         inventoryIncompleteTitle: 'Liste d’annotations incomplète',
         inventoryIncompleteDocumentParseFailure: 'Les annotations existantes n’ont pas pu être lues dans ce PDF.',
         inventoryIncompleteUnreadablePages: 'Certaines pages n’ont pas pu être lues, leurs annotations sont donc absentes de cette liste.',
+        incompleteThread: 'Impossible de supprimer ce commentaire car des réponses pourraient manquer.',
+        inventoryIncompleteUnreadablePageAt: 'Certaines annotations de la page {pages} n’ont pas pu être lues.',
+        inventoryIncompleteUnreadablePagesAt: 'Certaines annotations des pages {pages} n’ont pas pu être lues.',
         inventoryIncompleteScanLimit:
             'Ce document est trop volumineux pour être analysé entièrement, certaines annotations sont donc absentes de cette liste.',
         noAnnotationsFound: 'Aucune annotation trouvée.',
@@ -2226,6 +2229,8 @@ export default {
         unsavedChanges: 'Modifications non enregistrées : cliquez pour enregistrer',
         allSaved: 'Toutes les modifications sont enregistrées',
         saveFailed: 'Échec de l’enregistrement',
+        retryCopy: 'Réessayer d’enregistrer une copie…',
+        saveOriginal: 'Enregistrer dans {name}',
         saveChanges: 'Enregistrer les modifications',
         savingChanges: 'Enregistrement en cours',
         fileSizeUnknown: 'Taille : -',
@@ -2284,6 +2289,17 @@ export default {
         canceled: 'Opération sur les pages annulée. Le document n’a pas été modifié.',
         elapsed: 'Temps écoulé : {time}',
         exportPages: 'Exporter les pages',
+        extractUnknown: 'Impossible de vérifier les pièces jointes et les métadonnées. Choisissez les éléments à exclure.',
+        extractPageItems: 'Les éléments propres à chaque page sont conservés.',
+        extractShared: 'Une page ou un autre élément utilise les données à exclure. Aucun PDF n’a été créé.',
+        extractIncludesBoth:
+            'Les pièces jointes du document et ses métadonnées restent dans le nouveau PDF, sauf si vous choisissez de les exclure.',
+        extractIncludesAttachments: 'Les pièces jointes du document restent dans le nouveau PDF, sauf si vous choisissez de les exclure.',
+        extractIncludesMetadata:
+            'Les métadonnées du document (comme le titre, l’auteur et les dates) restent dans le nouveau PDF, sauf si vous choisissez de les exclure.',
+        extractOmitAttachments: 'Exclure les pièces jointes du document',
+        extractOmitMetadata: 'Exclure les métadonnées du document',
+        extractAction: 'Extraire…',
     },
     activity: {
         regionLabel: 'Tâches en cours',
@@ -2316,6 +2332,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Avis sur les composants tiers',
         privacyPolicyLinkLabel: 'Politique de confidentialité',
         backToViewer: 'Retour au lecteur',
+        backTo: 'Retour à « {name} »',
     },
     settings: {
         search: 'Rechercher dans les paramètres',
@@ -2607,6 +2624,11 @@ export default {
         },
     },
     errors: {
+        disk: {
+            appFull: 'Le disque où EVB Viewer stocke ses données est plein. Libérez de l’espace et réessayez.',
+            full: 'Espace disque ou quota insuffisant pour terminer cette opération. Libérez de l’espace et réessayez.',
+            temporaryFull: 'Le disque des fichiers temporaires est plein. Libérez de l’espace et réessayez.',
+        },
         capture: {
             smallerPixels: 'Sélectionnez une zone plus petite ({limit} pixels maximum par côté).',
             smallerFile: 'Sélectionnez une zone plus petite ({limit} Mio maximum au format PNG).',
@@ -2655,6 +2677,8 @@ export default {
                 other: 'Vous avez sélectionné {count} fichiers, ce qui dépasse la limite de {limit}. Aucun fichier n’a été ouvert.',
             }),
             openNotFound: '« {name} » n’a pas pu être ouvert. Le fichier a peut-être été déplacé ou supprimé.',
+            onlineOnly: 'Ce fichier est stocké uniquement en ligne et n’a pas pu être téléchargé. Vérifiez votre connexion et réessayez.',
+            partDownloadFailed: 'Une partie de ce document n’a pas pu être téléchargée. Vérifiez votre connexion et réessayez.',
             passwordPromptTitle: 'Mot de passe requis',
             passwordPromptDescription: 'Saisissez le mot de passe de « {name} » pour ouvrir ce PDF.',
             passwordPromptLabel: 'Mot de passe',
@@ -2929,6 +2953,8 @@ export default {
             documentLeftOut: 'Un document d’une session précédente n’a pas pu être repris. Ses fichiers sont conservés dans {path}.',
             documentExposed:
                 'Un document d’une session précédente n’a pas pu être repris. Ses fichiers se trouvent dans {path}. Ne lancez pas une version antérieure d’EVB Viewer avant que ces fichiers aient été déplacés dans un autre dossier, car elle les supprimerait.',
+            earlierDraftMissing:
+                'Le brouillon précédent est introuvable dans {path}. Seules les modifications lisibles ont pu être récupérées.',
             changesLeftOut:
                 'Certaines modifications non enregistrées n’ont pas pu être lues. Les autres sont ouvertes et une copie complète est conservée dans {path}.',
             windowLeftOut: 'Les onglets d’une ancienne fenêtre n’ont pas pu être rouverts. Leurs informations sont conservées dans {path}.',

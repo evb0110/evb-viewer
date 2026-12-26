@@ -635,7 +635,7 @@ mod posix {
             let f = Fixture::new();
             let lock = f.profile.join(LOCK);
             let program = f.profile.join("evb-viewer");
-            fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+            crate::test_exec::copy_executable(&std::env::current_exe().unwrap(), &program);
             let mut viewer = std::process::Command::new(&program)
                 .args(["--ignored", "--exact"])
                 .arg("application::instance::predecessor::posix::tests::waiting_viewer")
@@ -643,6 +643,15 @@ mod posix {
                 .stdout(std::process::Stdio::null())
                 .spawn()
                 .unwrap();
+            // Linux can let spawn return just before the child shows its own program.
+            let began = std::time::Instant::now();
+            while !is_live_viewer(viewer.id() as libc::pid_t) {
+                assert!(
+                    began.elapsed() < std::time::Duration::from_secs(10),
+                    "a running viewer is not recognised"
+                );
+                thread::sleep(std::time::Duration::from_millis(1));
+            }
             let owners = [hostname(), "name-on-another-network".into()]
                 .map(|host| PathBuf::from(format!("{host}-{}", viewer.id())));
             let refused = owners.iter().all(|owner| {

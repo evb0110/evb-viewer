@@ -136,6 +136,21 @@ fn prepare(path: &Path, wait: Duration, cx: &mut App) {
     });
 }
 
+/// Skips files stored only online so hovering or pressing on a Recent row never triggers
+/// an unasked cloud download. Clicking still opens them through the main open queue.
+fn open_ahead(
+    path: PathBuf,
+    readers: crate::viewport::Readers,
+    recent: Option<Arc<[crate::workspace::recent::Entry]>>,
+) -> Option<Opened> {
+    if super::online::is_online_only(&path) {
+        return None;
+    }
+    probe(path)
+        .and_then(|grant| open_granted(grant, readers, recent))
+        .ok()
+}
+
 /// Opens `path` on a thread of its own, unless the machine has other work for the user.
 fn start(path: PathBuf, cx: &mut App) -> Option<oneshot::Receiver<Opened>> {
     let working = session::documents(cx).any(|document| document.read(cx).runs_a_job());
@@ -153,11 +168,40 @@ fn start(path: PathBuf, cx: &mut App) -> Option<oneshot::Receiver<Opened>> {
         .name("evb-open-ahead".into())
         .spawn(move || {
             // A protected, damaged or missing file is for the click to report.
-            if let Ok(file) = probe(path).and_then(|grant| open_granted(grant, readers, recent)) {
+            if let Some(file) = open_ahead(path, readers, recent) {
                 let _ = sender.send(file);
             }
             drop(busy);
         })
         .ok()?;
     Some(opened)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::viewport::Readers;
+
+    #[test]
+    fn open_ahead_skips_online_only_files_and_opens_local_ones() {
+        let dir = crate::store::testing::scratch("ahead-online-only");
+        let path = dir.join("recent.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let readers = Readers::default();
+        let _seeded = readers.inert_pdf_pages(path.clone(), vec![]);
+
+        {
+            let _online = super::super::online::FakeOnline::mark(&path);
+            assert!(
+                open_ahead(path.clone(), readers.clone(), None).is_none(),
+                "read-ahead must not open a file stored only online"
+            );
+        }
+
+        assert!(
+            open_ahead(path.clone(), readers, None).is_some(),
+            "local file still opens ahead"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

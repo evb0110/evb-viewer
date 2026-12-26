@@ -225,6 +225,7 @@ pub enum Action {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Origin {
     Toolbar,
+    StatusBar,
     Menu,
     Keyboard,
     Platform,
