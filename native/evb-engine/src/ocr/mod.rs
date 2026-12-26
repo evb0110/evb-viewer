@@ -6,6 +6,7 @@
 //! quality decisions (early print, multilingual fusion, Syriac reread, bridged
 //! column re-OCR, empty-replacement guard), D7 per-page scratch resume, and
 //! batched incremental text-layer writing directly to scratch `"output"`.
+mod local_background;
 mod preprocess;
 mod raster;
 mod recognize;
@@ -21,7 +22,8 @@ use evb_pdf_page_ops::ocr_job::{
     write_searchable_pdf, OcrPdfSession, PageVisibility, StripHiddenText,
 };
 use recognize::{
-    recognize_page_cpu, resume_early_print_page, ModelStore, PageCpuOutcome, PageRecognizeConfig,
+    recognize_page_cpu, resume_early_print_page, InheritedGeometry, ModelStore, PageCpuOutcome,
+    PageRecognizeConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -583,7 +585,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                     }
                     Ok(PageCpuOutcome::NeedsUpsample {
                         lifted_dpi,
-                        detected_turn,
+                        inherited,
                     }) => {
                         current = match pdf.prepare_page_raster(page.page_number, lifted_dpi) {
                             Ok(prepared) => page_threads.run(|threads| {
@@ -592,7 +594,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                                     prepared,
                                     lifted_dpi,
                                     1,
-                                    detected_turn,
+                                    inherited,
                                     init_diags.clone(),
                                     &config,
                                     &model_store,
@@ -765,7 +767,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                                         raster,
                                         page_dpi,
                                         0,
-                                        None,
+                                        InheritedGeometry::default(),
                                         init_diags.clone(),
                                         cfg_ref,
                                         store_ref,
@@ -826,7 +828,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                                     raster,
                                     page_dpi,
                                     0,
-                                    None,
+                                    InheritedGeometry::default(),
                                     init_diags.clone(),
                                     cfg_ref,
                                     store_ref,
@@ -854,7 +856,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                             raster,
                             page_dpi,
                             0,
-                            None,
+                            InheritedGeometry::default(),
                             init_diags.clone(),
                             &config,
                             &model_store,

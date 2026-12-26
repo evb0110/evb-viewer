@@ -308,11 +308,18 @@ pub(crate) struct EarlyPrintResume {
     pub(crate) ordered_models: Vec<String>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct InheritedGeometry {
+    pub(crate) turn: Option<u16>,
+    pub(crate) skew_degrees: Option<f64>,
+    pub(crate) local_background: bool,
+}
+
 pub(crate) enum PageCpuOutcome {
     Done(Box<OcrCheckpoint>),
     NeedsUpsample {
         lifted_dpi: f64,
-        detected_turn: Option<u16>,
+        inherited: InheritedGeometry,
     },
     NeedsEarlyPrint(Box<EarlyPrintResume>),
 }
@@ -323,7 +330,7 @@ pub(crate) fn recognize_page_cpu(
     prepared: PreparedOcrPageRaster,
     dpi: f64,
     attempt: u8,
-    inherited_turn: Option<u16>,
+    inherited: InheritedGeometry,
     initial_diagnostics: Vec<OcrDiagnostic>,
     config: &PageRecognizeConfig,
     models: &ModelStore,
@@ -341,12 +348,38 @@ pub(crate) fn recognize_page_cpu(
     rendered_raster.compact_grayscale();
 
     let mut page_diagnostics = initial_diagnostics;
-    let turn = if attempt == 0 {
-        raster::detected_turn(&rendered_raster.detect_orientation())
+    let mut inherited_out = InheritedGeometry::default();
+    let mut active_override: Option<OcrRaster> = None;
+
+    if attempt == 0 {
+        if let Some(turn) = raster::detected_turn(&rendered_raster.detect_orientation()) {
+            if let Some(rotated) = rendered_raster.turned(turn) {
+                inherited_out.turn = Some(turn);
+                active_override = Some(rotated);
+            }
+        }
     } else {
-        inherited_turn
-    };
-    let mut rotated = turn.and_then(|turn| rendered_raster.turned(turn).map(|image| (turn, image)));
+        if let Some(turn) = inherited.turn {
+            if let Some(rotated) = rendered_raster.turned(turn) {
+                inherited_out.turn = Some(turn);
+                active_override = Some(rotated);
+            }
+        }
+        if let Some(skew) = inherited.skew_degrees {
+            let base = active_override.as_ref().unwrap_or(&rendered_raster);
+            if let Some(straight) = base.deskewed(skew) {
+                inherited_out.skew_degrees = Some(skew);
+                active_override = Some(straight);
+            }
+        }
+        if inherited.local_background {
+            let base = active_override.as_ref().unwrap_or(&rendered_raster);
+            if let Some(normalized) = base.normalize_local_background(dpi) {
+                inherited_out.local_background = true;
+                active_override = Some(normalized);
+            }
+        }
+    }
 
     let is_syriac_latin =
         plan.passes.len() == 2 && plan.passes.iter().any(|p| p.script == Script::Latin);
@@ -367,19 +400,16 @@ pub(crate) fn recognize_page_cpu(
                 .recognize_page_borrowed_with_threads(image.as_ocr_image(), page_threads)
                 .map(|reading| vec![reading.page])
         };
-        let mut recognized = read(
-            rotated
-                .as_ref()
-                .map_or(&rendered_raster, |(_, image)| image),
-        )?;
+        let mut recognized = read(active_override.as_ref().unwrap_or(&rendered_raster))?;
 
         if attempt == 0 && pass_idx == 0 {
-            if rotated.is_some() {
+            if active_override.is_some() {
                 let first = raster::readability(&recognized);
                 if !first.clearly_readable() {
                     let upright = read(&rendered_raster)?;
                     if !first.beats(&raster::readability(&upright)) {
-                        rotated = None;
+                        inherited_out.turn = None;
+                        active_override = None;
                         recognized = upright;
                     }
                 }
@@ -398,7 +428,8 @@ pub(crate) fn recognize_page_cpu(
                             Ok(other) => {
                                 let score = raster::horizontal_readability(&other);
                                 if score.clearly_readable() && score.beats(&first) {
-                                    rotated = Some((180, turned));
+                                    inherited_out.turn = Some(180);
+                                    active_override = Some(turned);
                                     recognized = other;
                                 }
                             }
@@ -410,16 +441,78 @@ pub(crate) fn recognize_page_cpu(
             }
         }
 
-        let active_raster = rotated
-            .as_ref()
-            .map_or(&rendered_raster, |(_, image)| image);
+        // Only measure page tilt when layout collapsed or recognized lines show a slant,
+        // keeping straight pages bit-identical with no extra image work.
+        if attempt == 0 && pass_idx == 0 {
+            let first = raster::readability(&recognized);
+            let baseline_tilt = raster::tilted_baseline_degrees(&recognized);
+            if !first.clearly_readable() || baseline_tilt.is_some() {
+                if models.is_cancelled() {
+                    return Err("the job was cancelled".into());
+                }
+                let base_raster = active_override.as_ref().unwrap_or(&rendered_raster);
+                let skew = base_raster.detect_skew(dpi);
+                if skew.accepted && skew.angle_degrees.abs() >= raster::MIN_TILT_DEGREES {
+                    let baseline_agreed = baseline_tilt.is_some_and(|b| {
+                        b.signum() == skew.angle_degrees.signum()
+                            && (b - skew.angle_degrees).abs() <= 2.5
+                    });
+                    if !first.clearly_readable() || baseline_agreed {
+                        if let Some(straight) = base_raster.deskewed(skew.angle_degrees) {
+                            match read(&straight) {
+                                Ok(other) => {
+                                    let score = raster::readability(&other);
+                                    if raster::prefers_deskewed(&first, &score, baseline_agreed) {
+                                        inherited_out.skew_degrees = Some(skew.angle_degrees);
+                                        active_override = Some(straight);
+                                        recognized = other;
+                                    }
+                                }
+                                Err(error) if models.is_cancelled() => return Err(error),
+                                Err(_) => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Only estimate local background when global Otsu is defeated by uneven
+        // lighting, a colour stamp over text, or a small solid dark area hiding
+        // faint ink. Accept only when the reading clearly beats the first pass
+        // by the same `Readability` comparison used for half-turn and tilt.
+        if attempt == 0 && pass_idx == 0 {
+            let base_raster = active_override.as_ref().unwrap_or(&rendered_raster);
+            if base_raster.needs_local_background() {
+                if models.is_cancelled() {
+                    return Err("the job was cancelled".into());
+                }
+                if let Some(normalized) = base_raster.normalize_local_background(dpi) {
+                    match read(&normalized) {
+                        Ok(other) => {
+                            let first = raster::readability(&recognized);
+                            let score = raster::readability(&other);
+                            if score.clearly_readable() && score.beats(&first) {
+                                inherited_out.local_background = true;
+                                active_override = Some(normalized);
+                                recognized = other;
+                            }
+                        }
+                        Err(error) if models.is_cancelled() => return Err(error),
+                        Err(_) => {}
+                    }
+                }
+            }
+        }
+
+        let active_raster = active_override.as_ref().unwrap_or(&rendered_raster);
         if attempt == 0 && pass_idx == 0 {
             if let Some(lifted_dpi) =
                 raster::upsample_dpi(dpi, &active_raster.policy_raster(), &recognized)
             {
                 return Ok(PageCpuOutcome::NeedsUpsample {
                     lifted_dpi,
-                    detected_turn: rotated.as_ref().map(|(degrees, _)| *degrees),
+                    inherited: inherited_out,
                 });
             }
         }
@@ -436,7 +529,7 @@ pub(crate) fn recognize_page_cpu(
         pass_pages.push(recognized);
     }
 
-    let active_raster = rotated.map_or(rendered_raster, |(_, image)| image);
+    let active_raster = active_override.unwrap_or(rendered_raster);
     let mut pages: Vec<Page>;
     let mut edits = Edits::new();
 

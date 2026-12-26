@@ -567,12 +567,38 @@ fn ocr_checkpoint_of_another_reader_is_not_reused() {
         saved["recognizer"] = (evb_ocr::REVISION - 1).into();
     };
     assert_eq!(run_with(older), OcrOutcome::Failed);
-    // Saved checkpoints from revision 8 (already shipped on main before the
-    // Arabic row-drop fix) must never be reused by this reader.
-    let pre_arabic_row_fix = |saved: &mut serde_json::Value| {
-        saved["recognizer"] = 8.into();
-    };
-    assert_eq!(run_with(pre_arabic_row_fix), OcrOutcome::Failed);
+    // Saved checkpoints from revision 8 (before the Arabic row-drop fix) and
+    // revision 9 (before uneven-light/stamp local background) must never be reused.
+    for old_rev in [8u32, 9u32] {
+        let scan = read_fixture("tests/fixtures/electron/scans/reckendorf-1895-scan-1-page.pdf");
+        let host = MemoryHost::new(vec![scan], 1);
+        let checkpoint = OcrCheckpoint {
+            version: 1,
+            recognizer: old_rev,
+            page_number: 1,
+            layer: Some(sample_layer("SavedText")),
+            text: "SavedText".into(),
+            words: vec![],
+            mean_confidence: None,
+            diagnostics: vec![],
+        };
+        host.set_scratch("page-1.json", serde_json::to_vec(&checkpoint).unwrap());
+        let options = OcrOptions {
+            pages: OcrPageSelection::All {
+                page_count: Some(1),
+                languages: vec!["eng".into()],
+            },
+            models: vec![],
+            render_dpi: Some(150),
+            quality_profile: None,
+            preprocessing_mode: None,
+            page_segmentation_mode: None,
+            supersession_policy: None,
+            replace_all_acknowledged: None,
+            select_only: None,
+        };
+        assert_eq!(run(&host, &options).unwrap().outcome, OcrOutcome::Failed);
+    }
     let first = |saved: &mut serde_json::Value| {
         saved.as_object_mut().unwrap().remove("recognizer");
     };
@@ -1275,6 +1301,76 @@ const PARTLY_READABLE: &[u8] = b"BT /F1 24 Tf 72 700 Td (Readable harvest notes)
     /F2 24 Tf 0 -60 Td (forgotten mountain village) Tj ET";
 
 #[test]
+fn ocr_reads_tilted_print_and_maps_word_boxes_back() {
+    let Some(eng) = read_model("eng") else {
+        eprintln!("skipping: resources/tesseract/tessdata/eng.traineddata missing");
+        return;
+    };
+    let lines = [
+        "the quiet archive records each measurement",
+        "a reader can follow the numbered route",
+        "clear pages keep every line in order",
+        "tilted scans need accurate word boxes",
+    ];
+    // Rotate clockwise by 7 degrees in PDF space (y up => -7 degrees rotation).
+    let (s, c) = (-7.0_f64).to_radians().sin_cos();
+    let mut content = format!("BT /F2 16 Tf {c:.6} {s:.6} {:.6} {c:.6} 72 520 Tm ", -s);
+    for (idx, line) in lines.iter().enumerate() {
+        if idx > 0 {
+            content.push_str("0 -28 Td ");
+        }
+        content.push_str(&format!("({line}) Tj "));
+    }
+    content.push_str("ET");
+    let pdf = letters_without_unicode(content.as_bytes());
+    let host = MemoryHost::new(vec![pdf, eng], 1);
+    let options = incomplete_text_options(OcrSupersessionPolicy::ReplaceAll, false);
+    let report = run(&host, &options).unwrap();
+    assert_eq!(report.outcome, OcrOutcome::Written, "{report:?}");
+
+    let written = MemoryHost::new(vec![host.output().unwrap()], 1);
+    let mut session = OcrPdfSession::open(&written).unwrap();
+    let pages = session.probe_page_texts(&[1]).unwrap();
+    let words = pages[&1].text.split_whitespace().collect::<Vec<_>>();
+    assert_eq!(words.join(" "), lines.join(" "));
+
+    // Verify the checkpoint carries the ~7-degree inverse rotation and that
+    // mapped word boxes descend along the 7-degree slope on the original page.
+    let ckpt: OcrCheckpoint =
+        serde_json::from_slice(&host.scratch_bytes("page-1.json").unwrap()).unwrap();
+    let layer = ckpt
+        .layer
+        .as_ref()
+        .expect("tilted page should emit a layer");
+    let inv = layer
+        .preprocess_inverse
+        .expect("tilted page should record preprocessInverse");
+    let angle = inv[1].atan2(inv[0]).to_degrees();
+    assert!(
+        (angle - 7.0).abs() <= 0.6,
+        "expected ~7 deg inverse transform, got {angle:.2} deg"
+    );
+    let first_line = &layer.blocks[0].lines[0];
+    let first_word = first_line.words.first().unwrap().bbox;
+    let last_word = first_line.words.last().unwrap().bbox;
+    let map_center = |b: [f64; 4]| {
+        let cx = (b[0] + b[2]) * 0.5;
+        let cy = (b[1] + b[3]) * 0.5;
+        (
+            inv[0] * cx + inv[2] * cy + inv[4],
+            inv[1] * cx + inv[3] * cy + inv[5],
+        )
+    };
+    let (x0, y0) = map_center(first_word);
+    let (x1, y1) = map_center(last_word);
+    let mapped_angle = (y1 - y0).atan2(x1 - x0).to_degrees();
+    assert!(
+        (mapped_angle - 7.0).abs() <= 1.0,
+        "expected mapped line slope ~7 deg, got {mapped_angle:.2} deg"
+    );
+}
+
+#[test]
 fn ocr_reads_upside_down_print_outside_the_orientation_crops() {
     let Some(eng) = read_model("eng") else {
         eprintln!("skipping: resources/tesseract/tessdata/eng.traineddata missing");
@@ -1296,6 +1392,131 @@ fn ocr_reads_upside_down_print_outside_the_orientation_crops() {
     let pages = session.probe_page_texts(&[1]).unwrap();
     let words = pages[&1].text.split_whitespace().collect::<Vec<_>>();
     assert_eq!(words.join(" "), format!("{first} {second}"));
+}
+
+#[test]
+fn ocr_reads_shadowed_page_with_uneven_lighting() {
+    let Some(eng) = read_model("eng") else {
+        eprintln!("skipping: resources/tesseract/tessdata/eng.traineddata missing");
+        return;
+    };
+    let left_lines = [
+        "the quiet archive records",
+        "a reader can follow each",
+        "clear pages keep every",
+        "uneven light hides words",
+    ];
+    let right_lines = [
+        "measurements across pages",
+        "numbered route with care",
+        "single line in good order",
+        "when one side sits in shade",
+    ];
+    // Left half sits on bright paper (0.96) with faint text (0.75); right half
+    // sits in a dark shadow (0.68) with matching darker text (0.47). Global
+    // Otsu turns the entire shadowed half black without local background.
+    let mut content = String::from("0.96 g 0 0 306 792 re f 0.68 g 306 0 306 792 re f ");
+    for (idx, (left, right)) in left_lines.iter().zip(right_lines.iter()).enumerate() {
+        let y = 660 - idx * 34;
+        content.push_str(&format!(
+            "BT /F2 15 Tf 0.75 g 36 {y} Td ({left}) Tj ET \
+             BT /F2 15 Tf 0.47 g 324 {y} Td ({right}) Tj ET "
+        ));
+    }
+    let pdf = letters_without_unicode(content.as_bytes());
+    let host = MemoryHost::new(vec![pdf, eng], 1);
+    let options = incomplete_text_options(OcrSupersessionPolicy::ReplaceAll, false);
+    let report = run(&host, &options).unwrap();
+    assert_eq!(report.outcome, OcrOutcome::Written, "{report:?}");
+
+    let written = MemoryHost::new(vec![host.output().unwrap()], 1);
+    let mut session = OcrPdfSession::open(&written).unwrap();
+    let text = session.probe_page_texts(&[1]).unwrap()[&1].text.clone();
+    for phrase in left_lines.iter().chain(right_lines.iter()) {
+        for word in phrase.split_whitespace() {
+            assert!(text.contains(word), "missing '{word}' in '{text}'");
+        }
+    }
+}
+
+#[test]
+fn ocr_reads_faint_text_beside_compact_solid_stamp() {
+    let Some(eng) = read_model("eng") else {
+        eprintln!("skipping: resources/tesseract/tessdata/eng.traineddata missing");
+        return;
+    };
+    let lines = [
+        "the quiet archive records each measurement",
+        "a reader can follow the numbered route",
+        "clear pages keep every line in order",
+        "faint ink survives beside a solid stamp",
+    ];
+    // Faint gray text (0.89 ~= 227) plus a compact 30x30 pt solid dark stamp
+    // (125x125 px at 300 DPI, narrower than dpi/2 so rule removal leaves it).
+    let mut content = String::from("1 g 0 0 612 792 re f 0.08 g 480 120 30 30 re f ");
+    content.push_str("BT /F2 16 Tf 0.89 g 72 640 Td ");
+    for (idx, line) in lines.iter().enumerate() {
+        if idx > 0 {
+            content.push_str("0 -30 Td ");
+        }
+        content.push_str(&format!("({line}) Tj "));
+    }
+    content.push_str("ET");
+    let pdf = letters_without_unicode(content.as_bytes());
+    let host = MemoryHost::new(vec![pdf, eng], 1);
+    let options = incomplete_text_options(OcrSupersessionPolicy::ReplaceAll, false);
+    let report = run(&host, &options).unwrap();
+    assert_eq!(report.outcome, OcrOutcome::Written, "{report:?}");
+
+    let written = MemoryHost::new(vec![host.output().unwrap()], 1);
+    let mut session = OcrPdfSession::open(&written).unwrap();
+    let words = session.probe_page_texts(&[1]).unwrap()[&1]
+        .text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(words, lines.join(" "));
+}
+
+#[test]
+fn ocr_reads_text_under_translucent_colour_stamp() {
+    let Some(eng) = read_model("eng") else {
+        eprintln!("skipping: resources/tesseract/tessdata/eng.traineddata missing");
+        return;
+    };
+    let lines = [
+        "the quiet archive records each measurement",
+        "a reader can follow the numbered route",
+        "clear pages keep every line in order",
+        "colour stamps must not erase the words",
+    ];
+    // Draw a solid red stamp across lines 2 and 3 (y = 558..626) with matching
+    // multiply-blended dark text inside the stamp band.
+    let mut content =
+        String::from("1 1 1 rg 0 0 612 792 re f 0.82 0.16 0.16 rg 56 558 500 68 re f ");
+    for (idx, line) in lines.iter().enumerate() {
+        let y = 640 - idx * 34;
+        let color = if idx == 1 || idx == 2 {
+            "0.06 0.01 0.01 rg"
+        } else {
+            "0.08 0.08 0.08 rg"
+        };
+        content.push_str(&format!("BT /F2 16 Tf {color} 72 {y} Td ({line}) Tj ET "));
+    }
+    let pdf = letters_without_unicode(content.as_bytes());
+    let host = MemoryHost::new(vec![pdf, eng], 1);
+    let options = incomplete_text_options(OcrSupersessionPolicy::ReplaceAll, false);
+    let report = run(&host, &options).unwrap();
+    assert_eq!(report.outcome, OcrOutcome::Written, "{report:?}");
+
+    let written = MemoryHost::new(vec![host.output().unwrap()], 1);
+    let mut session = OcrPdfSession::open(&written).unwrap();
+    let words = session.probe_page_texts(&[1]).unwrap()[&1]
+        .text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(words, lines.join(" "));
 }
 
 #[test]

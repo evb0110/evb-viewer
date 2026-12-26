@@ -17,7 +17,24 @@ pub struct DeskewResult {
 }
 
 pub fn detect_skew(source: &GrayImage, dpi: f64) -> DeskewResult {
-    detect_skew_excluding(source, dpi, None)
+    detect_skew_excluding_in_range(source, dpi, None, 7)
+}
+
+pub fn detect_skew_in_range(source: &GrayImage, dpi: f64, max_degrees: i32) -> DeskewResult {
+    detect_skew_excluding_in_range(source, dpi, None, max_degrees)
+}
+
+pub fn detect_skew_gray_slice(
+    width: usize,
+    height: usize,
+    gray: &[u8],
+    dpi: f64,
+    max_degrees: i32,
+) -> DeskewResult {
+    let Some(image) = GrayImage::from_vec(width, height, width, gray.to_vec()) else {
+        return DeskewResult::default();
+    };
+    detect_skew_in_range(&image, dpi, max_degrees)
 }
 
 /// Otsu threshold computed strictly over unmasked pixels (`!excluded`).
@@ -69,6 +86,18 @@ pub(crate) fn detect_skew_excluding(
     dpi: f64,
     exclude: Option<&BinaryImage>,
 ) -> DeskewResult {
+    detect_skew_excluding_in_range(source, dpi, exclude, 7)
+}
+
+fn detect_skew_excluding_in_range(
+    source: &GrayImage,
+    dpi: f64,
+    exclude: Option<&BinaryImage>,
+    max_degrees: i32,
+) -> DeskewResult {
+    if max_degrees <= 0 {
+        return DeskewResult::default();
+    }
     let working = build_analysis_image_cow(source, dpi, 150.0);
     let excluded = exclude.map(|mask| {
         if mask.width() == working.width() && mask.height() == working.height() {
@@ -100,19 +129,35 @@ pub(crate) fn detect_skew_excluding(
             return DeskewResult::default();
         }
     }
+    if binary.count_black() < 32 {
+        return DeskewResult::default();
+    }
     let shadow_seed = open(&binary, 75, 5);
     let without_shadows = binary.subtract(&reconstruct_binary(&shadow_seed, &binary));
-    score_skew(&without_shadows)
+    score_skew_in_range(&without_shadows, max_degrees)
 }
 
 pub fn score_skew(binary: &BinaryImage) -> DeskewResult {
+    score_skew_in_range(binary, 7)
+}
+
+pub fn score_skew_in_range(binary: &BinaryImage, max_degrees: i32) -> DeskewResult {
+    if max_degrees <= 0 {
+        return DeskewResult::default();
+    }
     let runs = ColumnRuns::from_binary(binary);
     if runs.total_black < 32 {
         return DeskewResult::default();
     }
-    let coarse: Vec<(f64, f64)> = (-7..=7)
+    let limit = f64::from(max_degrees);
+    let coarse: Vec<(f64, f64)> = (-max_degrees..=max_degrees)
         .into_par_iter()
-        .map(|angle| (f64::from(angle), runs.projection_score(f64::from(angle))))
+        .map(|angle| {
+            (
+                f64::from(angle),
+                runs.projection_score(f64::from(angle), max_degrees),
+            )
+        })
         .collect();
     let average = coarse.iter().map(|entry| entry.1).sum::<f64>() / coarse.len() as f64;
     let &(mut best_angle, mut best_score) = coarse
@@ -124,9 +169,9 @@ pub fn score_skew(binary: &BinaryImage) -> DeskewResult {
         let minus = best_angle - step;
         let plus = best_angle + step;
         let score_candidate = |candidate: f64| {
-            (-7.0..=7.0)
+            (-limit..=limit)
                 .contains(&candidate)
-                .then(|| runs.projection_score(candidate))
+                .then(|| runs.projection_score(candidate, max_degrees))
         };
         let (minus_score, plus_score) =
             parallel::join(|| score_candidate(minus), || score_candidate(plus));
@@ -270,17 +315,18 @@ impl ColumnRuns {
         }
     }
 
-    fn projection_score(&self, correction_degrees: f64) -> f64 {
+    fn projection_score(&self, correction_degrees: f64, max_degrees: i32) -> f64 {
         let tangent = correction_degrees.to_radians().tan();
+        let max_tan = f64::from(max_degrees).to_radians().tan();
         let center_x = self.width as f64 * 0.5;
-        let padding = (self.width as f64 * 7.0f64.to_radians().tan()).ceil() as isize + 2;
+        let padding = (self.width as f64 * max_tan).ceil() as isize + 2;
         let profile_len = self.height + (padding * 2) as usize;
         let profile_len_i = profile_len as isize;
         let mut diff = vec![0i32; profile_len + 1];
         // Adding an integer `y < height` to `dx` cannot perturb the rounding
         // direction (even across zero) whenever `dx`'s fractional part stays
         // further from 0.5 than the maximum ULP at `height + |dx|`.
-        let max_magnitude = (self.height as f64 + self.width as f64 * 0.15).max(1.0);
+        let max_magnitude = (self.height as f64 + self.width as f64 * (max_tan + 0.03)).max(1.0);
         let half_guard = (max_magnitude * f64::EPSILON * 4.0).max(1e-9);
         for x in 0..self.width {
             let start = self.col_offsets[x];
@@ -328,7 +374,7 @@ impl ColumnRuns {
 
 #[cfg(test)]
 fn projection_score(binary: &BinaryImage, correction_degrees: f64) -> f64 {
-    ColumnRuns::from_binary(binary).projection_score(correction_degrees)
+    ColumnRuns::from_binary(binary).projection_score(correction_degrees, 7)
 }
 
 #[cfg(test)]
@@ -436,6 +482,18 @@ mod tests {
         assert!(result.accepted, "confidence={}", result.confidence);
         assert!(
             (result.angle_degrees - 3.25).abs() <= 0.15,
+            "angle={}",
+            result.angle_degrees
+        );
+    }
+
+    #[test]
+    fn recovers_twelve_degree_rotation_in_extended_range() {
+        let page = rotate(&text_page(260, 260), 12.0);
+        let result = score_skew_in_range(&page, 15);
+        assert!(result.accepted, "confidence={}", result.confidence);
+        assert!(
+            (result.angle_degrees - 12.0).abs() <= 0.25,
             "angle={}",
             result.angle_degrees
         );
@@ -578,7 +636,7 @@ mod tests {
             7.0,
         ];
         for angle in angles {
-            let fast = runs.projection_score(angle);
+            let fast = runs.projection_score(angle, 7);
             let reference = projection_score_points(page.width(), page.height(), &points, angle);
             assert_eq!(
                 fast.to_bits(),

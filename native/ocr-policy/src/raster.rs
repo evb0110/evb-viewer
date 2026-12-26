@@ -28,6 +28,23 @@ impl Raster {
             preprocess_inverse: Some(self.preprocess_inverse.map_or(turn, |m| compose(m, turn))),
         }
     }
+
+    /// Geometry after straightening a page tilted clockwise by `angle_degrees`.
+    /// Expands bounds so corner text is not clipped and composes any prior
+    /// cleanup or orientation inverse outside the straightening turn.
+    pub fn deskewed(&self, angle_degrees: f64) -> Self {
+        let (width, height, deskew) = inverse_deskew(self.width, self.height, angle_degrees);
+        Self {
+            width,
+            height,
+            rendered_width_px: Some(self.rendered_width_px.unwrap_or(self.width)),
+            rendered_height_px: Some(self.rendered_height_px.unwrap_or(self.height)),
+            preprocess_inverse: Some(
+                self.preprocess_inverse
+                    .map_or(deskew, |m| compose(m, deskew)),
+            ),
+        }
+    }
 }
 
 pub fn extraction_dpi(dpi: Option<f64>) -> f64 {
@@ -76,6 +93,26 @@ pub fn detected_turn(p: &OrientationPrediction) -> Option<u16> {
         .then_some(p.detected_degrees)
 }
 
+/// Map straightened pixels back into a `w x h` raster tilted clockwise by `angle_degrees`.
+pub fn inverse_deskew(w: f64, h: f64, angle_degrees: f64) -> (f64, f64, Affine) {
+    let (s, c) = angle_degrees.to_radians().sin_cos();
+    let dst_w = (w * c.abs() + h * s.abs()).ceil().max(1.);
+    let dst_h = (w * s.abs() + h * c.abs()).ceil().max(1.);
+    let cx = w * 0.5;
+    let cy = h * 0.5;
+    let dst_cx = dst_w * 0.5;
+    let dst_cy = dst_h * 0.5;
+    let inverse = [
+        c,
+        s,
+        -s,
+        c,
+        cx - c * dst_cx + s * dst_cy,
+        cy - s * dst_cx - c * dst_cy,
+    ];
+    (dst_w, dst_h, inverse)
+}
+
 /// Apply (360 - detected) degrees clockwise. This maps corrected pixels back.
 pub fn inverse_turn(w: f64, h: f64, detected: u16) -> Affine {
     match detected {
@@ -117,9 +154,22 @@ impl Readability {
         self.letter_chars >= 12 && self.weighted_conf < 50.
     }
 
-    pub fn beats(&self, upright: &Self) -> bool {
-        self.quality_score > upright.quality_score * 1.15
-            && self.weighted_conf >= upright.weighted_conf + 5.
+    pub fn beats(&self, other: &Self) -> bool {
+        if self.quality_score <= other.quality_score * 1.15 {
+            return false;
+        }
+        if self.weighted_conf >= other.weighted_conf + 5. {
+            return true;
+        }
+        // A partial-page shadow, stamp or tilt can leave the unharmed part at
+        // high confidence while erasing the rest. Accept a clearly readable
+        // recovery that restores substantially more letters without trading
+        // away confidence or letter purity.
+        self.clearly_readable()
+            && self.letter_chars >= other.letter_chars + 12
+            && (!other.clearly_readable()
+                || (self.weighted_conf >= other.weighted_conf - 6.
+                    && self.letter_ratio >= other.letter_ratio - 0.05))
     }
 }
 
@@ -158,6 +208,72 @@ fn score_words<'a>(words: impl Iterator<Item = &'a Word>) -> Readability {
         weighted_conf,
         quality_score: letter_chars as f64 * (weighted_conf / 100.) * letter_ratio,
     }
+}
+
+/// Minimum baseline tilt (degrees) before OCR checks whether a readable page is skewed.
+pub const MIN_TILT_DEGREES: f64 = 2.0;
+
+/// Returns the median baseline tilt in degrees when recognized multi-word lines
+/// are consistently slanted by at least `MIN_TILT_DEGREES`. Straight pages exit
+/// without allocating.
+pub fn tilted_baseline_degrees(pages: &[Page]) -> Option<f64> {
+    // tan(2.0 deg) ≈ 0.03492
+    const MIN_SLOPE: f64 = 0.034_92;
+    let mut total_lines = 0usize;
+    let mut tilted_lines = 0usize;
+    let mut max_words = 0usize;
+    for line in pages.iter().flat_map(Page::lines) {
+        if line.words.len() < 2 {
+            continue;
+        }
+        let Some(baseline) = line.baseline else {
+            continue;
+        };
+        if !baseline.slope.is_finite() {
+            continue;
+        }
+        total_lines += 1;
+        max_words = max_words.max(line.words.len());
+        if baseline.slope.abs() >= MIN_SLOPE {
+            tilted_lines += 1;
+        }
+    }
+    if total_lines == 0 || (total_lines == 1 && max_words < 4) || tilted_lines * 2 < total_lines {
+        return None;
+    }
+    let mut angles: Vec<f64> = pages
+        .iter()
+        .flat_map(Page::lines)
+        .filter(|line| line.words.len() >= 2)
+        .filter_map(|line| line.baseline.map(|b| b.slope))
+        .filter(|s| s.is_finite())
+        .map(|s| s.atan().to_degrees())
+        .collect();
+    if angles.is_empty() {
+        return None;
+    }
+    angles.sort_by(f64::total_cmp);
+    let med = angles[angles.len() / 2];
+    (med.abs() >= MIN_TILT_DEGREES && med.abs() <= 20.0).then_some(med)
+}
+
+/// Accept a straightened reading when it is clearly readable and either beats
+/// the original reading or preserves text on a page whose line baselines agreed
+/// with the measured tilt angle.
+pub fn prefers_deskewed(
+    first: &Readability,
+    straight: &Readability,
+    baseline_agreed: bool,
+) -> bool {
+    if !straight.clearly_readable() {
+        return false;
+    }
+    if straight.beats(first) {
+        return true;
+    }
+    baseline_agreed
+        && straight.letter_chars * 10 >= first.letter_chars * 9
+        && straight.weighted_conf >= first.weighted_conf - 2.0
 }
 
 #[cfg(test)]
@@ -249,5 +365,64 @@ mod tests {
         assert!(horizontal_readability(&page("abcdefghijkl", 49.9)).may_be_upside_down());
         assert!(!horizontal_readability(&page("abcdefghijkl", 50.0)).may_be_upside_down());
         assert!(!horizontal_readability(&page("123456789012345", 10.)).may_be_upside_down());
+    }
+
+    #[test]
+    fn beats_accepts_partial_page_recovery_without_weakening_noise_or_revert_guards() {
+        let partial_shadow = Readability {
+            letter_chars: 184,
+            letter_ratio: 0.98,
+            weighted_conf: 95.0,
+            quality_score: 171.9,
+        };
+        let full_recovered = Readability {
+            letter_chars: 333,
+            letter_ratio: 0.97,
+            weighted_conf: 95.7,
+            quality_score: 310.4,
+        };
+        assert!(full_recovered.beats(&partial_shadow));
+
+        // Arabic partial shadow has slightly lower mean confidence once all
+        // remaining lines are recovered, while still clearly readable.
+        let partial_arabic = Readability {
+            letter_chars: 87,
+            letter_ratio: 0.96,
+            weighted_conf: 89.1,
+            quality_score: 74.1,
+        };
+        let full_arabic = Readability {
+            letter_chars: 211,
+            letter_ratio: 0.97,
+            weighted_conf: 84.2,
+            quality_score: 172.7,
+        };
+        assert!(full_arabic.beats(&partial_arabic));
+
+        // Adding noisy hallucinations that drop confidence or barely increase
+        // quality_score must not beat an already-readable page.
+        let noisy_extra = Readability {
+            letter_chars: 393,
+            letter_ratio: 0.94,
+            weighted_conf: 88.5,
+            quality_score: 326.9,
+        };
+        assert!(!noisy_extra.beats(&full_recovered));
+
+        // A non-clearly-readable reading cannot use the recovery branch
+        // (preserving orientation-revert semantics when !first.clearly_readable()).
+        let unclear = Readability {
+            letter_chars: 250,
+            letter_ratio: 0.95,
+            weighted_conf: 78.0,
+            quality_score: 185.0,
+        };
+        let weak_upright = Readability {
+            letter_chars: 150,
+            letter_ratio: 0.95,
+            weighted_conf: 75.0,
+            quality_score: 106.9,
+        };
+        assert!(!unclear.beats(&weak_upright));
     }
 }

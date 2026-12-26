@@ -8,6 +8,7 @@ use evb_ml::{
 };
 use evb_ocr::{Image, ImageRef as OcrImageRef};
 use evb_ocr_policy::{raster::Raster as PolicyRaster, Affine, Rect};
+use evb_scan_cleanup::deskew::{detect_skew_gray_slice, DeskewResult};
 
 /// Packed top-down pixel buffer without stride padding.
 #[derive(Clone)]
@@ -208,6 +209,71 @@ impl OcrRaster {
             preprocess_inverse: turned_policy.preprocess_inverse,
             diagnostic: self.diagnostic.clone(),
         })
+    }
+
+    pub(crate) fn detect_skew(&self, dpi: f64) -> DeskewResult {
+        if self.width == 0 || self.height == 0 {
+            return DeskewResult::default();
+        }
+        match &self.pixels {
+            Pixels::Gray(data) => detect_skew_gray_slice(self.width, self.height, data, dpi, 15),
+            Pixels::Rgb(rgb) => {
+                let mut gray = Vec::with_capacity(self.width * self.height);
+                for px in rgb.chunks_exact(3) {
+                    gray.push(
+                        ((77 * u32::from(px[0])
+                            + 150 * u32::from(px[1])
+                            + 29 * u32::from(px[2])
+                            + 128)
+                            >> 8) as u8,
+                    );
+                }
+                detect_skew_gray_slice(self.width, self.height, &gray, dpi, 15)
+            }
+        }
+    }
+
+    /// Straightens a page tilted clockwise by `angle_degrees` using bilinear
+    /// resampling on an expanded canvas and composes the exact inverse affine.
+    pub(crate) fn deskewed(&self, angle_degrees: f64) -> Option<Self> {
+        if self.width == 0
+            || self.height == 0
+            || !angle_degrees.is_finite()
+            || angle_degrees.abs() < 0.05
+            || angle_degrees.abs() > 20.0
+        {
+            return None;
+        }
+        let (dst_w_f, dst_h_f, inverse) = evb_ocr_policy::raster::inverse_deskew(
+            self.width as f64,
+            self.height as f64,
+            angle_degrees,
+        );
+        let dst_w = dst_w_f as usize;
+        let dst_h = dst_h_f as usize;
+        if dst_w == 0 || dst_h == 0 || dst_w.saturating_mul(dst_h) > 64_000_000 {
+            return None;
+        }
+        let pixels =
+            rotate_pixels_bilinear(self.width, self.height, &self.pixels, dst_w, dst_h, inverse);
+        let policy = self.policy_raster().deskewed(angle_degrees);
+        Some(Self {
+            width: dst_w,
+            height: dst_h,
+            pixels,
+            rendered_width_px: policy.rendered_width_px,
+            rendered_height_px: policy.rendered_height_px,
+            preprocess_inverse: policy.preprocess_inverse,
+            diagnostic: self.diagnostic.clone(),
+        })
+    }
+
+    pub(crate) fn needs_local_background(&self) -> bool {
+        super::local_background::needs_local_background(self)
+    }
+
+    pub(crate) fn normalize_local_background(&self, dpi: f64) -> Option<Self> {
+        super::local_background::normalize_local_background(self, dpi)
     }
 
     /// Crops `[left, top, right, bottom]` in pixel coordinates (minimum 4x4).
@@ -476,6 +542,90 @@ fn rotate_pixels(
         Pixels::Rgb(_) => Pixels::Rgb(dst),
     };
     Some((dst_w, dst_h, out_pixels))
+}
+
+fn border_fill(src_w: usize, src_h: usize, pixels: &Pixels) -> [u8; 3] {
+    let channels = pixels.channels();
+    let src = pixels.as_slice();
+    let step_x = (src_w / 32).max(1);
+    let step_y = (src_h / 32).max(1);
+    let mut fill = [255u8; 3];
+    for c in 0..channels {
+        let mut samples = Vec::new();
+        for x in (0..src_w).step_by(step_x) {
+            samples.push(src[x * channels + c]);
+            samples.push(src[((src_h - 1) * src_w + x) * channels + c]);
+        }
+        for y in (0..src_h).step_by(step_y) {
+            samples.push(src[(y * src_w) * channels + c]);
+            samples.push(src[(y * src_w + src_w - 1) * channels + c]);
+        }
+        samples.sort_unstable();
+        if !samples.is_empty() {
+            fill[c] = samples[samples.len() / 2];
+        }
+    }
+    fill
+}
+
+fn rotate_pixels_bilinear(
+    src_w: usize,
+    src_h: usize,
+    pixels: &Pixels,
+    dst_w: usize,
+    dst_h: usize,
+    [a, b, c, d, e, f]: Affine,
+) -> Pixels {
+    let channels = pixels.channels();
+    let src = pixels.as_slice();
+    let src_stride = src_w * channels;
+    let fill = border_fill(src_w, src_h, pixels);
+    let mut dst = vec![0u8; dst_w * dst_h * channels];
+    let w_f = src_w as f64;
+    let h_f = src_h as f64;
+    let max_x = src_w - 1;
+    let max_y = src_h - 1;
+
+    for dy in 0..dst_h {
+        let py = dy as f64 + 0.5;
+        let row_sx0 = c * py + e;
+        let row_sy0 = d * py + f;
+        let dst_row = dy * dst_w * channels;
+        for dx in 0..dst_w {
+            let px = dx as f64 + 0.5;
+            let sx = a * px + row_sx0;
+            let sy = b * px + row_sy0;
+            let out_idx = dst_row + dx * channels;
+            if sx < 0.0 || sy < 0.0 || sx >= w_f || sy >= h_f {
+                dst[out_idx..out_idx + channels].copy_from_slice(&fill[..channels]);
+                continue;
+            }
+            let u = (sx - 0.5).clamp(0.0, max_x as f64);
+            let v = (sy - 0.5).clamp(0.0, max_y as f64);
+            let x0 = u.floor() as usize;
+            let y0 = v.floor() as usize;
+            let x1 = (x0 + 1).min(max_x);
+            let y1 = (y0 + 1).min(max_y);
+            let fx = u - x0 as f64;
+            let fy = v - y0 as f64;
+            let r0 = y0 * src_stride;
+            let r1 = y1 * src_stride;
+            for ch in 0..channels {
+                let i00 = f64::from(src[r0 + x0 * channels + ch]);
+                let i10 = f64::from(src[r0 + x1 * channels + ch]);
+                let i01 = f64::from(src[r1 + x0 * channels + ch]);
+                let i11 = f64::from(src[r1 + x1 * channels + ch]);
+                let top = i00 + (i10 - i00) * fx;
+                let bot = i01 + (i11 - i01) * fx;
+                dst[out_idx + ch] = (top + (bot - top) * fy).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+
+    match pixels {
+        Pixels::Gray(_) => Pixels::Gray(dst),
+        Pixels::Rgb(_) => Pixels::Rgb(dst),
+    }
 }
 
 #[test]
