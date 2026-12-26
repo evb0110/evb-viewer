@@ -46,7 +46,7 @@ pub(crate) mod successor;
 pub mod sys;
 
 #[cfg(windows)]
-pub use rights::{installation, obstacle};
+pub use rights::{installation, obstacle, setup_runs};
 #[cfg(windows)]
 pub use successor::setup_unfinished;
 

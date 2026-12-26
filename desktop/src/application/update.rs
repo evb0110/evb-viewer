@@ -489,6 +489,10 @@ fn startup_toast(updates: &Updates) -> Option<UpdateToastKind> {
         _ => {}
     }
     let report = updates.startup_report()?;
+    // Nothing is certain before the setup beside it has ended.
+    if updates.look_again().is_some() {
+        return None;
+    }
     if let Some(note) = &report.outdated_marker {
         crate::app_log::info(note);
     }
@@ -542,7 +546,8 @@ fn startup_report_toast(report: &updates::StartupReport) -> Option<UpdateToastKi
     let applied = report
         .legacy
         .as_ref()
-        .is_some_and(|legacy| legacy.installation_applied);
+        .is_some_and(|legacy| legacy.installation_applied)
+        && !(report.previous_handoff.as_ref()).is_some_and(PreviousHandoff::unfinished);
     // A release that was replaced meanwhile is no failure: the check that
     // follows offers the current one.
     let previous = report.previous_handoff.as_ref().filter(|_| !applied);
@@ -667,16 +672,8 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         }
     }
     let initial = startup_toast(&updates);
-    let look_again = updates.look_again();
-    let check_now = updates.startup_report().is_some_and(|report| {
-        matches!(
-            report.candidate,
-            CandidateStatus::Tracked(CandidateHealth::Failing { .. })
-        ) || report
-            .previous_handoff
-            .as_ref()
-            .is_some_and(|previous| previous.problem() == Some(Problem::Changed))
-    });
+    let look = updates.look_again();
+    let check_now = updates.startup_report().is_some_and(wants_check);
     let mut owner = Owner {
         source: Source::Live(updates),
         check_origin: Origin::Auto,
@@ -698,8 +695,8 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         owner.set_toast(kind);
     }
     cx.set_global(owner);
-    if let Some(look_again) = look_again {
-        settle(look_again, cx);
+    if let Some(look) = look {
+        look_again(look, cx);
     }
     // GPUI has committed to exiting. A dismissed prompt or a cancelled
     // restart never reaches this observer.
@@ -715,8 +712,6 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         return;
     }
     // Match the two-minute startup delay and six-hour poll with ±12% jitter.
-    // Failed candidates need a forward repair immediately, and a restart that
-    // found its release replaced owes the user the current one.
     cx.spawn(async move |cx| {
         let mut delay = if check_now {
             Duration::ZERO
@@ -887,7 +882,11 @@ pub(crate) fn page_ready(cx: &mut App) {
                     retry: None,
                 });
             }
-            Some(Ok(report)) if report.legacy_cleared && owner.toast.is_none() => {
+            Some(Ok(report))
+                if report.legacy_cleared
+                    && owner.toast.is_none()
+                    && (owner.source.live()).is_none_or(|it| it.look_again().is_none()) =>
+            {
                 owner.set_toast(UpdateToastKind::Applied {
                     version: APP_VERSION.to_owned(),
                 });
@@ -900,50 +899,85 @@ pub(crate) fn page_ready(cx: &mut App) {
 
 fn confirm_start(cx: &mut App) {
     let owner = cx.global_mut::<Owner>();
-    if let Some(confirm) = owner.source.live_mut().and_then(Updates::confirm_start) {
-        settle(confirm, cx);
-    }
+    let Some(confirm) = owner.source.live_mut().and_then(Updates::confirm_start) else {
+        return;
+    };
+    let executor = cx.background_executor().clone();
+    let timer = executor.clone();
+    executor
+        .spawn(async move {
+            // A full disk, for one, can have room again later.
+            let mut pause = Duration::from_secs(60);
+            loop {
+                match confirm() {
+                    Ok(Some(PreviousHandoff::Finalizing)) => crate::app_log::info(
+                        "the update is not confirmed yet, so the previous version is kept",
+                    ),
+                    Ok(Some(PreviousHandoff::Unsettled(error))) | Err(error) => {
+                        crate::app_log::error(&format!("cannot confirm the update: {error}"));
+                    }
+                    Ok(_) => return,
+                }
+                timer.timer(pause).await;
+                pause = (pause * 2).min(Duration::from_secs(60 * 60));
+            }
+        })
+        .detach();
 }
 
-fn settle(confirm: updates::Confirmation, cx: &mut App) {
+/// A setup was perhaps still at work when the app started. Once it has ended the
+/// app says and does what it would have at the start.
+fn look_again(look: updates::Look, cx: &mut App) {
     let executor = cx.background_executor().clone();
     let timer = executor.clone();
     let settled = executor.spawn(async move {
-        // A full disk, for one, can have room again later.
         let mut pause = Duration::from_secs(60);
         loop {
-            match confirm() {
-                Ok(Some(PreviousHandoff::Finalizing)) => {
-                    crate::app_log::info("the last update is not settled yet")
+            match look() {
+                Ok(Some(settled)) => return settled,
+                Ok(None) => crate::app_log::info("a setup may still be at work on this app"),
+                Err(error) => {
+                    crate::app_log::error(&format!("cannot read the last update: {error}"));
                 }
-                Ok(Some(PreviousHandoff::Unsettled(error))) | Err(error) => {
-                    crate::app_log::error(&format!("cannot confirm the update: {error}"));
-                }
-                Ok(previous) => return previous,
             }
             timer.timer(pause).await;
             pause = (pause * 2).min(Duration::from_secs(60 * 60));
         }
     });
     cx.spawn(async move |cx| {
-        if let Some(previous @ PreviousHandoff::Windows { .. }) = settled.await {
-            cx.update(|cx| handoff_settled(previous, cx));
-        }
+        let settled = settled.await;
+        cx.update(|cx| {
+            let owner = cx.global_mut::<Owner>();
+            let updates = owner.source.live_mut();
+            let Some(report) = updates.and_then(|updates| updates.settle_handoff(settled)) else {
+                return;
+            };
+            if let Some(detail) = report.previous_handoff.as_ref().and_then(handoff_detail) {
+                crate::app_log::record_update_handoff(&detail);
+            }
+            let (kind, check_now) = (startup_report_toast(report), wants_check(report));
+            if let Some(kind) = kind {
+                owner.set_toast(kind);
+                cx.refresh_windows();
+            }
+            if check_now && supported(cx) {
+                check(Origin::Auto, cx);
+            }
+        });
     })
     .detach();
 }
 
-/// Setup was still at work when the app started, and has ended since.
-fn handoff_settled(previous: PreviousHandoff, cx: &mut App) {
-    if let Some(detail) = handoff_detail(&previous) {
-        crate::app_log::record_update_handoff(&detail);
-    }
-    let owner = cx.global_mut::<Owner>();
-    let report = (owner.source.live_mut()).and_then(|updates| updates.settle_handoff(previous));
-    if let Some(kind) = report.and_then(startup_report_toast) {
-        owner.set_toast(kind);
-        cx.refresh_windows();
-    }
+/// Failed candidates need a forward repair immediately, and a restart that found
+/// its release replaced owes the user the current one.
+fn wants_check(report: &updates::StartupReport) -> bool {
+    matches!(
+        report.candidate,
+        CandidateStatus::Tracked(CandidateHealth::Failing { .. })
+    ) || report
+        .previous_handoff
+        .as_ref()
+        .is_some_and(|previous| previous.problem() == Some(Problem::Changed))
 }
 
 pub(crate) fn supported(cx: &App) -> bool {

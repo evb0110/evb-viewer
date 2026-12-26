@@ -62,7 +62,8 @@ pub fn installation(install_dir: &Path) -> Installation {
 fn judge(install_dir: &Path) -> Installation {
     let mut unclear = None;
     match fs::metadata(install_dir.join(ENGINE_EXECUTABLE)) {
-        Ok(_) => {}
+        Ok(file) if file.is_file() => {}
+        Ok(_) => return Installation::Incomplete("the engine is no file".to_owned()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Installation::Incomplete("the engine is not there".to_owned());
         }
@@ -121,7 +122,7 @@ fn open_record(install_dir: &Path, root: HKEY, other: HKEY, record: &str) -> io:
 
 /// Whether a setup of this app runs in this session. It holds a mutex with the
 /// name of its key until its process ends.
-fn setup_runs() -> bool {
+pub fn setup_runs() -> bool {
     let name: Vec<u16> = Identity::THIS_BUILD
         .windows_setup_key()
         .encode_utf16()

@@ -644,6 +644,9 @@ mod tests {
         }
         fs::create_dir_all(&ours).unwrap();
         assert_eq!(judged(), "incomplete");
+        fs::create_dir(ours.join(ENGINE_EXECUTABLE)).unwrap();
+        assert_eq!(judged(), "incomplete");
+        fs::remove_dir(ours.join(ENGINE_EXECUTABLE)).unwrap();
         fs::write(ours.join(ENGINE_EXECUTABLE), "engine").unwrap();
         assert_eq!(judged(), "whole");
         let (folder, other) = (ours.to_str().unwrap(), shared.to_str().unwrap());
