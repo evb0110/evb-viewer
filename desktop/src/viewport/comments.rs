@@ -28,7 +28,7 @@ use crate::{
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Focusable, FontWeight, HighlightStyle, ListAlignment,
     ListState, Pixels, Role, StrikethroughStyle, StyledText, TextStyleRefinement, UnderlineStyle,
-    canvas, div, list, prelude::*, px, rgba,
+    canvas, div, list, prelude::*, px,
 };
 use serde_json::{Value, json};
 use std::{
@@ -264,15 +264,11 @@ pub(crate) fn match_byte_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
     ranges
 }
 
-fn highlighted_text(text: String, query: &str, highlight_bg: u32) -> AnyElement {
+fn highlighted_text(text: String, query: &str, style: HighlightStyle) -> AnyElement {
     let ranges = match_byte_ranges(&text, query);
     if ranges.is_empty() {
         return text.into_any_element();
     }
-    let style = HighlightStyle {
-        background_color: Some(rgba(highlight_bg).into()),
-        ..Default::default()
-    };
     let runs: Vec<(Range<usize>, HighlightStyle)> =
         ranges.into_iter().map(|r| (r, style)).collect();
     StyledText::new(text)
@@ -851,8 +847,7 @@ impl Viewer {
         let dark = active.dark;
         let scale = active.scale();
         let theme = Theme::new(dark);
-        let palette = crate::ui::contrast::palette(dark);
-        let highlight_bg = palette.search_highlight_bg;
+        let highlight = crate::ui::contrast::search_match(dark);
         let strings = active.strings.clone();
         let Some(sidebar) = self.tab.sidebar.as_mut() else {
             return div().into_any_element();
@@ -1018,7 +1013,7 @@ impl Viewer {
                             .path("ph:warning-circle")
                             .flex_none()
                             .size(px(16.))
-                            .text_color(rgba(palette.warning)),
+                            .text_color(theme.warning),
                     )
                     .child(
                         div()
@@ -1247,7 +1242,7 @@ impl Viewer {
                         } else {
                             theme.text
                         })
-                        .child(highlighted_text(page, &query_for_rows, highlight_bg)),
+                        .child(highlighted_text(page, &query_for_rows, highlight)),
                 )
                 .child(
                     div()
@@ -1259,7 +1254,7 @@ impl Viewer {
                                 .text_color(theme.bar.on_ink)
                         })
                         .when(!selected, |d| d.text_color(theme.muted))
-                        .child(highlighted_text(kind, &query_for_rows, highlight_bg)),
+                        .child(highlighted_text(kind, &query_for_rows, highlight)),
                 )
                 .children(chip)
                 .children(delete);
@@ -1313,11 +1308,7 @@ impl Viewer {
                                 .text_size(px(tokens::SIDEBAR_ROW_FONT_SIZE))
                                 .text_color(theme.text)
                                 .truncate()
-                                .child(highlighted_text(
-                                    style_label,
-                                    &query_for_rows,
-                                    highlight_bg,
-                                )),
+                                .child(highlighted_text(style_label, &query_for_rows, highlight)),
                         ),
                 );
             }
@@ -1340,7 +1331,7 @@ impl Viewer {
                 body = body.child(preview.child(highlighted_text(
                     text.clone(),
                     &query_for_rows,
-                    highlight_bg,
+                    highlight,
                 )));
             }
             let time_label = time_label(row.display_ms, &strings).unwrap_or_default();
@@ -1356,7 +1347,7 @@ impl Viewer {
                     meta = meta.child(div().truncate().child(highlighted_text(
                         row.author.clone(),
                         &query_for_rows,
-                        highlight_bg,
+                        highlight,
                     )));
                 }
                 if !row.author.is_empty() && !time_label.is_empty() {
@@ -1388,15 +1379,11 @@ impl Viewer {
                                 .child(highlighted_text(
                                     author.clone(),
                                     &query_for_rows,
-                                    highlight_bg,
+                                    highlight,
                                 )),
                         )
                         // An answer opens nowhere else, so all of it is here.
-                        .child(highlighted_text(
-                            text.clone(),
-                            &query_for_rows,
-                            highlight_bg,
-                        )),
+                        .child(highlighted_text(text.clone(), &query_for_rows, highlight)),
                 );
             }
             div()

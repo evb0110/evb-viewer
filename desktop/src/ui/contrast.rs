@@ -2,7 +2,7 @@
 //! on, its few colours replace both of the app's palettes, as `forced-colors` does in Stable.
 //! [`palette`] is the one place that chooses a palette; pages keep their own colours.
 use super::tokens::{DARK, LIGHT, Palette};
-use gpui::{App, Hsla, rgba};
+use gpui::{App, HighlightStyle, Hsla, rgba};
 use std::cell::Cell;
 
 /// The colours a contrast theme sets, as 0xRRGGBBAA.
@@ -27,6 +27,21 @@ pub fn palette(dark: bool) -> Palette {
         Some(colors) => colors.palette(),
         None if dark => DARK,
         None => LIGHT,
+    }
+}
+
+/// A translucent match can obscure the selected caption's accent ink.
+pub fn search_match(dark: bool) -> HighlightStyle {
+    let palette = palette(dark);
+    let (ink, fill) = if active() || dark {
+        (Some(rgba(palette.primary_fg).into()), palette.primary)
+    } else {
+        (None, palette.search_highlight_bg)
+    };
+    HighlightStyle {
+        color: ink,
+        background_color: Some(rgba(fill).into()),
+        ..Default::default()
     }
 }
 
@@ -166,6 +181,7 @@ impl SystemColors {
             border_accented: text,
             border_inverted: text,
             warning: text,
+            warning_ink: text,
             error: text,
             info: text,
             success: text,

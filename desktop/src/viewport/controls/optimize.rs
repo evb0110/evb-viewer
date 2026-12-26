@@ -3658,7 +3658,7 @@ fn render_alert(
 
     let accent: Hsla = match tone {
         AlertTone::Info => theme.info,
-        AlertTone::Warning => rgba(palette.warning).into(),
+        AlertTone::Warning => rgba(palette.warning_ink).into(),
         AlertTone::Success => theme.success,
     };
     let voice = match tone {

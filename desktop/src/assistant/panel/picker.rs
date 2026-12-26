@@ -922,7 +922,7 @@ fn render_picker_content(
     let bg_rail = Hsla::from(rgba(palette.bg_muted)).opacity(0.30);
     let bg_column = Hsla::from(rgba(palette.bg_muted)).opacity(0.40);
     let bg_speed_track = Hsla::from(rgba(palette.bg_accented)).opacity(0.40);
-    let warning_color: Hsla = rgba(palette.warning).into();
+    let warning_color: Hsla = rgba(palette.warning_ink).into();
 
     let panel = &cx.global::<Assistant>().panels[owner];
     let search_field = panel.picker_search.clone();
