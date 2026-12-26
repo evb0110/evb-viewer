@@ -32,7 +32,7 @@ export function getBrowserScanCleanupSupport(): IScanCleanupSupport {
 }
 const settingsListeners = new Set<Parameters<IScanCleanupCapability['onSettingsChanged']>[0]>();
 /** The finished conversions their host still keeps, by output, until the session publishes or releases them. */
-const holds = new WeakMap<Blob, IEngineHold>();
+const holds = new WeakMap<Blob, { hold: IEngineHold; stored?: string }>();
 const session = createScanSession<Blob>({
     async withInput(request, signal, use) {
         const token = requireDocumentRevisionToken(request.documentRevision);
@@ -49,7 +49,7 @@ const session = createScanSession<Blob>({
     async run(job, inputs, signal, onProgress) {
         const { output, report, hold } = await runBrowserEngine(job, inputs, { signal, onProgress, hold: job.kind === 'scan-convert' });
         if (output && hold) {
-            holds.set(output, hold);
+            holds.set(output, { hold });
         }
         return { output, report };
     },
@@ -57,8 +57,10 @@ const session = createScanSession<Blob>({
         return new Uint8Array(await file.slice(start, end).arrayBuffer());
     },
     async release(output, failed) {
-        const hold = holds.get(output);
-        await (failed ? hold?.keep() : hold?.release());
+        const held = holds.get(output);
+        if (held) {
+            await (failed ? held.hold.keep() : held.hold.release(held.stored ? { stored: held.stored } : 'discard'));
+        }
     },
     async reserve(request) {
         return createBrowserDocumentRef(
@@ -82,6 +84,10 @@ const session = createScanSession<Blob>({
             memoryFallback: false,
             unsaved: true,
         });
+        const held = holds.get(output);
+        if (held) {
+            held.stored = ref;
+        }
     },
 });
 onBrowserWorkingCopyClose(async (ref) => session.close(ref));

@@ -459,7 +459,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
         signal,
     );
     if (report.outcome !== 'written') {
-        await hold?.release();
+        await hold?.release('discard');
     }
     // The document may have changed since: the result then fits only the old version, and its host offers it separately.
     return storeEngineResult(hold, signal, async (): Promise<TBrowserOcrJobOutcome> => {

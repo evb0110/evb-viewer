@@ -303,7 +303,7 @@ export async function runBrowserDjvuConversion(
             reportProgress('assembling', 99);
             await publishPdf(outputPath, destinationToken, output, signal);
         });
-        await hold?.release();
+        await hold?.release({ stored: outputPath });
         reportProgress('assembling', 100);
         return {
             success: true as const,

@@ -138,7 +138,7 @@ async function optimizeWorkingCopy(
     });
     const { outcome, validationError, warnings, ...sizes } = report;
     if (outcome !== 'ready') {
-        await hold?.release();
+        await hold?.release('discard');
     }
     return storeEngineResult(hold, run.signal, async () => {
         run.signal.throwIfAborted();
@@ -258,7 +258,7 @@ export async function optimizeBrowserPdfAsCopy(
                 throw error;
             });
         });
-        await optimized.hold?.release();
+        await optimized.hold?.release(savedRef ? { stored: savedRef } : 'discard');
         return {
             ...optimized.sizes,
             outcome: savedRef ? 'saved' : 'cancelled',
@@ -379,7 +379,7 @@ export async function prepareBrowserOptimizedPdfCandidate(
                 }
             }
         });
-        await optimized.hold?.release();
+        await optimized.hold?.release({ stored: stagedRef });
         return ready;
     } catch (error) {
         if (controller.signal.aborted || isAbortError(error)) {

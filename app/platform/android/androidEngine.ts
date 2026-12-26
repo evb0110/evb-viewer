@@ -1,5 +1,6 @@
 import type { TOcrModelCode } from '@contracts/ocrLanguages';
-import type { IEngineHold, IEngineOptions } from '@contracts/engine';
+import type { IEngineHold, IEngineOptions, TEngineRelease } from '@contracts/engine';
+import * as v from 'valibot';
 import { assertNever } from '@contracts/assertNever';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { safeGetLocalStorageItem, safeSetLocalStorageItem } from '@app/utils/localStorage';
@@ -41,7 +42,7 @@ let active:
       }
     | undefined;
 /** Imports a finished PDF whose caller is gone. May run again for the same job, and must not import it twice. */
-type TRecover = (output: Blob, jobId: string) => Promise<void>;
+type TRecover = (output: Blob, jobId: string, stored?: string) => Promise<void>;
 let recover: TRecover | undefined;
 /** The finished job whose caller is still storing the output. */
 let held: string | undefined;
@@ -50,22 +51,23 @@ let delivering: Promise<void> | undefined;
 /** The job whose failed recovery was reported, so that each return to the foreground does not report it again. */
 let reported: string | undefined;
 
-// The last job whose output is stored or deliberately dropped. It is written before
-// the acknowledgement, so a lost acknowledgement cannot bring the output back.
-const SETTLED_JOB_KEY = 'evb-viewer:android:settled-engine-job';
-let settled: string | undefined;
+// A previous client wrote only the job ID. That cannot distinguish adoption from discard.
+const OUTCOME_KEY = 'evb-viewer:android:engine-outcome';
+const OUTCOME_SCHEMA = v.pipe(
+    v.string(),
+    v.parseJson(),
+    v.object({ id: v.string(), outcome: v.union([v.literal('discard'), v.object({ stored: v.string() })]) }),
+);
 
-function isSettled(id: string) {
-    return settled === id || safeGetLocalStorageItem(SETTLED_JOB_KEY) === id;
+function previousOutcome(id: string) {
+    const parsed = v.safeParse(OUTCOME_SCHEMA, safeGetLocalStorageItem(OUTCOME_KEY));
+    return parsed.success && parsed.output.id === id ? parsed.output.outcome : undefined;
 }
 
-/** Ends a finished job. An acknowledgement that fails is repeated by the next `refresh`. */
-async function settle(id: string, recovered = false) {
-    settled = id;
-    // A recovered document has a stable ID. Revalidate its bytes after a restart if the
-    // acknowledgement never arrived, even when localStorage survived the crash.
-    if (!recovered) {
-        safeSetLocalStorageItem(SETTLED_JOB_KEY, id);
+async function settle(id: string, outcome?: TEngineRelease) {
+    // A stored ref is a hint for the next read. Only an explicit discard authorizes deletion on its own.
+    if (outcome) {
+        safeSetLocalStorageItem(OUTCOME_KEY, JSON.stringify({ id, outcome }));
     }
     try {
         await evbShell.acknowledgeEngine(id);
@@ -81,17 +83,17 @@ function holdOutput(id: string, signal?: AbortSignal): IEngineHold {
         wake();
     };
     let released: Promise<void> | undefined;
-    const release = async () => {
+    const release = async (outcome?: TEngineRelease) => {
         if (held === id) {
-            released ??= settle(id).then(end);
+            released ??= settle(id, outcome).then(end);
             await released;
         }
     };
     // A cancelled caller may never see its result, and must not leave the service occupied.
     if (signal?.aborted) {
-        void release();
+        void release('discard');
     } else {
-        signal?.addEventListener('abort', () => void release(), { once: true });
+        signal?.addEventListener('abort', () => void release('discard'), { once: true });
     }
     return {
         release,
@@ -103,14 +105,14 @@ function holdOutput(id: string, signal?: AbortSignal): IEngineHold {
     };
 }
 
-async function deliver(job: TJob, open: TRecover) {
+async function deliver(job: TJob, open: TRecover, stored?: string) {
     const { id } = job;
     try {
         const output = await readOutput(job);
         if (output) {
-            await open(output, id);
+            await open(output, id, stored);
         }
-        await settle(id, true);
+        await settle(id);
     } catch (error) {
         BrowserLogger.warn('documents', 'Cannot store recovered Android document processing', { error });
         if (reported !== id) {
@@ -121,7 +123,7 @@ async function deliver(job: TJob, open: TRecover) {
                     reported = undefined;
                     wake();
                 },
-                discard: () => settle(id),
+                discard: () => settle(id, 'discard'),
             });
         }
     }
@@ -170,13 +172,14 @@ async function refresh() {
     if (!caller && id === held) {
         return;
     }
-    if (!caller && isSettled(id)) {
+    const outcome = !caller ? previousOutcome(id) : undefined;
+    if (outcome === 'discard') {
         await evbShell.acknowledgeEngine(id);
         return;
     }
     if (caller?.options.signal?.aborted) {
         if (phase === 'complete' || phase === 'failed') {
-            await settle(id);
+            await settle(id, 'discard');
         } else {
             await evbShell.cancelEngine(id);
         }
@@ -214,7 +217,7 @@ async function refresh() {
                 // tab. Only PDF-producing jobs can be imported as a new
                 // document; scan-detect produces internal page records, not a PDF.
                 if (PDF_OUTPUT_KINDS.has(job.kind) && job.size && recover) {
-                    delivering = deliver(job, recover);
+                    delivering = deliver(job, recover, outcome?.stored);
                     await delivering;
                     return;
                 }
@@ -226,7 +229,7 @@ async function refresh() {
             }
             const output = await readOutput(job, caller.options.signal).catch(async (error: unknown) => {
                 if (caller.options.signal?.aborted) {
-                    await settle(id);
+                    await settle(id, 'discard');
                 }
                 throw error;
             });
@@ -235,7 +238,7 @@ async function refresh() {
                     await caller.options.accept(output);
                 } catch (error) {
                     if (caller.options.signal?.aborted) {
-                        await settle(id);
+                        await settle(id, 'discard');
                     }
                     throw error;
                 }

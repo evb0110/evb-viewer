@@ -87,6 +87,6 @@ export async function createCombinedPdfFromPaths(
         }
         throw error;
     } finally {
-        await hold?.release();
+        await hold?.release(signal?.aborted ? 'discard' : { stored: ref });
     }
 }

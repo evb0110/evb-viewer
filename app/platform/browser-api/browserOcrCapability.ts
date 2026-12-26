@@ -146,7 +146,7 @@ async function endStagedResult(ref: TDocumentRef, { failed }: { failed: boolean 
             if (failed && !staged.committed) {
                 staged.hold?.keep();
             } else {
-                await staged.hold?.release();
+                await staged.hold?.release(staged.committed ? { stored: ref } : 'discard');
             }
             if (stagedResults.get(ref) === staged) {
                 stagedResults.delete(ref);
@@ -256,7 +256,7 @@ async function runJob(
         } else {
             if (controller.signal.aborted) {
                 await releaseStagedOutput(sourceRef, outcome.stage).catch(() => undefined);
-                await outcome.hold?.release();
+                await outcome.hold?.release('discard');
                 controller.signal.throwIfAborted();
             }
             // `createSearchablePdf` admits no run while the document has a result.
@@ -363,7 +363,7 @@ export async function commitBrowserOcrResult(
     }
     await storeEngineResult(staged.hold, undefined, () => applyStagedOutput(workingCopyPath, staged.stage, expectedDocumentRevisionToken));
     staged.committed = true;
-    await staged.hold?.release();
+    await staged.hold?.release({ stored: workingCopyPath });
 
     return true;
 }

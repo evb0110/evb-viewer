@@ -6,10 +6,12 @@ export interface IEngineOptions {
     scratch?: string | undefined;
 }
 
+export type TEngineRelease = 'discard' | { stored: string };
+
 /** A finished result its host still keeps, until the caller has stored it. */
 export interface IEngineHold {
-    /** The result is stored, or not wanted: the host may delete its copy. */
-    release(): Promise<void>;
+    /** Name a stored document for recovery, explicitly discard, or release after an external write. */
+    release(outcome?: TEngineRelease): Promise<void>;
     /** The result could not be stored: the host keeps it and delivers it again. */
     keep(): void;
 }
@@ -31,7 +33,7 @@ export async function storeEngineResult<T>(hold: IEngineHold | undefined, signal
         return await write();
     } catch (error) {
         if (signal?.aborted) {
-            await hold?.release();
+            await hold?.release('discard');
         } else {
             hold?.keep();
         }

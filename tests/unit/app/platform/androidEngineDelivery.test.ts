@@ -303,6 +303,85 @@ describe('Android finished result delivery', () => {
         },
     );
 
+    it.each(['healthy', 'missing', 'short', 'wrong bytes'] as const)(
+        'rechecks a live cleanup after a lost acknowledgement with localStorage intact (%s)',
+        async (condition) => {
+            const first = await startProcess();
+            const ack = vi.spyOn((await import('@app/platform/android/bridge')).evbShell, 'acknowledgeEngine');
+            ack.mockReturnValue(new Promise(() => {}));
+            const state = await first.cleanUp();
+            if (state.status !== 'completed') {
+                throw new Error('Expected a completed cleanup');
+            }
+            await vi.waitFor(() => expect(ack).toHaveBeenCalled());
+            const job = service.job!.id;
+            const ref = requireDocumentRef(state.outputPdfPath);
+            const id = browserDocumentRefId(ref);
+            expect((await first.restart()).unsaved).toContain(id);
+            ack.mockRestore();
+            const dir = 'documents/' + id;
+            const name = (await port.list(dir)).find((file) => file !== 'manifest.json')!;
+            const path = dir + '/' + name;
+            expect(new TextDecoder().decode(await port.read(path))).toBe(PDF);
+            if (condition === 'missing') {
+                await port.remove(path);
+            } else if (condition !== 'healthy') {
+                await port.writeAtomic(
+                    path,
+                    new TextEncoder().encode(condition === 'short' ? PDF.slice(0, -1) : PDF.replace('finished', 'damaged!')),
+                );
+            }
+
+            // Startup restored the named working tab. The same localStorage survived the stop.
+            const second = await startProcess();
+            second.store.nameSource(ref, ref);
+            await second.store.documentOf(ref);
+            const opened = second.subscribe();
+            await vi.waitFor(() => expect(service.acknowledged.length + notices.length).toBeGreaterThan(0));
+            expect(opened).toEqual([]);
+            if (condition === 'healthy') {
+                expect(service.acknowledged).toEqual([job]);
+                expect(await (await second.store.readableBlob(ref)).text()).toBe(PDF);
+            } else {
+                expect(service.acknowledged).toEqual([]);
+                expect(service.job?.id).toBe(job);
+                expect(notices[0]?.kind).toBe('result-unsaved');
+            }
+        },
+    );
+
+    it('does not interpret an older bare job receipt as permission to delete a PDF', async () => {
+        service.job = { id: 'orphan', kind: 'scan-convert', phase: 'complete', size: PDF.length };
+        localStorage.setItem('evb-viewer:android:settled-engine-job', 'orphan');
+        const second = await startProcess();
+        const opened = second.subscribe();
+        await vi.waitFor(() => expect(service.acknowledged).toEqual(['orphan']));
+        expect(opened).toHaveLength(1);
+        expect(await (await second.store.readableBlob(opened[0]!)).text()).toBe(PDF);
+    });
+
+    it('honors an intentional discard after a restart even when acknowledgement was interrupted', async () => {
+        const first = await startProcess();
+        const ack = vi.spyOn((await import('@app/platform/android/bridge')).evbShell, 'acknowledgeEngine');
+        ack.mockReturnValue(new Promise(() => {}));
+        vi.spyOn(first.store, 'createStoredDocument').mockRejectedValue(new DOMException('full', 'QuotaExceededError'));
+        service.job = { id: 'orphan', kind: 'scan-convert', phase: 'complete', size: PDF.length };
+        first.subscribe();
+        await vi.waitFor(() => expect(notices[0]?.kind).toBe('result-unsaved'));
+        const notice = notices[0]!;
+        if (notice.kind === 'result-unsaved') {
+            void notice.discard();
+        }
+        await vi.waitFor(() => expect(ack).toHaveBeenCalled());
+        await first.restart();
+        ack.mockRestore();
+        const second = await startProcess();
+        const opened = second.subscribe();
+        await vi.waitFor(() => expect(service.acknowledged).toEqual(['orphan']));
+        expect(opened).toEqual([]);
+        expect((await second.restart()).unsaved).toEqual([]);
+    });
+
     async function interruptedRecovery() {
         const first = await startProcess();
         const acknowledge = vi.spyOn((await import('@app/platform/android/bridge')).evbShell, 'acknowledgeEngine');
