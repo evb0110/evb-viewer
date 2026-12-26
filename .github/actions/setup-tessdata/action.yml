@@ -1,0 +1,54 @@
+name: Setup OCR language data
+description: Restore or stage verified OCR tessdata from the shared CI caches without installing Node dependencies.
+
+inputs:
+  save-cache:
+    description: Save the extracted tessdata cache on refs/heads/main after a miss.
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    # Share the exact OS/arch-independent extracted tessdata cache with
+    # setup-ci-env so native Rust jobs reuse warmed models with zero downloads.
+    - name: Restore extracted OCR language data
+      id: tessdata-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: resources/tesseract/tessdata
+        key: tessdata-extracted-v1-${{ hashFiles('scripts/runtimeBinaryManifest.ts') }}
+
+    - name: Restore runtime binary archives
+      if: steps.tessdata-cache.outputs.cache-hit != 'true'
+      id: runtime-binaries-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .cache/runtime-binaries
+        key: runtime-binaries-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/runtimeBinaryManifest.ts') }}
+
+    - name: Setup Node.js on cache miss
+      if: steps.tessdata-cache.outputs.cache-hit != 'true'
+      uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      with:
+        node-version-file: '.nvmrc'
+
+    - name: Stage OCR language data
+      if: steps.tessdata-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: node scripts/fetchRuntimeBinaries.ts --tessdata-only --cache .cache/runtime-binaries
+
+    - name: Save extracted OCR language data on main
+      if: inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.tessdata-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: resources/tesseract/tessdata
+        key: ${{ steps.tessdata-cache.outputs.cache-primary-key }}
+
+    # Keep the archive fallback cache limited to Linux x64 so arm64 jobs do not
+    # store a duplicate 211 MB tarball copy under the 10 GB repo cache quota.
+    - name: Save runtime binary archives on main
+      if: inputs.save-cache == 'true' && runner.os == 'Linux' && runner.arch == 'X64' && github.ref == 'refs/heads/main' && steps.tessdata-cache.outputs.cache-hit != 'true' && steps.runtime-binaries-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .cache/runtime-binaries
+        key: ${{ steps.runtime-binaries-cache.outputs.cache-primary-key }}
