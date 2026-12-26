@@ -23,11 +23,17 @@ const FIELD_FLAG_PUSHBUTTON: i64 = 1 << 16;
 const FIELD_FLAG_COMBO: i64 = 1 << 17;
 const FIELD_FLAG_MULTISELECT: i64 = 1 << 21;
 const FIELD_FLAG_RADIOS_IN_UNISON: i64 = 1 << 25;
+// Bound the chain of ancestors kept while resolving inherited widget properties.
 const MAX_FIELD_PARENT_DEPTH: usize = 32;
+// Bound option and sibling indexes built for one choice or button group.
 const MAX_CHOICE_OPTIONS: usize = 1024;
+// Bound the input copied for one label or export value.
 const MAX_CHOICE_STRING_BYTES: usize = 64 * 1024;
+// Limit the combined strings allocated for one field's option table.
 const MAX_CHOICE_TOTAL_BYTES: usize = 1024 * 1024;
+// Share a memory budget for regenerated widget values across all printed sheets.
 const MAX_WIDGET_BYTES: usize = 16 * 1024 * 1024;
+// Bound the number of appearances generated and kept in the print copy.
 const MAX_PRINT_WIDGETS: usize = 16_384;
 
 fn is_valid_appearance_stream_with_streams(

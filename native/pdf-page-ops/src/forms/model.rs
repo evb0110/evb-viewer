@@ -3,23 +3,41 @@
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 
+// Bound call stack use for nested fields and inherited properties.
 pub(super) const MAX_FORM_DEPTH: usize = 64;
+// Bound the visited set and traversal work for an entire field tree.
 pub(super) const MAX_FORM_NODES: usize = 16_384;
+// Bound memory for the form's widget index and its page references.
 pub(super) const MAX_FORM_WIDGETS: usize = 16_384;
+// Limit the memory a single field value can occupy after decoding.
 pub(super) const MAX_FORM_TEXT_BYTES: usize = 256 * 1024;
+// Limit the input buffer for one compressed field value before decoding.
 pub(super) const MAX_FORM_ENCODED_STREAM_BYTES: usize = 1024 * 1024;
+// Bound the aggregate decoded text retained during a form scan.
 pub(super) const MAX_FORM_TOTAL_DECODED_BYTES: usize = 8 * 1024 * 1024;
+// Keep each copied field name within the metadata memory budget.
 pub(super) const MAX_FIELD_NAME_BYTES: usize = 16 * 1024;
+// Bound the buffer parsed for one field's default drawing instructions.
 pub(super) const MAX_DEFAULT_APPEARANCE_BYTES: usize = 4 * 1024;
+// Bound the menu entries allocated for one choice field.
 pub(super) const MAX_CHOICE_OPTIONS: usize = 4_096;
+// Bound the export values retained for one button group.
 pub(super) const MAX_BUTTON_OPTIONS: usize = 4_096;
+// Bound memory for the field names covered by a single lock.
 pub(super) const MAX_LOCK_FIELDS: usize = 4_096;
+// Bound signature transform traversal per signature dictionary.
 pub(super) const MAX_SIG_REFERENCES: usize = 256;
+// Limit the lock records retained and compared against each field.
 pub(super) const MAX_ACTIVE_LOCKS: usize = 256;
+// Limit traversal of deeply nested structure tags when deriving tab order.
 pub(super) const MAX_STRUCT_TREE_DEPTH: usize = 128;
+// Bound the work spent finding widget order in the structure tree.
 pub(super) const MAX_STRUCT_TREE_NODES: usize = 65_536;
+// Bound pending traversal memory even for a very wide structure tree.
 pub(super) const MAX_STRUCT_TREE_STACK: usize = 131_072;
+// Limit the work spent following linked actions in a field dictionary.
 pub(super) const MAX_ACTION_CHAIN: usize = 32;
+// Bound the scan of page annotations used to locate widgets across the document.
 pub(super) const MAX_PAGE_WIDGET_ANNOTS: usize = 65_536;
 
 // ISO 32000-1 /Ff (Tables 221/226/228/230), widget /F (Table 165), /SigFlags (Table 219)
