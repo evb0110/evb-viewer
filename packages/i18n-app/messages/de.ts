@@ -1570,12 +1570,12 @@ export default {
         taskManager: 'Task-Manager',
         showLog: 'Protokoll anzeigen',
         saveLog: 'Protokoll speichern…',
-        logFileName: 'EVB Viewer Next Protokoll',
+        logFileName: '{app} Protokoll',
         guide: 'EVB Viewer-Handbuch',
         reportProblem: 'Problem melden…',
         troubleshooting: 'Fehlerbehebung',
         services: 'Dienste',
-        hideApp: 'EVB Viewer Next ausblenden',
+        hideApp: '{app} ausblenden',
         hideOthers: 'Andere ausblenden',
         showAll: 'Alle einblenden',
         zoomWindow: 'Zoomen',
@@ -1603,11 +1603,11 @@ export default {
         defaultViewer: {
             title: 'Standard-Viewer',
             message: 'Möchten Sie EVB Viewer als Standardanwendung für PDF- und DjVu-Dateien festlegen?',
-            messageNext: 'Möchten Sie EVB Viewer Next als Standardanwendung für PDF- und DjVu-Dateien festlegen?',
+            messageNext: 'Möchten Sie {app} als Standardanwendung für PDF- und DjVu-Dateien festlegen?',
             setDefault: 'Als Standard festlegen',
             notNow: 'Nicht jetzt',
             dontAskAgain: 'Nicht mehr fragen',
-            setFailed: 'EVB Viewer Next konnte nicht als Standardanwendung festgelegt werden.',
+            setFailed: '{app} konnte nicht als Standardanwendung festgelegt werden.',
             instructionsTitle: 'Als Standard festlegen',
             instructionsMac:
                 '1. Rechtsklick auf eine PDF-Datei im Finder\n2. Wählen Sie „Informationen“\n3. Unter „Öffnen mit“ wählen Sie EVB Viewer\n4. Klicken Sie auf „Alle ändern“\n\nWiederholen Sie dies bei Bedarf für .djvu-Dateien.',
@@ -2309,8 +2309,8 @@ export default {
         language: 'Sprache',
         systemTitleBar: 'Systemtitelleiste für neue Fenster verwenden',
         defaultViewer: 'Standardanwendung',
-        defaultViewerDescription: 'PDF- und DjVu-Dateien standardmäßig in EVB Viewer Next öffnen.',
-        defaultViewerAlreadyDefault: 'EVB Viewer Next ist Ihre Standardanwendung für PDF und DjVu.',
+        defaultViewerDescription: 'PDF- und DjVu-Dateien standardmäßig in {app} öffnen.',
+        defaultViewerAlreadyDefault: '{app} ist Ihre Standardanwendung für PDF und DjVu.',
         uiScale: 'Oberflächengröße',
         uiScaleDescription:
             'Auto passt sich auf Windows-Displays mit Skalierung über 100 % an. Wählen Sie eine Voreinstellung zum Überschreiben.',
@@ -2385,6 +2385,8 @@ export default {
         agentMcpStatusStarting: 'Status wird geprüft',
         agentMcpStatusError: 'Status nicht verfügbar',
         agentMcpEntryLeft: 'Externes MCP ist ausgeschaltet, aber der Eintrag steht noch in den Codex-Einstellungen: {error}',
+        agentMcpEntryKept:
+            'Externes MCP ist ausgeschaltet, aber der Eintrag „{name}“ in den Codex-Einstellungen ist nicht mehr so, wie EVB Viewer ihn angelegt hat, und steht deshalb noch dort.',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Automatische Codex-Einrichtung',
@@ -2462,12 +2464,34 @@ export default {
             'Das letzte Update ist nicht abgeschlossen: Ihr System installiert es noch. Warten Sie einige Minuten und öffnen Sie die App dann erneut. Wenn das nicht endet, starten Sie den Computer neu.',
         installIncomplete:
             'Das Update ist auf halbem Weg stehen geblieben, daher lässt sich die App vielleicht nicht mehr öffnen. Wenn die Festplatte voll ist, schaffen Sie Platz. Öffnen Sie dann ein Terminal und führen Sie „sudo dpkg --configure -a“ aus. Lässt sich die App immer noch nicht öffnen, installieren Sie sie erneut von der Website.',
+        setupIncomplete:
+            'Das letzte Update wurde nicht abgeschlossen. Ihre Dokumente sind sicher. Laden Sie das Setup von der Website herunter und führen Sie es aus, um das Update abzuschließen.',
         packagesBusy:
             'Ein anderes Programm installiert gerade Software, Ihre aktuelle Version funktioniert aber weiter: Versuchen Sie es in einigen Minuten erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
         dependenciesMissing:
             'Das System konnte die für dieses Update benötigten Pakete nicht bereitstellen, Ihre aktuelle Version funktioniert aber weiter: Aktualisieren Sie Ihr System und versuchen Sie es erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
         installNeedsAdministrator:
             'Nur ein Administrator kann die App in diesem Ordner ändern, Ihre aktuelle Version funktioniert aber weiter: Bitten Sie einen Administrator, das Update zu installieren, oder laden Sie die neue Version herunter und legen Sie sie in den Ordner „Programme“ in Ihrem Benutzerordner. Dort kann sie sich selbst aktualisieren.',
+        installForMeDescription:
+            'Die App in diesem Ordner kann nur ein Administrator ändern, Ihre aktuelle Version funktioniert aber weiter. Sie können das Update ohne Passwort nur für sich installieren: Es kommt in den Ordner „Programme“ in Ihrem Benutzerordner und aktualisiert sich dort selbst. Das Symbol im Dock und die Standard-App für PDF-Dateien öffnen eventuell noch die alte Kopie.',
+        installForEveryoneDescription: 'Mit Name und Passwort eines Administrators können Sie stattdessen die App für alle ersetzen.',
+        installInFolderDescription:
+            'Um die App für alle zu aktualisieren, muss ein Administrator die neue Version in diesen Ordner legen: {folder}',
+        imageNotOpened:
+            'Das Image mit der neuen Version wurde nicht geöffnet. Es wurde nichts installiert, und Ihre aktuelle Version funktioniert weiter: Suchen Sie nach Updates und versuchen Sie es erneut. Hilft das nicht, öffnen Sie das Image selbst. Wo es liegt, steht in den Details.',
+        installForMeAction: 'Nur für mich installieren',
+        installWithAdministratorAction: 'Mit Administrator installieren',
+        administratorReadyDescription:
+            'Die App wird beendet, Ihre Arbeit bleibt erhalten und ein Fenster mit Version {version} öffnet sich. Ziehen Sie die App auf den Ordner „Programme“ und wählen Sie „Ersetzen“. Ihr Mac fragt dann nach Name und Passwort eines Administrators. Öffnen Sie die App danach wieder.',
+        quitAndOpenAction: 'Beenden und öffnen',
+        newerCopyTitle: 'Eine neuere Version ist für Sie installiert',
+        newerCopyDescription:
+            'Version {version} liegt im Ordner „Programme“ in Ihrem Benutzerordner. Ihre offenen Dokumente und ungespeicherten Änderungen kommen mit.',
+        openNewerCopyAction: 'Öffnen',
+        copyNotStartedTitle: 'Die neuere Version ist nicht gestartet',
+        copyNotStartedDescription:
+            'Ihre neuere Version {version} wurde geöffnet, kam aber nicht dazu, eine Seite zu zeigen. Ihre aktuelle Version funktioniert weiter: Öffnen Sie die neuere noch einmal, oder laden Sie eine Version herunter und installieren Sie sie selbst. Die neuere liegt in diesem Ordner: {folder}',
+        openAgainAction: 'Noch einmal öffnen',
         installNeedsAdministratorWindows:
             'Nur ein Administrator kann diese App ändern, Ihre aktuelle Version funktioniert aber weiter: Bitten Sie einen Administrator, das Update zu installieren, oder laden Sie die neue Version herunter und installieren Sie sie nur für sich selbst.',
         installMisplaced:
@@ -2636,6 +2660,7 @@ export default {
             signedOriginal: 'Diese Datei ist ein signiertes Original. Wählen Sie einen anderen Dateinamen.',
             incompleteOriginal:
                 'Diese Datei ist beschädigt und enthält möglicherweise noch Seiten, die hier fehlen. Wählen Sie einen anderen Dateinamen.',
+            nameTaken: 'Eine Datei mit diesem Namen ist dort schon vorhanden. Wählen Sie einen anderen Dateinamen.',
             reservedTarget: 'Die Datei kann dort nicht gespeichert werden. Wählen Sie einen anderen Ordner.',
             chooseName: 'Wählen Sie einen neuen Dateinamen, um eine Kopie zu speichern.',
             noPendingEdits: 'Es gibt keine ausstehenden Änderungen zu speichern.',
@@ -2672,6 +2697,10 @@ export default {
                 'Die Datei wird gerade von einem anderen Programm verwendet, daher konnte sie nicht geschrieben werden. Schließen Sie das Programm und versuchen Sie es erneut, oder wählen Sie „Speichern unter“, um Ihre Änderungen an einem anderen Ort zu speichern.',
             diskFull:
                 'Der Datenträger ist voll. Geben Sie Speicherplatz frei oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
+            appDiskFull:
+                'Der Datenträger mit den eigenen Daten der App ist voll. Die App kann Ihre Änderungen daher weder speichern noch schützen. Lassen Sie das Dokument geöffnet, geben Sie auf dem Datenträger mit diesem Ordner Speicherplatz frei und versuchen Sie es erneut: {path}',
+            temporaryDiskFull:
+                'Der Datenträger mit den temporären Dateien der App ist voll, daher konnte das Speichern nicht abgeschlossen werden. Ihre Datei ist unverändert und Ihre Änderungen sind weiterhin geöffnet. Geben Sie auf dem Datenträger mit diesem Ordner Speicherplatz frei und speichern Sie erneut: {path}',
             writeFailed:
                 'Die Datei konnte nicht geschrieben werden. Prüfen Sie Schreibberechtigungen und freien Speicherplatz oder speichern Sie die Datei an einem anderen Ort.',
             tooLarge: 'Dieses PDF ist zu groß, als dass EVB Viewer es schreiben könnte.',
@@ -2844,6 +2873,11 @@ export default {
             convert: 'Konvertierung fehlgeschlagen',
         },
         workspace: {
+            openTabsTitle: 'Die geöffneten Tabs konnten nicht festgehalten werden',
+            openTabsDiskFull:
+                'Ihre Dokumente und deren Änderungen sind sicher. Die App konnte die geöffneten Tabs oder Ihre letzten Einstellungen nicht festhalten, weil der Datenträger mit ihren eigenen Daten voll ist. Geben Sie auf dem Datenträger mit diesem Ordner Speicherplatz frei und beenden Sie die App erneut. Wenn Sie jetzt beenden, werden Ihre Tabs beim nächsten Start möglicherweise nicht wieder geöffnet: {path}',
+            openTabsNotWritten:
+                'Ihre Dokumente und deren Änderungen sind sicher. Die App konnte die geöffneten Tabs oder Ihre letzten Einstellungen nicht festhalten. Versuchen Sie erneut, die App zu beenden. Wenn Sie jetzt beenden, werden Ihre Tabs beim nächsten Start möglicherweise nicht wieder geöffnet.',
             recoveryNoteTooLong: 'Die offene Notiz ist zu lang für die Wiederherstellung.',
             recoveryProtectionHint:
                 'Speichern Sie {fileName}, um die letzten Änderungen zu sichern. Eine Wiederherstellungskopie konnte nicht angelegt werden.',

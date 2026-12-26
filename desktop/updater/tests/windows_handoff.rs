@@ -12,7 +12,7 @@ use evb_updater::windows::{
     APP_EXECUTABLE, AppExit, AuthenticodeVerifier, HANDOFF_FILE, Handoff, HandoffChannel,
     InstallerExit, LAUNCHER_EXECUTABLE, LOCK_FILE, Outcome, Platform, RESULT_FILE, Recheck, Scope,
     StagedInstaller, Timeouts, installation_image, installed_scope, installer_directory,
-    nsis_arguments, run_handoff,
+    nsis_arguments, plain_form, plain_path, run_handoff,
 };
 use evb_updater::{Blocked, Problem, PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag};
 
@@ -137,6 +137,7 @@ struct FakePlatform {
     drops_launcher: bool,
     events: RefCell<Vec<String>>,
     installer_args: RefCell<Vec<[String; 4]>>,
+    installers: RefCell<Vec<PathBuf>>,
     launches: RefCell<Vec<PathBuf>>,
     notices: RefCell<Vec<String>>,
     /// A file that a failed setup takes away.
@@ -163,6 +164,7 @@ impl FakePlatform {
             drops_launcher: false,
             events: RefCell::new(Vec::new()),
             installer_args: RefCell::new(Vec::new()),
+            installers: RefCell::new(Vec::new()),
             launches: RefCell::new(Vec::new()),
             notices: RefCell::new(Vec::new()),
             loses: None,
@@ -267,6 +269,7 @@ impl Platform for FakePlatform {
         }
         self.event("run-installer");
         self.installer_args.borrow_mut().push(args.clone());
+        self.installers.borrow_mut().push(installer.to_owned());
         if !self.attempts.borrow().is_empty() {
             let attempt = self.attempts.borrow_mut().remove(0);
             let dir = Path::new(args[3].strip_prefix("/D=").unwrap());
@@ -470,7 +473,13 @@ fn installs_silently_into_the_existing_directory_and_relaunches() {
         *platform.events.borrow(),
         ["wait-app", "run-installer", "launch"]
     );
-    assert_eq!(*platform.launches.borrow(), [install.join(APP_EXECUTABLE)]);
+    let app = plain_path(&install.join(APP_EXECUTABLE)).unwrap();
+    assert_eq!(*platform.launches.borrow(), [app]);
+    // Setup writes how it was started into RunOnce, and Windows never starts a
+    // program from there whose path has this form.
+    let command = platform.installers.borrow()[0].display().to_string()
+        + &platform.installer_args.borrow()[0].join(" ");
+    assert!(!command.contains(r"\\?\"), "{command}");
     assert!(
         !selector.stage_alive.get(),
         "the stage is released after the installer exits"
@@ -1104,6 +1113,18 @@ fn an_update_that_leaves_the_app_closed_says_so() {
             with_exit(InstallerExit::TimedOut),
             Some("The setup of the update has not finished yet."),
         ),
+        // Nothing is known of what it started, so the old app must not open.
+        (
+            with_exit(InstallerExit::UntrackedCode(2)),
+            Some("The setup of the update has not finished yet."),
+        ),
+        (
+            with_exit(InstallerExit::UntrackedCode(32)),
+            Some("The setup of the update has not finished yet."),
+        ),
+        // Without the rights of an administrator it has started nothing.
+        (with_exit(InstallerExit::UntrackedCode(1223)), None),
+        (with_exit(InstallerExit::UntrackedCode(1260)), None),
         (
             with_exit(InstallerExit::Code(3010)),
             Some("The update is only complete after a restart."),
@@ -1138,6 +1159,112 @@ fn an_update_that_leaves_the_app_closed_says_so() {
             assert!(notices[0].starts_with(notice), "{notices:?}");
         }
     }
+}
+
+/// The app has closed, and nothing says which one it was.
+#[test]
+fn an_update_that_cannot_begin_says_so_and_starts_nothing() {
+    for (case, spoil) in [
+        (
+            "no handoff",
+            (|staging| fs::remove_file(staging.join(HANDOFF_FILE)).unwrap()) as fn(&Path),
+        ),
+        ("no JSON", |staging| {
+            fs::write(staging.join(HANDOFF_FILE), "{").unwrap()
+        }),
+        ("no lock", |staging| {
+            fs::create_dir(staging.join(LOCK_FILE)).unwrap()
+        }),
+        ("no folder", |staging| fs::remove_dir_all(staging).unwrap()),
+    ] {
+        let fixture = Fixture::new();
+        spoil(&fixture.staging);
+        let platform = FakePlatform::new();
+
+        let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+        assert!(
+            matches!(outcome, Outcome::Rejected { .. }),
+            "{case}: {outcome:?}"
+        );
+        let notices = platform.notices.borrow();
+        assert_eq!(notices.len(), 1, "{case}");
+        assert!(
+            notices[0].starts_with("The update did not start."),
+            "{notices:?}"
+        );
+        assert!(platform.launches.borrow().is_empty() && !platform.ran_installer());
+    }
+}
+
+#[test]
+fn a_path_leaves_the_launcher_without_the_verbatim_prefix() {
+    let long = |prefix: &str, length| format!("{prefix}{}", "a".repeat(length - prefix.len()));
+    for (path, plain) in [
+        (
+            r"C:\Users\Тест\setup.exe".to_owned(),
+            Some(r"C:\Users\Тест\setup.exe".to_owned()),
+        ),
+        (
+            r"\\?\C:\Users\Тест\setup.exe".into(),
+            Some(r"C:\Users\Тест\setup.exe".into()),
+        ),
+        (
+            r"\\?\UNC\server\share\setup.exe".into(),
+            Some(r"\\server\share\setup.exe".into()),
+        ),
+        (
+            r"\\server\share\setup.exe".into(),
+            Some(r"\\server\share\setup.exe".into()),
+        ),
+        (r"\\?\Volume{0}\setup.exe".into(), None),
+        // Windows takes 259 characters without the prefix.
+        (long(r"\\?\C:\", 263), Some(long(r"C:\", 259))),
+        (long(r"\\?\C:\", 264), None),
+    ] {
+        let found = plain_form(Path::new(&path)).ok();
+        assert_eq!(found, plain.map(PathBuf::from), "{path}");
+    }
+    // It has to lead to the same file: Windows drops a dot at the end of a name.
+    #[cfg(windows)]
+    {
+        let root = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(root.path()).unwrap();
+        let (plain, dotted) = (root.join("setup"), root.join("setup."));
+        fs::write(&plain, "one").unwrap();
+        assert!(plain_path(&dotted).is_err());
+        fs::write(&dotted, "another").unwrap();
+        assert!(plain_path(&dotted).is_err());
+        let found = plain_path(&plain).unwrap();
+        assert!(!found.to_str().unwrap().starts_with(r"\\"));
+        assert_eq!(fs::canonicalize(found).unwrap(), plain);
+    }
+    // Setup works from a network folder, but the app cannot be in one.
+    assert!(installer_directory(Path::new(r"\\?\UNC\server\share\app")).is_err());
+}
+
+/// The old app opens again and offers the download by hand.
+#[test]
+fn a_setup_whose_path_windows_cannot_start_is_not_run() {
+    let mut fixture = Fixture::new();
+    let deep = fixture.staging.join("a".repeat(150)).join("b".repeat(150));
+    let deep = fs::canonicalize(&fixture.staging)
+        .unwrap()
+        .join(deep.strip_prefix(&fixture.staging).unwrap());
+    fs::create_dir_all(&deep).unwrap();
+    for name in [LAUNCHER_EXECUTABLE.to_owned(), installer_name()] {
+        fs::copy(fixture.staging.join(&name), deep.join(&name)).unwrap();
+    }
+    fixture.staging = deep;
+    fixture.write_handoff(serde_json::json!({}));
+    let platform = FakePlatform::new();
+
+    let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+    assert!(!platform.ran_installer());
+    assert_eq!(outcome.problem(), Some(Problem::ByHand), "{outcome:?}");
+    assert_eq!(platform.launches.borrow().len(), 1);
+    assert!(platform.notices.borrow().is_empty());
 }
 
 #[test]

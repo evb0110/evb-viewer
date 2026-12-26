@@ -87,13 +87,16 @@ pub enum Expected {
     #[default]
     Any,
     Missing,
+    /// As `Missing`, and the file is created in one step that replaces nothing. A volume that cannot do that
+    /// answers with a conflict.
+    New,
     Version(String),
 }
 
 impl Expected {
     pub fn version(&self) -> Option<&str> {
         match self {
-            Self::Any | Self::Missing => None,
+            Self::Any | Self::Missing | Self::New => None,
             Self::Version(version) => Some(version),
         }
     }
@@ -101,7 +104,7 @@ impl Expected {
     fn matches(&self, found: Option<&str>) -> bool {
         match self {
             Self::Any => true,
-            Self::Missing => found.is_none(),
+            Self::Missing | Self::New => found.is_none(),
             Self::Version(expected) => witness::same(found, Some(expected)),
         }
     }
@@ -378,7 +381,8 @@ pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf>
             found = fsio::entry(&kept);
         }
         let taken = found.is_ok();
-        if !taken || fsio::same_file(&kept, source) {
+        // One that is not proved to be this file, also because it cannot be read, is another file.
+        if !taken || fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
             if taken {
                 fsio::remove(source)?;
             } else {
@@ -414,7 +418,7 @@ fn settle_displaced(
                 return Ok(None);
             }
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
-            Err(_) if fsio::same_file(destination, &displaced) => {
+            Err(_) if fsio::is_proved_same_file(destination, &displaced).unwrap_or(false) => {
                 fsio::remove(&displaced)?;
                 fsio::sync_parent(destination);
                 return Ok(None);
@@ -423,7 +427,8 @@ fn settle_displaced(
             Err(_) => return keep_original_beside(&displaced, destination).map(Some),
         }
     }
-    if fsio::same_file(destination, &displaced) {
+    // In doubt it is another file: its bytes decide below, or it is kept.
+    if fsio::is_proved_same_file(destination, &displaced).unwrap_or(false) {
         fsio::remove(&displaced)?;
         fsio::sync_parent(destination);
         return Ok(None);
@@ -448,6 +453,7 @@ fn settle_displaced(
             staging.filter(|staging| fsio::rename_to_missing(&displaced, staging).is_ok());
         drill::point("s5-set-aside")?;
         fsio::remove(removed.unwrap_or(&displaced))?;
+        fsio::sync_parent(destination);
         return Ok(None);
     }
     keep_original_beside(&displaced, destination).map(Some)
@@ -505,7 +511,16 @@ pub fn settle(
             && temp
                 .file_name()
                 .is_some_and(|name| replace::is_sibling_temp_name(&name.to_string_lossy()));
-        if ours {
+        if ours && record.is_installed() {
+            // A link that took the destination's place can lead to the staging name: nothing moves then.
+            fsio::assert_no_symlink(destination)?;
+            // The only name of these bytes, if another file took the destination's place since.
+            if fsio::is_proved_same_file(temp, destination)? {
+                staging_removed = fsio::remove(temp);
+            } else if fsio::entry(temp).is_ok() {
+                kept_originals.push(keep_original_beside(temp, destination)?);
+            }
+        } else if ours {
             // Its content decides where that is known: it can have changed with its size and time as they were.
             let is_staged = |found: &str| match &mut expected {
                 _ if published.is_none() => true,
@@ -527,7 +542,10 @@ pub fn settle(
                     Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
                         return Err(error);
                     }
-                    Err(_) if fsio::same_file(&displaced_path(destination), temp) => {
+                    Err(_)
+                        if fsio::is_proved_same_file(&displaced_path(destination), temp)
+                            .unwrap_or(false) =>
+                    {
                         fsio::remove(temp)?;
                     }
                     Err(_) => {
@@ -620,6 +638,14 @@ pub fn publish(
     let approved = Original::of_version(expected.version());
     let original = original.or(approved.as_ref());
     // Another document may have left it, or a Save reported as failed: it is not this Save's to remove.
+    let displaced = displaced_path(destination);
+    if matches!(expected, Expected::Missing)
+        && replace::inspect(destination) == PathState::Missing
+        && replace::inspect(&displaced) == PathState::File
+    {
+        // The reader chose a free name: an old version put back there would refuse this Save.
+        kept_originals.push(keep_original_beside(&displaced, destination)?);
+    }
     kept_originals.extend(keep_displaced(destination)?);
     fsio::assert_no_symlink(destination)?;
     let existing = witness::path_fact(destination)?;
@@ -649,6 +675,7 @@ pub fn publish(
         let target = match expected {
             Expected::Any => Target::Any,
             Expected::Missing => Target::Missing,
+            Expected::New => Target::New,
             Expected::Version(_) => {
                 backup = displaced_path(destination);
                 Target::BackUp(&backup)

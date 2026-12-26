@@ -267,14 +267,43 @@ fn own(target: &Path) -> io::Result<()> {
     owned
 }
 
-/// Whether two paths name one file (`isSameFile`), as a hard link or a move a crash cut short leaves them.
-pub fn same_file(left: &Path, right: &Path) -> bool {
-    match (
-        super::witness::path_stat(left),
-        super::witness::path_stat(right),
-    ) {
-        (Ok(Some(left)), Ok(Some(right))) => left.dev == right.dev && left.ino == right.ino,
-        _ => false,
+/// Whether both names hold one file, so that one of them can go: by its id, or by the bytes where the volume
+/// gives no ids. A link is not the file it leads to. An error while either cannot be read.
+pub fn is_proved_same_file(left: &Path, right: &Path) -> io::Result<bool> {
+    let read = |path| -> io::Result<_> {
+        match entry(path) {
+            Ok(found) if found.is_file() => super::witness::path_stat(path),
+            Ok(_) => Ok(None),
+            Err(error) if is_missing(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
+    };
+    let (Some(one), Some(two)) = (read(left)?, read(right)?) else {
+        return Ok(false);
+    };
+    if one.told_ino() != 0 || two.told_ino() != 0 {
+        return Ok((one.dev, one.told_ino()) == (two.dev, two.told_ino()));
+    }
+    let same = super::witness::read_unchanged(left, |file, length| {
+        Ok(length == two.size && super::witness::same_as_file(right, file, length)?)
+    });
+    Ok(same? == Some(true))
+}
+
+/// Whether two paths lead to one file or folder (`isSameFile`), a link followed: by its id, or by the resolved
+/// path where the volume gives no ids. A second hard link does not show there, so before a removal or an
+/// overwrite `is_proved_same_file` is asked too.
+pub fn leads_to_one_file(left: &Path, right: &Path) -> bool {
+    let id = |path| {
+        let stat = super::witness::path_stat(path).ok()??;
+        Some((stat.dev, stat.told_ino()))
+    };
+    match (id(left), id(right)) {
+        (Some((_, 0)), Some((_, 0))) => {
+            let resolved = |path| fs::canonicalize(path).ok();
+            resolved(left).is_some_and(|left| resolved(right) == Some(left))
+        }
+        (left, right) => left.is_some() && left == right,
     }
 }
 
@@ -300,6 +329,11 @@ pub fn wide(path: &Path) -> io::Result<Vec<u16>> {
 }
 
 /// Renames `source` in one step, unless something is at `target`. A volume may have no such call.
+///
+/// Asks Windows to write the rename through to the disk (`MOVEFILE_WRITE_THROUGH`:
+/// <https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-movefileexw>). `FlushFileBuffers` speaks
+/// only of the content. Without `MOVEFILE_REPLACE_EXISTING` it refuses a name that is taken, and without
+/// `MOVEFILE_COPY_ALLOWED` it never copies.
 pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
     #[cfg(unix)]
     let moved = {
@@ -322,12 +356,12 @@ pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
     };
     #[cfg(windows)]
     let moved = {
-        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+        use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
 
         let from = wide(source)?;
         let to = wide(target)?;
         // SAFETY: both paths are NUL-terminated and outlive the call.
-        unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) != 0 }
+        unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) != 0 }
     };
     if moved {
         Ok(())
@@ -341,9 +375,29 @@ pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
 /// different errors, so any failure but an existing entry goes on to the next way. The last one, a plain
 /// rename, checks the target immediately before: it is what moved a replaced file aside, so a Save that got
 /// that far can finish or be undone.
+///
+/// Windows starts with a rename it is asked to write through: after a link or a plain rename, a loss of power
+/// could take the new name back although the old version is already removed.
 pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool) -> io::Result<()> {
     #[cfg(test)]
     super::drill::testing::takes_name(target)?;
+    // The inner result is final: a share can answer with an error after it moved the file.
+    #[cfg(windows)]
+    if let Ok(settled) = retry_windows(|| {
+        let renamed = super::drill::point("move-write-through")
+            .and_then(|()| rename_to_missing(source, target));
+        let Err(error) = renamed else {
+            return Ok(Ok(()));
+        };
+        match (fs::symlink_metadata(source), fs::symlink_metadata(target)) {
+            // Nothing was moved, so another way may be tried.
+            (Ok(_), Err(missing)) if missing.kind() == io::ErrorKind::NotFound => Err(error),
+            (Ok(_), Ok(_)) => Ok(Err(io::Error::new(io::ErrorKind::AlreadyExists, error))),
+            _ => Ok(Err(error)),
+        }
+    }) {
+        return settled;
+    }
     let linked = super::drill::point("move-hard-link")
         .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
     match linked {
@@ -375,6 +429,24 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
     match retry_windows(|| fs::remove_file(source)) {
         Err(error) if !is_missing(&error) && !keep_source_on_error => Err(error),
         _ => Ok(()),
+    }
+}
+
+/// Moves `source` to `target` in one step of the volume that never replaces a file. Unlike
+/// `move_to_missing` it fails on a volume without such a step.
+pub fn create_from(source: &Path, target: &Path) -> io::Result<()> {
+    let linked = super::drill::point("move-hard-link")
+        .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
+    match linked {
+        // The new file is whole. The caller keeps a record of a staging name that stays.
+        Ok(()) => {
+            let _ = super::drill::point("create-linked")
+                .and_then(|()| retry_windows(|| fs::remove_file(source)));
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
+        Err(_) => super::drill::point("move-exclusive-rename")
+            .and_then(|()| retry_windows(|| rename_to_missing(source, target))),
     }
 }
 
@@ -423,6 +495,14 @@ pub(crate) fn at(folder: &Path, error: io::Error) -> io::Error {
     }
     let folder = folder.to_owned();
     io::Error::new(error.kind(), Located { folder, error })
+}
+
+/// Tells a full disk under the app's own `folder` from one a file is saved to.
+pub(crate) fn name_full_disk(folder: &Path, error: io::Error) -> io::Error {
+    match error.kind() {
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => at(folder, error),
+        _ => error,
+    }
 }
 
 pub(crate) fn folder_of(error: &io::Error) -> Option<&Path> {

@@ -379,42 +379,94 @@ fn a_change_after_chooser_acceptance_or_an_alias_of_the_source_is_never_overwrit
     );
     assert_eq!(fs::read(&path).unwrap(), b"firstsecond");
     fs::hard_link(&b.output, b.path("alias.png")).unwrap();
-    assert!(Destination::select(&b.path("alias.png"), &[&b.output], &b.store).is_err());
+    let refuses = |input: &Path, target: &str| {
+        let chosen = Destination::select(&b.path(target), &[input], &b.store);
+        chosen.is_err_and(|error| error.to_string() == "The output cannot replace its source")
+    };
+    // `photo.png` has the bytes of the source now, and they alone decide without file ids.
+    fs::write(&path, b"other bytes").unwrap();
+    for has_ids in [true, false] {
+        if !has_ids {
+            testing::no_file_ids();
+        }
+        assert!(refuses(&b.output, "alias.png"));
+        assert!(refuses(&path, "photo.png"));
+        assert!(!refuses(&b.output, "photo.png") && !refuses(&b.output, "free.png"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            let link = b.dir.path().join("link");
+            let _ = fs::remove_file(&link);
+            symlink(b.path("photo.png"), &link).unwrap();
+            assert!(refuses(&link, "photo.png") && !refuses(&link, "alias.png"));
+            let closed = b.path("closed.png");
+            fs::write(&closed, b"other bytes").unwrap();
+            fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
+            if File::open(&closed).is_err() {
+                assert!(refuses(&b.output, "closed.png"));
+            }
+        }
+        let _ = fs::remove_file(b.path("closed.png"));
+    }
+    testing::clear();
     assert!(Destination::select(&b.store.join("r1.pdf"), &[], &b.store).is_err());
 }
 
 #[test]
 fn external_writer_gets_the_name_and_original_gets_a_visible_copy() {
+    for has_ids in [true, false] {
+        let b = Batch::new();
+        if !has_ids {
+            testing::no_file_ids();
+        }
+        let (journal, files) = b.prepare();
+        fail_second();
+        let target = files[0].target.clone();
+        testing::on("export-installed", move || {
+            let replacement = target.with_extension("other");
+            fs::write(&replacement, b"third party")?;
+            fs::rename(replacement, &target)
+        });
+        let result = promote(
+            &files,
+            journal.path(),
+            CancelUntil::CommitRecord,
+            &|| Ok(()),
+        );
+        let Err(Failure::Kept(error, kept)) = finish(&files, journal.path(), result) else {
+            panic!("expected kept original")
+        };
+        assert_eq!(error.to_string(), "second promotion");
+        assert_eq!(
+            kept,
+            [Kept {
+                target: b.path("one.png"),
+                copy: b.path("one (original).png"),
+                exported: false,
+            }]
+        );
+        assert_eq!(fs::read(&kept[0].copy).unwrap(), b"old one.png");
+        assert_eq!(fs::read(b.path("one.png")).unwrap(), b"third party");
+        assert_eq!(fs::read(b.path("two.png")).unwrap(), b"old two.png");
+    }
+}
+
+#[test]
+fn an_export_on_a_volume_without_file_ids_leaves_only_its_files() {
     let b = Batch::new();
+    testing::no_file_ids();
     let (journal, files) = b.prepare();
-    fail_second();
-    let target = files[0].target.clone();
-    testing::on("export-installed", move || {
-        let replacement = target.with_extension("other");
-        fs::write(&replacement, b"third party")?;
-        fs::rename(replacement, &target)
-    });
     let result = promote(
         &files,
         journal.path(),
         CancelUntil::CommitRecord,
         &|| Ok(()),
     );
-    let Err(Failure::Kept(error, kept)) = finish(&files, journal.path(), result) else {
-        panic!("expected kept original")
-    };
-    assert_eq!(error.to_string(), "second promotion");
-    assert_eq!(
-        kept,
-        [Kept {
-            target: b.path("one.png"),
-            copy: b.path("one (original).png"),
-            exported: false,
-        }]
-    );
-    assert_eq!(fs::read(&kept[0].copy).unwrap(), b"old one.png");
-    assert_eq!(fs::read(b.path("one.png")).unwrap(), b"third party");
-    assert_eq!(fs::read(b.path("two.png")).unwrap(), b"old two.png");
+    assert!(finish(&files, journal.path(), result).is_ok());
+    let mut names = fsio::list(b.dir.path()).unwrap();
+    names.sort();
+    assert_eq!(names, ["one.png", "spool", "store", "two.png"]);
+    assert_eq!(fs::read(b.path("one.png")).unwrap(), b"first");
 }
 
 #[test]

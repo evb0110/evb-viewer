@@ -10503,6 +10503,57 @@ fn ordinary_quit_holds_on_failed_checkpoint_and_allows_explicit_quit_preserving_
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// The notice at quit gives the same advice as the one beside the document.
+#[gpui::test]
+fn a_quit_held_by_the_record_of_the_tabs_says_the_documents_are_safe(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::store::drill::testing as hooks;
+    let root = crate::store::testing::scratch("quit-held-full-disk");
+    let checkpoints = Checkpoints::new(Store::open(&root).unwrap());
+    let ledger = Ledger::new(checkpoints);
+    let (sender, writes) = mpsc::channel();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("book.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            ledger: ledger.clone(),
+        });
+        let opened = cx.global::<Session>().readers.inert_pdf(path, page);
+        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+    });
+    cx.run_until_parked();
+    cx.update(quit);
+    for _ in 0..8 {
+        cx.run_until_parked();
+        for job in writes.try_iter() {
+            hooks::on("manifest-temp-written", || {
+                Err(std::io::ErrorKind::StorageFull.into())
+            });
+            ledger.perform(job);
+        }
+    }
+    hooks::clear();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let (title, text) = cx.read(|cx| {
+        let toasts = handle.read(cx).unwrap().toasts().read(cx);
+        let held = toasts.item_for_test("quit-preservation-held").unwrap();
+        (held.title.clone(), held.description.clone().unwrap())
+    });
+    assert_eq!(title, "The open tabs could not be recorded");
+    let folder = root.display().to_string();
+    assert!(text.contains(&folder), "{text}");
+    assert!(text.starts_with("Your documents and their edits are safe."));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[gpui::test]
 fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_enters_recent(
     cx: &mut gpui::TestAppContext,
@@ -13104,6 +13155,123 @@ fn restored_on_a_renumbered_volume(known: bool, cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
 }
 
+/// After a refused name, Save and the Save of the Quit question ask for a name again, and nothing is closed
+/// before the work is in a file. For a new document of the old app, and for a protected signed original.
+#[gpui::test]
+fn a_refused_name_is_asked_again_by_save_and_by_quit(cx: &mut gpui::TestAppContext) {
+    for signed in [false, true] {
+        refused_name_is_asked_again(signed, cx);
+    }
+}
+
+fn refused_name_is_asked_again(signed: bool, cx: &mut gpui::TestAppContext) {
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().canonicalize().unwrap();
+    let store = Store::open(&root.join("store")).unwrap();
+    let suggested = root.join("Scan.pdf");
+    let other = root.join("Other.pdf");
+    let original = b"%PDF-1.4 the file there".as_slice();
+    std::fs::write(&suggested, original).unwrap();
+    let edited = crate::whiteboard::build_blank_pdf(1);
+    let directory = store.root().join("documents/scan");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("r1.pdf"), &edited).unwrap();
+    let mut manifest = json!({
+        "version": 1, "ext": "pdf", "next": 2, "history": [],
+        "current": {"id": 1, "file": "r1.pdf", "length": edited.len()},
+    });
+    if signed {
+        manifest["destination"] = json!(suggested);
+        manifest["baseline"] = json!(crate::store::witness::path_fact(&suggested).unwrap());
+    }
+    std::fs::write(directory.join("manifest.json"), manifest.to_string()).unwrap();
+    // As the old app writes it where it finds no file: for a new document, or with the drive away.
+    let records = store.root().join(crate::store::signed::DIR);
+    std::fs::create_dir_all(&records).unwrap();
+    let record = json!({
+        "version": 1, "rawPath": suggested, "lookupPath": suggested,
+        "realPath": null, "dev": null, "ino": null,
+    });
+    std::fs::write(records.join("scan.json"), record.to_string()).unwrap();
+
+    let mut restore = claim(&Checkpoints::new(store)).unwrap();
+    let mut recovered = restore.recovered.remove("scan").unwrap().ok().unwrap();
+    let working = recovered.edits.working().unwrap();
+    // The test's reader reads no annotations, and Save As waits for them.
+    let revision = crate::engine::file_revision(&working.path).unwrap();
+    recovered.edits.import(vec![], &revision).unwrap();
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Settings>().active.optimize_pdf_on_save_as = false;
+        cx.global_mut::<Session>().profile = Some(root.clone());
+        let doc = document::recovered(recovered.source, recovered.edits, recovered.notes, cx);
+        let working = doc.read(cx).view_path();
+        let opened = cx.global::<Session>().readers.inert_pdf(working, page);
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(doc.clone());
+        window::open(options, vec![seed], None, cx);
+        doc
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| *workspaces(cx).last().unwrap());
+    let viewer = handle
+        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+    let save = if cfg!(target_os = "macos") {
+        "cmd-s"
+    } else {
+        "ctrl-s"
+    };
+    let refuse = |cx: &mut gpui::TestAppContext, case: &str| {
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path(), "signed {signed}: {case}");
+        cx.simulate_new_path_selection(|_| Some(suggested.clone()));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&suggested).unwrap(), original);
+        assert!(!cx.did_prompt_for_new_path(), "signed {signed}: {case}");
+        cx.read(|cx| {
+            assert_eq!(workspaces(cx).len(), 1, "signed {signed}: {case}");
+            assert!(!is_quitting(cx), "signed {signed}: {case}");
+            assert!(shared.read(cx).dirty(), "signed {signed}: {case}");
+            let notice = viewer.read(cx).editor_notice_for_test();
+            let key = if signed {
+                "errors.save.signedOriginal"
+            } else {
+                "errors.save.nameTaken"
+            };
+            assert!(notice.contains(key), "signed {signed}: {case}: {notice}");
+        });
+    };
+    for case in ["first Save", "Save again"] {
+        cx.simulate_keystrokes(handle.window(), save);
+        refuse(cx, case);
+    }
+    for case in ["Quit", "Quit again"] {
+        cx.update(quit);
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| viewer.read(cx).dialog_kind()),
+            Some("confirm-close")
+        );
+        cx.simulate_keystrokes(handle.window(), "down enter");
+        refuse(cx, case);
+    }
+    cx.update(quit);
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle.window(), "down enter");
+    cx.run_until_parked();
+    cx.simulate_new_path_selection(|_| Some(other.clone()));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read(&other).unwrap(), edited, "signed {signed}");
+    assert_eq!(std::fs::read(&suggested).unwrap(), original);
+    assert!(cx.read(|cx| workspaces(cx).is_empty()), "signed {signed}");
+}
+
 const OPENED: &[u8] = b"%PDF-1.7\n% opened\n%%EOF\n";
 const CHANGE: &[u8] = b"\n% the change the disk did not confirm\n%%EOF\n";
 
@@ -13443,9 +13611,9 @@ fn a_permission_that_cannot_be_saved_holds_nothing(cx: &mut gpui::TestAppContext
     holds_nothing(PreferenceEdit::ErrorReports(Consent::Granted), cx);
 }
 
-/// On a full disk the work and the refusal can be lost together. The question names both.
+/// On a full disk the open tabs and the refusal can be lost together. The question names both.
 #[gpui::test]
-fn a_quit_that_loses_work_and_a_refusal_names_both(cx: &mut gpui::TestAppContext) {
+fn a_quit_that_loses_the_tabs_and_a_refusal_names_both(cx: &mut gpui::TestAppContext) {
     use crate::{application::shutdown::QuitPreserve, shell::settings::PreferenceEdit};
     let (_profile, handle) = allowed_and_unwritable(
         |cx| Settings::set_preference(PreferenceEdit::UsageCount(false), cx),
@@ -13470,6 +13638,56 @@ fn a_quit_that_loses_work_and_a_refusal_names_both(cx: &mut gpui::TestAppContext
         let strings = &cx.global::<Settings>().active.strings;
         let toasts = handle.read(cx).unwrap().toasts().read(cx);
         let item = toasts.item_for_test("quit-preservation-held").unwrap();
+        let shown = item.description.as_ref().unwrap();
+        for lost in [
+            "errors.workspace.openTabsNotWritten",
+            "errors.settings.refusalNotKept",
+        ] {
+            assert!(shown.contains(strings.text(lost)), "{lost}");
+        }
+    });
+}
+
+/// The work was written, and then another window changed a document: the privacy choice is not all that
+/// can be lost.
+#[gpui::test]
+fn a_refusal_does_not_hide_an_edit_made_after_the_work_was_written(cx: &mut gpui::TestAppContext) {
+    use crate::{pilot_edit::NoteDraft, shell::settings::PreferenceEdit};
+    let (profile, handle) = allowed_and_unwritable(
+        |cx| Settings::set_preference(PreferenceEdit::UsageCount(false), cx),
+        cx,
+    );
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = profile.path().join("Book.pdf");
+    let mut note = NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+    note.text = "late".into();
+    let _document = cx.update(|cx| {
+        let edits = PilotEdit::new(path.clone(), None);
+        let shared = cx.new(|cx| SharedDocument::new(path, String::new(), Some(edits), cx));
+        register(&shared, cx);
+        shared.update(cx, |shared, cx| shared.set_note("tab", Some(note), cx));
+        cx.global_mut::<Session>().quitting = Some(Quitting {
+            attempt: 7,
+            answers: Confirmations::default(),
+            allow_unpreserved: false,
+            preserving: true,
+            work_written: true,
+            windowless: false,
+            ended: false,
+        });
+        quit_held(7, cx);
+        shared
+    });
+    cx.read(|cx| {
+        let strings = &cx.global::<Settings>().active.strings;
+        let toasts = handle.read(cx).unwrap().toasts().read(cx);
+        let item = toasts.item_for_test("quit-preservation-held").unwrap();
+        let title = strings.text("errors.workspace.recoveryProtectionTitle");
+        assert_eq!(item.title.as_ref(), title);
         let shown = item.description.as_ref().unwrap();
         for lost in ["errors.save.writeFailed", "errors.settings.refusalNotKept"] {
             assert!(shown.contains(strings.text(lost)), "{lost}");
