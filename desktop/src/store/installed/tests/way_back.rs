@@ -559,6 +559,7 @@ fn every_profile_file_is_read_field_by_field(cx: &mut gpui::TestAppContext) {
             path: book.clone(),
             file: FileId::of(&book).unwrap(),
             sha256: None,
+            content: None,
             options,
             base: None,
         };
