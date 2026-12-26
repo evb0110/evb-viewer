@@ -24,9 +24,10 @@
 //! the start of a short run and immediately overwrites it; `CalculateTextlineOrder` in an RTL
 //! paragraph pulls neutral words at the end of the line into the LTR run).
 //!
-//! EVB departs from Tesseract in one point: Arabic-Indic numbers joined to letters. Tesseract
+//! EVB departs from Tesseract for Arabic-Indic numbers. Beside letters, Tesseract
 //! reverses their digits, or leaves the whole word in page order; here the digits read left to
-//! right and the word right to left, as in the Unicode bidirectional algorithm.
+//! right and the word right to left, as in the Unicode bidirectional algorithm. Like European
+//! digits, a number on its own has no strong direction when choosing paragraph order.
 // The structure of the C/C++ source (indexed loops, do-while conditions) is deliberately preserved.
 #![allow(
     clippy::needless_range_loop,
@@ -267,15 +268,11 @@ fn sym_dir(s: &SymbolResult) -> u8 {
 pub fn word_direction(w: &WordResult) -> StrongDirection {
     let mut rtl = false;
     let mut ltr = false;
-    let mut arabic_number = false;
     for s in &w.symbols {
         let d = sym_dir(s);
         rtl |= d == U_RTL || d == U_RTL_ARABIC;
         ltr |= d == U_LTR;
-        arabic_number |= d == U_ARABIC_NUM;
     }
-    // Digits beside right-to-left letters do not make the word mixed.
-    ltr |= arabic_number && !rtl;
     match (ltr, rtl) {
         (false, true) => StrongDirection::RightToLeft,
         (true, false) => StrongDirection::LeftToRight,
@@ -1533,6 +1530,18 @@ mod tests {
 
     fn seen(text: &str) -> String {
         text.chars().rev().collect()
+    }
+
+    #[test]
+    fn a_standalone_year_does_not_choose_the_paragraph_direction() {
+        let year_word = "عام";
+        for year in ["1011", "١٠١١", "١٩٤٨", "١٢/٣٤"] {
+            let geometric = [year, &seen(year_word)];
+            assert_eq!(read(&geometric), format!("{year_word} {year}"));
+            assert!(!paragraph_is_ltr(&page(&geometric).blocks[0].paragraphs[0]));
+            assert_eq!(read(&["Year", year]), format!("Year {year}"));
+            assert_eq!(read(&[year]), year);
+        }
     }
 
     #[test]
