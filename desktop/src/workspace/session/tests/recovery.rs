@@ -740,6 +740,8 @@ fn a_review_edit_while_the_saved_pdf_reopens_holds_update_restart(cx: &mut TestA
 fn linked_review_paragraphs_reopen_with_both_corrections(cx: &mut TestAppContext) {
     use gpui::EntityInputHandler;
     let root = crate::store::testing::scratch("linked-review-restart");
+    // Make the store resolve a different spelling of the same folder on every OS.
+    std::fs::create_dir(root.join("alias")).unwrap();
     let disk = Disk::open(&root, cx);
     let page = crate::ocr::review::Page {
         number: 1,
@@ -750,7 +752,7 @@ fn linked_review_paragraphs_reopen_with_both_corrections(cx: &mut TestAppContext
         digest: "reading".into(),
     };
     cx.update(|cx| {
-        let seed = disk.seed("Book.pdf", None, cx);
+        let seed = disk.seed("alias/../Book.pdf", None, cx);
         window::open(disk.options.clone(), vec![seed], None, cx);
     });
     disk.settle(cx);
