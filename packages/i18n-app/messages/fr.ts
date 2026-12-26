@@ -2965,6 +2965,7 @@ export default {
         annotation: {
             gone: 'Cette annotation n’est plus disponible.',
             lockedNote: 'Ce commentaire est verrouillé dans le fichier. Il peut être lu ici, mais pas modifié.',
+            lockedReply: 'Ce commentaire a une réponse verrouillée dans le fichier et ne peut donc pas être supprimé.',
             readOnlyLabel:
                 'Le style de bordure de cette zone de texte ne peut pas être modifié ici. Son apparence d’origine est conservée.',
             enterText: 'Saisissez du texte dans cette zone de texte.',

@@ -3034,7 +3034,7 @@ fn unscanned_annotations_survive_edits_save_delete_and_undo() {
             .unwrap();
     let revision = engine::file_revision(&source).unwrap();
     let mut edits = PilotEdit::new(source.clone(), Some(store));
-    let (entities, inventory, _) =
+    let (entities, _, inventory, _) =
         super::kinds::read_inventory(&source, COUNT, 1, &crate::jobs::Stop::default(), 1).unwrap();
     assert!(!inventory.complete);
     assert_eq!(entities.len(), 1);
@@ -3103,7 +3103,7 @@ fn large_book_includes_notes_after_page_two_thousand() {
     let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
     let source = root.join("large.pdf");
     numbered_with_notes(&source, COUNT, None, &[0, COUNT - 1]);
-    let (entities, inventory, _) = super::kinds::read_inventory(
+    let (entities, _, inventory, _) = super::kinds::read_inventory(
         &source,
         COUNT,
         1,

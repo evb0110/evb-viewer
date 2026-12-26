@@ -1363,6 +1363,300 @@ fn deletes_a_note_whose_reply_is_hidden_but_not_a_locked_note() {
 }
 
 #[test]
+fn refuses_deleting_note_or_batch_with_locked_reply() {
+    fn fixture(reply_flags: i64, nested: bool) -> (Document, ObjectId, ObjectId, ObjectId) {
+        let (mut document, page_id) = create_test_document();
+        let other_note_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "F" => 28,
+            "Contents" => Object::string_literal("other unlocked note"),
+            "Rect" => vec![10.into(), 10.into(), 30.into(), 30.into()],
+            "P" => Object::Reference(page_id),
+        });
+        let parent_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "F" => 28,
+            "Contents" => Object::string_literal("parent note"),
+            "Rect" => vec![40.into(), 40.into(), 60.into(), 60.into()],
+            "P" => Object::Reference(page_id),
+        });
+        let mut annots = vec![Object::Reference(other_note_id), Object::Reference(parent_id)];
+        let reply_parent = if nested {
+            let mid_id = document.add_object(dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "Text",
+                "F" => 28,
+                "IRT" => Object::Reference(parent_id),
+                "Contents" => Object::string_literal("unlocked reply"),
+                "P" => Object::Reference(page_id),
+            });
+            annots.push(Object::Reference(mid_id));
+            mid_id
+        } else {
+            parent_id
+        };
+        let locked_reply_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "F" => reply_flags,
+            "IRT" => Object::Reference(reply_parent),
+            "Contents" => Object::string_literal("locked reply"),
+            "P" => Object::Reference(page_id),
+        });
+        annots.push(Object::Reference(locked_reply_id));
+        document
+            .get_dictionary_mut(page_id)
+            .unwrap()
+            .set("Annots", annots);
+        (document, page_id, other_note_id, parent_id)
+    }
+
+    // A hidden review-status reply without lock bits does not mark its parent locked.
+    let (hidden_doc, _, _, hidden_parent) = fixture(30, false);
+    let mut parsed_hidden = Vec::new();
+    let hidden_scan = scan_parsed_annotations(&hidden_doc, "D:20261226000000Z", None, |entry| {
+        parsed_hidden.push(entry);
+        Ok(())
+    })
+    .unwrap();
+    let hidden_note = parsed_hidden
+        .iter()
+        .find_map(|entry| match entry {
+            PdfAnnotationParseEntry::Note(note)
+                if matches!(note.location, PdfAnnotationParseLocation::Indirect { object_number, .. } if object_number == u64::from(hidden_parent.0)) =>
+            {
+                Some(note)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(hidden_note.replies.len(), 1);
+    assert!(hidden_scan.locked_reply_parents.is_empty());
+
+    for (flags, nested) in [(64, false), (128, false), (512, false), (128, true)] {
+        let (mut document, page_id, other_note_id, parent_id) = fixture(flags, nested);
+        let mut parsed = Vec::new();
+        let scan = scan_parsed_annotations(&document, "D:20261226000000Z", None, |entry| {
+            parsed.push(entry);
+            Ok(())
+        })
+        .unwrap();
+        let parent_note = parsed
+            .iter()
+            .find_map(|entry| match entry {
+                PdfAnnotationParseEntry::Note(note)
+                    if matches!(note.location, PdfAnnotationParseLocation::Indirect { object_number, .. } if object_number == u64::from(parent_id.0)) =>
+                {
+                    Some(note)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(!parent_note.replies.is_empty());
+        assert!(
+            scan.locked_reply_parents
+                .contains(&format!("{} {} R", parent_id.0, parent_id.1)),
+            "flags={flags} nested={nested} must report parent in locked_reply_parents: {:?}",
+            scan.locked_reply_parents
+        );
+
+        let expected_count = if nested { 4 } else { 3 };
+        let batch = vec![
+            AnnotationDelete {
+                page_index: 0,
+                object_number: Some(other_note_id.0),
+                generation_number: Some(other_note_id.1),
+                stable_key: None,
+                created_at: None,
+            },
+            AnnotationDelete {
+                page_index: 0,
+                object_number: Some(parent_id.0),
+                generation_number: Some(parent_id.1),
+                stable_key: None,
+                created_at: None,
+            },
+        ];
+        assert!(
+            delete_annotations(&mut document, &batch).is_err(),
+            "flags={flags} nested={nested} must refuse deleting the whole batch"
+        );
+        assert_eq!(
+            get_page_annots(&document, page_id).unwrap().len(),
+            expected_count,
+            "no partial deletion allowed for flags={flags} nested={nested}"
+        );
+
+        let (document, page_id, other_note_id, parent_id) = fixture(flags, nested);
+        let mut incremental = IncrementalDocument::from_document(document, 0, None);
+        let batch = vec![
+            AnnotationDelete {
+                page_index: 0,
+                object_number: Some(other_note_id.0),
+                generation_number: Some(other_note_id.1),
+                stable_key: None,
+                created_at: None,
+            },
+            AnnotationDelete {
+                page_index: 0,
+                object_number: Some(parent_id.0),
+                generation_number: Some(parent_id.1),
+                stable_key: None,
+                created_at: None,
+            },
+        ];
+        assert!(
+            delete_annotations(&mut incremental, &batch).is_err(),
+            "incremental writer must refuse flags={flags} nested={nested}"
+        );
+        assert_eq!(
+            get_page_annots(&incremental, page_id).unwrap().len(),
+            expected_count,
+            "incremental writer must not partially delete for flags={flags} nested={nested}"
+        );
+    }
+}
+
+#[test]
+fn damaged_or_unreadable_locked_reply_keeps_parent_readable_without_v1_reply_field() {
+    fn build_doc(reply_dict: Dictionary) -> (Document, ObjectId, ObjectId) {
+        let (mut document, page_id) = create_test_document();
+        let parent_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "F" => 28,
+            "Contents" => Object::string_literal("unlocked parent"),
+            "Rect" => vec![40.into(), 40.into(), 60.into(), 60.into()],
+            "P" => Object::Reference(page_id),
+        });
+        let mut reply = reply_dict;
+        reply.set("Type", "Annot");
+        reply.set("Subtype", "Text");
+        reply.set("IRT", Object::Reference(parent_id));
+        reply.set("P", Object::Reference(page_id));
+        let reply_id = document.add_object(reply);
+        document
+            .get_dictionary_mut(page_id)
+            .unwrap()
+            .set("Annots", vec![Object::Reference(parent_id), Object::Reference(reply_id)]);
+        (document, page_id, parent_id)
+    }
+
+    // Schema version 1 JSONL replies must not emit a new `readOnly` field that strict v1 readers reject.
+    let (locked_doc, _, locked_parent) = build_doc(dictionary! {
+        "F" => 128,
+        "Contents" => Object::string_literal("locked reply"),
+    });
+    let jsonl = serialize_annotation_parse(&locked_doc, "D:20261226000000Z", 1 << 20).unwrap();
+    let text = String::from_utf8(jsonl).unwrap();
+    for line in text.lines().skip(1) {
+        let chunk: serde_json::Value = serde_json::from_str(line).unwrap();
+        for entry in chunk["entries"].as_array().unwrap() {
+            if let Some(replies) = entry.get("replies").and_then(|v| v.as_array()) {
+                for reply in replies {
+                    assert!(
+                        reply.get("readOnly").is_none(),
+                        "schemaVersion 1 reply must not contain readOnly: {reply}"
+                    );
+                }
+            }
+        }
+    }
+    let mut locked_doc_delete = locked_doc;
+    assert!(delete_annotations(
+        &mut locked_doc_delete,
+        &[AnnotationDelete {
+            page_index: 0,
+            object_number: Some(locked_parent.0),
+            generation_number: Some(locked_parent.1),
+            stable_key: None,
+            created_at: None,
+        }]
+    )
+    .is_err());
+
+    // Unreadable locked reply, non-integer /F, and negative /F must NOT hide the unlocked
+    // parent note as Foreign, while still refusing deletion of the parent.
+    let cases = [
+        (
+            "locked-unreadable-contents",
+            dictionary! {
+                "F" => 128,
+                "Contents" => Object::Integer(42),
+            },
+        ),
+        (
+            "damaged-real-flags",
+            dictionary! {
+                "F" => Object::Real(4.0),
+                "Contents" => Object::string_literal("reply with float /F"),
+            },
+        ),
+        (
+            "negative-flags",
+            dictionary! {
+                "F" => Object::Integer(-1),
+                "Contents" => Object::string_literal("reply with negative /F"),
+            },
+        ),
+    ];
+    for (label, reply_dict) in cases {
+        let (mut doc, page_id, parent_id) = build_doc(reply_dict);
+        let mut entries = Vec::new();
+        let scan = scan_parsed_annotations(&doc, "D:20261226000000Z", None, |entry| {
+            entries.push(entry);
+            Ok(())
+        })
+        .unwrap();
+        let parent_note = entries.iter().find_map(|entry| match entry {
+            PdfAnnotationParseEntry::Note(note)
+                if matches!(note.location, PdfAnnotationParseLocation::Indirect { object_number, .. } if object_number == u64::from(parent_id.0)) =>
+            {
+                Some(note)
+            }
+            _ => None,
+        });
+        assert!(
+            parent_note.is_some(),
+            "{label}: unlocked parent note must remain readable as Note, got {entries:?}"
+        );
+        assert!(
+            !parent_note.unwrap().read_only,
+            "{label}: unlocked parent note must remain editable"
+        );
+        assert!(
+            scan.locked_reply_parents
+                .contains(&format!("{} {} R", parent_id.0, parent_id.1)),
+            "{label}: damaged/unreadable locked reply must record parent in locked_reply_parents: {:?}",
+            scan.locked_reply_parents
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|entry| matches!(entry, PdfAnnotationParseEntry::Foreign(_))),
+            "{label}: unreadable/damaged reply should be emitted as Foreign"
+        );
+        assert!(
+            delete_annotations(
+                &mut doc,
+                &[AnnotationDelete {
+                    page_index: 0,
+                    object_number: Some(parent_id.0),
+                    generation_number: Some(parent_id.1),
+                    stable_key: None,
+                    created_at: None,
+                }]
+            )
+            .is_err(),
+            "{label}: deleting parent with unreadable/damaged locked reply must fail"
+        );
+        assert_eq!(get_page_annots(&doc, page_id).unwrap().len(), 2, "{label}");
+    }
+}
+
+#[test]
 fn deletes_explicit_annotation_ref_from_its_p_page_when_page_hint_is_stale() {
     let (mut document, _first_page_id, last_page_id) = create_sparse_million_page_document();
     let target_id = document.add_object(dictionary! {

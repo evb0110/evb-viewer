@@ -2145,8 +2145,27 @@ impl Viewer {
     }
 
     pub(super) fn cancel_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self
+            .tab
+            .sidebar
+            .as_ref()
+            .is_some_and(|s| s.open && s.panel == Panel::Search)
+        {
+            return;
+        }
         if self.cancel_search_run(cx) {
             return;
+        }
+        let closed = self.tab.sidebar.as_mut().map(|sidebar| {
+            sidebar.open = false;
+            (sidebar.panel, sidebar.text.clone(), sidebar.selected)
+        });
+        self.run_search("", cx);
+        if let Some((panel, query, selected)) = closed {
+            let line = json!({"event": "sidebar", "open": false, "panel": format!("{panel:?}"),
+                "query": query, "selected": selected, "page": self.page});
+            self.record(line);
+            self.search_visibility_changed(cx);
         }
         window.focus(&self.focus, cx);
         cx.notify();

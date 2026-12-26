@@ -1062,6 +1062,12 @@ impl Field {
         }
     }
 
+    fn cancel_search(&mut self, _: &CancelSearch, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.cancel_composition(window, cx) {
+            cx.propagate();
+        }
+    }
+
     fn selection(&self) -> Range<usize> {
         self.anchor.min(self.head)..self.anchor.max(self.head)
     }
@@ -2374,6 +2380,7 @@ impl Render for Field {
             .on_action(cx.listener(Self::cancel_page))
             .on_action(cx.listener(Self::cancel_zoom))
             .on_action(cx.listener(Self::cancel_password))
+            .on_action(cx.listener(Self::cancel_search))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))

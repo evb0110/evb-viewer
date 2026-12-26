@@ -2538,6 +2538,19 @@ impl Viewer {
         if !state.enabled || state.target != target {
             return;
         }
+        if action == DeleteAnnotation
+            && self.editor.composing()
+            && let Some((_, edits)) = self.edit_snapshot()
+            && self
+                .editor
+                .selected
+                .iter()
+                .any(|id| edits.has_locked_reply_id(id))
+        {
+            self.editor.feedback_key("errors.annotation.lockedReply");
+            cx.notify();
+            return;
+        }
         if (self.editor.composing() && action.finishes_note())
             || (self.editor.image.is_some() && action.applies_picture())
         {

@@ -447,6 +447,14 @@ impl Viewer {
             self.finish_note(super::FinishNote::DeleteComment, window, cx);
             return;
         }
+        if self
+            .edit_snapshot()
+            .is_some_and(|(_, edits)| edits.has_locked_reply(draft.note.annotation()))
+        {
+            self.editor.feedback_key("errors.annotation.lockedReply");
+            cx.notify();
+            return;
+        }
         let id = draft.note.id().to_owned();
         self.cancel_note(window, cx);
         self.editor.select(Some(id));
@@ -2626,6 +2634,178 @@ mod tests {
             "second Undo must revert the text edit"
         );
 
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn delete_open_note_with_locked_reply_keeps_draft_and_explains(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("note-locked-reply", cx);
+        let note_id = cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let mut edits = viewer.document.as_ref().unwrap().edits.clone().unwrap();
+                let parent = crate::history::annotations::Entity {
+                    kind: Kind::Note,
+                    identity: crate::history::annotations::Identity {
+                        id: "note-locked-reply".into(),
+                        pdf_ref: Some("11R0".into()),
+                    },
+                    page_index: 0,
+                    revision: 0,
+                    persisted_revision: 0,
+                    deleted: false,
+                    author: None,
+                    materialized: true,
+                    image_data: None,
+                    fields: serde_json::json!({
+                        "contents": "Parent note",
+                        "position": {"left": 0.2, "top": 0.2, "width": 0.05, "height": 0.05},
+                        "color": "#f59e0b",
+                        "replies": [{
+                            "objectNumber": 12,
+                            "generationNumber": 0,
+                            "contents": "Locked reviewer reply",
+                            "author": "Reviewer",
+                            "createdAt": null,
+                            "modifiedAt": null
+                        }]
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                };
+                let id = parent.identity.id.clone();
+                edits.import(vec![parent], "rev-1").unwrap();
+                edits
+                    .set_locked_reply_refs(std::collections::BTreeSet::from(["11 0 R".to_owned()]));
+                let entity = edits.get(&id).unwrap().clone();
+                viewer.commit_edits(edits, cx);
+                viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+                id
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_input(" edited");
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.delete_open_note(window, cx);
+                let draft = viewer
+                    .editor
+                    .draft
+                    .as_ref()
+                    .expect("refused delete must keep the open note draft intact");
+                assert!(
+                    draft.field.read(cx).text().contains("edited"),
+                    "refused delete must preserve unsaved edits in the note draft"
+                );
+                assert_eq!(
+                    viewer
+                        .editor
+                        .feedback_state()
+                        .map(crate::shell::catalog::NoticeText::key),
+                    Some("errors.annotation.lockedReply")
+                );
+                let edits = viewer.edit_snapshot().unwrap().1;
+                assert!(edits.get(&note_id).is_some());
+            });
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn delete_annotation_action_while_composing_note_with_locked_reply_keeps_open_draft(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("note-locked-reply-action", cx);
+        let note_id = cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let mut edits = viewer.document.as_ref().unwrap().edits.clone().unwrap();
+                let parent = crate::history::annotations::Entity {
+                    kind: Kind::Note,
+                    identity: crate::history::annotations::Identity {
+                        id: "note-locked-reply-action".into(),
+                        pdf_ref: Some("11 0 R".into()),
+                    },
+                    page_index: 0,
+                    revision: 0,
+                    persisted_revision: 0,
+                    deleted: false,
+                    author: None,
+                    materialized: true,
+                    image_data: None,
+                    fields: serde_json::json!({
+                        "contents": "Parent note",
+                        "position": {"left": 0.2, "top": 0.2, "width": 0.05, "height": 0.05},
+                        "color": "#f59e0b",
+                        "replies": [{
+                            "objectNumber": 12,
+                            "generationNumber": 0,
+                            "contents": "Locked reviewer reply",
+                            "author": "Reviewer",
+                            "createdAt": null,
+                            "modifiedAt": null
+                        }]
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                };
+                let id = parent.identity.id.clone();
+                edits.import(vec![parent], "rev-1").unwrap();
+                edits
+                    .set_locked_reply_refs(std::collections::BTreeSet::from(["11 0 R".to_owned()]));
+                let entity = edits.get(&id).unwrap().clone();
+                viewer.commit_edits(edits, cx);
+                viewer.editor.select(Some(id.clone()));
+                viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+                id
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_input(" unsaved draft");
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|d| d.id);
+                viewer.dispatch(
+                    crate::shell::commands::Action::DeleteAnnotation,
+                    crate::shell::commands::Origin::Menu,
+                    target,
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            let draft = viewer.editor.draft.as_ref().expect(
+                "Action::DeleteAnnotation must keep open draft when locked reply refuses delete",
+            );
+            assert!(
+                draft.field.read(cx).text().contains("unsaved draft"),
+                "unsaved draft text must stay open and editable"
+            );
+            let edits = viewer.edit_snapshot().unwrap().1;
+            let entity = edits.get(&note_id).expect("parent note must remain");
+            assert_eq!(
+                entity.fields.get("contents").and_then(|v| v.as_str()),
+                Some("Parent note"),
+                "refused Action::DeleteAnnotation must not commit the half-typed draft"
+            );
+            assert_eq!(
+                viewer
+                    .editor
+                    .feedback_state()
+                    .map(crate::shell::catalog::NoticeText::key),
+                Some("errors.annotation.lockedReply")
+            );
+        });
         let _ = fs::remove_dir_all(dir);
     }
 }

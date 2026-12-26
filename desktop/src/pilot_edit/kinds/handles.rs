@@ -27,7 +27,8 @@ pub(crate) struct Frame {
 
 impl Frame {
     pub fn of(entity: &Entity, page: PageBox) -> Option<Self> {
-        let (_, w, h) = crate::layout::page_transform(page.view_box, 1., 1., page.rotation);
+        let (_, w, h) =
+            crate::layout::page_transform(page.view_box, page.user_unit, 1., page.rotation);
         Some(Self {
             kind: entity.kind,
             rect: bounds(entity)?,
@@ -84,13 +85,32 @@ impl Frame {
     pub fn resize(self, [x, y]: Handle, delta: (f64, f64), lock: bool) -> Rect {
         let r = self.rect;
         let [dx, dy] = self.rotate([delta.0, delta.1], -self.rotation);
-        let width = (r.width + x * dx).max(0.01);
-        let height = (r.height + y * dy).max(0.01);
-        if lock && x != 0. && y != 0. {
-            let factor = self
-                .projection(width, height)
-                .max(0.01 / r.width)
-                .max(0.01 / r.height);
+        let floor = |span: f64| {
+            if span.is_finite() && span > 0. {
+                (1. / span).min(0.01)
+            } else {
+                0.01
+            }
+        };
+        let side_min = |side: f64, axis: f64, f: f64| {
+            if side > 0. && side < f {
+                if axis == 0. {
+                    side
+                } else {
+                    (f * 0.01).min(side * 0.5).max(1e-9)
+                }
+            } else {
+                f
+            }
+        };
+        let min_width = side_min(r.width, x, floor(self.w));
+        let min_height = side_min(r.height, y, floor(self.h));
+        let width = (r.width + x * dx).max(min_width);
+        let height = (r.height + y * dy).max(min_height);
+        if lock && x != 0. && y != 0. && r.width > 0. && r.height > 0. {
+            let min_x = min_width / r.width;
+            let min_y = min_height / r.height;
+            let factor = self.projection(width, height).max(min_x).max(min_y);
             return self.anchored([x, y], r.width * factor, r.height * factor);
         }
         self.anchored([x, y], width, height)
@@ -278,5 +298,196 @@ mod tests {
                 assert!((Frame { rect, ..frame }).visible().valid());
             }
         }
+    }
+
+    #[test]
+    fn thin_picture_under_one_percent_resizes_without_jumping_or_blowing_up() {
+        let frame = Frame {
+            kind: Kind::PlacedImage,
+            w: 600.,
+            h: 800.,
+            rotation: 0.,
+            rect: Rect {
+                left: 0.2,
+                top: 0.4,
+                width: 0.2,
+                height: 0.004,
+            },
+        };
+        // Side drag widens the thin picture without snapping height up to 1%.
+        let wider = frame.resize([1., 0.], (0.04, 0.), false);
+        assert!((wider.width - 0.24).abs() < 1e-9, "{wider:?}");
+        assert!((wider.height - 0.004).abs() < 1e-9, "{wider:?}");
+
+        // Corner drag with Shift grows proportionally instead of blowing width up to 2.5x.
+        let grown = frame.resize([1., 1.], (0.04, 0.0008), true);
+        assert!((grown.width - 0.24).abs() < 1e-6, "{grown:?}");
+        assert!((grown.height - 0.0048).abs() < 1e-6, "{grown:?}");
+
+        // Corner drag with Shift inward shrinks proportionally while staying valid.
+        let shrunk = frame.resize([1., 1.], (-0.08, -0.0016), true);
+        assert!((shrunk.width - 0.12).abs() < 1e-6, "{shrunk:?}");
+        assert!((shrunk.height - 0.0024).abs() < 1e-6, "{shrunk:?}");
+        assert!(shrunk.valid());
+
+        // A 90-degree rotated thin picture also keeps its thin side on side drag.
+        let rotated = Frame {
+            rotation: 90.,
+            ..frame
+        };
+        let rotated_wider = rotated.resize([1., 0.], (0., 0.03), false);
+        assert!(
+            (rotated_wider.width - 0.24).abs() < 1e-9,
+            "{rotated_wider:?}"
+        );
+        assert!(
+            (rotated_wider.height - 0.004).abs() < 1e-9,
+            "{rotated_wider:?}"
+        );
+
+        // Even an ultra-thin strip under 1 pt keeps its thickness on side drag.
+        let hairline = Frame {
+            rect: Rect {
+                height: 0.0005,
+                ..frame.rect
+            },
+            ..frame
+        };
+        let hairline_wider = hairline.resize([1., 0.], (0.02, 0.), false);
+        assert!((hairline_wider.height - 0.0005).abs() < 1e-9);
+        assert!(hairline_wider.valid());
+    }
+
+    #[test]
+    fn zero_negative_hairline_and_user_unit_resize_safely() {
+        // 0-height horizontal Kind::Shape must not freeze on resize.
+        let horiz_line = Frame {
+            kind: Kind::Shape,
+            w: 600.,
+            h: 800.,
+            rotation: 0.,
+            rect: Rect {
+                left: 0.2,
+                top: 0.5,
+                width: 0.2,
+                height: 0.0,
+            },
+        };
+        let dragged_h = horiz_line.resize([1., 0.], (0.05, 0.), false);
+        assert!(
+            dragged_h.width > 0.24 && dragged_h.height > 0. && dragged_h.valid(),
+            "0-height shape must not freeze: {dragged_h:?}"
+        );
+
+        // 0-width vertical Kind::Shape must not freeze on resize.
+        let vert_line = Frame {
+            kind: Kind::Shape,
+            w: 600.,
+            h: 800.,
+            rotation: 0.,
+            rect: Rect {
+                left: 0.5,
+                top: 0.2,
+                width: 0.0,
+                height: 0.2,
+            },
+        };
+        let dragged_v = vert_line.resize([0., 1.], (0., 0.05), false);
+        assert!(
+            dragged_v.height > 0.24 && dragged_v.width > 0. && dragged_v.valid(),
+            "0-width shape must not freeze: {dragged_v:?}"
+        );
+
+        // Negative side on TextBox must never survive resize.
+        let bad_box = Frame {
+            kind: Kind::TextBox,
+            w: 600.,
+            h: 800.,
+            rotation: 0.,
+            rect: Rect {
+                left: 0.2,
+                top: 0.2,
+                width: -0.05,
+                height: 0.04,
+            },
+        };
+        let fixed_box = bad_box.resize([1., 0.], (0., 0.), false);
+        assert!(
+            fixed_box.width > 0. && fixed_box.height > 0.,
+            "negative TextBox size must be clamped positive: {fixed_box:?}"
+        );
+
+        // Shift-shrinking a < 1 pt hairline must shrink proportionally instead of clamping at 1.0x.
+        let hairline = Frame {
+            kind: Kind::PlacedImage,
+            w: 600.,
+            h: 800.,
+            rotation: 0.,
+            rect: Rect {
+                left: 0.2,
+                top: 0.4,
+                width: 0.2,
+                height: 0.0005,
+            },
+        };
+        let shrunk_hairline = hairline.resize([1., 1.], (-0.1, -0.00025), true);
+        assert!(
+            shrunk_hairline.width < 0.15
+                && shrunk_hairline.height < 0.0004
+                && shrunk_hairline.height > 0.,
+            "Shift-shrinking < 1 pt hairline must shrink proportionally: {shrunk_hairline:?}"
+        );
+
+        // Growing past 0.01 and shrinking back must have no 0.01 cliff / ratchet.
+        let thin = Frame {
+            kind: Kind::PlacedImage,
+            w: 600.,
+            h: 800.,
+            rotation: 0.,
+            rect: Rect {
+                left: 0.2,
+                top: 0.4,
+                width: 0.2,
+                height: 0.004,
+            },
+        };
+        let grown = thin.resize([0., 1.], (0., 0.011), false);
+        assert!((grown.height - 0.015).abs() < 1e-9);
+        let shrunk_back = (Frame {
+            rect: grown,
+            ..thin
+        })
+        .resize([0., 1.], (0., -0.011), false);
+        assert!(
+            (shrunk_back.height - 0.004).abs() < 1e-6,
+            "shrinking back from > 0.01 must not hit a 0.01 cliff: {shrunk_back:?}"
+        );
+
+        // Frame::of must respect page.user_unit when computing the 1 pt minimum span.
+        let page = PageBox {
+            view_box: [0., 0., 400., 400.],
+            rotation: 0,
+            user_unit: 2.0,
+        };
+        let entity = crate::pilot_edit::kinds::from_parse(&json!({
+            "kind": "stamp",
+            "pageIndex": 0,
+            "objectNumber": 10,
+            "generationNumber": 0,
+            "name": "thin-user-unit",
+            "author": null,
+            "createdAt": null,
+            "modifiedAt": null,
+            "rect": { "left": 0.2, "top": 0.4, "width": 0.2, "height": 0.004 },
+            "rotation": 0,
+            "image": { "objectNumber": 11, "generationNumber": 0, "byteLength": 1, "sha256": "aa" }
+        }))
+        .unwrap();
+        let uu_frame = Frame::of(&entity, page).unwrap();
+        let min_rect = uu_frame.resize([0., 1.], (0., -0.01), false);
+        assert!(
+            (min_rect.height - (1. / 800.)).abs() < 1e-6,
+            "1 pt floor on 400x400 userUnit=2 page must be 1/800, got: {min_rect:?}"
+        );
     }
 }

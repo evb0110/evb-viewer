@@ -1658,6 +1658,238 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn escape_in_search_closes_panel_and_clears_highlights(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("search-esc-close", cx);
+        let _requests = cx.update(|window, cx| {
+            window.activate_window();
+            let shared = view.read(cx).shared().unwrap().clone();
+            let revision = view.read(cx).document.as_ref().unwrap().revision.clone();
+            let requests = shared.update(cx, |doc, _| doc.search.observe_requests(&revision));
+            view.update(cx, |viewer, cx| viewer.focus_search(window, cx));
+            requests
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Row");
+        cx.simulate_keystrokes("enter");
+        three_matches(&view, cx, false);
+        assert_eq!(state(&view, cx), ("Row".into(), Some(0), 3));
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(
+            state(&view, cx),
+            (String::new(), None, 0),
+            "Escape in Search must clear query and active highlights"
+        );
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            assert!(
+                !viewer.search_visible(),
+                "Escape in Search must close the Search sidebar"
+            );
+            assert!(
+                viewer.focus.is_focused(window),
+                "Escape in Search must return keyboard focus to the document"
+            );
+        });
+
+        // Reopening Search with Cmd/Ctrl+F keeps the previous typed query selected,
+        // and pressing Enter re-runs the search.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.focus_search(window, cx));
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let sidebar = view.read(cx).tab.sidebar.as_ref().expect("sidebar open");
+            assert!(sidebar.open && sidebar.panel == super::super::tab::Panel::Search);
+            assert_eq!(
+                sidebar.text, "Row",
+                "Escape must keep sidebar.text for Cmd/Ctrl+F recall"
+            );
+            assert_eq!(
+                sidebar.query.as_ref().unwrap().read(cx).text(),
+                "Row",
+                "Escape must keep the query field text for Cmd/Ctrl+F recall"
+            );
+        });
+        cx.simulate_keystrokes("enter");
+        three_matches(&view, cx, false);
+        assert_eq!(state(&view, cx), ("Row".into(), Some(0), 3));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn escape_during_ime_composition_in_search_cancels_preedit_only(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler;
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("search-esc-ime", cx);
+        let _requests = cx.update(|window, cx| {
+            window.activate_window();
+            let shared = view.read(cx).shared().unwrap().clone();
+            let revision = view.read(cx).document.as_ref().unwrap().revision.clone();
+            let requests = shared.update(cx, |doc, _| doc.search.observe_requests(&revision));
+            view.update(cx, |viewer, cx| viewer.focus_search(window, cx));
+            requests
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Row");
+        cx.simulate_keystrokes("enter");
+        three_matches(&view, cx, false);
+        assert_eq!(state(&view, cx), ("Row".into(), Some(0), 3));
+
+        // Begin an IME composition in the Search field.
+        cx.update(|window, cx| {
+            let query = view
+                .read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .and_then(|s| s.query.clone())
+                .expect("search query field");
+            query.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(None, "語", None, window, cx);
+                assert!(field.is_composing());
+            });
+        });
+        cx.run_until_parked();
+
+        // Escape cancels only the IME preedit; Search stays open with "Row" and its 3 matches.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(state(&view, cx), ("Row".into(), Some(0), 3));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(
+                viewer.search_visible(),
+                "Escape during IME composition must keep Search open"
+            );
+            let query = viewer
+                .tab
+                .sidebar
+                .as_ref()
+                .and_then(|s| s.query.as_ref())
+                .unwrap();
+            assert!(!query.read(cx).is_composing());
+            assert_eq!(query.read(cx).text(), "Row");
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn escape_in_annotations_panel_does_not_clear_active_search(cx: &mut gpui::TestAppContext) {
+        use super::super::tab::Panel;
+        use crate::history::annotations::Kind;
+        use gpui::{EntityInputHandler, Focusable};
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("search-esc-annot", cx);
+        let _requests = cx.update(|window, cx| {
+            window.activate_window();
+            let shared = view.read(cx).shared().unwrap().clone();
+            let revision = view.read(cx).document.as_ref().unwrap().revision.clone();
+            let requests = shared.update(cx, |doc, _| doc.search.observe_requests(&revision));
+            view.update(cx, |viewer, cx| viewer.focus_search(window, cx));
+            requests
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Row");
+        cx.simulate_keystrokes("enter");
+        three_matches(&view, cx, false);
+        assert_eq!(state(&view, cx), ("Row".into(), Some(0), 3));
+
+        // Create and select a rectangle, switch to Panel::Annotations, and focus its
+        // inline strokeWidth NumberField.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let rect = edits
+                    .create(
+                        Kind::Shape,
+                        0,
+                        serde_json::json!({
+                            "tool": "rectangle",
+                            "rect": {"left": 0.1, "top": 0.1, "width": 0.2, "height": 0.12},
+                            "strokeColor": "#ef4444",
+                            "strokeWidth": 2.0,
+                            "opacity": 1.0,
+                        }),
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                viewer.editor.select(Some(rect));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let num_field = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let controls = viewer
+                    .style_controls(cx)
+                    .expect("selected shape exposes style controls");
+                let (stepper, current, _) = controls
+                    .steppers
+                    .iter()
+                    .copied()
+                    .find(|(s, _, _)| s.field == "strokeWidth")
+                    .expect("strokeWidth stepper in Annotations panel");
+                let num = viewer.style_number_field(stepper, current, window, cx);
+                let field = num.read(cx).field().clone();
+                window.focus(&field.focus_handle(cx), cx);
+                field
+            })
+        });
+        cx.run_until_parked();
+
+        // 1. Escape during IME composition in an Annotations NumberField cancels preedit
+        // without stealing focus from the field or clearing active Search matches.
+        cx.update(|window, cx| {
+            num_field.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(None, "５", None, window, cx);
+                assert!(field.is_composing());
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(
+            state(&view, cx),
+            ("Row".into(), Some(0), 3),
+            "Escape during IME in Annotations NumberField must not clear active Search"
+        );
+        cx.update(|window, cx| {
+            assert!(!num_field.read(cx).is_composing());
+            assert!(
+                num_field.focus_handle(cx).is_focused(window),
+                "Escape during IME in Annotations NumberField must not defer focus away"
+            );
+        });
+
+        // 2. Ordinary Escape in the Annotations NumberField reverts without clearing Search.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(
+            state(&view, cx),
+            ("Row".into(), Some(0), 3),
+            "Escape in Annotations NumberField must not clear active Search"
+        );
+
+        // 3. Even if CancelSearch reaches Viewer::cancel_search while Panel::Annotations is open,
+        // active Search matches and the Annotations panel stay intact.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.cancel_search(window, cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            state(&view, cx),
+            ("Row".into(), Some(0), 3),
+            "CancelSearch outside Panel::Search must not clear active Search matches"
+        );
+        cx.read(|cx| {
+            let sidebar = view.read(cx).tab.sidebar.as_ref().expect("sidebar open");
+            assert!(sidebar.open && sidebar.panel == Panel::Annotations);
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
     fn search_lives_in_its_own_sidebar_tab_and_focus_search_selects_it(
         cx: &mut gpui::TestAppContext,
     ) {
