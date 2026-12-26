@@ -198,7 +198,7 @@ fn read_word<'a>(ops: &'a [ContentOperation], pos: usize) -> Result<ParsedWord<'
     })
 }
 
-// Each BMP word starts with Tf Tz. LTR has one show, RTL one per
+// Each BMP word starts with Tf Tz. RTL and Arabic-Indic numbers use one show per
 // character, with font-size steps around the shows. Invert word_operations
 // to reuse the exact frame, including the original skew and horizontal scale.
 fn replace_word(

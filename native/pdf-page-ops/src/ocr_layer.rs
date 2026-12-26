@@ -3554,8 +3554,40 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
     }
 
     #[test]
+    fn an_arabic_page_number_keeps_its_parentheses_when_reopened() {
+        let layer = serde_json::json!({
+            "rasterWidthPx": 612, "rasterHeightPx": 792,
+            "blocks": [{"lines": [{
+                "bbox": [20, 80, 200, 100], "direction": "rtl",
+                "words": [
+                    {"text": "رقم", "bbox": [120, 80, 200, 100], "direction": "rtl", "spaceAfter": true},
+                    {"text": "(١٠)", "bbox": [20, 80, 100, 100], "direction": "ltr", "spaceAfter": false}
+                ],
+            }]}],
+        });
+        let saved = write_layers(
+            &blank_target_pdf(1),
+            &[(1, serde_json::to_vec(&layer).unwrap())],
+        );
+        let data = crate::pdf_source::viewer::read_viewer_data(
+            saved.as_slice(),
+            saved.len() as u64,
+            br#"{"kind":"text","pageNumber":1,"options":{}}"#,
+        )
+        .unwrap();
+        let response: serde_json::Value = serde_json::from_slice(&data).unwrap();
+        let text: String = response["content"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["str"].as_str())
+            .collect();
+        assert_eq!(text, "رقم (١٠)");
+    }
+
+    #[test]
     fn corrects_ocr_words_in_place_without_changing_other_pages() {
-        for (before, after) in [("Misred", "Misread"), ("ܟܕ", "ܕܝܢ")] {
+        for (before, after) in [("Misred", "Misread"), ("ܟܕ", "ܕܝܢ"), ("(١٠)", "(١١)")] {
             let base = write_layers(
                 &blank_target_pdf(2),
                 &[(1, word_layer(before)), (2, word_layer(before))],
