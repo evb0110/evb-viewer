@@ -2679,6 +2679,8 @@ export default {
             diskFull: 'De schijf is vol. Maak ruimte vrij of gebruik ‘Opslaan als’ op een andere schijf.',
             appDiskFull:
                 'De schijf met de eigen gegevens van de app is vol. De app kan uw wijzigingen daarom niet opslaan of beschermen. Houd het document open, maak ruimte vrij op de schijf met deze map en probeer het opnieuw: {path}',
+            otherUnknown:
+                'Niet opgeslagen: een andere, nog niet voltooide opslagactie kan niet worden herkend en kan dit bestand nog wijzigen. Uw wijzigingen staan nog open. Probeer het opnieuw, start de app opnieuw of sla een kopie op onder een nieuwe naam in een map naar keuze. Blijft dit zo, controleer dan uw toegangsrechten voor deze map: {path}',
             temporaryDiskFull:
                 'De schijf met de tijdelijke bestanden van de app is vol, dus het opslaan kon niet worden voltooid. Uw bestand is ongewijzigd en uw wijzigingen staan nog open. Maak ruimte vrij op de schijf met deze map en sla opnieuw op: {path}',
             writeFailed:

@@ -2666,6 +2666,8 @@ export default {
             diskFull: 'El disco está lleno. Libera espacio o usa «Guardar como» en otro disco.',
             appDiskFull:
                 'El disco con los datos de la aplicación está lleno, así que no se pueden guardar ni proteger tus cambios. Deja abierto el documento, libera espacio en el disco donde está esta carpeta y vuelve a intentarlo: {path}',
+            otherUnknown:
+                'No se ha guardado: hay otro guardado sin terminar que no se puede identificar y que aún podría cambiar este archivo. Tus cambios siguen abiertos. Inténtalo de nuevo, reinicia la aplicación o guarda una copia con un nombre nuevo en la carpeta que elijas. Si esto no cambia, comprueba tus permisos de acceso a esta carpeta: {path}',
             temporaryDiskFull:
                 'El disco con los archivos temporales de la aplicación está lleno, así que no se pudo terminar de guardar. Tu archivo no ha cambiado y tus cambios siguen abiertos. Libera espacio en el disco donde está esta carpeta y vuelve a guardar: {path}',
             writeFailed:

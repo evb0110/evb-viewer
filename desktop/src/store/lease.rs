@@ -3,9 +3,9 @@
 //! A destination lock serializes check-and-replace sequences on one file across documents and windows, as
 //! `withOriginalPathMutationLock` does. When its holder waits for a drive that stopped to answer, and the app
 //! has gone on without it, the lock is refused: what that holder asked of the drive can still happen. The same
-//! holds for a process that has ended for its user, but not for the system (`claims`). A read lease pins a revision file for a reader outside the store (a
-//! view session, a print job, a transfer) until it is released: a change that stops naming the file retires
-//! it only once no lease holds it.
+//! holds for another process, also for one that has ended for its user but not for the system (`claims`).
+//! A read lease pins a revision file for a reader outside the store (a view session, a print job, a transfer)
+//! until it is released: a change that stops naming the file retires it only once no lease holds it.
 
 use super::{claims, place::Place, reach};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -88,6 +88,8 @@ pub fn lock_destinations<'a>(
     destinations: impl IntoIterator<Item = &'a Path>,
 ) -> io::Result<DestinationLock> {
     reach::still_wanted()?;
+    let destinations: Vec<_> = destinations.into_iter().collect();
+    let is_new = destinations.iter().all(|file| is_new(file));
     let mut lock = DestinationLock {
         holder: Arc::new(reach::waiter()),
         claim: None,
@@ -96,18 +98,39 @@ pub fn lock_destinations<'a>(
     for place in &places {
         hold(place, &lock.holder)?;
     }
-    if claims::is_left(&places) {
-        return Err(still_waits());
-    }
-    lock.claim = claims::take(&places)?;
+    lock.claim = claims::take(&places, is_new)?;
     Ok(lock)
 }
 
-fn still_waits() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::TimedOut,
-        "an earlier step on this file still waits for its drive",
-    )
+/// Names that this process made up. No other one can have claimed them.
+static NEW_NAMES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// `name` in `folder` with an ending that nobody can have used, so a step that an earlier Save left behind
+/// cannot hit it. The way to save while nobody can tell which files those are (`claims`).
+pub(crate) fn new_name(folder: &Path, name: &str) -> io::Result<PathBuf> {
+    let suffix = format!(" ({})", super::fsio::random_hex(8));
+    let name = super::publication::name_with_suffix(name, &suffix)?;
+    let mut names = NEW_NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+    names.insert(name.clone());
+    Ok(folder.join(name))
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    /// As in another start, which did not make `file` up.
+    pub(crate) fn forget(file: &Path) {
+        let name = file.file_name().unwrap().to_str().unwrap();
+        let mut names = NEW_NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(names.remove(name));
+    }
+}
+
+fn is_new(file: &Path) -> bool {
+    let names = NEW_NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+    let name = file.file_name().and_then(|name| name.to_str());
+    name.is_some_and(|name| names.contains(name))
 }
 
 fn hold(place: &Place, holder: &Arc<reach::Waiter>) -> io::Result<()> {
@@ -118,7 +141,7 @@ fn hold(place: &Place, holder: &Arc<reach::Waiter>) -> io::Result<()> {
     {
         let left = reach::patience().saturating_sub(since.elapsed());
         if other.holder.is_left() || left.is_zero() {
-            return Err(still_waits());
+            return Err(claims::still_waits());
         }
         // Nothing tells when a holder is left behind.
         held = locks()
@@ -134,13 +157,19 @@ fn hold(place: &Place, holder: &Arc<reach::Waiter>) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether a step that stayed behind, here or in the process before, can still change the file at `destination`.
-pub fn is_left_locked(destination: &Path) -> bool {
+/// Fails while a step that stayed behind here, or one of another process, can still change the file at
+/// `destination`, and while nobody can tell.
+pub fn is_free(destination: &Path) -> io::Result<()> {
     let place = Place::of(destination);
-    held()
-        .iter()
-        .any(|held| held.holder.is_left() && held.place.may_be(&place))
-        || claims::is_left(std::slice::from_ref(&place))
+    if (held().iter()).any(|held| held.holder.is_left() && held.place.may_be(&place)) {
+        return Err(claims::still_waits());
+    }
+    claims::look(std::slice::from_ref(&place), is_new(destination))
+}
+
+#[cfg(test)]
+pub fn is_left_locked(destination: &Path) -> bool {
+    is_free(destination).is_err()
 }
 
 #[derive(Default)]

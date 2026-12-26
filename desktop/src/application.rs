@@ -765,7 +765,7 @@ pub fn run(
     let mut chosen = installed_profile.map(crate::store::installed::Chosen::find);
     // Before the first step on a file of the user, which is one of the takeover below.
     if let Some(Ok(chosen)) = &chosen {
-        crate::store::claims::begin(chosen.namespace());
+        crate::store::claims::begin(chosen.state());
     }
     let (next_import, next_exports) = match (installed_profile, &mut chosen) {
         (Some(profile), Some(Ok(chosen))) if takes_over_next => {

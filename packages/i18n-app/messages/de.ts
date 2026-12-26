@@ -2705,6 +2705,8 @@ export default {
                 'Der Datenträger ist voll. Geben Sie Speicherplatz frei oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
             appDiskFull:
                 'Der Datenträger mit den eigenen Daten der App ist voll. Die App kann Ihre Änderungen daher weder speichern noch schützen. Lassen Sie das Dokument geöffnet, geben Sie auf dem Datenträger mit diesem Ordner Speicherplatz frei und versuchen Sie es erneut: {path}',
+            otherUnknown:
+                'Nicht gespeichert: Ein anderer, noch nicht beendeter Speichervorgang lässt sich nicht zuordnen und könnte diese Datei noch ändern. Ihre Änderungen sind weiterhin geöffnet. Versuchen Sie es erneut, starten Sie die App neu oder speichern Sie eine Kopie unter neuem Namen in einem Ordner Ihrer Wahl. Bleibt es dabei, prüfen Sie Ihre Zugriffsrechte auf diesen Ordner: {path}',
             temporaryDiskFull:
                 'Der Datenträger mit den temporären Dateien der App ist voll, daher konnte das Speichern nicht abgeschlossen werden. Ihre Datei ist unverändert und Ihre Änderungen sind weiterhin geöffnet. Geben Sie auf dem Datenträger mit diesem Ordner Speicherplatz frei und speichern Sie erneut: {path}',
             writeFailed:

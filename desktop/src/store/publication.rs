@@ -316,10 +316,18 @@ pub(super) fn may_have_left(destination: &str, temp: Option<&str>) -> bool {
     };
     let folder = folder.to_owned();
     let temp = temp.filter(|temp| is_place(temp)).map(PathBuf::from);
-    let mut asked = vec![folder.clone()];
-    asked.extend(temp.clone());
-    // A drive that does not answer says nothing either.
-    reach::work(&asked, move || holds_left(&folder, temp.as_deref())).unwrap_or(true)
+    if reach::is_known_silent(Path::new(destination)) || reach::is_known_silent(&folder) {
+        return true;
+    }
+    // A plain limit. The folder can answer from memory for ever while its list never comes.
+    let asked = folder.clone();
+    let left = reach::within(&asked, reach::BRIEF, move || {
+        holds_left(&folder, temp.as_deref())
+    });
+    left.unwrap_or_else(|| {
+        reach::give_up(&asked);
+        true
+    })
 }
 
 fn holds_left(folder: &Path, temp: Option<&Path>) -> bool {

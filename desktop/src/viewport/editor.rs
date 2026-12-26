@@ -1942,6 +1942,61 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Save As into a folder that the reader picks, under a name that no other Save can still change
+    /// (`lease::new_name`).
+    pub(super) fn save_new_copy(&mut self, cx: &mut Context<Self>) {
+        if self.editor.busy() {
+            return;
+        }
+        let Some(shared) = self.shared().cloned() else {
+            return;
+        };
+        let name = {
+            let shared = shared.read(cx);
+            shared.save_as_name().or_else(|| {
+                let name = shared.destination().file_name()?.to_string_lossy();
+                Some(name.into_owned())
+            })
+        };
+        let name = name.unwrap_or_else(|| "document.pdf".into());
+        let folder = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        self.editor.busy = Some(BusyKind::Picker);
+        self.sync_loading_delays(cx);
+        cx.spawn(async move |this, cx| {
+            let folder = match folder.await {
+                Ok(Ok(chosen)) => Ok(chosen.and_then(|mut folders| folders.pop())),
+                Ok(Err(error)) => Err(Error::new("dialog", error)),
+                Err(error) => Err(Error::new("dialog", error)),
+            };
+            let _ = this.update(cx, |viewer, cx| {
+                viewer.editor.busy = None;
+                viewer.sync_loading_delays(cx);
+                cx.notify();
+                if viewer.shared() != Some(&shared) {
+                    return;
+                }
+                let path = folder.and_then(|folder| {
+                    let path = folder.map(|folder| crate::store::lease::new_name(&folder, &name));
+                    Ok(path.transpose()?)
+                });
+                match path {
+                    // Nothing is there, and what appears there is not replaced.
+                    Ok(Some(path)) => viewer.publish(FailedSave::SaveAs { path, fact: None }, cx),
+                    // The refusal stays, with its way out.
+                    Ok(None) => {}
+                    Err(error) => viewer.save_refused_intent(error, FailedSave::Save, cx),
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Saves on a worker through the shared document: the edits are frozen here, and the Save settles
     /// against the history as it is when it ends. Every view of the document then reopens the bytes that
     /// hold the edits, at the place it shows.

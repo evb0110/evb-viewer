@@ -3865,10 +3865,14 @@ fn publish(
         .or_else(|| document.state().destination.map(PathBuf::from));
     // The drive can answer by now. What the start left waiting there must have ended too: it could still
     // rename or remove the file this Save writes.
+    if let Some(target) = &target
+        && let Err(error) = lease::is_free(target)
+    {
+        return (Outcome::Unwritten, Err(write_error("", &error)), Vec::new());
+    }
     if let Some(target) = target
-        && (lease::is_left_locked(&target)
-            || reach::is_known_silent(&target)
-                && (!reach::ask_again(std::slice::from_ref(&target)) || reach::is_silent(&target)))
+        && reach::is_known_silent(&target)
+        && (!reach::ask_again(std::slice::from_ref(&target)) || reach::is_silent(&target))
     {
         let error = Error::new("drive-silent", "The drive of this file does not answer.");
         return (Outcome::Unwritten, Err(error), Vec::new());
@@ -4469,6 +4473,16 @@ fn write_error_code(error: &std::io::Error) -> &'static str {
     }
 }
 
+/// `error`, which kept a Save from writing, after the words `lead`.
+fn write_error(lead: &str, error: &std::io::Error) -> Error {
+    let message = format!("{lead}{error}");
+    match store::claims::unknown(error) {
+        Some(folder) => Error::new("save-unknown", message)
+            .with_reason(crate::engine::UserReason::SaveUnknown(folder.to_owned())),
+        None => Error::new(write_error_code(error), message),
+    }
+}
+
 fn save_error(error: StoreError, target: Option<&Path>, baseline: Option<&str>) -> Error {
     // On Windows a reader may allow writing but deny rename. The store
     // keeps its journal after staging. Only name the lock when the file
@@ -4539,13 +4553,10 @@ pub(crate) fn store_error(error: StoreError) -> Error {
             "The file cannot be saved there. Choose another folder.",
         ),
         StoreError::Publication(failure) => match failure.external_write_committed {
-            Some(false) => Error::new(
-                match &failure.cause {
-                    StoreError::Io(error) => write_error_code(error),
-                    _ => "publication",
-                },
-                format!("Nothing was written. {}", failure.cause),
-            ),
+            Some(false) => match &failure.cause {
+                StoreError::Io(error) => write_error("Nothing was written. ", error),
+                cause => Error::new("publication", format!("Nothing was written. {cause}")),
+            },
             _ => Error::new(
                 "publication",
                 format!("The save may not have completed. {}", failure.cause),

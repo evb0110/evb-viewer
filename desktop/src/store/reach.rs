@@ -235,6 +235,11 @@ pub(crate) fn within<T: Send + 'static>(
     }
 }
 
+/// Nothing in this start asks for `file` again.
+pub(crate) fn give_up(file: &Path) {
+    leave_out(file, None, false);
+}
+
 fn leave_out(file: &Path, work: Option<Weak<()>>, arrives: bool) {
     let why = if arrives {
         "which has not arrived"
