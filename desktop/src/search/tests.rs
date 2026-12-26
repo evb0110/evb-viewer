@@ -484,12 +484,12 @@ fn djvu_pipeline_preserves_order_bounds_depth_skips_unavailable_and_cancels() {
 
     // Cancellation stops immediately and reports remaining in-flight work for cancel().
     let sent = std::cell::RefCell::new(Vec::new());
-    let mut delivered = 0u32;
+    let delivered = std::cell::Cell::new(0u32);
     let (res, has_in_flight) = super::pipeline_djvu_pages(
         50,
         super::DJVU_PIPELINE,
         |_| true,
-        || delivered >= 3,
+        || delivered.get() >= 3,
         |page| {
             sent.borrow_mut().push(page);
             Ok(())
@@ -501,7 +501,7 @@ fn djvu_pipeline_preserves_order_bounds_depth_skips_unavailable_and_cancels() {
             })
         },
         |_, _| {
-            delivered += 1;
+            delivered.set(delivered.get() + 1);
             Ok(true)
         },
     );
