@@ -620,6 +620,10 @@ pub fn open(
             stderr_line!("evb-viewer-next: cannot open a window: {error}");
             cx.update(|cx| {
                 if cx.windows().is_empty() {
+                    let kind = error
+                        .downcast_ref::<std::io::Error>()
+                        .map_or(std::io::ErrorKind::Other, std::io::Error::kind);
+                    crate::crash_report::record_startup(crate::crash_report::Stage::Window, kind);
                     crate::application::startup::show(
                         &cx.global::<Settings>().active.strings,
                         &std::io::Error::other(error.to_string()),

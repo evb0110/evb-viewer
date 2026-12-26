@@ -708,7 +708,7 @@ pub fn run(
         let _ = PANIC_MARKER.set(dir.join(PANIC_FILE));
         crate::app_log::init_default();
         profile = Some(dir);
-        owner = Some(instance);
+        owner = Some(std::sync::Arc::new(instance));
     }
     // Only now is there a log: an app started from the desktop has no console.
     for name in unknown_switches {
@@ -735,8 +735,15 @@ pub fn run(
     let failure = |error| startup::Failure(error, settings.active.strings.clone());
     let is_installed = installed_profile.is_some();
     // Before anything else that can end the start: it keeps unsaved work from an older version.
-    let chosen = chosen.transpose().map_err(failure)?;
-    let store = crate::store::Store::for_session(owner, chosen).map_err(failure)?;
+    // Keep the claim through the error return, even when opening the store fails.
+    let store = chosen
+        .transpose()
+        .and_then(|chosen| crate::store::Store::for_session(owner.clone(), chosen))
+        .inspect_err(|error| {
+            crate::crash_report::record_startup(crate::crash_report::Stage::Store, error.kind())
+        })
+        .map_err(failure)?;
+    drop(owner);
     let recent = crate::workspace::recent::Recent::load(profile.as_deref(), is_installed)
         .map_err(failure)?;
     let store_root = store.as_ref().map(|store| store.root().to_owned());
