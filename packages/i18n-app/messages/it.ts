@@ -1494,6 +1494,7 @@ export default {
         preparing: 'Preparazione della stampa...',
         waitingForSystem: 'In attesa del servizio di stampa…',
         submitted: 'Processo di stampa inviato.',
+        reducedResolution: 'Fogli a risoluzione ridotta: {count}. Risoluzione minima: {dpi} dpi.',
         unconfirmed: 'Il servizio di stampa non ha confermato la ricezione del processo. Controlla la coda prima di riprovare.',
         cancelled: 'Stampa annullata.',
         noService: 'Nessuna finestra di stampa o stampante disponibile.',

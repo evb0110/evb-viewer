@@ -967,7 +967,7 @@ mod platform {
             }
             return Err(Error::new("printer", error));
         }
-        paper
+        let reduction = paper
             .verify(&printer.paper())
             .and_then(|()| {
                 raster::draw(
@@ -986,7 +986,7 @@ mod platform {
                     |png, size, dpi| printer.page(png, size, dpi, &paper, request),
                 )
             })
-            .and_then(|()| printer.finish())
+            .and_then(|reduction| printer.finish().map(|()| reduction))
             .inspect_err(|_| {
                 if unsafe { AbortDoc(printer.0) } <= 0 {
                     crate::app_log::error(&format!(
@@ -995,7 +995,11 @@ mod platform {
                     ));
                 }
             })?;
-        Ok(json!({ "route": "gdi", "pages": sheets, "device": device }))
+        let mut receipt = json!({ "route": "gdi", "pages": sheets, "device": device });
+        if let Some(reduction) = reduction {
+            receipt["reducedResolution"] = json!(reduction);
+        }
+        Ok(receipt)
     }
 
     /// A `BITMAPINFO` with room for all greys.

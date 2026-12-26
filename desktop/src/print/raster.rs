@@ -14,6 +14,20 @@ use std::{fs::File, io::Read, ops::Range};
 struct Raster {
     files: [Part; 1],
     page_sizes: [PageSize; 1],
+    dpi_clamped: Option<DpiLimit>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DpiLimit {
+    used_dpi: u32,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Reduction {
+    sheets: u32,
+    lowest_dpi: u32,
 }
 
 #[derive(Deserialize)]
@@ -382,14 +396,18 @@ pub(super) fn check(stop: &Stop) -> Result<(), Error> {
 /// the print queue is drawn again at the least resolution.
 pub(super) fn draw(
     sheets: u32,
-    dpi: u32,
+    requested: u32,
     stop: &Stop,
     mut run: impl FnMut(&Scratch, Value) -> Result<Outcome, Error>,
     mut page: impl FnMut(&[u8], &PageSize, u32) -> Result<bool, Error>,
-) -> Result<(), Error> {
+) -> Result<Option<Reduction>, Error> {
+    let mut reduction = Reduction {
+        sheets: 0,
+        lowest_dpi: requested,
+    };
     check(stop)?;
     for number in 1..=sheets {
-        for dpi in [dpi, LEAST_DPI] {
+        for dpi in [requested, LEAST_DPI] {
             // Each engine job owns its own output and checkpoints. Drop both
             // before starting the next sheet, leaving the prepared PDF alone.
             let scratch = Scratch::create()?;
@@ -410,10 +428,15 @@ pub(super) fn draw(
             let Raster {
                 files: [part],
                 page_sizes: [size],
+                dpi_clamped,
             } = serde_json::from_value(outcome.report)
                 .map_err(|error| Error::new("protocol", error))?;
+            // The engine limits large sheets independently of the print queue.
+            // A second request at 300 dpi cannot improve a 164 dpi raster.
+            let used = dpi_clamped.map_or(dpi, |limit| limit.used_dpi);
             let mut file = File::open(stream)?;
-            if part.offset != 0
+            if !(1..=dpi).contains(&used)
+                || part.offset != 0
                 || part.length == 0
                 || part.length != file.metadata()?.len()
                 || ![size.width_pts, size.height_pts]
@@ -424,14 +447,21 @@ pub(super) fn draw(
             }
             let mut png = vec![0; part.length as usize];
             file.read_exact(&mut png)?;
-            let taken = page(&png, &size, dpi)?;
+            let taken = page(&png, &size, used)?;
             check(stop)?;
             if taken {
+                if used < requested {
+                    reduction.sheets += 1;
+                    reduction.lowest_dpi = reduction.lowest_dpi.min(used);
+                }
                 break;
+            }
+            if used <= LEAST_DPI {
+                return Err(Error::new("printer", "the printer refused the sheet"));
             }
         }
     }
-    Ok(())
+    Ok((reduction.sheets > 0).then_some(reduction))
 }
 
 #[cfg(test)]
@@ -971,13 +1001,49 @@ mod tests {
         let mut seen = Vec::new();
 
         let run = |scratch: &Scratch, job: Value| sheet_at(None, scratch, job);
-        draw(3, 600, &Stop::default(), run, |png, _, dpi| {
+        let reduction = draw(3, 600, &Stop::default(), run, |png, _, dpi| {
             let number = u32::from_be_bytes(png.try_into().unwrap());
             seen.push((number, dpi));
             Ok(number != 2 || dpi == LEAST_DPI)
         })
         .unwrap();
+        assert_eq!(json!(reduction), json!({"sheets":1,"lowestDpi":300}));
         assert_eq!(seen, [(1, 600), (2, 600), (2, LEAST_DPI), (3, 600)]);
+    }
+
+    #[test]
+    fn a_large_sheet_keeps_its_size_and_reports_only_the_resolution_actually_sent() {
+        for requested in [300, 600] {
+            let mut drawn = Vec::new();
+            let reduction = draw(
+                3,
+                requested,
+                &Stop::default(),
+                |scratch, job| {
+                    let large = job["options"]["pageNumbers"] == json!([2]);
+                    let mut result = sheet_at(Some(requested), scratch, job)?;
+                    if large {
+                        result.report["pageSizes"] = json!([{"widthPts":3840., "heightPts":3200.}]);
+                        result.report["dpiClamped"] = json!({
+                            "requestedDpi":requested, "usedDpi":164, "pageCount":1
+                        });
+                    }
+                    Ok(result)
+                },
+                |bytes, size, dpi| {
+                    let number = u32::from_be_bytes(bytes.try_into().unwrap());
+                    drawn.push((number, dpi));
+                    if number == 2 {
+                        assert_eq!(place(size, &a4()), place(&page(3840., 3200.), &a4()));
+                        return Ok(dpi <= LEAST_DPI);
+                    }
+                    Ok(true)
+                },
+            )
+            .unwrap();
+            assert_eq!(drawn, [(1, requested), (2, 164), (3, requested)]);
+            assert_eq!(json!(reduction), json!({"sheets":1,"lowestDpi":164}));
+        }
     }
 
     // Echo the requested sheet number as its content marker. A whole-book
@@ -1071,6 +1137,7 @@ mod tests {
                 "files",
                 json!([{"offset":0,"length":2},{"offset":2,"length":2}]),
             ),
+            ("dpiClamped", json!({"usedDpi":0})),
             ("pageSizes", json!([])),
             ("pageSizes", json!([{"widthPts":0,"heightPts":1}])),
         ] {

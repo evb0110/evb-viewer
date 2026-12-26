@@ -1501,6 +1501,7 @@ export default {
         preparing: 'Druck wird vorbereitet...',
         waitingForSystem: 'Warten auf den Druckdienst…',
         submitted: 'Druckauftrag übermittelt.',
+        reducedResolution: 'Blätter mit geringerer Auflösung: {count}. Niedrigste Auflösung: {dpi} dpi.',
         unconfirmed:
             'Der Druckdienst hat die Annahme des Auftrags nicht bestätigt. Prüfen Sie vor einem erneuten Versuch die Warteschlange.',
         cancelled: 'Drucken abgebrochen.',
