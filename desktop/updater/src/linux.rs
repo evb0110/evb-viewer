@@ -212,7 +212,7 @@ fn prepare(
     let updater = (site.updater)(request.proxy.as_deref())?;
     let check = CheckRequest {
         running: &installed,
-        channel: tag.channel(),
+        channel: updater.channel(),
         cohort: request.cohort.as_deref(),
     };
     let stage = updater.receive(&check, &tag, &mut bytes, site.dir, &NoPublisher)?;

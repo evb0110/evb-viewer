@@ -1860,9 +1860,10 @@ mod tests {
 
         let dangling = dictionary! { "Annots" => Object::Reference((99, 0)) };
         assert!(
-            read_optional_page_annots_with(&dangling, |id| Err(lopdf::Error::ObjectNotFound(id)))
-                .unwrap()
-                .is_none()
+            read_optional_page_annots_with(&dangling, |id| Err(
+                lopdf::Error::ObjectNotFound(id).into()
+            ))
+            .is_err()
         );
 
         let wrong_type = dictionary! { "Annots" => Object::Integer(42) };
@@ -1874,9 +1875,7 @@ mod tests {
 
         let io_page = dictionary! { "Annots" => Object::Reference((8, 0)) };
         let err = read_optional_page_annots_with(&io_page, |_| {
-            Err(lopdf::Error::IO(std::io::Error::other(
-                "injected read failure",
-            )))
+            Err(lopdf::Error::IO(std::io::Error::other("injected read failure")).into())
         })
         .unwrap_err();
         assert!(matches!(

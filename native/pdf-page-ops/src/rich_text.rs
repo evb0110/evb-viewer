@@ -42,6 +42,22 @@ fn resolve_optional_entry<'a>(
     OptionalEntry::Invalid
 }
 
+/// Decodes bounded stream text bytes using BOM detection first, then UTF-8,
+/// then PDFDocEncoding (matching ISO 32000-1 stream text and XML `/RC`/`/RV`).
+pub(crate) fn decode_stream_text_bytes(bytes: Vec<u8>) -> Option<String> {
+    let has_bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF])
+        || bytes.starts_with(&[0xFE, 0xFF])
+        || bytes.starts_with(&[0xFF, 0xFE]);
+    if has_bom {
+        pdf_string_to_text(&Object::string_literal(bytes))
+    } else {
+        match String::from_utf8(bytes) {
+            Ok(text) => Some(text),
+            Err(error) => pdf_string_to_text(&Object::string_literal(error.into_bytes())),
+        }
+    }
+}
+
 fn decode_rich_text_object(document: &Document, object: &Object) -> Option<String> {
     match object {
         Object::String(bytes, _) => {
@@ -64,17 +80,7 @@ fn decode_rich_text_object(document: &Document, object: &Object) -> Option<Strin
             if bytes.len() > MAX_RICH_TEXT_BYTES {
                 return None;
             }
-            let has_bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF])
-                || bytes.starts_with(&[0xFE, 0xFF])
-                || bytes.starts_with(&[0xFF, 0xFE]);
-            let decoded = if has_bom {
-                pdf_string_to_text(&Object::string_literal(bytes))?
-            } else {
-                match String::from_utf8(bytes) {
-                    Ok(text) => text,
-                    Err(error) => pdf_string_to_text(&Object::string_literal(error.into_bytes()))?,
-                }
-            };
+            let decoded = decode_stream_text_bytes(bytes)?;
             (decoded.len() <= MAX_RICH_TEXT_BYTES).then_some(decoded)
         }
         _ => None,
