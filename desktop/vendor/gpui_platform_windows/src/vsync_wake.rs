@@ -3,7 +3,20 @@
 //! Kept free of Win32 types so the viewer's cross-platform test suite can
 //! exercise its ordering and shutdown invariants on every host OS.
 
-use std::sync::{Condvar, Mutex};
+use std::{
+    sync::{Condvar, Mutex},
+    time::{Duration, Instant},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VSyncWait {
+    /// A window (or platform wake) explicitly asked for a frame pass.
+    Requested,
+    /// No explicit request arrived before the cloaked-demand recheck timeout.
+    Recheck,
+    /// The graphics session is stopping and the thread should exit.
+    Stopped,
+}
 
 #[derive(Default)]
 struct State {
@@ -33,21 +46,62 @@ impl VSyncWaker {
         self.condvar.notify_one();
     }
 
-    /// Blocks until a frame has been requested or [`Self::stop`] has been called.
+    /// Blocks until a frame has been requested, [`Self::stop`] has been called,
+    /// or `timeout` elapses (used only while a cloaked window has outstanding
+    /// demand that could uncloak without a window message).
     ///
-    /// Returns `true` when the thread should proceed with a vsync pass, or
-    /// `false` when it should exit. Leaves `requested` set until the caller
-    /// explicitly clears it via [`Self::take_request`] after `wait_for_vsync`
-    /// and before scanning windows.
-    pub(crate) fn wait_until_requested(&self) -> bool {
+    /// Leaves `requested` set until the caller explicitly clears it via
+    /// [`Self::take_request`] after `wait_for_vsync` and before scanning
+    /// windows.
+    pub(crate) fn wait_until_requested_or_timeout(&self, timeout: Option<Duration>) -> VSyncWait {
         let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
-        while !state.requested && !state.stopped {
-            state = self
-                .condvar
-                .wait(state)
-                .unwrap_or_else(|err| err.into_inner());
+        match timeout {
+            None => {
+                while !state.requested && !state.stopped {
+                    state = self
+                        .condvar
+                        .wait(state)
+                        .unwrap_or_else(|err| err.into_inner());
+                }
+                if state.stopped {
+                    VSyncWait::Stopped
+                } else {
+                    VSyncWait::Requested
+                }
+            }
+            Some(duration) => {
+                let deadline = Instant::now() + duration;
+                while !state.requested && !state.stopped {
+                    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                        return VSyncWait::Recheck;
+                    };
+                    if remaining.is_zero() {
+                        return VSyncWait::Recheck;
+                    }
+                    let (next, result) = self
+                        .condvar
+                        .wait_timeout(state, remaining)
+                        .unwrap_or_else(|err| err.into_inner());
+                    state = next;
+                    if result.timed_out() && !state.requested && !state.stopped {
+                        return VSyncWait::Recheck;
+                    }
+                }
+                if state.stopped {
+                    VSyncWait::Stopped
+                } else {
+                    VSyncWait::Requested
+                }
+            }
         }
-        !state.stopped
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wait_until_requested(&self) -> bool {
+        matches!(
+            self.wait_until_requested_or_timeout(None),
+            VSyncWait::Requested
+        )
     }
 
     /// Clears the pending request flag and returns its previous value.
@@ -162,5 +216,58 @@ mod tests {
         waker.stop();
         assert!(!waker.wait_until_requested());
         assert!(waker.is_stopped());
+    }
+
+    #[test]
+    fn timed_wait_returns_recheck_without_consuming_later_request() {
+        let waker = VSyncWaker::new();
+        assert_eq!(
+            waker.wait_until_requested_or_timeout(Some(Duration::from_millis(5))),
+            VSyncWait::Recheck
+        );
+        assert!(!waker.take_request());
+
+        waker.wake();
+        assert_eq!(
+            waker.wait_until_requested_or_timeout(Some(Duration::from_secs(5))),
+            VSyncWait::Requested
+        );
+        assert!(waker.take_request());
+    }
+
+    #[test]
+    fn timed_wait_wakes_immediately_on_wake_or_stop() {
+        let waker = Arc::new(VSyncWaker::new());
+        let ready = Arc::new(Barrier::new(2));
+        let (tx, rx) = mpsc::channel();
+
+        let worker = {
+            let waker = Arc::clone(&waker);
+            let ready = Arc::clone(&ready);
+            thread::spawn(move || {
+                ready.wait();
+                tx.send(waker.wait_until_requested_or_timeout(Some(Duration::from_secs(30))))
+                    .unwrap();
+                assert!(waker.take_request());
+                ready.wait();
+                tx.send(waker.wait_until_requested_or_timeout(Some(Duration::from_secs(30))))
+                    .unwrap();
+            })
+        };
+
+        ready.wait();
+        waker.wake();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)),
+            Ok(VSyncWait::Requested)
+        );
+
+        ready.wait();
+        waker.stop();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)),
+            Ok(VSyncWait::Stopped)
+        );
+        worker.join().unwrap();
     }
 }

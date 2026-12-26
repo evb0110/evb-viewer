@@ -27,9 +27,17 @@ use windows::{
             Power::*,
             SystemInformation::*,
             SystemServices::{GUID_POWER_SAVING_STATUS, POWER_REQUEST_CONTEXT_VERSION},
-            Threading::{POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0},
+            Threading::{
+                GetCurrentProcessId, POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT,
+                REASON_CONTEXT_0,
+            },
         },
-        UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
+        UI::{
+            Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
+            Input::KeyboardAndMouse::*,
+            Shell::*,
+            WindowsAndMessaging::*,
+        },
     },
     core::*,
 };
@@ -40,6 +48,42 @@ use gpui::*;
 use windows::Win32::Graphics::Gdi::{RDW_INVALIDATE, RedrawWindow};
 
 static END_SESSION_DEFERRED: AtomicBool = AtomicBool::new(false);
+
+/// Recheck interval used only while a shown, non-minimized window is cloaked by
+/// DWM and has an undelivered frame request, as a fallback alongside
+/// `EVENT_OBJECT_UNCLOAKED` notifications.
+const CLOAKED_RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+
+thread_local! {
+    static CLOAK_VSYNC_WAKER: RefCell<Option<std::sync::Weak<VSyncWaker>>> =
+        const { RefCell::new(None) };
+}
+
+unsafe extern "system" fn cloak_win_event_proc(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _event_thread: u32,
+    _event_time: u32,
+) {
+    if event != EVENT_OBJECT_UNCLOAKED
+        || id_object != OBJID_WINDOW.0
+        || id_child != CHILDID_SELF as i32
+        || hwnd.is_invalid()
+    {
+        return;
+    }
+    if window_from_hwnd(hwnd).is_none() {
+        return;
+    }
+    let _ = CLOAK_VSYNC_WAKER.try_with(|slot| {
+        if let Some(waker) = slot.borrow().as_ref().and_then(std::sync::Weak::upgrade) {
+            waker.wake();
+        }
+    });
+}
 
 /// Defers `WM_ENDSESSION` handling on GPUI's helper window to the app's own
 /// session-end owner so GPUI does not end the process before the app finishes
@@ -81,6 +125,7 @@ pub struct WindowsPlatform {
     handle: HWND,
     suspend_resume_notification: RefCell<Option<HPOWERNOTIFY>>,
     power_saving_notification: RefCell<Option<HPOWERNOTIFY>>,
+    cloak_event_hook: RefCell<Option<HWINEVENTHOOK>>,
     disable_direct_composition: bool,
     windows_build_number: u32,
     has_package_identity: bool,
@@ -298,6 +343,7 @@ impl WindowsPlatform {
             text_system,
             suspend_resume_notification: RefCell::new(None),
             power_saving_notification: RefCell::new(None),
+            cloak_event_hook: RefCell::new(None),
             disable_direct_composition,
             windows_build_number: windows_build_number(),
             has_package_identity: has_package_identity(),
@@ -476,6 +522,7 @@ impl WindowsPlatform {
 
     /// Stops vsync and releases the graphics session. No window may be open.
     fn detach_gpu(&self) {
+        self.uninstall_cloak_hook();
         if let Some(waker) = self.inner.state.vsync_waker.borrow_mut().take() {
             // Not joined: the thread can be sending this thread a message. Stopping
             // wakes it if parked; it exits promptly and drops its device references.
@@ -484,9 +531,42 @@ impl WindowsPlatform {
         self.inner.state.graphics.borrow_mut().take();
     }
 
+    fn install_cloak_hook(&self, waker: &Arc<VSyncWaker>) {
+        self.uninstall_cloak_hook();
+        let hook = unsafe {
+            SetWinEventHook(
+                EVENT_OBJECT_UNCLOAKED,
+                EVENT_OBJECT_UNCLOAKED,
+                None,
+                Some(cloak_win_event_proc),
+                GetCurrentProcessId(),
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            )
+        };
+        if !hook.is_invalid() {
+            *self.cloak_event_hook.borrow_mut() = Some(hook);
+            CLOAK_VSYNC_WAKER.with(|slot| {
+                *slot.borrow_mut() = Some(Arc::downgrade(waker));
+            });
+        }
+    }
+
+    fn uninstall_cloak_hook(&self) {
+        if let Some(hook) = self.cloak_event_hook.borrow_mut().take() {
+            unsafe {
+                let _ = UnhookWinEvent(hook);
+            }
+        }
+        let _ = CLOAK_VSYNC_WAKER.try_with(|slot| {
+            slot.borrow_mut().take();
+        });
+    }
+
     fn begin_vsync_thread(&self, mut device_monitor: impl FnMut() -> Result<()> + Send + 'static) {
         let waker = Arc::new(VSyncWaker::new());
         *self.inner.state.vsync_waker.borrow_mut() = Some(waker.clone());
+        self.install_cloak_hook(&waker);
         let validation_number = self.inner.validation_number;
         let all_windows = Arc::downgrade(&self.raw_window_handles);
 
@@ -494,35 +574,47 @@ impl WindowsPlatform {
             .name("VSyncProvider".to_owned())
             .spawn(move || {
                 let vsync_provider = VSyncProvider::new();
+                let mut recheck_cloaked = false;
                 loop {
-                    if !waker.wait_until_requested() {
-                        break;
-                    }
-                    let signal_source = vsync_provider.wait_for_vsync();
-                    let signal_at = PlatformFrameSignal::capture(gpui_scheduler::Instant::now);
-                    if waker.is_stopped() {
-                        break;
-                    }
-                    // Consume the wakeup before `device_monitor` and before clearing
-                    // per-window `frame_requested` flags: any UI thread calling
-                    // `frame_requested.store(true, Release)` then `waker.wake()`
-                    // during recovery or scanning will either be seen below or keep
-                    // `waker` armed for the next pass.
-                    waker.take_request();
-                    if let Err(err) = device_monitor() {
-                        // A driver update can take longer than the monitor's own
-                        // retries. Keep the thread armed so the next pass tries again.
-                        log::error!("Device lost: {err:#}");
-                        waker.wake();
-                        std::thread::sleep(std::time::Duration::from_secs(1));
-                        continue;
-                    }
+                    let wait = waker.wait_until_requested_or_timeout(
+                        recheck_cloaked.then_some(CLOAKED_RECHECK_INTERVAL),
+                    );
+                    let (signal_at, signal_source) = match wait {
+                        VSyncWait::Stopped => break,
+                        VSyncWait::Requested => {
+                            let signal_source = vsync_provider.wait_for_vsync();
+                            let signal_at =
+                                PlatformFrameSignal::capture(gpui_scheduler::Instant::now);
+                            if waker.is_stopped() {
+                                break;
+                            }
+                            // Consume the wakeup before `device_monitor` and before clearing
+                            // per-window `frame_requested` flags: any UI thread calling
+                            // `frame_requested.store(true, Release)` then `waker.wake()`
+                            // during recovery or scanning will either be seen below or keep
+                            // `waker` armed for the next pass.
+                            waker.take_request();
+                            if let Err(err) = device_monitor() {
+                                // A driver update can take longer than the monitor's own
+                                // retries. Keep the thread armed so the next pass tries again.
+                                log::error!("Device lost: {err:#}");
+                                waker.wake();
+                                std::thread::sleep(std::time::Duration::from_secs(1));
+                                continue;
+                            }
+                            (signal_at, signal_source)
+                        }
+                        VSyncWait::Recheck => (None, FrameRequestSource::NativeCallback),
+                    };
                     let Some(all_windows) = all_windows.upgrade() else {
                         break;
                     };
+                    recheck_cloaked = false;
                     for hwnd in all_windows.read().iter() {
                         let presentable = is_window_presentable(hwnd.as_raw());
-                        if hwnd.presentable.swap(presentable, Ordering::Relaxed) != presentable {
+                        let was_presentable = hwnd.presentable.swap(presentable, Ordering::Relaxed);
+                        let became_presentable = !was_presentable && presentable;
+                        if was_presentable != presentable {
                             unsafe {
                                 PostMessageW(
                                     Some(hwnd.as_raw()),
@@ -536,12 +628,19 @@ impl WindowsPlatform {
                         if !presentable {
                             // A hidden, minimized or cloaked window gets no
                             // frames until it can be seen, as `WindowVisibility::Hidden`
-                            // promises, so don't latch a signal or invalidate it.
+                            // promises. Keep `frame_requested` intact until the
+                            // window can actually be painted (for example, when
+                            // DWM uncloaks it on virtual desktop return).
                             hwnd.frame_signal.take();
-                            hwnd.frame_requested.store(false, Ordering::Release);
+                            if is_cloaked_and_shown(hwnd.as_raw())
+                                && hwnd.frame_requested.load(Ordering::Acquire)
+                            {
+                                recheck_cloaked = true;
+                            }
                             continue;
                         }
-                        if !hwnd.frame_requested.swap(false, Ordering::AcqRel) {
+                        let demanded = hwnd.frame_requested.swap(false, Ordering::AcqRel);
+                        if !demanded && !became_presentable {
                             continue;
                         }
                         if let Some(signal_at) = signal_at {
@@ -635,6 +734,7 @@ impl Platform for WindowsPlatform {
     fn on_thermal_state_change(&self, _callback: Box<dyn FnMut()>) {}
 
     fn thermal_state(&self) -> ThermalState {
+        self.inner.state.draw_coordinator.mark_frame_entered();
         ThermalState::Nominal
     }
 
@@ -1559,6 +1659,7 @@ unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
 
 impl Drop for WindowsPlatform {
     fn drop(&mut self) {
+        self.uninstall_cloak_hook();
         if let Some(waker) = self.inner.state.vsync_waker.borrow_mut().take() {
             waker.stop();
         }

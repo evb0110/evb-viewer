@@ -69,9 +69,8 @@ pub struct WindowsWindowState {
     /// Shared with [`TrackedWindow::frame_requested`].
     pub frame_requested: Arc<AtomicBool>,
     pub(crate) vsync_waker: Arc<VSyncWaker>,
-    /// Set by [`PlatformWindow::draw`] during `draw_window` so a forced render
-    /// deferred inside GPUI's re-entrant `draw_in_progress()` guard re-arms vsync.
-    pub(crate) presented_in_frame: Cell<bool>,
+    #[cfg(test)]
+    pub(crate) before_ime_tail_for_test: Cell<Option<Box<dyn FnOnce()>>>,
     pub input_handler: Cell<Option<PlatformInputHandler>>,
     pub ime_enabled: Cell<bool>,
     pub pending_surrogate: Cell<Option<u16>>,
@@ -192,7 +191,8 @@ impl WindowsWindowState {
             frame_signal: Arc::new(PlatformFrameSignal::new()),
             frame_requested: Arc::new(AtomicBool::new(false)),
             vsync_waker,
-            presented_in_frame: Cell::new(false),
+            #[cfg(test)]
+            before_ime_tail_for_test: Cell::new(None),
             input_handler: Cell::new(input_handler),
             ime_enabled: Cell::new(true),
             pending_surrogate: Cell::new(pending_surrogate),
@@ -659,6 +659,8 @@ impl Drop for WindowsWindow {
         // the GPUI window is gone.
         self.inner.state.callbacks.active_status_change.take();
         self.inner.state.callbacks.visibility_change.take();
+        self.inner.state.callbacks.request_frame.take();
+        self.inner.state.restore_from_minimized.take();
         self.inner.dialog_owner.close();
         unsafe { ShowWindowAsync(self.inner.hwnd, SW_HIDE).ok().log_err() };
         // clone this `Rc` to prevent early release of the pointer
@@ -1119,7 +1121,6 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn draw(&self, scene: &Scene) {
-        self.state.presented_in_frame.set(true);
         if self
             .state
             .renderer
@@ -1804,7 +1805,13 @@ pub(crate) fn is_window_presentable(hwnd: HWND) -> bool {
     unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() && !is_cloaked(hwnd) }
 }
 
-fn is_cloaked(hwnd: HWND) -> bool {
+/// Whether the window is shown and not minimized, yet currently cloaked by
+/// DWM (for example, on an inactive virtual desktop).
+pub(crate) fn is_cloaked_and_shown(hwnd: HWND) -> bool {
+    unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() && is_cloaked(hwnd) }
+}
+
+pub(crate) fn is_cloaked(hwnd: HWND) -> bool {
     let mut cloaked = 0u32;
     unsafe {
         DwmGetWindowAttribute(

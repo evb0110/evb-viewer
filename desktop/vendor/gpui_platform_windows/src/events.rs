@@ -70,13 +70,38 @@ pub(crate) struct DrawCoordinator {
     /// nest GPUI draws. Nested draws are wasted work whose output is
     /// immediately redrawn, so we defer them instead.
     drawing: Cell<bool>,
+    /// Set by [`WindowsPlatform::thermal_state`] when GPUI's `on_request_frame`
+    /// callback actually enters its non-deferred body. GPUI invokes
+    /// `thermal_state()` on every non-deferred frame (including legitimate
+    /// clean frames) and skips it only when `draw_in_progress()` causes an
+    /// immediate early return, giving `draw_window` a definite deferral signal
+    /// without retrying clean frames.
+    frame_entered: Cell<bool>,
 }
 
 impl DrawCoordinator {
     pub(crate) fn new() -> Self {
         Self {
             drawing: Cell::new(false),
+            frame_entered: Cell::new(false),
         }
+    }
+
+    pub(crate) fn clear_frame_entered(&self) {
+        self.frame_entered.set(false);
+    }
+
+    pub(crate) fn mark_frame_entered(&self) {
+        self.frame_entered.set(true);
+    }
+
+    pub(crate) fn frame_entered(&self) -> bool {
+        self.frame_entered.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_drawing(&self) -> bool {
+        self.drawing.get()
     }
 
     fn try_begin_draw(&self) -> Option<DrawWindowGuard<'_>> {
@@ -1724,6 +1749,12 @@ impl WindowsWindowInner {
         };
         let mut request_frame = self.state.callbacks.request_frame.take()?;
 
+        // Consume the current paint region before frame work and the IME tail
+        // so any `RedrawWindow(..., RDW_INVALIDATE)` posted by the vsync thread
+        // during `request_frame` or `update_ime_enabled` remains pending for a
+        // follow-up `WM_PAINT` instead of being cleared on return.
+        unsafe { ValidateRect(Some(handle), None).ok().log_err() };
+
         self.state.direct_manipulation.update();
 
         let events = self.state.direct_manipulation.drain_events();
@@ -1749,7 +1780,7 @@ impl WindowsWindowInner {
             (None, FrameRequestSource::NativeCallback),
             |(at, source)| (Some(at), source),
         );
-        self.state.presented_in_frame.set(false);
+        self.state.draw_coordinator.clear_frame_entered();
         request_frame(RequestFrameOptions {
             require_presentation: false,
             force_render,
@@ -1758,11 +1789,19 @@ impl WindowsWindowInner {
         });
 
         self.state.callbacks.request_frame.set(Some(request_frame));
-        if force_render && !self.state.presented_in_frame.get() && !self.destroyed.get() {
+        if !self.state.draw_coordinator.frame_entered() && !self.destroyed.get() {
+            // GPUI returned early on `draw_in_progress()` without entering its
+            // frame body; re-arm vsync for a fresh pass once the outer draw unwinds.
+            if force_render {
+                self.state.force_render_pending.set(true);
+            }
             self.request_frame();
         }
+        #[cfg(test)]
+        if let Some(hook) = self.state.before_ime_tail_for_test.take() {
+            hook();
+        }
         self.update_ime_enabled(handle);
-        unsafe { ValidateRect(Some(handle), None).ok().log_err() };
 
         Some(0)
     }
