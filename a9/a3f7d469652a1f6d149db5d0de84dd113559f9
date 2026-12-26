@@ -1,0 +1,11 @@
+desktop/src/store/tests.rs
+  ai_agent 11,1409,1417,1425,3324,3679-3848
+desktop/src/store/kept_notices.rs
+  ai_agent 828-832,834-836,839-845
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "a9a3f7d469652a1f6d149db5d0de84dd113559f9",
+  "prompts": {}
+}
