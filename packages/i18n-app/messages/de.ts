@@ -1346,6 +1346,23 @@ export default {
         complete: 'OCR abgeschlossen. Das PDF ist jetzt durchsuchbar.',
         partialComplete: 'OCR mit Warnungen abgeschlossen',
         existingTextKept: 'Seiten, die ihren vorhandenen Text behalten haben: {count}',
+        result: {
+            withText: plural({
+                one: '{count} Seite hat Text erhalten.',
+                other: '{count} Seiten haben Text erhalten.',
+            }),
+            withoutText: plural({
+                one: '{count} Seite blieb ohne Text.',
+                other: '{count} Seiten blieben ohne Text.',
+            }),
+            likelyWrongSummary: plural({
+                one: '{count} Seite könnte OCR-Fehler enthalten.',
+                other: '{count} Seiten könnten OCR-Fehler enthalten.',
+            }),
+            likelyWrongTitle: 'Zu prüfende Seiten',
+            likelyWrongHint: 'Geringe Erkennungssicherheit. Wählen Sie eine Seite zum Prüfen.',
+            likelyWrongPage: 'Seite {page}',
+        },
         noPagesToProcess: 'Für keine Seite war OCR erforderlich',
         exportDocx: 'Word-Dokument exportieren',
         start: 'OCR starten',

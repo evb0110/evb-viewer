@@ -411,6 +411,10 @@ pub fn install(
         Some(path) if workspace_path.as_ref() != Some(path) => Trace::open(path),
         _ => log.clone(),
     };
+    let diagnostic = options.pilot
+        || options.log.is_some()
+        || options.edits.is_some()
+        || !options.script.is_empty();
     let recent = history::History::start(recent, cx);
     cx.set_global(Session {
         writer,
@@ -444,6 +448,7 @@ pub fn install(
         options,
         size,
     });
+    super::job_notice::install(!diagnostic, cx);
     super::actions::install(cx);
 }
 
@@ -1065,7 +1070,7 @@ pub(crate) fn save_log(cx: &mut App) {
     });
 }
 
-fn activate_if_inactive(window: &gpui::Window) {
+pub(super) fn activate_if_inactive(window: &gpui::Window) {
     if !window.is_window_active() {
         window.activate_window();
     }

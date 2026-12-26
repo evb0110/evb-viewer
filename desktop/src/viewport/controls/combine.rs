@@ -737,6 +737,14 @@ impl Viewer {
             "name": pending.name.file_name().unwrap_or_default().to_string_lossy(),
         }));
         let made = document::recovered(pending.name, pending.edits, Default::default(), cx);
+        let made_key = made.read(cx).key;
+        let made_name = crate::workspace::job_notice::file_name(&made.read(cx).destination());
+        let strings = &cx.global::<Settings>().active.strings;
+        let title = strings.text("combinePdf.title").to_owned();
+        let body = crate::workspace::job_notice::document_body(
+            made_name.as_deref(),
+            Some(strings.text("scanCleanup.notSavedYet")),
+        );
         if let Some(page) = self.controls.combine_page.as_mut() {
             page.files.clear();
             page.selected = None;
@@ -746,6 +754,13 @@ impl Viewer {
             document: made,
             text_lost: pending.text_lost,
         });
+        crate::workspace::job_notice::notify(
+            format!("job-combine-{}", cx.entity_id().as_u64()),
+            title,
+            body,
+            crate::workspace::job_notice::Target::document(made_key),
+            cx,
+        );
         cx.notify();
     }
 
@@ -789,12 +804,22 @@ impl Viewer {
                             (Some(file), Some(reason)) => format!("{failed} {file}: {reason}"),
                             (Some(file), None) => format!("{failed} {file}"),
                             (None, Some(reason)) => format!("{failed} {reason}"),
-                            (None, None) => failed,
+                            (None, None) => failed.clone(),
                         };
+                        let detail_body = (line != failed)
+                            .then(|| line.clone())
+                            .unwrap_or_default();
                         let error_id = self.controls.combine_page.as_mut().and_then(|page| {
                             page.set_notice_with_detail(line, toast_detail, true);
                             page.notice.as_ref()?.error_id.clone()
                         });
+                        crate::workspace::job_notice::notify(
+                            format!("job-combine-{}", cx.entity_id().as_u64()),
+                            failed,
+                            detail_body,
+                            crate::workspace::job_notice::Target::viewer(cx.entity().downgrade()),
+                            cx,
+                        );
                         self.record(json!({
                             "event": "combine-failed",
                             "code": error.code,

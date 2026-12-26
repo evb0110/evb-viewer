@@ -1338,6 +1338,23 @@ export default {
         complete: 'OCR voltooid. De PDF is nu doorzoekbaar.',
         partialComplete: 'OCR voltooid met waarschuwingen',
         existingTextKept: 'Pagina’s die hun bestaande tekst hebben behouden: {count}',
+        result: {
+            withText: plural({
+                one: '{count} pagina heeft tekst gekregen.',
+                other: '{count} pagina’s hebben tekst gekregen.',
+            }),
+            withoutText: plural({
+                one: '{count} pagina kreeg geen tekst.',
+                other: '{count} pagina’s kregen geen tekst.',
+            }),
+            likelyWrongSummary: plural({
+                one: '{count} pagina bevat mogelijk OCR-fouten.',
+                other: '{count} pagina’s bevatten mogelijk OCR-fouten.',
+            }),
+            likelyWrongTitle: 'Te controleren pagina’s',
+            likelyWrongHint: 'Lage herkenningsbetrouwbaarheid. Kies een pagina om te controleren.',
+            likelyWrongPage: 'Pagina {page}',
+        },
         noPagesToProcess: 'Geen pagina’s hadden OCR nodig',
         exportDocx: 'Word-document exporteren',
         start: 'OCR starten',

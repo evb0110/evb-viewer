@@ -317,7 +317,8 @@ impl SharedDocument {
         }
         session::log(line, cx);
         if let Some((made, name)) = made {
-            let document = super::recovered(name, made, Default::default(), cx);
+            let document = super::recovered(name.clone(), made, Default::default(), cx);
+            let output_key = document.read(cx).key;
             let from_text = source
                 .upgrade()
                 .is_some_and(|viewer| viewer.read(cx).shows_text_on(&cleaned));
@@ -332,6 +333,33 @@ impl SharedDocument {
                             .as_ref()
                             .is_some_and(|omission| omission.count > 0)
                 });
+            let notice = cx
+                .try_global::<crate::shell::settings::Settings>()
+                .map(|settings| {
+                    let strings = &settings.active.strings;
+                    let title = strings
+                        .text(if partial {
+                            "scanCleanup.completedPartialTitle"
+                        } else {
+                            "scanCleanup.completedTitle"
+                        })
+                        .to_owned();
+                    let detail = match summary.as_ref() {
+                        Some(summary) => format!(
+                            "{} {}",
+                            strings
+                                .text("scanCleanup.summary")
+                                .replace("{input}", &summary.input_pages.to_string())
+                                .replace("{output}", &summary.output_pages.to_string()),
+                            strings.text("scanCleanup.notSavedYet"),
+                        ),
+                        None => strings.text("scanCleanup.notSavedYet").to_owned(),
+                    };
+                    let doc_name = crate::workspace::job_notice::file_name(&name);
+                    let body =
+                        crate::workspace::job_notice::document_body(doc_name.as_deref(), Some(&detail));
+                    (title, body)
+                });
             document.update(cx, |document, _| {
                 document.scan.made = summary;
                 document.scan.made_partial = partial;
@@ -340,6 +368,31 @@ impl SharedDocument {
                 });
             });
             self.scan.output = Some(PendingOutput { source, document });
+            if let Some((title, body)) = notice {
+                crate::workspace::job_notice::notify(
+                    format!("job-scan-{}", self.key),
+                    title,
+                    body,
+                    crate::workspace::job_notice::Target::document_with_fallback(output_key, self.key),
+                    cx,
+                );
+            }
+        } else if let Some(RunEnd::Failed(key)) = &self.scan.ran
+            && let Some(settings) = cx.try_global::<crate::shell::settings::Settings>()
+        {
+            let strings = &settings.active.strings;
+            let title = strings.text("scanCleanup.failed").to_owned();
+            let reason = strings.text(*key);
+            let detail = (reason != title).then_some(reason);
+            let doc_name = crate::workspace::job_notice::file_name(&self.destination());
+            let body = crate::workspace::job_notice::document_body(doc_name.as_deref(), detail);
+            crate::workspace::job_notice::notify(
+                format!("job-scan-{}", self.key),
+                title,
+                body,
+                crate::workspace::job_notice::Target::document(self.key),
+                cx,
+            );
         }
         cx.notify();
     }
@@ -512,6 +565,23 @@ impl SharedDocument {
                         self.scan.ran = Some(RunEnd::Failed("scanCleanup.detectAll.failed"));
                     }
                 }
+            }
+            if let Some(RunEnd::Failed(key)) = &self.scan.ran
+                && let Some(settings) = cx.try_global::<crate::shell::settings::Settings>()
+            {
+                let strings = &settings.active.strings;
+                let title = strings.text("scanCleanup.failed").to_owned();
+                let reason = strings.text(*key);
+                let detail = (reason != title).then_some(reason);
+                let doc_name = crate::workspace::job_notice::file_name(&self.destination());
+                let body = crate::workspace::job_notice::document_body(doc_name.as_deref(), detail);
+                crate::workspace::job_notice::notify(
+                    format!("job-scan-{}", self.key),
+                    title,
+                    body,
+                    crate::workspace::job_notice::Target::document(self.key),
+                    cx,
+                );
             }
         }
         // It may have measured the settings of a queued run; the review's own may differ by now.

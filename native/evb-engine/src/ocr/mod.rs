@@ -25,12 +25,16 @@ use recognize::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
     error::Error,
     sync::Arc,
 };
 
 pub(crate) const CHECKPOINT_VERSION: u32 = 1;
+/// Recognized pages whose rounded mean word confidence falls below this percentage
+/// are surfaced in `OcrReport::low_confidence_pages` so the user can check them.
+pub const LOW_CONFIDENCE_PAGE_THRESHOLD: u8 = 70;
 const MAX_JOB_MESSAGES: usize = 10_000;
 const MAX_SELECTION_ITEMS: usize = 100_000;
 const MIN_RENDER_DPI: u32 = 72;
@@ -272,6 +276,14 @@ pub struct OcrDiagnostic {
     pub page_number: Option<u32>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct OcrLowConfidencePage {
+    pub page_number: u32,
+    pub confidence: u8,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -280,6 +292,9 @@ pub struct OcrReport {
     pub page_count: u32,
     pub requested_pages: u32,
     pub recognized_pages: u32,
+    #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<u32>", optional))]
+    pub skipped_pages: u32,
     pub needed_models: Vec<String>,
     pub optional_models: Vec<String>,
     pub errors: Vec<String>,
@@ -288,6 +303,9 @@ pub struct OcrReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub result_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<OcrLowConfidencePage>>", optional))]
+    pub low_confidence_pages: Vec<OcrLowConfidencePage>,
 }
 
 /// Per-word quality snapshot saved inside each D7 page checkpoint
@@ -385,6 +403,8 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         &mut diagnostics,
     )?;
 
+    let skipped_count = requested_pages.saturating_sub(selected.len() as u32);
+
     if options.select_only == Some(true) {
         let (needed_models, optional_models) = collect_selection_models(&selected);
         host.progress(requested_pages, requested_pages)?;
@@ -392,6 +412,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
             return Ok(build_empty_report(
                 page_count,
                 requested_pages,
+                skipped_count,
                 false,
                 warnings,
                 errors,
@@ -405,17 +426,18 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
             page_count,
             requested_pages,
             recognized_pages: 0,
+            skipped_pages: skipped_count,
             needed_models,
             optional_models,
             errors: warnings.items,
             diagnostics: diagnostics.items,
             omitted_count,
             result_sha256: None,
+            low_confidence_pages: Vec::new(),
         });
     }
 
     let had_target_pages = !selected.is_empty();
-    let skipped_count = requested_pages.saturating_sub(selected.len() as u32);
     let mut completed = skipped_count;
     host.progress(completed, requested_pages)?;
 
@@ -854,6 +876,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         return Ok(build_empty_report(
             page_count,
             requested_pages,
+            skipped_count,
             had_target_pages,
             warnings,
             errors,
@@ -866,6 +889,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
     let recognized_pages = u32::try_from(accepted_pages.len())
         .map_err(|_| invalid_request("Recognized page count exceeds u32 range"))?;
 
+    let low_confidence = RefCell::new(BTreeMap::<u32, u8>::new());
     let (written_page_count, sha256) = write_searchable_pdf(
         host,
         &accepted_pages,
@@ -874,12 +898,26 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
             let page_number = accepted_pages[index];
             let checkpoint = restore_checkpoint(host, page_number)?
                 .ok_or_else(|| format!("Missing OCR checkpoint for page {page_number}"))?;
+            if let Some(flagged) = checkpoint_low_confidence(&checkpoint) {
+                low_confidence
+                    .borrow_mut()
+                    .insert(flagged.page_number, flagged.confidence);
+            }
             let layer = checkpoint
                 .layer
                 .ok_or_else(|| format!("Empty OCR checkpoint layer for page {page_number}"))?;
             Ok(serde_json::to_vec(&layer)?)
         },
     )?;
+
+    let low_confidence_pages = low_confidence
+        .into_inner()
+        .into_iter()
+        .map(|(page_number, confidence)| OcrLowConfidencePage {
+            page_number,
+            confidence,
+        })
+        .collect();
 
     host.progress(requested_pages, requested_pages)?;
 
@@ -890,12 +928,14 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         page_count: written_page_count,
         requested_pages,
         recognized_pages,
+        skipped_pages: skipped_count,
         needed_models: Vec::new(),
         optional_models: Vec::new(),
         errors: completion_messages,
         diagnostics: diagnostics.items,
         omitted_count,
         result_sha256: Some(sha256),
+        low_confidence_pages,
     })
 }
 
@@ -1391,9 +1431,31 @@ fn collect_completion_messages(
     (messages, u32::try_from(omitted_total).unwrap_or(u32::MAX))
 }
 
+fn checkpoint_low_confidence(checkpoint: &OcrCheckpoint) -> Option<OcrLowConfidencePage> {
+    let mean = checkpoint
+        .mean_confidence
+        .filter(|value| value.is_finite())
+        .or_else(|| {
+            let (sum, count) = checkpoint
+                .words
+                .iter()
+                .filter(|word| word.confidence.is_finite())
+                .fold((0.0_f64, 0_usize), |(sum, count), word| {
+                    (sum + word.confidence, count + 1)
+                });
+            (count > 0).then(|| sum / count as f64)
+        })?;
+    let confidence = mean.clamp(0.0, 100.0).round() as u8;
+    (confidence < LOW_CONFIDENCE_PAGE_THRESHOLD).then_some(OcrLowConfidencePage {
+        page_number: checkpoint.page_number,
+        confidence,
+    })
+}
+
 fn build_empty_report(
     page_count: u32,
     requested_pages: u32,
+    skipped_pages: u32,
     had_target_pages: bool,
     warnings: MessageCollector<String>,
     errors: MessageCollector<String>,
@@ -1416,12 +1478,14 @@ fn build_empty_report(
             page_count,
             requested_pages,
             recognized_pages: 0,
+            skipped_pages,
             needed_models: Vec::new(),
             optional_models: Vec::new(),
             errors: Vec::new(),
             diagnostics: diagnostics.items,
             omitted_count,
             result_sha256: None,
+            low_confidence_pages: Vec::new(),
         };
     }
 
@@ -1431,12 +1495,14 @@ fn build_empty_report(
             page_count,
             requested_pages,
             recognized_pages: 0,
+            skipped_pages,
             needed_models: Vec::new(),
             optional_models: Vec::new(),
             errors: Vec::new(),
             diagnostics: diagnostics.items,
             omitted_count,
             result_sha256: None,
+            low_confidence_pages: Vec::new(),
         };
     }
 
@@ -1445,6 +1511,7 @@ fn build_empty_report(
         page_count,
         requested_pages,
         recognized_pages: 0,
+        skipped_pages,
         needed_models: Vec::new(),
         optional_models: Vec::new(),
         errors: if completion_messages.is_empty() {
@@ -1455,6 +1522,7 @@ fn build_empty_report(
         diagnostics: diagnostics.items,
         omitted_count,
         result_sha256: None,
+        low_confidence_pages: Vec::new(),
     }
 }
 
@@ -1482,7 +1550,7 @@ fn an_unreadable_page_after_a_full_list_of_pages_with_text_is_reported() {
             });
         }
         let errors = MessageCollector::default();
-        let report = build_empty_report(pages, pages, false, warnings, errors, diagnostics);
+        let report = build_empty_report(pages, pages, pages, false, warnings, errors, diagnostics);
         assert_eq!(report.omitted_count, 1);
         report
     };

@@ -1734,7 +1734,7 @@ impl Viewer {
                 Panel::Updates { .. } if update::held(cx) => {
                     update::perform(update::Command::Cancel, cx)
                 }
-                Panel::Ocr(_) => self.acknowledge_ocr(cx),
+                Panel::Ocr(ocr) if !ocr.preserve_results => self.acknowledge_ocr(cx),
                 Panel::Password(_) => self.password_cancelled(cx),
                 Panel::Unprotected(_) => self.unprotected_cancelled(cx),
                 Panel::StopOcr(question) => self.stop_ocr_cancelled(question, cx),

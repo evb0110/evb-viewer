@@ -100,6 +100,8 @@ export type OcrDiagnosticCode = "OCR_PREPROCESSING_UNAVAILABLE" | "OCR_PREPROCES
 
 export type OcrDiagnosticSeverity = "info" | "warning";
 
+export type OcrLowConfidencePage = { pageNumber: number, confidence: number, };
+
 export type OcrOptions = { pages: OcrPageSelection,
 /**
  * Model codes corresponding 1-to-1 with `request.inputs[1..]`.
@@ -129,7 +131,7 @@ export type OcrPreprocessingMode = "off" | "clean";
 
 export type OcrQualityProfile = "balanced" | "accurate" | "poor-scan";
 
-export type OcrReport = { outcome: OcrOutcome, pageCount: number, requestedPages: number, recognizedPages: number, neededModels: Array<string>, optionalModels: Array<string>, errors: Array<string>, diagnostics: Array<OcrDiagnostic>, omittedCount: number, resultSha256?: string, };
+export type OcrReport = { outcome: OcrOutcome, pageCount: number, requestedPages: number, recognizedPages: number, skippedPages?: number, neededModels: Array<string>, optionalModels: Array<string>, errors: Array<string>, diagnostics: Array<OcrDiagnostic>, omittedCount: number, resultSha256?: string, lowConfidencePages?: Array<OcrLowConfidencePage>, };
 
 export type OcrSupersessionPolicy = "missing-only" | "replace-evb" | "replace-all";
 

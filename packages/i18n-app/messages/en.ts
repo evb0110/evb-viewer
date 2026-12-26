@@ -756,6 +756,23 @@ export default {
         complete: 'OCR complete - PDF is now searchable',
         partialComplete: 'OCR complete with warnings',
         existingTextKept: 'Pages that kept their existing text: {count}',
+        result: {
+            withText: plural({
+                one: '{count} page got text.',
+                other: '{count} pages got text.',
+            }),
+            withoutText: plural({
+                one: '{count} page got none.',
+                other: '{count} pages got none.',
+            }),
+            likelyWrongSummary: plural({
+                one: '{count} page may have OCR errors.',
+                other: '{count} pages may have OCR errors.',
+            }),
+            likelyWrongTitle: 'Pages to check',
+            likelyWrongHint: 'Low recognition confidence. Select a page to inspect it.',
+            likelyWrongPage: 'Page {page}',
+        },
         noPagesToProcess: 'No pages needed OCR',
         exportDocx: 'Export Word document',
         start: 'Start OCR',

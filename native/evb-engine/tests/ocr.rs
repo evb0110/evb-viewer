@@ -1209,6 +1209,76 @@ fn text_that_only_strict_readers_refused_counts_as_existing_text() {
         let options = incomplete_text_options(OcrSupersessionPolicy::MissingOnly, true);
         let report = run(&host, &options).unwrap();
         assert_eq!(report.outcome, OcrOutcome::NoPagesToProcess);
+        assert_eq!(report.skipped_pages, 1);
+        assert!(report.low_confidence_pages.is_empty());
         assert_eq!(report.diagnostics[0].severity, OcrDiagnosticSeverity::Info);
     }
+}
+
+#[test]
+fn ocr_report_lists_low_confidence_pages_and_skipped_count() {
+    use evb_engine::ocr::OcrLowConfidencePage;
+
+    let scan_2 = read_fixture("tests/fixtures/electron/scans/reckendorf-1895-scan-2-pages.pdf");
+    let host = MemoryHost::new(vec![scan_2], 1);
+
+    let low_cp = OcrCheckpoint {
+        version: 1,
+        page_number: 1,
+        layer: Some(sample_layer("BlurryScanText")),
+        text: "BlurryScanText".into(),
+        words: vec![OcrCheckpointWord {
+            text: "BlurryScanText".into(),
+            bbox: [100.0, 120.0, 480.0, 160.0],
+            confidence: 48.4,
+        }],
+        mean_confidence: Some(48.4),
+        diagnostics: vec![],
+    };
+    let high_cp = OcrCheckpoint {
+        version: 1,
+        page_number: 2,
+        layer: Some(sample_layer("CleanPageText")),
+        text: "CleanPageText".into(),
+        words: vec![OcrCheckpointWord {
+            text: "CleanPageText".into(),
+            bbox: [100.0, 120.0, 480.0, 160.0],
+            confidence: 92.0,
+        }],
+        mean_confidence: Some(92.0),
+        diagnostics: vec![],
+    };
+    host.set_scratch("page-1.json", serde_json::to_vec(&low_cp).unwrap());
+    host.set_scratch("page-2.json", serde_json::to_vec(&high_cp).unwrap());
+
+    let report = run(
+        &host,
+        &OcrOptions {
+            pages: OcrPageSelection::All {
+                page_count: Some(2),
+                languages: vec!["eng".into()],
+            },
+            models: vec![],
+            render_dpi: None,
+            quality_profile: None,
+            preprocessing_mode: None,
+            page_segmentation_mode: None,
+            supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
+            replace_all_acknowledged: None,
+            select_only: None,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(report.outcome, OcrOutcome::Written);
+    assert_eq!(report.requested_pages, 2);
+    assert_eq!(report.recognized_pages, 2);
+    assert_eq!(report.skipped_pages, 0);
+    assert_eq!(
+        report.low_confidence_pages,
+        vec![OcrLowConfidencePage {
+            page_number: 1,
+            confidence: 48,
+        }]
+    );
 }

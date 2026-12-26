@@ -68,12 +68,25 @@ impl Diagnostic {
     }
 }
 
+/// A recognized page whose mean OCR confidence suggests it may need review.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LowConfidencePage {
+    pub page: u32,
+    pub confidence: u8,
+}
+
 /// What the engine reported beside its outcome.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Outline {
     pub errors: Vec<String>,
     pub diagnostics: Vec<Diagnostic>,
     pub omitted: u32,
+    /// Pages that received text in this run.
+    pub read: u32,
+    /// Pages tried in this run that yielded no text.
+    pub textless: u32,
+    /// Recognized pages whose low confidence suggests likely OCR errors, sorted by page.
+    pub low_confidence: Vec<LowConfidencePage>,
 }
 
 impl Outline {
@@ -86,7 +99,29 @@ impl Outline {
                 .filter_map(|item| item.as_str().map(str::to_owned))
                 .collect::<Vec<_>>()
         };
-        Self {
+        let read = report["recognizedPages"].as_u64().unwrap_or(0) as u32;
+        let requested = report["requestedPages"].as_u64().unwrap_or(0) as u32;
+        let skipped = report["skippedPages"].as_u64().map(|n| n as u32);
+        let mut low_confidence: Vec<LowConfidencePage> = report["lowConfidencePages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                let page = item["pageNumber"]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())?;
+                let confidence = item["confidence"]
+                    .as_u64()
+                    .and_then(|n| u8::try_from(n).ok())?;
+                (page >= 1).then_some(LowConfidencePage {
+                    page,
+                    confidence: confidence.min(100),
+                })
+            })
+            .collect();
+        low_confidence.sort_by_key(|item| item.page);
+        low_confidence.dedup_by_key(|item| item.page);
+        let mut outline = Self {
             errors: strings(&report["errors"]),
             diagnostics: report["diagnostics"]
                 .as_array()
@@ -101,7 +136,13 @@ impl Outline {
                 })
                 .collect(),
             omitted: report["omittedCount"].as_u64().unwrap_or(0) as u32,
-        }
+            read,
+            textless: 0,
+            low_confidence,
+        };
+        let skipped = skipped.unwrap_or_else(|| outline.kept_pages() as u32);
+        outline.textless = requested.saturating_sub(skipped).saturating_sub(read);
+        outline
     }
 
     /// `countKeptExistingTextPages`.
@@ -638,5 +679,53 @@ print(json.dumps({"type":"result","result":{"report":{"data":{"pageCount":1,"pag
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    #[test]
+    fn outline_reads_page_counts_and_low_confidence_pages() {
+        let report = json!({
+            "requestedPages": 10,
+            "recognizedPages": 6,
+            "skippedPages": 2,
+            "lowConfidencePages": [
+                {"pageNumber": 5, "confidence": 44},
+                {"pageNumber": 2, "confidence": 61},
+                {"pageNumber": 0, "confidence": 10},
+                {"pageNumber": 2, "confidence": 55}
+            ],
+            "errors": [],
+            "diagnostics": [],
+            "omittedCount": 0
+        });
+        let outline = Outline::from_report(&report);
+        assert_eq!(outline.read, 6);
+        assert_eq!(outline.textless, 2);
+        assert_eq!(
+            outline.low_confidence,
+            vec![
+                LowConfidencePage {
+                    page: 2,
+                    confidence: 61,
+                },
+                LowConfidencePage {
+                    page: 5,
+                    confidence: 44,
+                },
+            ]
+        );
+
+        // Falls back to existing-text diagnostics when skippedPages is omitted.
+        let legacy = json!({
+            "requestedPages": 5,
+            "recognizedPages": 3,
+            "diagnostics": [
+                {"code": "OCR_EXISTING_TEXT_SKIPPED", "severity": "info", "pageNumber": 1}
+            ],
+            "errors": [],
+            "omittedCount": 0
+        });
+        let legacy_outline = Outline::from_report(&legacy);
+        assert_eq!(legacy_outline.read, 3);
+        assert_eq!(legacy_outline.textless, 1);
     }
 }

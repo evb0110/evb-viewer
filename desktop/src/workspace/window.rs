@@ -723,6 +723,7 @@ impl WorkspaceWindow {
                 let settings_shown = workspace.has_visible_settings_page(cx);
                 crate::default_app::refresh_on_activation(settings_shown, cx);
                 session::set_front(window.window_handle(), cx);
+                super::job_notice::window_activated(window.window_handle(), cx);
                 // Refresh the snapshot and defer menu rebuilding until this
                 // `&mut WorkspaceWindow` borrow ends; calling `shell::menus`
                 // synchronously here fails `front_handle.read(cx)` with a

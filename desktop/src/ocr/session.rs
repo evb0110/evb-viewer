@@ -31,6 +31,15 @@ pub enum Outcome {
     },
 }
 
+impl Outcome {
+    pub fn low_confidence_pages(&self) -> &[super::run::LowConfidencePage] {
+        match self {
+            Self::Applied { outline } => &outline.low_confidence,
+            _ => &[],
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub enum Status {
     #[default]
@@ -254,8 +263,33 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
     }
 }
 
+/// Summary line for an applied OCR run: pages that got text, pages that got none,
+/// how many pages may have OCR errors, and whether the result is still unsaved.
+pub fn summary(outline: &Outline, unsaved: bool, strings: &Strings) -> Option<String> {
+    if outline.read == 0 && outline.low_confidence.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if outline.read > 0 {
+        parts.push(strings.count("ocr.result.withText", outline.read as usize));
+        if outline.textless > 0 {
+            parts.push(strings.count("ocr.result.withoutText", outline.textless as usize));
+        }
+    }
+    if !outline.low_confidence.is_empty() {
+        parts.push(strings.count(
+            "ocr.result.likelyWrongSummary",
+            outline.low_confidence.len(),
+        ));
+    }
+    if unsaved && outline.read > 0 {
+        parts.push(strings.text("scanCleanup.notSavedYet").to_owned());
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
 /// The outcome as the reader reads it: a title, whether it warns, and its detail lines.
-pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<String>) {
+pub fn outcome(outcome: &Outcome, unsaved: bool, strings: &Strings) -> (String, bool, Vec<String>) {
     let diagnostic = |d: &super::run::Diagnostic| {
         d.key().map(|key| {
             fill(
@@ -275,13 +309,18 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
             Vec::new(),
         ),
         Outcome::Applied { outline } => {
-            let mut lines: Vec<String> = outline
+            let alerts: Vec<String> = outline
                 .errors
                 .iter()
                 .cloned()
                 .chain(outline.warnings(true).filter_map(diagnostic))
                 .collect();
-            let warn = !lines.is_empty();
+            let warn = !alerts.is_empty();
+            let mut lines = Vec::new();
+            if let Some(line) = summary(outline, unsaved, strings) {
+                lines.push(line);
+            }
+            lines.extend(alerts);
             let kept = outline.kept_pages();
             if kept > 0 {
                 lines.push(fill(
@@ -377,6 +416,57 @@ pub(crate) fn model_generation(cx: &App) -> u64 {
 pub(crate) fn models_changed(cx: &mut App) {
     let _ = models(cx);
     cx.global_mut::<Shared>().1 += 1;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ocr::run::LowConfidencePage;
+    use crate::shell::catalog::{Strings, language};
+
+    #[test]
+    fn applied_outcome_reports_page_counts_unsaved_and_likely_wrong_pages() {
+        let strings = Strings::new(language("en"));
+        let outline = Outline {
+            read: 4,
+            textless: 1,
+            low_confidence: vec![
+                LowConfidencePage {
+                    page: 2,
+                    confidence: 45,
+                },
+                LowConfidencePage {
+                    page: 4,
+                    confidence: 62,
+                },
+            ],
+            ..Outline::default()
+        };
+        let (title, warn, lines) = outcome(&Outcome::Applied { outline }, true, &strings);
+        assert_eq!(title, strings.text("ocr.complete"));
+        assert!(!warn);
+        assert_eq!(
+            lines,
+            vec![
+                "4 pages got text. 1 page got none. 2 pages may have OCR errors. Not saved yet."
+                    .to_owned()
+            ]
+        );
+
+        let saved_outline = Outline {
+            read: 1,
+            textless: 0,
+            ..Outline::default()
+        };
+        let (_, _, saved_lines) = outcome(
+            &Outcome::Applied {
+                outline: saved_outline,
+            },
+            false,
+            &strings,
+        );
+        assert_eq!(saved_lines, vec!["1 page got text.".to_owned()]);
+    }
 }
 
 /// Each model's state, read off the interface thread.

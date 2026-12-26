@@ -318,9 +318,35 @@ impl SharedDocument {
                 format!("failed:{code}")
             }
         };
+        let notice = (outcome != Outcome::Cancelled)
+            .then(|| {
+                let strings = &cx
+                    .try_global::<crate::shell::settings::Settings>()?
+                    .active
+                    .strings;
+                let (title, _, lines) = ocr_session::outcome(&outcome, self.dirty(), strings);
+                let first_line = lines
+                    .iter()
+                    .flat_map(|line| line.lines())
+                    .map(str::trim)
+                    .find(|line| !line.is_empty());
+                let name = crate::workspace::job_notice::file_name(&self.destination());
+                let body = crate::workspace::job_notice::document_body(name.as_deref(), first_line);
+                Some((title, body))
+            })
+            .flatten();
         session::log(json!({"event": "ocr-finished", "outcome": event}), cx);
         self.ocr.end(run, outcome);
         ocr_session::models_changed(cx);
+        if let Some((title, body)) = notice {
+            crate::workspace::job_notice::notify(
+                format!("job-ocr-{}", self.key),
+                title,
+                body,
+                crate::workspace::job_notice::Target::document(self.key),
+                cx,
+            );
+        }
         cx.notify();
     }
 }
