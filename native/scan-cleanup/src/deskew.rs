@@ -9,6 +9,15 @@ use scan_primitives::{
 const LOW_SCORE_FLOOR: f64 = 1_000.0;
 const ACCEPTANCE_CONFIDENCE: f64 = 2.0;
 const MAX_SKEW_DEGREES: i32 = 45;
+/// Local luma transition floor used by the zero-allocation blank/smooth-page
+/// pre-check. Kept below `threshold_from_histogram`'s 32-level contrast floor
+/// so faint text that can pass thresholding always reaches full skew scoring.
+const FAST_INK_EDGE_DELTA: u8 = 24;
+/// Minimum sampled local edge transitions before allocating the 150-DPI
+/// analysis image. Even a single sparse text line triggers dozens of edges,
+/// while uniform, noisy, JPEG-compressed, and smoothly shaded blank pages
+/// return zero without allocating or waking Rayon workers.
+const FAST_INK_EDGE_MIN_HITS: usize = 16;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DeskewResult {
@@ -147,6 +156,71 @@ fn build_analysis_from_rgb_slice(
     Some(out)
 }
 
+fn fast_ink_probe_steps(width: usize, height: usize, dpi: f64) -> (usize, usize, usize) {
+    let (out_w, out_h) = analysis_dimensions(width, height, dpi);
+    let col_step = (width / out_w.max(1)).max(1);
+    let row_step = ((height / out_h.max(1)).max(1) * 4).min((height / 32).max(1));
+    let span = (col_step * 8).min(width / 4).max(1);
+    (row_step, col_step, span)
+}
+
+fn has_ink_edges_gray(width: usize, height: usize, gray: &[u8], dpi: f64) -> bool {
+    if width < 32 || height < 32 {
+        return true;
+    }
+    let (row_step, col_step, span) = fast_ink_probe_steps(width, height, dpi);
+    let mut hits = 0usize;
+    let mut y = row_step / 2;
+    while y < height {
+        let row = &gray[y * width..(y + 1) * width];
+        let mut x = span;
+        while x < width {
+            if row[x].abs_diff(row[x - span]) >= FAST_INK_EDGE_DELTA {
+                hits += 1;
+                if hits >= FAST_INK_EDGE_MIN_HITS {
+                    return true;
+                }
+            }
+            x += col_step;
+        }
+        y += row_step;
+    }
+    false
+}
+
+fn has_ink_edges_rgb(width: usize, height: usize, rgb: &[u8], dpi: f64) -> bool {
+    if width < 32 || height < 32 {
+        return true;
+    }
+    let (row_step, col_step, span) = fast_ink_probe_steps(width, height, dpi);
+    let stride = width * 3;
+    let span_bytes = span * 3;
+    let step_bytes = col_step * 3;
+    let mut hits = 0usize;
+    let mut y = row_step / 2;
+    while y < height {
+        let row = &rgb[y * stride..(y + 1) * stride];
+        let mut off = span_bytes;
+        while off + 2 < stride {
+            let a = rgb_luma(row[off], row[off + 1], row[off + 2]);
+            let b = rgb_luma(
+                row[off - span_bytes],
+                row[off - span_bytes + 1],
+                row[off - span_bytes + 2],
+            );
+            if a.abs_diff(b) >= FAST_INK_EDGE_DELTA {
+                hits += 1;
+                if hits >= FAST_INK_EDGE_MIN_HITS {
+                    return true;
+                }
+            }
+            off += step_bytes;
+        }
+        y += row_step;
+    }
+    false
+}
+
 pub fn detect_skew_gray_slice(
     width: usize,
     height: usize,
@@ -154,7 +228,12 @@ pub fn detect_skew_gray_slice(
     dpi: f64,
     max_degrees: i32,
 ) -> DeskewResult {
-    if !(1..=MAX_SKEW_DEGREES).contains(&max_degrees) {
+    if !(1..=MAX_SKEW_DEGREES).contains(&max_degrees)
+        || width == 0
+        || height == 0
+        || width.checked_mul(height) != Some(gray.len())
+        || !has_ink_edges_gray(width, height, gray, dpi)
+    {
         return DeskewResult::default();
     }
     let Some(working) = build_analysis_from_gray_slice(width, height, gray, dpi) else {
@@ -170,7 +249,12 @@ pub fn detect_skew_rgb_slice(
     dpi: f64,
     max_degrees: i32,
 ) -> DeskewResult {
-    if !(1..=MAX_SKEW_DEGREES).contains(&max_degrees) {
+    if !(1..=MAX_SKEW_DEGREES).contains(&max_degrees)
+        || width == 0
+        || height == 0
+        || width.checked_mul(height).and_then(|n| n.checked_mul(3)) != Some(rgb.len())
+        || !has_ink_edges_rgb(width, height, rgb, dpi)
+    {
         return DeskewResult::default();
     }
     let Some(working) = build_analysis_from_rgb_slice(width, height, rgb, dpi) else {
@@ -878,5 +962,60 @@ mod tests {
             (result.angle_degrees - (-8.5)).abs() <= 0.35,
             "expected ~-8.5 deg, got {result:?}"
         );
+    }
+
+    #[test]
+    fn fast_ink_probe_rejects_blank_and_smooth_gradient_and_accepts_faint_tilted_text() {
+        let (w, h) = (1200, 1600);
+        // Pure white blank page at 300 DPI.
+        let blank = vec![255u8; w * h];
+        assert!(!has_ink_edges_gray(w, h, &blank, 300.0));
+        assert!(!detect_skew_gray_slice(w, h, &blank, 300.0, 15).accepted);
+
+        // Smooth illumination gradient across the page (165..245, global range = 80 > 32).
+        let mut gradient_gray = vec![0u8; w * h];
+        let mut gradient_rgb = vec![0u8; w * h * 3];
+        for y in 0..h {
+            for x in 0..w {
+                let v = (165 + ((x * 50) / w) + ((y * 30) / h)) as u8;
+                let i = y * w + x;
+                gradient_gray[i] = v;
+                gradient_rgb[i * 3] = v;
+                gradient_rgb[i * 3 + 1] = v;
+                gradient_rgb[i * 3 + 2] = v;
+            }
+        }
+        assert!(!has_ink_edges_gray(w, h, &gradient_gray, 300.0));
+        assert!(!has_ink_edges_rgb(w, h, &gradient_rgb, 300.0));
+        assert!(!detect_skew_gray_slice(w, h, &gradient_gray, 300.0, 15).accepted);
+        assert!(!detect_skew_rgb_slice(w, h, &gradient_rgb, 300.0, 15).accepted);
+
+        // Faint tilted text (luma 185 on 235 paper = 50 contrast) must still pass and recover skew.
+        let base = rotate(&text_page(260, 260), 6.0);
+        let scale = 2usize;
+        let (tw, th) = (base.width() * scale, base.height() * scale);
+        let mut faint_gray = vec![235u8; tw * th];
+        let mut faint_rgb = vec![235u8; tw * th * 3];
+        for y in 0..base.height() {
+            for x in 0..base.width() {
+                if base.get(x, y) {
+                    for dy in 0..scale {
+                        for dx in 0..scale {
+                            let i = (y * scale + dy) * tw + (x * scale + dx);
+                            faint_gray[i] = 185;
+                            faint_rgb[i * 3] = 185;
+                            faint_rgb[i * 3 + 1] = 185;
+                            faint_rgb[i * 3 + 2] = 185;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(has_ink_edges_gray(tw, th, &faint_gray, 300.0));
+        assert!(has_ink_edges_rgb(tw, th, &faint_rgb, 300.0));
+        let g = detect_skew_gray_slice(tw, th, &faint_gray, 300.0, 15);
+        let r = detect_skew_rgb_slice(tw, th, &faint_rgb, 300.0, 15);
+        assert!(g.accepted && (g.angle_degrees - 6.0).abs() <= 0.35, "{g:?}");
+        assert!(r.accepted && (r.angle_degrees - 6.0).abs() <= 0.35, "{r:?}");
     }
 }

@@ -436,9 +436,19 @@ fn resolve_page_geometry(
     let baseline_tilt = raster::tilted_baseline_degrees(&current_reading.pages);
     let mut retried = false;
 
-    // Only measure page tilt when layout collapsed or recognized lines show a
-    // consistent slant, keeping straight pages bit-identical with no extra work.
-    if allow_skew_retry && (!first_deskew.clearly_readable() || baseline_tilt.is_some()) {
+    // Only measure page tilt when the straight-page fast path cannot explain
+    // Reading 1 (e.g. collapsed layout or consistently slanted baselines), so
+    // straight, falsely-turned, and flat upside-down pages pay zero skew work.
+    if allow_skew_retry
+        && raster::should_check_skew(
+            &current_reading.pages,
+            &first_deskew,
+            baseline_tilt,
+            rotated_raster.is_some(),
+            allow_orientation_retry,
+            allow_upside_down_retry,
+        )
+    {
         if is_cancelled() {
             return Err("the job was cancelled".into());
         }
@@ -1510,5 +1520,218 @@ mod geometry_tests {
         assert_eq!(remaining_inherited_skew(Some(7.0), 0.0), Some(7.0));
         let rem = remaining_inherited_skew(Some(9.0), 5.0).unwrap();
         assert!((rem - 4.0).abs() < 1e-9);
+    }
+
+    fn reading_with_flat_lines(lines: &[&str], conf: f64) -> PassesReading {
+        PassesReading {
+            pages: vec![Page {
+                blocks: vec![evb_ocr_policy::Block {
+                    paragraphs: vec![evb_ocr_policy::Paragraph {
+                        lines: lines
+                            .iter()
+                            .map(|line| evb_ocr_policy::Line {
+                                baseline: Some(evb_ocr_policy::Baseline {
+                                    slope: 0.0,
+                                    intercept: 0.0,
+                                }),
+                                words: line
+                                    .split_whitespace()
+                                    .map(|w| evb_ocr_policy::Word {
+                                        text: w.into(),
+                                        confidence: conf,
+                                        ..Default::default()
+                                    })
+                                    .collect(),
+                                ..Default::default()
+                            })
+                            .collect(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            syriac_page: None,
+        }
+    }
+
+    #[test]
+    fn resolve_page_geometry_skips_skew_on_falsely_turned_straight_page() {
+        let raw = test_raster();
+        let turned = raw.turned(180).unwrap();
+        let mut skew_calls = 0usize;
+        let mut read_calls = 0usize;
+        let resolved = resolve_page_geometry(
+            raw,
+            Some(180),
+            Some(turned),
+            200.0,
+            true,
+            true,
+            true,
+            &|| false,
+            &mut |_, _| {
+                skew_calls += 1;
+                DeskewResult {
+                    angle_degrees: 5.0,
+                    confidence: 4.0,
+                    accepted: true,
+                }
+            },
+            &mut |_, _| {
+                read_calls += 1;
+                if read_calls == 1 {
+                    Ok(reading_with_flat_lines(
+                        &["gnidaer latnoziroh deppilf", "erom sdrow erom txet"],
+                        16.7,
+                    ))
+                } else {
+                    Ok(reading_with_flat_lines(
+                        &["clear upright greek archive", "every line reads cleanly"],
+                        95.0,
+                    ))
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            skew_calls, 0,
+            "falsely turned straight page must skip detect_skew and go straight to upright fallback"
+        );
+        assert_eq!(read_calls, 2);
+        assert_eq!(resolved.detected_turn, None);
+        assert_eq!(resolved.detected_skew_degrees, None);
+    }
+
+    #[test]
+    fn resolve_page_geometry_skips_skew_on_falsely_turned_sideways_straight_page() {
+        let raw = test_raster();
+        let turned = raw.turned(90).unwrap();
+        let mut skew_calls = 0usize;
+        let mut read_calls = 0usize;
+        let resolved = resolve_page_geometry(
+            raw,
+            Some(90),
+            Some(turned),
+            200.0,
+            true,
+            true,
+            true,
+            &|| false,
+            &mut |_, _| {
+                skew_calls += 1;
+                DeskewResult::default()
+            },
+            &mut |_, _| {
+                read_calls += 1;
+                if read_calls == 1 {
+                    Ok(PassesReading {
+                        pages: vec![Page {
+                            blocks: vec![evb_ocr_policy::Block {
+                                paragraphs: vec![evb_ocr_policy::Paragraph {
+                                    lines: vec![evb_ocr_policy::Line {
+                                        text_angle: Some(90.0),
+                                        words: "clear upright archive lines"
+                                            .split_whitespace()
+                                            .map(|w| evb_ocr_policy::Word {
+                                                text: w.into(),
+                                                confidence: 95.0,
+                                                ..Default::default()
+                                            })
+                                            .collect(),
+                                        ..Default::default()
+                                    }],
+                                    ..Default::default()
+                                }],
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        }],
+                        syriac_page: None,
+                    })
+                } else {
+                    Ok(reading_with_flat_lines(
+                        &["clear upright archive lines", "every word stays straight"],
+                        95.0,
+                    ))
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(skew_calls, 0);
+        assert_eq!(read_calls, 2);
+        assert_eq!(resolved.detected_turn, None);
+        assert_eq!(resolved.detected_skew_degrees, None);
+    }
+
+    #[test]
+    fn resolve_page_geometry_skips_skew_on_flat_upside_down_and_degraded_straight_pages() {
+        // Flat 180-deg upside-down page skips skew and flips 180 directly.
+        let mut skew_calls = 0usize;
+        let mut read_calls = 0usize;
+        let flipped = resolve_page_geometry(
+            test_raster(),
+            None,
+            None,
+            200.0,
+            true,
+            true,
+            true,
+            &|| false,
+            &mut |_, _| {
+                skew_calls += 1;
+                DeskewResult::default()
+            },
+            &mut |_, _| {
+                read_calls += 1;
+                if read_calls == 1 {
+                    Ok(reading_with_flat_lines(
+                        &["gnidaer latnoziroh deppilf", "sdrow erom ni enil"],
+                        22.0,
+                    ))
+                } else {
+                    Ok(reading_with_flat_lines(
+                        &["horizontal reading recovered", "more words in line"],
+                        95.0,
+                    ))
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(skew_calls, 0);
+        assert_eq!(read_calls, 2);
+        assert_eq!(flipped.detected_turn, Some(180));
+
+        // Degraded straight page with flat baselines skips skew completely (1 read).
+        let mut deg_skew_calls = 0usize;
+        let mut deg_read_calls = 0usize;
+        let degraded = resolve_page_geometry(
+            test_raster(),
+            None,
+            None,
+            200.0,
+            true,
+            true,
+            true,
+            &|| false,
+            &mut |_, _| {
+                deg_skew_calls += 1;
+                DeskewResult::default()
+            },
+            &mut |_, _| {
+                deg_read_calls += 1;
+                Ok(reading_with_flat_lines(
+                    &[
+                        "the quiet archive records each measurement",
+                        "a reader follows the numbered route cleanly",
+                    ],
+                    74.0,
+                ))
+            },
+        )
+        .unwrap();
+        assert_eq!(deg_skew_calls, 0);
+        assert_eq!(deg_read_calls, 1);
+        assert_eq!(degraded.detected_skew_degrees, None);
     }
 }

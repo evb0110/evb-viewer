@@ -422,6 +422,85 @@ pub fn tilted_baseline_degrees(pages: &[Page]) -> Option<f64> {
     (consistent * 4 >= angles.len() * 3).then_some(med)
 }
 
+/// Slope ceiling (`tan(1.5 deg)`) for treating a horizontal line as level.
+const MAX_STRAIGHT_SLOPE: f64 = 0.026_186;
+
+/// Returns true when horizontal multi-word lines consistently lie within
+/// ±1.5 deg of level (>= 2 lines, >= 75% flat). Allocates nothing.
+pub fn has_straight_baselines(pages: &[Page]) -> bool {
+    let mut total_lines = 0usize;
+    let mut flat_lines = 0usize;
+    for line in pages.iter().flat_map(Page::lines) {
+        if matches!(line.text_angle, Some(90. | 270.)) || line.words.len() < 2 {
+            continue;
+        }
+        let Some(baseline) = line.baseline else {
+            continue;
+        };
+        if !baseline.slope.is_finite() {
+            continue;
+        }
+        total_lines += 1;
+        if baseline.slope.abs() < MAX_STRAIGHT_SLOPE {
+            flat_lines += 1;
+        }
+    }
+    total_lines >= 2 && flat_lines * 4 >= total_lines * 3
+}
+
+/// Decides whether page-geometry resolution should run a raster skew scan
+/// after Reading 1.
+///
+/// Single owner of the straight-page fast path:
+/// - Consistently tilted baselines always trigger a skew check.
+/// - Clearly readable straight pages always skip.
+/// - Falsely quarter-turned pages whose first reading looks upside-down
+///   (`may_be_upside_down`) or sideways (`readability(pages).clearly_readable()`)
+///   with no tilted baselines skip skew and go straight to upright fallback.
+/// - Straight 180-deg upside-down pages with flat baselines skip skew and go
+///   straight to the 180-deg flip.
+/// - Straight degraded pages with abundant readable text on flat baselines
+///   skip skew.
+pub fn should_check_skew(
+    pages: &[Page],
+    first_deskew: &DeskewReadability,
+    baseline_tilt: Option<f64>,
+    rotated: bool,
+    allow_orientation_retry: bool,
+    allow_upside_down_retry: bool,
+) -> bool {
+    if baseline_tilt.is_some() {
+        return true;
+    }
+    if first_deskew.clearly_readable() {
+        return false;
+    }
+    if allow_orientation_retry
+        && rotated
+        && (first_deskew.letters.may_be_upside_down() || readability(pages).clearly_readable())
+    {
+        return false;
+    }
+    if has_straight_baselines(pages) {
+        if allow_orientation_retry
+            && allow_upside_down_retry
+            && first_deskew.letters.may_be_upside_down()
+        {
+            return false;
+        }
+        let readable_straight_letters = first_deskew.letters.letter_chars >= 40
+            && first_deskew.letters.weighted_conf >= 65.0
+            && first_deskew.letters.letter_ratio >= 0.70;
+        let readable_straight_alnum = first_deskew.alnum_chars >= 40
+            && first_deskew.alnum_weighted_conf >= 70.0
+            && first_deskew.alnum_ratio >= 0.65;
+        if readable_straight_letters || readable_straight_alnum {
+            return false;
+        }
+    }
+    true
+}
+
 /// Accept a straightened reading when it is clearly readable and either beats
 /// the original reading, recovers a collapsed page without dropping confidence,
 /// or preserves text quantity and quality on a page whose line baselines agreed
@@ -756,5 +835,126 @@ mod tests {
         // Angle of inverse linear part must equal +12.0 deg clockwise.
         assert!((b.atan2(a).to_degrees() - 12.0).abs() < 1e-6);
         assert!(((a.hypot(b)) * scale - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn should_check_skew_skips_straight_falsely_turned_and_upside_down_pages() {
+        let w = &["alpha", "beta", "gamma", "delta"];
+        let flat_line = |conf: f64| Line {
+            kind: "line".into(),
+            bbox: [10., 10., 200., 30.],
+            baseline: Some(Baseline {
+                slope: 0.2_f64.to_radians().tan(),
+                intercept: 0.0,
+            }),
+            words: w
+                .iter()
+                .map(|word| Word {
+                    text: (*word).into(),
+                    bbox: [10., 10., 50., 30.],
+                    confidence: conf,
+                    ..Word::default()
+                })
+                .collect(),
+            ..Line::default()
+        };
+
+        // 1. Clean straight page skips.
+        let clean = page_with_lines(vec![flat_line(94.0), flat_line(92.0)]);
+        let clean_score = horizontal_deskew_readability(&clean);
+        assert!(!should_check_skew(
+            &clean,
+            &clean_score,
+            tilted_baseline_degrees(&clean),
+            false,
+            true,
+            true,
+        ));
+
+        // 2. Falsely turned 180-deg straight page (low-conf letters, no tilted baseline) skips.
+        let falsely_turned_180 = page_with_lines(vec![flat_line(16.7), flat_line(18.0)]);
+        let ft180_score = horizontal_deskew_readability(&falsely_turned_180);
+        assert!(ft180_score.letters.may_be_upside_down());
+        assert!(!should_check_skew(
+            &falsely_turned_180,
+            &ft180_score,
+            tilted_baseline_degrees(&falsely_turned_180),
+            true,
+            true,
+            true,
+        ));
+
+        // 3. Falsely turned 90/270-deg straight page (crisp vertical text) skips.
+        let falsely_turned_90 = [Page {
+            blocks: vec![block("clear upright archive lines", 95.0, Some(90.0))],
+            ..Page::default()
+        }];
+        let ft90_score = horizontal_deskew_readability(&falsely_turned_90);
+        assert_eq!(ft90_score.letters.letter_chars, 0);
+        assert!(!should_check_skew(
+            &falsely_turned_90,
+            &ft90_score,
+            tilted_baseline_degrees(&falsely_turned_90),
+            true,
+            true,
+            true,
+        ));
+
+        // 4. Straight 180-deg upside-down page with flat baselines skips skew for 180-deg flip.
+        assert!(!should_check_skew(
+            &falsely_turned_180,
+            &ft180_score,
+            None,
+            false,
+            true,
+            true,
+        ));
+
+        // 5. Straight degraded page with abundant readable text on flat baselines skips.
+        let degraded = page_with_lines(vec![flat_line(72.0), flat_line(74.0), flat_line(71.0)]);
+        let deg_score = horizontal_deskew_readability(&degraded);
+        assert!(!deg_score.clearly_readable());
+        assert!(!should_check_skew(
+            &degraded,
+            &deg_score,
+            tilted_baseline_degrees(&degraded),
+            false,
+            true,
+            true,
+        ));
+
+        // 6. Tilted baselines always check skew even when readable or turned.
+        let tilted = page_with_lines(vec![
+            line_with_slope(w, 5.0, None),
+            line_with_slope(w, 5.1, None),
+            line_with_slope(w, 4.9, None),
+        ]);
+        let tilted_score = horizontal_deskew_readability(&tilted);
+        assert!(should_check_skew(
+            &tilted,
+            &tilted_score,
+            tilted_baseline_degrees(&tilted),
+            false,
+            true,
+            true,
+        ));
+        assert!(should_check_skew(
+            &tilted,
+            &tilted_score,
+            tilted_baseline_degrees(&tilted),
+            true,
+            true,
+            true,
+        ));
+
+        // 7. Collapsed page (upright or turned) still checks skew.
+        let collapsed = [Page::default()];
+        let col_score = horizontal_deskew_readability(&collapsed);
+        assert!(should_check_skew(
+            &collapsed, &col_score, None, false, true, true
+        ));
+        assert!(should_check_skew(
+            &collapsed, &col_score, None, true, true, true
+        ));
     }
 }
