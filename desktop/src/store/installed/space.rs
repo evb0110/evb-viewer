@@ -107,4 +107,15 @@ mod tests {
         assert!(!large(100 * GIB).leaves(1));
         assert!(on_volume(Path::new(".")).unwrap().total > 0);
     }
+
+    #[test]
+    fn available_reports_space_for_existing_and_uncreated_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = available(dir.path()).expect("existing directory must resolve its volume");
+        let uncreated = dir.path().join("future-namespace").join("nested");
+        assert!(!uncreated.exists());
+        let missing =
+            available(&uncreated).expect("uncreated path must resolve its nearest ancestor");
+        let _ = (existing, missing);
+    }
 }

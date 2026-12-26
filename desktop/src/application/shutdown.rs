@@ -853,12 +853,14 @@ fn a_stalled_exit_ends_the_process_at_its_moment() {
     let (requests, _stalled) = mpsc::unbounded();
     let owner = Owner::new(Clocks::BASE, requests, || true, || {}, |_, _, _| {});
     assert!(OWNER.set(owner).is_ok());
-    thread::spawn(|| {
-        thread::sleep(Duration::from_secs(30));
+    let until = Instant::now() + Duration::from_millis(100);
+    thread::spawn(move || {
+        // chance-ok: bounds process_exit's real 100 ms deadline at 50x so multi-second late exits or hangs fail with exit 1
+        let limit = until + Duration::from_secs(5);
+        thread::sleep(limit.saturating_duration_since(Instant::now()));
         eprintln!("the process outlived its moment");
         std::process::exit(1);
     });
-    let until = Instant::now() + Duration::from_millis(100);
     process_exit(Exit::Finished { code: 0 }, None, until);
 }
 
@@ -946,6 +948,10 @@ mod tests {
         assert!(
             matches!(held, Some(Request::QuitHeld { attempt: 1 })),
             "write failure on ordinary quit must hold and notify the app"
+        );
+        assert!(
+            !h.owner.coordinator.any_clock_armed(),
+            "held quit must not arm a force clock"
         );
         assert!(
             h.exits.recv_timeout(Duration::from_millis(250)).is_err(),

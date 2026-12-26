@@ -123,7 +123,7 @@ fn respond(
                 let _ = stream.flush();
                 let (lock, cv) = release;
                 let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                let _ = cv.wait_timeout_while(guard, Duration::from_secs(60), |done| !*done);
+                let _ = cv.wait_timeout_while(guard, Duration::from_secs(360), |done| !*done);
             }
             Reply::Drop(body, at) => {
                 head(&mut stream, 200, body.len());
@@ -304,12 +304,19 @@ fn a_stalled_body_times_out_after_three_attempts() {
             retry_delay: Duration::ZERO,
         },
     );
+    let started = Instant::now();
     let error = ensure(&store, "eng").0.unwrap_err();
     assert_eq!(
         (error.code.as_str(), error.retryable),
         ("DOWNLOAD_TIMEOUT", true)
     );
     assert_eq!(server.gets.load(Ordering::SeqCst), 3);
+    // chance-ok: proves the configured 200 ms stall clock governs all three attempts rather than a multi-second fallback or the 360 s server hold
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "three 200 ms stall timeouts took {:?}",
+        started.elapsed()
+    );
     assert!(!store.path("eng").exists());
     assert!(leftovers(dir.path()).is_empty());
 }
@@ -330,17 +337,37 @@ fn a_final_status_stops_at_the_precheck() {
 fn a_cancel_ends_the_download_and_leaves_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let body = traineddata(9);
-    // The server holds after the first chunk so the download can only end by cancelling.
+    // The server holds for 360 s and the ordinary stall clock is 300 s (10x the 30 s cleanup
+    // wait), so only cancellation can end the caller or release the worker before the wait expires.
     let server = serve(200, vec![Reply::Stall(body.clone(), 256)]);
-    let store = models(dir.path(), &server.url, &body);
+    let store = models_with(
+        dir.path(),
+        &server.url,
+        &body,
+        Timing {
+            stall: Duration::from_secs(300),
+            precheck: Duration::from_secs(30),
+            retry_delay: Duration::ZERO,
+        },
+    );
     let cancel = Cancel::default();
     let stopper = cancel.clone();
+    let mut canceled_at = None;
     let result = store.ensure(&["eng"], &cancel, &mut |p| {
-        if p.received > 0 {
+        if p.received > 0 && canceled_at.is_none() {
+            canceled_at = Some(Instant::now());
             stopper.cancel();
         }
     });
     assert!(result.unwrap_err().cancelled());
+    let cancel_elapsed = canceled_at
+        .expect("progress should trigger cancel")
+        .elapsed();
+    // chance-ok: proves cancel returns promptly instead of waiting for the 300 s stall clock
+    assert!(
+        cancel_elapsed < Duration::from_secs(10),
+        "cancel took {cancel_elapsed:?} to return"
+    );
     // Wait for the worker to release its permit after deleting its partial file.
     let inner = store.shared.lock();
     let (inner, _) = store
