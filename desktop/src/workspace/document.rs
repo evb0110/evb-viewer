@@ -408,9 +408,8 @@ impl SharedDocument {
             Some((job(JobKind::Ocr, self.ocr.generation), pages))
         } else {
             self.ocr
-                .kept
-                .as_ref()
-                .map(|kept| (job(JobKind::Ocr, kept.job_id), None))
+                .pending_job()
+                .map(|id| (job(JobKind::Ocr, id), None))
         };
         let cleanup = match self.scan.run.as_ref().filter(|run| !run.stop.stopped()) {
             Some(run) => Some((

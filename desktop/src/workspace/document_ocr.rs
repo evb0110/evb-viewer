@@ -135,7 +135,6 @@ impl SharedDocument {
                 let (candidate, outline) = candidate;
                 let _ = this.update(cx, |document, cx| {
                     let result = KeptOcr {
-                        run: run.clone(),
                         basis: basis.clone(),
                         candidate,
                         outline,
@@ -143,9 +142,13 @@ impl SharedDocument {
                         generation: start_generation,
                         bytes_version: start_bytes_version,
                         protected: start_protected,
-                        job_id: (1u64 << 63) | jobs::Stop::default().run(),
                     };
-                    document.adopt_ocr_written(Arc::new(result), Some(handle.clone()), cx);
+                    document.adopt_ocr_written(
+                        run.clone(),
+                        Arc::new(result),
+                        Some(handle.clone()),
+                        cx,
+                    );
                 });
                 return;
             }
@@ -159,6 +162,7 @@ impl SharedDocument {
     /// attempt listens to the engine stop handle. A retry owns its output until it settles.
     fn adopt_ocr_written(
         &mut self,
+        run: Arc<Run>,
         result: Arc<KeptOcr>,
         stopped: Option<run::Handle>,
         cx: &mut Context<Self>,
@@ -177,10 +181,10 @@ impl SharedDocument {
             .cloned()
         else {
             if retry {
-                self.ocr.hold_kept(result, Outcome::Changed);
+                self.ocr.hold_kept(&run, Some(result), Outcome::Changed);
                 cx.notify();
             } else {
-                self.finish_ocr(&result.run, Outcome::Changed, cx);
+                self.finish_ocr(&run, Outcome::Changed, cx);
             }
             return;
         };
@@ -208,11 +212,10 @@ impl SharedDocument {
         cx.spawn(async move |this, cx| {
             let (result, committed, size_bytes, store_root) = task.await;
             let _ = this.update(cx, |document, cx| {
-                let run = &result.run;
                 let outcome = match committed {
                     Ok(adopted) => {
-                        document.ocr.kept = None;
-                        document.ocr_committed(run, adopted, result.outline.clone(), cx);
+                        document.ocr.pending = None;
+                        document.ocr_committed(&run, adopted, result.outline.clone(), cx);
                         return;
                     }
                     Err(error) if error.code == "cancelled" => Outcome::Cancelled,
@@ -232,11 +235,11 @@ impl SharedDocument {
                     },
                 };
                 if retry || matches!(outcome, Outcome::Kept { .. }) {
-                    document.ocr.hold_kept(result, outcome);
+                    document.ocr.hold_kept(&run, Some(result), outcome);
                     ocr_session::models_changed(cx);
                     cx.notify();
                 } else {
-                    document.finish_ocr(run, outcome, cx);
+                    document.finish_ocr(&run, outcome, cx);
                 }
             });
         })
@@ -249,18 +252,19 @@ impl SharedDocument {
             && !self.saving
             && !self.paging
             && !self.correcting
-            && let Some(result) = self.ocr.kept.clone()
+            && let Some(pending) = &self.ocr.pending
+            && let Some(result) = &pending.checked
         {
-            self.adopt_ocr_written(result, None, cx);
+            self.adopt_ocr_written(pending.run.clone(), result.clone(), None, cx);
         }
     }
 
-    /// Discards the kept OCR PDF, releasing its scratch holder and leaving the document unchanged.
+    /// Discard the pending run without changing the document.
     pub fn discard_kept_ocr(&mut self, cx: &mut Context<Self>) {
         if self.ocr.active() {
             return;
         }
-        if let Some(kept) = self.ocr.kept.take() {
+        if let Some(kept) = self.ocr.pending.take() {
             session::log(json!({"event": "ocr-kept-discarded"}), cx);
             self.finish_ocr(&kept.run, Outcome::Cancelled, cx);
         }
@@ -936,14 +940,12 @@ mod tests {
                 let edits = doc.edits.as_ref().unwrap();
                 let result = KeptOcr {
                     basis: Arc::new(edits.ocr_basis().unwrap()),
-                    run: run.clone(),
                     candidate,
                     outline: Default::default(),
                     revision: doc.revision.clone(),
                     generation: doc.generation,
                     bytes_version: edits.bytes(),
                     protected: doc.protected,
-                    job_id: (1u64 << 63) | jobs::Stop::default().run(),
                 };
                 (run, Arc::new(result))
             })
@@ -1039,7 +1041,7 @@ mod tests {
         hooks::on(point, move || Err(std::io::Error::from(kind)));
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
-                doc.adopt_ocr_written(result, Some(Default::default()), cx);
+                doc.adopt_ocr_written(run.clone(), result, Some(Default::default()), cx);
             });
         });
         cx.run_until_parked();
@@ -1119,9 +1121,9 @@ mod tests {
         use crate::history::ledger::Direction;
         use crate::store::drill::testing as hooks;
 
-        for landed in [false, true] {
+        for (stopped, landed) in [(false, false), (false, true), (true, false), (true, true)] {
             let (root, pdf, original_bytes, document) =
-                kept_ocr_fixture(&format!("ocr-uncertain-{landed}"), cx);
+                kept_ocr_fixture(&format!("ocr-uncertain-{stopped}-{landed}"), cx);
             // Materialize the store directory first so the OCR commit is a `mutate` (not `create`).
             let manifest_path = cx.update(|cx| {
                 document.update(cx, |doc, _| {
@@ -1153,17 +1155,38 @@ mod tests {
 
             let (run, result) = prepare_ocr(cx, &document, candidate);
 
+            // A stopped reader may already have pending pages when the writer
+            // returns this PDF. Keep one decision and prefer the checked bytes.
+            let pending_job = stopped.then(|| {
+                cx.update(|cx| {
+                    document.update(cx, |doc, _| {
+                        doc.ocr.hold_kept(
+                            &run,
+                            None,
+                            Outcome::Failed {
+                                code: "app-disk-full".into(),
+                                outline: Default::default(),
+                            },
+                        );
+                        doc.ocr_job().unwrap()
+                    })
+                })
+            });
             let restore_manifest = hooks::lose_change(manifest_path.clone(), landed);
             cx.update(|cx| {
                 document.update(cx, |doc, cx| {
-                    doc.adopt_ocr_written(result, Some(Default::default()), cx);
+                    doc.adopt_ocr_written(run.clone(), result, Some(Default::default()), cx);
                 });
             });
             cx.run_until_parked();
             hooks::clear();
 
-            cx.read(|cx| {
+            let pending_job = cx.read(|cx| {
                 let doc = document.read(cx);
+                let job = doc.ocr_job().unwrap();
+                if let Some(before) = pending_job {
+                    assert_eq!(job, before);
+                }
                 assert!(doc.ocr.has_kept(), "uncertain commit must keep OCR result");
                 assert!(
                     matches!(
@@ -1176,6 +1199,7 @@ mod tests {
                     "kept status must note uncertain manifest"
                 );
                 assert!(candidate_path.exists());
+                job
             });
 
             // While manifest is still unreadable, Retry stays uncertain and keeps the result.
@@ -1185,6 +1209,7 @@ mod tests {
             cx.run_until_parked();
             cx.read(|cx| {
                 let doc = document.read(cx);
+                assert_eq!(doc.ocr_job(), Some(pending_job));
                 assert!(doc.ocr.has_kept(), "unreadable manifest must keep result");
             });
 
@@ -1238,14 +1263,14 @@ mod tests {
             let candidate_path = output.path.clone();
             let candidate = run::Candidate { output };
 
-            let (_run, result) = prepare_ocr(cx, &document, candidate);
+            let (run, result) = prepare_ocr(cx, &document, candidate);
 
             hooks::on("revision-copy", || {
                 Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
             });
             cx.update(|cx| {
                 document.update(cx, |doc, cx| {
-                    doc.adopt_ocr_written(result, Some(Default::default()), cx);
+                    doc.adopt_ocr_written(run.clone(), result, Some(Default::default()), cx);
                 });
             });
             cx.run_until_parked();
@@ -1309,7 +1334,7 @@ mod tests {
         });
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
-                doc.adopt_ocr_written(result, Some(Default::default()), cx);
+                doc.adopt_ocr_written(run.clone(), result, Some(Default::default()), cx);
             });
         });
         cx.run_until_parked();

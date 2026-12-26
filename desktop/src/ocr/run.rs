@@ -168,7 +168,7 @@ pub struct Request {
 #[derive(Clone, Default)]
 pub struct Handle {
     cancel: Cancel,
-    job: jobs::Stop,
+    pub(super) job: jobs::Stop,
 }
 
 impl Handle {

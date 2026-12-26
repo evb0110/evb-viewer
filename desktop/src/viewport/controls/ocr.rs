@@ -3263,6 +3263,99 @@ mod tests {
         }
     }
 
+    /// A refused writer can leave pages on the run before a PDF exists. The
+    /// user's answer follows that run across views, never a later attempt.
+    #[gpui::test]
+    fn failed_keep_before_pdf_asks_once_per_run_on_all_close_routes(cx: &mut gpui::TestAppContext) {
+        use crate::ocr::chooser::Pages;
+        use crate::viewport::controls::RestartState;
+        use crate::workspace::close::{Confirmations, Decision, Scope};
+
+        let (pair, cx) = linked(cx, "ocr-before-pdf");
+        let (shared, a, b, dir) = cx.read(|cx| {
+            let pair = pair.read(cx);
+            (
+                pair.shared.clone(),
+                pair.a.clone(),
+                pair.b.clone(),
+                pair.dir.clone(),
+            )
+        });
+        cx.update(|window, cx| {
+            let mut answers = Confirmations::default();
+            for attempt in 0..2 {
+                let run = shared.update(cx, |doc, cx| {
+                    let run = doc.admit_ocr_for_test(Pages::All { count: 1 });
+                    let reading = doc.ocr_job().unwrap();
+                    doc.ocr.hold_kept(
+                        &run,
+                        None,
+                        Outcome::Failed {
+                            code: "app-disk-full".into(),
+                            outline: Default::default(),
+                        },
+                    );
+                    assert_ne!(doc.ocr_job(), Some(reading));
+                    assert!(doc.runs_a_job());
+                    cx.notify();
+                    run
+                });
+                a.update(cx, |viewer, cx| {
+                    assert!(viewer.is_eviction_protected(cx));
+                    assert_eq!(viewer.restart_state(cx), RestartState::Ready);
+                    assert_eq!(
+                        viewer.may_close(Scope::Tab, true, &answers, window, cx),
+                        Decision::Ready
+                    );
+                    for scope in [Scope::Tab, Scope::Window, Scope::Quit, Scope::UpdateRestart] {
+                        assert_eq!(
+                            viewer.may_close(scope, false, &answers, window, cx),
+                            Decision::Prompted
+                        );
+                        let Some(Dialog {
+                            panel: Panel::ConfirmClose { changes, .. },
+                            ..
+                        }) = viewer.controls.dialog.as_ref()
+                        else {
+                            panic!("expected a discard decision")
+                        };
+                        assert_eq!(changes.jobs.len(), 1);
+                        assert_eq!(
+                            viewer.confirm_stop_copy(changes, cx).1,
+                            text(cx, "ocr.keptClosingDescription")
+                        );
+                        if scope == Scope::UpdateRestart {
+                            answers.record(changes);
+                        }
+                        viewer.activate_row(0, 1, window, cx);
+                        assert!(viewer.ocr_has_kept(cx));
+                        assert!(run.outcome().is_none());
+                    }
+                    viewer.open_ocr(window, cx);
+                    assert!(viewer.ocr_targets(cx).contains(&Act::RetryKept));
+                    viewer.dismiss(window, cx);
+                });
+                b.update(cx, |viewer, cx| {
+                    assert_eq!(
+                        viewer.may_close(Scope::UpdateRestart, false, &answers, window, cx),
+                        Decision::Ready,
+                        "the second view must share the answer for attempt {attempt}"
+                    );
+                    viewer.open_ocr(window, cx);
+                    viewer.ocr_activate(Act::DiscardKept, window, cx);
+                    assert!(matches!(run.outcome(), Some(Outcome::Cancelled)));
+                    viewer.dismiss(window, cx);
+                    assert!(!viewer.is_eviction_protected(cx));
+                    assert_eq!(
+                        viewer.may_close(Scope::Quit, false, &Confirmations::default(), window, cx),
+                        Decision::Ready
+                    );
+                });
+            }
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Proves a kept OCR result renders its Retry/Discard UI, protects inactive tabs from cold
     /// eviction, lets a non-last view close without dropping the result, and asks once on Close of
     /// the last view, Quit, and planned UpdateRestart with Cancel leaving the result whole.
@@ -3307,11 +3400,10 @@ mod tests {
                     generation: doc.generation,
                     bytes_version,
                     protected: doc.protected,
-                    run,
-                    job_id: (1u64 << 63) | crate::jobs::Stop::default().run(),
                 };
                 doc.ocr.hold_kept(
-                    std::sync::Arc::new(kept),
+                    &run,
+                    Some(std::sync::Arc::new(kept)),
                     Outcome::Kept {
                         size_bytes: Some(pdf_bytes.len() as u64),
                         folder: dir.join("store"),
