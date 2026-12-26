@@ -115,7 +115,7 @@ fn a_full_disk_under_the_store_names_the_folder_of_the_app() {
 }
 
 #[test]
-fn only_a_real_refusal_of_the_disk_names_a_full_temporary_folder() {
+fn unlocated_engine_disk_full_does_not_name_a_volume() {
     let folder = std::env::temp_dir();
     #[cfg(unix)]
     let full = [libc::ENOSPC, libc::EDQUOT];
@@ -123,10 +123,9 @@ fn only_a_real_refusal_of_the_disk_names_a_full_temporary_folder() {
     let full = [112, 1295];
     for number in full {
         let refused = Error::new("io", std::io::Error::from_raw_os_error(number));
-        assert_eq!(
-            name_full_disk(refused, &folder, 0).user_reason,
-            Some(crate::engine::UserReason::TemporaryDiskFull(folder.clone()))
-        );
+        let error = name_full_disk(refused, &folder, 0);
+        assert_eq!(error.code, "disk-full");
+        assert_eq!(error.user_reason, None);
     }
     // A broken annotation on a nearly full disk keeps its own error.
     for failed in [

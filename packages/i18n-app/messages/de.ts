@@ -2236,6 +2236,8 @@ export default {
         unsavedChanges: 'Ungespeicherte Änderungen – zum Speichern klicken',
         allSaved: 'Alle Änderungen gespeichert',
         saveFailed: 'Speichern fehlgeschlagen',
+        retryCopy: 'Kopie erneut speichern…',
+        saveOriginal: 'In {name} speichern',
         saveChanges: 'Änderungen speichern',
         savingChanges: 'Änderungen werden gespeichert',
         fileSizeUnknown: 'Größe: -',
@@ -2626,6 +2628,12 @@ export default {
         },
     },
     errors: {
+        disk: {
+            appFull:
+                'Der Datenträger, auf dem EVB Viewer seine Daten speichert, ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
+            full: 'Nicht genügend freier Speicherplatz oder Kontingent, um diesen Vorgang abzuschließen. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
+            temporaryFull: 'Der Datenträger für temporäre Dateien ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
+        },
         capture: {
             smallerPixels: 'Wählen Sie einen kleineren Bereich (höchstens {limit} Pixel pro Seite).',
             smallerFile: 'Wählen Sie einen kleineren Bereich (höchstens {limit} MiB als PNG).',
@@ -2678,6 +2686,10 @@ export default {
                 other: 'Sie haben {count} Dateien ausgewählt. Das überschreitet das Limit von {limit} Dateien. Es wurde keine Datei geöffnet.',
             }),
             openNotFound: '„{name}“ konnte nicht geöffnet werden. Die Datei wurde möglicherweise verschoben oder gelöscht.',
+            onlineOnly:
+                'Diese Datei ist nur online gespeichert und konnte nicht heruntergeladen werden. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.',
+            partDownloadFailed:
+                'Ein Teil dieses Dokuments konnte nicht heruntergeladen werden. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.',
             passwordPromptTitle: 'Passwort erforderlich',
             passwordPromptDescription: 'Geben Sie das Passwort für „{name}“ ein, um dieses PDF zu öffnen.',
             passwordPromptLabel: 'Passwort',
