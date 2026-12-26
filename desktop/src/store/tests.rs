@@ -3947,6 +3947,7 @@ fn a_lock_whose_drive_is_silent_ends_in_time_and_counts_as_unusable() {
     assert_eq!(name_locks::unknown(&refused.err().unwrap()), Some(&*state));
     let (_, lock) = lease::fresh(&fixture.files.join("Book.pdf")).unwrap();
     assert!(lock.is_none());
+    // chance-ok: an end in time is what is tested, with a drive that never answers
     assert!(since.elapsed() < Duration::from_secs(20));
     drive.answer();
     drills::next_start(&state);
@@ -4038,10 +4039,12 @@ fn a_look_for_what_a_save_left_has_a_plain_limit() {
     let drive = drills::Dead::in_reads(&fixture.files);
     let since = std::time::Instant::now();
     assert!(publication::may_have_left(book.to_str().unwrap(), None));
+    // chance-ok: an end in time is what is tested, with a drive that never answers
     assert!(since.elapsed() < Duration::from_secs(8));
     // The next one in that folder does not wait again.
     let since = std::time::Instant::now();
     assert!(publication::may_have_left(book.to_str().unwrap(), None));
+    // chance-ok: no second wait is what is tested; one takes 2 s
     assert!(since.elapsed() < Duration::from_secs(1));
     drive.answer();
     drills::next_start(&fixture.files);

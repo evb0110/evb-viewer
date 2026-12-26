@@ -652,6 +652,7 @@ mod tests {
         );
         assert_eq!(left, paths(["dead-1", "dead-2", "dead-3"]));
         assert!(since.elapsed() >= SHORT);
+        // chance-ok: one limit for all is what is tested; three in turn would take this long
         assert!(since.elapsed() < SHORT * 3, "{:?}", since.elapsed());
     }
 
@@ -676,6 +677,7 @@ mod tests {
         let drive = drills::Dead::new(&file);
         assert!(is_silent(&file));
         drive.answer();
+        // chance-ok: nothing tells that a late answer is ignored; a short pause can only miss it
         thread::sleep(Duration::from_millis(50));
         // This start has gone on without it, and does not wait for it again.
         assert!(is_silent(&file));
@@ -753,6 +755,7 @@ mod tests {
         let file = dir.path().join("slow.pdf");
         std::fs::write(&file, vec![0; 100_000]).unwrap();
         let slow = || {
+            // chance-ok: the slow work itself, longer than the limit; no answer is awaited
             thread::sleep(SHORT * 3);
             still_wanted().is_ok()
         };

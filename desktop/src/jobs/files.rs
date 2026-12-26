@@ -500,6 +500,7 @@ mod tests {
         for _ in 0..MOST - RESERVE {
             begins.recv_timeout(SOON).unwrap();
         }
+        // chance-ok: nothing tells that no more threads start; a short pause can only miss one
         thread::sleep(Duration::from_millis(300));
         assert_eq!(lock(lanes).running.len(), MOST - RESERVE);
         let near = hang(lanes, "/near/a.pdf", &begun);
