@@ -46,13 +46,7 @@ pub(crate) fn split_form_with_copy(
         .collect::<Vec<_>>();
     // A field that /Fields and its parent both list belongs below the parent,
     // which passes down its name and value. So the parents go first.
-    let nested = nested_fields(source, &listed);
-    let (below, tops): (Vec<_>, Vec<_>) = listed.into_iter().partition(|field| {
-        field
-            .as_reference()
-            .is_ok_and(|field| nested.contains(&field))
-    });
-    for field in tops.into_iter().chain(below) {
+    for field in order_fields_parents_first(source, listed) {
         for field in split_form_field(
             source,
             target,
@@ -116,13 +110,32 @@ pub(crate) fn is_form_field(document: &Document, field: &Object) -> bool {
         .is_ok_and(|field| field.as_dict().is_ok())
 }
 
+/// Orders listed `/AcroForm /Fields` entries so any parent precedes fields
+/// reachable below it in `/Kids`, preserving relative order within each group.
+pub(crate) fn order_fields_parents_first<'a>(
+    source: &Document,
+    listed: Vec<&'a Object>,
+) -> Vec<&'a Object> {
+    let nested = nested_fields(source, &listed);
+    let (below, tops): (Vec<_>, Vec<_>) = listed.into_iter().partition(|field| {
+        field
+            .as_reference()
+            .is_ok_and(|field| nested.contains(&field))
+    });
+    tops.into_iter().chain(below).collect()
+}
+
 /// The fields that a field listed in /Fields has below it.
 fn nested_fields(source: &Document, listed: &[&Object]) -> HashSet<ObjectId> {
+    let mut remaining = crate::catalog::CATALOG_WALK_NODE_LIMIT;
     let mut nested = HashSet::new();
     let mut state = CatalogWalkState::new();
     let mut pending = listed.to_vec();
     while let Some(field) = pending.pop() {
         if !state.enter(field) {
+            if state.exhausted() {
+                break;
+            }
             continue;
         }
         let kids = source
@@ -131,7 +144,15 @@ fn nested_fields(source: &Document, listed: &[&Object]) -> HashSet<ObjectId> {
             .and_then(|field| field.as_dict().ok()?.get(b"Kids").ok())
             .and_then(|kids| source.resolved(kids).ok()?.as_array().ok());
         for kid in kids.into_iter().flatten() {
-            nested.extend(kid.as_reference().ok());
+            if remaining == 0 {
+                return nested;
+            }
+            remaining -= 1;
+            if let Ok(id) = kid.as_reference() {
+                if !nested.insert(id) {
+                    continue;
+                }
+            }
             pending.push(kid);
         }
     }

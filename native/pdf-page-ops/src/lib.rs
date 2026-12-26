@@ -42,6 +42,7 @@ pub(crate) use evb_pdf_reader::content_parse;
 mod decrypt;
 mod equalize_sizes;
 mod file_request;
+pub mod forms;
 mod job_source;
 pub use job_source::{job_source, scratch_source};
 mod incremental;

@@ -46,12 +46,44 @@ ARM64; the macOS build targets Apple Silicon.
 right installer for the machine you are on, alongside the feature pages and the
 user guide. Every release ships `SHA256SUMS` and build provenance files.
 
+### Update channels (Stable and Nightly)
+
+Desktop builds ship on two tracks: **Stable** (recommended) and **Nightly**
+(earlier, less-tested builds). Nightly builds are currently available only for
+Apple silicon Macs. On the native desktop app, Stable and Nightly are separate
+installers rather than an in-app channel switch:
+
+- **Stable** builds check for newer Stable releases.
+- **Nightly** builds show a **Nightly** badge beside the version in
+  **Settings → About** and check both tracks, so a newer Stable release
+  overtakes Nightly automatically.
+- Direct-download builds on macOS (Apple Silicon), Windows 10 1803+ / 11
+  (x64 and ARM64), and supported Linux `.deb` installs update in-app via
+  **Settings → Updates** or **Check for Updates**. Microsoft Store builds
+  update through Microsoft Store.
+
+### Upgrading from 0.1.x
+
+Version 0.2.0 replaces the older desktop app with a native version. What you
+will notice:
+
+- Linux `.deb` installs can now update inside the app on supported systems,
+  falling back to a manual download otherwise.
+- Stable and Nightly are separate installers instead of a switch in Settings.
+- Pen tablet mode uses fixed stroke widths; there is no Pen pressure setting.
+- Clicking a direction icon in **Split view** immediately opens another view of
+  the current document in that direction.
+- If you use the assistant or external MCP, see
+  [the assistant](docs/user/assistant.md) and
+  [connecting an MCP client](docs/user/mcp-clients.md) for one-time setup
+  notes.
+
 ## System requirements
 
 | Platform | Minimum |
 | --- | --- |
 | macOS | macOS 14 Sonoma or later, Apple Silicon |
-| Windows | Windows 10 or 11, x64 or ARM64 |
+| Windows | Windows 10 (version 1803 or later) or Windows 11, x64 or ARM64 |
 | Linux | glibc 2.35 or later (Ubuntu 22.04, Debian 12 or newer), x64 or ARM64 |
 | Browser | Chrome or Edge 128, Firefox 115, Safari 17.4, or later |
 
@@ -80,6 +112,10 @@ can search.
   placed images. Edit bookmarks, page labels, and page order from the sidebar.
 - **Work at scale** across tabs, split panes, and multiple windows, with tab
   transfer between windows.
+- **Keyboard and screen-reader access** through native OS accessibility trees
+  for the interface and visible PDF pages; see
+  [working with documents](docs/user/workspace.md#screen-readers-and-keyboard-access)
+  for current capabilities and limits.
 
 ## The AI assistant and the MCP server
 
@@ -116,26 +152,34 @@ anyone maintaining a personal library of scans.
 
 ## Engineering
 
-EVB Viewer is written and maintained by one person. The shell is Electron and
-Nuxt, with Rust WebAssembly engines and operating-system integrations.
+EVB Viewer is written and maintained by one person. The desktop app is native
+Rust and GPUI with a native `evb-engine` worker process; the web app, Chrome
+extension, and Android UI run Nuxt and Vue with the same Rust engines compiled
+to WebAssembly (or native shared libraries on Android).
 
-- **Rust WebAssembly engines** for scan cleanup (the largest crate, with its
-  own JBIG2 codec and raster IO), page operations, image combination, and PDF
-  search. Two small OS helpers provide cross-platform process supervision and
-  the macOS print dialog.
+- **Rust document and scan engines** for scan cleanup (the largest crate, with
+  its own JBIG2 codec and raster IO), page operations, image combination, and
+  PDF search. Desktop runs them natively in `evb-engine`; the browser runs them
+  in WebAssembly.
 - **Rust handles PDF display and editing.** The viewer paints bounded display
   lists and raster tiles. One writer owns document serialization, incremental
   saves, and multi-gigabyte documents.
 - **A local MCP server** with a capability registry and three assistant drivers
-  for the Codex app-server, Claude Agent SDK, and Pi RPC. Configurable provider
-  instances use the user's own logins and are limited to EVB's tools. Each
-  assistant request is bound to one window, tab, document, and revision, over a
-  random port behind a bearer token.
-- **Release engineering**: signed and notarized installers, an auto-update
-  canary, and build provenance.
-- **Opt-in diagnostics.** Crash reporting through `@sentry/electron` is
-  consent-gated and off until you turn it on. One scrubber removes paths, file
-  names, URLs and document text before anything leaves the machine.
+  for the Codex app-server, Claude Code CLI (`--print` `stream-json`), and Pi
+  RPC. Configurable provider instances use the user's own logins and are limited
+  to EVB's tools. Each assistant request is bound to one window, tab, document,
+  and revision, over a random port behind a bearer token.
+- **Release engineering**: Developer ID signed and notarized macOS DMGs, signed
+  Android APKs, Windows NSIS installers, Linux `.deb` packages, in-app updates
+  on macOS, Windows, and supported Linux `.deb` installs, `SHA256SUMS`, and
+  build provenance.
+- **Opt-in diagnostics.** Crash reporting is consent-gated and off until you
+  turn it on. On native desktop, crash reports are sent directly to Sentry over
+  HTTPS with only allowlisted source locations, engine work kind, and process
+  exit status (never panic messages, memory dumps, paths, file names, URLs, or
+  document text). In the browser and Chrome extension, client-side scrubbing
+  removes paths, file names, URLs, and quoted text before anything leaves the
+  machine.
 
 ### How it is built
 

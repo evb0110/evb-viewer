@@ -283,6 +283,11 @@ impl Coordinator {
         self.inner
             .arm(&mut state, Clock::System, self.inner.clocks.system);
     }
+
+    #[cfg(test)]
+    pub fn any_clock_armed(&self) -> bool {
+        self.inner.lock().deadlines.iter().any(Option::is_some)
+    }
 }
 
 impl Inner {

@@ -878,7 +878,7 @@ fn cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch() {
 }
 
 /// `pages` grey pages of noise, each a TIFF picture of its own in one file.
-fn long_tiff(path: &Path, pages: usize) {
+pub(super) fn long_tiff(path: &Path, pages: usize) {
     use std::io::Write;
     let (w, h) = (2400u32, 3200u32);
     let mut noise = 1u32;
