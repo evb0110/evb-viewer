@@ -586,7 +586,7 @@ fn code_highlights(
     dark: bool,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
     let palette = crate::ui::contrast::palette(dark);
-    let warning: gpui::Hsla = rgba(palette.warning).into();
+    let warning: gpui::Hsla = rgba(palette.warning_ink).into();
     tokenize_code(code, language)
         .into_iter()
         .filter_map(|(range, kind)| {
@@ -965,7 +965,7 @@ fn render_code_block(
                     .icon_size(px(tokens::ICON_SIZE_XS))
                     .radius(px(tokens::RADIUS_SM))
                     .icon_color(theme.muted)
-                    .hover_bg(theme.hover)
+                    .states(theme.raised)
                     .hover_fg(theme.text)
                     .on_click(move |_: &ClickEvent, _, cx| {
                         if let Some(handler) = &handler {

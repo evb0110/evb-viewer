@@ -498,6 +498,7 @@ export default {
         },
         completedTitle: 'Pulizia delle scansioni completata',
         completedPartialTitle: 'Pagine selezionate pulite',
+        settingsReset: 'Impossibile leggere le impostazioni di pulizia salvate. Sono state usate quelle predefinite.',
         choicesNotStored: {
             close: 'Se chiudi «{name}», perderai le impostazioni di pulizia non salvate.',
             title: 'Queste impostazioni di pulizia non vengono salvate',

@@ -5,6 +5,7 @@ use super::{
     Pasted, SendMessage, Target, focus_composer, key_of, picker, selected_instance, sign_in_needed,
     text,
 };
+use crate::ui::ControlStates as _;
 use crate::{
     application::update,
     assistant::{
@@ -361,7 +362,7 @@ pub(super) fn render_presets(
                 })
                 .when(!disabled, |el| {
                     el.keyboard_control(theme)
-                        .hover(move |s| s.bg(theme.hover))
+                        .control_states(theme.raised, false)
                         .on_click(move |_: &ClickEvent, window, cx| {
                             send_preset(&preset_target, sent.clone(), prompt, window, cx);
                         })
@@ -608,7 +609,7 @@ pub(super) fn render_composer(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .hover(move |s| s.bg(theme.hover))
+                        .control_states(theme.raised, false)
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                             cx.stop_propagation();
                         })
@@ -836,7 +837,7 @@ pub(super) fn render_lightbox(
                 .flex()
                 .items_center()
                 .justify_center()
-                .hover(move |s| s.bg(theme.hover))
+                .control_states(theme.raised, false)
                 .on_click(move |_: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     close_image_preview(&close_btn, cx);
@@ -864,7 +865,7 @@ pub(super) fn render_lightbox(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .hover(move |s| s.bg(theme.hover))
+                    .control_states(theme.raised, false)
                     .on_click(move |_: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         step_image_preview(&prev_owner, -1, cx);
@@ -916,7 +917,7 @@ pub(super) fn render_lightbox(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .hover(move |s| s.bg(theme.hover))
+                    .control_states(theme.raised, false)
                     .on_click(move |_: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         step_image_preview(&next_owner, 1, cx);

@@ -13,6 +13,7 @@
 //! marked as updating, and a preview of other choices, bytes or detection never replaces a newer one.
 use super::Viewer;
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     ocr::session::fill,
     scan::{
@@ -358,6 +359,7 @@ pub(super) struct Workspace {
     margin_boundary_visible: bool,
     /// Active Settings panel tab (`Document` vs `Page`).
     settings_tab: SettingsTab,
+    settings_reset_shown: bool,
     /// Whether all four document/page margin inputs stay linked.
     margins_linked: bool,
     /// Whether the `Advanced` disclosure on the Document tab is expanded.
@@ -434,6 +436,7 @@ impl Default for Workspace {
             zone_editing: false,
             margin_boundary_visible: false,
             settings_tab: SettingsTab::Document,
+            settings_reset_shown: false,
             margins_linked: true,
             advanced_open: false,
             technical_details_open: false,
@@ -1148,7 +1151,6 @@ impl Viewer {
 
         let back_label = strings.text("common.back").to_owned();
         let title_text = strings.text("scanCleanup.workspaceTitle").to_owned();
-        let hover_bg = theme.hover;
 
         // Left zone: Back button + serif display title (matches Stable's
         // `ScanCleanupToolbar.vue`; Undo/Redo remain on keyboard and Edit menu).
@@ -1180,7 +1182,7 @@ impl Viewer {
                     .text_color(theme.text)
                     .map(crate::ui::navigation_cursor)
                     .keyboard_control(*theme)
-                    .hover(move |st| st.bg(hover_bg))
+                    .control_states(theme.bar, false)
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                         window.prevent_default()
                     })
@@ -3415,6 +3417,12 @@ mod tests {
                 viewer.scan_set_zoom(PREVIEW_ZOOM_FIT, cx);
                 assert_eq!(viewer.scan.pan, (0.0, 0.0));
                 assert_eq!(sheet(viewer), fitted);
+
+                // Unlike a double-click, zooming out with the wheel cannot add new slack.
+                spin(viewer, -40., true, cx);
+                assert!(viewer.scan.zoom < PREVIEW_ZOOM_FIT);
+                let offset = sheet(viewer).center() - fitted.center();
+                assert!(f32::from(offset.x).abs() < 0.01 && f32::from(offset.y).abs() < 0.01);
             });
         });
         let _ = std::fs::remove_dir_all(dir);
@@ -3565,7 +3573,7 @@ mod tests {
         assert_eq!(bg_off, gpui::transparent_black());
         assert_eq!(fg_off, light.muted);
         let (bg_on, fg_on) = rail::needs_review_button_colors(&light, true);
-        assert_eq!(bg_on, light.accent_soft);
+        assert_eq!(bg_on, light.bar.on);
         assert_eq!(fg_on, light.primary);
 
         let _ = std::fs::remove_dir_all(dir);
@@ -4494,12 +4502,12 @@ mod tests {
         let light = Theme::new(false);
         assert_eq!(
             rail::needs_review_button_colors(&light, true),
-            (light.accent_soft, light.primary)
+            (light.bar.on, light.primary)
         );
         let dark = Theme::new(true);
         assert_eq!(
             rail::needs_review_button_colors(&dark, true),
-            (dark.accent_soft, dark.primary)
+            (dark.bar.on, dark.primary)
         );
 
         let (dir, view, cx) =

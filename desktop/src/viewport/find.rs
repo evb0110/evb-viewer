@@ -12,6 +12,7 @@
 //! ordinal and the total count, so a screen reader can move among matches that
 //! are not on screen (AT03).
 use super::{Source, Viewer, results::Row};
+use crate::ui::ControlStates as _;
 use crate::{
     field::Field,
     layout::{Affinity, Anchor},
@@ -2089,7 +2090,6 @@ impl Viewer {
             };
             let handle = handle.clone();
             let label = strings.text(key).to_owned();
-            let hover_bg = theme.hover;
             div()
                 .id(id)
                 .role(Role::Button)
@@ -2117,7 +2117,7 @@ impl Viewer {
                 })
                 .when(has_matches, |b| {
                     b.keyboard_control(theme)
-                        .hover(move |s| s.bg(hover_bg))
+                        .control_states(theme.bar, false)
                         .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                             viewer.input("search-step", json!({"forward": forward}));
                             viewer.submit_search(forward, cx)
@@ -2170,7 +2170,6 @@ impl Viewer {
             [f.query.match_case, f.query.whole_word, f.query.use_regex]
         });
         let action_size = px(crate::ui::tokens::CONTROL_HEIGHT_SM * scale);
-        let hover_bg = theme.hover;
         let mut controls = div()
             .flex()
             .flex_row()
@@ -2205,9 +2204,9 @@ impl Viewer {
                     .rounded(px(crate::ui::tokens::CONTROL_RADIUS))
                     .text_size(px(crate::ui::tokens::SIDEBAR_ROW_FONT_SIZE * scale))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if on { theme.primary } else { theme.text })
-                    .when(on, |b| b.bg(theme.selected))
-                    .when(!on, |b| b.hover(move |s| s.bg(hover_bg)))
+                    .text_color(theme.text)
+                    .when(on, |b| b.font_weight(FontWeight::BLACK))
+                    .control_states(theme.bar, on)
                     .keyboard_control(theme)
                     .child(glyph)
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {

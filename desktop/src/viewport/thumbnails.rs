@@ -12,6 +12,7 @@ use super::{
     stretched::StretchedPictures,
 };
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     application::update,
     shell::{commands::Action, settings::Settings, theme::Theme},
@@ -62,7 +63,6 @@ const CHECKBOX_BOX_SIZE: f32 = 16.0;
 /// so multi-digit ordinals remain distinguishable on narrow rails.
 const NARROW_LABEL_MAX_WIDTH: f32 = 72.0;
 /// Left active indicator width on the current page row (`--app-focus-ring-width`).
-const CURRENT_BAR_WIDTH: f32 = 2.0;
 /// Width reserved on the right edge for the rail scrollbar when overflowing (SB-T8).
 const SCROLLBAR_WIDTH: f32 = 10.0;
 const MIN_THUMB: f64 = 24.0;
@@ -491,6 +491,8 @@ pub(super) struct Rail {
     content_height: f64,
     /// A press on a thumbnail: its page and where it started, window logical.
     press: Option<(usize, Point<Pixels>)>,
+    /// The row under the pointer.
+    hovered: Option<usize>,
     /// A drag in progress: the zero-based slot it would drop into.
     dropping: Option<u32>,
     /// Last pointer Y during reorder drag, for edge auto-scroll and wheel updates (ED-30).
@@ -1387,7 +1389,7 @@ impl Viewer {
                     .radius(px(tokens::CONTROL_RADIUS))
                     .icon_color(fg)
                     .hover_fg(fg)
-                    .hover_bg(theme.selected)
+                    .states(theme.row)
                     .disabled(ops_disabled)
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                         viewer.dispatch(
@@ -1414,7 +1416,7 @@ impl Viewer {
                 .mb_2()
                 .border_t_1()
                 .border_color(theme.border)
-                .bg(theme.selected)
+                .bg(theme.bar.on)
                 .text_sm()
                 .child(
                     div()
@@ -1669,13 +1671,16 @@ impl Viewer {
                             |row| row.opacity(DRAG_SOURCE_OPACITY),
                         )
                         .when(drag_targets.is_none(), |row| {
-                            row.hover(move |s| {
-                                if is_current || is_selected {
-                                    s.bg(theme.text.opacity(0.03))
-                                } else {
-                                    s.bg(theme.text.opacity(0.04))
+                            // Drawn under the picture, with the rest of the row's fill.
+                            row.on_hover(cx.listener(move |viewer, entered: &bool, _, cx| {
+                                let hovered = &mut viewer.rail.hovered;
+                                if *entered {
+                                    *hovered = Some(page);
+                                } else if *hovered == Some(page) {
+                                    *hovered = None;
                                 }
-                            })
+                                cx.notify();
+                            }))
                         })
                         .aria_description(description)
                         // The rail takes the keys after a click.
@@ -1778,7 +1783,11 @@ impl Viewer {
                                 .child(
                                     div()
                                         .text_sm()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .font_weight(if is_current {
+                                            gpui::FontWeight::BOLD
+                                        } else {
+                                            gpui::FontWeight::MEDIUM
+                                        })
                                         .text_color(if is_current {
                                             theme.primary
                                         } else {
@@ -1830,7 +1839,7 @@ impl Viewer {
                                     el.opacity(0.0)
                                         .group_hover(row_group.clone(), |s| s.opacity(1.0))
                                 })
-                                .hover(move |s| s.bg(theme.row_action_hover))
+                                .control_states(theme.row, false)
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|_, _: &MouseDownEvent, _, cx| {
@@ -2125,18 +2134,15 @@ impl Viewer {
                             }
                             let is_current = item.page == viewer.page;
                             let is_selected = viewer.rail.selection.pages.contains(&item.page);
-                            if is_current || is_selected {
-                                window.paint_quad(
-                                    fill(item.row_bounds, theme.selected).corner_radii(row_radius),
-                                );
-                            }
-                            if is_current {
-                                let bar = Bounds::new(
-                                    item.row_bounds.origin,
-                                    size(px(CURRENT_BAR_WIDTH), item.row_bounds.size.height),
-                                );
-                                window.paint_quad(fill(bar, theme.primary));
-                            }
+                            let hovered =
+                                viewer.rail.hovered == Some(item.page) && dropping.is_none();
+                            theme.bar.paint(
+                                item.row_bounds,
+                                row_radius,
+                                (is_current || is_selected).into(),
+                                hovered,
+                                window,
+                            );
                             // SB-T7 / calm reveal: only draw paper + shadow + bitmap once
                             // revealed; while loading, draw Stable's muted accented placeholder.
                             if show_set.contains(&item.page)

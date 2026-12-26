@@ -385,6 +385,20 @@ impl SharedDocument {
         let Ok(supervisor) = jobs::app() else {
             return;
         };
+        let source = self.scan.on_disk.as_ref().and_then(|disk| {
+            if self.protected
+                || disk.generation != basis.generation
+                || basis.file_revision.is_none()
+            {
+                return None;
+            }
+            Some(job::DetectionSource {
+                profile: session::profile(cx)?,
+                count: pages,
+                file: disk.file.clone(),
+                sha256: disk.sha256.clone(),
+            })
+        });
         let options = self.scan.detection_options(self.generation).clone();
         let detecting = self.scan.begin(basis.clone(), pages);
         let (serial, stop) = (detecting.serial, detecting.stop.clone());
@@ -396,10 +410,17 @@ impl SharedDocument {
                 // A drill holds detection here so a lane can stop it before the engine starts.
                 crate::store::drill::delay_at("scan-detection");
                 let progress = tx.clone();
-                let result =
-                    job::detect(&supervisor, owner, basis, &options, &stop, &mut |d, t| {
+                let result = job::detect(
+                    &supervisor,
+                    owner,
+                    basis,
+                    &options,
+                    &stop,
+                    source,
+                    &mut |d, t| {
                         let _ = progress.unbounded_send(Event::Progress(d, t));
-                    });
+                    },
+                );
                 // The lease keeps the bytes until the engine is done with them.
                 drop(lease);
                 let result = match result {
@@ -2938,11 +2959,20 @@ mod tests {
     fn a_save_takes_the_stored_choices_along(cx: &mut gpui::TestAppContext) {
         use crate::{history::pages::PageMap, workspace::document::FailedSave};
 
-        for case in ["never opened", "closed at once", "pages moved", "loading"] {
+        for case in [
+            "never opened",
+            "closed at once",
+            "pages moved",
+            "loading",
+            "damaged",
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let profile = dir.path().join("profile");
             let pdf = dir.path().join("scan.pdf");
             let (document, revision, page) = annotated(&profile, &pdf, cx);
+            if case == "damaged" {
+                fs::write(preferences::path(&profile), b"{ damaged").unwrap();
+            }
             cx.update(|cx| {
                 document.update(cx, |doc, cx| {
                     if case == "pages moved" {
@@ -2964,6 +2994,18 @@ mod tests {
                 });
             });
             let left_out = if case == "pages moved" { 3 } else { 2 };
+            if case == "damaged" {
+                cx.run_until_parked();
+                assert!(
+                    !preferences::path(&profile).exists(),
+                    "Save read the bad file"
+                );
+                cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+                cx.run_until_parked();
+                assert!(preferences::take_reset(&profile));
+                assert!(!preferences::take_reset(&profile));
+                continue;
+            }
             if case == "closed at once" {
                 drop(document);
                 cx.run_until_parked();
@@ -4484,6 +4526,7 @@ mod tests {
                 basis.clone(),
                 &options,
                 &jobs::Stop::default(),
+                None,
                 &mut |_, _| {},
             )
             .expect("detect records");

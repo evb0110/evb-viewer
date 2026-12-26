@@ -11,6 +11,7 @@ use super::tokens::{
     OPACITY_DISABLED, SPACE_3XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY_SM,
 };
 use crate::shell::{settings::Settings, theme::Theme};
+use crate::ui::ControlStates as _;
 use gpui::{
     App, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
@@ -178,7 +179,6 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
         let palette = crate::ui::contrast::palette(dark);
         let primary_fg: Hsla = rgba(palette.primary_fg).into();
         let field_border: Hsla = rgba(palette.field_border).into();
-        let hover_tint: Hsla = Hsla::from(rgba(palette.bg_elevated)).opacity(0.5);
         let group_disabled = self.disabled;
         let selected_ix = self
             .options
@@ -198,7 +198,6 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
         let equal_widths = self.equal_widths;
         let is_tabs = self.variant == SegmentedVariant::Tabs;
         let stacked = self.stacked && !is_tabs;
-        let choice_selected_border: Hsla = rgba(palette.choice_selected_border).into();
         let mut row = div()
             .id(self.id.clone())
             .role(if is_tabs {
@@ -243,33 +242,12 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
             let nav_options = all_options.clone();
             let nav_handles = handles.clone();
 
-            let (bg, fg) = if is_tabs {
-                (
-                    gpui::transparent_black(),
-                    if item_disabled {
-                        theme.muted
-                    } else if is_selected {
-                        theme.strong
-                    } else {
-                        theme.muted
-                    },
-                )
-            } else if is_selected && !item_disabled {
-                (theme.primary, primary_fg)
-            } else if is_selected {
-                (theme.selected, theme.muted)
-            } else if item_disabled {
-                (gpui::transparent_black(), theme.muted)
-            } else {
-                (gpui::transparent_black(), theme.text)
-            };
-
-            let tab_bottom_border = if is_selected && item_disabled {
-                choice_selected_border
-            } else if is_selected {
+            let fg = if is_selected {
                 theme.primary
+            } else if is_tabs || item_disabled {
+                theme.muted
             } else {
-                gpui::transparent_black()
+                theme.text
             };
 
             let mut segment = div()
@@ -294,12 +272,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 .relative()
                 .flex()
                 .when(is_tabs, |el| {
-                    // Permanent 2px bottom indicator: zero layout shift on hover, focus, or selection.
                     el.flex_1()
                         .min_w_0()
                         .px(px(SPACE_SM * scale))
-                        .border_b(px(DROP_INDICATOR_HEIGHT * scale))
-                        .border_color(tab_bottom_border)
+                        .rounded(px(CONTROL_RADIUS))
                 })
                 .when(!is_tabs && equal_widths, |el| {
                     el.flex_1().min_w_0().px(px(SPACE_LG * scale))
@@ -319,7 +295,6 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 .justify_center()
                 .gap(px(SPACE_LG * scale))
                 .py(px(SPACE_SM * scale))
-                .bg(bg)
                 .text_color(fg)
                 .text_size(px(TEXT_SIZE_BODY_SM * scale))
                 .font_weight(FontWeight::MEDIUM)
@@ -344,13 +319,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                             el.bg(rgba(palette.bg_elevated)).text_color(theme.muted)
                         })
                 })
-                .when(!is_selected && !item_disabled, |el| {
-                    let hover_fg = theme.text;
-                    if is_tabs {
-                        el.hover(move |s| s.border_color(field_border).text_color(hover_fg))
-                    } else {
-                        el.hover(move |s| s.bg(hover_tint).text_color(hover_fg))
-                    }
+                .when(item_disabled && is_selected, |el| theme.raised.mark_on(el))
+                .when(!item_disabled, |el| {
+                    el.control_states(theme.raised.lifting(theme.text), is_selected)
                 })
                 .when(!is_tabs && equal_widths && ix == 0, |el| {
                     el.rounded_l(px((CONTROL_RADIUS - 1.).max(0.)))
