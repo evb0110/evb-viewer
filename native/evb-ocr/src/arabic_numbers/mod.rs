@@ -6,6 +6,7 @@
 //! sign that the model read is never changed or removed.
 mod edit;
 mod numbers;
+mod rules;
 mod shapes;
 
 use crate::{BBox, Character, ImageRef, Line, Stop};
@@ -186,6 +187,7 @@ fn apply(
     scale: f64,
     stop: Stop<'_>,
 ) -> Result<(), String> {
+    stop.check()?;
     let changes = found.iter().filter_map(|f| match &f.edit {
         Edit::Change(changes) => Some(changes),
         Edit::Insert => None,
@@ -197,7 +199,7 @@ fn apply(
             edit::insert(lines, number, edit::on_page(&number.bbox, scale));
         }
     }
-    Ok(())
+    stop.check()
 }
 
 /// Where each sign stands in the text of its word. Direction marks belong to
@@ -332,6 +334,8 @@ fn is_plausible(number: &Number, script: &Script) -> bool {
 
 #[cfg(test)]
 mod tests {
+    mod table;
+
     use super::*;
     use crate::{BlockKind, Orientation, StrongDirection, Word};
     use numbers::Digit;
@@ -821,6 +825,28 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, ["324", "327", "325", "575", "231", "210"]);
+    }
+
+    #[test]
+    fn cancelling_before_changes_leaves_the_first_reading_intact() {
+        let mut lines = vec![line(1, 100, &[("١٧", 200)])];
+        let reads: Vec<_> = readings(&lines)
+            .into_iter()
+            .map(|r| read(&lines, r, 1.))
+            .collect();
+        let found = chosen(vec![number("12", 200, 100)], &reads, &ARABIC);
+        let cancelled = AtomicBool::new(true);
+        let stop = Stop(Some(&cancelled));
+        assert!(apply(&mut lines, &reads, &found, 1., stop).is_err());
+        assert_eq!(text(&lines), "١٧");
+        apply(&mut lines, &reads, &found, 1., Stop::default()).unwrap();
+        assert_eq!(text(&lines), "١٢");
+    }
+
+    #[test]
+    fn a_cancelled_page_with_no_edits_does_not_complete() {
+        let cancelled = AtomicBool::new(true);
+        assert!(apply(&mut Vec::new(), &[], &[], 1., Stop(Some(&cancelled))).is_err());
     }
 
     #[test]

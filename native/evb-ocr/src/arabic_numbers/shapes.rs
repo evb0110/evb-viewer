@@ -1,5 +1,8 @@
 //! Connected ink shapes of a page and the windows the digit network sees.
-use super::Stop;
+use super::{
+    rules::{mark_rules, RULE},
+    Stop,
+};
 use evb_ml::arabic_digits::{ArabicDigits, CLASSES, INPUT, WINDOW};
 
 /// Side of the square whose mean decides what is ink.
@@ -127,6 +130,7 @@ impl Ink {
     ) -> Result<Self, String> {
         let dark = ink(gray, width, height, stop)?;
         let mut labels = vec![0u32; width * height];
+        mark_rules(&dark, width, high, &mut labels, stop)?;
         let mut shapes = Vec::new();
         let mut stack = Vec::new();
         let mut count = 0;
@@ -215,7 +219,7 @@ impl Ink {
         };
         let mut window = [0f32; INPUT];
         let (page, alone) = window.split_at_mut(WINDOW * WINDOW);
-        shrink(side, |x, y| label(x, y) != 0, page);
+        shrink(side, |x, y| !matches!(label(x, y), 0 | RULE), page);
         shrink(side, |x, y| label(x, y) == shape.label, alone);
         window
     }
@@ -230,6 +234,15 @@ impl Ink {
         let [from, to] = [left.bbox[2], right.bbox[0]].map(|v| v as usize);
         let top = a.bbox[1].min(b.bbox[1]) as usize;
         let bottom = a.bbox[3].max(b.bbox[3]) as usize;
+        // A skewed rule may leave the gap or touch the print. Its trace
+        // separates the centres even on a blank row between dashes.
+        let center = |s: &Shape| ((s.bbox[0] + s.bbox[2]) / 2) as usize;
+        let row = (top + bottom) / 2 * self.width;
+        let (x1, x2) = (center(left), center(right));
+        if self.labels[row + x1.min(x2)..=row + x1.max(x2)].contains(&RULE) {
+            return true;
+        }
+        // Keep the local test for short solid dividers.
         let is_other = |label: u32| label != 0 && label != a.label && label != b.label;
         let crossed = (top..bottom)
             .filter(|y| (from..to).any(|x| is_other(self.labels[y * self.width + x])))
