@@ -18,6 +18,15 @@ pub struct Doubtful {
 fn holds_clear_line(block: &Block) -> bool {
     block.paragraphs.iter().any(|paragraph| {
         paragraph.lines.iter().any(|line| {
+            // Readability scores letters only. Even a single weak letter
+            // would beat a clearly read scale or page number.
+            if line
+                .words
+                .iter()
+                .any(|w| w.confidence >= 82. && w.text.contains(number))
+            {
+                return true;
+            }
             let line = Block {
                 bbox: line.bbox,
                 paragraphs: vec![Paragraph {
@@ -172,27 +181,63 @@ mod tests {
 
     const CAPTION: Rect = [300., 100., 320., 260.];
 
+    fn reread(block: &Doubtful, pages: &mut [Page], text: &str, confidence: f64) -> bool {
+        // Its crop is 200 px tall, so the turned crop is 200 px wide.
+        let crop = Raster {
+            width: 40.,
+            height: 200.,
+            ..Raster::default()
+        };
+        let turned = crop.turned(block.detected_turn());
+        // The word starts 20 px into the turned crop, 10 px below its top.
+        block.resolve(
+            pages,
+            vec![page(text, [20., 10., 60., 30.], confidence, None)],
+            turned.preprocess_inverse.unwrap(),
+            (290., 80.),
+        )
+    }
+
+    #[test]
+    fn a_turned_letter_cannot_replace_a_clear_numeric_scale() {
+        for angle in [90., 270.] {
+            let mut pages = [page("10", CAPTION, 96., Some(angle))];
+            let words = &mut pages[0].blocks[0].paragraphs[0].lines[0].words;
+            let top = [300., 100., 320., 140.];
+            let bottom = [300., 220., 320., 260.];
+            let (first, second) = if angle == 90. {
+                (bottom, top)
+            } else {
+                (top, bottom)
+            };
+            words[0].bbox = first;
+            words.push(Word {
+                text: "11".into(),
+                bbox: second,
+                confidence: 96.,
+                ..Word::default()
+            });
+            for block in doubtful(&pages) {
+                reread(&block, &mut pages, "I", 20.);
+            }
+            assert_eq!(
+                pages[0]
+                    .words()
+                    .map(|w| (w.text.as_str(), w.bbox))
+                    .collect::<Vec<_>>(),
+                [("10", first), ("11", second)],
+                "angle {angle}",
+            );
+        }
+    }
+
     #[test]
     fn a_caption_running_the_other_way_is_read_again() {
         for angle in [90., 270.] {
             let mut pages = vec![page("uoıʇdɐɔ", CAPTION, 30., Some(angle))];
             let found = doubtful(&pages);
             assert_eq!(found.len(), 1);
-            // Its crop is 200 px tall, so the turned crop is 200 px wide.
-            let crop = Raster {
-                width: 40.,
-                height: 200.,
-                ..Raster::default()
-            };
-            let turned = crop.turned(found[0].detected_turn());
-            // The word starts 20 px into the turned crop, 10 px below its top.
-            let reread = vec![page("Caption", [20., 10., 60., 30.], 95., None)];
-            assert!(found[0].resolve(
-                &mut pages,
-                reread,
-                turned.preprocess_inverse.unwrap(),
-                (290., 80.),
-            ));
+            assert!(reread(&found[0], &mut pages, "Caption", 95.));
             let line = pages[0].lines().next().unwrap();
             assert_eq!(line.words[0].text, "Caption");
             assert_eq!(line.text_angle, Some(360. - angle));
