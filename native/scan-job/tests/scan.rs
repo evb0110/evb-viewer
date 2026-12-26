@@ -1836,6 +1836,249 @@ fn preview_stage_raw_emits_original_png_and_cleaned_stage_omits_duplicate_raw(
 }
 
 #[test]
+fn a_raw_preview_reads_the_record_of_no_other_page() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("scan-raw-records-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let src = dir.join("book.pdf");
+    let page = (200., 300., "20 20 100 200 re f".to_string());
+    fs::write(&src, build_vector_pages_pdf(&vec![page; 3]))?;
+    let host = Files {
+        dir: dir.clone(),
+        src,
+    };
+    let settings = serde_json::json!({
+        "layoutMode": "force-single",
+        "outputMode": "auto",
+        "crop": true,
+        "matchPageSize": true,
+        "pageAlignment": "ink",
+        "pageOverrides": {}
+    });
+    detect(
+        &host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
+    host.rename("output", "records")?;
+    let original = || -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        convert(
+            &host,
+            &ConvertOptions {
+                settings: settings.clone(),
+                detection: Some(true),
+                preview: Some(2),
+                preview_stage: Some(PreviewStage::Raw),
+                ..Default::default()
+            },
+        )?;
+        Ok(host.scratch("output")?.expect("a raw preview"))
+    };
+    let expected = original()?;
+    // The records of pages 1 and 3 can no longer be read. The index in front
+    // of them holds four offsets of eight bytes.
+    let mut records = host.input(1)?;
+    let offset = |i: usize| u64::from_le_bytes(records[i * 8..][..8].try_into().unwrap()) as usize;
+    let (own, end) = (offset(1), offset(2));
+    records[32..own].fill(b'x');
+    records[end..].fill(b'x');
+    fs::write(dir.join("records"), records)?;
+    assert_eq!(original()?, expected);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn a_cleaned_preview_told_the_matched_size_reads_the_record_of_no_other_page(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("scan-told-size-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let src = dir.join("book.pdf");
+    // Page 2 has the smallest ink: its canvas comes from the other pages.
+    let page = |ink: &str| (200., 300., format!("{ink} re f"));
+    fs::write(
+        &src,
+        build_vector_pages_pdf(&[
+            page("20 20 150 200"),
+            page("40 40 120 190"),
+            page("20 20 140 230"),
+        ]),
+    )?;
+    let host = Files {
+        dir: dir.clone(),
+        src,
+    };
+    let settings = serde_json::json!({
+        "layoutMode": "force-single",
+        "outputMode": "grayscale",
+        "crop": true,
+        "matchPageSize": true,
+        "pageAlignment": "ink",
+        "pageOverrides": {}
+    });
+    let detected = detect(
+        &host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
+    host.rename("output", "records")?;
+    let cleaned = |review: &serde_json::Value| {
+        let report = convert(
+            &host,
+            &ConvertOptions {
+                settings: settings.clone(),
+                detection: Some(true),
+                preview: Some(2),
+                preview_stage: Some(PreviewStage::Cleaned),
+                review: Some(review.clone()),
+                ..Default::default()
+            },
+        )?;
+        let image = host.scratch("output")?.expect("a cleaned preview");
+        Ok::<_, Box<dyn std::error::Error>>((report, image))
+    };
+    let mut review = serde_json::json!({
+        "layoutDetectionComplete": true,
+        "placementAnchorSummary": detected.placement_anchor_summary,
+    });
+    let (measured, image) = cleaned(&review)?;
+    let size = measured.matched_size_review.expect("a measured size");
+    assert_eq!(Some(&size), detected.matched_size_review.as_ref());
+    assert_ne!(size["widthDriver"]["pageNumber"], 2);
+    let mut supplied = serde_json::json!({
+        "widthPoints": size["targetWidthPoints"],
+        "heightPoints": size["targetHeightPoints"],
+    });
+    if !size["croppedMarginScale"].is_null() {
+        supplied["croppedMarginScale"] = size["croppedMarginScale"].clone();
+    }
+    review["matchedPageSize"] = supplied;
+    // The records of pages 1 and 3 can no longer be read. The index in front
+    // of them holds four offsets of eight bytes.
+    let mut records = host.input(1)?;
+    let offset = |i: usize| u64::from_le_bytes(records[i * 8..][..8].try_into().unwrap()) as usize;
+    let (own, end) = (offset(1), offset(2));
+    records[32..own].fill(b'x');
+    records[end..].fill(b'x');
+    fs::write(dir.join("records"), records)?;
+    let (told, same) = cleaned(&review)?;
+    assert_eq!(told.preview, measured.preview);
+    assert_eq!(same, image);
+    assert!(told.matched_size_review.is_none());
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn a_cropped_72dpi_preview_told_the_matched_size_keeps_its_margin_scale(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use evb_pdf_image_combine::*;
+    let dir = std::env::temp_dir().join(format!("scan-told-scale-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let src = dir.join("pocket.pdf");
+    let (w, h) = (1100, 1650);
+    let sheet = make_lined_pgm(w, h);
+    let mut settings = serde_json::json!({
+        "layoutMode": "force-single",
+        "outputMode": "grayscale",
+        "pageAlignment": "top-left",
+        "crop": true,
+        "matchPageSize": true,
+        "pageOverrides": {}
+    });
+    let pages = (1..=2).map(|n| {
+        let bw = if n == 1 { 0.75 } else { 0.6 };
+        settings["pageOverrides"][n.to_string()] = serde_json::json!({
+            "marginsMm": {"leftMm": 5, "topMm": 5, "rightMm": 5, "bottomMm": 5},
+            "manualContentBoxes": {"full": {
+                "xNormalized": (1. - bw) / 2., "yNormalized": 0.125,
+                "widthNormalized": bw, "heightNormalized": 0.75, "rotationDegrees": 0
+            }}
+        });
+        PageSpec::Image {
+            page_size: Some(PdfPageSize {
+                width_points: w as f64,
+                height_points: h as f64,
+            }),
+            placement: None,
+            rotation_degrees: 0,
+            image: ImageSpec {
+                source: InputSource::Bytes {
+                    file_name: "sheet.pgm",
+                    data: &sheet,
+                },
+                compression: ImageCompression::Auto,
+                processing: ImageProcessing::None,
+                size_guardrail: None,
+            },
+            frames: FramePolicy::ExactlyOne,
+        }
+    });
+    fs::write(
+        &src,
+        write_pdf(Vec::new(), pages, &PdfBuildOptions::default(), |_| {})?,
+    )?;
+    let host = Files {
+        dir: dir.clone(),
+        src,
+    };
+    let detected = detect(
+        &host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
+    host.rename("output", "records")?;
+    let cleaned = |review: &serde_json::Value| {
+        let report = convert(
+            &host,
+            &ConvertOptions {
+                settings: settings.clone(),
+                detection: Some(true),
+                preview: Some(2),
+                preview_stage: Some(PreviewStage::Cleaned),
+                review: Some(review.clone()),
+                ..Default::default()
+            },
+        )?;
+        let image = host.scratch("output")?.expect("a cleaned preview");
+        Ok::<_, Box<dyn std::error::Error>>((report, image))
+    };
+    let mut review = serde_json::json!({
+        "layoutDetectionComplete": true,
+        "placementAnchorSummary": detected.placement_anchor_summary,
+    });
+    let (measured, image) = cleaned(&review)?;
+    let size = measured.matched_size_review.expect("a measured size");
+    assert_eq!(Some(&size), detected.matched_size_review.as_ref());
+    let scale = size["croppedMarginScale"]
+        .as_f64()
+        .expect("a cropped margin scale");
+    assert!((scale - 300. / 72.).abs() < 1e-6, "scale={scale}");
+    review["matchedPageSize"] = serde_json::json!({
+        "widthPoints": size["targetWidthPoints"],
+        "heightPoints": size["targetHeightPoints"],
+        "croppedMarginScale": scale,
+    });
+    // Corrupt page 1's record so page 2 cannot re-measure the document.
+    let mut records = host.input(1)?;
+    let offset = |i: usize| u64::from_le_bytes(records[i * 8..][..8].try_into().unwrap()) as usize;
+    let own = offset(1);
+    records[24..own].fill(b'x');
+    fs::write(dir.join("records"), records)?;
+    let (told, same) = cleaned(&review)?;
+    assert_eq!(told.preview, measured.preview);
+    assert_eq!(same, image);
+    assert!(told.matched_size_review.is_none());
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
 fn page_validation_errors_keep_their_invalid_request_code_through_the_page_workers(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let host = Files {
@@ -3706,5 +3949,352 @@ fn convert_streams_assembly_from_scratch_without_whole_leaf_reads(
     let out = fs::read(dir.join("output"))?;
     assert_eq!(evb_pdf_page_ops::ScanSource::open(&out)?.page_count(), 2);
     fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+fn annotated_spread([first, second, third, fourth]: [Vec<u8>; 4]) -> Vec<u8> {
+    // Print on both halves of a 720 x 480 pt sheet with an empty gutter.
+    let (width, height) = (1_500_usize, 1_000_usize);
+    let mut rgb = vec![246_u8; width * height * 3];
+    for row in 0..28 {
+        for column in 0..34 {
+            for half in [110, 860] {
+                let (left, top) = (half + column * 16, 90 + row * 30);
+                for y in top..top + 14 {
+                    for x in left..left + 10 {
+                        if x < left + 3 || y < top + 3 {
+                            rgb[(y * width + x) * 3..][..3].fill(30);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut image = format!(
+        "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
+        rgb.len()
+    )
+    .into_bytes();
+    image.extend_from_slice(&rgb);
+    image.extend_from_slice(b"\nendstream");
+    let content = "q 720 0 0 480 0 0 cm /Im0 Do Q";
+    write_pdf_objects(
+        &[
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+            (
+                3,
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 720 480] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R /Annots [6 0 R 7 0 R 8 0 R 9 0 R] >>".to_vec(),
+            ),
+            (4, image),
+            (
+                5,
+                format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len())
+                    .into_bytes(),
+            ),
+            (6, first),
+            (7, second),
+            (8, third),
+            (9, fourth),
+        ],
+        1,
+    )
+}
+
+/// The comments and marks in the whole output file, after `layout` cut one half
+/// off a two-page sheet. Both halves carry a note and a highlight.
+fn comments_after(
+    layout: &str,
+    lossless: bool,
+) -> std::result::Result<Vec<String>, Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!(
+        "scan-kept-half-{layout}-{lossless}-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let note = |x: i32, name: &str| {
+        format!(
+            "<< /Type /Annot /Subtype /Text /P 3 0 R /Rect [{x} 300 {} 318] /Contents ({name}) >>",
+            x + 18
+        )
+        .into_bytes()
+    };
+    let mark = |x: i32, name: &str| {
+        let right = x + 90;
+        format!("<< /Type /Annot /Subtype /Highlight /P 3 0 R /C [1 1 0] /Rect [{x} 200 {right} 214] /QuadPoints [{x} 214 {right} 214 {x} 200 {right} 200] /Contents ({name}) >>")
+            .into_bytes()
+    };
+    let pdf = annotated_spread([
+        note(120, "left note"),
+        mark(120, "left mark"),
+        note(500, "right note"),
+        mark(500, "right mark"),
+    ]);
+    let src = dir.join("sheet.pdf");
+    fs::write(&src, pdf)?;
+    let host = Files {
+        dir: dir.clone(),
+        src,
+    };
+    let report = convert(
+        &host,
+        &ConvertOptions {
+            settings: serde_json::json!({
+                "layoutMode": layout,
+                "outputMode": "color",
+                "crop": true,
+                "matchPageSize": false,
+                "preserveOriginalQuality": lossless,
+                "marginsMm": { "leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0 },
+                "pageOverrides": {}
+            }),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(report.summary.unwrap().output_pages, 1, "{layout}");
+    assert_ne!(report.output_mappings[0]["half"], "full", "{layout}");
+    let output = host.scratch("output")?.unwrap();
+    // Every object of the file, so a mark that no page lists counts too.
+    let mut names = lopdf::Document::load_mem(&output)?
+        .objects
+        .values()
+        .filter_map(|object| object.as_dict().ok()?.get(b"Contents").ok()?.as_str().ok())
+        .map(|text| String::from_utf8_lossy(text).into_owned())
+        .collect::<Vec<_>>();
+    names.sort();
+    fs::remove_dir_all(dir)?;
+    Ok(names)
+}
+
+#[test]
+fn a_refused_half_leaves_no_comment_or_mark_in_the_file() -> Result<(), Box<dyn std::error::Error>>
+{
+    for lossless in [false, true] {
+        for (layout, kept) in [("keep-left", "left"), ("keep-right", "right")] {
+            assert_eq!(
+                comments_after(layout, lossless)?,
+                [format!("{kept} mark"), format!("{kept} note")],
+                "{layout}, lossless {lossless}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_automatic_offcut_loses_no_comment() -> Result<(), Box<dyn std::error::Error>> {
+    for lossless in [false, true] {
+        assert_eq!(
+            comments_after("page-with-offcut", lossless)?,
+            ["left mark", "left note", "right mark", "right note"],
+            "lossless {lossless}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn padded_spreads_keep_a_note_thread_once_on_its_leaf() -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::json;
+    let dir = std::env::temp_dir().join(format!("scan-padded-notes-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let host = Files {
+        src: dir.join("sheet.pdf"),
+        dir,
+    };
+    // The offsets start at each leaf's origin, but use the full sheet's scale.
+    let content = |start: i32, end: i32| {
+        json!({
+            "rotationDegrees": 0, "xNormalized": f64::from(start) / 720.,
+            "widthNormalized": f64::from(end - start) / 720.,
+            "yNormalized": 0.125, "heightNormalized": 0.75,
+        })
+    };
+    // Physical content edges in points, then the marker centre. First the
+    // inside margin crosses the divider. Next only an outside margin spills,
+    // with the marker in neither crop. Removing that spill must change nothing.
+    for ([a, b, c, d], centre) in [
+        ([60, 350, 400, 660], 375),
+        ([60, 265, 460, 700], 342),
+        ([60, 265, 460, 670], 342),
+        ([60, 350, 370, 660], 360),
+    ] {
+        for mirror in [false, true] {
+            let [left, right, start, end] = if mirror {
+                [720 - d, 720 - c, 720 - b, 720 - a]
+            } else {
+                [a, b, c, d]
+            };
+            let x = if mirror { 720 - centre } else { centre };
+            let owner = if x < 360 { "left" } else { "right" };
+            let pdf = annotated_spread([
+                format!("<< /Type /Annot /Subtype /Text /P 3 0 R /Rect [{} 230 {} 248] /Contents (root) /Popup 8 0 R >>",x-9,x+9).into_bytes(),
+                b"<< /Type /Annot /Subtype /Text /P 3 0 R /Rect [90 230 108 248] /Contents (reply) /IRT 6 0 R >>".to_vec(),
+                b"<< /Type /Annot /Subtype /Popup /P 3 0 R /Rect [500 250 600 350] /Parent 6 0 R >>".to_vec(),
+                b"<< /Type /Annot /Subtype /Highlight /P 3 0 R /Rect [250 200 470 214] /QuadPoints [250 214 470 214 250 200 470 200] /Contents (crossing) >>".to_vec(),
+            ]);
+            let margin = if centre == 375 { 12.7 } else { 13.0 };
+            let runs = [
+                ("force-two-page", "ltr"),
+                ("force-two-page", "rtl"),
+                ("keep-left", "ltr"),
+                ("keep-right", "rtl"),
+            ];
+            for (layout, order) in runs.into_iter().take(if centre == 375 { 4 } else { 2 }) {
+                // A shared scratch directory would resume the first layout's analysis.
+                fs::create_dir(&host.dir)?;
+                fs::write(&host.src, &pdf)?;
+                let report = convert(
+                    &host,
+                    &ConvertOptions {
+                        settings: json!({
+                            "layoutMode":layout, "outputMode":"color",
+                            "crop":true, "matchPageSize":false, "preserveOriginalQuality":true,
+                            "readingOrder":order,
+                            "marginsMm":{"leftMm":margin,"topMm":margin,"rightMm":margin,"bottomMm":margin},
+                            "pageOverrides":{"1":{
+                                "manualSplit":{"xNormalized":0.5,"rotationDegrees":0},
+                                "manualContentBoxes":{"left":content(left,right),"right":content(start-360,end-360)}
+                            }}
+                        }),
+                        ..Default::default()
+                    },
+                )?;
+                let pdf = lopdf::Document::load_mem(&fs::read(host.dir.join("output"))?)?;
+                let pages = pdf.get_pages();
+                let pair = layout == "force-two-page";
+                assert_eq!(pages.len(), if pair { 2 } else { 1 });
+                for (i, page) in pages.into_values().enumerate() {
+                    let half = if !pair {
+                        layout.strip_prefix("keep-").unwrap()
+                    } else if (i == 0) == (order == "ltr") {
+                        "left"
+                    } else {
+                        "right"
+                    };
+                    assert_eq!(report.output_mappings[i]["half"], half);
+                    let annots = pdf.get_dictionary(page)?.get(b"Annots")?.as_array()?;
+                    let mut root = None;
+                    let mut reply = None;
+                    let mut popup = None;
+                    let mut marks = 0;
+                    for item in annots {
+                        let id = item.as_reference()?;
+                        let annot = pdf.get_dictionary(id)?;
+                        assert_eq!(annot.get(b"P")?.as_reference()?, page);
+                        match annot.get(b"Subtype")?.as_name()? {
+                            b"Text" if annot.has(b"IRT") => reply = Some(annot),
+                            b"Text" => root = Some((id, annot)),
+                            b"Popup" => popup = Some((id, annot)),
+                            b"Highlight" => marks += 1,
+                            _ => panic!("unexpected annotation"),
+                        }
+                    }
+                    assert_eq!(marks, 1, "{layout} {order} {half}, x={x}");
+                    assert_eq!(
+                        annots.len(),
+                        if half == owner { 4 } else { 1 },
+                        "{order} {half}, x={x}, boxes {left}..{right} and {start}..{end}"
+                    );
+                    if half == owner {
+                        let (id, note) = root.unwrap();
+                        let (popup_id, window) = popup.unwrap();
+                        assert_eq!(reply.unwrap().get(b"IRT")?.as_reference()?, id);
+                        assert_eq!(note.get(b"Popup")?.as_reference()?, popup_id);
+                        assert_eq!(window.get(b"Parent")?.as_reference()?, id);
+                    }
+                }
+                fs::remove_dir_all(&host.dir)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_uncropped_original_scan_recovers_the_page_size_while_direct_split_uses_its_request(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use evb_pdf_page_ops::{FileOperation, FileRequest, FileRequestIo, FileRequestRunner};
+    use serde_json::json;
+    use std::cell::RefCell;
+
+    // Reopen with the geometry reader. Loading the output with lopdf alone
+    // would discard precisely the difference this test needs to observe.
+    #[derive(Clone)]
+    struct Pdf<'a>(&'a [u8], &'a RefCell<Vec<u8>>);
+    impl FileRequestIo for Pdf<'_> {
+        fn source_len(&self, _: u32) -> io::Result<u64> {
+            Ok(self.0.len() as u64)
+        }
+        fn source_read(&self, _: u32, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+            (&self.0[offset as usize..]).read_exact(buf)
+        }
+        fn sink_write(&self, offset: u64, buf: &[u8]) -> io::Result<()> {
+            let mut sink = self.1.borrow_mut();
+            let mut cursor = io::Cursor::new(&mut *sink);
+            cursor.set_position(offset);
+            cursor.write_all(buf)
+        }
+        fn sink_read(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+            (&self.1.borrow()[offset as usize..]).read_exact(buf)
+        }
+    }
+    let geometry = |bytes: &[u8]| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        let report =
+            FileRequestRunner::new(Pdf(bytes, &RefCell::default())).execute(FileRequest {
+                operation: FileOperation::GetPageGeometry,
+                source_count: 1,
+                after_page: 0,
+                pages: &[1],
+                payload: &[],
+            })?;
+        Ok(serde_json::from_slice(&report.data)?)
+    };
+    let dir = std::env::temp_dir().join(format!("scan-exact-view-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let host = Files {
+        src: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../pdf-page-ops/tests/fixtures/scan-raster-written-real/input.pdf"),
+        dir,
+    };
+    convert(
+        &host,
+        &ConvertOptions {
+            settings: json!({
+                "layoutMode":"force-single","outputMode":"color","crop":false,
+                "matchPageSize":false,"preserveOriginalQuality":true,
+                "marginsMm":{"leftMm":0,"topMm":0,"rightMm":0,"bottomMm":0},"pageOverrides":{}
+            }),
+            ..Default::default()
+        },
+    )?;
+    let input = fs::read(&host.src)?;
+    let saved = geometry(&fs::read(host.dir.join("output"))?)?;
+    let original = geometry(&input)?;
+    assert_eq!(original["mediaBox"]["height"], 418.08);
+    // GetPageGeometry reports no separate crop when it matches the media box.
+    assert_eq!(original["cropBox"], serde_json::Value::Null);
+    assert_eq!(saved, original);
+
+    let height = f64::from(418.08_f32);
+    let request = json!({"pages":[{
+        "sourcePageIndex":0,"rotationQuarterTurns":0,"wholePage":true,
+        "outputs":[{"cropRect":{"x":0,"y":0,"width":576,"height":height}}]
+    }]});
+    let direct = RefCell::default();
+    FileRequestRunner::new(Pdf(&input, &direct)).execute(FileRequest {
+        operation: FileOperation::SplitPagesFile,
+        source_count: 1,
+        after_page: 0,
+        pages: &[],
+        payload: &serde_json::to_vec(&request)?,
+    })?;
+    let split = geometry(&direct.into_inner())?;
+    let mut expected = original;
+    expected["mediaBox"]["height"] = json!(height);
+    assert_eq!(split, expected);
+    fs::remove_dir_all(host.dir)?;
     Ok(())
 }

@@ -2019,7 +2019,6 @@ fn page_edits_of_a_packed_file_stay_packed() {
         "pages": (0..200).map(|index| serde_json::json!({
             "sourcePageIndex": index,
             "rotationQuarterTurns": 0,
-            "wholePage": true,
             "outputs": [{ "cropRect": { "x": 0, "y": 0, "width": 612, "height": 792 } }],
         })).collect::<Vec<_>>(),
     });
@@ -2969,6 +2968,68 @@ const SPAN_PAGE_OBJECTS: [(u32, &str); 3] = [
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> /Contents 4 0 R >>",
     ),
 ];
+
+#[test]
+fn repair_never_blanks_a_page_by_reverting_an_indexed_content_stream() {
+    use crate::structure::{execute, Operation};
+
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut objects = SPAN_PAGE_OBJECTS
+        .iter()
+        .map(|(n, body)| (*n, body.to_string()))
+        .collect::<Vec<_>>();
+    objects.extend([
+        (
+            4,
+            "<< /Length 15 >>\nstream\n0 0 50 50 re f\n\nendstream".into(),
+        ),
+        (9, "<< /Extra true >>".into()),
+    ]);
+    let offsets = write_objects(&mut pdf, &objects);
+    let entries = offsets
+        .iter()
+        .map(|(n, at)| (*n, *at, true))
+        .collect::<Vec<_>>();
+    let first = write_classic_xref(&mut pdf, &entries, None);
+    let blank = write_objects(
+        &mut pdf,
+        &[(4, "<< /Length 3 >>\nstream\nq Q\nendstream".into())],
+    );
+    let second = write_classic_xref(&mut pdf, &[(4, blank[0].1, true)], Some(first));
+
+    // The last revision restores the painted page by selecting the earlier
+    // stream. Only the unrelated object 9 has a broken entry.
+    let paint = entries[3];
+    let wrong = (9, entries[0].1, true);
+    let mut healthy = pdf.clone();
+    write_classic_xref(&mut healthy, &[paint], Some(second));
+    let mut output = Vec::new();
+    execute(&Operation::ConformanceRepair, &[&healthy], &mut output).unwrap();
+    let copy = Document::load_mem(&output).unwrap();
+    assert_eq!(page_content_strings(&copy)[0].trim(), "0 0 50 50 re f");
+
+    let mut damaged = pdf.clone();
+    write_classic_xref(&mut damaged, &[paint, wrong], Some(second));
+    let note = read_native_mutations_bytes(
+        br#"{"notes":[{"pageIndex":0,"stableKey":"note","text":"Keep",
+             "markerRect":{"left":0.15,"top":0.25,"width":0.05,"height":0.05}}]}"#,
+    )
+    .unwrap();
+    let edited = append_native_mutations_to_bytes(&damaged, &note, "D:20261226000000Z").unwrap();
+    let mut output = Vec::new();
+    for input in [&damaged, &edited.data] {
+        let error = execute(&Operation::ConformanceRepair, &[input], &mut output).unwrap_err();
+        assert_eq!(refusal_code(error), NativeErrorCode::CorruptXref);
+        assert!(output.is_empty());
+    }
+
+    // An unrelated bad entry alone must not stop a repair that agrees with
+    // the selected revision.
+    write_classic_xref(&mut pdf, &[wrong], Some(second));
+    execute(&Operation::ConformanceRepair, &[&pdf], &mut output).unwrap();
+    let copy = Document::load_mem(&output).unwrap();
+    assert_eq!(page_content_strings(&copy)[0].trim(), "q Q");
+}
 
 /// Revision 1 holds stream 4, whose /Length (object 6) runs through stream
 /// 5's endstream, and private stream 5; revision 2 replaces or frees 5.
