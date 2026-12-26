@@ -39,6 +39,13 @@ const STARVED_AFTER: Duration = Duration::from_millis(150);
 const PROBE_SETTLES: Duration = Duration::from_millis(200);
 /// Minimum interval between consecutive visibility probes.
 const PROBE_COOLDOWN: Duration = Duration::from_secs(1);
+/// Polling interval used only while an active zoom or quiet hold defers stall checks.
+const ACTIVE_HOLD_RETRY: Duration = Duration::from_secs(1);
+/// Minimum age past `STUCK_AFTER` so `should_log_stall`'s strict `>` check matches on wake.
+const STALL_LOG_AFTER: Duration = Duration::from_millis(4_001);
+/// Minimum wait before running a due rest-watch check so a paint turn never
+/// mutates render health or drops tiles synchronously on the first frame.
+const DUE_REST_WATCH_FLOOR: Duration = Duration::from_millis(50);
 
 /// The view protocol reports errors for both reads and renders. Only a
 /// render of the same page, appearance and scale can reuse these answers.
@@ -128,6 +135,55 @@ fn hidden_release_delay(
     Some(PROBE_SETTLES.saturating_sub(now.saturating_duration_since(at)))
 }
 
+#[derive(Clone, Copy)]
+struct RestWatchInput {
+    has_document: bool,
+    rested: bool,
+    pane_visible: bool,
+    has_problem: bool,
+    log_stall: bool,
+    last_input: Instant,
+    stall_logged_input: Option<Instant>,
+    unrested_since: Instant,
+    last_paint: Option<Instant>,
+    waiting_in_flight: bool,
+    active_hold: bool,
+}
+
+fn rest_watch_delay(input: RestWatchInput, now: Instant) -> Option<Duration> {
+    if !input.has_document || input.rested || !input.pane_visible {
+        return None;
+    }
+    let stall_wait = (input.log_stall && input.stall_logged_input != Some(input.last_input))
+        .then(|| STALL_LOG_AFTER.saturating_sub(now.saturating_duration_since(input.last_input)));
+    let health_wait = if input.has_problem {
+        None
+    } else {
+        let limit = if input.waiting_in_flight {
+            ENGINE_AFTER
+        } else {
+            STUCK_AFTER
+        };
+        let elapsed = now.saturating_duration_since(input.unrested_since);
+        if input.active_hold {
+            Some(ACTIVE_HOLD_RETRY)
+        } else if elapsed < limit {
+            Some(limit - elapsed)
+        } else if input
+            .last_paint
+            .is_some_and(|painted| now.saturating_duration_since(painted) < PAINTED_WITHIN)
+        {
+            Some(Duration::ZERO)
+        } else {
+            None
+        }
+    };
+    match (stall_wait, health_wait) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Problem {
     pub page: usize,
@@ -145,6 +201,9 @@ pub(super) struct Health {
     starved_since: Option<Instant>,
     probe_task: Option<Task<()>>,
     release_task: Option<Task<()>>,
+    rest_watch_task: Option<Task<()>>,
+    rest_watch_deadline: Option<Instant>,
+    stall_logged_input: Option<Instant>,
     recovered: bool,
     pub problem: Option<Problem>,
     paint_error: Option<String>,
@@ -152,6 +211,22 @@ pub(super) struct Health {
     retry: Option<(u64, Task<()>)>,
     /// The plan whose requests got no view process.
     pub start_refused: Option<u64>,
+}
+
+impl Health {
+    pub(super) fn cancel_rest_watch(&mut self) {
+        self.rest_watch_task = None;
+        self.rest_watch_deadline = None;
+    }
+
+    pub(super) fn clear_rest_watch(&mut self) {
+        self.cancel_rest_watch();
+        self.unrested_since = None;
+    }
+
+    pub(super) fn reset_unrested_since(&mut self, now: Instant) {
+        self.unrested_since = Some(now);
+    }
 }
 
 impl Viewer {
@@ -289,6 +364,7 @@ impl Viewer {
             self.record(line);
         }
         self.note_starvation(cx);
+        self.sync_rest_watch(cx);
     }
 
     /// A tile request the engine failed.
@@ -302,13 +378,88 @@ impl Viewer {
         health.unrested_since = None;
         health.starved_since = None;
         health.probe_task = None;
+        health.cancel_rest_watch();
         health.recovered = false;
         health.problem = None;
         health.paint_error = None;
         health.tile_error = None;
     }
 
-    /// Runs once a second. Returns whether the page's state changed.
+    /// Arms a one-shot timer for the next stall-log or G08 render-health deadline
+    /// only while a visible view has an unrested document; drops the timer at rest
+    /// or when hidden so idle tabs incur zero wakeups.
+    pub(crate) fn sync_rest_watch(&mut self, cx: &mut Context<Self>) {
+        if self.rested || self.document.is_none() || !self.pane_visible {
+            self.health.clear_rest_watch();
+            return;
+        }
+        let now = Instant::now();
+        let unrested_since = *self.health.unrested_since.get_or_insert(now);
+        let waiting_in_flight = self
+            .document
+            .as_ref()
+            .is_some_and(|document| document.tiles.wanted_in_flight() > 0);
+        let Some(delay) = rest_watch_delay(
+            RestWatchInput {
+                has_document: true,
+                rested: false,
+                pane_visible: true,
+                has_problem: self.health.problem.is_some(),
+                log_stall: self.log.is_some(),
+                last_input: self.last_input,
+                stall_logged_input: self.health.stall_logged_input,
+                unrested_since,
+                last_paint: self.health.last_paint,
+                waiting_in_flight,
+                active_hold: self.zoom_settles.is_some() || self.quiet.on,
+            },
+            now,
+        ) else {
+            self.health.cancel_rest_watch();
+            if self.health.problem.is_none() {
+                self.health.unrested_since = None;
+            }
+            return;
+        };
+        let wait = delay.max(DUE_REST_WATCH_FLOOR);
+        let needed_at = now + wait;
+        if self.health.rest_watch_task.is_some()
+            && self
+                .health
+                .rest_watch_deadline
+                .is_some_and(|existing| existing <= needed_at + DUE_REST_WATCH_FLOOR)
+        {
+            return;
+        }
+        self.health.rest_watch_deadline = Some(needed_at);
+        self.health.rest_watch_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |viewer, cx| {
+                viewer.health.cancel_rest_watch();
+                let stalled = viewer.should_log_stall(Instant::now());
+                if viewer.log.is_some()
+                    && stalled
+                    && viewer.health.stall_logged_input != Some(viewer.last_input)
+                {
+                    viewer.health.stall_logged_input = Some(viewer.last_input);
+                    let line = viewer.stall_json();
+                    viewer.record(line);
+                    cx.notify();
+                }
+                if viewer.check_health(cx) {
+                    cx.notify();
+                }
+                viewer.sync_rest_watch(cx);
+            });
+        }));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_rest_watch_for_test(&self) -> bool {
+        self.health.rest_watch_task.is_some()
+    }
+
+    /// Runs when a one-shot rest watch fires. Returns whether the page's state changed.
     pub(super) fn check_health(&mut self, cx: &mut Context<Self>) -> bool {
         self.release_if_hidden(cx);
         self.ask_who_is_shown(cx);
@@ -350,6 +501,7 @@ impl Viewer {
             let _ = this.update(cx, |viewer, cx| {
                 viewer.health.probe_task = None;
                 viewer.ask_who_is_shown(cx);
+                viewer.note_starvation(cx);
             });
         }));
     }
@@ -549,6 +701,7 @@ impl Viewer {
         self.health.problem = None;
         self.health.recovered = false;
         self.renew_tiles();
+        self.sync_rest_watch(cx);
         cx.notify();
     }
 }
@@ -741,5 +894,192 @@ mod tests {
             hidden_release_delay(Some(settled_probe), None, now),
             Some(Duration::ZERO)
         );
+    }
+
+    #[test]
+    fn rest_watch_delay_skips_idle_and_hidden_views_and_tracks_deadlines() {
+        let now = Instant::now();
+        let base = RestWatchInput {
+            has_document: true,
+            rested: false,
+            pane_visible: true,
+            has_problem: false,
+            log_stall: false,
+            last_input: now,
+            stall_logged_input: None,
+            unrested_since: now,
+            last_paint: Some(now),
+            waiting_in_flight: false,
+            active_hold: false,
+        };
+        assert_eq!(
+            rest_watch_delay(
+                RestWatchInput {
+                    has_document: false,
+                    ..base
+                },
+                now
+            ),
+            None
+        );
+        assert_eq!(
+            rest_watch_delay(
+                RestWatchInput {
+                    rested: true,
+                    ..base
+                },
+                now
+            ),
+            None
+        );
+        assert_eq!(
+            rest_watch_delay(
+                RestWatchInput {
+                    pane_visible: false,
+                    ..base
+                },
+                now
+            ),
+            None
+        );
+        assert_eq!(
+            rest_watch_delay(
+                RestWatchInput {
+                    has_problem: true,
+                    ..base
+                },
+                now
+            ),
+            None
+        );
+        assert_eq!(rest_watch_delay(base, now), Some(STUCK_AFTER));
+        assert_eq!(
+            rest_watch_delay(
+                RestWatchInput {
+                    waiting_in_flight: true,
+                    ..base
+                },
+                now
+            ),
+            Some(ENGINE_AFTER)
+        );
+        // Stall logging fires at 4s even while waiting up to 20s for the engine.
+        assert_eq!(
+            rest_watch_delay(
+                RestWatchInput {
+                    waiting_in_flight: true,
+                    log_stall: true,
+                    ..base
+                },
+                now
+            ),
+            Some(STALL_LOG_AFTER)
+        );
+        assert_eq!(
+            rest_watch_delay(
+                RestWatchInput {
+                    unrested_since: now - STUCK_AFTER,
+                    ..base
+                },
+                now
+            ),
+            Some(Duration::ZERO)
+        );
+        // Past the deadline with stale last_paint (not painting): disarm until next paint.
+        assert_eq!(
+            rest_watch_delay(
+                RestWatchInput {
+                    unrested_since: now - STUCK_AFTER,
+                    last_paint: Some(now - PAINTED_WITHIN),
+                    ..base
+                },
+                now
+            ),
+            None
+        );
+    }
+
+    #[gpui::test]
+    fn idle_and_hidden_views_arm_no_rest_watch_and_stalled_views_recover(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::tab;
+
+        let (dir, view, cx) = tab::tests::editable_tab("rest-watch", cx);
+        view.update(cx, |viewer, cx| {
+            // Rested document arms no watch timer.
+            viewer.rested = true;
+            viewer.healthy();
+            assert!(!viewer.has_rest_watch_for_test());
+
+            // Unrested visible document arms one-shot watch; hiding disarms immediately.
+            viewer.pane_visible = true;
+            viewer.rested = false;
+            viewer.health.last_paint = Some(Instant::now());
+            viewer.sync_rest_watch(cx);
+            assert!(viewer.has_rest_watch_for_test());
+
+            // Hiding an unrested tab disarms and clears the stall clock so time spent
+            // hidden never counts as a render stall when the tab returns to screen.
+            viewer.health.unrested_since = Some(Instant::now() - STUCK_AFTER);
+            viewer.set_pane_visible(false);
+            assert!(!viewer.has_rest_watch_for_test());
+            assert!(viewer.health.unrested_since.is_none());
+
+            viewer.set_pane_visible(true);
+            viewer.health.last_paint = Some(Instant::now());
+            viewer.sync_rest_watch(cx);
+            assert!(viewer.has_rest_watch_for_test());
+        });
+        cx.executor().advance_clock(DUE_REST_WATCH_FLOOR);
+        cx.run_until_parked();
+
+        view.update(cx, |viewer, cx| {
+            assert!(!viewer.health.recovered);
+            assert!(viewer.health.problem.is_none());
+
+            // Staying visible past STUCK_AFTER fires stage-1 render-stall recovery
+            // after the due-watch floor rather than synchronously on the paint turn.
+            viewer.health.unrested_since = Some(Instant::now() - STUCK_AFTER);
+            viewer.health.last_paint = Some(Instant::now());
+            viewer.sync_rest_watch(cx);
+            assert!(viewer.has_rest_watch_for_test());
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, _| {
+            assert!(!viewer.health.recovered);
+            assert!(viewer.health.problem.is_none());
+        });
+        cx.executor().advance_clock(DUE_REST_WATCH_FLOOR);
+        cx.run_until_parked();
+
+        view.update(cx, |viewer, cx| {
+            assert!(viewer.health.recovered);
+            assert!(viewer.health.problem.is_none());
+            assert!(viewer.has_rest_watch_for_test());
+
+            // Staying stalled past STUCK_AFTER again promotes to render-problem and disarms.
+            viewer.health.unrested_since = Some(Instant::now() - STUCK_AFTER);
+            viewer.health.last_paint = Some(Instant::now());
+            viewer.sync_rest_watch(cx);
+        });
+        cx.executor().advance_clock(DUE_REST_WATCH_FLOOR);
+        cx.run_until_parked();
+
+        view.update(cx, |viewer, cx| {
+            assert!(viewer.health.problem.is_some());
+            assert!(!viewer.has_rest_watch_for_test());
+
+            // Explicit Retry clears the problem and re-arms the watch.
+            viewer.retry_render(cx);
+            assert!(viewer.health.problem.is_none());
+            assert!(!viewer.health.recovered);
+            assert!(viewer.has_rest_watch_for_test());
+
+            // Closing the document disarms immediately.
+            viewer.close_confirmed(cx);
+            assert!(!viewer.has_rest_watch_for_test());
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -22,6 +22,7 @@ function mountZones(count = 0) {
         })),
     };
     const changed = vi.fn();
+    const selected = vi.fn();
     const host = document.createElement('div');
     document.body.append(host);
     const app = createApp(
@@ -34,6 +35,7 @@ function mountZones(count = 0) {
                     rotationDegrees: 0,
                     zoneKind: 'fill',
                     'onUpdate:manualZones': changed,
+                    'onUpdate:selected': selected,
                 }),
         }),
     );
@@ -61,6 +63,7 @@ function mountZones(count = 0) {
         overlay,
         canvas,
         changed,
+        selected,
         send,
         close: () => {
             app.unmount();
@@ -109,4 +112,35 @@ describe('Scan Cleanup zone drawing', () => {
             }
         },
     );
+
+    it('adds the first zone from the keyboard and selects it, so its corners can be moved by key', async () => {
+        const editor = mountZones();
+        try {
+            editor.overlay.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+            await nextTick();
+            expect(editor.changed).toHaveBeenCalledTimes(1);
+            expect(editor.changed.mock.calls[0]![0].fill[0].points).toEqual([
+                { xNormalized: 0.25, yNormalized: 0.25 },
+                { xNormalized: 0.75, yNormalized: 0.25 },
+                { xNormalized: 0.75, yNormalized: 0.75 },
+                { xNormalized: 0.25, yNormalized: 0.75 },
+            ]);
+            expect(editor.selected).toHaveBeenCalledWith({ kind: 'fill', index: 0 });
+        } finally {
+            editor.close();
+        }
+    });
+
+    it('leaves Enter on an existing zone to that zone', async () => {
+        const editor = mountZones(1);
+        try {
+            editor.canvas
+                .querySelector('.zone-editor-polygon')!
+                .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+            await nextTick();
+            expect(editor.changed).not.toHaveBeenCalled();
+        } finally {
+            editor.close();
+        }
+    });
 });

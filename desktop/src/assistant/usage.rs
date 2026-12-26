@@ -220,6 +220,14 @@ pub fn due(elapsed: Duration, last: Option<Duration>) -> bool {
     }
 }
 
+/// How long to wait until the next usage-count attempt is due.
+pub fn next_wait(elapsed: Duration, last: Option<Duration>) -> Duration {
+    match last {
+        None => INITIAL_DELAY.saturating_sub(elapsed),
+        Some(last) => last.saturating_add(INTERVAL).saturating_sub(elapsed),
+    }
+}
+
 /// Asks for the user's choice right before a count goes out: it can have changed since the attempt
 /// was queued.
 pub struct WhileAllowed<S>(pub Arc<AtomicBool>, pub S);
@@ -515,5 +523,27 @@ mod tests {
         assert_eq!(week_key(at("2027-01-01", 0)), "2026-W53");
         assert_eq!(day_key(at("2024-02-29", 86_399)), "2024-02-29");
         assert_eq!(month_key(at("2026-12-20", 0)), "2026-12");
+    }
+
+    #[test]
+    fn next_wait_sleeps_until_initial_delay_then_interval() {
+        assert_eq!(next_wait(Duration::ZERO, None), INITIAL_DELAY);
+        assert_eq!(
+            next_wait(Duration::from_secs(25), None),
+            INITIAL_DELAY - Duration::from_secs(25)
+        );
+        assert_eq!(next_wait(INITIAL_DELAY, None), Duration::ZERO);
+        assert_eq!(next_wait(INITIAL_DELAY, Some(INITIAL_DELAY)), INTERVAL);
+        assert_eq!(
+            next_wait(
+                INITIAL_DELAY + Duration::from_secs(1800),
+                Some(INITIAL_DELAY)
+            ),
+            INTERVAL - Duration::from_secs(1800)
+        );
+        assert_eq!(
+            next_wait(INITIAL_DELAY + INTERVAL, Some(INITIAL_DELAY)),
+            Duration::ZERO
+        );
     }
 }

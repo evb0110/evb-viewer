@@ -546,8 +546,8 @@ fn l38_l39_l40_l43_markups_widgets_rect_dangling_flags_and_omission_report() {
         let _ = remove_file(p);
     }
 
-    // 2. L-40: null means no annotations. A dangling list cannot be
-    // flattened safely, so printing must fail without publishing a PDF.
+    // 2. L-40: null means no annotations, and a reference to a missing object
+    // is null by the PDF standard, so both print as a page without annotations.
     let mut dangling_doc = Document::with_version("1.7");
     let pages_id = dangling_doc.new_object_id();
     let content = dangling_doc.add_object(Stream::new(dictionary! {}, Vec::new()));
@@ -567,10 +567,12 @@ fn l38_l39_l40_l43_markups_widgets_rect_dangling_flags_and_omission_report() {
     let in_dangling = save_temp_pdf("l40-dangling", &mut dangling_doc);
     let out_dangling = temp_path("l40-dangling-out", "pdf");
     let res = run_print_layout(&in_dangling, &out_dangling, "single", "landscape");
-    assert!(!res.is_ok());
-    assert!(String::from_utf8_lossy(&res.error).contains("999R0"));
-    assert!(!out_dangling.exists());
+    assert!(res.is_ok(), "{}", String::from_utf8_lossy(&res.error));
+    let report: serde_json::Value = serde_json::from_slice(&res.data).unwrap();
+    assert_eq!(report["omittedAnnotationCount"], 0);
+    assert_eq!(Document::load(&out_dangling).unwrap().get_pages().len(), 1);
     let _ = remove_file(in_dangling);
+    let _ = remove_file(out_dangling);
 
     dangling_doc
         .get_dictionary_mut(page_id)

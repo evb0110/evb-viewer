@@ -27,6 +27,7 @@ fn detect(basis: &Basis, options: &Options) -> Records {
         basis.clone(),
         options,
         &Stop::default(),
+        None,
         &mut |done, total| seen.push((done, total)),
     )
     .unwrap_or_else(|error| panic!("detection failed: {error:?}"));
@@ -241,6 +242,7 @@ fn a_stopped_detection_leaves_no_records_and_no_engine() {
         fixture("two-pages.pdf"),
         &Options::default(),
         &stop,
+        None,
         &mut |_, _| stopping.stop(),
     );
     assert!(
@@ -254,6 +256,7 @@ fn a_stopped_detection_leaves_no_records_and_no_engine() {
         fixture("one-page.pdf"),
         &Options::default(),
         &stop,
+        None,
         &mut |_, _| {},
     );
     assert!(matches!(result, Err(None)));
