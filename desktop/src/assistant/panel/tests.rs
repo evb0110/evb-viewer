@@ -94,6 +94,20 @@ fn a_pasted_image_attaches_and_is_removed_before_sending(cx: &mut gpui::TestAppC
         assert_eq!(panel.error.as_deref(), Some("Could not read Image 2."));
         cx.write_to_clipboard(gpui::ClipboardItem::new_string("words".into()));
         assert!(!paste_image(&owner, cx));
+        // A clipboard carrying both text and a picture attaches the picture.
+        cx.write_to_clipboard(gpui::ClipboardItem {
+            entries: vec![
+                gpui::ClipboardEntry::String(gpui::ClipboardString::new(
+                    "https://example.com/figure.png".into(),
+                )),
+                gpui::ClipboardEntry::Image(gpui::Image::from_bytes(
+                    gpui::ImageFormat::Png,
+                    png.clone(),
+                )),
+            ],
+        });
+        assert!(paste_image(&owner, cx));
+        assert_eq!(cx.global::<Assistant>().panels[&owner].images.len(), 2);
     });
 }
 

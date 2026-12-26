@@ -45,8 +45,7 @@ pub(crate) use platform::*;
 pub(crate) use window::*;
 
 pub use platform::MacPlatform;
-// EVB Viewer patch: AppKit termination, native menu helpers and pasteboard pictures.
-pub use pasteboard::pasteboard_image;
+// EVB Viewer patch: AppKit termination and native menu helpers.
 pub use platform::{
     MenuCommand, arrange_windows_in_front, cancel_termination, on_termination_request,
     set_system_menus, show_about_panel,
