@@ -144,17 +144,27 @@ fn check_cells(
     )
 }
 
-/// Small print in a block under the same OCR settings as larger body text.
-/// The first reader's eight other words set the median height to 36 px.
-fn small_entry(dashed: bool, left_read: bool) -> Vec<(String, [i32; 4])> {
-    let (width, height) = (360, 170);
+/// The eight other words set the body height independently of the digits.
+fn small_entry(
+    one_height: Option<usize>,
+    left_read: bool,
+    pen: usize,
+    body_height: i32,
+    scale: usize,
+) -> Vec<(String, [i32; 4])> {
+    let (width, height) = (360 * scale, 170 * scale);
     let mut page = vec![255; width * height];
-    for x in [29, 43] {
-        stamp(&mut page, width, 1, x, 48, &TWO);
+    for x in [29, 42 + pen] {
+        stamp(&mut page, width, scale, x * scale, 48 * scale, &TWO);
     }
-    for y in 0..112 {
-        if (48..62).contains(&y) || dashed && (y + 15) % 21 < 14 {
-            page[y * width + 40] = 0;
+    for y in 0..112 * scale {
+        let row = y / scale;
+        let dark = match one_height {
+            Some(h) => (48..48 + h).contains(&row),
+            None => (row + 15) % 21 < 14,
+        };
+        if dark {
+            page[y * width + 40 * scale..][..pen * scale].fill(0);
         }
     }
     let mut lines = Vec::new();
@@ -164,10 +174,27 @@ fn small_entry(dashed: bool, left_read: bool) -> Vec<(String, [i32; 4])> {
     let words: Vec<_> = (0..8).map(|n| ("باب", 310 - 40 * n)).collect();
     let mut body = line(2, 120, &words);
     for word in &mut body.words {
-        word.bbox.bottom = 156;
+        word.bbox.bottom = 120 + body_height;
     }
     lines.push(body);
-    let reads = readings(&lines);
+    let mut reads = readings(&lines);
+    let resize = |b: &mut BBox| {
+        *b = edit::on_page(
+            &[b.left, b.top, b.right, b.bottom].map(f64::from),
+            scale as f64,
+        );
+    };
+    for line in &mut lines {
+        resize(&mut line.bbox);
+        resize(&mut line.block_bbox);
+        resize(&mut line.paragraph_bbox);
+        for word in &mut line.words {
+            resize(&mut word.bbox);
+        }
+    }
+    for sign in reads.iter_mut().flat_map(|r| &mut r.signs) {
+        resize(&mut sign.bbox);
+    }
     correct(
         &mut lines,
         reads,
@@ -182,7 +209,7 @@ fn small_entry(dashed: bool, left_read: bool) -> Vec<(String, [i32; 4])> {
     lines
         .into_iter()
         .flat_map(|l| l.words)
-        .filter(|w| w.bbox.top < 112)
+        .filter(|w| w.bbox.top < 112 * scale as i32)
         .map(|w| {
             let b = w.bbox;
             (w.text, [b.left, b.top, b.right, b.bottom])
@@ -192,13 +219,35 @@ fn small_entry(dashed: bool, left_read: bool) -> Vec<(String, [i32; 4])> {
 
 #[test]
 fn short_dashes_neither_extend_a_word_nor_insert_a_number_across_cells() {
-    assert_eq!(small_entry(true, true), [("٢".into(), [29, 48, 39, 78])]);
-    assert!(small_entry(true, false).is_empty());
+    for (pen, body, scale) in [(1, 36, 1), (2, 10, 1), (2, 10, 2), (2, 11, 1), (2, 11, 2)] {
+        let bbox = [29, 48, 39, 78].map(|x| x * scale as i32);
+        let left = small_entry(None, true, pen, body, scale);
+        let missing = small_entry(None, false, pen, body, scale);
+        assert_eq!(
+            (left, missing),
+            (vec![("٢".into(), bbox)], vec![]),
+            "pen {pen}, body {body}, scale {scale}"
+        );
+    }
 }
 
 #[test]
 fn a_single_one_between_twos_can_still_complete_the_word() {
-    assert_eq!(small_entry(false, true), [("٢١٢".into(), [29, 48, 52, 78])]);
+    // The full-height one gives a clear reading at both scales. With
+    // a 14-row one doubled, the final ٢ falls below the fill threshold.
+    for (pen, body, scale, height) in [
+        (1, 36, 1, 14),
+        (2, 10, 1, 14),
+        (2, 10, 1, 16),
+        (2, 10, 2, 16),
+    ] {
+        let bbox = [29, 48, 51 + pen as i32, 78].map(|x| x * scale as i32);
+        assert_eq!(
+            small_entry(Some(height), true, pen, body, scale),
+            [("٢١٢".into(), bbox)],
+            "pen {pen}, body {body}, scale {scale}"
+        );
+    }
 }
 
 #[test]
@@ -209,19 +258,29 @@ fn aligned_stems_keep_their_ink_without_supplying_new_digits() {
             page[y * 80 + 40..][..2].fill(0);
         }
     }
-    let stop = Stop::default();
-    let ink = shapes::Ink::new(
-        ArabicDigits::shared().unwrap(),
-        &page,
-        [80, 96],
-        3.,
-        60.,
-        stop,
-    )
-    .unwrap();
-    let boxes: Vec<_> = ink.shapes.iter().map(|s| s.bbox).collect();
-    assert_eq!(boxes, [0, 24, 48, 72].map(|y| [40, y, 42, y + 16]));
-    assert!(numbers::find(&ink, 20., &[], stop).unwrap().is_empty());
+    for contact in [false, true] {
+        if contact {
+            page[32 * 80 + 42..][..6].fill(0);
+        }
+        let stop = Stop::default();
+        let ink = shapes::Ink::new(
+            ArabicDigits::shared().unwrap(),
+            &page,
+            [80, 96],
+            3.,
+            60.,
+            stop,
+        )
+        .unwrap();
+        let boxes: Vec<_> = ink.shapes.iter().map(|s| s.bbox).collect();
+        let mut expected = [0, 24, 48, 72].map(|y| [40, y, 42, y + 16]);
+        if contact {
+            // Only the horizontal stroke remains on the contacted row.
+            expected[1] = [42, 32, 48, 33];
+        }
+        assert_eq!(boxes, expected);
+        assert!(numbers::find(&ink, 20., &[], stop).unwrap().is_empty());
+    }
 }
 
 #[test]

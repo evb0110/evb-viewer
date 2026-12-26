@@ -16,6 +16,8 @@ const COMMA: i32 = -1;
 /// Widest gap between two digits of one number, in digit heights. Digits with
 /// a wider gap may stand in two cells of a table.
 const WIDEST_GAP: f64 = 0.5;
+/// Tallest candidate digit, in body word heights.
+pub(super) const MAX_DIGIT_HEIGHT: f64 = 2.2;
 /// Shapes read before the next look at the Cancel button.
 const BATCH: usize = 256;
 
@@ -121,7 +123,7 @@ fn may_be_digit(shape: &Shape, letters: f64, sure: &[[f64; 4]], rows: &Rows) -> 
     let [l, t, r, b] = shape.bbox.map(f64::from);
     let (x, y) = ((l + r) / 2., (t + b) / 2.);
     h > 0.22 * letters
-        && h < 2.2 * letters
+        && h < MAX_DIGIT_HEIGHT * letters
         && w < 1.3 * h
         && !rows.between(y, y).into_iter().any(|i| {
             let s = sure[i];

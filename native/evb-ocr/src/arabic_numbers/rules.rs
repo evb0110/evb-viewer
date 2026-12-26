@@ -1,13 +1,19 @@
 //! Track narrow ink runs down the page before connected components are
 //! labelled. Otherwise a touching digit and a rule become one shape, and each
 //! detached dash can itself be offered to the network as a digit.
-use super::Stop;
+use super::{numbers::MAX_DIGIT_HEIGHT, Stop};
 
 /// A boundary even where the rule has a gap. Never ink for the network.
 pub(super) const RULE: u32 = u32::MAX >> 1;
 /// A trace too uncertain to remove. The page limit leaves the top bit
 /// free even if every pixel gets its own component label.
 pub(super) const POSSIBLE: u32 = 1 << 31;
+
+/// Only traces within both limits may be cut away from touching ink.
+struct Cut {
+    min_span: usize,
+    max_pen: usize,
+}
 
 #[derive(Clone, Copy)]
 struct Track {
@@ -38,7 +44,7 @@ impl Track {
         self,
         end: usize,
         pen: usize,
-        min_span: usize,
+        cut: &Cut,
         width: usize,
         dark: &[bool],
         labels: &mut [u32],
@@ -47,37 +53,50 @@ impl Track {
         // The sparsest dots cover one row in four, less the dots hidden
         // where print touches the rule.
         let repeated = self.breaks >= 2;
-        if self.rows * 5 < span || span < min_span && (!repeated || 3 * span < min_span) {
+        let strong = span >= cut.min_span && pen <= cut.max_pen;
+        if self.rows * 5 < span || !strong && (!repeated || 3 * span < cut.min_span) {
             return;
         }
-        let edge_at = |y: usize| {
+        let column = |y: usize| {
             let f = (y - self.first) as f64 / (span - 1) as f64;
-            self.left as f64 + f * (end as f64 - self.left as f64)
-        };
-        // Three aligned strokes spanning a word height can separate cells,
-        // but can also be a column of ones. Keep their ink unless the long
-        // trace has to be cut away from touching print.
-        let touches = |y: usize| {
-            let x = edge_at(y).round() as usize;
-            let row = &dark[y * width..][..width];
-            (x > 0 && row[x - 1] || x + pen < width && row[x + pen])
-                && row[x..x + pen].iter().all(|p| *p)
-        };
-        let remove = span >= min_span && (!repeated || (self.first..=self.last).any(touches));
-        for y in self.first..=self.last {
-            let edge = edge_at(y);
+            let edge = self.left as f64 + f * (end as f64 - self.left as f64);
             // Each endpoint is rounded by at most half a pixel. The printed
             // edge must therefore be one of the two pixels bracketing the
             // estimate. Searching both sides of a rounded estimate instead
             // could pick the adjacent stroke of a double rule.
             let row = &dark[y * width..][..width];
-            let x = (edge.floor() as usize..=edge.ceil() as usize)
+            (edge.floor() as usize..=edge.ceil() as usize)
                 .find(|&i| {
                     (i == 0 || !row[i - 1])
                         && (i + pen == width || !row[i + pen])
                         && row[i..i + pen].iter().all(|p| *p)
                 })
-                .unwrap_or_else(|| edge.round() as usize);
+                .unwrap_or_else(|| edge.round() as usize)
+        };
+        // A column of ones can look like a dashed line. Cut only the
+        // connected stroke that touches print. A train of dots (average
+        // height at most the pen width) has no such stems. Keep separating
+        // the entire dotted rule on contact, including dots in the gaps
+        // between the printed strokes of a digit.
+        let dots = self.rows <= (self.breaks + 1) * pen;
+        let mut start = self.first;
+        let mut remove = strong && !repeated;
+        for y in self.first..=self.last {
+            let x = column(y);
+            if strong && repeated {
+                let row = &dark[y * width..][..width];
+                if !row[x..x + pen].iter().all(|p| *p) {
+                    if !dots {
+                        start = y + 1;
+                        remove = false;
+                    }
+                } else if !remove && (x > 0 && row[x - 1] || x + pen < width && row[x + pen]) {
+                    for prior in start..y {
+                        labels[prior * width + column(prior)..][..pen].fill(RULE);
+                    }
+                    remove = true;
+                }
+            }
             for label in &mut labels[y * width + x..][..pen] {
                 if remove {
                     *label = RULE;
@@ -109,7 +128,15 @@ pub(super) fn mark_rules(
     let gap = (letters * 0.7).ceil() as usize;
     let slope = 3_f64.to_radians().tan();
     let reach = ((gap + 1) as f64 * slope).ceil() as usize;
-    let pens = (letters / 10.).ceil() as usize;
+    // A divider next to a large digit can be thicker than the body
+    // text suggests. Track the same pen ratio up to the largest eligible
+    // digit, but only as evidence against joining across repeated strokes.
+    let pen_limit = |height: f64| (height / 10.).ceil() as usize;
+    let cut = Cut {
+        min_span: span,
+        max_pen: pen_limit(letters),
+    };
+    let pens = pen_limit(MAX_DIGIT_HEIGHT * letters);
     let mut active: Vec<Option<Track>> = vec![None; width * pens];
     for (y, row) in dark.chunks_exact(width).enumerate() {
         stop.check()?;
@@ -156,13 +183,13 @@ pub(super) fn mark_rules(
                 }
             };
             if let Some(done) = tracks[left].replace(next) {
-                done.mark(left, pen, span, width, dark, labels);
+                done.mark(left, pen, &cut, width, dark, labels);
             }
         }
     }
     for (i, track) in active.into_iter().enumerate() {
         if let Some(done) = track {
-            done.mark(i % width, 1 + i / width, span, width, dark, labels);
+            done.mark(i % width, 1 + i / width, &cut, width, dark, labels);
         }
     }
     Ok(())
