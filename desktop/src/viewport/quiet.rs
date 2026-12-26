@@ -112,10 +112,6 @@ pub(super) struct Strip {
 }
 
 impl Quiet {
-    pub(super) fn scrolling(&self) -> bool {
-        !self.moves.is_empty()
-    }
-
     /// Notes where the view is in this frame. `driven`: a wheel, trackpad or drag moves it.
     pub(super) fn observe(&mut self, now: Instant, top: f64, height: f64, view: f64, driven: bool) {
         let step = (top - self.last.0).abs();
@@ -210,7 +206,7 @@ impl Viewer {
             // While the view runs out, the next page is there too, so that no empty
             // sheet follows the text.
             self.quiet.hurried >= self.quiet.moved
-                || !self.quiet.scrolling()
+                || self.quiet.moves.is_empty()
                 || self.next_pages_ready()
                 || late(self.quiet.hurried)
         };
@@ -422,6 +418,39 @@ mod tests {
         }
         speeds.extend([0.0; 30]);
         speeds
+    }
+
+    #[gpui::test]
+    fn a_repaint_in_a_wheel_pause_leaves_the_reader_free_for_zoom(cx: &mut TestAppContext) {
+        // Mid-document and at the bottom, where there is nothing left to prefetch.
+        for (distance, more) in [(120., true), (10_000., false)] {
+            let (dir, view, cx) = editable_tab("scroll-zoom", cx);
+            let area = Bounds::new(point(px(0.), px(0.)), gpui::size(px(1250.), px(750.)));
+            view.update(cx, |viewer, cx| {
+                viewer.continuous = true;
+                viewer.zoom = super::super::Zoom::Manual(2.);
+                viewer.jump(1);
+                viewer.prepare(area, 2., false, cx);
+                wheel(viewer, distance, cx);
+                viewer.prepare(area, 2., false, cx);
+            });
+            // Pressing the zoom modifier repaints the old scale before the
+            // shortcut arrives, after the speed samples have expired.
+            cx.executor().advance_clock(Duration::from_millis(150));
+            view.update(cx, |viewer, cx| {
+                viewer.prepare(area, 2., false, cx);
+                deliver_tiles(viewer, &mut 1000);
+                let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                assert!(tiles.next_base_request(2000).is_none());
+                let ahead = tiles.next_ahead_request(2001, &viewer.ledger);
+                assert_eq!(ahead.is_some(), more);
+                viewer.zoom_to(super::super::Zoom::Manual(1.8), viewer.centre());
+                viewer.prepare(area, 2., false, cx);
+                let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                assert!(tiles.next_visible_request(2002, &viewer.ledger).is_some());
+            });
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[gpui::test]

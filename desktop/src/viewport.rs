@@ -820,6 +820,7 @@ pub struct Viewer {
     scan: scan::Workspace,
     /// The active export of this view and its result.
     export: export::Export,
+    inserting: Option<pages::Inserting>,
     /// This reader as a tab of its window (M14).
     tab: tab::Tab,
     /// Whether this view is currently the active (shown) tab in its workspace pane.
@@ -999,6 +1000,7 @@ impl Viewer {
             review: Default::default(),
             scan: Default::default(),
             export: Default::default(),
+            inserting: None,
             pane: Default::default(),
             #[cfg(test)]
             drawn_place: Default::default(),
@@ -3184,7 +3186,7 @@ impl Viewer {
         if !settling && self.engine_asks(cx).pages {
             self.zoom_settles = None;
             self.zoom_timer = None;
-            self.plan(&placed, viewport, scale_factor);
+            self.plan(&placed, viewport, scale_factor, driven);
             self.send_requests(cx);
         }
         let mut frame = self.frame(&placed, bounds, scale_factor);
@@ -3398,7 +3400,7 @@ impl Viewer {
             .find(available)
     }
 
-    fn plan(&mut self, placed: &[Placed], viewport: (f64, f64), scale_factor: f32) {
+    fn plan(&mut self, placed: &[Placed], viewport: (f64, f64), scale_factor: f32, driven: bool) {
         let sf = f64::from(scale_factor);
         let device = (
             (viewport.0 * sf).ceil() as i64,
@@ -3435,9 +3437,10 @@ impl Viewer {
             .chain(&ahead)
             .cloned()
             .collect::<Vec<_>>();
-        // A zoom underlay takes the whole reader until it finishes. During
-        // a scroll a new row can cancel it and ask for it again every frame.
-        let bases = if self.continuous && self.quiet.scrolling() && !ahead.is_empty() {
+        // A zoom underlay occupies the reader even after cancellation. Defer
+        // it for the whole gesture, including a modifier repaint in the pause
+        // between the last wheel step and a zoom shortcut.
+        let bases = if self.continuous && driven {
             Vec::new()
         } else {
             placed
@@ -5837,6 +5840,7 @@ impl Viewer {
         if let Some(export) = self.export_toast(tab_id, viewer, cx) {
             items.push(export);
         }
+        items.extend(self.insert_toast(tab_id, viewer, cx));
         items.extend(self.optimize_toast(tab_id, viewer, cx));
         if let Some(equalize) = self.equalize_toast(tab_id, viewer, cx) {
             items.push(equalize);

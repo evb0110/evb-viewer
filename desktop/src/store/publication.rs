@@ -522,8 +522,23 @@ pub fn settle(
             };
             if is_same {
                 staging_removed = fsio::remove(temp);
-            } else if fsio::entry(temp).is_ok() {
-                kept_originals.push(keep_original_beside(temp, destination)?);
+            } else {
+                drill::point("settle-apart")?;
+                // A recorded name that this volume refuses may still exist on the original drive.
+                let regular_file = |path: &Path| {
+                    fsio::assert_no_symlink(path)?;
+                    match fsio::entry(path) {
+                        Ok(entry) if entry.is_file() => Ok(true),
+                        Ok(_) => Err(replace::changed()),
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+                        Err(error) => Err(error),
+                    }
+                };
+                if regular_file(temp)? {
+                    // An absent destination is safe too. A directory or other special entry is not.
+                    regular_file(destination)?;
+                    kept_originals.push(keep_original_beside(temp, destination)?);
+                }
             }
         } else if ours {
             // Its content decides where that is known: it can have changed with its size and time as they were.
