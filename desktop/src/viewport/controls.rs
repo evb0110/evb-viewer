@@ -949,6 +949,7 @@ impl Viewer {
             fit_width: self.zoom == Zoom::FitWidth,
             fit_height: self.zoom == Zoom::FitHeight,
             equalize_widths: self.equalize_widths,
+            hide_margins: self.hide_margins,
             view_mode: self.view_mode,
             hand: self.hand,
             facing: self.view_mode != crate::layout::ViewMode::Single,
@@ -1748,6 +1749,7 @@ impl Viewer {
                 Panel::Optimize(ref optimize) if optimize.running() => {
                     self.controls.hidden_optimize = Some(dialog);
                 }
+                Panel::Crop(crop) if crop.restore_margins => self.set_hide_margins(true, cx),
                 Panel::Equalize(dialog) => dialog.stop(),
                 _ => {}
             }
@@ -2575,6 +2577,10 @@ impl Viewer {
                 );
                 cx.notify();
             }
+            HideMargins => {
+                let next = !self.hide_margins;
+                self.set_hide_margins(next, cx);
+            }
             PenTabletMode => {
                 let next = !cx
                     .global::<crate::shell::settings::Settings>()
@@ -2624,7 +2630,7 @@ impl Viewer {
             Reader(Zoom) | ZoomOut => {
                 let delta = if action == ZoomOut { -1 } else { 1 };
                 self.command_zoom(
-                    super::Zoom::Manual(step_zoom(self.scale(self.viewport), delta)),
+                    super::Zoom::Manual(step_zoom(self.relative_zoom_base(centre), delta)),
                     centre,
                 );
             }
@@ -2750,7 +2756,9 @@ impl Viewer {
             Reader(OptimizePdfForInteraction) => self.optimize_open(window, cx),
             Reader(Crop) => {
                 let targets = pages.unwrap_or_else(|| self.page_targets());
-                let dialog = crop::CropDialog::new(targets, self.page, self.pages());
+                let mut dialog = crop::CropDialog::new(targets, self.page, self.pages());
+                dialog.restore_margins = self.hide_margins;
+                self.set_hide_margins(false, cx);
                 self.show_panel(Panel::Crop(dialog), window, cx);
             }
             EqualizePageSizes => {

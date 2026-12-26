@@ -61,6 +61,11 @@ impl Plan {
         Ok(Some(Self { bounds, pieces }))
     }
 
+    #[cfg(test)]
+    pub fn pieces(&self) -> &[Page] {
+        &self.pieces
+    }
+
     pub fn render(&self, source: &Source, tile_size: u32, stop: &Stop) -> Result<Captured, Error> {
         let snapshot = source.snapshot(stop)?;
         let pdf = &snapshot.inputs[0];

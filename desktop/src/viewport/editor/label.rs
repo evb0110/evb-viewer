@@ -398,10 +398,11 @@ impl Viewer {
         };
         let delta = position - label.press;
         if (label.end_x.is_some() || f32::from(delta.x).hypot(f32::from(delta.y)) >= 6.)
-            && let Some(pdf) = self
-                .document
-                .as_ref()
-                .and_then(|doc| doc.text.pdf_point_on(label.number, position))
+            && let Some(pdf) = self.document.as_ref().and_then(|doc| {
+                doc.text
+                    .pdf_point_on(label.number, position)
+                    .map(|pdf| doc.clamp_to_display(label.number, pdf))
+            })
         {
             label.end_x = Some(marker_point(label.displayed, pdf)[0].clamp(0., 1.));
         }

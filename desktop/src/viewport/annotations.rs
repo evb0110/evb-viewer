@@ -185,6 +185,18 @@ fn nudge(page: PageBox, key: &str, shift: bool) -> Option<(f64, f64)> {
 }
 
 impl Document {
+    fn limit_move(&self, page: usize, bounds: Rect, delta: (f64, f64)) -> (f64, f64) {
+        if self.display_crop_of(page as u32, true) == 0 {
+            return kinds::clamp_delta(bounds, delta);
+        }
+        let [[l, t], [r, b]] = self.marker_edges(page);
+        let axis = |d: f64, start: f64, end: f64| d.clamp(start.min(0.), end.max(0.));
+        (
+            axis(delta.0, l - bounds.left, r - bounds.left - bounds.width),
+            axis(delta.1, t - bounds.top, b - bounds.top - bounds.height),
+        )
+    }
+
     pub(super) fn label_scale(&self, note: &NoteDraft) -> Option<f32> {
         Some(Placed::of(self, note.annotation())?.scale())
     }
@@ -218,10 +230,22 @@ impl Document {
         Some(placed.corners(draft.marker()?))
     }
 
-    /// Four logical pixels at the current zoom, in fractions of the page.
+    /// Four logical pixels at the current zoom, in fractions of the canonical page.
     pub(super) fn annotation_slop(&self, page: usize) -> f64 {
         self.text.placement(page).map_or(0., |placement| {
-            4. / f64::from(f32::from(placement.bounds.size.width)).max(1.)
+            let full_width = self.pages.get(page.saturating_sub(1)).map_or_else(
+                || f64::from(f32::from(placement.bounds.size.width)),
+                |page_box| {
+                    let (w, _) = page_box.turned_size(0);
+                    let scale = placement.matrix[0].hypot(placement.matrix[1]);
+                    if page_box.user_unit > 0. {
+                        (w / page_box.user_unit) * scale
+                    } else {
+                        w * scale
+                    }
+                },
+            );
+            4. / full_width.max(1.)
         })
     }
 
@@ -649,7 +673,7 @@ impl Viewer {
         };
         // Off the page the pointer still carries; the move stays on the page.
         if let Some(pdf) = pdf {
-            carry.last = marker_point(page, pdf);
+            carry.last = marker_point(page, doc.clamp_to_display(number, pdf));
             carry.shift = shift;
             if carry.grip == Grip::Move
                 && carry.inline.is_none()
@@ -661,10 +685,11 @@ impl Viewer {
                     .iter()
                     .chain(self.editor.selected.iter().filter_map(|id| edits.get(id)))
                     .filter_map(|entity| {
-                        Some(Frame::of(entity, doc.pages[entity.page_index as usize])?.visible())
+                        let index = entity.page_index as usize;
+                        Some((index + 1, Frame::of(entity, doc.pages[index])?.visible()))
                     })
-                    .fold(carry.offset(), |delta, bounds| {
-                        kinds::clamp_delta(bounds, delta)
+                    .fold(carry.offset(), |delta, (page, bounds)| {
+                        doc.limit_move(page, bounds, delta)
                     });
                 carry.last = [carry.start[0] + dx, carry.start[1] + dy];
             }
@@ -867,7 +892,7 @@ impl Viewer {
             };
             let bounds = frame.visible();
             let (dx, dy) = delta(page);
-            let (x, y) = kinds::clamp_delta(bounds, (dx, dy));
+            let (x, y) = doc.limit_move(entity.page_index as usize + 1, bounds, (dx, dy));
             if dx != 0. {
                 fraction = fraction.min(x / dx);
             }

@@ -43,6 +43,9 @@ pub struct TileKey {
     /// Digest of the slice options sent with the request, live edits
     /// included (FNV-1a of their JSON text).
     pub appearance: u64,
+    /// Reading-crop identity (`0` for the full uncropped page, non-zero digest
+    /// of the cropped `view_box` when reading margins are hidden).
+    pub crop: u64,
     /// One-based page within the revision.
     pub page: u32,
     /// Page rotation plus view rotation, in degrees.
@@ -68,11 +71,12 @@ impl TileKey {
             .saturating_mul(4)
     }
 
-    /// The same page content and turn, at any size.
+    /// The same page content, reading crop and turn, at any size.
     pub fn same_picture(&self, other: &Self) -> bool {
         self.document == other.document
             && self.revision == other.revision
             && self.appearance == other.appearance
+            && self.crop == other.crop
             && self.page == other.page
             && self.rotation == other.rotation
     }
@@ -362,8 +366,29 @@ pub struct Counts {
     pub partial_visible_tile_frames: u64,
 }
 
-/// Prior raster identity selected as a stand-in group (`(revision, appearance, rotation, scale, raster)`).
-type StandInGroup<'a> = (&'a str, u64, u16, u64, (u32, u32));
+/// Prior raster identity selected as a stand-in group.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct StandInGroup<'a> {
+    revision: &'a str,
+    appearance: u64,
+    crop: u64,
+    rotation: u16,
+    scale: u64,
+    raster: (u32, u32),
+}
+
+impl<'a> StandInGroup<'a> {
+    fn of(key: &'a TileKey) -> Self {
+        Self {
+            revision: key.revision.as_ref(),
+            appearance: key.appearance,
+            crop: key.crop,
+            rotation: key.rotation,
+            scale: key.scale,
+            raster: key.raster,
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct Tiles<I> {
@@ -995,15 +1020,7 @@ impl<I> Tiles<I> {
         let is_stand_in = |key: &TileKey, entry: &Entry<I>| {
             !entry.thumbnail
                 && active_stand_in_groups.iter().any(|&(doc, page, group)| {
-                    key.document == doc
-                        && key.page == page
-                        && (
-                            key.revision.as_ref(),
-                            key.appearance,
-                            key.rotation,
-                            key.scale,
-                            key.raster,
-                        ) == group
+                    key.document == doc && key.page == page && StandInGroup::of(key) == group
                 })
         };
         let mut retained: Vec<(bool, bool, bool, u64, bool, TileKey)> = self
@@ -1018,6 +1035,7 @@ impl<I> Tiles<I> {
                 let same_active_scale = entry.thumbnail
                     || target_plan.iter().any(|wanted| {
                         key.revision == wanted.revision
+                            && key.crop == wanted.crop
                             && key.scale == wanted.scale
                             && key.rotation == wanted.rotation
                     });
@@ -1848,6 +1866,7 @@ impl<I> Tiles<I> {
             if !entry.thumbnail
                 || key.document != demand.document
                 || key.page != demand.page
+                || key.crop != demand.crop
                 || key.rotation != demand.rotation
             {
                 return None;
@@ -1870,6 +1889,7 @@ impl<I> Tiles<I> {
         let disk = self.disk_thumbnails.iter().filter_map(|(key, entry)| {
             if key.document != demand.document
                 || key.page != demand.page
+                || key.crop != demand.crop
                 || key.rotation != demand.rotation
             {
                 return None;
@@ -1902,15 +1922,21 @@ impl<I> Tiles<I> {
         count > 0
     }
 
+    /// Only the page view follows the reading crop. A rail demand may be
+    /// satisfied by a larger cached thumbnail with no entry at the requested size.
+    pub fn viewport_plan(&self) -> &[TileKey] {
+        &self.plan[..self.viewport_plan_len]
+    }
+
     pub fn visible_work_done(&self) -> bool {
-        self.plan[..self.viewport_plan_len]
+        self.viewport_plan()
             .iter()
             .all(|key| self.image(key).is_some())
     }
 
     /// Whether the whole view can be painted sharp, whatever the page list still lacks.
     pub fn viewport_ready(&self) -> bool {
-        self.all_ready(&self.plan[..self.viewport_plan_len])
+        self.all_ready(self.viewport_plan())
     }
 
     /// Whether every wanted tile of `probe`'s exact page raster in the current
@@ -1991,6 +2017,7 @@ impl<I> Tiles<I> {
         let recent = self.entries.iter().any(|(key, entry)| {
             key.document == probe.document
                 && key.page == probe.page
+                && key.crop == probe.crop
                 && !entry.thumbnail
                 && !entry.base
                 && entry.painted > 0
@@ -2040,14 +2067,7 @@ impl<I> Tiles<I> {
             && let Some(base) = self.whole_page_base_group(probe)
             && base != best
         {
-            let same_raster = base
-                == (
-                    probe.revision.as_ref(),
-                    probe.appearance,
-                    probe.rotation,
-                    probe.scale,
-                    probe.raster,
-                );
+            let same_raster = base == StandInGroup::of(probe);
             stand_ins.extend(
                 self.group_tiles(probe.document, probe.page, base)
                     .into_iter()
@@ -2063,7 +2083,6 @@ impl<I> Tiles<I> {
     }
 
     fn group_rects(&self, document: u64, page: u32, group: StandInGroup<'_>) -> Vec<[u32; 4]> {
-        let (rev, app, rot, scale, raster) = group;
         self.entries
             .iter()
             .filter_map(|(key, entry)| {
@@ -2074,11 +2093,7 @@ impl<I> Tiles<I> {
                     )
                     && key.document == document
                     && key.page == page
-                    && key.revision.as_ref() == rev
-                    && key.appearance == app
-                    && key.rotation == rot
-                    && key.scale == scale
-                    && key.raster == raster)
+                    && StandInGroup::of(key) == group)
                     .then_some(key.rect)
             })
             .collect()
@@ -2090,7 +2105,6 @@ impl<I> Tiles<I> {
         page: u32,
         group: StandInGroup<'_>,
     ) -> Vec<(&'a TileKey, &'a I)> {
-        let (rev, app, rot, scale, raster) = group;
         let mut images: Vec<_> = self
             .entries
             .iter()
@@ -2103,13 +2117,7 @@ impl<I> Tiles<I> {
                 else {
                     return None;
                 };
-                (key.document == document
-                    && key.page == page
-                    && key.revision.as_ref() == rev
-                    && key.appearance == app
-                    && key.rotation == rot
-                    && key.scale == scale
-                    && key.raster == raster)
+                (key.document == document && key.page == page && StandInGroup::of(key) == group)
                     .then_some((key, image))
             })
             .collect();
@@ -2118,7 +2126,7 @@ impl<I> Tiles<I> {
     }
 
     fn group_covers_whole_page(&self, document: u64, page: u32, group: StandInGroup<'_>) -> bool {
-        let (rw, rh) = group.4;
+        let (rw, rh) = group.raster;
         if rw == 0 || rh == 0 {
             return false;
         }
@@ -2135,7 +2143,7 @@ impl<I> Tiles<I> {
         if page_keys.is_empty() {
             return true;
         }
-        let delta_rot = (360 + probe.rotation - group.2) % 360;
+        let delta_rot = (360 + probe.rotation - group.rotation) % 360;
         let rects = self.group_rects(probe.document, probe.page, group);
         if rects.is_empty() {
             return false;
@@ -2144,7 +2152,7 @@ impl<I> Tiles<I> {
         let rotated_rects: Vec<[u32; 4]> = rects
             .into_iter()
             .map(|rect| {
-                let (r, raster) = rotate_rect(rect, group.4, delta_rot);
+                let (r, raster) = rotate_rect(rect, group.raster, delta_rot);
                 rotated_raster = raster;
                 r
             })
@@ -2201,17 +2209,12 @@ impl<I> Tiles<I> {
                 )
                 || key.document != page.document
                 || key.page != page.page
+                || key.crop != page.crop
                 || (key.same_raster(page) && !entry.base)
             {
                 continue;
             }
-            let group: StandInGroup<'a> = (
-                key.revision.as_ref(),
-                key.appearance,
-                key.rotation,
-                key.scale,
-                key.raster,
-            );
+            let group = StandInGroup::of(key);
             let area = u64::from(key.raster.0).saturating_mul(u64::from(key.raster.1));
             let rank: BaseRank = (
                 key.revision == page.revision,
@@ -2249,17 +2252,12 @@ impl<I> Tiles<I> {
                 )
                 || key.document != page.document
                 || key.page != page.page
+                || key.crop != page.crop
                 || key.same_raster(page)
             {
                 continue;
             }
-            let group: StandInGroup<'a> = (
-                key.revision.as_ref(),
-                key.appearance,
-                key.rotation,
-                key.scale,
-                key.raster,
-            );
+            let group = StandInGroup::of(key);
             let area = u64::from(key.raster.0).saturating_mul(u64::from(key.raster.1));
             let rank = (
                 entry.painted,
@@ -2601,13 +2599,7 @@ impl<I> Tiles<I> {
                 continue;
             }
             seen_visible.push(active);
-            let active_group: StandInGroup<'_> = (
-                active.revision.as_ref(),
-                active.appearance,
-                active.rotation,
-                active.scale,
-                active.raster,
-            );
+            let active_group = StandInGroup::of(active);
             if !self.group_covers_whole_page(active.document, active.page, active_group)
                 && let Some(base) = self.whole_page_base_group(active)
             {
@@ -2621,13 +2613,7 @@ impl<I> Tiles<I> {
                 if entry.wanted || entry.thumbnail || !matches!(entry.state, State::Retained(_)) {
                     return false;
                 }
-                let group: StandInGroup<'_> = (
-                    key.revision.as_ref(),
-                    key.appearance,
-                    key.rotation,
-                    key.scale,
-                    key.raster,
-                );
+                let group = StandInGroup::of(key);
                 if kept_bases.iter().any(|&(doc, page, base)| {
                     key.document == doc && key.page == page && base == group
                 }) {
@@ -2657,6 +2643,7 @@ impl<I> Tiles<I> {
                 }
                 !active_viewport.iter().any(|active| {
                     key.revision == active.revision
+                        && key.crop == active.crop
                         && key.scale == active.scale
                         && key.rotation == active.rotation
                 })
@@ -2850,6 +2837,7 @@ mod tests {
             document,
             revision: "r1".into(),
             appearance: 0,
+            crop: 0,
             page,
             rotation: 0,
             scale: scale.to_bits(),
@@ -3710,6 +3698,7 @@ mod tests {
             .iter()
             .map(|k| TileKey {
                 appearance: 42,
+                crop: 0,
                 ..k.clone()
             })
             .collect();
@@ -3998,6 +3987,7 @@ mod tests {
             document: 1,
             revision: "r1".into(),
             appearance: 0,
+            crop: 0,
             page,
             rotation: 0,
             scale: 0.25_f64.to_bits(),
@@ -4074,6 +4064,7 @@ mod tests {
         assert!(tiles.refused(&key(1, 2, 0.4, 512)));
         assert!(!tiles.refused(&TileKey {
             appearance: 1,
+            crop: 0,
             ..thumb.clone()
         }));
         assert!(!tiles.refused(&TileKey {
@@ -4113,6 +4104,7 @@ mod tests {
             document: 1,
             revision: "r1".into(),
             appearance: 0,
+            crop: 0,
             page: 1,
             rotation: 0,
             scale: 0.4_f64.to_bits(),
@@ -4250,6 +4242,7 @@ mod tests {
             document: 1,
             revision: Arc::from("r1"),
             appearance: 0,
+            crop: 0,
             page: 42,
             rotation: 0,
             scale: 512,
@@ -4279,6 +4272,7 @@ mod tests {
                 document: 1,
                 revision: Arc::from("r1"),
                 appearance: 0,
+                crop: 0,
                 page: 42,
                 rotation: 0,
                 scale: 2400,
@@ -4314,6 +4308,7 @@ mod tests {
             document: 1,
             revision: Arc::from("r1"),
             appearance: 0,
+            crop: 0,
             page: 12,
             rotation: 0,
             scale: 1024,
@@ -4326,6 +4321,7 @@ mod tests {
             document: 1,
             revision: Arc::from("r1"),
             appearance: 0,
+            crop: 0,
             page: 12,
             rotation: 0,
             scale: 3046,
@@ -4395,6 +4391,7 @@ mod tests {
             document: 1,
             revision: Arc::from("r1"),
             appearance: 0,
+            crop: 0,
             page: 1,
             rotation: 0,
             scale: 1000,
@@ -4442,6 +4439,7 @@ mod tests {
             document: 1,
             revision: Arc::from("r1"),
             appearance: 0,
+            crop: 0,
             page: 1,
             rotation: 0,
             scale: 1000,
@@ -4500,6 +4498,7 @@ mod tests {
                 document: 1,
                 revision: Arc::from("r1"),
                 appearance: 0,
+                crop: 0,
                 page: 2,
                 rotation: 0,
                 scale: 1024,
@@ -4597,6 +4596,7 @@ mod tests {
                     document: 1,
                     revision: Arc::from("r1"),
                     appearance: 0,
+                    crop: 0,
                     page,
                     rotation: 0,
                     scale: 1024,
@@ -4653,6 +4653,7 @@ mod tests {
             document: 1,
             revision: Arc::from("r1"),
             appearance: 0,
+            crop: 0,
             page: 1,
             rotation: 0,
             scale: 1024,
@@ -4735,6 +4736,7 @@ mod tests {
                     document: 1,
                     revision: Arc::from("r1"),
                     appearance: 0,
+                    crop: 0,
                     page,
                     rotation: 0,
                     scale: 1792,
@@ -4753,6 +4755,7 @@ mod tests {
                 document: 1,
                 revision: Arc::from("r1"),
                 appearance: 0,
+                crop: 0,
                 page: p,
                 rotation: 0,
                 scale: 256,
@@ -4848,6 +4851,7 @@ mod tests {
             document: 1,
             revision: Arc::from("r1"),
             appearance: 0,
+            crop: 0,
             page: 1,
             rotation: 0,
             scale: 1024,
@@ -4946,6 +4950,7 @@ mod tests {
             document: 1,
             revision: Arc::from("r1"),
             appearance: 0,
+            crop: 0,
             page: 1,
             rotation: 0,
             scale: 512,
@@ -5039,6 +5044,7 @@ mod tests {
                     document: 1,
                     revision: Arc::from("r1"),
                     appearance: 0,
+                    crop: 0,
                     page: 1,
                     rotation: 0,
                     scale,
@@ -5123,6 +5129,7 @@ mod tests {
                 document: 1,
                 revision: Arc::from("r1"),
                 appearance: 0,
+                crop: 0,
                 page: 1,
                 rotation: 0,
                 scale: 2200,
@@ -5162,6 +5169,7 @@ mod tests {
             document: 1,
             revision: Arc::from("r1"),
             appearance: 0,
+            crop: 0,
             page: 1,
             rotation: 0,
             scale: 1.0_f64.to_bits(),
@@ -5302,6 +5310,7 @@ mod tests {
             document: 1,
             revision: Arc::from("r1"),
             appearance: 0,
+            crop: 0,
             page: 1,
             rotation: 0,
             scale: 1.0_f64.to_bits(),
@@ -5365,6 +5374,7 @@ mod tests {
             document: 1,
             revision: Arc::from("r1"),
             appearance: 0,
+            crop: 0,
             page: 1,
             rotation: 0,
             scale: 0.25_f64.to_bits(),
@@ -5431,6 +5441,7 @@ mod tests {
         };
         let next_app_0 = TileKey {
             appearance: 7,
+            crop: 0,
             ..upright.clone()
         };
         assert_eq!(tiles.thumbnail_image(&resized_0), Some((&upright, &11)));
@@ -5477,6 +5488,7 @@ mod tests {
                     document: 1,
                     revision: Arc::from("r1"),
                     appearance: 0,
+                    crop: 0,
                     page: 1,
                     rotation: 0,
                     scale: scale.to_bits(),
@@ -5577,6 +5589,7 @@ mod tests {
                     document: 1,
                     revision: Arc::from("r1"),
                     appearance: 0,
+                    crop: 0,
                     page,
                     rotation: 0,
                     scale: scale.to_bits(),
@@ -5970,11 +5983,13 @@ mod tests {
         let new_sharp = TileKey {
             rotation: 90,
             appearance: 42,
+            crop: 0,
             ..sharp
         };
         let new_base = TileKey {
             rotation: 90,
             appearance: 42,
+            crop: 0,
             ..base.clone()
         };
         tiles.plan_with_bases(
@@ -6098,6 +6113,111 @@ mod tests {
         assert!(images.iter().all(|(key, _)| target.contains(key)));
         tiles.retire_other_scales(&mut ledger);
         assert!(tiles.image(&base).is_none());
+    }
+
+    #[test]
+    fn cropped_and_uncropped_tiles_never_stand_in_for_each_other() {
+        let mut ledger = Ledger::new(Policy::CONSTRAINED);
+        let mut tiles: Tiles<u32> = Tiles::default();
+        let uncropped = TileKey {
+            document: 1,
+            revision: Arc::from("r1"),
+            appearance: 0,
+            crop: 0,
+            page: 1,
+            rotation: 0,
+            scale: 1.0f64.to_bits(),
+            raster: (600, 800),
+            rect: [0, 0, 600, 800],
+        };
+        tiles.plan(vec![uncropped.clone()], &mut ledger);
+        let _ = tiles.next_request(1, &ledger);
+        let _ = tiles.delivered(1, true, &mut ledger);
+        tiles.uploaded(&uncropped, 10, &mut ledger);
+        tiles.painted(&uncropped, &mut ledger);
+        tiles.frame_painted(&mut ledger);
+
+        // Requesting a reading-cropped tile of the same page must not stretch
+        // the uncropped tile (which has different aspect/content framing) into it.
+        let cropped = TileKey {
+            crop: 0xfeed_face,
+            raster: (480, 640),
+            rect: [0, 0, 480, 640],
+            ..uncropped.clone()
+        };
+        assert!(!uncropped.same_picture(&cropped));
+        tiles.plan(vec![cropped.clone()], &mut ledger);
+        let page_keys = [cropped.clone()];
+        assert!(
+            matches!(tiles.reveal_page(&cropped, &page_keys), PageReveal::Shell),
+            "uncropped tile must never stand in for a cropped tile"
+        );
+        // Reverse direction on page 2: uploading only a cropped tile must never
+        // stand in for an uncropped tile of the same page.
+        let cropped_p2 = TileKey {
+            page: 2,
+            ..cropped.clone()
+        };
+        let uncropped_p2 = TileKey {
+            page: 2,
+            ..uncropped.clone()
+        };
+        tiles.plan(vec![cropped_p2.clone()], &mut ledger);
+        assert_eq!(tiles.next_request(2, &ledger), Some(cropped_p2.clone()));
+        let _ = tiles.delivered(2, true, &mut ledger);
+        tiles.uploaded(&cropped_p2, 20, &mut ledger);
+        tiles.painted(&cropped_p2, &mut ledger);
+        tiles.frame_painted(&mut ledger);
+        tiles.plan(vec![uncropped_p2.clone()], &mut ledger);
+        assert!(
+            matches!(
+                tiles.reveal_page(&uncropped_p2, std::slice::from_ref(&uncropped_p2)),
+                PageReveal::Shell
+            ),
+            "cropped tile must never stand in for an uncropped tile"
+        );
+        // Meanwhile an uncropped thumbnail lookup stays unaffected by cropped viewport tiles.
+        let thumb = TileKey {
+            scale: 0.25f64.to_bits(),
+            raster: (150, 200),
+            rect: [0, 0, 150, 200],
+            ..uncropped_p2.clone()
+        };
+        tiles.plan_with_rail(
+            vec![cropped_p2.clone()],
+            vec![thumb.clone()],
+            Vec::new(),
+            Vec::new(),
+            &mut ledger,
+        );
+        assert_eq!(tiles.next_rail_request(3, &ledger), Some(thumb.clone()));
+        assert_eq!(
+            tiles.delivered(3, true, &mut ledger),
+            Delivery::Ready(thumb.clone())
+        );
+        tiles.uploaded(&thumb, 30, &mut ledger);
+        tiles.painted(&thumb, &mut ledger);
+        assert_eq!(tiles.thumbnail_image(&thumb).map(|(_, v)| *v), Some(30));
+        let smaller = TileKey {
+            scale: 0.2f64.to_bits(),
+            raster: (120, 160),
+            rect: [0, 0, 120, 160],
+            ..thumb.clone()
+        };
+        tiles.plan_with_rail(
+            vec![cropped_p2.clone()],
+            vec![smaller.clone()],
+            Vec::new(),
+            Vec::new(),
+            &mut ledger,
+        );
+        assert_eq!(tiles.thumbnail_image(&smaller).map(|(_, v)| *v), Some(30));
+        assert_eq!(tiles.viewport_plan(), &[cropped_p2]);
+        let cropped_thumb_probe = TileKey {
+            crop: 0xfeed_face,
+            ..thumb
+        };
+        assert_eq!(tiles.thumbnail_image(&cropped_thumb_probe), None);
     }
 
     /// The setting is the process's, so the check starts this test alone in a second process.

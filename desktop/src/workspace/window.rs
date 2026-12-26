@@ -5845,6 +5845,7 @@ impl Render for WorkspaceWindow {
             commands::FitWidth => Action::Reader(Command::FitWidth),
             commands::FitHeight => Action::Reader(Command::FitHeight),
             commands::EqualizePageWidths => Action::EqualizePageWidths,
+            commands::HideMargins => Action::HideMargins,
             commands::ZoomToArea => Action::ZoomToArea,
             commands::ContinuousScroll => Action::Reader(Command::ContinuousScroll),
             commands::CycleViewMode => Action::Reader(Command::ViewMode),

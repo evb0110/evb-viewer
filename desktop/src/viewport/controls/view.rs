@@ -1555,6 +1555,22 @@ impl Viewer {
                         cx,
                     )),
             )
+            .child(
+                div()
+                    .mt(px(4.0 * scale))
+                    .flex_none()
+                    .flex()
+                    .child(toggle_button(
+                        "zoom-hide-margins",
+                        "ph:corners-in",
+                        None,
+                        text(cx, "zoom.hideMargins"),
+                        text(cx, "zoom.hideMargins"),
+                        self.hide_margins,
+                        Action::HideMargins,
+                        cx,
+                    )),
+            )
             .child(divider())
             .child(
                 div()

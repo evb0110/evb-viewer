@@ -73,7 +73,21 @@ impl PageData {
         }
         match data.get("kind")?.as_str()? {
             "text" => Inventory::from_data(data).ok().map(Self::Text),
-            "annotations" => serde_json::from_value(data).ok().map(Self::Annotations),
+            "annotations" => {
+                // Include widgets and stamps even when the editor has no tool for them.
+                let mut bounds = None;
+                for entry in data.get("annotations")?.as_array()? {
+                    if let Some(rect) = entry
+                        .get("rect")
+                        .and_then(|value| <[f64; 4]>::deserialize(value).ok())
+                    {
+                        include_rect(&mut bounds, rect);
+                    }
+                }
+                let mut batch: Annotations = serde_json::from_value(data).ok()?;
+                batch.bounds = bounds;
+                Some(Self::Annotations(batch))
+            }
             "structure" => Some(Self::Structure(
                 serde_json::from_value(data.get("tree")?.clone()).ok(),
             )),
@@ -90,6 +104,8 @@ impl PageData {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Annotations {
     annotations: Vec<Annotation>,
+    #[serde(skip)]
+    bounds: Option<[f64; 4]>,
     next_index: Option<usize>,
 }
 
@@ -228,6 +244,7 @@ struct Page {
     placement: Placement,
     state: State,
     notes: Arc<Vec<Note>>,
+    annotation_bounds: Option<[f64; 4]>,
     /// The notes cursor, read only while notes are asked for.
     next_index: Option<usize>,
     /// The links cursor, always read.
@@ -356,7 +373,34 @@ impl TextStatus {
     }
 }
 
+fn include_rect(bounds: &mut Option<[f64; 4]>, [x, y, u, v]: [f64; 4]) {
+    let rect = bounds.get_or_insert([x, y, x, y]);
+    rect[0] = rect[0].min(x).min(u);
+    rect[1] = rect[1].min(y).min(v);
+    rect[2] = rect[2].max(x).max(u);
+    rect[3] = rect[3].max(y).max(v);
+}
+
 impl Layer {
+    pub(crate) fn content_outside(&self, number: usize, [l, b, r, t]: [f64; 4]) -> bool {
+        let Some(page) = self.pages.get(&number) else {
+            return false;
+        };
+        let outside = |x: f64, y: f64| x < l || x > r || y < b || y > t;
+        if page
+            .annotation_bounds
+            .is_some_and(|[x, y, u, v]| outside(x, y) || outside(u, v))
+        {
+            return true;
+        }
+        matches!(&page.state, State::Ready(text) if text.runs.iter().any(|run|
+            run.quad(0.,1.).chunks_exact(2).any(|p| outside(p[0],p[1]))))
+    }
+
+    pub(crate) fn pending_page(&self) -> Option<usize> {
+        self.pending.map(|(_, page, _)| page)
+    }
+
     pub fn place(&mut self, placements: impl Iterator<Item = Placement>) {
         let mut old = std::mem::take(&mut self.pages);
         let turns = self.djvu_turns.clone();
@@ -378,6 +422,7 @@ impl Layer {
                             State::Ready(text)
                         }),
                     notes: Arc::default(),
+                    annotation_bounds: None,
                     next_index: Some(0),
                     link_index: Some(0),
                     structure: None,
@@ -607,6 +652,9 @@ impl Layer {
                 }
                 if for_links {
                     page.link_index = None;
+                }
+                if let Some(rect) = batch.bounds {
+                    include_rect(&mut page.annotation_bounds, rect);
                 }
                 let notes = Arc::make_mut(&mut page.notes);
                 let links = Arc::make_mut(&mut page.links);

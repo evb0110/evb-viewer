@@ -1024,6 +1024,8 @@ export default {
         fitWidth: 'Ajustar al ancho',
         fitHeight: 'Ajustar al alto',
         equalizePageWidths: 'Igualar el ancho de las páginas',
+        marginDetectionFailed: 'No se detectaron los márgenes. Se muestra la página completa.',
+        hideMargins: 'Ocultar márgenes',
         zoomToArea: 'Ampliar área',
         zoomToAreaHint: 'Arrastra sobre el área para ampliarla. Esc cancela.',
         zoomToAreaTip:

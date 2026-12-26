@@ -1027,6 +1027,8 @@ export default {
         fitWidth: 'Adatta alla larghezza',
         fitHeight: 'Adatta all’altezza',
         equalizePageWidths: 'Uniforma la larghezza delle pagine',
+        marginDetectionFailed: 'Margini non rilevati. La pagina è mostrata per intero.',
+        hideMargins: 'Nascondi margini',
         zoomToArea: 'Zoom sull’area',
         zoomToAreaHint: 'Trascina sull’area per ingrandirla. Esc annulla.',
         zoomToAreaTip: 'Trascina su un’area per farle riempire la vista. {modifier} + trascina sulla pagina funziona sempre.',

@@ -94,6 +94,9 @@ pub struct TabSeed {
     /// Shared #2926 preview cache handle and preloaded JPEGs cloned from the source pane
     /// so a split view or moved tab opens its Pages sidebar complete on Frame 1.
     pub preview_seed: Option<PreviewSeed>,
+    /// Reading-only margin probe cache cloned from the source pane so a split
+    /// view or moved tab with Hide Margins active paints cropped on Frame 1.
+    pub margins_seed: Option<MarginsSeed>,
     /// Export toast outcome carried across a tab transfer to another window.
     pub export_outcome: Option<super::export::ExportOutcome>,
     /// How many windows took this tab from another one (`TabState::holders`).
@@ -117,6 +120,11 @@ pub struct PreviewSeed {
     pub(in crate::viewport) jpegs: std::collections::HashMap<u32, std::sync::Arc<[u8]>>,
     pub(in crate::viewport) jpeg_bytes: usize,
 }
+
+pub struct MarginsSeed(
+    pub(in crate::viewport) super::margins::Margins,
+    pub(in crate::viewport) std::sync::Arc<str>,
+);
 
 pub use crate::shell::settings::TabMemoryPolicy;
 
@@ -197,6 +205,7 @@ pub struct ViewState {
     rotation: u16,
     continuous: bool,
     view_mode: ViewMode,
+    hide_margins: bool,
     anchor: Option<Anchor>,
     history: History,
     sidebar: Option<(bool, String, usize, Panel)>,
@@ -261,6 +270,7 @@ impl ViewState {
                 .unwrap_or(0),
             continuous: tab.continuous_scroll.unwrap_or(true),
             view_mode: view_mode_of(tab.view_mode.as_deref()),
+            hide_margins: false,
             anchor: tab.anchor,
             history: History::default(),
             sidebar: None,
@@ -275,6 +285,7 @@ impl ViewState {
             rotation: view.view_rotation % 360,
             continuous: view.continuous_scroll,
             view_mode: view_mode_of(Some(&view.view_mode)),
+            hide_margins: false,
             anchor: view.anchor,
             history: History::default(),
             sidebar: None,
@@ -486,6 +497,7 @@ pub(super) struct Tab {
     joins_at: Option<u64>,
     pub history: History,
     pending_view: Option<ViewState>,
+    pub(super) pending_margins_seed: Option<MarginsSeed>,
     pub(super) whiteboard_append: Option<(u64, u32)>,
     /// What the reader's last Undo or Redo changed, until this view shows that generation of the bytes
     /// and has gone there.
@@ -581,6 +593,7 @@ impl Viewer {
             cold_checkpoint,
             stand_ins,
             preview_seed,
+            margins_seed,
             export_outcome,
             holders,
             lost_work,
@@ -635,6 +648,7 @@ impl Viewer {
             viewer.tab.restoring = Some(opening_state(path, owner, view.as_ref()));
         }
         viewer.tab.pending_view = view;
+        viewer.tab.pending_margins_seed = margins_seed;
         viewer.tab.pending_note = note;
         viewer.tab.shared = shared;
         viewer.tab.from_disk = from_disk;
@@ -932,10 +946,13 @@ impl Viewer {
             .map(|geometry| geometry.top_anchor(self.scroll));
         match anchor {
             // A paged layout holds one row: name the page by its number in the document.
-            Some(anchor) => Anchor {
-                page: self.page_of(anchor.page - 1),
-                ..anchor
-            },
+            Some(anchor) => self.map_reading_anchor(
+                Anchor {
+                    page: self.page_of(anchor.page - 1),
+                    ..anchor
+                },
+                true,
+            ),
             None => Anchor::page_start(self.page),
         }
     }
@@ -977,6 +994,7 @@ impl Viewer {
             rotation: self.rotation,
             continuous: self.continuous,
             view_mode: self.view_mode,
+            hide_margins: self.hide_margins,
             anchor: self.document.as_ref().map(|_| self.live_anchor()),
             history: if history {
                 self.tab.history.clone()
@@ -1116,6 +1134,11 @@ impl Viewer {
             note: self.editor.note_draft(cx),
             stand_ins: self.clone_visible_stand_ins(),
             preview_seed: self.clone_preview_seed(),
+            margins_seed: self
+                .document
+                .as_ref()
+                .filter(|doc| doc.margins.has_samples())
+                .map(|doc| MarginsSeed(doc.margins.clone(), doc.revision.clone())),
             lost_work: self.tab.lost_work.clone(),
             ..TabSeed::default()
         })
@@ -1327,6 +1350,7 @@ impl Viewer {
             self.rotation = view.rotation;
             self.continuous = view.continuous;
             self.view_mode = view.view_mode;
+            self.hide_margins = view.hide_margins;
             self.tab.anchor = view.anchor;
             if view.scan {
                 self.scan_restore(cx);
@@ -1357,6 +1381,11 @@ impl Viewer {
             // a fresh portrait A4 whiteboard opens showing the whole page (`FitHeight`
             // on desktop viewports) instead of zooming in to Fit Width (~307%).
             self.zoom = whiteboard_initial_zoom(self.zoom, self.viewport);
+        }
+        if self.hide_margins
+            && let Some(document) = &mut self.document
+        {
+            document.sync_display_pages(true);
         }
         if let Some(note) = self.tab.pending_note.take() {
             self.editor.restore_note(note, cx);
@@ -1441,6 +1470,7 @@ impl Viewer {
             }
             document.project(edits);
         }
+        self.refresh_margin_display();
         if let Some(super::controls::Choice::Bookmark(target, _)) =
             self.controls.menu_choice_matching(
                 |choice| matches!(choice, super::controls::Choice::Bookmark(..)),
@@ -1547,8 +1577,9 @@ impl Viewer {
     ) {
         self.tab.reopening = true;
         let mut view = self.capture_view(true);
-        self.tab.reopen_at = Some(self.scroll)
-            .filter(|scroll| scroll.slack != Default::default() && matches!(moved, Ok(None)));
+        self.tab.reopen_at = Some(self.scroll).filter(|scroll| {
+            !self.hide_margins && scroll.slack != Default::default() && matches!(moved, Ok(None))
+        });
         // M18: then the view follows its pages through the operation that moved them.
         if let Ok(Some(map)) = &moved {
             Self::follow(&mut view, map);
@@ -1865,13 +1896,7 @@ impl Viewer {
         self.wheel.fence();
         self.hold_for_jump(target.page);
         self.page = target.page;
-        let geometry = self.layout(self.viewport, self.scale_factor);
-        let anchor = Anchor {
-            page: self.geometry_page(target.page),
-            ..target
-        };
-        self.scroll = geometry.scroll_for_anchor(&anchor, None);
-        self.geometry = Some(geometry);
+        self.land(&target);
         self.rested = false;
         self.record(
             json!({"event": "navigate", "step": format!("{step:?}"), "page": target.page,
@@ -2702,6 +2727,12 @@ pub(super) mod tests {
             path: grant.path.clone(),
             search: None,
             revision: Arc::from("rev-1"),
+            margins: Default::default(),
+            display_pages: Vec::new(),
+            display_crops: Vec::new(),
+            display_generation: 0,
+            display_pages_for_gen: 0,
+            margin_probe_in_flight: None,
             pages: pages.clone(),
             pages_generation: 0,
             reader: reader.clone(),
@@ -3566,6 +3597,12 @@ pub(super) mod tests {
                     path: path.clone(),
                     search: None,
                     revision: Arc::from("rev-1"),
+                    margins: Default::default(),
+                    display_pages: Vec::new(),
+                    display_crops: Vec::new(),
+                    display_generation: 0,
+                    display_pages_for_gen: 0,
+                    margin_probe_in_flight: None,
                     pages: pages.clone(),
                     pages_generation: 0,
                     reader: reader.clone(),

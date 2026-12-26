@@ -345,7 +345,7 @@ impl Run {
         })
     }
 
-    fn quad(&self, start: f64, end: f64) -> [f64; 8] {
+    pub(super) fn quad(&self, start: f64, end: f64) -> [f64; 8] {
         let [a, b, c, d, x, y] = self.matrix;
         let (l, r) = (x + a * start, x + a * end);
         let (ly, ry) = (y + b * start, y + b * end);

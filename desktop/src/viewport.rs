@@ -29,6 +29,7 @@ pub(crate) use figures::read_saved as read_saved_picture;
 mod find;
 mod health;
 mod input;
+mod margins;
 mod marked_words;
 mod page_entry;
 mod page_raster;
@@ -223,6 +224,20 @@ struct Document {
     /// Bumped whenever `pages` changes in-place (for example when streamed exact
     /// page sizes replace provisional page-1 sizes under V-R11).
     pages_generation: u64,
+    /// Reading-only margin detection and per-kind grouping (#3611).
+    margins: margins::Margins,
+    /// Displayed page boxes when `Viewer::hide_margins` is active; canonical
+    /// file boxes remain untouched in `pages`.
+    display_pages: Vec<PageBox>,
+    /// Per-page crop digest matching `display_pages` (`0` = uncropped).
+    display_crops: Vec<u64>,
+    /// Bumped whenever `display_pages` or `display_crops` change.
+    display_generation: u64,
+    /// `pages_generation` for which `margins` and `display_pages` were built.
+    display_pages_for_gen: u64,
+    /// Active low-resolution margin probe `(generation, 1-based page)`, outside
+    /// the visible tile ledger.
+    margin_probe_in_flight: Option<(u64, u32)>,
     reader: Arc<reader::Reader>,
     session: reader::Client,
     text: Layer,
@@ -287,12 +302,123 @@ impl Document {
             document: self.id,
             revision: self.revision.clone(),
             appearance: self.appearance,
+            crop: 0,
             page,
             rotation,
             scale: scale.to_bits(),
             raster: (width, height),
             rect: [0, 0, width, height],
         })
+    }
+
+    fn marker_edges(&self, page: usize) -> [[f64; 2]; 2] {
+        let full = self.pages[page - 1];
+        let shown = self.display_page_box(page, true).unwrap_or(full);
+        if full == shown {
+            return [[0., 0.], [1., 1.]];
+        }
+        use crate::pilot_edit::geometry::{marker_point, pdf_point};
+        [[0., 0.], [1., 1.]]
+            .map(|p| marker_point(full, pdf_point(shown, p)).map(|v| v.clamp(0., 1.)))
+    }
+
+    fn clamp_to_display(&self, page: usize, pdf: [f64; 2]) -> [f64; 2] {
+        if self.display_crop_of(page as u32, true) == 0 {
+            return pdf;
+        }
+        let [l, b, r, t] = self.display_pages[page - 1].view_box;
+        [pdf[0].clamp(l, r), pdf[1].clamp(b, t)]
+    }
+
+    fn live_annotation_crops(&self) -> std::collections::HashMap<usize, Vec<margins::MarginCrop>> {
+        let mut out: std::collections::HashMap<usize, Vec<margins::MarginCrop>> =
+            std::collections::HashMap::new();
+        let Some(edits) = &self.edits else {
+            return out;
+        };
+        for entity in edits.live() {
+            if let Some(rect) = crate::pilot_edit::kinds::bounds(entity) {
+                out.entry(entity.page_index as usize + 1)
+                    .or_default()
+                    .push(margins::MarginCrop {
+                        left: rect.left,
+                        top: rect.top,
+                        right: rect.left + rect.width,
+                        bottom: rect.top + rect.height,
+                    });
+            }
+        }
+        out
+    }
+
+    fn sync_display_pages(&mut self, enabled: bool) -> bool {
+        if !enabled {
+            self.session.cancel_probe();
+            self.display_pages = Vec::new();
+            self.display_crops = Vec::new();
+            return true;
+        }
+        if self.display_pages_for_gen != self.pages_generation
+            || !self.margins.matches_pages(&self.pages)
+        {
+            self.session.cancel_probe();
+            self.margin_probe_in_flight = None;
+            self.margins = margins::Margins::new(&self.pages);
+            self.display_pages_for_gen = self.pages_generation;
+        }
+        if self.display_pages.len() != self.pages.len() {
+            self.display_pages = self.pages.clone();
+            self.display_crops = vec![0; self.pages.len()];
+        }
+        self.margins.dirty.extend(1..=self.pages.len());
+        self.apply_margin_updates()
+    }
+
+    fn apply_margin_updates(&mut self) -> bool {
+        let notes = self.live_annotation_crops();
+        let mut changed = false;
+        for page in std::mem::take(&mut self.margins.dirty) {
+            let i = page - 1;
+            let full = self.pages[i];
+            let bounds = notes.get(&page).map_or(&[][..], Vec::as_slice);
+            let mut shown = self
+                .margins
+                .effective_crop(page, bounds)
+                .map_or(full, |crop| crop.to_page_box(full));
+            if shown != full && self.text.content_outside(page, shown.view_box) {
+                self.margins.keep_whole(page);
+                shown = full;
+            }
+            if self.display_pages[i] != shown {
+                self.display_pages[i] = shown;
+                self.display_crops[i] = margins::crop_digest(full, shown);
+                changed = true;
+            }
+        }
+        if changed {
+            self.display_generation = self.display_generation.wrapping_add(1);
+        }
+        changed
+    }
+
+    fn display_page_box(&self, page: usize, hide_margins: bool) -> Option<PageBox> {
+        let index = page.checked_sub(1)?;
+        if hide_margins
+            && self.display_pages_for_gen == self.pages_generation
+            && let Some(&box_) = self.display_pages.get(index)
+        {
+            return Some(box_);
+        }
+        self.pages.get(index).copied()
+    }
+
+    fn display_crop_of(&self, page: u32, hide_margins: bool) -> u64 {
+        if !hide_margins || self.display_pages_for_gen != self.pages_generation {
+            return 0;
+        }
+        page.checked_sub(1)
+            .and_then(|i| self.display_crops.get(i as usize).copied())
+            .unwrap_or(0)
     }
 
     /// A page the idle warm must not draw: no raster for it, or already refused.
@@ -742,6 +868,7 @@ pub struct Viewer {
     continuous: bool,
     view_mode: layout::ViewMode,
     equalize_widths: bool,
+    hide_margins: bool,
     zoom: Zoom,
     rotation: u16,
     scroll: Scroll,
@@ -953,6 +1080,7 @@ impl Viewer {
             continuous: true,
             view_mode: layout::ViewMode::Single,
             equalize_widths: false,
+            hide_margins: false,
             zoom: Zoom::FitWidth,
             rotation: 0,
             scroll: Scroll::default(),
@@ -1452,6 +1580,15 @@ impl Viewer {
             None
         };
         self.reset_djvu_banner();
+        let margins = self
+            .tab
+            .pending_margins_seed
+            .take()
+            .filter(|seed| seed.1.as_ref() == revision.as_str() && seed.0.matches_pages(&pages))
+            .map(|seed| seed.0)
+            .unwrap_or_default();
+        let display_pages = Vec::new();
+        let display_crops = Vec::new();
         self.document = Some(Document {
             grant,
             id,
@@ -1461,6 +1598,12 @@ impl Viewer {
             revision: revision.into(),
             pages,
             pages_generation: 0,
+            margins,
+            display_pages,
+            display_crops,
+            display_generation: 0,
+            display_pages_for_gen: 0,
+            margin_probe_in_flight: None,
             reader: reader.clone(),
             session,
             tiles: Tiles::default(),
@@ -1530,6 +1673,7 @@ impl Viewer {
             .name("evb-view-pump".into())
             .spawn(move || {
                 for reader::Message {
+                    probe,
                     mut reply,
                     rejected,
                 } in replies
@@ -1548,7 +1692,11 @@ impl Viewer {
                         Ok(Reply::Data { data, .. }) => data.take().and_then(PageData::decode),
                         _ => None,
                     };
-                    if sender.unbounded_send((rejected, reply, text)).is_err() {
+                    let measurement = probe.map(|page| margins::measure(page, &reply));
+                    if sender
+                        .unbounded_send((rejected, reply, text, measurement))
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -1557,9 +1705,11 @@ impl Viewer {
             return Task::ready(());
         }
         cx.spawn(async move |this, cx| {
-            while let Some((rejected, reply, text)) = receiver.next().await {
+            while let Some((rejected, reply, text, measurement)) = receiver.next().await {
                 if this
-                    .update(cx, |viewer, cx| viewer.reply(id, rejected, reply, text, cx))
+                    .update(cx, |viewer, cx| {
+                        viewer.receive_reply(id, rejected, reply, text, measurement, cx)
+                    })
                     .is_err()
                 {
                     break;
@@ -1568,12 +1718,29 @@ impl Viewer {
         })
     }
 
+    #[cfg(test)]
     fn reply(
         &mut self,
         id: u64,
         rejected: Option<String>,
         reply: Result<Reply, Error>,
         text: Option<PageData>,
+        cx: &mut Context<Self>,
+    ) {
+        let measurement = self.document.as_ref().and_then(|doc| {
+            let (_, page) = doc.margin_probe_in_flight?;
+            Some(margins::measure(doc.pages[page as usize - 1], &reply))
+        });
+        self.receive_reply(id, rejected, reply, text, measurement, cx)
+    }
+
+    fn receive_reply(
+        &mut self,
+        id: u64,
+        rejected: Option<String>,
+        reply: Result<Reply, Error>,
+        text: Option<PageData>,
+        measurement: Option<margins::PageProbe>,
         cx: &mut Context<Self>,
     ) {
         let Some(document) = self.document.as_mut().filter(|document| document.id == id) else {
@@ -1677,6 +1844,58 @@ impl Viewer {
             }
             _ => {}
         }
+        // Transport errors still belong to the normal reader restart path.
+        if let Some(mut probe) = measurement
+            && reply.is_ok()
+        {
+            let Some((generation, page)) = document.margin_probe_in_flight else {
+                return;
+            };
+            match &reply {
+                Ok(Reply::Tile(tile) | Reply::PartialTile(tile))
+                    if tile.generation == generation => {}
+                Ok(Reply::DjvuTile(tile)) if tile.generation == generation => {
+                    if let Source::Djvu(view) = &mut document.source
+                        && tile.counters.epoch == view.counters.epoch
+                    {
+                        view.counters = tile.counters;
+                    } else {
+                        probe = margins::PageProbe::Failed;
+                    }
+                }
+                Ok(Reply::Failed {
+                    generation: Some(id),
+                    error,
+                }) if *id == generation => {
+                    if error.code == "cancelled" {
+                        document.margin_probe_in_flight = None;
+                        if self.hide_margins {
+                            self.send_requests(cx);
+                        }
+                        return;
+                    }
+                }
+                _ => return,
+            }
+            document.margin_probe_in_flight = None;
+            if !self.hide_margins {
+                return;
+            }
+            if probe == margins::PageProbe::Failed
+                && page as usize == self.page
+                && self.editor.feedback_state().is_none()
+            {
+                self.editor.feedback_key("zoom.marginDetectionFailed");
+                cx.notify();
+            }
+            if document.margins.record_probe(page, probe) {
+                self.apply_pending_margins();
+                cx.notify();
+            } else {
+                self.send_requests(cx);
+            }
+            return;
+        }
         let mut tile_reply = false;
         let mut uploaded_tile: Option<TileKey> = None;
         let partial = matches!(reply, Ok(Reply::PartialTile(_)));
@@ -1727,7 +1946,19 @@ impl Viewer {
                 Ok(())
             }
             Ok(Reply::Data { generation, .. }) => {
-                if let Some(page) = document.text.receive(generation, text) {
+                let pending = document.text.pending_page();
+                let received = document.text.receive(generation, text);
+                if self.hide_margins
+                    && let Some(page) = pending
+                    && document.display_crop_of(page as u32, true) != 0
+                    && document
+                        .text
+                        .content_outside(page, document.display_pages[page - 1].view_box)
+                {
+                    document.margins.keep_whole(page);
+                    document.margins.dirty.insert(page);
+                }
+                if let Some(page) = received {
                     let status = document.text.status(page).as_str();
                     let bytes = document.text.bytes();
                     if matches!(document.source, Source::Djvu(_)) {
@@ -1878,6 +2109,7 @@ impl Viewer {
         document.text.lost_in_flight();
         document.tiles.lost_in_flight(&mut self.ledger);
         document.idle_preview_in_flight = None;
+        document.margin_probe_in_flight = None;
         // The document reader replaces a failed process before reporting
         // its lost request. Other views keep their queued work.
         let restarted = document.session.process_id() != 0;
@@ -1897,6 +2129,7 @@ impl Viewer {
 
     fn close_document(&mut self, discarded: bool, cx: &mut Context<Self>) {
         // Document closed: clear per-document annotation/bookmark loading state.
+        self.hide_margins = false;
         self.notes_import.forget();
         self.bookmarks_load.forget();
         self.export = Default::default();
@@ -2016,6 +2249,32 @@ impl Viewer {
             .map_or(&[], |document| &document.pages)
     }
 
+    fn display_pages(&self) -> &[PageBox] {
+        let Some(doc) = &self.document else {
+            return &[];
+        };
+        if self.hide_margins
+            && doc.display_pages_for_gen == doc.pages_generation
+            && doc.display_pages.len() == doc.pages.len()
+        {
+            &doc.display_pages
+        } else {
+            &doc.pages
+        }
+    }
+
+    pub(super) fn display_page_box(&self, page: usize) -> Option<PageBox> {
+        self.document
+            .as_ref()?
+            .display_page_box(page, self.hide_margins)
+    }
+
+    fn display_crop_of(&self, page: u32) -> u64 {
+        self.document
+            .as_ref()
+            .map_or(0, |doc| doc.display_crop_of(page, self.hide_margins))
+    }
+
     fn viewport_pages(&self) -> &[u32] {
         self.document
             .as_ref()
@@ -2028,14 +2287,33 @@ impl Viewer {
             .map_or((0, 0), |doc| (doc.id, doc.pages_generation))
     }
 
+    fn display_layout_identity(&self) -> (u64, u64) {
+        self.document.as_ref().map_or((0, 0), |doc| {
+            let generation = if self.hide_margins {
+                doc.pages_generation
+                    .wrapping_add(doc.display_generation)
+                    .wrapping_mul(2)
+                    | 1
+            } else {
+                doc.pages_generation.wrapping_mul(2)
+            };
+            (doc.id, generation)
+        })
+    }
+
     /// The scale a layout of the given viewport uses now (O(1) cached, V-R12 / L06).
     fn scale(&self, viewport: (f64, f64)) -> f64 {
         self.scale_for_target(self.page, viewport)
     }
 
+    fn fit_reading_widths(&self) -> bool {
+        self.equalize_widths
+            || (self.hide_margins && self.continuous && self.zoom == Zoom::FitWidth)
+    }
+
     fn scale_for_target(&self, page: usize, viewport: (f64, f64)) -> f64 {
-        let pages = self.pages();
-        let (doc_id, pages_gen) = self.layout_identity();
+        let pages = self.display_pages();
+        let (doc_id, pages_gen) = self.display_layout_identity();
         match self.zoom {
             Zoom::Manual(scale) => scale,
             Zoom::FitWidth => self.layout_cache.borrow_mut().fit_width_scale(
@@ -2043,7 +2321,7 @@ impl Viewer {
                 pages_gen,
                 pages,
                 self.rotation,
-                self.equalize_widths,
+                self.fit_reading_widths(),
                 page,
                 viewport.0,
                 self.continuous,
@@ -2071,7 +2349,7 @@ impl Viewer {
     /// applies in continuous layout at every zoom except Fit Height and explicit
     /// `equalizePageWidths`.
     fn normalize_same_shape_outliers(&self) -> bool {
-        self.continuous && !self.equalize_widths && self.zoom != Zoom::FitHeight
+        self.continuous && !self.fit_reading_widths() && self.zoom != Zoom::FitHeight
     }
 
     /// Available row height for per-row continuous Fit Height (Stable `c83d153aeb`,
@@ -2089,8 +2367,8 @@ impl Viewer {
     /// current row alone (one page, or a facing pair) in paged mode.
     /// Reuses a cached `Arc<Geometry>` whenever inputs are unchanged (V-R12).
     fn layout(&self, viewport: (f64, f64), scale_factor: f32) -> Arc<Geometry> {
-        let pages = self.pages();
-        let (doc_id, pages_gen) = self.layout_identity();
+        let pages = self.display_pages();
+        let (doc_id, pages_gen) = self.display_layout_identity();
         let target_row_height = self.per_row_fit_height(viewport);
         let scale = if target_row_height.is_some() {
             1.0
@@ -2102,7 +2380,7 @@ impl Viewer {
             pages_gen,
             pages,
             self.rotation,
-            self.equalize_widths,
+            self.fit_reading_widths(),
             self.view_mode,
             self.continuous,
             self.page,
@@ -2126,6 +2404,105 @@ impl Viewer {
         }
     }
 
+    pub(super) fn set_hide_margins(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if enabled == self.hide_margins {
+            return;
+        }
+        self.relayout_for_margins_change(|viewer| {
+            viewer.hide_margins = enabled;
+            if let Some(doc) = &mut viewer.document {
+                doc.sync_display_pages(enabled);
+            }
+            true
+        });
+        self.record(json!({"event": "hide-margins", "enabled": enabled}));
+        if enabled {
+            self.send_requests(cx);
+        }
+        cx.notify();
+    }
+
+    fn margin_gesture(&self) -> bool {
+        self.capture.active()
+            || self.drag.is_some()
+            || self.editor.drawing()
+            || self.editor.carry.is_some()
+            || self.editor.eraser.is_some()
+            || self
+                .document
+                .as_ref()
+                .is_some_and(|doc| doc.text.dragging())
+    }
+
+    fn apply_pending_margins(&mut self) {
+        if self.hide_margins
+            && !self.margin_gesture()
+            && self.document.as_ref().is_some_and(|doc| {
+                !doc.margins.dirty.is_empty()
+                    && doc.display_pages_for_gen == doc.pages_generation
+                    && doc.display_pages.len() == doc.pages.len()
+            })
+        {
+            // A late result is not a zoom gesture. Keep the first visible
+            // line, including the start inset immediately after a jump.
+            let anchor = self.live_anchor();
+            if self
+                .document
+                .as_mut()
+                .is_some_and(Document::apply_margin_updates)
+                && self.geometry.is_some()
+            {
+                self.land(&anchor);
+                self.resize_anchor = None;
+                self.clear_page_turn_hold();
+                self.rested = false;
+            }
+        }
+    }
+
+    pub(super) fn refresh_margin_display(&mut self) {
+        if !self.hide_margins {
+            return;
+        }
+        if self.margin_gesture() {
+            if let Some(doc) = &mut self.document {
+                doc.margins.dirty.extend(1..=doc.pages.len());
+            }
+            return;
+        }
+        self.relayout_for_margins_change(|viewer| {
+            viewer
+                .document
+                .as_mut()
+                .is_some_and(|doc| doc.sync_display_pages(true))
+        });
+    }
+
+    /// Applies a reading-margin crop change while keeping the exact document
+    /// point under the viewport center pinned in place.
+    fn relayout_for_margins_change(&mut self, change: impl FnOnce(&mut Self) -> bool) {
+        let mut saved = self.relayout_anchor(self.centre());
+        let old = saved.and_then(|(anchor, _)| self.display_page_box(anchor.page));
+        if !change(self) || self.geometry.is_none() {
+            return;
+        }
+        if let Some((anchor, _)) = &mut saved
+            && let Some(old) = old
+            && let Some(new) = self.display_page_box(anchor.page)
+        {
+            (anchor.page_x_fraction, anchor.page_y_fraction) = margins::remap_anchor_fractions(
+                old,
+                new,
+                self.rotation,
+                anchor.page_x_fraction,
+                anchor.page_y_fraction,
+            );
+        }
+        self.restore_relayout(saved);
+        // Never let pointer input use the old picture with the new transform.
+        self.clear_page_turn_hold();
+    }
+
     /// The page number of a geometry's page index.
     fn page_of(&self, index: usize) -> usize {
         if self.continuous {
@@ -2147,35 +2524,37 @@ impl Viewer {
     /// Changes state with `change`, then restores `anchor` taken from the
     /// geometry before it, holding the page edges it filled.
     fn relayout_around(&mut self, focus: (f64, f64), change: impl FnOnce(&mut Self)) {
-        let before = self.geometry.clone();
-        let anchor_and_hold = before.as_ref().map(|geometry| {
-            let anchor = geometry.anchor_from_scroll(
-                self.scroll,
-                (
-                    focus.0 / geometry.viewport_width.max(1.0),
-                    focus.1 / geometry.viewport_height.max(1.0),
-                ),
-            );
-            let hold = geometry
-                .page_rects
-                .get(anchor.page.saturating_sub(1))
-                .and_then(|rect| {
-                    read_edge_hold(
-                        rect.top - self.scroll.top,
-                        rect.height,
-                        geometry.viewport_height,
-                        geometry.inset_top,
-                    )
-                });
-            (anchor, hold)
-        });
-        let page_before = anchor_and_hold
-            .and_then(|(anchor, _)| anchor.page.checked_sub(1))
-            .map(|index| self.page_of(index));
+        let saved = self.relayout_anchor(focus);
         change(self);
+        self.restore_relayout(saved);
+    }
+
+    fn relayout_anchor(&self, focus: (f64, f64)) -> Option<(Anchor, Option<layout::EdgeHold>)> {
+        let geometry = self.geometry.as_ref()?;
+        let mut anchor = geometry.anchor_from_scroll(
+            self.scroll,
+            (
+                focus.0 / geometry.viewport_width.max(1.0),
+                focus.1 / geometry.viewport_height.max(1.0),
+            ),
+        );
+        let index = anchor.page.checked_sub(1)?;
+        let hold = geometry.page_rects.get(index).and_then(|rect| {
+            read_edge_hold(
+                rect.top - self.scroll.top,
+                rect.height,
+                geometry.viewport_height,
+                geometry.inset_top,
+            )
+        });
+        anchor.page = self.page_of(index);
+        Some((anchor, hold))
+    }
+
+    fn restore_relayout(&mut self, saved: Option<(Anchor, Option<layout::EdgeHold>)>) {
         let geometry = self.layout(self.viewport, self.scale_factor);
-        self.scroll = match (anchor_and_hold, page_before) {
-            (Some((anchor, hold)), Some(page))
+        self.scroll = match saved {
+            Some((anchor @ Anchor { page, .. }, hold))
                 if self.continuous || (self.row().0..=self.row().1).contains(&page) =>
             {
                 geometry.scroll_for_anchor(
@@ -2338,6 +2717,42 @@ impl Viewer {
         });
     }
 
+    /// Scale to start a relative zoom from, in manual zoom units.
+    /// Fit Width alone equalizes reading crops. Divide the visible scale
+    /// by the factor that manual layout will still apply to this page.
+    fn relative_zoom_base(&self, focus: (f64, f64)) -> f64 {
+        let fallback = self.scale(self.viewport);
+        let Some(geometry) = &self.geometry else {
+            return fallback;
+        };
+        let page = geometry
+            .anchor_from_scroll(
+                self.scroll,
+                (
+                    focus.0 / geometry.viewport_width.max(1.),
+                    focus.1 / geometry.viewport_height.max(1.),
+                ),
+            )
+            .page;
+        let scale = geometry.scale_for_page(page, fallback);
+        if self.equalize_widths || !self.fit_reading_widths() {
+            return scale;
+        }
+        let (id, generation) = self.display_layout_identity();
+        let mut cache = self.layout_cache.borrow_mut();
+        let visible = scale * cache.page_scale(page);
+        cache.prepare_metrics(
+            id,
+            generation,
+            self.display_pages(),
+            self.rotation,
+            false,
+            true,
+            self.view_mode,
+        );
+        visible / cache.page_scale(page)
+    }
+
     fn zoom_to(&mut self, zoom: Zoom, focus: (f64, f64)) {
         self.editor.note_tooltip.dismiss_on_viewport_change();
         self.zoom_settles = None;
@@ -2398,10 +2813,19 @@ impl Viewer {
         let target = page.clamp(1, count);
         self.hold_for_jump(target);
         self.page = target;
+        let mapped_y = match (
+            self.pages().get(target - 1).copied(),
+            self.display_page_box(target),
+        ) {
+            (Some(full), Some(display)) => {
+                margins::map_full_y_to_cropped(full, display, self.rotation, fraction.clamp(0., 1.))
+            }
+            _ => fraction.clamp(0., 1.),
+        };
         let anchor = Anchor {
             page: self.geometry_page(self.page),
             page_x_fraction: 0.5,
-            page_y_fraction: fraction.clamp(0., 1.),
+            page_y_fraction: mapped_y,
             viewport_x_fraction: 0.5,
             viewport_y_fraction: 0.3,
             affinity: layout::Affinity::Center,
@@ -2575,7 +2999,7 @@ impl Viewer {
                 centre.1 / viewport_height.max(1.0),
             ),
         );
-        let base_scale = geometry.scale_for_page(anchor.page, self.scale(self.viewport));
+        let base_scale = self.relative_zoom_base(centre);
         let next = layout::clamp_manual_zoom(
             base_scale * (viewport_width / width).min(viewport_height / height),
         );
@@ -2762,17 +3186,7 @@ impl Viewer {
             f64::from(f32::from(position.x) - self.origin.0),
             f64::from(f32::from(position.y) - self.origin.1),
         );
-        let fallback = self.scale(self.viewport);
-        let base_scale = self.geometry.as_ref().map_or(fallback, |geometry| {
-            let anchor = geometry.anchor_from_scroll(
-                self.scroll,
-                (
-                    pointer.0 / geometry.viewport_width.max(1.0),
-                    pointer.1 / geometry.viewport_height.max(1.0),
-                ),
-            );
-            geometry.scale_for_page(anchor.page, fallback)
-        });
+        let base_scale = self.relative_zoom_base(pointer);
         let next = layout::clamp_manual_zoom(base_scale * factor);
         self.editor.note_tooltip.dismiss_on_viewport_change();
         self.zoom_to(Zoom::Manual(next), pointer);
@@ -3050,13 +3464,37 @@ impl Viewer {
         cx.notify();
     }
 
+    /// History, linked views and disk always describe the original sheet.
+    fn map_reading_anchor(&self, mut anchor: Anchor, to_full: bool) -> Anchor {
+        if self.hide_margins
+            && anchor.affinity == layout::Affinity::Center
+            && anchor.row_gap_fraction.is_none()
+            && let Some(&full) = self.pages().get(anchor.page.saturating_sub(1))
+            && let Some(display) = self.display_page_box(anchor.page)
+        {
+            let (from, to) = if to_full {
+                (display, full)
+            } else {
+                (full, display)
+            };
+            (anchor.page_x_fraction, anchor.page_y_fraction) = margins::remap_anchor_fractions(
+                from,
+                to,
+                self.rotation,
+                anchor.page_x_fraction,
+                anchor.page_y_fraction,
+            );
+        }
+        anchor
+    }
+
     /// Puts `anchor`, which names its page by its number in the document, where it was.
     fn land(&mut self, anchor: &Anchor) {
         let geometry = self.layout(self.viewport, self.scale_factor);
         let page = anchor.page.clamp(1, self.pages().len().max(1));
         let anchor = Anchor {
             page: self.geometry_page(page),
-            ..*anchor
+            ..self.map_reading_anchor(*anchor, false)
         };
         self.scroll = geometry.scroll_for_anchor(&anchor, None);
         self.geometry = Some(geometry);
@@ -3179,6 +3617,14 @@ impl Viewer {
             return Frame::default();
         }
         self.sync_whiteboard_flow(cx);
+        self.apply_pending_margins();
+        if self.hide_margins
+            && let Some(doc) = self.document.as_mut()
+            && (doc.display_pages_for_gen != doc.pages_generation
+                || doc.display_pages.len() != doc.pages.len())
+        {
+            doc.sync_display_pages(true);
+        }
         let geometry = self.fit(viewport, scale_factor, cx);
         let now = cx.background_executor().now();
         let driven = self.dragging_pages() || self.wheel.motion(now).moving;
@@ -3195,6 +3641,17 @@ impl Viewer {
             self.clear_page_turn_hold();
         }
         let placed = self.place(&geometry, scale_factor);
+        if self.hide_margins
+            && let Some(doc) = self.document.as_mut()
+        {
+            let visible: Vec<usize> = placed.iter().map(|p| p.page).collect();
+            doc.margins.observe_visible(&visible);
+            if let Some((_, page)) = doc.margin_probe_in_flight
+                && doc.margins.next_probe(self.page) != Some(page)
+            {
+                doc.session.cancel_probe();
+            }
+        }
         self.geometry = Some(geometry);
         self.navigation_tick(cx);
         let places = self.placements(&placed, scale_factor);
@@ -3288,15 +3745,17 @@ impl Viewer {
 
     /// Where the placed pages' text and marks sit in the window.
     fn placements(&self, placed: &[Placed], scale_factor: f32) -> Vec<Placement> {
-        let pages = self.pages();
+        let full_pages = self.pages();
+        let display_pages = self.display_pages();
         let sf = f64::from(scale_factor);
         placed
             .iter()
             .map(|page| {
-                let source = pages[page.page - 1];
+                let full = full_pages[page.page - 1];
+                let shown = display_pages[page.page - 1];
                 let (mut matrix, _, _) = page_transform(
-                    source.view_box,
-                    source.user_unit,
+                    shown.view_box,
+                    shown.user_unit,
                     page.scale / sf,
                     page.rotation,
                 );
@@ -3306,7 +3765,7 @@ impl Viewer {
                 matrix[5] += y;
                 Placement {
                     number: page.page,
-                    view: source.view_box,
+                    view: full.view_box,
                     matrix,
                     bounds: Bounds::new(
                         point(px(x as f32), px(y as f32)),
@@ -3341,19 +3800,19 @@ impl Viewer {
     /// The pages that meet the viewport at `scroll`, in device pixels.
     fn place_at(&self, geometry: &Geometry, scroll: Scroll, scale_factor: f32) -> Vec<Placed> {
         let sf = f64::from(scale_factor);
-        let pages = self.pages();
+        let pages = self.display_pages();
         let visibility = geometry.visibility(scroll, 0.0);
         let Some((first, last)) = visibility.range else {
             return Vec::new();
         };
-        let (doc_id, pages_gen) = self.layout_identity();
+        let (doc_id, pages_gen) = self.display_layout_identity();
         let base_scale = self.scale(self.viewport);
         self.layout_cache.borrow_mut().prepare_metrics(
             doc_id,
             pages_gen,
             pages,
             self.rotation,
-            self.equalize_widths,
+            self.fit_reading_widths(),
             self.normalize_same_shape_outliers(),
             self.view_mode,
         );
@@ -3393,6 +3852,14 @@ impl Viewer {
     }
 
     fn key(&self, page: &Placed, rect: [u32; 4]) -> Option<TileKey> {
+        Some(TileKey {
+            crop: self.display_crop_of(page.page as u32),
+            ..self.full_page_key(page, rect)?
+        })
+    }
+
+    /// Tile key for uncropped full-page renders (sidebar thumbnails, scan rail).
+    fn full_page_key(&self, page: &Placed, rect: [u32; 4]) -> Option<TileKey> {
         let document = self.document.as_ref()?;
         if document.source.unavailable(page.page) {
             return None;
@@ -3401,6 +3868,7 @@ impl Viewer {
             document: document.id,
             revision: document.revision.clone(),
             appearance: document.appearance_on(page.page as u32),
+            crop: 0,
             page: page.page as u32,
             rotation: page.rotation,
             scale: page.scale.to_bits(),
@@ -3438,7 +3906,7 @@ impl Viewer {
         }) {
             return Some(held.clone());
         }
-        let box_ = *document.pages.get(page.page - 1)?;
+        let box_ = self.display_page_box(page.page)?;
         // A differently-sized exact key avoids collision with a rail thumbnail or sharp tile.
         (0..3)
             .filter_map(|inset| tiles::bounded_page_base(probe, box_, cap, inset))
@@ -3569,8 +4037,8 @@ impl Viewer {
             // Paged mode: at rest, prepare both adjacent turn rows (direction of
             // travel first, then the opposite neighbour) at the exact geometry
             // `position_page()` will lay out so Next/Prev paints complete on Frame 1.
-            let pages = self.pages();
-            let (doc_id, pages_gen) = self.layout_identity();
+            let pages = self.display_pages();
+            let (doc_id, pages_gen) = self.display_layout_identity();
             let (previous, next) = self.view_mode.turn_targets(self.page, pages.len());
             let targets = if dir_y < 0 {
                 [previous, next]
@@ -3718,7 +4186,7 @@ impl Viewer {
 
         // 3. Additional leading-edge pages in scroll direction up to tier depth
         // (1 / 2 / 4 pages; O(budget_pages) page lookups).
-        let pages = self.pages();
+        let pages = self.display_pages();
         if let (Some(first), Some(last)) = (
             placed.iter().map(|p| p.page).min(),
             placed.iter().map(|p| p.page).max(),
@@ -3811,8 +4279,13 @@ impl Viewer {
             .planned
             .iter()
             .any(|key| key.appearance != document.appearance_on(key.page))
+            || document
+                .tiles
+                .viewport_plan()
+                .iter()
+                .any(|key| key.crop != document.display_crop_of(key.page, self.hide_margins))
         {
-            // A reply for the old plan raced an edit. Prepare the next frame first.
+            // A reply for the old plan raced an edit or margin settle. Prepare the next frame first.
             return;
         }
         // A request starts a process again, but not over and over for the same plan.
@@ -3828,55 +4301,74 @@ impl Viewer {
         let mut failed = None;
         let mut retry_base = false;
         let max_in_flight = self.ledger.policy().in_flight.max(1);
-        let send_tile =
-            |document: &mut Document, key: TileKey, next_id: u64| -> Result<bool, String> {
-                let optional = document.tiles.is_base(&key);
-                let Source::Pdf(slice) = &document.source else {
-                    return if optional {
-                        document.session.try_render_djvu_base(key, next_id)
-                    } else {
-                        document.session.render_djvu(key, next_id).map(|_| true)
-                    }
-                    .map_err(|error| error.to_string());
-                };
-                let Some(page) = document.pages.get(key.page as usize - 1) else {
+        let hide_margins = self.hide_margins;
+        let send_tile = |document: &mut Document,
+                         key: TileKey,
+                         next_id: u64|
+         -> Result<bool, String> {
+            let optional = document.tiles.is_base(&key);
+            let Source::Pdf(slice) = &document.source else {
+                let Some(&full_page) = document.pages.get(key.page as usize - 1) else {
                     return Err("A tile requests an absent page".to_string());
                 };
-                let (mut matrix, _, _) = page_transform(
-                    page.view_box,
-                    page.user_unit,
-                    f64::from_bits(key.scale),
-                    key.rotation,
-                );
-                matrix[4] -= f64::from(key.rect[0]);
-                matrix[5] -= f64::from(key.rect[1]);
-                let request = TileRequest {
-                    generation: next_id,
-                    page: key.page,
-                    matrix,
-                    width: key.rect[2],
-                    height: key.rect[3],
-                    preview: document.tiles.is_thumbnail(&key),
-                    view: document.tiles.unfinished_area(&key),
-                    opaque: true,
-                    slice: document
-                        .changed_pages
-                        .get(&key.page)
-                        .map_or(slice, |(edited, _)| edited)
-                        .clone(),
-                };
-                if optional {
-                    document
-                        .session
-                        .try_render_base(key, request, document.previews.clone())
+                let display_page = if key.crop == 0 {
+                    full_page
                 } else {
                     document
-                        .session
-                        .render(key, request, document.previews.clone())
-                        .map(|_| true)
+                        .display_page_box(key.page as usize, hide_margins)
+                        .unwrap_or(full_page)
+                };
+                let request =
+                    crate::viewport_djvu::request_for_page(&key, full_page, display_page, next_id);
+                return if optional {
+                    document.session.try_render_djvu_base(key, request)
+                } else {
+                    document.session.render_djvu(key, request).map(|_| true)
                 }
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string());
             };
+            let Some(page) = (if key.crop == 0 {
+                document.pages.get(key.page as usize - 1).copied()
+            } else {
+                document.display_page_box(key.page as usize, hide_margins)
+            }) else {
+                return Err("A tile requests an absent page".to_string());
+            };
+            let (mut matrix, _, _) = page_transform(
+                page.view_box,
+                page.user_unit,
+                f64::from_bits(key.scale),
+                key.rotation,
+            );
+            matrix[4] -= f64::from(key.rect[0]);
+            matrix[5] -= f64::from(key.rect[1]);
+            let request = TileRequest {
+                generation: next_id,
+                page: key.page,
+                matrix,
+                width: key.rect[2],
+                height: key.rect[3],
+                preview: document.tiles.is_thumbnail(&key),
+                view: document.tiles.unfinished_area(&key),
+                opaque: true,
+                slice: document
+                    .changed_pages
+                    .get(&key.page)
+                    .map_or(slice, |(edited, _)| edited)
+                    .clone(),
+            };
+            if optional {
+                document
+                    .session
+                    .try_render_base(key, request, document.previews.clone())
+            } else {
+                document
+                    .session
+                    .render(key, request, document.previews.clone())
+                    .map(|_| true)
+            }
+            .map_err(|error| error.to_string())
+        };
         // Priority 1 (full-res): visible viewport tiles only.
         while failed.is_none() && document.tiles.in_flight_len() < max_in_flight {
             let next_id = self.tile_request_id.wrapping_add(1);
@@ -3981,11 +4473,112 @@ impl Viewer {
                 }
             }
         }
+        // Optional work never cancels foreground work or another pane's base.
+        if failed.is_none()
+            && !started_text
+            && self.hide_margins
+            && self.zoom_settles.is_none()
+            && let Some(document) = self.document.as_mut()
+            && document.tiles.visible_work_done()
+            && !document.tiles.base_in_flight()
+            && document.margin_probe_in_flight.is_none()
+        {
+            match Self::try_send_margin_probe(document, self.page, &mut self.tile_request_id) {
+                Ok((sent, changed)) => {
+                    retry_base |= !sent && document.margins.next_probe(self.page).is_some();
+                    if changed {
+                        self.apply_pending_margins();
+                        cx.notify();
+                    }
+                }
+                Err(error) => failed = Some(error),
+            }
+        }
         if let Some(error) = failed {
             self.fault(&error, cx);
         } else if retry_base {
             self.retry_base_after_idle(cx);
         }
+    }
+
+    /// Dispatches at most one low-resolution reading-margin probe. Returns
+    /// `(sent, crops_changed)`.
+    fn try_send_margin_probe(
+        document: &mut Document,
+        current_page: usize,
+        tile_request_id: &mut u64,
+    ) -> Result<(bool, bool), String> {
+        if document.margin_probe_in_flight.is_some() {
+            return Ok((false, false));
+        }
+        let mut changed = false;
+        while let Some(page) = document.margins.next_probe(current_page) {
+            let Some(&full_page) = document.pages.get(page as usize - 1) else {
+                changed |= document
+                    .margins
+                    .record_probe(page, margins::PageProbe::Failed);
+                continue;
+            };
+            if document.source.unavailable(page as usize) {
+                changed |= document
+                    .margins
+                    .record_probe(page, margins::PageProbe::Failed);
+                continue;
+            }
+            let Some(spec) = margins::probe_raster(full_page) else {
+                changed |= document
+                    .margins
+                    .record_probe(page, margins::PageProbe::Failed);
+                continue;
+            };
+            let next_id = tile_request_id.wrapping_add(1);
+            *tile_request_id = next_id;
+            let sent = match &document.source {
+                Source::Pdf(slice) => {
+                    let (matrix, _, _) = page_transform(
+                        full_page.view_box,
+                        full_page.user_unit,
+                        spec.scale,
+                        spec.rotation,
+                    );
+                    let request = TileRequest {
+                        generation: next_id,
+                        page,
+                        matrix,
+                        width: spec.width,
+                        height: spec.height,
+                        preview: true,
+                        view: None,
+                        opaque: true,
+                        slice: slice.clone(),
+                    };
+                    document
+                        .session
+                        .render_pdf_probe(request, full_page)
+                        .map_err(|error| error.to_string())?
+                }
+                Source::Djvu(_) => {
+                    let request = crate::session::DjvuTileRequest {
+                        generation: next_id,
+                        page,
+                        width: spec.width,
+                        height: spec.height,
+                        rotation: 0,
+                        rect: [0, 0, spec.width, spec.height],
+                    };
+                    document
+                        .session
+                        .render_djvu_probe(request, full_page)
+                        .map_err(|error| error.to_string())?
+                }
+            };
+            if !sent {
+                return Ok((false, changed));
+            }
+            document.margin_probe_in_flight = Some((next_id, page));
+            return Ok((true, changed));
+        }
+        Ok((false, changed))
     }
 
     fn retry_base_after_idle(&mut self, cx: &mut Context<Self>) {
@@ -4619,9 +5212,12 @@ impl Viewer {
                 });
                 match &document.source {
                     Source::Pdf(_) => {
+                        let shown = document
+                            .display_page_box(page.page, self.hide_margins)
+                            .unwrap_or(*page_box);
                         let (matrix, _, _) = page_transform(
-                            page_box.view_box,
-                            page_box.user_unit,
+                            shown.view_box,
+                            shown.user_unit,
                             page.scale,
                             page.rotation,
                         );
@@ -4649,6 +5245,7 @@ impl Viewer {
             "continuous": self.continuous,
             "viewMode": format!("{:?}", self.view_mode),
             "equalizeWidths": self.equalize_widths,
+            "hideMargins": self.hide_margins,
             "hand": self.hand,
             "annotationInventory": self.shared().and_then(|shared| shared.read(cx).inventory().map(|inv| inv.to_json())),
             "label": document.labels.label(self.page),
@@ -5987,6 +6584,7 @@ mod tests {
             document: 1,
             revision: "r".into(),
             appearance: 0,
+            crop: 0,
             page: 2,
             rotation: 0,
             scale: 1.0f64.to_bits(),
@@ -7527,6 +8125,7 @@ mod tests {
                 document: doc.id,
                 revision: Arc::clone(&doc.revision),
                 appearance: 0,
+                crop: 0,
                 page: 1,
                 rotation: 0,
                 scale: 512,
@@ -7537,6 +8136,7 @@ mod tests {
                 document: doc.id,
                 revision: Arc::clone(&doc.revision),
                 appearance: 0,
+                crop: 0,
                 page: 1,
                 rotation: 0,
                 scale: 128,
@@ -7752,6 +8352,7 @@ mod tests {
                     document: 1,
                     revision: Arc::from("rev-1"),
                     appearance: 0,
+                    crop: 0,
                     page: 3,
                     rotation: 0,
                     scale: 1.0f64.to_bits(),
@@ -8563,6 +9164,7 @@ mod tests {
                 document: doc.id,
                 revision: Arc::clone(&doc.revision),
                 appearance: 0,
+                crop: 0,
                 page: 1,
                 rotation: 0,
                 scale: 1.0f64.to_bits(),
@@ -10038,6 +10640,7 @@ mod tests {
                 page: 1,
                 revision: Arc::from(base_rev),
                 appearance: 0,
+                crop: 0,
                 rotation: base_rot,
                 scale: 1000,
                 raster: (600, 800),
@@ -10056,6 +10659,7 @@ mod tests {
                 page: 1,
                 revision: Arc::from(partial_rev),
                 appearance: 0,
+                crop: 0,
                 rotation: partial_rot,
                 scale: 4000,
                 raster: (2400, 3200),
@@ -10074,6 +10678,7 @@ mod tests {
                 page: 1,
                 revision: Arc::from(target_rev),
                 appearance: 0,
+                crop: 0,
                 rotation: target_rot,
                 scale: 1200,
                 raster: (720, 960),
@@ -10194,5 +10799,965 @@ mod tests {
         assert!(std::hint::black_box(recent::LIMIT) >= 50);
         assert!(std::hint::black_box(navigation::MAX_ENTRIES) >= 200);
         assert_eq!(80.0_f64.clamp(0.0, MARGIN_MAX_MM), 80.0);
+    }
+
+    /// Builds a synthetic upright BGRA probe image with white paper and a dark
+    /// content block covering normalized `[l..r, t..b]`.
+    fn synthetic_margin_probe(width: u32, height: u32, l: f64, t: f64, r: f64, b: f64) -> Vec<u8> {
+        let mut bgra = vec![255u8; (width * height * 4) as usize];
+        let x0 = ((l * f64::from(width)).round() as u32).min(width);
+        let x1 = ((r * f64::from(width)).round() as u32).min(width);
+        let y0 = ((t * f64::from(height)).round() as u32).min(height);
+        let y1 = ((b * f64::from(height)).round() as u32).min(height);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let off = ((y * width + x) * 4) as usize;
+                bgra[off] = 20;
+                bgra[off + 1] = 20;
+                bgra[off + 2] = 20;
+                bgra[off + 3] = 255;
+            }
+        }
+        bgra
+    }
+
+    /// Feeds probe replies for every page in `doc` through the real `Viewer::reply`
+    /// path using `(l, t, r, b)` normalized ink rectangles.
+    fn settle_pdf_margin_probes(
+        viewer: &mut Viewer,
+        rect_for_page: impl Fn(u32) -> (f64, f64, f64, f64),
+        cx: &mut Context<Viewer>,
+    ) {
+        let (doc_id, count) = {
+            let doc = viewer.document.as_ref().expect("open doc");
+            (doc.id, doc.pages.len() as u32)
+        };
+        for page in 1..=count {
+            let full_page = viewer.document.as_ref().unwrap().pages[page as usize - 1];
+            let spec = margins::probe_raster(full_page).expect("probe raster");
+            let (l, t, r, b) = rect_for_page(page);
+            let pixels = synthetic_margin_probe(spec.width, spec.height, l, t, r, b);
+            let gen_id = 900_000 + u64::from(page);
+            viewer.document.as_mut().unwrap().margin_probe_in_flight = Some((gen_id, page));
+            viewer.reply(
+                doc_id,
+                None,
+                Ok(Reply::Tile(crate::engine::Tile {
+                    generation: gen_id,
+                    width: spec.width,
+                    height: spec.height,
+                    reused: false,
+                    pixels,
+                })),
+                None,
+                cx,
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn hide_margins_zooms_fit_width_preserves_canonical_file_and_restores_on_off(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_dir, view, cx) = tab::tests::editable_tab("hide-margins-toggle", cx);
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(760.)));
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let canonical = viewer.document.as_ref().unwrap().pages.clone();
+                viewer.zoom = Zoom::FitWidth;
+                let _ = viewer.prepare(bounds, 1.0, false, cx);
+                let full_scale = viewer.scale(viewer.viewport);
+                assert!(!viewer.hide_margins);
+                assert!(!viewer.unsaved(cx));
+
+                viewer.set_hide_margins(true, cx);
+                assert!(viewer.hide_margins);
+                // Wide 20% left/right and 15% top/bottom white margins on all pages.
+                settle_pdf_margin_probes(viewer, |_| (0.20, 0.15, 0.80, 0.85), cx);
+
+                // Canonical file pages stay untouched and document stays clean.
+                assert_eq!(viewer.document.as_ref().unwrap().pages, canonical);
+                assert!(!viewer.unsaved(cx));
+
+                // All pages of the same kind share one identical cropped display box.
+                let displayed = viewer.display_pages().to_vec();
+                assert_eq!(displayed.len(), canonical.len());
+                for box_ in &displayed {
+                    assert_eq!(*box_, displayed[0]);
+                    assert!(box_.turned_size(0).0 < canonical[0].turned_size(0).0 * 0.72);
+                    assert!(box_.turned_size(0).1 < canonical[0].turned_size(0).1 * 0.82);
+                }
+
+                // Fit Width zooms in on the cropped reading box.
+                let _ = viewer.prepare(bounds, 1.0, false, cx);
+                let cropped_scale = viewer.scale(viewer.viewport);
+                assert!(
+                    cropped_scale > full_scale * 1.35,
+                    "expected Fit Width scale to grow ({cropped_scale} vs {full_scale})"
+                );
+
+                // Viewport tiles carry a non-zero crop digest while rail thumbnails stay uncropped.
+                let doc = viewer.document.as_ref().unwrap();
+                assert!(
+                    viewer
+                        .planned
+                        .iter()
+                        .filter(|key| !doc.tiles.is_thumbnail(key))
+                        .all(|key| key.crop != 0),
+                    "viewport tiles must carry non-zero crop identity"
+                );
+                let rail_key = viewer.thumbnail_key_for(0, 140).expect("rail key");
+                assert_eq!(
+                    rail_key.crop, 0,
+                    "sidebar rail thumbnails must stay uncropped"
+                );
+
+                // Split / move seed preserves hide_margins and probe cache.
+                let seed = viewer.linked_seed(cx).expect("linked seed");
+                assert!(
+                    seed.margins_seed
+                        .as_ref()
+                        .is_some_and(|m| m.0.has_samples())
+                );
+
+                // Turning Hide Margins OFF restores exact full layout, scale, and crop=0 keys.
+                viewer.set_hide_margins(false, cx);
+                assert!(!viewer.hide_margins);
+                assert_eq!(viewer.display_pages(), canonical.as_slice());
+                let _ = viewer.prepare(bounds, 1.0, false, cx);
+                assert!((viewer.scale(viewer.viewport) - full_scale).abs() < 1e-6);
+                assert!(viewer.planned.iter().all(|key| key.crop == 0));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn hide_margins_keeps_selection_search_marks_links_capture_and_reveal_aligned(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(760.)));
+            // Inject text word ("Margin" at [180, 600, 260, 620]) and a link
+            // ([180, 500, 280, 530] -> page 3 at PDF y = 594, i.e. 25% down 792pt page).
+            let mut text = crate::selection::tests::linked_page(json!([
+                {"subtype":"Link","id":"go-p3","rect":[180,500,280,530],"dest":"p3"}
+            ]));
+            text.request(2, 1);
+            text.receive(
+                2,
+                PageData::decode(json!({
+                    "kind": "destination",
+                    "destination": [2, {"name": "XYZ"}, null, 594, null]
+                })),
+            );
+            viewer.document.as_mut().unwrap().text = text;
+
+            // Asymmetric margins enclosing the text at (100, 700) and link at
+            // [180, 500, 280, 530], while trimming ~12% horizontally and much
+            // more from the bottom than top so full y=0.5 shifts visibly.
+            viewer.set_hide_margins(true, cx);
+            settle_pdf_margin_probes(viewer, |_| (0.14, 0.08, 0.86, 0.72), cx);
+
+            let query = crate::search::Query {
+                text: "A".into(),
+                ..Default::default()
+            };
+            let hit_item = crate::search::Hit {
+                page_number: 1,
+                page_match_index: 0,
+                match_index: 0,
+                start_offset: 0,
+                end_offset: 1,
+                excerpt: crate::search::Excerpt {
+                    prefix: false,
+                    suffix: false,
+                    before: String::new(),
+                    matched: "A".into(),
+                    after: "😀".into(),
+                },
+            };
+            let results = [hit_item];
+            let visuals = crate::search::visual::Visuals::default();
+
+            for rotation in [0u16, 90] {
+                viewer.rotation = rotation;
+                let _ = viewer.prepare(bounds, 1.0, false, cx);
+                let doc = viewer.document.as_mut().unwrap();
+                let placement = doc.text.placement(1).expect("page 1 placement");
+                // Canonical full page box stays in `placement.view`.
+                assert_eq!(placement.view, doc.pages[0].view_box);
+
+                // Independent landmarks from the sheet edges, without the placement matrix.
+                let [l, b, r, t] = doc.display_pages[0].view_box;
+                let project = |x: f64, y: f64| {
+                    let (u, v) = if rotation == 0 {
+                        ((x - l) / (r - l), (t - y) / (t - b))
+                    } else {
+                        ((y - b) / (t - b), (x - l) / (r - l))
+                    };
+                    placement.bounds.origin
+                        + point(
+                            placement.bounds.size.width * u as f32,
+                            placement.bounds.size.height * v as f32,
+                        )
+                };
+
+                // Drag-selecting text at (101..130, 705) works accurately on cropped pages.
+                let sel_from = project(101.0, 705.0);
+                let sel_to = project(130.0, 705.0);
+                assert!(placement.bounds.contains(&sel_from));
+                doc.text.begin(sel_from, 1);
+                doc.text.extend(sel_to);
+                assert_eq!(
+                    doc.text.copy_text(),
+                    "A😀",
+                    "rot={rotation}: text selection must match at cropped screen coords"
+                );
+                doc.text.clear();
+
+                // Search mark projection aligns with the cropped text position.
+                let mark = crate::selection::layer::Mark {
+                    page: 1,
+                    hit: &results[0],
+                    query: &query,
+                    results: &results,
+                    visuals: &visuals,
+                    current: true,
+                };
+                let [ml, mt, mr, mb] = doc.text.mark_rect(&mark).expect("search mark rect");
+                let text_pt = project(105.0, 705.0);
+                assert!(
+                    f64::from(f32::from(text_pt.x)) >= ml - 2.0
+                        && f64::from(f32::from(text_pt.x)) <= mr + 2.0
+                        && f64::from(f32::from(text_pt.y)) >= mt - 2.0
+                        && f64::from(f32::from(text_pt.y)) <= mb + 2.0,
+                    "rot={rotation}: search mark [{ml},{mt},{mr},{mb}] must cover {text_pt:?}"
+                );
+
+                // Link hit-testing at PDF (230, 515) works accurately on cropped pages.
+                let link_pt = project(230.0, 515.0);
+                assert!(
+                    placement.bounds.contains(&link_pt),
+                    "rot={rotation}: link center must lie inside cropped page bounds"
+                );
+                let hit = viewer.point_hit(link_pt).expect("hit inside cropped page");
+                assert_eq!(hit.page, 1);
+                assert!(
+                    (hit.page_point[0] - 230.0).abs() < 0.5
+                        && (hit.page_point[1] - 515.0).abs() < 0.5,
+                    "rot={rotation}: inverse pdf_point mismatch {:?}",
+                    hit.page_point
+                );
+                assert!(
+                    hit.link.is_some(),
+                    "rot={rotation}: link must hit accurately"
+                );
+            }
+
+            // Reset to upright to verify link destination jump, reveal_at, and capture plan.
+            viewer.rotation = 0;
+            let _ = viewer.prepare(bounds, 1.0, false, cx);
+
+            // Capture region plan must use the cropped display box matrix, not the full box.
+            let plan = viewer
+                .region_plan(Bounds::new(
+                    point(px(200.), px(100.)),
+                    size(px(300.), px(250.)),
+                ))
+                .expect("capture plan ok")
+                .expect("capture plan present");
+            let doc = viewer.document.as_ref().unwrap();
+            let placement = doc.text.placement(1).unwrap();
+            let display_page = viewer.display_page_box(1).unwrap();
+            assert_ne!(display_page.view_box, doc.pages[0].view_box);
+            let page_plan = plan
+                .pieces()
+                .iter()
+                .find(|p| p.number == 1)
+                .expect("page 1 in plan");
+            let (expected_mat, _, _) = page_transform(
+                display_page.view_box,
+                display_page.user_unit,
+                placement.matrix[0] / display_page.user_unit,
+                0,
+            );
+            assert!(
+                (page_plan.matrix[4] - expected_mat[4]).abs() < 1.5
+                    && (page_plan.matrix[5] - expected_mat[5]).abs() < 1.5,
+                "capture matrix {:?} must match cropped display matrix {:?}",
+                page_plan.matrix,
+                expected_mat
+            );
+
+            // Link destination at PDF y=594 (full 25%) maps accurately into cropped page 3.
+            let link_hit = {
+                let m = viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .text
+                    .placement(1)
+                    .unwrap()
+                    .matrix;
+                let wx = m[0] * 230.0 + m[2] * 515.0 + m[4];
+                let wy = m[1] * 230.0 + m[3] * 515.0 + m[5];
+                viewer
+                    .point_hit(point(px(wx as f32), px(wy as f32)))
+                    .unwrap()
+                    .link
+                    .unwrap()
+            };
+            viewer.activate_link(link_hit, "pointer", cx);
+            assert_eq!(viewer.page, 3);
+            let p3_display = viewer.display_page_box(3).unwrap();
+            let expected_p3_frac = ((p3_display.view_box[3] - 594.0)
+                / (p3_display.view_box[3] - p3_display.view_box[1]))
+                .clamp(0.0, 1.0);
+            let rect3 = viewer.geometry.as_ref().unwrap().page_rects[2];
+            assert!(
+                (viewer.scroll.top - (rect3.top + rect3.height * expected_p3_frac)).abs() < 1.0,
+                "link jump must land on cropped PDF y=594 fraction {expected_p3_frac}"
+            );
+
+            // reveal_at(2, 0.5) maps canonical full-page 50% into the cropped vertical span.
+            let full_p2 = viewer.pages()[1];
+            let disp_p2 = viewer.display_page_box(2).unwrap();
+            let mapped = margins::map_full_y_to_cropped(full_p2, disp_p2, 0, 0.5);
+            assert!(
+                (mapped - 0.5).abs() > 0.05,
+                "asymmetric crop must shift canonical 0.5 fraction (got {mapped})"
+            );
+            viewer.reveal_at(2, 0.5, cx);
+            let geom = viewer.geometry.as_ref().unwrap();
+            let rect2 = geom.page_rects[1];
+            let target_y = rect2.top + rect2.height * mapped;
+            let expected_scroll_top = (target_y - geom.viewport_height * 0.3)
+                .clamp(0.0, (geom.content_height - geom.viewport_height).max(0.0));
+            assert!(
+                (viewer.scroll.top - expected_scroll_top).abs() < 1.0,
+                "reveal_at scroll {} must match mapped cropped position {}",
+                viewer.scroll.top,
+                expected_scroll_top
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn hide_margins_annotations_stay_aligned_and_margin_annotation_expands_crop(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_dir, view, cx) = tab::tests::editable_tab("hide-margins-annotations", cx);
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(760.)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.set_hide_margins(true, cx);
+                settle_pdf_margin_probes(viewer, |_| (0.25, 0.20, 0.75, 0.80), cx);
+                let _ = viewer.prepare(bounds, 1.0, false, cx);
+
+                // Add a sticky note inside the text block on page 1.
+                let mut edits = viewer.document.as_ref().unwrap().edits.clone().unwrap();
+                let inner_id = edits
+                    .create(
+                        crate::history::annotations::Kind::Note,
+                        0,
+                        json!({
+                            "text": "Inside text block",
+                            "position": { "left": 0.40, "top": 0.40, "width": 0.04, "height": 0.04 }
+                        }),
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                let _ = viewer.prepare(bounds, 1.0, false, cx);
+
+                let doc = viewer.document.as_ref().unwrap();
+                let entity = doc.edits.as_ref().unwrap().get(&inner_id).unwrap();
+                let pin = doc.note_pin_center(entity).expect("pin center");
+                let hit = doc.entity_at(pin).expect("hit note at cropped pin center");
+                assert_eq!(hit.identity.id, inner_id);
+
+                // annotation_slop scales with canonical full page width, not cropped width.
+                let placement = doc.text.placement(1).unwrap();
+                let expected_slop = 4.0 / (612.0 * placement.matrix[0]);
+                assert!(
+                    (doc.annotation_slop(1) - expected_slop).abs() < 1e-6,
+                    "annotation_slop must reflect full canonical page width"
+                );
+
+                // Carry the note past the left edge. Its whole frame stays on the shown sheet.
+                let left = doc.display_pages[0].view_box[0] / 612.;
+                assert!(viewer.annotation_pointer(pin, 1, window, cx));
+                assert!(viewer.carry_to(point(px(-50.), pin.y), false));
+                assert!(viewer.drop_carry(window, cx));
+                let (_, edits) = viewer.edit_snapshot().unwrap();
+                let moved = edits.get(&inner_id).unwrap();
+                let position = crate::pilot_edit::kinds::bounds(moved).unwrap();
+                assert!(
+                    (position.left - left).abs() < 1e-5,
+                    "{position:?} vs {left}"
+                );
+
+                // Adding a note in the left white margin expands page 1's crop without shifting page 2.
+                let page2_before = viewer.display_page_box(2).unwrap();
+                let mut edits = viewer.document.as_ref().unwrap().edits.clone().unwrap();
+                edits
+                    .create(
+                        crate::history::annotations::Kind::Note,
+                        0,
+                        json!({
+                            "text": "Margin remark",
+                            "position": { "left": 0.05, "top": 0.50, "width": 0.04, "height": 0.04 }
+                        }),
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                let page1_after = viewer.display_page_box(1).unwrap();
+                let page2_after = viewer.display_page_box(2).unwrap();
+                assert!(
+                    page1_after.view_box[0] < 0.05 * 612.0,
+                    "page 1 left edge {} must expand to keep margin note visible",
+                    page1_after.view_box[0]
+                );
+                assert_eq!(
+                    page2_after, page2_before,
+                    "margin note on page 1 must not widen page 2's group crop"
+                );
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn hide_margins_djvu_crops_view_and_keeps_full_view_box_for_zones(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(760.)));
+            viewer.become_djvu_for_test(cx);
+            let full = viewer.pages()[0];
+            viewer.set_hide_margins(true, cx);
+
+            let spec = margins::probe_raster(full).expect("djvu probe spec");
+            let pixels = synthetic_margin_probe(spec.width, spec.height, 0.20, 0.15, 0.80, 0.85);
+            let doc_id = viewer.document.as_ref().unwrap().id;
+            let gen_id = 910_001;
+            viewer.document.as_mut().unwrap().margin_probe_in_flight = Some((gen_id, 1));
+            viewer.reply(
+                doc_id,
+                None,
+                Ok(Reply::DjvuTile(crate::engine::DjvuTile {
+                    generation: gen_id,
+                    rect: [0, 0, spec.width, spec.height],
+                    present: true,
+                    counters: crate::engine::DjvuCounters {
+                        epoch: 1,
+                        ..Default::default()
+                    },
+                    pixels,
+                })),
+                None,
+                cx,
+            );
+
+            let _ = viewer.prepare(bounds, 1.0, false, cx);
+            let display = viewer.display_page_box(1).unwrap();
+            assert!(display.view_box[0] > full.view_box[0]);
+            assert!(display.view_box[2] < full.view_box[2]);
+            let placement = viewer
+                .document
+                .as_ref()
+                .unwrap()
+                .text
+                .placement(1)
+                .expect("djvu placement");
+            assert_eq!(
+                placement.view, full.view_box,
+                "DjVu placement.view must remain full page box for zone alignment"
+            );
+            let tile_key = viewer
+                .planned
+                .iter()
+                .find(|k| k.page == 1 && k.crop != 0)
+                .expect("cropped DjVu tile planned");
+            let req = crate::viewport_djvu::request_for_page(tile_key, full, display, 7);
+            assert!(req.rect[0] > 0 && req.rect[1] > 0);
+            assert_eq!(req.rect[2], tile_key.rect[2]);
+            assert_eq!(req.rect[3], tile_key.rect[3]);
+        });
+    }
+    #[gpui::test]
+    fn hide_margins_dispatches_sharp_page_with_downsized_cached_sidebar(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.set_hide_margins(true, cx);
+            settle_pdf_margin_probes(viewer, |_| (0.2, 0.1, 0.8, 0.9), cx);
+            let small = viewer.thumbnail_key_for(0, 128).unwrap();
+            let large = viewer.thumbnail_key_for(0, 160).unwrap();
+            let (wake, _rx) = std::sync::mpsc::sync_channel(1);
+            let doc = viewer.document.as_mut().unwrap();
+            doc.reader = reader::Reader::stopped(doc.grant.clone(), doc.pages.clone(), wake);
+            doc.session = doc.reader.subscribe().0;
+            let picture = page_picture(image::RgbaImage::new(4, 4)).unwrap();
+            assert!(
+                doc.tiles
+                    .insert_cached_thumbnail(large, picture, &mut viewer.ledger)
+            );
+            let sharp = TileKey {
+                crop: doc.display_crop_of(1, true),
+                scale: 1.0f64.to_bits(),
+                raster: (400, 600),
+                rect: [0, 0, 400, 600],
+                ..small.clone()
+            };
+            assert_ne!(sharp.crop, 0);
+            doc.tiles.plan_with_rail(
+                vec![sharp.clone()],
+                vec![small.clone()],
+                vec![],
+                vec![],
+                &mut viewer.ledger,
+            );
+            assert!(doc.tiles.thumbnail_image(&small).is_some());
+            assert!(!doc.tiles.is_thumbnail(&small));
+            viewer.planned = vec![sharp, small];
+            viewer.send_requests(cx);
+            assert!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .reader
+                    .queued_tiles()
+                    .contains(&(1, false))
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn hide_margins_probes_yield_to_other_panes_and_cancel_on_disable(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(doc.display_pages.is_empty() && doc.display_crops.is_empty());
+            viewer.set_hide_margins(true, cx);
+            let (wake, _rx) = std::sync::mpsc::sync_channel(1);
+            let doc = viewer.document.as_mut().unwrap();
+            let reader = reader::Reader::stopped(doc.grant.clone(), doc.pages.clone(), wake);
+            let (other, _answers) = reader.subscribe();
+            let (client, answers) = reader.subscribe();
+            doc.session = client;
+            doc.reader = reader.clone();
+            let mut id = 300;
+            assert!(Viewer::try_send_margin_probe(doc, 1, &mut id).unwrap().0);
+            assert_eq!(reader.queued_tiles(), vec![(1, true)]);
+            other.read_viewer_data(42, json!({})).unwrap();
+            assert!(reader.queued_tiles().is_empty());
+            assert!(matches!(
+                answers.try_recv().unwrap().reply,
+                Ok(Reply::Failed {
+                    generation: Some(301),
+                    ..
+                })
+            ));
+            doc.margin_probe_in_flight = None;
+            assert!(!Viewer::try_send_margin_probe(doc, 1, &mut id).unwrap().0);
+            drop(other);
+            assert!(Viewer::try_send_margin_probe(doc, 1, &mut id).unwrap().0);
+            viewer.set_hide_margins(false, cx);
+            assert_eq!(reader.active_requests(), 0);
+        });
+    }
+
+    #[gpui::test]
+    fn hide_margins_ink_stops_at_reading_edge_and_breaks_on_reentry(cx: &mut gpui::TestAppContext) {
+        for rotation in [0, 90] {
+            tab::tests::with_reader(cx, |viewer, _, cx| {
+                viewer.rotation = rotation;
+                viewer.zoom = Zoom::Manual(3.5);
+                viewer.set_hide_margins(true, cx);
+                settle_pdf_margin_probes(viewer, |_| (0.26, 0.25, 0.74, 0.75), cx);
+                viewer.prepare(
+                    Bounds::new(point(px(0.), px(0.)), size(px(1800.), px(1800.))),
+                    1.5,
+                    false,
+                    cx,
+                );
+                let bounds = viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .text
+                    .placement(1)
+                    .unwrap()
+                    .bounds;
+                let at = |x: f32, y: f32| {
+                    bounds.origin + point(bounds.size.width * x, bounds.size.height * y)
+                };
+                viewer.arm(editor::Tool::Draw, cx);
+                let start = at(0.6, 0.4);
+                assert!(viewer.stroke_from(start));
+                viewer.stroke_to(start + point(px(1.5), px(0.)));
+                for p in [at(1.1, 0.4), at(1.1, 0.6), at(0.7, 0.6), at(0.6, 0.6)] {
+                    viewer.stroke_to(p);
+                }
+                let [l, b, r, t] = viewer.display_page_box(1).unwrap().view_box;
+                assert!(viewer.stroke_end(cx));
+                let (_, edits) = viewer.edit_snapshot().unwrap();
+                let ink = edits.live().next().unwrap();
+                let strokes = ink.fields["strokes"].as_array().unwrap();
+                assert_eq!(strokes.len(), 2);
+                assert!(strokes[0].as_array().unwrap().len() >= 3);
+                for sample in strokes.iter().flat_map(|s| s.as_array().unwrap()) {
+                    let x = sample["x"].as_f64().unwrap() * 612.;
+                    let y = (1. - sample["y"].as_f64().unwrap()) * 792.;
+                    assert!(
+                        x >= l - 0.001 && x <= r + 0.001 && y >= b - 0.001 && y <= t + 0.001,
+                        "{sample}"
+                    );
+                }
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn hide_margins_checkpoint_and_back_keep_asymmetric_sheet_position(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.zoom = Zoom::Manual(3.);
+            viewer.set_hide_margins(true, cx);
+            settle_pdf_margin_probes(viewer, |_| (0.18, 0.2, 0.84, 0.75), cx);
+            viewer.prepare(
+                Bounds::new(point(px(0.), px(0.)), size(px(800.), px(500.))),
+                1.,
+                false,
+                cx,
+            );
+            let rect = viewer.geometry.as_ref().unwrap().page_rects[0];
+            viewer.scroll.top = rect.top + rect.height * 0.25;
+            let [_, bottom, _, top] = viewer.display_page_box(1).unwrap().view_box;
+            let expected = (792. - top + 0.25 * (top - bottom)) / 792.;
+            let saved = viewer.checkpoint_tab("tab", "pane", cx).anchor.unwrap();
+            assert!((saved.page_y_fraction - expected).abs() < 1e-6);
+            viewer.reveal_at(3, 0.4, cx);
+            viewer.set_hide_margins(false, cx);
+            viewer.navigate(crate::workspace::navigation::Step::Back, cx);
+            assert_eq!(viewer.page, 1);
+            assert!((viewer.live_anchor().page_y_fraction - expected).abs() < 0.001);
+            viewer.set_hide_margins(true, cx);
+            viewer.land(&saved);
+            assert!((viewer.scroll.top - rect.top - rect.height * 0.25).abs() < 1.);
+        });
+    }
+
+    #[gpui::test]
+    fn hide_margins_keeps_partial_cover_whole_and_fits_body_in_spreads(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.zoom = Zoom::FitWidth;
+            viewer.continuous = true;
+            viewer.set_hide_margins(true, cx);
+            let id = viewer.document.as_ref().unwrap().id;
+            let full = viewer.pages()[0];
+            let spec = margins::probe_raster(full).unwrap();
+            viewer.document.as_mut().unwrap().margin_probe_in_flight = Some((700, 1));
+            viewer.reply(
+                id,
+                None,
+                Ok(Reply::PartialTile(engine::Tile {
+                    generation: 700,
+                    width: spec.width,
+                    height: spec.height,
+                    reused: false,
+                    pixels: synthetic_margin_probe(spec.width, spec.height, 0.2, 0.15, 0.8, 0.85),
+                })),
+                None,
+                cx,
+            );
+            assert_eq!(
+                viewer.editor.notice_json()["key"],
+                "zoom.marginDetectionFailed"
+            );
+            let doc = viewer.document.as_mut().unwrap();
+            doc.margin_probe_in_flight = Some((701, 4));
+            viewer.reply(
+                id,
+                None,
+                Ok(Reply::Failed {
+                    generation: Some(701),
+                    error: Error::new("render", "unreadable page"),
+                }),
+                None,
+                cx,
+            );
+            let doc = viewer.document.as_mut().unwrap();
+            for page in 2..=3 {
+                doc.margins.record_probe(
+                    page,
+                    margins::PageProbe::Trimmed(margins::MarginCrop {
+                        left: 0.2,
+                        top: 0.15,
+                        right: 0.8,
+                        bottom: 0.85,
+                    }),
+                );
+            }
+            viewer.apply_pending_margins();
+            assert_eq!(viewer.display_page_box(1), Some(full));
+            assert_ne!(viewer.display_page_box(2), Some(full));
+            assert_eq!(viewer.display_page_box(4), Some(full));
+            for mode in [layout::ViewMode::Single, layout::ViewMode::Facing] {
+                viewer.view_mode = mode;
+                let geometry = viewer.layout((1000., 760.), 1.);
+                let width = geometry.page_rects[1].width;
+                assert!((geometry.page_rects[0].width - width).abs() < 1.);
+                assert!(
+                    width
+                        > if mode == layout::ViewMode::Single {
+                            900.
+                        } else {
+                            440.
+                        }
+                );
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn hide_margins_defers_measurement_until_capture_ends_then_crop_uses_full_sheet(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::{
+            catalog::Command,
+            commands::{Action, Origin},
+        };
+        tab::tests::with_reader(cx, |viewer, window, cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(760.)));
+            viewer.prepare(bounds, 1., false, cx);
+            viewer.set_hide_margins(true, cx);
+            viewer.arm_capture(window, cx);
+            viewer.capture.down(point(px(180.), px(140.)));
+            settle_pdf_margin_probes(viewer, |_| (0.2, 0.15, 0.8, 0.85), cx);
+            viewer.capture.release(point(px(380.), px(310.)), bounds);
+            viewer.prepare(bounds, 1., false, cx);
+            assert_eq!(viewer.display_pages(), viewer.pages());
+            viewer.cancel_capture(cx);
+            viewer.prepare(bounds, 1., false, cx);
+            assert_ne!(viewer.display_pages(), viewer.pages());
+            let target = viewer.document.as_ref().map(|doc| doc.id);
+            viewer.dispatch(
+                Action::Reader(Command::Crop),
+                Origin::Keyboard,
+                target,
+                window,
+                cx,
+            );
+            viewer.prepare(bounds, 1., false, cx);
+            assert_eq!(viewer.display_pages(), viewer.pages());
+            viewer.dismiss(window, cx);
+            assert_ne!(viewer.display_pages(), viewer.pages());
+        });
+    }
+
+    #[gpui::test]
+    fn hide_margins_keeps_known_edge_widgets_links_and_text_visible(cx: &mut gpui::TestAppContext) {
+        // Each raster represents a different document. A toggle in one document
+        // deliberately reuses its original size group's measured margins.
+        for annotations in [
+            json!([{"subtype":"Widget","rect":[2,400,30,420]}]),
+            json!([{"subtype":"Link","id":"outer","rect":[2,400,30,420],"dest":[1]}]),
+            json!([]),
+        ] {
+            tab::tests::with_reader(cx, |viewer, _, cx| {
+                let text_only = annotations.as_array().unwrap().is_empty();
+                viewer.document.as_mut().unwrap().text =
+                    crate::selection::tests::linked_page(annotations);
+                viewer.set_hide_margins(true, cx);
+                settle_pdf_margin_probes(
+                    viewer,
+                    |_| (if text_only { 0.3 } else { 0.1 }, 0.05, 0.9, 0.9),
+                    cx,
+                );
+                assert_eq!(viewer.display_page_box(1), Some(viewer.pages()[0]));
+                if text_only {
+                    assert!(viewer.display_page_box(2).unwrap().view_box[0] > 130.);
+                }
+                assert_ne!(viewer.display_page_box(2), Some(viewer.pages()[1]));
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn hide_margins_eraser_never_connects_across_the_gutter(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.zoom = Zoom::Manual(1.);
+            viewer.set_hide_margins(true, cx);
+            settle_pdf_margin_probes(viewer, |_| (0.2, 0.15, 0.8, 0.85), cx);
+            viewer.prepare(
+                Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(760.))),
+                1.,
+                false,
+                cx,
+            );
+            let bounds = viewer
+                .document
+                .as_ref()
+                .unwrap()
+                .text
+                .placement(1)
+                .unwrap()
+                .bounds;
+            let at = |x: f32, y: f32| {
+                bounds.origin + point(bounds.size.width * x, bounds.size.height * y)
+            };
+            viewer.arm(editor::Tool::Draw, cx);
+            viewer.stroke_from(at(0.45, 0.5));
+            viewer.stroke_to(at(0.55, 0.5));
+            viewer.stroke_end(cx);
+            let pen = evb_pointer::PointerSample::new(evb_pointer::Source::Eraser);
+            viewer.begin_eraser(at(0.2, 0.5), MouseButton::Left, &pen);
+            viewer.erase_to(at(1.1, 0.5), &pen);
+            viewer.erase_to(at(0.8, 0.5), &pen);
+            viewer.finish_eraser(cx);
+            assert_eq!(viewer.live_edits_count_for_test(), 1);
+        });
+    }
+
+    fn margin_book(viewer: &mut Viewer, count: usize, cx: &mut Context<Viewer>) {
+        let doc = viewer.document.as_mut().unwrap();
+        doc.pages = vec![
+            PageBox {
+                view_box: [0., 0., 600., 800.],
+                rotation: 0,
+                user_unit: 1.
+            };
+            count
+        ];
+        doc.pages_generation += 1;
+        viewer.zoom = Zoom::FitWidth;
+        viewer.continuous = true;
+        viewer.equalize_widths = false;
+        viewer.view_mode = layout::ViewMode::Single;
+        viewer.set_hide_margins(true, cx);
+        viewer.prepare(
+            Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(760.))),
+            1.,
+            false,
+            cx,
+        );
+    }
+
+    #[gpui::test]
+    fn hide_margins_late_result_keeps_first_line_after_jump(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            margin_book(viewer, 4, cx);
+            viewer.jump(2);
+            settle_pdf_margin_probes(viewer, |_| (0.19, 0.05, 0.81, 0.95), cx);
+            let rect = viewer.geometry.as_ref().unwrap().page_rects[1];
+            assert!((rect.width - 960.).abs() < 1.);
+            let first_line = rect.top - viewer.scroll.top + (40. - 26.) * rect.width / 400.;
+            assert!((first_line - 53.6).abs() < 1., "first ink at {first_line}");
+        });
+    }
+
+    #[gpui::test]
+    fn hide_margins_late_result_keeps_scrolled_line_at_top(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            margin_book(viewer, 4, cx);
+            viewer.jump(2);
+            viewer.scroll.top = viewer.geometry.as_ref().unwrap().page_rects[1].top + 200. * 1.6;
+            settle_pdf_margin_probes(viewer, |_| (0.19, 0.05, 0.81, 0.95), cx);
+            let rect = viewer.geometry.as_ref().unwrap().page_rects[1];
+            let line = rect.top - viewer.scroll.top + (200. - 26.) * rect.width / 400.;
+            assert!(line.abs() < 1., "line at {line}");
+        });
+    }
+
+    fn measure_first_group(viewer: &mut Viewer, cx: &mut Context<Viewer>) {
+        margin_book(viewer, 100, cx);
+        viewer.jump(1);
+        let doc = viewer.document.as_mut().unwrap();
+        let crop = margins::MarginCrop {
+            left: 1. / 6.,
+            top: 26. / 800.,
+            right: 5. / 6.,
+            bottom: 774. / 800.,
+        };
+        while let Some(page) = doc.margins.next_probe(1) {
+            doc.margins
+                .record_probe(page, margins::PageProbe::Trimmed(crop));
+        }
+        viewer.apply_pending_margins();
+        assert_eq!(viewer.display_page_box(2), Some(viewer.pages()[1]));
+        assert!((viewer.geometry.as_ref().unwrap().page_rects[0].width - 960.).abs() < 1.);
+    }
+
+    #[gpui::test]
+    fn hide_margins_relative_buttons_step_from_visible_width(cx: &mut gpui::TestAppContext) {
+        use crate::shell::{
+            catalog::Command,
+            commands::{Action, Origin},
+        };
+        for (action, expected) in [
+            (Action::Reader(Command::Zoom), 1060.),
+            (Action::ZoomOut, 860.),
+        ] {
+            tab::tests::with_reader(cx, |viewer, window, cx| {
+                measure_first_group(viewer, cx);
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(action, Origin::Keyboard, target, window, cx);
+                let width = viewer.geometry.as_ref().unwrap().page_rects[0].width;
+                assert!(
+                    (width - expected).abs() < 1.,
+                    "width {width}, expected {expected}"
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn hide_margins_relative_pinch_uses_visible_width(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            measure_first_group(viewer, cx);
+            viewer.zoom_by(1.1, point(px(500.), px(300.)), ZOOM_GRACE, cx);
+            let width = viewer.geometry.as_ref().unwrap().page_rects[0].width;
+            assert!((width - 1056.).abs() < 1., "pinched width {width}");
+        });
+    }
+
+    #[gpui::test]
+    fn hide_margins_relative_zoom_out_shrinks_a_wide_cover(cx: &mut gpui::TestAppContext) {
+        use crate::shell::commands::{Action, Origin};
+        tab::tests::with_reader(cx, |viewer, window, cx| {
+            margin_book(viewer, 4, cx);
+            viewer.jump(1);
+            settle_pdf_margin_probes(
+                viewer,
+                |page| {
+                    if page == 1 {
+                        (0., 0., 1., 1.)
+                    } else {
+                        (0.19, 0.05, 0.81, 0.95)
+                    }
+                },
+                cx,
+            );
+            assert!((viewer.geometry.as_ref().unwrap().page_rects[0].width - 960.).abs() < 1.);
+            let target = viewer.document.as_ref().map(|doc| doc.id);
+            viewer.dispatch(Action::ZoomOut, Origin::Keyboard, target, window, cx);
+            let width = viewer.geometry.as_ref().unwrap().page_rects[0].width;
+            assert!((width - 810.).abs() < 1., "cover width {width}");
+        });
+    }
+
+    #[gpui::test]
+    fn hide_margins_relative_area_fills_the_view(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            measure_first_group(viewer, cx);
+            assert!(viewer.zoom_to_area(point(px(250.), px(150.)), point(px(750.), px(450.))));
+            let width = viewer.geometry.as_ref().unwrap().page_rects[0].width;
+            assert!((width - 1920.).abs() < 1., "area width {width}");
+        });
     }
 }

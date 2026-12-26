@@ -2,7 +2,7 @@
 //! painted by `selection::layer`, as in a PDF.
 use crate::{
     engine::{DjvuCounters, DjvuDocument, DjvuPageSize, DjvuTile, Error},
-    layout::PageBox,
+    layout::{PageBox, page_transform},
     session::DjvuTileRequest,
     tiles::TileKey,
 };
@@ -104,9 +104,14 @@ impl Djvu {
     }
 
     pub fn accept(&mut self, pending: Option<&TileKey>, tile: &DjvuTile) -> Result<(), Error> {
-        if tile.counters.epoch != self.counters.epoch
-            || pending.is_none_or(|key| key.rect != tile.rect)
-        {
+        let rect_matches = pending.is_some_and(|key| {
+            if key.crop == 0 {
+                key.rect == tile.rect
+            } else {
+                key.rect[2] == tile.rect[2] && key.rect[3] == tile.rect[3]
+            }
+        });
+        if tile.counters.epoch != self.counters.epoch || !rect_matches {
             return Err(Error::new("protocol", "unexpected DjVu tile or session"));
         }
         self.counters = tile.counters;
@@ -122,6 +127,48 @@ pub fn request(key: &TileKey, generation: u64) -> DjvuTileRequest {
         height: key.raster.1,
         rotation: key.rotation,
         rect: key.rect,
+    }
+}
+
+/// Builds a DjVu tile request for `key`. When reading margins are hidden
+/// (`key.crop != 0`), maps the cropped tile rectangle into the full page's
+/// raster coordinates so the engine renders the exact sub-region without
+/// changing the file or protocol.
+pub fn request_for_page(
+    key: &TileKey,
+    full_page: PageBox,
+    display_page: PageBox,
+    generation: u64,
+) -> DjvuTileRequest {
+    if key.crop == 0 || full_page.view_box == display_page.view_box {
+        return request(key, generation);
+    }
+    let scale = f64::from_bits(key.scale);
+    let (full_mat, full_w_f, full_h_f) =
+        page_transform(full_page.view_box, full_page.user_unit, scale, key.rotation);
+    let (disp_mat, _, _) = page_transform(
+        display_page.view_box,
+        display_page.user_unit,
+        scale,
+        key.rotation,
+    );
+    let dx = (full_mat[4] - disp_mat[4]).round().max(0.0) as u32;
+    let dy = (full_mat[5] - disp_mat[5]).round().max(0.0) as u32;
+    let full_w = (full_w_f.round().max(1.0) as u32).max(key.rect[2]);
+    let full_h = (full_h_f.round().max(1.0) as u32).max(key.rect[3]);
+    let x = dx
+        .saturating_add(key.rect[0])
+        .min(full_w.saturating_sub(key.rect[2]));
+    let y = dy
+        .saturating_add(key.rect[1])
+        .min(full_h.saturating_sub(key.rect[3]));
+    DjvuTileRequest {
+        generation,
+        page: key.page,
+        width: full_w,
+        height: full_h,
+        rotation: key.rotation,
+        rect: [x, y, key.rect[2], key.rect[3]],
     }
 }
 
@@ -176,6 +223,7 @@ mod tests {
             document,
             revision: "revision".into(),
             appearance: 0,
+            crop: 0,
             page: 3,
             rotation: 90,
             scale: (2.1_f64 * 1.25).to_bits(),
@@ -274,5 +322,55 @@ mod tests {
             .map(bordered)
             .sum();
         assert_eq!(ledger.peak(), (page + 514 * 514 * 4, page));
+    }
+
+    #[test]
+    fn cropped_djvu_request_shifts_rect_across_rotations() {
+        let (mut view, pages) = book();
+        let full = pages[0]; // 612 x 792 at 72 dpi (user_unit = 1.0)
+        // Crop off left=60, bottom=80, right=40, top=100 in PDF coords.
+        let display = PageBox {
+            view_box: [60.0, 80.0, 572.0, 692.0],
+            ..full
+        };
+        let scale = 2.0_f64;
+        // Expected (full_w, full_h, dx, dy) at scale = 2.0 for each rotation.
+        let cases = [
+            (0u16, 1224u32, 1584u32, 120u32, 200u32),
+            (90, 1584, 1224, 160, 120),
+            (180, 1224, 1584, 80, 160),
+            (270, 1584, 1224, 200, 80),
+        ];
+        for (rotation, exp_w, exp_h, exp_dx, exp_dy) in cases {
+            let mut k = key(1, [10, 20, 100, 120]);
+            k.page = 1;
+            k.crop = 0x1234;
+            k.rotation = rotation;
+            k.scale = scale.to_bits();
+            let req = request_for_page(&k, full, display, 9);
+            assert_eq!((req.width, req.height), (exp_w, exp_h), "rot={rotation}");
+            assert_eq!(
+                req.rect,
+                [exp_dx + 10, exp_dy + 20, 100, 120],
+                "rot={rotation}"
+            );
+            let mut tile = DjvuTile {
+                generation: 9,
+                rect: req.rect,
+                present: true,
+                counters: DjvuCounters {
+                    epoch: 2,
+                    ..Default::default()
+                },
+                pixels: vec![255; (100 * 120 * 4) as usize],
+            };
+            view.accept(Some(&k), &tile)
+                .expect("cropped DjVu tile with matching dimensions is accepted");
+            tile.rect[2] = 99;
+            assert!(
+                view.accept(Some(&k), &tile).is_err(),
+                "mismatched cropped tile width must be rejected"
+            );
+        }
     }
 }

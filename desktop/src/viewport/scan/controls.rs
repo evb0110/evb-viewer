@@ -5899,6 +5899,7 @@ mod tests {
                     document: 99,
                     revision: Arc::from("rev-old"),
                     appearance: 0,
+                    crop: 0,
                     page: 1,
                     rotation: 0,
                     scale: 1.0_f64.to_bits(),

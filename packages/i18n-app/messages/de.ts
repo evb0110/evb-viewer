@@ -1034,6 +1034,8 @@ export default {
         fitWidth: 'An Breite anpassen',
         fitHeight: 'An Höhe anpassen',
         equalizePageWidths: 'Seitenbreiten angleichen',
+        marginDetectionFailed: 'Ränder nicht erkannt. Die ganze Seite wird angezeigt.',
+        hideMargins: 'Ränder ausblenden',
         zoomToArea: 'Auf Bereich zoomen',
         zoomToAreaHint: 'Ziehen Sie über den Bereich, um ihn zu vergrößern. Esc bricht ab.',
         zoomToAreaTip: 'Ziehen Sie über einen Bereich, damit er die Ansicht ausfüllt. {modifier}-Ziehen auf der Seite geht jederzeit.',

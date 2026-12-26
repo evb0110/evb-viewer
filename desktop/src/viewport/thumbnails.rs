@@ -829,7 +829,7 @@ impl Viewer {
         let single_tile = pixel_w.max(pixel_h).max(self.options.tile);
         tiles::grid(pixel_w, pixel_h, full, single_tile)
             .first()
-            .and_then(|rect| self.key(&placed, *rect))
+            .and_then(|rect| self.full_page_key(&placed, *rect))
     }
 
     /// Lays out the virtualized rail in `bounds` with tier-derived virtual and

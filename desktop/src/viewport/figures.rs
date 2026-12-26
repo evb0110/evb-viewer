@@ -510,7 +510,10 @@ impl Viewer {
             .text
             .pdf_point_on(sketch.page_index as usize + 1, position)
         {
-            let [x, y] = marker_point(page, pdf);
+            let [x, y] = marker_point(
+                page,
+                doc.clamp_to_display(sketch.page_index as usize + 1, pdf),
+            );
             sketch.end = [x.clamp(0., 1.), y.clamp(0., 1.)];
         }
         true
@@ -736,6 +739,7 @@ impl Viewer {
         if let Some(document) = &mut self.document {
             document.set_edits(edits);
         }
+        self.refresh_margin_display();
         self.clear_picture(cx);
         self.record(json!({"event":"image-added","page":page,"bytes":bytes}));
         true
