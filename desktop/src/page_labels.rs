@@ -399,6 +399,12 @@ impl PageLabels {
         !self.segments.is_empty()
     }
 
+    /// Cheap identity check for caches keyed on a document's printed labels.
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.segments, &other.segments)
+            || (self.segments.is_empty() && other.segments.is_empty())
+    }
+
     pub(crate) fn widest_label(&self) -> usize {
         self.widest_label
     }

@@ -1357,14 +1357,7 @@ where
         const HIDDEN: i64 = 2;
         const NO_VIEW: i64 = 32;
         let document = self.document;
-        let Some(annotations) = page
-            .get(b"Annots")
-            .ok()
-            .and_then(|object| document.resolved(object).ok())
-            .and_then(|object| object.as_array().ok())
-        else {
-            return Ok(());
-        };
+        let annotations = crate::page_annotation_array(document, page)?;
         if annotations.len() > MAX_ANNOTATIONS_PER_PAGE {
             self.inventory.mark_incomplete("annotation limit exceeded");
         }
@@ -1613,14 +1606,8 @@ fn page_raster_inventory(
     )
 }
 
-fn page_has_annotations(document: &Document, page_id: ObjectId) -> bool {
-    document
-        .get_dictionary(page_id)
-        .ok()
-        .and_then(|page| page.get(b"Annots").ok())
-        .and_then(|annotations| document.resolved(annotations).ok())
-        .and_then(|annotations| annotations.as_array().ok())
-        .is_some_and(|annotations| !annotations.is_empty())
+fn page_has_annotations(document: &Document, page_id: ObjectId) -> Result<bool> {
+    Ok(!crate::page_annotation_array(document, document.get_dictionary(page_id)?)?.is_empty())
 }
 
 #[derive(Serialize)]
@@ -1689,7 +1676,7 @@ pub(crate) fn inspect_scan_cleanup_pdf_bytes(data: &[u8], page_numbers: &[u32]) 
             raster_uses: inventory.uses,
             raster_inventory_complete: inventory.complete,
             raster_inventory_incomplete_reason: inventory.incomplete_reason,
-            has_annotations: page_has_annotations(&document, page_id),
+            has_annotations: page_has_annotations(&document, page_id)?,
             has_visible_text_outside_images: inventory.has_visible_text_outside_images,
         })
     };
@@ -1762,7 +1749,7 @@ pub(crate) fn inspect_scan_cleanup_pdf_session<S: ByteSource>(
             raster_uses: inventory.uses,
             raster_inventory_complete: inventory.complete,
             raster_inventory_incomplete_reason: inventory.incomplete_reason,
-            has_annotations: page_has_annotations(document, page_id),
+            has_annotations: page_has_annotations(document, page_id)?,
             has_visible_text_outside_images: inventory.has_visible_text_outside_images,
         });
     }
@@ -2429,7 +2416,7 @@ pub(crate) fn render_scan_cleanup_raster(
     if (request.include_annotations
         || request.native_samples_only
         || request.render_box == ScanRasterBox::Viewport)
-        && page_has_annotations(document, page_id)
+        && page_has_annotations(document, page_id)?
     {
         return Ok(ScanRaster::Unsupported("page has annotations to draw"));
     }
@@ -2506,7 +2493,7 @@ pub(crate) fn render_scan_cleanup_raster_session<S: ByteSource>(
     if (request.include_annotations
         || request.native_samples_only
         || request.render_box == ScanRasterBox::Viewport)
-        && page_has_annotations(document, page_id)
+        && page_has_annotations(document, page_id)?
     {
         return Ok(RenderScanCleanupRasterFileReport::Unsupported {
             unsupported: "page has annotations to draw",
@@ -5583,7 +5570,7 @@ mod tests {
         let inventory = page_raster_inventory(&document, page_id, 1 << 20).unwrap();
 
         assert!(inventory.complete);
-        assert!(!page_has_annotations(&document, page_id));
+        assert!(!page_has_annotations(&document, page_id).unwrap());
         let summary = |u: &RasterUse| {
             (
                 u.kind,
@@ -6077,7 +6064,7 @@ mod tests {
 
         assert!(!inventory.complete);
         assert!(inventory.uses.is_empty());
-        assert!(page_has_annotations(&document, page_id));
+        assert!(page_has_annotations(&document, page_id).unwrap());
     }
 
     /// Every measured pdftoppm vector, from its PDF through the page's paint
@@ -6123,6 +6110,108 @@ mod tests {
             render_scan_cleanup_raster(&document, request()),
             Ok(ScanRaster::Unsupported("page uses optional content"))
         ));
+    }
+
+    #[test]
+    fn lossless_scan_keeps_the_original_view_unless_the_crop_changed() {
+        use crate::pdf_source::SourcePdfPageOpsExt as _;
+
+        let input = include_bytes!("../tests/fixtures/scan-raster-written-real/input.pdf");
+        let scan = ScanSource::open(input).unwrap();
+        let outline = scan.outline().unwrap();
+        let height = outline[0]["heightPoints"].as_f64().unwrap();
+        let plan = serde_json::json!({"pages": [{
+            "sourcePageIndex": 0, "rotationQuarterTurns": 0, "wholePage": true,
+            "outputs": [{"cropRect": {"x": 0, "y": 0, "width": 576, "height": height}}],
+        }]});
+        let saved_view = |bytes: &[u8]| {
+            let pdf = crate::SourcePdf::open_plaintext(bytes, bytes.len() as u64).unwrap();
+            let page = pdf.document.get_pages()[&1];
+            let view = resolve_page_view(&pdf, page).unwrap();
+            (
+                [view.x1, view.y1, view.x2, view.y2],
+                crate::resolve_page_rotation(&pdf, page).unwrap(),
+            )
+        };
+        let split = |request: &serde_json::Value| {
+            let (saved, _) = scan.split(&serde_json::to_vec(request).unwrap()).unwrap();
+            saved_view(&saved)
+        };
+
+        // The inspection stores f32 boxes. At 150 dpi, rounding this page's
+        // height to that value moves five rows of pixels in Poppler.
+        let exact = [0., 0., 576., 418.08];
+        let inspected = [0., 0., 576., height];
+        assert_ne!(exact, inspected);
+        assert_eq!(split(&plan), (exact, 0));
+        let mut rotated = plan.clone();
+        rotated["pages"][0]["rotationQuarterTurns"] = 1.into();
+        assert_eq!(split(&rotated), (exact, 90));
+        let mut cropped = plan.clone();
+        cropped["pages"][0]["outputs"][0]["cropRect"]["height"] = 418.into();
+        assert_eq!(split(&cropped), ([0., 0., 576., 418.], 0));
+        let mut shifted = plan.clone();
+        shifted["pages"][0]["outputs"][0]["cropRect"]["x"] = 1.into();
+        assert_eq!(split(&shifted), ([1., 0., 577., height], 0));
+
+        // A single automatic offcut can lack a deliberate kept region.
+        let mut offcut = plan.clone();
+        offcut["pages"][0]["wholePage"] = false.into();
+        assert_eq!(split(&offcut), (inspected, 0));
+        let mut clipped = plan.clone();
+        clipped["pages"][0]["outputs"][0]["sourceClipRect"] =
+            serde_json::json!({"x":0,"y":0,"width":500,"height":400});
+        assert_eq!(split(&clipped), (inspected, 0));
+        let mut moved = plan.clone();
+        moved["pages"][0]["outputs"][0]["contentTransform"] =
+            serde_json::json!({"scale":1,"translateX":1,"translateY":0});
+        assert_eq!(split(&moved), (inspected, 0));
+
+        // Direct split always treats the stated coordinates as explicit.
+        let bytes = serde_json::to_vec(&plan).unwrap();
+        let direct = crate::split_pages::split_pages_bytes(input, &bytes).unwrap();
+        assert_eq!(saved_view(&direct.data), (inspected, 0));
+
+        // Exercise the large-file writer with a small append base.
+        let mut source =
+            crate::SourcePdf::open_append_base(input.as_slice(), input.len() as u64).unwrap();
+        let mut append = source.take_append_base().unwrap();
+        let mut request = crate::split_pages::parse_split_pages(&bytes).unwrap();
+        request.from_scan_inspection = true;
+        crate::split_pages::split_pages_incremental(&mut append, Some(&source), &request).unwrap();
+        let mut revised = input.to_vec();
+        revised.extend(crate::build_incremental_revision(&mut append).unwrap());
+        assert_eq!(saved_view(&revised), (exact, 0));
+    }
+
+    #[test]
+    fn scan_restores_all_four_inherited_fractional_edges() {
+        let (mut doc, page) = create_test_document();
+        let parent = doc
+            .get_dictionary(page)
+            .unwrap()
+            .get(b"Parent")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let edges = [12.34, 23.45, 588.34, 441.53];
+        doc.get_dictionary_mut(parent).unwrap().set(
+            "MediaBox",
+            Object::Array(edges.map(|x| Object::Real(x as f32)).to_vec()),
+        );
+        let mut input = Vec::new();
+        doc.save_to(&mut input).unwrap();
+        let scan = ScanSource::open(&input).unwrap();
+        let [x, y, right, top] = edges.map(|x| f64::from(x as f32));
+        let plan = serde_json::json!({"pages":[{
+            "sourcePageIndex":0, "rotationQuarterTurns":0, "wholePage":true,
+            "outputs":[{"cropRect":{"x":x,"y":y,"width":right-x,"height":top-y}}]
+        }]});
+        let (saved, _) = scan.split(&serde_json::to_vec(&plan).unwrap()).unwrap();
+        let pdf = crate::SourcePdf::open_plaintext(saved.as_slice(), saved.len() as u64).unwrap();
+        let page = pdf.document.get_pages()[&1];
+        let view = resolve_page_view(&pdf, page).unwrap();
+        assert_eq!([view.x1, view.y1, view.x2, view.y2], edges);
     }
 
     #[test]
@@ -9880,10 +9969,12 @@ impl<'a> ScanSource<'a> {
     pub fn split(&self, plan: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
         let mut full = vec![];
         let mut append = vec![];
+        let mut instructions = crate::split_pages::parse_split_pages(plan)?;
+        instructions.from_scan_inspection = true;
         let (_, report) = crate::split_pages::split_pages_to_sink(
             self.data,
             self.len,
-            plan,
+            &instructions,
             &mut full,
             |revision| {
                 self.data.copy_range(0, self.len, &mut append)?;

@@ -117,8 +117,9 @@ pub(crate) struct SplitOutputPage {
     pub(crate) facing_clip: Option<PdfRect>,
     /// Zero-based index of this output within its source page's outputs.
     pub(crate) source_output_index: usize,
-    /// The outputs of the source page leave no part of it out but crop margins.
-    pub(crate) whole_page: bool,
+    /// The part of the source page that was kept on purpose, with the matrix that
+    /// maps source space onto it.
+    pub(crate) kept_region: Option<([f64; 6], PdfRect)>,
     pub(crate) transform: Option<SplitContentTransform>,
 }
 
@@ -161,8 +162,27 @@ pub(crate) fn build_split_output(
                     .transpose()
             })
             .collect::<Result<Vec<_>>>()?;
+        let kept_region = instruction
+            .kept_region
+            .map(|region| region.validated("split-pages keptRegion"))
+            .transpose()?;
         for (index, output_instruction) in instruction.outputs.iter().enumerate() {
-            let crop = validate_crop_rect(output_instruction.crop_rect)?;
+            let mut crop = validate_crop_rect(output_instruction.crop_rect)?;
+            // An untouched scan leaf repeats the inspection's f32 page box.
+            // Only an exact match of all four edges is the original view.
+            if instructions.from_scan_inspection
+                && instruction.whole_page
+                && instruction.outputs.len() == 1
+                && output_instruction.content_transform.is_none()
+                && clips[index].is_none()
+            {
+                let inspected = resolve_page_view(source, source_page_id)?;
+                if [crop.x1, crop.y1, crop.x2, crop.y2]
+                    == [inspected.x1, inspected.y1, inspected.x2, inspected.y2]
+                {
+                    crop = resolve_page_view(&source_view, source_page_id)?;
+                }
+            }
             let mut page = materialized_page_dictionary(&source_view, source_page_id)?;
             let page_id = target.new_object_id();
             page_origins.insert(page_id, source_page_id);
@@ -203,7 +223,7 @@ pub(crate) fn build_split_output(
                 source_clip: clips[index],
                 facing_clip: clips.get(1 - index).copied().flatten(),
                 source_output_index: index,
-                whole_page: instruction.whole_page || instruction.outputs.len() == 2,
+                kept_region,
                 transform: output_instruction.content_transform,
             });
         }
@@ -380,7 +400,7 @@ pub(crate) fn allocate_split_annotations(
     let mut listed_by_page: HashMap<ObjectId, (HashSet<ObjectId>, PdfRect, i64)> = HashMap::new();
     for index in 0..pages.len() {
         let output = &pages[index];
-        let entries = source_annotation_entries(source, output.source_id);
+        let entries = source_annotation_entries(source, output.source_id)?;
         let mut kept = Vec::with_capacity(entries.len());
         let page_context = if entries.is_empty() {
             None

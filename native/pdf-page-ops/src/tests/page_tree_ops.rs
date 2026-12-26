@@ -1907,7 +1907,7 @@ fn page_structure_output_verification_catches_writer_faults() {
     document.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
     document.save_to(&mut input).unwrap();
     let sources = [SourcePdf::open(input.as_slice(), input.len() as u64).unwrap()];
-    let subset = edit_page_structure(PageStructureEdit::Extract(&[1]), &sources).unwrap();
+    let subset = edit_page_structure(PageStructureEdit::extract(&[1]), &sources).unwrap();
     let verify = |bytes: &[u8]| subset.verify(&sources, &bytes, bytes.len() as u64);
     let good = subset.write(&sources, Vec::new()).unwrap();
     verify(&good).unwrap();
@@ -2019,7 +2019,6 @@ fn page_edits_of_a_packed_file_stay_packed() {
         "pages": (0..200).map(|index| serde_json::json!({
             "sourcePageIndex": index,
             "rotationQuarterTurns": 0,
-            "wholePage": true,
             "outputs": [{ "cropRect": { "x": 0, "y": 0, "width": 612, "height": 792 } }],
         })).collect::<Vec<_>>(),
     });
@@ -2068,7 +2067,7 @@ fn page_edits_of_a_classic_file_keep_its_table() {
 fn packed_page_edit_verification_catches_writer_faults() {
     let input = packed_document(3);
     let sources = [SourcePdf::open(input.as_slice(), input.len() as u64).unwrap()];
-    let subset = edit_page_structure(PageStructureEdit::Extract(&[1, 3]), &sources).unwrap();
+    let subset = edit_page_structure(PageStructureEdit::extract(&[1, 3]), &sources).unwrap();
     let verify = |bytes: &[u8]| subset.verify(&sources, &bytes, bytes.len() as u64);
     let good = subset.write(&sources, Vec::new()).unwrap();
     verify(&good).unwrap();
@@ -2970,6 +2969,68 @@ const SPAN_PAGE_OBJECTS: [(u32, &str); 3] = [
     ),
 ];
 
+#[test]
+fn repair_never_blanks_a_page_by_reverting_an_indexed_content_stream() {
+    use crate::structure::{execute, Operation};
+
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut objects = SPAN_PAGE_OBJECTS
+        .iter()
+        .map(|(n, body)| (*n, body.to_string()))
+        .collect::<Vec<_>>();
+    objects.extend([
+        (
+            4,
+            "<< /Length 15 >>\nstream\n0 0 50 50 re f\n\nendstream".into(),
+        ),
+        (9, "<< /Extra true >>".into()),
+    ]);
+    let offsets = write_objects(&mut pdf, &objects);
+    let entries = offsets
+        .iter()
+        .map(|(n, at)| (*n, *at, true))
+        .collect::<Vec<_>>();
+    let first = write_classic_xref(&mut pdf, &entries, None);
+    let blank = write_objects(
+        &mut pdf,
+        &[(4, "<< /Length 3 >>\nstream\nq Q\nendstream".into())],
+    );
+    let second = write_classic_xref(&mut pdf, &[(4, blank[0].1, true)], Some(first));
+
+    // The last revision restores the painted page by selecting the earlier
+    // stream. Only the unrelated object 9 has a broken entry.
+    let paint = entries[3];
+    let wrong = (9, entries[0].1, true);
+    let mut healthy = pdf.clone();
+    write_classic_xref(&mut healthy, &[paint], Some(second));
+    let mut output = Vec::new();
+    execute(&Operation::ConformanceRepair, &[&healthy], &mut output).unwrap();
+    let copy = Document::load_mem(&output).unwrap();
+    assert_eq!(page_content_strings(&copy)[0].trim(), "0 0 50 50 re f");
+
+    let mut damaged = pdf.clone();
+    write_classic_xref(&mut damaged, &[paint, wrong], Some(second));
+    let note = read_native_mutations_bytes(
+        br#"{"notes":[{"pageIndex":0,"stableKey":"note","text":"Keep",
+             "markerRect":{"left":0.15,"top":0.25,"width":0.05,"height":0.05}}]}"#,
+    )
+    .unwrap();
+    let edited = append_native_mutations_to_bytes(&damaged, &note, "D:20261226000000Z").unwrap();
+    let mut output = Vec::new();
+    for input in [&damaged, &edited.data] {
+        let error = execute(&Operation::ConformanceRepair, &[input], &mut output).unwrap_err();
+        assert_eq!(refusal_code(error), NativeErrorCode::CorruptXref);
+        assert!(output.is_empty());
+    }
+
+    // An unrelated bad entry alone must not stop a repair that agrees with
+    // the selected revision.
+    write_classic_xref(&mut pdf, &[wrong], Some(second));
+    execute(&Operation::ConformanceRepair, &[&pdf], &mut output).unwrap();
+    let copy = Document::load_mem(&output).unwrap();
+    assert_eq!(page_content_strings(&copy)[0].trim(), "q Q");
+}
+
 /// Revision 1 holds stream 4, whose /Length (object 6) runs through stream
 /// 5's endstream, and private stream 5; revision 2 replaces or frees 5.
 fn superseded_span_pdf(free: bool) -> Vec<u8> {
@@ -3016,7 +3077,7 @@ fn a_stream_ends_before_an_object_a_later_revision_superseded_or_freed() {
             3,
             "free {free}"
         );
-        let subset = edit_page_structure(PageStructureEdit::Extract(&[1]), &sources).unwrap();
+        let subset = edit_page_structure(PageStructureEdit::extract(&[1]), &sources).unwrap();
         let output = subset.write(&sources, Vec::new()).unwrap();
         subset.verify(&sources, &output.as_slice(), output.len() as u64).unwrap();
         assert!(find_bytes(&output, b"older private stream").is_none(), "free {free}");
@@ -4080,11 +4141,11 @@ fn page_structure_edits_preserve_and_mint_trailer_ids_across_operations() {
 
     // Extract (subset and all-pages): derivative -> fresh equal pair; independent exports differ.
     let extract_a =
-        page_structure_bytes(PageStructureEdit::Extract(&[1, 2]), &[&primary_bytes]).unwrap();
+        page_structure_bytes(PageStructureEdit::extract(&[1, 2]), &[&primary_bytes]).unwrap();
     let extract_b =
-        page_structure_bytes(PageStructureEdit::Extract(&[1, 2]), &[&primary_bytes]).unwrap();
+        page_structure_bytes(PageStructureEdit::extract(&[1, 2]), &[&primary_bytes]).unwrap();
     let extract_all =
-        page_structure_bytes(PageStructureEdit::Extract(&[1, 2, 3]), &[&primary_bytes]).unwrap();
+        page_structure_bytes(PageStructureEdit::extract(&[1, 2, 3]), &[&primary_bytes]).unwrap();
     let (ext_a0, ext_a1) = assert_hex_trailer_id_pair(&Document::load_mem(&extract_a.data).unwrap());
     let (ext_b0, ext_b1) = assert_hex_trailer_id_pair(&Document::load_mem(&extract_b.data).unwrap());
     let (ext_all0, ext_all1) =

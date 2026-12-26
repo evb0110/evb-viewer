@@ -660,13 +660,37 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             | Sha256SourceFile => {
                 return self.read_source(operation, after_page, pages, tail, source_count)
             }
+            ExtractPages => {}
             _ if !tail.is_empty() => return Err("Unexpected PDF operation payload".into()),
             _ => {}
         }
         let edit = match operation {
             DeletePages => PageStructureEdit::Delete(pages),
             DeletePagesAndPruneBookmarks => PageStructureEdit::DeleteAndPruneBookmarks(pages),
-            ExtractPages => PageStructureEdit::Extract(pages),
+            ExtractPages => {
+                let options = if tail.is_empty() {
+                    crate::page_structure_edit::ExtractOptions::default()
+                } else {
+                    #[derive(serde::Deserialize)]
+                    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                    struct ExtractPagesPayload {
+                        #[serde(default = "default_true")]
+                        include_attachments: bool,
+                        #[serde(default = "default_true")]
+                        include_metadata: bool,
+                    }
+                    fn default_true() -> bool {
+                        true
+                    }
+                    let parsed: ExtractPagesPayload =
+                        parse_json_sidecar_bytes(tail, "extract pages options")?;
+                    crate::page_structure_edit::ExtractOptions {
+                        include_attachments: parsed.include_attachments,
+                        include_metadata: parsed.include_metadata,
+                    }
+                };
+                PageStructureEdit::Extract { pages, options }
+            }
             ReorderPages => PageStructureEdit::Reorder(pages),
             InsertPages => PageStructureEdit::Insert { after_page },
             MergePages => PageStructureEdit::Merge,
@@ -764,6 +788,17 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     }
                     if let Some(kind) = catalog_xfa_form(source) {
                         catalog["xfaForm"] = kind.into();
+                    }
+                    match catalog_extras(source) {
+                        Ok((files, metadata)) => {
+                            if files {
+                                catalog["hasAttachments"] = true.into();
+                            }
+                            if metadata {
+                                catalog["hasMetadata"] = true.into();
+                            }
+                        }
+                        Err(_) => catalog["extrasUnknown"] = true.into(),
                     }
                     catalog
                 } else {
@@ -1043,10 +1078,13 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         let len = self.source_len(0)?;
         self.sink_len.set(0);
         let mut writer = io::BufWriter::with_capacity(1 << 20, self.sink());
-        let (page_count, report) =
-            split_pages_to_sink(self.source(0), len, tail, &mut writer, |revision| {
-                self.append_to_source_file(len, revision)
-            })?;
+        let (page_count, report) = split_pages_to_sink(
+            self.source(0),
+            len,
+            &parse_split_pages(tail)?,
+            &mut writer,
+            |revision| self.append_to_source_file(len, revision),
+        )?;
         writer
             .into_inner()
             .map_err(|error| io_domain_error(error.into_error()))?;
@@ -1492,6 +1530,52 @@ struct CropMarginsPayload {
     bottom: f64,
     left: f64,
     right: f64,
+}
+
+fn catalog_extras(document: &Document) -> Result<(bool, bool)> {
+    fn value<'a>(
+        doc: &'a Document,
+        dictionary: &'a Dictionary,
+        key: &[u8],
+    ) -> Result<Option<&'a Object>> {
+        let Ok(raw) = dictionary.get(key) else {
+            return Ok(None);
+        };
+        let resolved = doc.resolved(raw)?;
+        Ok((!resolved.is_null()).then_some(resolved))
+    }
+    let catalog = document.catalog()?;
+    let portfolio = value(document, catalog, b"Collection")?
+        .map(Object::as_dict)
+        .transpose()?
+        .is_some_and(|dictionary| !dictionary.is_empty());
+    let mut files = value(document, catalog, b"AF")?
+        .map(Object::as_array)
+        .transpose()?
+        .is_some_and(|array| !array.is_empty());
+    if let Some(names) = value(document, catalog, b"Names")? {
+        if let Some(tree) = value(document, names.as_dict()?, b"EmbeddedFiles")? {
+            let tree = tree.as_dict()?;
+            files |= value(document, tree, b"Names")?
+                .map(Object::as_array)
+                .transpose()?
+                .is_some_and(|a| a.len() >= 2);
+            if !files
+                && value(document, tree, b"Kids")?
+                    .map(Object::as_array)
+                    .transpose()?
+                    .is_some_and(|a| !a.is_empty())
+            {
+                return Err("Nested attachment directory was not read".into());
+            }
+        }
+    }
+    let metadata = value(document, catalog, b"Metadata")?.is_some()
+        || value(document, &document.trailer, b"Info")?
+            .map(Object::as_dict)
+            .transpose()?
+            .is_some_and(|d| !d.is_empty());
+    Ok((files || portfolio, metadata))
 }
 
 #[derive(Debug, PartialEq, Eq)]

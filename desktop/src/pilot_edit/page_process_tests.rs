@@ -65,7 +65,7 @@ fn numbered_with_notes(path: &Path, count: usize, opening: Option<usize>, notes:
     write_pdf(path, objects);
 }
 
-fn write_pdf(path: &Path, mut objects: Vec<String>) {
+pub(crate) fn write_pdf(path: &Path, mut objects: Vec<String>) {
     // An Info dictionary every rewrite must carry over unchanged.
     objects.push("<< /Title (Numbered fixture) /Author (EVB tests) >>".into());
     let info = objects.len();
@@ -247,7 +247,7 @@ fn an_animated_png_is_placed_and_saved_as_its_first_frame() {
     let saved = PilotEdit::read_annotations(&doc.source).unwrap();
     assert_eq!(saved.len(), 1);
     let object = |key: &str| saved[0].fields["image"][key].as_u64().unwrap();
-    let pixels = crate::viewport::read_saved_picture(
+    let (pixels, partial) = crate::viewport::read_saved_picture(
         doc.source.clone(),
         engine::file_revision(&doc.source).unwrap(),
         1,
@@ -255,6 +255,7 @@ fn an_animated_png_is_placed_and_saved_as_its_first_frame() {
         8_000_000.,
     )
     .unwrap();
+    assert!(!partial);
     assert_eq!((pixels.size(0).width.0, pixels.size(0).height.0), (60, 40));
     // BGRA: red, the first frame.
     let first = pixels.as_bytes(0).unwrap();
@@ -288,7 +289,7 @@ fn a_saved_picture_reads_back_before_and_after_a_move() {
         assert_eq!(saved.len(), 1);
         left.push(saved[0].fields["rect"]["left"].as_f64().unwrap());
         let object = |key: &str| saved[0].fields["image"][key].as_u64().unwrap();
-        let pixels = crate::viewport::read_saved_picture(
+        let (pixels, partial) = crate::viewport::read_saved_picture(
             doc.source.clone(),
             revision.clone(),
             1,
@@ -296,6 +297,7 @@ fn a_saved_picture_reads_back_before_and_after_a_move() {
             8_000_000.,
         )
         .unwrap();
+        assert!(!partial);
         assert_eq!((pixels.size(0).width.0, pixels.size(0).height.0), (80, 40));
         let bytes = pixels.as_bytes(0).unwrap();
         let at = |x: usize, y: usize| &bytes[4 * (y * 80 + x)..][..4];
@@ -433,7 +435,7 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
             assert_eq!(picture.fields["image"], before[0].fields["image"], "{case}");
         }
         let object = |key: &str| picture.fields["image"][key].as_u64().unwrap();
-        let pixels = crate::viewport::read_saved_picture(
+        let (pixels, partial) = crate::viewport::read_saved_picture(
             doc.source.clone(),
             engine::file_revision(&doc.source).unwrap(),
             1,
@@ -441,6 +443,7 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
             8_000_000.,
         )
         .unwrap();
+        assert!(!partial);
         let pixels = pixels.as_bytes(0).unwrap();
         let at = |x: usize| &pixels[4 * (20 * 80 + x)..][..4];
         // BGRA.
@@ -1030,7 +1033,13 @@ fn page_one_is_index_zero_and_page_three_index_two() {
         let source = output_source(&check);
         let strings = Default::default();
         let copy = source.choose_copy(path, &strings)?;
-        let written = source.extract(pages, copy, &strings, &stop);
+        let written = source.extract(
+            pages,
+            crate::output::ExtractOptions::default(),
+            copy,
+            &strings,
+            &stop,
+        );
         written.map(|written| written.path)
     };
     fs::write(root.join("occupied.pdf"), b"not approved").unwrap();
@@ -5366,8 +5375,8 @@ fn a_save_keeps_the_earlier_text_of_a_note_too_long_for_a_draft() {
             let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
             testing::clear();
             assert_eq!(done.is_err(), is_cut, "{case}");
-            let named = done.ok().and_then(|mut done| {
-                let named = done.left_out.take();
+            let named = done.ok().map(|mut done| {
+                let named = std::mem::take(&mut done.left_out);
                 check.edits.finish_save(done).unwrap();
                 named
             });
@@ -5389,7 +5398,7 @@ fn a_save_keeps_the_earlier_text_of_a_note_too_long_for_a_draft() {
             if kept.len() != wanted || is_told() != (wanted == 1) {
                 lost.push(format!("{case}: {kept:?}, told: {}", is_told()));
             }
-            if !is_cut && named.as_ref() != kept.first() {
+            if !is_cut && named.as_ref() != Some(&kept) {
                 lost.push(format!("{case}: the Save names {named:?}"));
             }
         }
@@ -5397,30 +5406,93 @@ fn a_save_keeps_the_earlier_text_of_a_note_too_long_for_a_draft() {
     assert!(lost.is_empty(), "{lost:#?}");
 }
 
-/// The file's own annotations cannot be read, as one page lists more than the reader takes. What the reader
-/// adds is saved all the same, after every byte the file had.
-#[test]
-#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
-fn new_annotations_are_saved_into_a_file_whose_own_cannot_be_read() {
-    let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
-    let source = root.join("unreadable.pdf");
-    let list = "6 0 R ".repeat(100_001);
+fn pdf_with_third_page_notes(source: &Path, list: &str, extra: &str) {
     let sheet = |rest: &str| {
         format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >>{rest} >>")
     };
     write_pdf(
-        &source,
+        source,
         vec![
             "<< /Type /Catalog /Pages 2 0 R >>".into(),
             "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".into(),
             sheet(""),
             sheet(""),
             sheet(&format!(" /Annots [{list}]")),
-            "<< /Type /Annot /Subtype /Text /Rect [40 130 60 150] /Contents (Own) >>".into(),
+            format!(
+                "<< /Type /Annot /Subtype /Text /Rect [40 130 60 150] /Contents (Own) {extra} >>"
+            ),
         ],
     );
+}
+
+/// An oversized list skips only its page. Save must leave it intact and publish the new mark.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn new_annotations_survive_a_partial_inventory() {
+    let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
+    let source = root.join("partial-list.pdf");
+    let list = "6 0 R ".repeat(100_001);
+    pdf_with_third_page_notes(&source, &list, "");
     let original = fs::read(&source).unwrap();
-    assert!(PilotEdit::read_annotations(&source).is_err());
+    let read = || {
+        let (entities, inventory, metadata) = super::kinds::read_inventory(
+            &source,
+            3,
+            1,
+            &crate::jobs::Stop::default(),
+            super::MAX_ANNOTATION_RECORDS,
+        )
+        .unwrap();
+        assert!(!inventory.complete);
+        assert_eq!(
+            inventory.omissions,
+            [super::InventoryOmission::UnreadablePages]
+        );
+        assert_eq!(inventory.unreadable_pages, [2]);
+        assert_eq!(inventory.scanned_page_count, 2);
+        (entities, inventory, metadata)
+    };
+    let (entities, inventory, metadata) = read();
+    assert!(entities.is_empty());
+    let revision = engine::file_revision(&source).unwrap();
+    let store = PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join("partial-list");
+    let mut edits = PilotEdit::new(source.clone(), Some(Store::open(&store).unwrap()));
+    let page = PageBox {
+        view_box: [0., 0., 300., 200.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    edits
+        .import_with_pages(entities, &revision, &[page; 3])
+        .unwrap();
+    edits.import_metadata(metadata);
+    edits.set_inventory(inventory);
+    edits.highlight(0, page, &[INK_QUAD]).unwrap();
+    let id = edits.live().next().unwrap().identity.id.clone();
+    edits.save(None, &revision, &[page; 3]).unwrap();
+    assert!(!edits.dirty());
+    assert!(fs::read(&source).unwrap().starts_with(&original));
+    let (saved, _, _) = read();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].page_index, 0);
+    assert_eq!(saved[0].identity.id, id);
+}
+
+/// An annotation object over the value ceiling fails the entire read. Recovered additions
+/// can still be appended without replacing any bytes of the original.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn new_annotations_are_saved_into_a_file_whose_own_cannot_be_read() {
+    let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
+    let source = root.join("unreadable.pdf");
+    let list = "6 0 R ";
+    let extra = format!("/Vendor [{}]", "1 ".repeat(2_000_001));
+    pdf_with_third_page_notes(&source, list, &extra);
+    let original = fs::read(&source).unwrap();
+    assert_eq!(
+        PilotEdit::read_annotations(&source).unwrap_err().code,
+        "too-large"
+    );
 
     let revision = engine::file_revision(&source).unwrap();
     let store = PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join("unreadable");
@@ -5914,7 +5986,13 @@ fn an_extraction_waits_its_turn_and_a_stop_leaves_no_file() {
     let extract = || {
         let source = output_source(&check);
         let copy = source.choose_copy(chosen.clone(), &Default::default())?;
-        source.extract(vec![0], copy, &Default::default(), &Stop::default())
+        source.extract(
+            vec![0],
+            crate::output::ExtractOptions::default(),
+            copy,
+            &Default::default(),
+            &Stop::default(),
+        )
     };
     assert_eq!(extract().unwrap_err().code, "shutting-down");
     assert!(!chosen.exists());
@@ -5938,7 +6016,13 @@ fn an_extraction_that_left_another_file_behind_is_uncertain() {
         let copy = source.choose_copy(chosen, &Default::default()).unwrap();
         crate::output::pdf_copy::disturb_next_write(&folder, is_kept);
         let error = source
-            .extract(vec![0], copy, &Default::default(), &Default::default())
+            .extract(
+                vec![0],
+                crate::output::ExtractOptions::default(),
+                copy,
+                &Default::default(),
+                &Default::default(),
+            )
             .unwrap_err();
         crate::store::drill::testing::clear();
         let uncertain = engine::UserReason::PublicationUncertain;

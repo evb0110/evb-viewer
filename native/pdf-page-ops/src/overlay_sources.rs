@@ -28,21 +28,7 @@ fn validate_text_layer(instructions: TextLayerFile) -> Result<TextLayerFile> {
             return Err("overlay-text matrix must be invertible".into());
         }
         if let Some(region) = instruction.source_region {
-            crate::split_pages::validate_crop_rect(region.rect)?;
-            let determinant =
-                region.matrix[0] * region.matrix[3] - region.matrix[1] * region.matrix[2];
-            if !region
-                .matrix
-                .into_iter()
-                .all(crate::split_pages::is_instruction_number)
-                || !determinant.is_finite()
-                || determinant.abs() <= f64::EPSILON
-            {
-                return Err(
-                    "overlay-text sourceRegion matrix must be finite, in range and invertible"
-                        .into(),
-                );
-            }
+            region.validated("overlay-text sourceRegion")?;
         }
         if !output_pages.insert(instruction.output_page_index) {
             return Err("overlay-text outputPageIndex values must be unique".into());
@@ -99,6 +85,28 @@ pub(crate) struct TextLayerInstruction {
 pub(crate) struct TextLayerSourceRegion {
     pub(crate) rect: SplitCropRect,
     pub(crate) matrix: [f64; 6],
+    /// This is the only output page of its source page, and nobody chose to leave
+    /// the rest out: annotations outside the region stay with it. Text does not.
+    #[serde(default)]
+    pub(crate) sole_output: bool,
+}
+
+impl TextLayerSourceRegion {
+    pub(crate) fn validated(self, field: &str) -> Result<([f64; 6], PdfRect)> {
+        let rect = crate::split_pages::validate_crop_rect(self.rect)?;
+        let [a, b, c, d, ..] = self.matrix;
+        let determinant = a * d - b * c;
+        if !self
+            .matrix
+            .into_iter()
+            .all(crate::split_pages::is_instruction_number)
+            || !determinant.is_finite()
+            || determinant.abs() <= f64::EPSILON
+        {
+            return Err(format!("{field} matrix must be finite, in range and invertible").into());
+        }
+        Ok((self.matrix, rect))
+    }
 }
 
 pub(crate) type OverlayPage<'a> = (ObjectId, ObjectId, &'a TextLayerInstruction, PdfRect);
@@ -218,7 +226,8 @@ pub(crate) fn prepare_incremental_overlay_page(
 }
 
 fn prepare_overlay_page(base: &Document, target: &mut Document, page_id: ObjectId) -> Result<()> {
-    let parent = base.get_dictionary(page_id)?.get(b"Parent").ok().cloned();
+    let original = base.get_dictionary(page_id)?;
+    let parent = original.get(b"Parent").ok().cloned();
     let mut page = materialized_page_dictionary(base, page_id)?;
     page.set("Rotate", resolve_page_rotation(base, page_id)?);
     if let Some(parent) = parent {
@@ -234,16 +243,9 @@ fn prepare_overlay_page(base: &Document, target: &mut Document, page_id: ObjectI
     }
     page.set("Resources", Object::Dictionary(resources));
 
-    if let Ok(annotations) = page.get(b"Annots") {
-        // Null, or a reference to nothing, is a page without annotations, as for every viewer.
-        let list = base
-            .dereference(annotations)
-            .ok()
-            .and_then(|(_, list)| list.as_array().ok().cloned());
-        match list {
-            Some(list) => page.set("Annots", list),
-            None => drop(page.remove(b"Annots")),
-        }
+    if original.has(b"Annots") {
+        let list = page_annotation_array(base, original)?.to_vec();
+        page.set("Annots", list);
     }
 
     // Normalize nested /Contents arrays while the base structure is available.
@@ -1589,6 +1591,28 @@ mod tests {
             .expect("lazy host sink must be materialized");
         let loaded = Document::load_mem(&output).unwrap();
         assert_eq!(loaded.get_pages().len(), 1);
+    }
+
+    #[test]
+    fn overlay_and_scan_refuse_to_discard_a_malformed_annotation_list() {
+        let mut doc = Document::load_mem(&build_multi_page_pdf(1, false)).unwrap();
+        let page = doc.get_pages()[&1];
+        let mut target = Document::with_version("1.7");
+        let note =
+            dictionary! {"Subtype" => "Text", "Contents" => Object::string_literal("sentinel")};
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("Annots", note.clone());
+        assert!(prepare_overlay_page(&doc, &mut target, page).is_err());
+        assert!(!target.objects.contains_key(&page));
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        assert!(crate::scan_cleanup_pdf::inspect_scan_cleanup_pdf_bytes(&bytes, &[]).is_err());
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("Annots", vec![Object::Dictionary(note)]);
+        prepare_overlay_page(&doc, &mut target, page).unwrap();
+        assert_eq!(get_page_annots(&target, page).unwrap().len(), 1);
     }
 
     fn build_multi_page_pdf(page_count: usize, with_text_and_links: bool) -> Vec<u8> {

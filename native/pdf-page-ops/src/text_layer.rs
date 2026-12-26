@@ -1845,10 +1845,11 @@ pub(crate) fn append_source_annotations<F: Fn(&Object) -> Result<Option<Object>>
     instruction: &TextLayerInstruction,
     nav: (&[OverlayPage<'_>], &F),
 ) -> Result<()> {
-    let annotations = crate::split_navigation::source_annotation_entries(source, source_page_id);
+    let annotations = crate::split_navigation::source_annotation_entries(source, source_page_id)?;
     let view = resolve_page_view(target, target_page_id)?;
     let output_view = instruction.filter_to_output_page.then_some(view);
     let filter = match (instruction.source_region, output_view) {
+        (Some(region), Some(_)) if region.sole_output => None,
         (Some(region), Some(_)) => Some((region.matrix, validate_crop_rect(region.rect)?)),
         (_, view) => view.map(|view| (instruction.matrix, view)),
     };
@@ -1867,13 +1868,15 @@ pub(crate) fn append_source_annotations<F: Fn(&Object) -> Result<Option<Object>>
     };
     let mut copied = HashMap::from([(source_page_id, target_page_id)]);
     let mut output =
-        page_annotation_array(target, target.get_dictionary(target_page_id)?).unwrap_or_default();
+        page_annotation_array(target, target.get_dictionary(target_page_id)?)?.to_vec();
     let listed = if annotations.is_empty() {
         HashSet::new()
     } else {
         crate::annotation_threads::page_listed_annotation_ids(source, source_page_id)?
     };
     for (slot, annotation) in annotations.iter().enumerate() {
+        // The list itself must be readable. A dangling or non-dictionary slot
+        // contains no annotation to copy. Keep the original indices for replies.
         let Some(original) = resolved_dictionary(source, annotation) else {
             continue;
         };

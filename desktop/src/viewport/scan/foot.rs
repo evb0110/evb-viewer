@@ -16,7 +16,7 @@ use crate::{
         status::{Message as _, Voice},
         theme::{KeyboardControl as _, Theme},
     },
-    ui::{self, TooltipExt as _, tokens},
+    ui::{self, ControlStates as _, TooltipExt as _, tokens},
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, Hsla, Modifiers, MouseButton, Role,
@@ -63,7 +63,7 @@ enum State {
         serial: u64,
         filled: f32,
         step: &'static str,
-        counts: Option<(u32, u32)>,
+        counts: Option<String>,
         left: Option<u64>,
         stopping: bool,
     },
@@ -92,24 +92,35 @@ impl Viewer {
         self.scan_narrow() || self.scan.settings_width < COLUMN_MIN * scale
     }
 
-    fn scan_foot_state(&self, cx: &App) -> State {
+    fn scan_foot_state(&self, strings: &Strings, cx: &App) -> State {
         let Some(shared) = self.shared() else {
             return State::Idle;
         };
         let document = shared.read(cx);
         let scan = &document.scan;
+        let pages = |(done, total): (u32, u32)| {
+            fill(
+                strings.text("scanCleanup.runCount"),
+                &[
+                    ("completed", strings.format_uint(done.into())),
+                    ("total", strings.format_uint(total.into())),
+                ],
+            )
+        };
         if let Some(run) = &scan.run {
             let (step, counts) = if run.stop.stopped() {
                 ("scanCleanup.detectAll.canceling", None)
             } else if !run.converts() {
-                (
-                    "scanCleanup.activity.detail.normalizing",
-                    Some((run.done, run.total)),
-                )
+                let counts = if run.copying() {
+                    strings.format_percent(run.done.into())
+                } else {
+                    pages((run.done, run.total))
+                };
+                ("scanCleanup.activity.detail.normalizing", Some(counts))
             } else if run.done < run.total {
                 (
                     "scanCleanup.activity.detail.rendering",
-                    Some((run.done, run.total)),
+                    Some(pages((run.done, run.total))),
                 )
             } else {
                 ("scanCleanup.activity.detail.assembling", None)
@@ -135,7 +146,7 @@ impl Viewer {
                 serial: run.serial,
                 filled: scan.run_filled(),
                 step: "scanCleanup.start.step",
-                counts: checking,
+                counts: checking.map(pages),
                 left: scan
                     .detecting
                     .as_ref()
@@ -207,7 +218,7 @@ impl Viewer {
         let s = |v: f32| px(v * scale);
         let below = self.scan_foot_below(cx);
         let scope = self.scan_scope(cx);
-        let state = self.scan_foot_state(cx);
+        let state = self.scan_foot_state(&strings, cx);
         let loading = self.scan_loading(cx);
         let label = SharedString::from(scope.label(&strings));
         let line = s(tokens::TEXT_SIZE_KICKER * tokens::LINE_HEIGHT_BODY).ceil();
@@ -444,16 +455,7 @@ impl Viewer {
                 stopping,
                 ..
             } => {
-                let counts = counts.map(|(done, total)| {
-                    let counts = fill(
-                        strings.text("scanCleanup.runCount"),
-                        &[
-                            ("completed", strings.format_uint(done.into())),
-                            ("total", strings.format_uint(total.into())),
-                        ],
-                    );
-                    eta::with_time(counts, left, &strings)
-                });
+                let counts = counts.map(|counts| eta::with_time(counts, left, &strings));
                 let counts = counts.or_else(|| left.map(|left| eta::phrase(left, &strings)));
                 let cancel = strings.text("scanCleanup.cancel").to_owned();
                 lines.child(
@@ -498,9 +500,8 @@ impl Viewer {
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.strong)
                                 .when(!stopping, |el| {
-                                    let hover = theme.hover;
                                     el.keyboard_control(*theme)
-                                        .hover(move |style| style.bg(hover))
+                                        .control_states(theme.bar, false)
                                         .on_mouse_down(MouseButton::Left, |_, window, _| {
                                             window.prevent_default()
                                         })

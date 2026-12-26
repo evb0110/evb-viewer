@@ -1,7 +1,8 @@
 use super::*;
 use lopdf::dictionary;
 
-fn validate_split_pages(instructions: SplitPagesFile) -> Result<SplitPagesFile> {
+pub(crate) fn parse_split_pages(bytes: &[u8]) -> Result<SplitPagesFile> {
+    let instructions: SplitPagesFile = parse_json_sidecar_bytes(bytes, "split-pages instructions")?;
     if instructions.pages.is_empty() {
         return Err("split-pages requires at least one source-page instruction".into());
     }
@@ -270,13 +271,50 @@ fn transform_annotation_geometry_inner(
 /// points at one. qpdf writes the indirect form, and reading only the direct
 /// one leaves every coordinate array on such a page unscaled — the annotations
 /// stay where the untransformed content used to be.
-pub(crate) fn page_annotation_array(document: &Document, page: &Dictionary) -> Option<Vec<Object>> {
-    let annotations = page.get(b"Annots").ok()?;
-    // lopdf's dereference is bounded, so a reference that points at itself
-    // answers an error rather than looping; a page whose list cannot be read is
-    // left exactly as it is.
-    let (_, resolved) = document.dereference(annotations).ok()?;
-    resolved.as_array().ok().cloned()
+pub(crate) fn page_annotation_array<'a>(
+    document: &'a impl PdfObjectSource,
+    page: &'a Dictionary,
+) -> Result<&'a [Object]> {
+    Ok(read_optional_page_annots(document, page)?.map_or(&[][..], |(_, items)| items))
+}
+
+/// Shared optional `/Annots` reader for print materialization, flattening, and
+/// Auto font discovery. Only missing keys and null are empty. Wrong types, cycles,
+/// depth limits, and real read/I/O errors propagate.
+pub(crate) fn read_optional_page_annots<'a>(
+    document: &'a impl PdfObjectSource,
+    page: &'a Dictionary,
+) -> Result<Option<(Option<ObjectId>, &'a [Object])>> {
+    read_optional_page_annots_with(page, |id| document.object(id))
+}
+
+pub(crate) fn read_optional_page_annots_with<'a, F>(
+    page: &'a Dictionary,
+    mut resolve_object: F,
+) -> Result<Option<(Option<ObjectId>, &'a [Object])>>
+where
+    F: FnMut(ObjectId) -> Result<&'a Object>,
+{
+    let Ok(mut current) = page.get(b"Annots") else {
+        return Ok(None);
+    };
+    let mut array_id = None;
+    let mut seen = HashSet::new();
+    for _ in 0..=PDF_REFERENCE_LIMIT {
+        match current {
+            Object::Null => return Ok(None),
+            Object::Array(items) => return Ok(Some((array_id, items.as_slice()))),
+            Object::Reference(id) => {
+                if !seen.insert(*id) {
+                    return Err("PDF page /Annots reference contains a cycle".into());
+                }
+                array_id = Some(*id);
+                current = resolve_object(*id)?;
+            }
+            _ => return Err("PDF page /Annots must be an array or null".into()),
+        }
+    }
+    Err("PDF page /Annots reference chain exceeded the dereference limit".into())
 }
 
 /// The browser's `splitPages`: the rewrite `write_split_pages_path` writes for
@@ -284,10 +322,7 @@ pub(crate) fn page_annotation_array(document: &Document, page: &Dictionary) -> O
 /// on stdout; the browser reads the same fact from the report.
 #[cfg(test)]
 pub(crate) fn split_pages_bytes(data: &[u8], instructions: &[u8]) -> Result<ReportedBytes> {
-    let instructions = validate_split_pages(parse_json_sidecar_bytes(
-        instructions,
-        "split-pages instructions",
-    )?)?;
+    let instructions = parse_split_pages(instructions)?;
     if data.len() > MAX_ENCODED_PDF_BYTES {
         return Err(domain_error(
             NativeErrorCode::TooLarge,
@@ -314,19 +349,15 @@ pub(crate) fn split_pages_bytes(data: &[u8], instructions: &[u8]) -> Result<Repo
 pub(crate) fn split_pages_to_sink<S: ByteSource, W: Write>(
     source: S,
     len: u64,
-    instructions: &[u8],
+    instructions: &SplitPagesFile,
     sink: &mut W,
     append: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
 ) -> Result<(u32, Vec<u8>)> {
-    let instructions = validate_split_pages(parse_json_sidecar_bytes(
-        instructions,
-        "split-pages instructions",
-    )?)?;
     let parse_err = |error| classify_pdf_load_error(error, "Failed to parse PDF structure");
     if len <= MAX_ENCODED_PDF_BYTES as u64 {
         let pdf = SourcePdf::open_plaintext(source, len).map_err(parse_err)?;
         let (pages, accessibility_tags_removed, sink) =
-            crate::split_output::write_split_pages_full(pdf, &instructions, sink)?;
+            crate::split_output::write_split_pages_full(pdf, instructions, sink)?;
         sink.flush().map_err(io_domain_error)?;
         return Ok((
             pages,
@@ -339,7 +370,7 @@ pub(crate) fn split_pages_to_sink<S: ByteSource, W: Write>(
     split_pages_incremental(
         &mut incremental,
         Some(&pdf as StructuralSource),
-        &instructions,
+        instructions,
     )?;
     let revision = build_incremental_revision(&mut incremental)?;
     let expected_object_ids = collect_incremental_append_object_ids(&incremental);
