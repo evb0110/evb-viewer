@@ -202,11 +202,10 @@ pub fn view_of(handle: WorkspaceHandle, cx: &App) -> Result<(WorkspaceView, Read
     Ok((view, reads))
 }
 
-/// `runAgentAction`'s answer with `runCommand`'s fields, read from the view after the action. Its window can
-/// have closed since, which leaves out what only the view tells.
-fn envelope(id: &str, tab: &str, value: Value, after: Option<&WorkspaceView>) -> Value {
+/// `runAgentAction`'s answer with `runCommand`'s fields, read from the view after the action.
+fn envelope(id: &str, tab: &str, value: Value, after: &WorkspaceView) -> Value {
     let mut out = Map::new();
-    let live = after.and_then(|after| after.tab(tab));
+    let live = after.tab(tab);
     if !RESOURCES.contains(&id) {
         out.insert("ok".into(), true.into());
         out.insert("actionId".into(), id.into());
@@ -220,10 +219,8 @@ fn envelope(id: &str, tab: &str, value: Value, after: Option<&WorkspaceView>) ->
     if let Value::Object(value) = value {
         out.extend(value);
     }
-    if let Some(after) = after {
-        out.insert("activePaneId".into(), json!(after.active_pane));
-        out.insert("activeTabId".into(), json!(after.active_tab));
-    }
+    out.insert("activePaneId".into(), json!(after.active_pane));
+    out.insert("activeTabId".into(), json!(after.active_tab));
     out.insert("targetTabId".into(), tab.into());
     Value::Object(out)
 }
@@ -352,7 +349,7 @@ fn run(
             let (wait, commit) = match ran {
                 Err(message) => return Err(Failure { message, successor }),
                 Ok(Run::Done(value)) => {
-                    let result = envelope(&action, &id, value, Some(&after));
+                    let result = envelope(&action, &id, value, &after);
                     return Ok(Some((Outcome { result, successor }, None)));
                 }
                 Ok(Run::Wait(wait)) => (wait, None),
@@ -550,9 +547,8 @@ impl Workspace for Bridge {
                 let (window, id) = (started.window, started.id.clone());
                 let tab = started.guard.tab_id.clone();
                 let answer = self.wait(&started.id, wait, cancel, move |end, cx| {
-                    let after = target(Some(window), cx).and_then(|window| view_of(window, cx));
-                    let after = after.ok().map(|(after, _)| after);
-                    Ok(envelope(&id, &tab, end, after.as_ref()))
+                    let (after, _) = view_of(target(Some(window), cx)?, cx)?;
+                    Ok(envelope(&id, &tab, end, &after))
                 });
                 let successor = started.successor();
                 match answer {
