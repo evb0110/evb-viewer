@@ -2657,6 +2657,8 @@ export default {
             recoveryKeptOriginalTitle: 'Uma versão foi mantida ao lado deste PDF',
             recoveryKeptOriginal:
                 'Outro programa pode ter alterado ou bloqueado este PDF. A versão anterior foi mantida como {path}. Compare os dois arquivos e fique com o que quiser: se este PDF estiver certo, exclua {path}. Este aviso volta sempre que você abrir este PDF, até que você o feche.',
+            saveLocationUnavailable:
+                'O local original de {path} não está disponível. Reconecte a unidade ou a pasta compartilhada para retomar a recuperação.',
             saveFileLeftBehind: 'Ao salvar, um arquivo ficou em {path}. Ele pode estar incompleto. Verifique-o antes de excluí-lo.',
             failedSaveKeptOriginal:
                 'O salvamento deste PDF falhou depois que o arquivo já havia sido substituído, por isso a versão anterior a esse salvamento foi mantida ao lado como {path}. Compare os dois arquivos e fique com o que quiser: se este PDF estiver certo, exclua {path}. Este aviso volta sempre que você abrir este PDF, até que você o feche.',

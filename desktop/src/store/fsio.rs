@@ -450,8 +450,7 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
             });
         }
     }
-    super::drill::point("move-linked")?;
-    match retry_windows(|| fs::remove_file(source)) {
+    match unlink_link_source(source, target, "move-linked") {
         Err(error) if !is_missing(&error) && !keep_source_on_error => Err(error),
         _ => Ok(()),
     }
@@ -465,8 +464,7 @@ pub fn create_from(source: &Path, target: &Path) -> io::Result<()> {
     match linked {
         // The new file is whole. The caller keeps a record of a staging name that stays.
         Ok(()) => {
-            let _ = super::drill::point("create-linked")
-                .and_then(|()| retry_windows(|| fs::remove_file(source)));
+            let _ = unlink_link_source(source, target, "create-linked");
             Ok(())
         }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
@@ -494,8 +492,33 @@ pub fn regular_file(path: &Path) -> io::Result<bool> {
     }
 }
 
+/// Both names came from a successful hard link. Pin that file across the
+/// unlink and its Windows retries, including when the old name is reused.
+fn unlink_link_source(source: &Path, target: &Path, point: &str) -> io::Result<()> {
+    use super::{replace, witness};
+    let linked = witness::path_fact(target)?.ok_or_else(replace::changed)?;
+    super::drill::point(point)?;
+    let still_linked = || {
+        if !regular_file(target)?
+            || witness::path_fact(target)?.as_ref() != Some(&linked)
+            || witness::path_fact(source)?.as_ref() != Some(&linked)
+        {
+            return Err(replace::changed());
+        }
+        if witness::file_id(&linked).is_none() && !is_proved_same_file(source, target)? {
+            return Err(replace::changed());
+        }
+        Ok(())
+    };
+    unlink(source, still_linked, "before-link-unlink")
+}
+
 /// A directory can take the name even after the check. Never descend into it.
 pub fn remove_file(path: &Path) -> io::Result<()> {
+    unlink(path, || Ok(()), "before-file-unlink")
+}
+
+fn unlink(path: &Path, check: impl Fn() -> io::Result<()>, point: &str) -> io::Result<()> {
     use super::{replace, witness};
     if !regular_file(path)? {
         return Ok(());
@@ -519,7 +542,8 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
             }
         }
         attempted = true;
-        super::drill::point("before-file-unlink")?;
+        check()?;
+        super::drill::point(point)?;
         match fs::remove_file(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound && !regular_file(path)? => Ok(()),
             result => result,

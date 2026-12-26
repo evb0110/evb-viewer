@@ -2689,6 +2689,8 @@ export default {
             recoveryKeptOriginalTitle: 'Eine Fassung wurde neben diesem PDF aufbewahrt',
             recoveryKeptOriginal:
                 'Ein anderes Programm hat dieses PDF möglicherweise geändert oder gesperrt. Die vorherige Fassung wurde als {path} aufbewahrt. Dieser Hinweis erscheint bei jedem Öffnen dieses PDFs erneut, bis Sie ihn schließen.',
+            saveLocationUnavailable:
+                'Der ursprüngliche Speicherort für {path} ist nicht erreichbar. Verbinden Sie das Laufwerk oder die Freigabe erneut, um die Wiederherstellung fortzusetzen.',
             saveFileLeftBehind:
                 'Beim Speichern blieb eine Datei unter {path} zurück. Sie ist möglicherweise unvollständig. Prüfen Sie sie vor dem Löschen.',
             failedSaveKeptOriginal:

@@ -27,7 +27,7 @@ fn replace(destination: &Path, expected: &Expected) -> bool {
         None,
         Journal {
             reserve: &mut |_, _| Ok(()),
-            stage: &mut |_| Ok(()),
+            stage: &mut |_, _| Ok(()),
         },
         &mut Vec::new(),
     );
@@ -97,7 +97,7 @@ mod unix {
     }
 
     #[test]
-    fn new_save_as_uses_the_revision_mode_only_after_publication() {
+    fn new_save_as_has_the_revision_mode_before_promotion() {
         use crate::store::drill::testing as hooks;
         // The mask belongs to the process, so give each case its own test process.
         let Ok(mask) = std::env::var("EVB_TEST_SAVE_MASK") else {
@@ -105,7 +105,7 @@ mod unix {
                 let status = std::process::Command::new("sh")
                     .args(["-c", r#"umask "$EVB_TEST_SAVE_MASK" && exec "$@""#, "sh"])
                     .arg(std::env::current_exe().unwrap())
-                    .arg("new_save_as_uses_the_revision_mode_only_after_publication")
+                    .arg("new_save_as_has_the_revision_mode_before_promotion")
                     .env("EVB_TEST_SAVE_MASK", mask)
                     .status()
                     .unwrap();
@@ -121,15 +121,18 @@ mod unix {
             let normal = if mask == "0022" { 0o644 } else { 0o600 };
             assert_eq!(mode(&source), normal);
             let folder = dir.path().to_owned();
-            hooks::on("s4-checked", move || {
-                let staged = fs::read_dir(&folder)?
-                    .flatten()
-                    .map(|e| e.path())
-                    .find(|p| p.extension().is_some_and(|ext| ext == "tmp"))
-                    .unwrap();
-                assert_eq!(mode(&staged), 0o600);
-                Ok(())
-            });
+            for (point, wanted) in [("s3-copied", 0o600), ("s4-checked", normal)] {
+                let folder = folder.clone();
+                hooks::on(point, move || {
+                    let staged = fs::read_dir(&folder)?
+                        .flatten()
+                        .map(|e| e.path())
+                        .find(|p| p.extension().is_some_and(|ext| ext == "tmp"))
+                        .unwrap();
+                    assert_eq!(mode(&staged), wanted);
+                    Ok(())
+                });
+            }
             assert!(!replace(&target, &expected));
             hooks::clear();
             assert_eq!(mode(&target), normal);

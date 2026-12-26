@@ -1892,18 +1892,17 @@ impl DocumentDirectory {
                             PendingPublish {
                                 destination: destination_text.clone(),
                                 temp: Some(temp.to_string_lossy().into_owned()),
-                                extra: [(publication::RESERVED.into(), Value::from(reserved))]
-                                    .into_iter()
-                                    .collect(),
+                                extra: reserved,
                                 baseline: expected.version().map(str::to_owned),
                                 ..PendingPublish::default()
                             },
                             current.clone(),
                         )
                     },
-                    stage: &mut |staged| {
+                    stage: &mut |staged, content| {
                         let mut own = progress.borrow().own.clone().unwrap_or_default();
-                        own.extra.remove(publication::RESERVED);
+                        own.extra
+                            .insert(publication::CONTENT.into(), Value::from(content));
                         record(
                             PendingPublish {
                                 destination: destination_text.clone(),
@@ -2410,15 +2409,27 @@ impl DocumentDirectory {
                     (Some(_), true) => Some(&mut expected),
                     _ => None,
                 };
-            let settled = publication::settle(record, expected).ok()?;
             let destination = Path::new(&record.destination);
+            let settled = match publication::settle(record, expected) {
+                Ok(settled) => settled,
+                Err(error) => {
+                    if error.kind() == io::ErrorKind::NotConnected {
+                        kept_originals.push(KeptOriginal::new(
+                            destination,
+                            destination.to_owned(),
+                            KeptCause::Unavailable,
+                        ));
+                    }
+                    return None;
+                }
+            };
             kept_originals.extend(
                 settled
                     .kept_originals
                     .into_iter()
                     .map(|kept| KeptOriginal::new(destination, kept, KeptCause::FailedSave)),
             );
-            Some(settled.witness)
+            settled.durable.then_some(settled.witness)
         };
         let mut left = Vec::new();
         for record in &unsettled {

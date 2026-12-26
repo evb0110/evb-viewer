@@ -2663,6 +2663,8 @@ export default {
             recoveryKeptOriginalTitle: 'Foi conservada uma versão ao lado deste PDF',
             recoveryKeptOriginal:
                 'Outro programa pode ter alterado ou bloqueado este PDF. A versão anterior foi conservada como {path}. Compare os dois ficheiros e fique com o que pretende: se este PDF estiver correto, elimine {path}. Este aviso volta sempre que abrir este PDF, até o fechar.',
+            saveLocationUnavailable:
+                'A localização original de {path} não está disponível. Volte a ligar a unidade ou a pasta partilhada para retomar a recuperação.',
             saveFileLeftBehind: 'Ao guardar, ficou um ficheiro em {path}. Pode estar incompleto. Verifique-o antes de o eliminar.',
             failedSaveKeptOriginal:
                 'A gravação deste PDF falhou depois de o ficheiro já ter sido substituído, por isso a versão anterior a essa gravação foi conservada ao lado como {path}. Compare os dois ficheiros e fique com o que pretende: se este PDF estiver correto, elimine {path}. Este aviso volta sempre que abrir este PDF, até o fechar.',

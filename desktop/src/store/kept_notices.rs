@@ -28,6 +28,8 @@ pub const FILE_NAME: &str = "kept-original-notices.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeptCause {
+    /// The pending record itself will retry and report this on the next start.
+    Unavailable,
     OtherProgram,
     /// A Save replaced the file and then failed, or never finished.
     FailedSave,
@@ -498,6 +500,9 @@ fn tell(notices: &mut Notices, wanted: &Wanted, mut told: Vec<Copy>) {
 
 /// Remembers a copy a save kept, beside those remembered before.
 pub fn remember(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
+    if notice.cause == KeptCause::Unavailable {
+        return Ok(());
+    }
     let _held = WRITE_LOCK
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
@@ -594,6 +599,9 @@ pub fn find(profile: &Path, original: &Path) -> Vec<KeptOriginal> {
 
 /// Forgets one kept copy once the user dismisses its notice.
 pub fn forget(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
+    if notice.cause == KeptCause::Unavailable {
+        return Ok(());
+    }
     let _held = WRITE_LOCK
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
@@ -623,6 +631,7 @@ pub fn format_notice(notice: &KeptOriginal, strings: &Strings) -> String {
         .is_some_and(super::replace::is_sibling_temp_name);
     strings
         .text(match notice.cause {
+            KeptCause::Unavailable => "errors.file.saveLocationUnavailable",
             _ if staged => "errors.file.saveFileLeftBehind",
             KeptCause::OtherProgram => "errors.file.recoveryKeptOriginal",
             KeptCause::FailedSave => "errors.file.failedSaveKeptOriginal",

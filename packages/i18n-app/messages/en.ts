@@ -2628,6 +2628,8 @@ export default {
             recoveryKeptOriginalTitle: 'A version was kept beside this PDF',
             recoveryKeptOriginal:
                 'Another program may have changed or locked this PDF. The previous version was kept as {path}. Compare the two files and keep the one you want: if this PDF is right, delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
+            saveLocationUnavailable:
+                'The original save location for {path} is unavailable. Reconnect the drive or share to resume recovery.',
             saveFileLeftBehind: 'A save left a file at {path}. It may be incomplete. Check it before deleting it.',
             failedSaveKeptOriginal:
                 'A save of this PDF failed after the file had already been replaced, so the version from before that save was kept next to it as {path}. Compare the two files and keep the one you want: if this PDF is right, delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
