@@ -1382,7 +1382,7 @@ impl SharedDocument {
         let save_as = matches!(intent, Some(FailedSave::SaveAs { .. }));
         let kept_originals = std::mem::take(&mut done.kept_originals);
         let receipt = done.take_receipt();
-        let left_out = done.left_out.take();
+        let left_out = std::mem::take(&mut done.left_out);
         let edits = self.edits.as_mut().expect("a Save ran on edits");
         let result = edits.finish_save(done);
         self.saved_without_waiting = result.is_ok() && edits.metadata_waits();
@@ -1428,9 +1428,7 @@ impl SharedDocument {
             self.refresh_previews(cx);
         }
         session::remember_kept_originals(kept_originals, cx);
-        if let Some(copy) = left_out {
-            session::add_unsaved_copy_notice(copy, cx);
-        }
+        session::add_unsaved_copy_notices(left_out, cx);
         cx.notify();
         result
     }
