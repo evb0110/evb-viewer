@@ -7,7 +7,7 @@
 //! - `directory`: one document directory, its recovery and its Save transaction (section 10.2, S0 to S6).
 //! - `publication` and `replace`: publication to a user's file, kept originals, the replacement journal.
 //! - `lease`: destination locks and read leases on revision files.
-//! - `claims`: the destination locks that the next start sees.
+//! - `name_locks` and `place`: the same locks for every other process, and which one stands for a file.
 //! - `reach`: whether the drives of the user's files answer, asked before a start reads them.
 //! - `signed`: protected signed originals.
 //! - `guard`: no write to a live profile.
@@ -16,7 +16,6 @@
 
 mod access;
 mod attributes;
-pub(crate) mod claims;
 pub mod directory;
 pub mod drill;
 pub mod fsio;
@@ -31,6 +30,7 @@ pub mod kept_notices;
 pub mod lease;
 pub mod manifest;
 pub mod meanwhile;
+pub(crate) mod name_locks;
 mod place;
 pub mod publication;
 pub(crate) mod reach;
@@ -163,8 +163,8 @@ static OWNED: Mutex<Weak<Ownership>> = Mutex::new(Weak::new());
 /// Gives the store and the profile back as the last step of every exit. Work that hangs in a dead drive
 /// keeps its share of the ownership, and on Unix the process with all its files, until the drive answers;
 /// the next start must not wait for that. No thread writes into the store any more by then (`gate`). A write
-/// that does not end in time keeps everything: the system gives it back when the process is gone. So does a
-/// Save that no next start would know of (`claims`).
+/// that does not end in time keeps everything: the system gives it back when the process is gone. A Save that
+/// still waits for its drive keeps the locks of its names (`name_locks`).
 /// Waits at most two seconds for this computer's own disk.
 pub(crate) fn release_owned() {
     let owned = OWNED.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -173,12 +173,6 @@ pub(crate) fn release_owned() {
     };
     gate::close();
     if !gate::has_drained(std::time::Duration::from_secs(1)) {
-        return;
-    }
-    if claims::has_unprotected() {
-        stderr_line!(
-            "evb-viewer-next: a Save without a claim still waits for its drive, so the store stays taken"
-        );
         return;
     }
     let (done, released) = std::sync::mpsc::channel();
@@ -227,7 +221,16 @@ impl Store {
         })
     }
 
+    /// The folder that this app has in common with Stable.
+    fn begin_name_locks() -> io::Result<()> {
+        let state = guard::installed_state(&guard::Environment::current());
+        name_locks::begin(&state.map_or_else(crate::application::profile_root, Ok)?);
+        Ok(())
+    }
+
     fn diagnostic(named: Option<PathBuf>) -> io::Result<Self> {
+        // Its store is its own, but the files it opens are those of the user.
+        Self::begin_name_locks()?;
         if let Some(root) = named {
             return Self::open(&root).map_err(io::Error::other);
         }
@@ -277,9 +280,7 @@ impl Store {
                     None => crate::application::profile_root()?.join("document-store"),
                 };
                 let store = Self::open(&root).map_err(io::Error::other)?;
-                // The folder that this app has in common with Stable.
-                let state = guard::installed_state(&guard::Environment::current());
-                claims::begin(&state.map_or_else(crate::application::profile_root, Ok)?);
+                Self::begin_name_locks()?;
                 (store, None, None, Default::default())
             } else {
                 return Ok(None);

@@ -2624,8 +2624,6 @@ export default {
                 "This PDF is read-only or locked, so EVB Viewer could not save it. Clear the file's read-only or locked setting and save again, or choose Save As to save your changes as a new file.",
             takesLong:
                 'Saving {fileName} takes long. Its drive may not answer. Until it does, this tab cannot save, not even under another name. To go on, quit and start the app again: your changes are stored on this computer and come back.',
-            takesLongAndHoldsApp:
-                'Saving {fileName} takes long. Its drive may not answer. Until it does, this tab cannot save, not even under another name, and once you quit, the app cannot start again. Save your other documents first. If the drive does not come back, restart the computer: your changes are stored on it and come back.',
             driveSilent:
                 'The drive of this file does not answer, so nothing was written. Your edits are still open. Try again when it answers, or use Save As on another disk.',
             fileBusy:
@@ -2634,7 +2632,7 @@ export default {
             appDiskFull:
                 'The disk with the app’s own data is full, so the app cannot save or protect your edits. Keep the document open, free up space on the disk with this folder, then try again: {path}',
             otherUnknown:
-                'Not saved: another Save that has not ended cannot be identified, and it could still change this file. Your edits are still open. Try again, restart the app, or save a copy under a new name in a folder you choose. The document may still count as unsaved after that. If this stays, check your access rights to this folder: {path}',
+                'Not saved: the app cannot check whether another Save can still change this file. Your edits are still open. Try again, or save a copy under a new name in a folder you choose. The document may still count as unsaved after that. If this stays, check your access rights to this folder: {path}',
             temporaryDiskFull:
                 'The disk with the app’s temporary files is full, so this Save could not be finished. Your file is unchanged and your edits are still open. Free up space on the disk with this folder, then save again: {path}',
             writeFailed: 'The file could not be written. Check write permissions and free disk space, or use Save As elsewhere.',

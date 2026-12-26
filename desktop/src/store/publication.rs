@@ -90,13 +90,16 @@ pub enum Expected {
     /// As `Missing`, and the file is created in one step that replaces nothing. A volume that cannot do that
     /// answers with a conflict.
     New,
+    /// As `New`, for a name that this Save makes up (`lease::fresh`), with its lock if there is one. Nobody else can
+    /// know it, so nothing of an earlier Save is looked for there.
+    Fresh(#[allow(dead_code, reason = "held, never read")] Option<lease::DestinationLock>),
     Version(String),
 }
 
 impl Expected {
     pub fn version(&self) -> Option<&str> {
         match self {
-            Self::Any | Self::Missing | Self::New => None,
+            Self::Any | Self::Missing | Self::New | Self::Fresh(_) => None,
             Self::Version(version) => Some(version),
         }
     }
@@ -104,7 +107,7 @@ impl Expected {
     fn matches(&self, found: Option<&str>) -> bool {
         match self {
             Self::Any => true,
-            Self::Missing | Self::New => found.is_none(),
+            Self::Missing | Self::New | Self::Fresh(_) => found.is_none(),
             Self::Version(expected) => witness::same(found, Some(expected)),
         }
     }
@@ -656,7 +659,10 @@ pub fn publish(
     journal: Journal<'_>,
     kept_originals: &mut Vec<PathBuf>,
 ) -> Result<Outcome, StoreError> {
-    let _lock = lease::lock_destination(destination)?;
+    let is_fresh = matches!(expected, Expected::Fresh(_));
+    let _lock = (!is_fresh)
+        .then(|| lease::lock_destination(destination))
+        .transpose()?;
     let approved = Original::of_version(expected.version());
     let original = original.or(approved.as_ref());
     // Another document may have left it, or a Save reported as failed: it is not this Save's to remove.
@@ -668,7 +674,9 @@ pub fn publish(
         // The reader chose a free name: an old version put back there would refuse this Save.
         kept_originals.push(keep_original_beside(&displaced, destination)?);
     }
-    kept_originals.extend(keep_displaced(destination)?);
+    if !is_fresh {
+        kept_originals.extend(keep_displaced(destination)?);
+    }
     fsio::assert_no_symlink(destination)?;
     let existing = witness::path_fact(destination)?;
     if !expected.is_at(destination, original)? {
@@ -697,7 +705,7 @@ pub fn publish(
         let target = match expected {
             Expected::Any => Target::Any,
             Expected::Missing => Target::Missing,
-            Expected::New => Target::New,
+            Expected::New | Expected::Fresh(_) => Target::New,
             Expected::Version(_) => {
                 backup = displaced_path(destination);
                 Target::BackUp(&backup)
@@ -756,7 +764,7 @@ pub fn publish(
     })();
     // The caller hears that this Save failed, so the version it moved aside gets a name of its own now. What
     // cannot be moved stays for `settle`.
-    if result.is_err() {
+    if result.is_err() && !is_fresh {
         match keep_displaced(destination) {
             Ok(kept) => kept_originals.extend(kept),
             Err(error) => {

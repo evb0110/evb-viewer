@@ -12,7 +12,7 @@ use crate::{
     pilot_edit::{AnnotationEdit, NoteDraft, StepTicket},
     shell::{
         catalog::{Command, NoticeText},
-        commands::Action,
+        commands::{Action, Origin},
         settings::{PreferenceEdit, Settings},
         theme::Theme,
     },
@@ -1837,6 +1837,18 @@ impl Viewer {
         self.editor.feedback_notice(notice, Some(detail), false);
     }
 
+    /// What failed last, once more. A new name is asked for again, and only a Save writes the document's own file.
+    pub(super) fn save_again(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let failed = self.shared().map(|it| it.read(cx).failed_save.clone());
+        let target = self.document.as_ref().map(|doc| doc.id);
+        let command = match failed.flatten() {
+            Some(FailedSave::NewCopy(_)) => return self.save_new_copy(cx),
+            Some(FailedSave::SaveAs { .. }) => Command::SaveAs,
+            Some(FailedSave::Save | FailedSave::Repair) | None => Command::Save,
+        };
+        self.dispatch(Action::Reader(command), Origin::Toolbar, target, window, cx);
+    }
+
     /// The `save-as` command: a destination from the picker, which proposes the current name, a copy's
     /// name for a protected PDF, or another one beside a damaged original that must stay.
     pub(super) fn save_as(&mut self, cx: &mut Context<Self>) {
@@ -1942,8 +1954,7 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Save As into a folder that the reader picks, under a name that no other Save can still change
-    /// (`lease::new_name`).
+    /// Save As into a folder that the reader picks, under a name that no other Save can still change.
     pub(super) fn save_new_copy(&mut self, cx: &mut Context<Self>) {
         if self.editor.busy() {
             return;
@@ -1980,13 +1991,8 @@ impl Viewer {
                 if viewer.shared() != Some(&shared) {
                     return;
                 }
-                let path = folder.and_then(|folder| {
-                    let path = folder.map(|folder| crate::store::lease::new_name(&folder, &name));
-                    Ok(path.transpose()?)
-                });
-                match path {
-                    // Nothing is there, and what appears there is not replaced.
-                    Ok(Some(path)) => viewer.publish(FailedSave::SaveAs { path, fact: None }, cx),
+                match folder {
+                    Ok(Some(folder)) => viewer.publish(FailedSave::NewCopy(folder.join(name)), cx),
                     // The refusal stays, with its way out.
                     Ok(None) => {}
                     Err(error) => viewer.save_refused_intent(error, FailedSave::Save, cx),
@@ -2019,7 +2025,7 @@ impl Viewer {
             return;
         };
         let repair = matches!(intent, FailedSave::Repair);
-        let save_as = matches!(intent, FailedSave::SaveAs { .. });
+        let save_as = intent.chosen().is_some();
         if !repair && !save_as && !shared.read(cx).dirty() {
             if shared.read(cx).save_failed() {
                 shared.update(cx, |shared, cx| {
@@ -2048,10 +2054,7 @@ impl Viewer {
         };
         #[cfg(test)]
         {
-            self.editor.last_publish_target = Some(match &intent {
-                FailedSave::SaveAs { path, .. } => Some(path.clone()),
-                _ => None,
-            });
+            self.editor.last_publish_target = Some(intent.chosen().map(Path::to_owned));
         }
         let ticket = shared.update(cx, |shared, cx| {
             shared.begin_save(intent.clone(), revision, pages, cx)

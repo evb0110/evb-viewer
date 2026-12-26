@@ -647,12 +647,20 @@ pub(crate) fn resolve_linked_directory(path: PathBuf) -> io::Result<PathBuf> {
 
 /// The spelling a destination is kept under: absolute, with its folder resolved once, so a folder reached
 /// through a symbolic link saves where the link pointed when the document was opened or saved as. The file
-/// name stays as given: a destination that is itself a link is refused at publication, as the old app does.
+/// name stays as given: a destination that is itself a link is refused at publication, as the old app does. Only the
+/// second, short name that Windows can have for a file gives way to the long one, which a Save would lose.
 pub fn resolve_destination(path: &Path) -> io::Result<PathBuf> {
     let absolute = std::path::absolute(path)?;
     let (Some(parent), Some(name)) = (absolute.parent(), absolute.file_name()) else {
         return Ok(absolute);
     };
+    #[cfg(windows)]
+    let long = super::place::long_name(&absolute).ok().flatten();
+    #[cfg(windows)]
+    let name = long
+        .as_deref()
+        .filter(|long| long.to_lowercase() != name.to_string_lossy().to_lowercase())
+        .map_or(name, std::ffi::OsStr::new);
     Ok(match fs::canonicalize(parent) {
         Ok(parent) => plain(parent).join(name),
         Err(_) => absolute,

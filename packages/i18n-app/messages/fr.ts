@@ -2682,8 +2682,6 @@ export default {
                 'Ce PDF est en lecture seule ou verrouillé, EVB Viewer n’a donc pas pu l’enregistrer. Retirez au fichier l’attribut lecture seule ou le verrouillage et enregistrez de nouveau, ou choisissez « Enregistrer sous » pour enregistrer vos modifications dans un nouveau fichier.',
             takesLong:
                 'L’enregistrement de {fileName} prend du temps. Son lecteur ne répond peut-être pas. En attendant, cet onglet ne peut rien enregistrer, même sous un autre nom. Pour continuer, quittez l’application et relancez-la : vos modifications sont conservées sur cet ordinateur et reviendront.',
-            takesLongAndHoldsApp:
-                'L’enregistrement de {fileName} prend du temps. Son lecteur ne répond peut-être pas. En attendant, cet onglet ne peut rien enregistrer, même sous un autre nom, et si vous quittez l’application, elle ne pourra pas redémarrer. Enregistrez d’abord vos autres documents. Si le lecteur ne revient pas, redémarrez l’ordinateur : vos modifications y sont conservées et reviendront.',
             driveSilent:
                 'Le lecteur de ce fichier ne répond pas ; rien n’a été écrit. Vos modifications sont toujours ouvertes. Réessayez lorsqu’il répondra, ou utilisez « Enregistrer sous » sur un autre disque.',
             fileBusy:
@@ -2692,7 +2690,7 @@ export default {
             appDiskFull:
                 'Le disque qui contient les données de l’application est plein. L’application ne peut donc ni enregistrer ni protéger vos modifications. Gardez le document ouvert, libérez de l’espace sur le disque où se trouve ce dossier, puis réessayez : {path}',
             otherUnknown:
-                'Non enregistré : un autre enregistrement inachevé ne peut pas être identifié et pourrait encore modifier ce fichier. Vos modifications sont toujours ouvertes. Réessayez, redémarrez l’application ou enregistrez une copie sous un nouveau nom dans le dossier de votre choix. Le document peut ensuite rester indiqué comme non enregistré. Si cela persiste, vérifiez vos droits d’accès à ce dossier : {path}',
+                'Non enregistré : l’application ne peut pas vérifier si un autre enregistrement peut encore modifier ce fichier. Vos modifications sont toujours ouvertes. Réessayez ou enregistrez une copie sous un nouveau nom dans le dossier de votre choix. Le document peut ensuite rester indiqué comme non enregistré. Si cela persiste, vérifiez vos droits d’accès à ce dossier : {path}',
             temporaryDiskFull:
                 'Le disque qui contient les fichiers temporaires de l’application est plein. L’enregistrement n’a donc pas pu se terminer. Votre fichier est inchangé et vos modifications sont toujours ouvertes. Libérez de l’espace sur le disque où se trouve ce dossier, puis enregistrez à nouveau : {path}',
             writeFailed:

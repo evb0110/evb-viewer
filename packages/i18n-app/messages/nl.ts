@@ -2670,8 +2670,6 @@ export default {
                 'Deze PDF is alleen-lezen of vergrendeld, daarom kon EVB Viewer hem niet opslaan. Zet alleen-lezen of de vergrendeling van het bestand uit en sla opnieuw op, of kies ‘Opslaan als’ om uw wijzigingen als nieuw bestand op te slaan.',
             takesLong:
                 'Het opslaan van {fileName} duurt lang. Het station antwoordt misschien niet. Tot die tijd kan dit tabblad niet opslaan, ook niet onder een andere naam. Sluit de app af en start deze opnieuw om verder te gaan: uw wijzigingen zijn op deze computer bewaard en komen terug.',
-            takesLongAndHoldsApp:
-                'Het opslaan van {fileName} duurt lang. Het station antwoordt misschien niet. Tot die tijd kan dit tabblad niet opslaan, ook niet onder een andere naam, en als u de app afsluit, kan die niet opnieuw starten. Sla eerst uw andere documenten op. Komt het station niet terug, start dan de computer opnieuw op: uw wijzigingen zijn daar bewaard en komen terug.',
             driveSilent:
                 'Het station van dit bestand antwoordt niet, dus er is niets geschreven. Uw wijzigingen zijn nog geopend. Probeer het opnieuw wanneer het antwoordt, of gebruik ‘Opslaan als’ op een andere schijf.',
             fileBusy:
@@ -2680,7 +2678,7 @@ export default {
             appDiskFull:
                 'De schijf met de eigen gegevens van de app is vol. De app kan uw wijzigingen daarom niet opslaan of beschermen. Houd het document open, maak ruimte vrij op de schijf met deze map en probeer het opnieuw: {path}',
             otherUnknown:
-                'Niet opgeslagen: een andere, nog niet voltooide opslagactie kan niet worden herkend en kan dit bestand nog wijzigen. Uw wijzigingen staan nog open. Probeer het opnieuw, start de app opnieuw of sla een kopie op onder een nieuwe naam in een map naar keuze. Daarna kan het document nog als niet opgeslagen gelden. Blijft dit zo, controleer dan uw toegangsrechten voor deze map: {path}',
+                'Niet opgeslagen: de app kan niet nagaan of een andere opslagactie dit bestand nog kan wijzigen. Uw wijzigingen staan nog open. Probeer het opnieuw of sla een kopie op onder een nieuwe naam in een map naar keuze. Daarna kan het document nog als niet opgeslagen gelden. Blijft dit zo, controleer dan uw toegangsrechten voor deze map: {path}',
             temporaryDiskFull:
                 'De schijf met de tijdelijke bestanden van de app is vol, dus het opslaan kon niet worden voltooid. Uw bestand is ongewijzigd en uw wijzigingen staan nog open. Maak ruimte vrij op de schijf met deze map en sla opnieuw op: {path}',
             writeFailed:

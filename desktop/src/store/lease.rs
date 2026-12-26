@@ -1,13 +1,17 @@
 //! Leases (section 10.2, S0 and S6).
 //!
-//! A destination lock serializes check-and-replace sequences on one file across documents and windows, as
+//! A destination lock serializes check-and-replace sequences on one name across documents and windows, as
 //! `withOriginalPathMutationLock` does. When its holder waits for a drive that stopped to answer, and the app
 //! has gone on without it, the lock is refused: what that holder asked of the drive can still happen. The same
-//! holds for another process, also for one that has ended for its user but not for the system (`claims`).
+//! holds for another process, also for one that has ended for its user but not for the system (`name_locks`).
 //! A read lease pins a revision file for a reader outside the store (a view session, a print job, a transfer)
 //! until it is released: a change that stops naming the file retires it only once no lease holds it.
 
-use super::{claims, place::Place, reach};
+use super::{
+    name_locks,
+    place::{self, Slots},
+    reach,
+};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -15,8 +19,24 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 struct Held {
-    place: Place,
+    /// None for every name.
+    slots: Option<Slots>,
     holder: Arc<reach::Waiter>,
+    #[cfg(test)]
+    app: BTreeSet<PathBuf>,
+}
+
+impl Held {
+    fn meets(&self, other: &Self) -> bool {
+        #[cfg(test)]
+        if self.app.is_disjoint(&other.app) {
+            return false;
+        }
+        match (&self.slots, &other.slots) {
+            (Some(ours), Some(theirs)) => !ours.is_disjoint(theirs),
+            _ => true,
+        }
+    }
 }
 
 struct Locks {
@@ -33,7 +53,7 @@ fn locks() -> &'static Locks {
 }
 
 /// The key two spellings of one destination share: its folder resolved, case folded where the system
-/// usually ignores case.
+/// usually ignores case. A drive that does not answer cannot resolve it any more.
 pub fn lookup_key(path: &Path) -> String {
     let resolved = match (path.parent(), path.file_name()) {
         (Some(parent), Some(name)) if !reach::is_known_silent(path) => {
@@ -55,19 +75,14 @@ fn folded(path: &Path) -> String {
     }
 }
 
-/// A drive that does not answer cannot resolve a folder any more, so the spelling counts too.
-pub(super) fn spellings(destination: &Path) -> BTreeSet<String> {
-    [folded(destination), lookup_key(destination)].into()
-}
-
 pub struct DestinationLock {
     holder: Arc<reach::Waiter>,
-    claim: Option<claims::Claim>,
+    names: name_locks::Held,
 }
 
 impl Drop for DestinationLock {
     fn drop(&mut self) {
-        self.claim = None;
+        self.names = Default::default();
         held().retain(|held| !Arc::ptr_eq(&held.holder, &self.holder));
         locks().released.notify_all();
     }
@@ -77,71 +92,92 @@ fn held() -> MutexGuard<'static, Vec<Held>> {
     locks().held.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Waits until no other publish holds `destination`, then holds it until the guard drops. Fails while one
-/// that stayed behind holds it, and when another does not let go of it in time: its drive may not answer.
+/// Waits until no other publish holds the name of `destination`, then holds it until the guard drops. Fails while
+/// one that stayed behind holds it, and when another does not let go of it in time: its drive may not answer.
 pub fn lock_destination(destination: &Path) -> io::Result<DestinationLock> {
     lock_destinations([destination])
 }
 
-/// `lock_destination` of all of `destinations`, in their order.
+/// `lock_destination` of all of `destinations` at once.
 pub fn lock_destinations<'a>(
     destinations: impl IntoIterator<Item = &'a Path>,
 ) -> io::Result<DestinationLock> {
-    reach::still_wanted()?;
     let destinations: Vec<_> = destinations.into_iter().collect();
-    let is_new = destinations.iter().all(|file| is_new(file));
-    let mut lock = DestinationLock {
-        holder: Arc::new(reach::waiter()),
-        claim: None,
-    };
-    let places = Place::all(destinations);
-    for place in &places {
-        hold(place, &lock.holder)?;
-    }
-    lock.claim = claims::take(&places, is_new)?;
-    Ok(lock)
+    lock(&destinations, reach::patience(), name_locks::PATIENCE)
 }
 
-/// Names that this process made up. No other one can have claimed them.
-static NEW_NAMES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// `here` and `elsewhere`: how long it waits for a step of this process and of another one.
+fn lock(files: &[&Path], here: Duration, elsewhere: Duration) -> io::Result<DestinationLock> {
+    reach::still_wanted()?;
+    let mut slots = place::slots(files);
+    loop {
+        // Dropped before the next round: nothing gets from some names to all of them.
+        let mut lock = hold(files, slots.clone(), here)?;
+        if let Some(names) = name_locks::take(slots.as_ref(), elsewhere)? {
+            lock.names = names;
+            // An entry can have got another name before the lock was there.
+            if slots.is_none() || slots == place::slots(files) {
+                return Ok(lock);
+            }
+        }
+        slots = None;
+    }
+}
 
-/// `name` in `folder` with an ending that nobody can have used, so a step that an earlier Save left behind
-/// cannot hit it. The way to save while nobody can tell which files those are (`claims`).
-pub(crate) fn new_name(folder: &Path, name: &str) -> io::Result<PathBuf> {
+/// `base` with an ending that nobody can have used, and its lock if there is one. No other step can be meant for that
+/// name, and it is only written with `publication::Expected::Fresh`, so it needs none: this is how to save while the
+/// locks cannot be used, or while a step that hangs has all of them.
+pub(super) fn fresh(base: &Path) -> io::Result<(PathBuf, Option<DestinationLock>)> {
+    for _ in 0..8 {
+        let file = new_name(base)?;
+        match lock(&[&file], Duration::ZERO, Duration::ZERO) {
+            Ok(lock) => return Ok((file, Some(lock))),
+            Err(error) if name_locks::unknown(&error).is_some() => break,
+            // Another file has its slot. The next name has another one.
+            Err(_) => {}
+        }
+    }
+    Ok((new_name(base)?, None))
+}
+
+pub(super) fn new_name(base: &Path) -> io::Result<PathBuf> {
     let suffix = format!(" ({})", super::fsio::random_hex(8));
-    let name = super::publication::name_with_suffix(name, &suffix)?;
-    let mut names = NEW_NAMES.lock().unwrap_or_else(PoisonError::into_inner);
-    names.insert(name.clone());
-    Ok(folder.join(name))
+    let name = base.file_name().unwrap_or_default().to_string_lossy();
+    let name = super::publication::name_with_suffix(&name, &suffix)?;
+    Ok(base.with_file_name(name))
 }
 
+/// Many tests run as as many apps in one process: those with the same state folder, or without one the same folder.
 #[cfg(test)]
-pub(crate) mod testing {
-    use super::*;
-
-    /// As in another start, which did not make `file` up.
-    pub(crate) fn forget(file: &Path) {
-        let name = file.file_name().unwrap().to_str().unwrap();
-        let mut names = NEW_NAMES.lock().unwrap_or_else(PoisonError::into_inner);
-        assert!(names.remove(name));
+fn app(files: &[&Path]) -> BTreeSet<PathBuf> {
+    if let Some(state) = name_locks::state() {
+        return [state].into();
     }
+    let folders = files.iter().filter_map(|file| file.parent());
+    folders
+        .flat_map(|folder| {
+            let real = std::fs::canonicalize(folder);
+            [real.unwrap_or_else(|_| folder.into()), folder.into()]
+        })
+        .collect()
 }
 
-fn is_new(file: &Path) -> bool {
-    let names = NEW_NAMES.lock().unwrap_or_else(PoisonError::into_inner);
-    let name = file.file_name().and_then(|name| name.to_str());
-    name.is_some_and(|name| names.contains(name))
-}
-
-fn hold(place: &Place, holder: &Arc<reach::Waiter>) -> io::Result<()> {
+fn hold(files: &[&Path], slots: Option<Slots>, limit: Duration) -> io::Result<DestinationLock> {
+    #[cfg(not(test))]
+    let _ = files;
+    let holder = Arc::new(reach::waiter());
+    let ours = Held {
+        slots,
+        holder: holder.clone(),
+        #[cfg(test)]
+        app: app(files),
+    };
     let since = Instant::now();
     let mut held = held();
-    while let Some(other) =
-        (held.iter()).find(|held| !Arc::ptr_eq(&held.holder, holder) && held.place.may_be(place))
-    {
-        let left = reach::patience().saturating_sub(since.elapsed());
+    while let Some(other) = held.iter().find(|other| other.meets(&ours)) {
+        let left = limit.saturating_sub(since.elapsed());
         if other.holder.is_left() || left.is_zero() {
-            return Err(claims::still_waits());
+            return Err(name_locks::still_waits());
         }
         // Nothing tells when a holder is left behind.
         held = locks()
@@ -150,26 +186,31 @@ fn hold(place: &Place, holder: &Arc<reach::Waiter>) -> io::Result<()> {
             .unwrap_or_else(PoisonError::into_inner)
             .0;
     }
-    held.push(Held {
-        place: place.clone(),
-        holder: holder.clone(),
-    });
-    Ok(())
+    held.push(ours);
+    Ok(DestinationLock {
+        holder,
+        names: Default::default(),
+    })
 }
 
-/// Fails while a step that stayed behind here, or one of another process, can still change the file at
-/// `destination`, and while nobody can tell.
+/// Fails while a step that stayed behind in this process can still change the file at `destination`. Another
+/// process shows only when the Save takes its lock.
 pub fn is_free(destination: &Path) -> io::Result<()> {
-    let place = Place::of(destination);
-    if (held().iter()).any(|held| held.holder.is_left() && held.place.may_be(&place)) {
-        return Err(claims::still_waits());
+    let ours = Held {
+        slots: place::slots(&[destination]),
+        holder: Arc::new(reach::waiter()),
+        #[cfg(test)]
+        app: app(&[destination]),
+    };
+    if (held().iter()).any(|held| held.holder.is_left() && held.meets(&ours)) {
+        return Err(name_locks::still_waits());
     }
-    claims::look(std::slice::from_ref(&place), is_new(destination))
+    Ok(())
 }
 
 #[cfg(test)]
 pub fn is_left_locked(destination: &Path) -> bool {
-    is_free(destination).is_err()
+    is_free(destination).is_err() || lock_destination(destination).is_err()
 }
 
 #[derive(Default)]

@@ -94,7 +94,7 @@ pub enum UserReason {
     AppDiskFull(PathBuf),
     /// The disk with the temporary files has no room for a Save. The app may still protect the edits.
     TemporaryDiskFull(PathBuf),
-    /// Another Save may still change this file, and the folder that would tell cannot be read.
+    /// Another Save may still change this file, and the lock in this folder that would tell cannot be used.
     SaveUnknown(PathBuf),
     /// Nobody can say whether the working copy took the change.
     ChangeUncertain,

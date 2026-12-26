@@ -3864,8 +3864,9 @@ fn publish(
         .map(Path::to_owned)
         .or_else(|| document.state().destination.map(PathBuf::from));
     // The drive can answer by now. What the start left waiting there must have ended too: it could still
-    // rename or remove the file this Save writes.
-    if let Some(target) = &target
+    // rename or remove the file this Save writes. A name that is made up is nobody's.
+    if !matches!(save_as_expected, Expected::Fresh(_))
+        && let Some(target) = &target
         && let Err(error) = lease::is_free(target)
     {
         return (Outcome::Unwritten, Err(write_error("", &error)), Vec::new());
@@ -4476,7 +4477,7 @@ fn write_error_code(error: &std::io::Error) -> &'static str {
 /// `error`, which kept a Save from writing, after the words `lead`.
 fn write_error(lead: &str, error: &std::io::Error) -> Error {
     let message = format!("{lead}{error}");
-    match store::claims::unknown(error) {
+    match store::name_locks::unknown(error) {
         Some(folder) => Error::new("save-unknown", message)
             .with_reason(crate::engine::UserReason::SaveUnknown(folder.to_owned())),
         None => Error::new(write_error_code(error), message),
