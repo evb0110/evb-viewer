@@ -1715,15 +1715,16 @@ mod tests {
             "inputPages":4,"outputPages":4,"spreadsSplit":0,"offcutsDiscarded":0,
             "excludedPages":0,"blankPagesSkipped":0,
             "warningEvents":[
-                {"event":{"code":"matched-canvas-content-fitted-pages","pages":[1]}},
+                {"pageNumber":1,"event":{"code":"matched-canvas-content-fitted","scalePercentTenths":889}},
                 {"pageNumber":4,"event":{"code":"matched-canvas-paper-downscaled","scalePercentTenths":667}},
                 {"pageNumber":3,"event":{"code":"matched-canvas-margins-reduced"}}
             ]
         })).unwrap();
-        assert_eq!(summary.size_notices.len(), 2);
+        assert_eq!(summary.size_notices.len(), 3);
         for language in 0..9 {
             let strings = crate::shell::catalog::Strings::new(language);
             let text = summary_text(&summary, false, &strings);
+            assert!(text.contains(&strings.format_decimal(88.9, 1)), "{text}");
             assert!(text.contains(&strings.format_decimal(66.7, 1)), "{text}");
             assert!(text.contains('3') && !text.contains("{page}"), "{text}");
         }

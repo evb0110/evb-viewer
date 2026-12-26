@@ -2,13 +2,12 @@
 use crate::{Result, Summary};
 use evb_scan_cleanup::engine::render::{CleanupWarningEvent as Event, WarningExtentUnit};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 const SEVERE_SCALE_THRESHOLD_TENTHS: i64 = 750;
 
 #[derive(Default)]
 pub struct Warnings {
-    fitted: BTreeMap<usize, Option<i64>>,
     scaled: BTreeSet<usize>,
 }
 
@@ -20,24 +19,6 @@ impl Warnings {
         for event in leaf["warningEvents"].as_array().into_iter().flatten() {
             let warning: Event = serde_json::from_value(event.clone())?;
             let text = match warning {
-                Event::MatchedCanvasContentFitted {
-                    scale_percent_tenths,
-                    ..
-                } if leaf["lossless"] != true
-                    && scale_percent_tenths.is_none_or(|t| t >= SEVERE_SCALE_THRESHOLD_TENTHS) =>
-                {
-                    self.fitted
-                        .entry(n)
-                        .and_modify(|existing| {
-                            *existing = match (*existing, scale_percent_tenths) {
-                                (Some(a), Some(b)) => Some(a.min(b)),
-                                (Some(a), None) | (None, Some(a)) => Some(a),
-                                (None, None) => None,
-                            };
-                        })
-                        .or_insert(scale_percent_tenths);
-                    continue;
-                }
                 Event::MatchedCanvasContentFitted {
                     unit,
                     content_width,
@@ -143,26 +124,6 @@ impl Warnings {
             );
             summary.warnings.insert(0, format!("Matched page size scaled {count} page(s) that carry their own raster without re-rendering them: {pages}"));
         }
-        let count = self.fitted.len();
-        if count == 0 {
-            return;
-        }
-        let fitted_pages: BTreeSet<usize> = self.fitted.keys().copied().collect();
-        let min_scale = self.fitted.values().flatten().copied().min();
-        let pages = describe(&fitted_pages);
-        summary.warning_events.push(
-            json!({"event":{"code":"matched-canvas-content-fitted-pages","pages":fitted_pages}}),
-        );
-        let text = match min_scale {
-            Some(tenths) => format!(
-                "Matched page size fitted {count} page(s) inside their requested margin boxes, down to {:.1}% of the document's scale: {pages}",
-                tenths as f64 / 10.
-            ),
-            None => format!(
-                "Matched page size fitted {count} page(s) inside their requested margin boxes, below the document's scale: {pages}"
-            ),
-        };
-        summary.warnings.push(text);
     }
 }
 
@@ -235,4 +196,35 @@ fn severe_content_fit_emits_per_page_scale_warning_on_raster_and_lossless() {
             summary.warnings
         );
     }
+}
+
+#[test]
+fn moderate_raster_fits_keep_each_source_page_and_its_own_scale() {
+    let mut summary = Summary::default();
+    let mut warnings = Warnings::default();
+    for (page, tenths) in [(10, 889), (73, 750)] {
+        let leaf = json!({
+            "half": "full", "lossless": false,
+            "warningEvents": [{
+                "code":"matched-canvas-content-fitted", "unit":"px",
+                "contentWidth":480, "contentHeight":500,
+                "innerWidth":480, "innerHeight":650,
+                "scalePercentTenths":tenths
+            }]
+        });
+        warnings.record(&mut summary, page, &leaf).unwrap();
+    }
+    warnings.finish(&mut summary);
+    let fits: Vec<_> = summary
+        .warning_events
+        .iter()
+        .map(|row| {
+            assert_eq!(row["event"]["code"], "matched-canvas-content-fitted");
+            (
+                row["pageNumber"].as_u64().unwrap(),
+                row["event"]["scalePercentTenths"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(fits, [(10, 889), (73, 750)]);
 }
