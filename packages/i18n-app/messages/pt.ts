@@ -2235,6 +2235,21 @@ export default {
         canceled: 'Operação de páginas cancelada. O documento não foi alterado.',
         elapsed: '{time} decorrido',
         exportPages: 'Exportar páginas',
+        deletedDone: plural({
+            zero: '{count} páginas eliminadas',
+            one: '{count} página eliminada',
+            other: '{count} páginas eliminadas',
+        }),
+        movedDone: plural({
+            zero: '{count} páginas movidas',
+            one: '{count} página movida',
+            other: '{count} páginas movidas',
+        }),
+        rotatedDone: plural({
+            zero: '{count} páginas rodadas',
+            one: '{count} página rodada',
+            other: '{count} páginas rodadas',
+        }),
     },
     activity: {
         regionLabel: 'Tarefas em curso',

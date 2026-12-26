@@ -2227,6 +2227,18 @@ export default {
         canceled: 'Paginabewerking geannuleerd. Het document is niet gewijzigd.',
         elapsed: '{time} verstreken',
         exportPages: 'Pagina’s exporteren',
+        deletedDone: plural({
+            one: '{count} pagina verwijderd',
+            other: '{count} pagina’s verwijderd',
+        }),
+        movedDone: plural({
+            one: '{count} pagina verplaatst',
+            other: '{count} pagina’s verplaatst',
+        }),
+        rotatedDone: plural({
+            one: '{count} pagina gedraaid',
+            other: '{count} pagina’s gedraaid',
+        }),
     },
     activity: {
         regionLabel: 'Lopende taken',

@@ -2234,6 +2234,18 @@ export default {
         canceled: 'Opération sur les pages annulée. Le document n’a pas été modifié.',
         elapsed: 'Temps écoulé : {time}',
         exportPages: 'Exporter les pages',
+        deletedDone: plural({
+            one: '{count} page supprimée',
+            other: '{count} pages supprimées',
+        }),
+        movedDone: plural({
+            one: '{count} page déplacée',
+            other: '{count} pages déplacées',
+        }),
+        rotatedDone: plural({
+            one: '{count} page pivotée',
+            other: '{count} pages pivotées',
+        }),
     },
     activity: {
         regionLabel: 'Tâches en cours',

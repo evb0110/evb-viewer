@@ -12,19 +12,71 @@ use crate::{
     layout::{self, PageBox},
     pilot_edit::{Margins, PageOp, Paged, extract_name},
     shell::{
+        catalog::Command,
         commands::{Action, Focus, Origin},
         menu_icons,
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
-    ui,
+    ui::{self, ToastAction, ToastItem, ToastLifetime, ToastTone},
 };
 use gpui::{
-    AnyElement, Bounds, Context, Modifiers, MouseButton, Pixels, Role, Window, div, point,
-    prelude::*, px, size, svg,
+    AnyElement, App, Bounds, Context, Entity, Modifiers, MouseButton, Pixels, Role, Window, div,
+    point, prelude::*, px, size, svg,
 };
 use serde_json::json;
-use std::{collections::BTreeSet, path::Path, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+static PAGE_OP_NOTICE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Summary of a completed delete, move, or rotate page operation for the Undo toast.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PageOpSummary {
+    Deleted(usize),
+    Moved(usize),
+    Rotated(usize),
+}
+
+impl PageOpSummary {
+    pub(super) fn from_op(op: &PageOp) -> Option<Self> {
+        match op {
+            PageOp::Delete { pages } if !pages.is_empty() => Some(Self::Deleted(pages.len())),
+            PageOp::Move { pages, .. } if !pages.is_empty() => Some(Self::Moved(pages.len())),
+            PageOp::Rotate { pages, .. } if !pages.is_empty() => Some(Self::Rotated(pages.len())),
+            _ => None,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Deleted(_) => "pageOps.deletedDone",
+            Self::Moved(_) => "pageOps.movedDone",
+            Self::Rotated(_) => "pageOps.rotatedDone",
+        }
+    }
+
+    fn count(self) -> usize {
+        match self {
+            Self::Deleted(count) | Self::Moved(count) | Self::Rotated(count) => count,
+        }
+    }
+}
+
+/// Active completion toast state for a page delete, move, or rotate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PageOpNotice {
+    pub(super) seq: u64,
+    pub(super) summary: PageOpSummary,
+    /// `PilotEdit::content()` immediately after this operation committed.
+    pub(super) after: u64,
+}
 
 /// The page list's selection: one-based pages, the page a Shift range starts from and the page at its
 /// moving end. Its one writer
@@ -325,7 +377,8 @@ impl Viewer {
             return self.ask_after_ocr(AfterOcr::Pages(op, generation, agent), cx);
         }
         let name = op.name();
-        let id = self.document.as_ref().map(|doc| doc.id);
+        let summary = PageOpSummary::from_op(&op);
+        let owner = shared.entity_id();
         let mut event = json!({"event": "page-operation", "operation": name,
             "pages": op.pages().iter().map(|page| page + 1).collect::<Vec<_>>()});
         if let PageOp::Insert { after, .. } = &op {
@@ -353,10 +406,10 @@ impl Viewer {
                 receipt.committed(*change);
             }
             let _ = this.update(cx, |viewer, cx| {
-                if viewer.document.as_ref().map(|doc| doc.id) != id && result.is_err() {
+                if viewer.shared().map(|doc| doc.entity_id()) != Some(owner) {
                     return;
                 }
-                viewer.finish_page_op(name, result, cx);
+                viewer.finish_page_op(name, summary, result, cx);
                 cx.notify();
             });
         })
@@ -366,13 +419,19 @@ impl Viewer {
     pub(super) fn finish_page_op(
         &mut self,
         name: &'static str,
+        summary: Option<PageOpSummary>,
         result: Result<Paged, Error>,
         cx: &mut Context<Self>,
     ) {
         match result {
             // The selection follows its pages when this view reads the new bytes.
-            Ok(Paged::Done { text_lost, .. }) => {
+            Ok(Paged::Done { text_lost, change }) => {
                 self.editor.feedback_key("");
+                self.controls.page_op_notice = summary.map(|summary| PageOpNotice {
+                    seq: PAGE_OP_NOTICE_SEQ.fetch_add(1, Ordering::Relaxed),
+                    summary,
+                    after: change.after,
+                });
                 if !text_lost.is_empty() {
                     cx.emit(super::TabEvent::DjvuTextLost(text_lost));
                 }
@@ -380,6 +439,7 @@ impl Viewer {
             }
             Ok(Paged::Equalized { changed: true, .. }) => {
                 self.editor.feedback_key("");
+                self.controls.page_op_notice = None;
                 self.record(json!({"event": "page-operation-done", "operation": name}));
             }
             Ok(Paged::Unchanged | Paged::Equalized { changed: false, .. }) => {
@@ -388,6 +448,147 @@ impl Viewer {
             }
             Err(error) => self.page_op_failed(name, &error, cx),
         }
+    }
+
+    /// Whether clicking Undo on the page-operation toast is guaranteed to undo that operation now.
+    /// Never promises an Undo button while saving, composing a note or picture, editing in Text
+    /// Review, reopening, showing a modal dialog, or running another operation.
+    fn page_op_undo_ready(&self, after: u64, cx: &App) -> bool {
+        if !crate::application::update::accepting(cx)
+            || self.keeping_start_while_opening(cx)
+            || self.reopening()
+            || matches!(self.status, super::Status::Opening)
+            || self.editor.busy()
+            || self.editor.composing()
+            || self.editor.image.is_some()
+            || self.review_open()
+            || self.scan_open()
+            || self.controls.picker_open()
+            || self.controls.dialog_kind().is_some()
+            || self.converting()
+        {
+            return false;
+        }
+        let Some((document, view_edits)) = self.edit_snapshot() else {
+            return false;
+        };
+        if !matches!(document.source, Source::Pdf(_)) {
+            return false;
+        }
+        let Some(shared) = self.shared().map(|shared| shared.read(cx)) else {
+            return false;
+        };
+        let Some(shared_edits) = shared.edits.as_ref() else {
+            return false;
+        };
+        !shared.saving
+            && !shared.paging
+            && !shared.has_open_note()
+            && !shared.has_open_picture()
+            && shared_edits.content() == after
+            && shared_edits.can_undo()
+            && shared_edits.editable()
+            && view_edits.content() == after
+            && view_edits.can_undo()
+            && view_edits.editable()
+    }
+
+    pub(in crate::viewport) fn page_op_toast(
+        &self,
+        tab_id: &str,
+        viewer: &Entity<Viewer>,
+        cx: &App,
+    ) -> Option<ToastItem> {
+        let notice = self.controls.page_op_notice?;
+        let edits = self
+            .shared()
+            .and_then(|shared| shared.read(cx).edits.as_ref())?;
+        if edits.content() != notice.after {
+            return None;
+        }
+        let seq = notice.seq;
+        let after = notice.after;
+        let strings = &cx.global::<Settings>().active.strings;
+        let title = strings.count(notice.summary.key(), notice.summary.count());
+        let dismiss_weak = viewer.downgrade();
+        let expire_weak = viewer.downgrade();
+        let mut item = ToastItem::new(
+            format!("viewer-page-op-{tab_id}"),
+            ToastTone::Success,
+            title,
+        )
+        .revision(seq)
+        .lifetime(ToastLifetime::SavedFile)
+        .on_dismiss(move |_, cx| {
+            let _ = dismiss_weak.update(cx, |viewer, cx| {
+                if viewer
+                    .controls
+                    .page_op_notice
+                    .is_some_and(|current| current.seq == seq)
+                {
+                    viewer.controls.page_op_notice = None;
+                    cx.notify();
+                }
+            });
+        })
+        .on_expire(move |cx| {
+            let _ = expire_weak.update(cx, |viewer, cx| {
+                if viewer
+                    .controls
+                    .page_op_notice
+                    .is_some_and(|current| current.seq == seq)
+                {
+                    viewer.controls.page_op_notice = None;
+                    cx.notify();
+                }
+            });
+        });
+        if self.page_op_undo_ready(after, cx) {
+            let undo_label = strings.text("menu.undo").to_owned();
+            let undo_weak = viewer.downgrade();
+            item = item.action(
+                ToastAction::new("page-op-undo", undo_label, move |window, cx| {
+                    let _ = undo_weak.update(cx, |viewer, cx| {
+                        let still_current = viewer
+                            .controls
+                            .page_op_notice
+                            .is_some_and(|current| current.seq == seq && current.after == after);
+                        if !still_current {
+                            return;
+                        }
+                        if !viewer.page_op_undo_ready(after, cx) {
+                            if viewer
+                                .shared()
+                                .and_then(|shared| shared.read(cx).edits.as_ref())
+                                .is_none_or(|edits| edits.content() != after || !edits.can_undo())
+                            {
+                                viewer.controls.page_op_notice = None;
+                            }
+                            cx.notify();
+                            return;
+                        }
+                        let target = viewer.document.as_ref().map(|doc| doc.id);
+                        if Action::Reader(Command::Undo)
+                            .state(viewer.focus_state(window, cx))
+                            .enabled
+                        {
+                            viewer.controls.page_op_notice = None;
+                            viewer.dispatch(
+                                Action::Reader(Command::Undo),
+                                Origin::Toolbar,
+                                target,
+                                window,
+                                cx,
+                            );
+                        } else {
+                            cx.notify();
+                        }
+                    });
+                })
+                .icon("ph:arrow-u-up-left"),
+            );
+        }
+        Some(item)
     }
 
     pub(super) fn page_op_failed(
@@ -1205,6 +1406,7 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.finish_page_op(
                     "insert",
+                    None,
                     Ok(Paged::Done {
                         text_lost: Vec::new(),
                         change: crate::pilot_edit::Committed {
@@ -1221,8 +1423,13 @@ mod tests {
         // Cancelled or failed insert never emits the warning.
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.finish_page_op("insert", Err(Error::new("cancelled", "Cancelled")), cx);
-                viewer.finish_page_op("insert", Err(Error::new("insert", "failed")), cx);
+                viewer.finish_page_op(
+                    "insert",
+                    None,
+                    Err(Error::new("cancelled", "Cancelled")),
+                    cx,
+                );
+                viewer.finish_page_op("insert", None, Err(Error::new("insert", "failed")), cx);
             });
         });
         assert_eq!(emitted.load(Ordering::SeqCst), 0);
@@ -1232,6 +1439,7 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.finish_page_op(
                     "insert",
+                    None,
                     Ok(Paged::Done {
                         text_lost: vec![crate::pilot_edit::combine::LostText {
                             file: "book.djvu".into(),
@@ -1472,6 +1680,644 @@ mod tests {
                 );
             });
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn page_op_summary_covers_delete_move_and_rotate_in_every_locale() {
+        use crate::shell::catalog::{LANGUAGES, Strings};
+        assert_eq!(
+            PageOpSummary::from_op(&PageOp::Delete { pages: vec![0, 2] }),
+            Some(PageOpSummary::Deleted(2))
+        );
+        assert_eq!(
+            PageOpSummary::from_op(&PageOp::Move {
+                pages: vec![1],
+                insert_at: 0,
+            }),
+            Some(PageOpSummary::Moved(1))
+        );
+        assert_eq!(
+            PageOpSummary::from_op(&PageOp::Rotate {
+                pages: vec![0, 1, 2],
+                angle: 90,
+            }),
+            Some(PageOpSummary::Rotated(3))
+        );
+        assert_eq!(
+            PageOpSummary::from_op(&PageOp::RemoveCrop { pages: vec![0] }),
+            None
+        );
+        for (index, (code, _)) in LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(index);
+            for summary in [
+                PageOpSummary::Deleted(1),
+                PageOpSummary::Deleted(2),
+                PageOpSummary::Deleted(5),
+                PageOpSummary::Moved(1),
+                PageOpSummary::Moved(2),
+                PageOpSummary::Moved(5),
+                PageOpSummary::Rotated(1),
+                PageOpSummary::Rotated(2),
+                PageOpSummary::Rotated(5),
+            ] {
+                let rendered = strings.count(summary.key(), summary.count());
+                assert!(
+                    !rendered.is_empty() && rendered != summary.key(),
+                    "{code} {:?}: {rendered}",
+                    summary
+                );
+                assert!(
+                    !rendered.contains("{count}"),
+                    "{code} {:?}: unresolved placeholder in {rendered}",
+                    summary
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn delete_move_drop_and_rotate_wire_undo_toast_and_guard_owner_switch(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::tab::tests::{PAGE, editable_tab};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let (dir, view, cx) = editable_tab("page-op-real-wiring", cx);
+        let shared = cx.read(|cx| view.read(cx).shared().unwrap().clone());
+        let djvu_lost = Arc::new(AtomicUsize::new(0));
+        let seen_lost = djvu_lost.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event, _| {
+                if matches!(event, super::super::TabEvent::DjvuTextLost(_)) {
+                    seen_lost.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+            .detach();
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![PAGE; 4];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        // Drive real delete_pages, move_pages_by, drop_pages, rotate_pages, and crop_pages
+        // through run_page_op_for -> SharedDocument::run_pages -> finish_page_op.
+        let install_ok = |shared: &Entity<crate::workspace::document::SharedDocument>,
+                          view: &Entity<Viewer>,
+                          cx: &mut gpui::VisualTestContext| {
+            let view_weak = view.downgrade();
+            cx.update(|_, cx| {
+                shared.update(cx, |shared, _| {
+                    shared.intercept_page_op_for_test(move |op, doc, cx| {
+                        let edits = doc.edits.as_mut().unwrap();
+                        let before = edits.content();
+                        let map = match op {
+                            PageOp::Delete { pages } => PageMap::delete(4, pages).unwrap(),
+                            PageOp::Move { pages, insert_at } => {
+                                PageMap::move_pages(4, pages, *insert_at).unwrap()
+                            }
+                            PageOp::Rotate { pages, .. } | PageOp::Crop { pages, .. } => {
+                                PageMap::touch(4, pages).unwrap()
+                            }
+                            _ => PageMap::identity(4),
+                        };
+                        edits.apply_pages_for_test(map, Vec::new());
+                        let after = edits.content();
+                        let updated = edits.clone();
+                        let _ = view_weak.update(cx, |viewer, cx| {
+                            if let Some(document) = viewer.document.as_mut() {
+                                document.edits = Some(updated);
+                            }
+                            cx.notify();
+                        });
+                        gpui::Task::ready(Ok(Paged::Done {
+                            text_lost: Vec::new(),
+                            change: crate::pilot_edit::Committed { before, after },
+                        }))
+                    });
+                });
+            });
+        };
+
+        // 1. Real delete_pages -> "Deleted 2 pages" + Undo button.
+        install_ok(&shared, &view, cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let generation = viewer.shown_generation();
+                viewer.delete_pages(
+                    Targets {
+                        pages: vec![0, 2],
+                        generation,
+                    },
+                    None,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let toast = view
+                .read(cx)
+                .collect_toasts("tab-1", &view, cx)
+                .into_iter()
+                .find(|t| t.id.as_ref() == "viewer-page-op-tab-1")
+                .expect("delete_pages must emit completion toast");
+            assert_eq!(toast.title.as_ref(), "Deleted 2 pages");
+            assert_eq!(toast.actions.len(), 1);
+            assert_eq!(toast.actions[0].id.as_ref(), "page-op-undo");
+        });
+
+        // 2. Real move_pages_by -> "Moved 1 page" + Undo button.
+        install_ok(&shared, &view, cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let generation = viewer.shown_generation();
+                viewer.move_pages_by(
+                    true,
+                    Targets {
+                        pages: vec![0],
+                        generation,
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let toast = view
+                .read(cx)
+                .collect_toasts("tab-1", &view, cx)
+                .into_iter()
+                .find(|t| t.id.as_ref() == "viewer-page-op-tab-1")
+                .expect("move_pages_by must emit completion toast");
+            assert_eq!(toast.title.as_ref(), "Moved 1 page");
+            assert_eq!(toast.actions.len(), 1);
+        });
+
+        // 3. Real drop_pages -> "Moved 2 pages" + Undo button.
+        install_ok(&shared, &view, cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let generation = viewer.shown_generation();
+                viewer.drop_pages(
+                    Targets {
+                        pages: vec![0, 1],
+                        generation,
+                    },
+                    4,
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let toast = view
+                .read(cx)
+                .collect_toasts("tab-1", &view, cx)
+                .into_iter()
+                .find(|t| t.id.as_ref() == "viewer-page-op-tab-1")
+                .expect("drop_pages must emit completion toast");
+            assert_eq!(toast.title.as_ref(), "Moved 2 pages");
+            assert_eq!(toast.actions.len(), 1);
+        });
+
+        // 4. Real rotate_pages -> "Rotated 3 pages" + Undo button.
+        install_ok(&shared, &view, cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let generation = viewer.shown_generation();
+                viewer.rotate_pages(
+                    true,
+                    Targets {
+                        pages: vec![0, 1, 2],
+                        generation,
+                    },
+                    None,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let toast = view
+                .read(cx)
+                .collect_toasts("tab-1", &view, cx)
+                .into_iter()
+                .find(|t| t.id.as_ref() == "viewer-page-op-tab-1")
+                .expect("rotate_pages must emit completion toast");
+            assert_eq!(toast.title.as_ref(), "Rotated 3 pages");
+            assert_eq!(toast.actions.len(), 1);
+        });
+
+        // 5. Real crop_pages does not emit the delete/move/rotate Undo toast.
+        install_ok(&shared, &view, cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let generation = viewer.shown_generation();
+                viewer.crop_pages(
+                    vec![0],
+                    Some(Margins {
+                        top: 10.,
+                        bottom: 10.,
+                        left: 10.,
+                        right: 10.,
+                    }),
+                    CropMirror::Uniform,
+                    generation,
+                    None,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(
+                !view
+                    .read(cx)
+                    .collect_toasts("tab-1", &view, cx)
+                    .iter()
+                    .any(|t| t.id.as_ref() == "viewer-page-op-tab-1"),
+                "crop_pages must not emit a delete/move/rotate Undo toast"
+            );
+        });
+
+        // 6. Owner guard on Ok completion: switching documents while a delete finishes Ok must
+        //    not emit a toast, clear the new view's feedback, or emit DjvuTextLost on the new view.
+        let (tx, rx) = futures::channel::oneshot::channel::<Result<Paged, Error>>();
+        cx.update(|_, cx| {
+            shared.update(cx, |shared, _| {
+                shared.intercept_page_op_for_test(move |_, _, cx| {
+                    cx.spawn(async move |_, _| rx.await.unwrap())
+                });
+            });
+            view.update(cx, |viewer, cx| {
+                let generation = viewer.shown_generation();
+                viewer.delete_pages(
+                    Targets {
+                        pages: vec![0],
+                        generation,
+                    },
+                    None,
+                    cx,
+                );
+            });
+        });
+
+        // Switch the viewer to a different SharedDocument before the old task finishes.
+        let other_path = dir.join("other-owner.pdf");
+        std::fs::write(&other_path, b"%PDF-1.4\n%%EOF\n").unwrap();
+        let other_rev = crate::engine::file_revision(&other_path).unwrap();
+        cx.update(|_, cx| {
+            let mut edits = crate::pilot_edit::PilotEdit::new(other_path.clone(), None);
+            edits.import(Vec::new(), &other_rev).unwrap();
+            let other = cx.new(|cx| {
+                crate::workspace::document::SharedDocument::new(
+                    other_path.clone(),
+                    other_rev.clone(),
+                    Some(edits),
+                    cx,
+                )
+            });
+            view.update(cx, |viewer, cx| {
+                viewer.set_owner(other);
+                viewer.editor.feedback_key("errors.pageOps.changed");
+                cx.notify();
+            });
+        });
+        tx.send(Ok(Paged::Done {
+            text_lost: vec![crate::pilot_edit::combine::LostText {
+                file: "old.djvu".into(),
+                pages: vec![1],
+            }],
+            change: crate::pilot_edit::Committed {
+                before: 0,
+                after: 99,
+            },
+        }))
+        .unwrap();
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(
+                viewer.controls.page_op_notice.is_none(),
+                "stale owner completion must not set page_op_notice on the new document"
+            );
+            assert_eq!(
+                djvu_lost.load(Ordering::SeqCst),
+                0,
+                "stale owner completion must not emit DjvuTextLost on the new document"
+            );
+            assert_eq!(
+                viewer.editor.feedback_state().map(|n| n.key()),
+                Some("errors.pageOps.changed"),
+                "stale owner completion must not clear the new document's feedback"
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn delete_move_and_rotate_emit_undo_toast_that_undoes_and_guards_stale_clicks(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::tab::tests::{PAGE, editable_tab};
+
+        let (dir, view, cx) = editable_tab("page-op-undo-toast", cx);
+
+        let cases = [
+            ("delete", PageOpSummary::Deleted(1), "Deleted 1 page"),
+            ("delete", PageOpSummary::Deleted(3), "Deleted 3 pages"),
+            ("reorder", PageOpSummary::Moved(2), "Moved 2 pages"),
+            ("rotate", PageOpSummary::Rotated(1), "Rotated 1 page"),
+            ("rotate", PageOpSummary::Rotated(4), "Rotated 4 pages"),
+        ];
+
+        for (op_name, summary, expected_title) in cases {
+            let after = cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                    let before = edits.content();
+                    edits
+                        .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+                        .unwrap();
+                    let after = edits.content();
+                    viewer.commit_edits(edits, cx);
+                    viewer.finish_page_op(
+                        op_name,
+                        Some(summary),
+                        Ok(Paged::Done {
+                            text_lost: Vec::new(),
+                            change: crate::pilot_edit::Committed { before, after },
+                        }),
+                        cx,
+                    );
+                    after
+                })
+            });
+            cx.run_until_parked();
+
+            let undo_click = cx.update(|_, cx| {
+                let toasts = view.read(cx).collect_toasts("tab-1", &view, cx);
+                let toast = toasts
+                    .into_iter()
+                    .find(|t| t.id.as_ref() == "viewer-page-op-tab-1")
+                    .expect("page operation completion toast expected");
+                assert_eq!(toast.tone, ToastTone::Success);
+                assert_eq!(toast.lifetime, ToastLifetime::SavedFile);
+                assert_eq!(toast.title.as_ref(), expected_title);
+                assert_eq!(toast.actions.len(), 1);
+                assert_eq!(toast.actions[0].id.as_ref(), "page-op-undo");
+                assert_eq!(toast.actions[0].label.as_ref(), "Undo");
+                toast.actions[0].on_click.clone()
+            });
+
+            // Clicking the toast's Undo button undoes the change and clears the toast.
+            cx.update(|window, cx| undo_click(window, cx));
+            cx.run_until_parked();
+
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                let (_, edits) = viewer.edit_snapshot().unwrap();
+                assert_ne!(
+                    edits.content(),
+                    after,
+                    "{op_name}: Undo must change content"
+                );
+                assert_eq!(edits.live().count(), 0, "{op_name}: Undo must revert edit");
+                assert!(
+                    !viewer
+                        .collect_toasts("tab-1", &view, cx)
+                        .iter()
+                        .any(|t| t.id.as_ref() == "viewer-page-op-tab-1"),
+                    "{op_name}: toast must clear after Undo"
+                );
+            });
+        }
+
+        // The toast must never promise an Undo button while saving, composing a note, editing in
+        // Text Review, placing a picture, running a busy job, or showing a modal dialog.
+        let captured_undo = cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let before = edits.content();
+                edits
+                    .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+                    .unwrap();
+                let after = edits.content();
+                viewer.commit_edits(edits, cx);
+                viewer.finish_page_op(
+                    "delete",
+                    Some(PageOpSummary::Deleted(1)),
+                    Ok(Paged::Done {
+                        text_lost: Vec::new(),
+                        change: crate::pilot_edit::Committed { before, after },
+                    }),
+                    cx,
+                );
+                viewer
+                    .collect_toasts("tab-1", &cx.entity(), cx)
+                    .into_iter()
+                    .find(|t| t.id.as_ref() == "viewer-page-op-tab-1")
+                    .unwrap()
+                    .actions[0]
+                    .on_click
+                    .clone()
+            })
+        });
+        let assert_no_undo_button = |reason: &str, cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let toast = view
+                    .read(cx)
+                    .collect_toasts("tab-1", &view, cx)
+                    .into_iter()
+                    .find(|t| t.id.as_ref() == "viewer-page-op-tab-1")
+                    .unwrap_or_else(|| panic!("{reason}: completion toast should still render"));
+                assert_eq!(toast.title.as_ref(), "Deleted 1 page");
+                assert!(
+                    toast.actions.is_empty(),
+                    "{reason}: toast must not promise Undo when Undo cannot run"
+                );
+            });
+        };
+
+        // Saving blocks Undo.
+        let shared = cx.read(|cx| view.read(cx).shared().unwrap().clone());
+        cx.update(|_, cx| shared.update(cx, |s, _| s.saving = true));
+        assert_no_undo_button("during Save", cx);
+        cx.update(|window, cx| captured_undo(window, cx));
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(view.read(cx).edit_snapshot().unwrap().1.live().count(), 1));
+        cx.update(|_, cx| shared.update(cx, |s, _| s.saving = false));
+
+        // Open sticky note blocks Undo.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let note = crate::pilot_edit::NoteDraft::sticky(0, PAGE, [60., 160.], "#ffc400")
+                    .unwrap();
+                viewer.restore_note_for_test(note, cx);
+            });
+        });
+        assert_no_undo_button("with open sticky note", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.cancel_note(window, cx));
+        });
+
+        // Open Text Review blocks Undo.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(
+                    Action::Reader(Command::ToggleTextReview),
+                    Origin::Toolbar,
+                    target,
+                    window,
+                    cx,
+                );
+            });
+        });
+        assert_no_undo_button("with Text Review open", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(
+                    Action::Reader(Command::ToggleTextReview),
+                    Origin::Toolbar,
+                    target,
+                    window,
+                    cx,
+                );
+            });
+        });
+
+        // Busy editor blocks Undo.
+        cx.update(|_, cx| view.update(cx, |v, _| v.editor.set_busy_for_test(true)));
+        assert_no_undo_button("while editor is busy", cx);
+        cx.update(|_, cx| view.update(cx, |v, _| v.editor.set_busy_for_test(false)));
+
+        // Open modal dialog blocks Undo.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::ClearRecent, Origin::Menu, target, window, cx);
+            });
+        });
+        assert_no_undo_button("while modal dialog is open", cx);
+        cx.update(|window, cx| view.update(cx, |v, cx| v.dismiss(window, cx)));
+
+        // Once unblocked, Undo returns and clicking it reverts the edit.
+        let restored_undo = cx.read(|cx| {
+            let toast = view
+                .read(cx)
+                .collect_toasts("tab-1", &view, cx)
+                .into_iter()
+                .find(|t| t.id.as_ref() == "viewer-page-op-tab-1")
+                .unwrap();
+            assert_eq!(toast.actions.len(), 1);
+            toast.actions[0].on_click.clone()
+        });
+        cx.update(|window, cx| restored_undo(window, cx));
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(view.read(cx).edit_snapshot().unwrap().1.live().count(), 0));
+
+        // Unchanged and failed operations do not emit the completion toast.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.finish_page_op(
+                    "delete",
+                    Some(PageOpSummary::Deleted(1)),
+                    Ok(Paged::Unchanged),
+                    cx,
+                );
+                assert!(
+                    !viewer
+                        .collect_toasts("tab-1", &cx.entity(), cx)
+                        .iter()
+                        .any(|t| t.id.as_ref() == "viewer-page-op-tab-1")
+                );
+                viewer.finish_page_op(
+                    "delete",
+                    Some(PageOpSummary::Deleted(1)),
+                    Err(Error::new("delete", "failed")),
+                    cx,
+                );
+                assert!(
+                    !viewer
+                        .collect_toasts("tab-1", &cx.entity(), cx)
+                        .iter()
+                        .any(|t| t.id.as_ref() == "viewer-page-op-tab-1")
+                );
+            });
+        });
+
+        // A later edit hides the stale toast and prevents a captured Undo click from undoing it.
+        let stale_undo = cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let before = edits.content();
+                edits
+                    .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+                    .unwrap();
+                let after = edits.content();
+                viewer.commit_edits(edits, cx);
+                viewer.finish_page_op(
+                    "rotate",
+                    Some(PageOpSummary::Rotated(2)),
+                    Ok(Paged::Done {
+                        text_lost: Vec::new(),
+                        change: crate::pilot_edit::Committed { before, after },
+                    }),
+                    cx,
+                );
+                viewer
+                    .collect_toasts("tab-1", &cx.entity(), cx)
+                    .into_iter()
+                    .find(|t| t.id.as_ref() == "viewer-page-op-tab-1")
+                    .unwrap()
+                    .actions[0]
+                    .on_click
+                    .clone()
+            })
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits
+                    .highlight(0, PAGE, &[[20., 140., 100., 140., 20., 126., 100., 126.]])
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(
+                !viewer
+                    .collect_toasts("tab-1", &view, cx)
+                    .iter()
+                    .any(|t| t.id.as_ref() == "viewer-page-op-tab-1"),
+                "a newer edit must immediately hide the stale Undo toast"
+            );
+        });
+        cx.update(|window, cx| stale_undo(window, cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let (_, edits) = view.read(cx).edit_snapshot().unwrap();
+            assert_eq!(
+                edits.live().count(),
+                2,
+                "stale Undo click must not undo a later edit"
+            );
+        });
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

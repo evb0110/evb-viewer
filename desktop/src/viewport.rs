@@ -5842,6 +5842,9 @@ impl Viewer {
         if let Some(equalize) = self.equalize_toast(tab_id, viewer, cx) {
             items.push(equalize);
         }
+        if let Some(page_op) = self.page_op_toast(tab_id, viewer, cx) {
+            items.push(page_op);
+        }
         if let Some(print_warning) = self.print_warning_toast(tab_id, viewer) {
             items.push(print_warning);
         }

@@ -797,6 +797,7 @@ impl Viewer {
     pub(super) fn set_owner(&mut self, shared: Entity<SharedDocument>) {
         if self.tab.shared.as_ref().map(|owner| owner.entity_id()) != Some(shared.entity_id()) {
             self.tab.whiteboard_append = None;
+            self.controls.page_op_notice = None;
         }
         self.tab.shared = Some(shared);
     }
