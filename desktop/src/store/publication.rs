@@ -524,16 +524,20 @@ pub fn settle(
                 staging_removed = fsio::remove(temp);
             } else {
                 drill::point("settle-apart")?;
-                match fsio::entry(temp) {
-                    // Two names are not one file either where a link took one of them meanwhile.
-                    Ok(_) => {
-                        fsio::assert_no_symlink(temp)?;
-                        fsio::assert_no_symlink(destination)?;
-                        kept_originals.push(keep_original_beside(temp, destination)?);
+                // A recorded name that this volume refuses may still exist on the original drive.
+                let regular_file = |path: &Path| {
+                    fsio::assert_no_symlink(path)?;
+                    match fsio::entry(path) {
+                        Ok(entry) if entry.is_file() => Ok(true),
+                        Ok(_) => Err(replace::changed()),
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+                        Err(error) => Err(error),
                     }
-                    // The record ends only for a staging name that is gone, not for one that cannot be read.
-                    Err(error) if fsio::is_missing(&error) => {}
-                    Err(error) => return Err(error),
+                };
+                if regular_file(temp)? {
+                    // An absent destination is safe too. A directory or other special entry is not.
+                    regular_file(destination)?;
+                    kept_originals.push(keep_original_beside(temp, destination)?);
                 }
             }
         } else if ours {
