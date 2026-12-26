@@ -2857,7 +2857,7 @@ mod tests {
             Settings::set_preference(PreferenceEdit::AnnotationKeepActive(true), cx);
             let mut edits = crate::pilot_edit::PilotEdit::new(board.clone(), None);
             edits.import(Vec::new(), "rev-1").unwrap();
-            let shared = crate::workspace::document::prepared(board, edits, cx);
+            let shared = crate::workspace::document::prepared(board, None, edits, cx);
             view.update(cx, |viewer, cx| {
                 viewer.set_owner(shared);
                 let entries = viewer.annotations_more_entries(cx);
