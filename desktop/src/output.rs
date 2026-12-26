@@ -241,6 +241,15 @@ pub struct OutputNotice {
     receipt: Option<String>,
 }
 impl OutputNotice {
+    // Only the chooser identifies the path that could not be accessed.
+    // Later stages may instead have failed in the recovery journal.
+    fn selection_failure(path: &Path, error: io::Error, strings: &Strings) -> Self {
+        if crate::application::online::is_online_only_failure(path, &error) {
+            return Self::diagnostic(strings.text("errors.file.onlineOnly").to_owned(), error);
+        }
+        publication::Failure::Failed(error).report(strings)
+    }
+
     fn plain(line: String) -> Self {
         Self {
             line,
@@ -494,12 +503,7 @@ impl Export {
                 destination,
                 format,
             })
-            .map_err(|error| {
-                if crate::store::guard::is_whiteboard_refusal(&error) {
-                    return publication::Failure::Failed(error).report(strings);
-                }
-                self.failed(error.into(), strings)
-            })
+            .map_err(|error| OutputNotice::selection_failure(path, error, strings))
     }
 
     fn failed(&self, error: Error, strings: &Strings) -> OutputNotice {
@@ -511,7 +515,13 @@ impl Export {
         let line = match error.code.as_str() {
             "pages" => strings.text("export.invalidRange"),
             "revision" => strings.text("errors.export.documentChanged"),
-            _ => title,
+            "online-only" => strings.text("errors.file.onlineOnly"),
+            _ if crate::application::online::is_cloud_error_message(&error.message) => {
+                strings.text("errors.file.onlineOnly")
+            }
+            _ => {
+                crate::shell::catalog::disk_full_key(&error).map_or(title, |key| strings.text(key))
+            }
         };
         let receipt = format!("{title} · {}", error.message);
         OutputNotice::diagnostic(line.to_owned(), error).with_receipt(receipt)
@@ -655,21 +665,111 @@ impl publication::Failure {
                 ),
             ),
         };
-        let key = match reason.kind() {
-            _ if crate::store::guard::is_whiteboard_refusal(&reason) => {
-                "errors.export.whiteboardName"
-            }
-            io::ErrorKind::PermissionDenied => "errors.export.permissionDenied",
-            io::ErrorKind::StorageFull => "errors.export.diskFull",
-            io::ErrorKind::ResourceBusy => "errors.export.fileBusy",
-            io::ErrorKind::WouldBlock => "errors.export.alreadyRunning",
-            _ => "errors.export.writeFailed",
-        };
+        let key = failure_key(&reason);
         OutputNotice::diagnostic(
             format!("{} {detail}", strings.text(key))
                 .trim_end()
                 .to_owned(),
             reason,
         )
+    }
+}
+
+fn failure_key(reason: &io::Error) -> &'static str {
+    if crate::store::guard::is_whiteboard_refusal(reason) {
+        return "errors.export.whiteboardName";
+    }
+    if reason.kind() == io::ErrorKind::WouldBlock {
+        return "errors.export.alreadyRunning";
+    }
+    match crate::pilot_edit::write_error_code(reason) {
+        "online-only" => "errors.file.onlineOnly",
+        "file-busy" => "errors.export.fileBusy",
+        "permission-denied" => "errors.export.permissionDenied",
+        "disk-full" if crate::store::fsio::folder_of(reason).is_some() => "errors.disk.appFull",
+        // An untagged refusal can come from either the recovery journal or the destination.
+        "disk-full" => "errors.disk.full",
+        _ => "errors.export.writeFailed",
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+
+    #[test]
+    fn export_failure_classification_matches_save_for_busy_quota_readonly_and_temp_full() {
+        assert_eq!(
+            failure_key(&io::Error::from(io::ErrorKind::ResourceBusy)),
+            "errors.export.fileBusy"
+        );
+        assert_eq!(
+            failure_key(&io::Error::from(io::ErrorKind::ExecutableFileBusy)),
+            "errors.export.fileBusy"
+        );
+        assert_eq!(
+            failure_key(&io::Error::from(io::ErrorKind::WouldBlock)),
+            "errors.export.alreadyRunning"
+        );
+        assert_eq!(
+            failure_key(&io::Error::from(io::ErrorKind::QuotaExceeded)),
+            "errors.disk.full"
+        );
+        assert_eq!(
+            failure_key(&io::Error::from(io::ErrorKind::StorageFull)),
+            "errors.disk.full"
+        );
+        assert_eq!(
+            failure_key(&io::Error::from(io::ErrorKind::ReadOnlyFilesystem)),
+            "errors.export.permissionDenied"
+        );
+        #[cfg(windows)]
+        for code in [32, 33, 391, 397] {
+            assert_eq!(
+                failure_key(&io::Error::from_raw_os_error(code)),
+                "errors.export.fileBusy"
+            );
+        }
+        #[cfg(unix)]
+        assert_ne!(
+            failure_key(&io::Error::from_raw_os_error(32)),
+            "errors.export.fileBusy"
+        );
+
+        let strings = Strings::default();
+        let export = Export {
+            format: Format::Png,
+            pages: vec![1],
+            conversion: Conversion::Original,
+            bookmarks: false,
+        };
+        #[cfg(unix)]
+        let enospc = io::Error::from_raw_os_error(28);
+        #[cfg(windows)]
+        let enospc = io::Error::from_raw_os_error(112);
+        let notice = export.failed(
+            Error::new("io", format!("write failed: {enospc}")),
+            &strings,
+        );
+        assert_eq!(notice.line, strings.text("errors.disk.full"));
+        let temp_notice =
+            export.failed(Error::new("temporary-disk-full", "scratch full"), &strings);
+        assert_eq!(temp_notice.line, strings.text("errors.disk.temporaryFull"));
+        let app_notice = export.failed(Error::new("app-disk-full", "store full"), &strings);
+        assert_eq!(app_notice.line, strings.text("errors.disk.appFull"));
+    }
+
+    #[test]
+    fn export_failure_key_distinguishes_app_store_full_disk_from_destination_disk_full() {
+        let app_full = crate::store::fsio::name_full_disk(
+            std::path::Path::new("/app/store"),
+            io::Error::from(io::ErrorKind::StorageFull),
+        );
+        assert_eq!(failure_key(&app_full), "errors.disk.appFull");
+        let denied = crate::store::fsio::at(
+            std::path::Path::new("/app/store"),
+            io::Error::from(io::ErrorKind::PermissionDenied),
+        );
+        assert_eq!(failure_key(&denied), "errors.export.permissionDenied");
     }
 }
