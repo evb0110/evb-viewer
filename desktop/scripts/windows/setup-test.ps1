@@ -166,7 +166,13 @@ function Assert-Installed($folder, $when, $hive = 'HKCU:') {
     Assert ((Value "$hive\$uninstall" DisplayVersion) -eq $Version) "$when is not registered as $Version"
     Assert ((Value "$hive\Software\$id" InstallLocation) -eq $folder) "$when is registered in another folder"
     Assert ((Get-Leftovers $folder).Count -eq 0) "$when left a folder behind"
-    Assert (-not (Test-Path -LiteralPath "$hive\$record")) "$when left its record"
+    # The proof of this version may stay: a repair of version 0.2.0 in the other scope reads it.
+    if (Test-Path -LiteralPath "$hive\$record") {
+        $left = Get-Item -LiteralPath "$hive\$record"
+        $names = @($left.GetValueNames() | Where-Object { $_ -notin 'Whole', 'WholeAt' }) + @($left.GetSubKeyNames())
+        Assert ($names.Count -eq 0) "$when left its record: $($names -join ', ')"
+        Assert ($left.GetValue('Whole') -eq $folder -and $left.GetValue('WholeAt')) "$when left half a proof or one of another folder"
+    }
     Assert-NoEntry $when
 }
 
@@ -1811,7 +1817,8 @@ switch ($Part) {
             $script:older = Value $key Aside
             Assert (Test-Path -LiteralPath "$older\ffmpeg.dll") 'the older version is not set aside'
             if (-not (Test-Path -LiteralPath $shared)) {
-                $stage = @((Get-Item -LiteralPath "$key\Folders").GetValueNames() | Where-Object { $_ -match '\.new-' })
+                $stage = @((Get-Item -LiteralPath "$key\Folders").GetValueNames() | Where-Object { $_ -match '\.new-' -and (Test-Path -LiteralPath $_) })
+                Assert ($stage.Count -eq 1) 'setup forgot its new folder'
                 Move-Item -LiteralPath $stage[0] $shared
             }
             $script:engine = Join-Path $shared 'evb-engine.exe'
