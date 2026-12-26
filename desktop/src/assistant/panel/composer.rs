@@ -7,6 +7,7 @@ use super::{
 };
 use crate::ui::ControlStates as _;
 use crate::{
+    application::update,
     assistant::{
         attachments,
         chat::{DocumentTab, Outgoing, Status},
@@ -123,6 +124,9 @@ pub(super) fn deliver_in_window(
     outgoing: Outgoing,
     cx: &mut App,
 ) -> bool {
+    if !update::accepting(cx) {
+        return false;
+    }
     let Some((key, guard)) = key_of(target, cx) else {
         return false;
     };
@@ -257,7 +261,7 @@ pub(super) fn complete_pending_send(owner: DocumentTab, mut pending: PendingSend
 
 /// The composer's draft and images. While a turn runs this steers it.
 pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
-    let Some((field, images)) = cx
+    let Some((field, action_focus, images)) = cx
         .global::<Assistant>()
         .panels
         .get(&target.owner)
@@ -265,6 +269,7 @@ pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
         .map(|p| {
             (
                 p.field.clone(),
+                p.buttons[2].clone(),
                 p.images
                     .iter()
                     .map(|i| i.attachment.clone())
@@ -293,8 +298,12 @@ pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
     let Some(outgoing) = queue_if_checking(target, &instance.id, outgoing, true, window, cx) else {
         return;
     };
+    let action_was_focused = action_focus.is_focused(window);
     if deliver(target, outgoing, window, cx) {
         clear_composer_after_send(&target.owner, cx);
+        if action_was_focused {
+            focus_composer(&target.owner, window, cx);
+        }
         runtime::trace(cx);
         cx.refresh_windows();
     }
@@ -490,6 +499,7 @@ pub(super) fn render_presets(
     theme: Theme,
     cx: &App,
 ) -> AnyElement {
+    let disabled = disabled || !update::accepting(cx);
     let palette = crate::ui::contrast::palette(cx.global::<Settings>().active.dark);
     let mut row = div()
         .id("assistant-presets")
@@ -509,11 +519,11 @@ pub(super) fn render_presets(
         let sent = accessible_name.clone();
         let key_sent = accessible_name.clone();
         let kind = preset.kind;
-        let selector = format!("assistant-preset-{}", preset.id);
+        let selector = preset.id;
         row = row.child(
             div()
                 .id(("assistant-preset", index))
-                .debug_selector(move || selector.clone())
+                .debug_selector(move || selector.to_owned())
                 .role(A11y::Button)
                 .aria_label(SharedString::from(accessible_name))
                 .max_w_full()
@@ -622,12 +632,12 @@ pub(super) fn render_composer(
     let picker_width = field_read.layout_width() + 2.0 * (tokens::SPACE_9XL - footer_padding)
         - tokens::CONTROL_HEIGHT_SM
         - footer_gap;
-    let field_focused = field_read.focus_handle(cx).is_focused(window);
     let field_focus_handle = field_read.focus_handle(cx);
 
     let provider_reason = provider_disabled_reason(owner, has_document, cx);
-    let send_disabled_reason = provider_reason
-        .clone()
+    let send_disabled_reason = (!update::accepting(cx))
+        .then(|| text(cx, "updates.restartingStatus"))
+        .or_else(|| provider_reason.clone())
         .or_else(|| waiting_on_check.then(|| text(cx, "assistant.checking")))
         .or_else(|| {
             (composing || (draft_empty && pasted.is_empty()))
@@ -641,6 +651,10 @@ pub(super) fn render_composer(
     } else {
         send_disabled_reason.is_some()
     };
+    if action_disabled && action_focus.is_focused(window) {
+        window.focus(&field_focus_handle, cx);
+    }
+    let field_focused = field_focus_handle.is_focused(window);
     let action_icon = if show_stop { "ph:stop" } else { "ph:arrow-up" };
     let action_label = if show_stop {
         text(cx, "assistant.stop")
@@ -679,7 +693,6 @@ pub(super) fn render_composer(
         })
         .role(A11y::Button)
         .aria_label(SharedString::from(action_label.clone()))
-        .track_focus(&action_focus.tab_stop(!action_disabled))
         .flex_none()
         .size(px(tokens::CONTROL_HEIGHT_SM))
         .rounded(px(tokens::RADIUS_FULL))
@@ -693,8 +706,12 @@ pub(super) fn render_composer(
                 .cursor_default()
         })
         .when(!action_disabled, |el| {
-            el.keyboard_control(theme)
+            el.track_focus(&action_focus.tab_stop(true))
+                .keyboard_control(theme)
                 .hover(|s| s.opacity(0.9))
+                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                    window.prevent_default();
+                })
                 .on_click(move |_: &ClickEvent, window, cx| {
                     if show_stop {
                         stop(&act_target, cx);

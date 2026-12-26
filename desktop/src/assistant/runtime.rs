@@ -130,6 +130,10 @@ pub struct Assistant {
     pub unremoved: u64,
     #[cfg(test)]
     pub test_keyring: Option<Arc<secrets::double::Memory>>,
+    #[cfg(test)]
+    reserved_listener: Arc<Mutex<Option<std::net::TcpListener>>>,
+    #[cfg(test)]
+    opened_ports: Arc<Mutex<Vec<u16>>>,
     /// Ephemeral, like the provider sessions. Never written to a checkpoint.
     pub panels: HashMap<DocumentTab, Panel>,
     pub catalogs: HashMap<String, Catalog>,
@@ -427,6 +431,27 @@ pub fn install_with(
     env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
     cx: &mut App,
 ) {
+    install_inner(profile, automation, env, None, cx);
+}
+
+#[cfg(test)]
+fn install_with_reserved_listener(
+    profile: Option<PathBuf>,
+    automation: bool,
+    env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    reserved: std::net::TcpListener,
+    cx: &mut App,
+) {
+    install_inner(profile, automation, env, Some(reserved), cx);
+}
+
+fn install_inner(
+    profile: Option<PathBuf>,
+    automation: bool,
+    env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    #[cfg_attr(not(test), allow(unused_variables))] reserved: Option<std::net::TcpListener>,
+    cx: &mut App,
+) {
     let (jobs, mut job_stream) = mpsc::unbounded::<Job>();
     let (events, mut event_stream) = mpsc::unbounded::<Tagged>();
     let serve_jobs = cx.spawn(async move |cx| {
@@ -449,7 +474,14 @@ pub fn install_with(
     let (keyring, keyring_jobs) = mpsc::unbounded();
     start_keyring(keyring_jobs, cx);
     let (servers, server_jobs) = mpsc::unbounded();
-    start_servers(server_jobs, cx);
+    #[cfg(test)]
+    let opened_ports = Arc::new(Mutex::new(Vec::new()));
+    start_servers(
+        server_jobs,
+        #[cfg(test)]
+        opened_ports.clone(),
+        cx,
+    );
     super::panel::bind(cx);
     let stored_prefs = profile
         .as_deref()
@@ -491,6 +523,10 @@ pub fn install_with(
         unremoved: 0,
         #[cfg(test)]
         test_keyring: None,
+        #[cfg(test)]
+        reserved_listener: Arc::new(Mutex::new(reserved)),
+        #[cfg(test)]
+        opened_ports,
         panels: HashMap::new(),
         applied: (false, false),
         registering: false,
@@ -555,7 +591,11 @@ fn apply(cx: &mut App) {
     cx.refresh_windows();
 }
 
-fn start_servers(mut jobs: mpsc::UnboundedReceiver<ServerJob>, cx: &mut App) {
+fn start_servers(
+    mut jobs: mpsc::UnboundedReceiver<ServerJob>,
+    #[cfg(test)] opened_ports: Arc<Mutex<Vec<u16>>>,
+    cx: &mut App,
+) {
     cx.spawn(async move |cx| {
         let mut serving: Option<Arc<server::Running>> = None;
         let mut last_closed: Option<(u16, Instant)> = None;
@@ -571,6 +611,8 @@ fn start_servers(mut jobs: mpsc::UnboundedReceiver<ServerJob>, cx: &mut App) {
                 } => (Some((port, open)), Some((access, started))),
             };
             let previously_closed = last_closed;
+            #[cfg(test)]
+            let opened_log = opened_ports.clone();
             let (closed, opened) = cx
                 .background_executor()
                 .spawn(async move {
@@ -582,7 +624,15 @@ fn start_servers(mut jobs: mpsc::UnboundedReceiver<ServerJob>, cx: &mut App) {
                     let opened = open.map(|(port, open)| {
                         let retry =
                             rebind_retry_for(port, closed.or(previously_closed), Instant::now());
-                        open(retry)
+                        let running = open(retry);
+                        #[cfg(test)]
+                        if let Ok(running) = &running {
+                            opened_log
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push(running.server.port());
+                        }
+                        running
                     });
                     (closed, opened)
                 })
@@ -632,6 +682,14 @@ fn open_external(started: Started, cx: &mut App) {
     let token = assistant.var("EVB_MCP_TOKEN");
     let bridge = assistant.bridge.clone();
     let until = access.clone();
+    #[cfg(test)]
+    let reserved = assistant.reserved_listener.clone();
+    #[cfg(test)]
+    let open = move |retry| {
+        let listener = reserved.lock().unwrap_or_else(|e| e.into_inner()).take();
+        server::start_external_with_listener(&until, &profile, port, retry, token, bridge, listener)
+    };
+    #[cfg(not(test))]
     let open = move |retry| server::start_external(&until, &profile, port, retry, token, bridge);
     let _ = assistant.servers.unbounded_send(ServerJob::Open {
         access,
@@ -1644,9 +1702,8 @@ pub fn probe(instance: &Instance, cx: &mut App) {
     sync_checking_delay(cx);
     let instance = instance.clone();
     let strings = cx.global::<Settings>().active.strings.clone();
-    std::thread::spawn(move || {
+    crate::worker::run("evb-assistant-probe", move |refused| {
         let cwd = profile.join("assistant").join("cwd");
-        let _ = std::fs::create_dir_all(&cwd);
         let mut status = Status {
             version: None,
             auth: Auth::Unknown,
@@ -1654,7 +1711,14 @@ pub fn probe(instance: &Instance, cx: &mut App) {
             checked: Instant::now(),
         };
         let driver = instance.driver;
-        let result = match providers::prepare(&instance, &store(&profile), &shell) {
+        let launch = match refused {
+            Some(error) => Err(error.to_string()),
+            None => {
+                let _ = std::fs::create_dir_all(&cwd);
+                Ok(providers::prepare(&instance, &store(&profile), &shell))
+            }
+        };
+        let result = launch.and_then(|launch| match launch {
             Ok(launch) => {
                 status.version = account::version(driver, &launch, &cwd, &children);
                 status.home = account::home(driver, &launch);
@@ -1665,7 +1729,7 @@ pub fn probe(instance: &Instance, cx: &mut App) {
             }
             Err(providers::Blocked::Refused(key)) => Err(strings.text(key).to_owned()),
             Err(blocked) => Err(format!("{blocked:?}")),
-        };
+        });
         if children.ended() {
             return;
         }

@@ -16,7 +16,8 @@
 //! (`deletePagesAndPruneBookmarks`, `extractPages`, `reorderPages`), and its rotation and crop indices zero-based
 //! (`pageRotations`, `pageCrops`, `pageCropRemovals`), as `pageStructure.ts` and `crop.ts` send them.
 use super::{
-    Error, PilotEdit, Removal, Slot, ensure_directory, kinds, modified_at, store_error, write,
+    Error, PilotEdit, Removal, Slot, combine_progress::Progress, ensure_directory, kinds,
+    modified_at, store_error, write,
 };
 use crate::{
     engine::{self, Scratch},
@@ -32,10 +33,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
 };
 
 /// Physical points cut from each side of the unrotated MediaBox.
@@ -152,6 +150,8 @@ pub struct PageTicket {
     /// What history names already; the store keeps it with both sides of the new entry.
     kept: BTreeSet<u64>,
     generation: u64,
+    /// When the Assistant started this operation, the count of pages it had already removed.
+    assistant_removals: Option<u32>,
 }
 
 /// A committed operation, waiting for the UI thread to record it.
@@ -159,6 +159,7 @@ pub struct Committed {
     after: u64,
     map: PageMap,
     parsed: Vec<Entity>,
+    inventory: super::AnnotationInventory,
     pages: Vec<PageBox>,
     metadata: crate::history::metadata::Metadata,
     equalized: Option<EqualizeOutcome>,
@@ -188,11 +189,34 @@ pub enum Paged {
 }
 
 fn one_based(pages: &[u32]) -> Vec<u32> {
-    pages.iter().map(|page| page + 1).collect()
+    pages.iter().map(|page| page.saturating_add(1)).collect()
 }
 
 fn failed(op: &PageOp, error: impl std::fmt::Display) -> Error {
     Error::new(op.name(), error)
+}
+
+fn preserve_page_error(op: &PageOp, error: Error) -> Error {
+    let error = match op {
+        PageOp::Insert { sources, .. } => super::combine::classify_input_error(error, sources),
+        _ => error,
+    };
+    if matches!(
+        error.code.as_str(),
+        "cancelled"
+            | "online-only"
+            | "online-only-part"
+            | "disk-full"
+            | "temporary-disk-full"
+            | "app-disk-full"
+    ) || error.user_reason.is_some()
+    {
+        return error;
+    }
+    if super::is_full_disk(&error.message) {
+        return Error::new("disk-full", error.message);
+    }
+    failed(op, error)
 }
 
 impl PilotEdit {
@@ -272,6 +296,7 @@ impl PilotEdit {
             pages,
             kept: self.history.file_revisions(),
             generation: self.generation,
+            assistant_removals: None,
         })
     }
 
@@ -295,6 +320,7 @@ impl PilotEdit {
             after,
             map,
             parsed,
+            inventory,
             pages,
             metadata,
             equalized,
@@ -315,6 +341,7 @@ impl PilotEdit {
             .map_err(|error| {
                 Error::new("history", error).with_reason(crate::engine::UserReason::ChangeUncertain)
             })?;
+        history.inventory = Some(inventory);
         history.limit_file_bytes(&self.document.revision_bytes.lock().unwrap());
         self.unpublished = true;
         let before = self.content();
@@ -334,6 +361,11 @@ impl PilotEdit {
                 },
             },
         })
+    }
+
+    #[cfg(test)]
+    pub fn page_map_for_test(&mut self, map: PageMap) {
+        Arc::make_mut(&mut self.history).page_map_for_test(map);
     }
 
     #[cfg(test)]
@@ -409,7 +441,7 @@ impl OutputEdits {
             &self.written,
             &self.metadata,
             &self.pages,
-            Some(stop),
+            stop,
         )
     }
 }
@@ -423,18 +455,19 @@ fn with_edits(
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
-    stop: Option<&Stop>,
+    stop: &Stop,
 ) -> Result<(Option<Scratch>, PathBuf), Error> {
     if deletes.is_empty() && written.is_empty() && metadata.is_empty() {
         return Ok((None, input.to_owned()));
     }
-    let (scratch, output, _) = write(input, deletes, written, metadata, pages, Some(slot), stop)?;
+    let (slot, stop) = (Some(slot), Some(stop));
+    let (scratch, output, _) = write(input, deletes, written, metadata, pages, slot, stop)?;
     Ok((Some(scratch), output))
 }
 
 /// The page boxes of the PDF at `path`, reopened by the engine.
-fn page_boxes(path: &Path) -> Result<Vec<PageBox>, Error> {
-    let sizes = engine::read_page_sizes(path)?;
+fn page_boxes(path: &Path, stop: &Stop) -> Result<Vec<PageBox>, Error> {
+    let sizes = engine::read_page_sizes_cancellable(path, &|| stop.stopped())?;
     Ok(sizes
         .pages
         .iter()
@@ -452,16 +485,16 @@ fn page_boxes(path: &Path) -> Result<Vec<PageBox>, Error> {
 }
 
 /// The page count of the PDF at `path`, reopened by the engine.
-fn page_count(path: &Path) -> Result<u32, Error> {
-    Ok(engine::read_page_sizes(path)?.page_count)
+fn page_count(path: &Path, stop: &Stop) -> Result<u32, Error> {
+    Ok(engine::read_page_sizes_cancellable(path, &|| stop.stopped())?.page_count)
 }
 
 /// The engine jobs of `op` on a `count`-page document, its inputs after the edited one, and its map.
-/// `insert`: the PDF an insertion takes its pages from.
+/// `insert`: the PDF an insertion takes its pages from, and how many it has.
 fn jobs(
     op: &PageOp,
     count: u32,
-    insert: Option<&Path>,
+    insert: Option<(&Path, u32)>,
 ) -> Result<(Vec<Value>, Vec<PathBuf>, PageMap), Error> {
     let structure = |operation: &str, pages: Vec<u32>| json!({"kind": "pdf-operation", "options": {"operation": operation, "pages": pages}});
     let mutation = |payload: Value| {
@@ -539,8 +572,7 @@ fn jobs(
             (vec![structure("reorderPages", order)], Vec::new(), map)
         }
         PageOp::Insert { after, .. } => {
-            let source = insert.expect("an insertion has its source PDF");
-            let inserted = page_count(source)?;
+            let (source, inserted) = insert.expect("an insertion has its source PDF");
             let map = PageMap::insert(count, *after, inserted).map_err(map_error)?;
             let job = json!({"kind": "pdf-operation",
                 "options": {"operation": "insertPages", "afterPage": after}});
@@ -583,23 +615,35 @@ fn jobs(
     })
 }
 
+/// Where a running operation is.
+#[derive(Clone, Copy, Debug)]
+pub enum PageProgress {
+    /// The engine did so many of so many steps.
+    Steps(u32, u32),
+    /// Insert reads its files, writes their pages, or can no longer stop.
+    Files(Progress),
+}
+
 impl PageTicket {
+    /// Marks this operation as started by the Assistant, carrying the count of pages it had
+    /// already removed so any deletion is committed with the new revision in one manifest write.
+    pub fn by_agent(mut self, prior_removed_by_assistant: u32) -> Self {
+        self.assistant_removals = Some(prior_removed_by_assistant);
+        self
+    }
+
     /// Runs the operation and commits its result as the working revision. Runs on a worker, holding
     /// the document's directory.
     #[cfg(test)]
     pub fn run(self) -> PagesDone {
-        let never = AtomicBool::new(false);
-        self.run_cancellable(&never, |_, _| {})
+        self.run_cancellable(&Stop::default(), |_| {})
     }
 
-    /// Runs the operation with live progress reporting and cancellation support.
-    pub fn run_cancellable(
-        self,
-        cancelled: &AtomicBool,
-        on_progress: impl FnMut(u32, u32),
-    ) -> PagesDone {
+    /// The same, telling where it is. A `stop` before the commit ends it with the code `cancelled`
+    /// and leaves the document as it was.
+    pub fn run_cancellable(self, stop: &Stop, on_progress: impl FnMut(PageProgress)) -> PagesDone {
         let generation = self.generation;
-        match self.commit(cancelled, on_progress) {
+        match self.commit(stop, on_progress) {
             Ok((committed, equalized)) => PagesDone {
                 generation,
                 equalized,
@@ -615,8 +659,8 @@ impl PageTicket {
 
     fn commit(
         self,
-        cancelled: &AtomicBool,
-        on_progress: impl FnMut(u32, u32),
+        stop: &Stop,
+        on_progress: impl FnMut(PageProgress),
     ) -> Result<(Option<Committed>, Option<EqualizeOutcome>), Error> {
         let Self {
             op,
@@ -629,11 +673,15 @@ impl PageTicket {
             metadata,
             pages,
             mut kept,
+            assistant_removals,
             ..
         } = self;
-        if cancelled.load(Ordering::Relaxed) {
-            return Err(Error::new("cancelled", "Cancelled"));
-        }
+        let stopped = || stop.stopped();
+        let going = || match stopped() {
+            true => Err(Error::new("cancelled", "Cancelled")),
+            false => Ok(()),
+        };
+        going()?;
         let mut slot = document.directory.lock().unwrap();
         crate::store::drill::delay_at("page-operation");
         let directory = ensure_directory(&mut slot, &document, &source, &revision)?;
@@ -646,18 +694,28 @@ impl PageTicket {
             &written,
             &metadata,
             &pages,
-            None,
+            stop,
         )?;
-        if page_count(&base)? != count {
+        if page_count(&base, stop)? != count {
             return Err(Error::new(
                 "revision",
                 "The document changed. Nothing was changed.",
             ));
         }
         // Images and several files become one PDF first, on this worker (`prepareInsertionSourcePdf`).
+        going()?;
+        let mut on_progress = on_progress;
         let insertion = match &op {
             PageOp::Insert { sources, .. } => {
-                Some(super::combine::one_pdf(sources).map_err(|error| failed(&op, error))?)
+                let mut told = |at| on_progress(PageProgress::Files(at));
+                told(Progress::new(sources.len()));
+                let made = super::combine::one_pdf_reporting(sources, stop, &mut told);
+                let made = made.map_err(|error| match error {
+                    Some(error) => preserve_page_error(&op, error),
+                    None => Error::new("cancelled", "Cancelled"),
+                })?;
+                told(Progress::writing(sources.len()));
+                Some(made)
             }
             _ => None,
         };
@@ -665,13 +723,11 @@ impl PageTicket {
             .as_ref()
             .map(|(_, _, lost)| lost.clone())
             .unwrap_or_default();
-        let (batched_jobs, extra, map) = jobs(
-            &op,
-            count,
-            insertion.as_ref().map(|(_, path, _)| path.as_path()),
-        )?;
-        let mut on_progress = on_progress;
-        let stopped = || cancelled.load(Ordering::Relaxed);
+        let inserted = insertion
+            .as_ref()
+            .map(|(_, path, _)| Ok::<_, Error>((path.as_path(), page_count(path, stop)?)))
+            .transpose()?;
+        let (batched_jobs, extra, map) = jobs(&op, count, inserted)?;
         let batch_count = batched_jobs.len() as u64;
         let mut current = base.clone();
         let mut step_scratch = None;
@@ -680,24 +736,18 @@ impl PageTicket {
             let inputs: Vec<&Path> = std::iter::once(current.as_path())
                 .chain(extra.iter().map(PathBuf::as_path))
                 .collect();
-            let scratch = Scratch::create()?;
+            let scratch = Scratch::create().map_err(super::scratch_error)?;
             let result =
                 engine::run_cancellable(&inputs, &scratch, step, &stopped, |done, total| {
                     if batch_count == 1 || total == 0 {
-                        on_progress(done, total);
+                        on_progress(PageProgress::Steps(done, total));
                     } else {
                         let fraction = 10_000 * u64::from(done.min(total)) / u64::from(total);
                         let overall = (10_000 * index as u64 + fraction) / batch_count;
-                        on_progress(overall as u32, 10_000);
+                        on_progress(PageProgress::Steps(overall as u32, 10_000));
                     }
                 })
-                .map_err(|error| {
-                    if error.code == "cancelled" {
-                        error
-                    } else {
-                        failed(&op, error)
-                    }
-                })?;
+                .map_err(|error| preserve_page_error(&op, error))?;
             if result.output.is_some() || matches!(op, PageOp::EqualizeSizes { .. }) {
                 last_report = result.report;
             }
@@ -727,14 +777,14 @@ impl PageTicket {
         // The result must reopen with the pages the operation predicts.
         let predicted = map.next_count();
         // One read after the other: each is its own engine process with the whole worker budget.
-        let next_pages = page_boxes(&output)?;
+        let next_pages = page_boxes(&output, stop)?;
         if last_report["pageCount"].as_u64() != Some(u64::from(predicted))
             || next_pages.len() as u32 != predicted
         {
             return Err(failed(&op, "The edited PDF did not reopen as expected"));
         }
-        let parsed = kinds::read(&output)?;
-        let read_metadata = super::metadata::read(&output, predicted)?;
+        let (parsed, inventory) = kinds::read_with_inventory(&output, predicted as usize, stop)?;
+        let read_metadata = super::metadata::read_cancellable(&output, predicted, stop)?;
         input.check()?;
         drop(input);
         let mutation = Mutation {
@@ -749,11 +799,19 @@ impl PageTicket {
             // Page numbers and geometry change: search and selection read the text afresh.
             inherit_text_identity: false,
         };
-        // A cancel that arrived after the engine finished still leaves the document as it was.
-        if cancelled.load(Ordering::Relaxed) {
-            return Err(Error::new("cancelled", "Cancelled"));
+        if let PageOp::Insert { sources, .. } = &op {
+            on_progress(PageProgress::Files(Progress::finishing(sources.len())));
         }
-        match directory.mutate(expected, mutation).map_err(store_error)? {
+        let removed_by_assistant = assistant_removals.and_then(|prior| {
+            let removed = map.removed_count();
+            (removed > 0).then(|| prior.saturating_add(removed))
+        });
+        // A cancel that arrived after the engine finished still leaves the document as it was.
+        going()?;
+        match directory
+            .mutate_with_assistant_removals(expected, mutation, removed_by_assistant)
+            .map_err(store_error)?
+        {
             MutationResult::Committed(committed) => {
                 kept.extend([expected.unwrap_or(1), committed.id]);
                 document.keep_revisions(directory, kept);
@@ -762,6 +820,7 @@ impl PageTicket {
                         after: committed.id,
                         map,
                         parsed,
+                        inventory,
                         pages: next_pages,
                         metadata: read_metadata,
                         equalized,
@@ -784,45 +843,38 @@ pub fn extract_name(document: &Path, pages: &[u32]) -> String {
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_else(|| "document".into());
-    let mut sorted = one_based(pages);
-    sorted.sort_unstable();
-    sorted.dedup();
-    let mut runs: Vec<String> = Vec::new();
-    let mut index = 0;
-    while index < sorted.len() {
-        let start = sorted[index];
-        let mut end = start;
-        while index + 1 < sorted.len() && sorted[index + 1] == end + 1 {
-            index += 1;
-            end = sorted[index];
-        }
-        runs.push(if start == end {
-            start.to_string()
-        } else {
-            format!("{start}-{end}")
-        });
-        index += 1;
-    }
-    let ranges = runs.join(",");
+    let runs = crate::page_range::runs(one_based(pages));
+    let ranges = runs
+        .iter()
+        .map(|&(start, end)| {
+            if start == end {
+                start.to_string()
+            } else {
+                format!("{start}-{end}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",");
     let candidate = format!("{stem} ({ranges}).pdf");
     let max_bytes = crate::store::publication::MAX_PATH_COMPONENT_BYTES;
     if candidate.len() <= max_bytes {
         return candidate;
     }
+    let page_count: u64 = runs
+        .iter()
+        .map(|&(start, end)| u64::from(end) - u64::from(start) + 1)
+        .sum();
     // Keep the `.pdf` extension and stay within the 255-byte filesystem component limit.
-    let summary = if sorted.len() > 1 {
-        format!(
-            "{}-{} ({} pages)",
-            sorted[0],
-            sorted[sorted.len() - 1],
-            sorted.len()
-        )
+    let summary = if page_count > 1 {
+        let first = runs[0].0;
+        let last = runs[runs.len() - 1].1;
+        format!("{first}-{last} ({page_count} pages)")
     } else {
         ranges
     };
     let suffix = format!(" ({summary}).pdf");
     if suffix.len() >= max_bytes {
-        let fallback = format!("extract ({} pages).pdf", sorted.len());
+        let fallback = format!("extract ({page_count} pages).pdf");
         return format!("{}.pdf", truncate_utf8(&fallback, max_bytes - 4));
     }
     let stem_budget = max_bytes - suffix.len();
@@ -957,5 +1009,62 @@ mod tests {
             "deletePagesAndPruneBookmarks"
         );
         assert_eq!(steps[0]["options"]["pages"], json!([2]));
+    }
+
+    #[test]
+    fn preserve_page_error_keeps_online_only_and_disk_full_codes_for_insert() {
+        let op = PageOp::Insert {
+            after: 0,
+            sources: vec![PathBuf::from("remote.pdf")],
+        };
+        assert_eq!(
+            preserve_page_error(&op, Error::new("online-only", "remote.pdf")).code,
+            "online-only"
+        );
+        let number = if cfg!(windows) { 112 } else { 28 };
+        for code in ["online-only", "online-only-part"] {
+            let classified = Error::new(code, format!("Scan (os error {number}).png"));
+            assert_eq!(preserve_page_error(&op, classified.clone()), classified);
+        }
+        let part = Error::new("online-only-part", "component read timed out");
+        assert_eq!(preserve_page_error(&op, part.clone()), part);
+        // A single PDF passes through one_pdf unchanged. Only the insert job reads it.
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("cold.pdf");
+        let _online = crate::application::online::FakeOnline::mark(&source);
+        let direct = PageOp::Insert {
+            after: 0,
+            sources: vec![source],
+        };
+        #[cfg(unix)]
+        let timeout = std::io::Error::from_raw_os_error(libc::ETIMEDOUT);
+        #[cfg(windows)]
+        let timeout = std::io::Error::from_raw_os_error(
+            windows_sys::Win32::Foundation::ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING as i32,
+        );
+        assert_eq!(
+            preserve_page_error(&direct, timeout.into()).code,
+            "online-only"
+        );
+        let temp_full =
+            super::super::scratch_error(std::io::Error::from(std::io::ErrorKind::StorageFull));
+        let kept_temp = preserve_page_error(&op, temp_full);
+        assert_eq!(kept_temp.code, "temporary-disk-full");
+        assert!(matches!(
+            kept_temp.user_reason,
+            Some(crate::engine::UserReason::TemporaryDiskFull(_))
+        ));
+        #[cfg(unix)]
+        let enospc = std::io::Error::from_raw_os_error(28);
+        #[cfg(windows)]
+        let enospc = std::io::Error::from_raw_os_error(112);
+        assert_eq!(
+            preserve_page_error(&op, Error::new("io", format!("write failed: {enospc}"))).code,
+            "disk-full"
+        );
+        assert_eq!(
+            preserve_page_error(&op, Error::new("corrupt-xref", "bad pdf")).code,
+            "insert"
+        );
     }
 }

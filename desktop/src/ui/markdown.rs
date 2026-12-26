@@ -6,22 +6,24 @@
 //! with always-visible language label and icon-only Copy button.
 
 use crate::shell::{settings::Settings, theme::Theme};
-use crate::ui::{mono_font, tokens};
+use crate::ui::{bidi_text, mono_font, tokens, tooltip::tooltip_body};
 use gpui::{
-    App, Axis, ClickEvent, ClipboardItem, ElementId, FontStyle, FontWeight, HighlightStyle,
-    InteractiveElement as _, IntoElement, ParentElement as _, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, StyledText, UnderlineStyle,
-    Window, div, prelude::FluentBuilder as _, px, relative, rems, rgba,
+    AnyElement, App, Axis, ClickEvent, ClipboardItem, ElementId, FontStyle, FontWeight,
+    HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _, StyledText,
+    UnderlineStyle, Window, div, prelude::FluentBuilder as _, px, relative, rems, rgba,
 };
 use gpui_component::{
     highlighter::HighlightTheme,
     scroll::{ScrollableElement as _, ScrollableMask},
     text::{MarkdownExtensions, MarkdownNode, TextView, TextViewStyle, markdown_ast},
+    tooltip::Tooltip,
 };
 use std::{
+    borrow::Cow,
     hash::{Hash, Hasher},
     ops::Range,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 /// Caller-supplied localized labels for Markdown controls (zero library
@@ -35,6 +37,154 @@ pub struct MarkdownLabels {
 /// Callback fired when a fenced code block's Copy button is pressed:
 /// `(block_key, code_text, cx)`.
 pub type CodeCopyHandler = Arc<dyn Fn(usize, String, &mut App) + Send + Sync>;
+
+/// Callback fired when a reader activates a page reference inside rendered Markdown:
+/// `(one_based_physical_page, window, cx)`.
+pub type PageLinkHandler = Arc<dyn Fn(usize, &mut Window, &mut App) + Send + Sync>;
+
+/// Document page bounds and printed labels used to resolve prose page references
+/// with the same rule as the viewer's page field (`PageLabels::find`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PageTarget {
+    pub page_count: usize,
+    pub labels: crate::page_labels::PageLabels,
+}
+
+/// Navigation target and handler for clickable page references inside rendered
+/// assistant Markdown paragraphs and lists.
+#[derive(Clone)]
+pub struct PageLinks {
+    pub target: PageTarget,
+    pub on_click: PageLinkHandler,
+}
+
+fn page_link_prefix() -> &'static str {
+    static PREFIX: OnceLock<String> = OnceLock::new();
+    PREFIX.get_or_init(|| {
+        let mut bytes = [0u8; 8];
+        if getrandom::fill(&mut bytes).is_err() {
+            let fallback = (std::process::id() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                ^ (&bytes as *const _ as usize as u64);
+            bytes = fallback.to_le_bytes();
+        }
+        format!(
+            "evb-page-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}://",
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]
+        )
+    })
+}
+
+fn parse_page_link(raw: &str) -> Option<usize> {
+    let digits = raw.strip_prefix(page_link_prefix())?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<usize>().ok().filter(|&page| page >= 1)
+}
+
+/// Walk only prose. Source offsets preserve the original escaping and formatting,
+/// including the syntax of links, code, headings and tables we leave alone.
+pub fn linkify_page_references<'a>(source: &'a str, target: &PageTarget) -> Cow<'a, str> {
+    use markdown::mdast::Node;
+    fn prose(node: &Node, ranges: &mut Vec<Range<usize>>) {
+        match node {
+            Node::Text(text) => {
+                if let Some(pos) = &text.position {
+                    ranges.push(pos.start.offset..pos.end.offset);
+                }
+            }
+            Node::Root(_)
+            | Node::List(_)
+            | Node::ListItem(_)
+            | Node::Paragraph(_)
+            | Node::Strong(_)
+            | Node::Emphasis(_) => {
+                for child in node.children().into_iter().flatten() {
+                    prose(child, ranges);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    static REFERENCE: OnceLock<regex::Regex> = OnceLock::new();
+    let reference = REFERENCE.get_or_init(|| {
+        let label = r"(?:[a-z]+-?[1-9][0-9]*|[1-9][0-9]*|[ivxlcdm]+)";
+        let word = r"(?:pages?|seiten?|páginas?|pagina(?:['’]s|s)?|pagine|стр|страниц(?:ах|ам|ы|а|е|у)?)";
+        let abbreviation = r"(?:pp?|págs?|pag[gs]?|blz|стр|сс?|(?-i:SS?))\.";
+        let space = r"[ \x{a0}]";
+        let separator = r"(?:to|bis|a|à|tot|t/m|до|по)";
+        regex::Regex::new(&format!(
+            r"(?i)\b(?P<word>{word}{space}+|{abbreviation}{space}*)(?P<first>{label})(?:(?:[-–—]|{space}+{separator}{space}+)(?P<last>{label}))?"
+        )).unwrap()
+    });
+    static CITATION: OnceLock<regex::Regex> = OnceLock::new();
+    let citation = CITATION.get_or_init(|| regex::Regex::new(
+        r#"(?i)(?:\b(?:rfc|iso|vol\.?|volume|isbn|doi|pdf|book|livre|buch|книг[ае])\b|\b[12][0-9]{3}\b|["”»*][,;]?\s*$|\b\p{L}\.\s*$)"#
+    ).unwrap());
+    let Ok(tree) = markdown::to_mdast(source, &markdown::ParseOptions::gfm()) else {
+        return Cow::Borrowed(source);
+    };
+    let mut ranges = Vec::new();
+    prose(&tree, &mut ranges);
+    let mut out = String::new();
+    let mut copied = 0;
+    for range in ranges {
+        for captures in reference.captures_iter(&source[range.clone()]) {
+            let matched = captures.get(0).unwrap();
+            let start = range.start + matched.start();
+            let end = range.start + matched.end();
+            let before = &source[..start];
+            let after = &source[end..];
+            // Bound the citation check even for long paragraphs with many references.
+            let context = &before[before.ceil_char_boundary(before.len().saturating_sub(240))..];
+            let clause = context
+                .rsplit(['\n', ';', '!', '?'])
+                .next()
+                .unwrap_or_default();
+            if before.ends_with(['/', '\\', '.', '-', '_', '[', '@', '#', ':'])
+                || after.starts_with(['/', '\\', '-', '–', '—', '_', ']'])
+                || after.starts_with(char::is_alphanumeric)
+                || after
+                    .strip_prefix(['.', ':'])
+                    .is_some_and(|s| s.starts_with(char::is_alphanumeric))
+                || citation.is_match(clause.trim_end_matches('*').trim_end_matches('_'))
+            {
+                continue;
+            }
+            let first = &captures["first"];
+            if first == "I"
+                || (captures["word"].trim().eq_ignore_ascii_case("pagina")
+                    && matches!(first, "i" | "vi"))
+            {
+                continue;
+            }
+            let Some(page) = target.labels.find(first, target.page_count) else {
+                continue;
+            };
+            if let Some(last) = captures.name("last")
+                && target
+                    .labels
+                    .find(last.as_str(), target.page_count)
+                    .is_none_or(|p| p < page)
+            {
+                continue;
+            }
+            out.push_str(&source[copied..start]);
+            out.push_str(&format!(
+                "[{}]({}{page})",
+                matched.as_str(),
+                page_link_prefix()
+            ));
+            copied = end;
+        }
+    }
+    if copied == 0 {
+        return Cow::Borrowed(source);
+    }
+    out.push_str(&source[copied..]);
+    Cow::Owned(out)
+}
 
 /// Approves and normalizes a Markdown link destination through Track A's
 /// external-URL helper (`http:`, `https:`, `mailto:` only).
@@ -636,6 +786,7 @@ struct ParsedInline {
     /// In text order, side by side and covering the whole text, as
     /// [`StyledText::with_highlights`] needs: it adds up their lengths.
     runs: Vec<(Range<usize>, InlineStyle)>,
+    links: Vec<(Range<usize>, SharedString)>,
 }
 
 #[derive(Clone, Debug)]
@@ -690,11 +841,19 @@ fn collect_inline(nodes: &[markdown_ast::Node], style: InlineStyle, inline: &mut
                 collect_inline(&d.children, style, inline);
             }
             markdown_ast::Node::Link(l) => {
-                let link = style.link || approved_url(&l.url).is_some();
+                let approved = approved_url(&l.url).map(|url| SharedString::from(url.to_string()));
+                let start = inline.text.len();
+                let link = style.link || approved.is_some();
                 collect_inline(&l.children, InlineStyle { link, ..style }, inline);
+                let end = inline.text.len();
+                if let Some(url) = approved
+                    && end > start
+                {
+                    inline.links.push((start..end, url));
+                }
             }
             markdown_ast::Node::Image(img) => inline.push(&img.alt, style),
-            markdown_ast::Node::Break(_) => inline.push(" ", style),
+            markdown_ast::Node::Break(_) => inline.push("\n", style),
             markdown_ast::Node::Html(h) => inline.push(&h.value, style),
             _ => {
                 if let Some(children) = node.children() {
@@ -709,6 +868,7 @@ fn collect_inline(nodes: &[markdown_ast::Node], style: InlineStyle, inline: &mut
 struct InlineBuilder {
     text: String,
     runs: Vec<(Range<usize>, InlineStyle)>,
+    links: Vec<(Range<usize>, SharedString)>,
 }
 
 impl InlineBuilder {
@@ -727,32 +887,50 @@ fn parse_inline(nodes: &[markdown_ast::Node]) -> ParsedInline {
     ParsedInline {
         text: SharedString::from(inline.text),
         runs: inline.runs,
+        links: inline.links,
     }
 }
 
-fn styled_inline(inline: &ParsedInline, theme: Theme, dark: bool, base_bold: bool) -> StyledText {
+fn styled_inline(inline: &ParsedInline, theme: Theme, dark: bool, base_bold: bool) -> AnyElement {
     let palette = crate::ui::contrast::palette(dark);
     let code_bg: gpui::Hsla = rgba(palette.bg_accented).into();
-    let highlights = inline.runs.iter().map(|(range, style)| {
-        let highlight = HighlightStyle {
-            color: style.link.then_some(theme.primary),
-            font_weight: (style.bold || base_bold).then_some(FontWeight::SEMIBOLD),
-            font_style: style.italic.then_some(FontStyle::Italic),
-            background_color: style.code.then_some(code_bg),
-            underline: style.link.then_some(UnderlineStyle {
-                thickness: px(1.0),
-                color: Some(theme.primary),
-                wavy: false,
-            }),
-            strikethrough: style.strike.then_some(gpui::StrikethroughStyle {
-                thickness: px(1.0),
-                color: Some(theme.muted),
-            }),
-            ..Default::default()
-        };
-        (range.clone(), highlight)
-    });
-    StyledText::new(inline.text.clone()).with_highlights(highlights)
+    let highlights: Vec<(Range<usize>, HighlightStyle)> = inline
+        .runs
+        .iter()
+        .map(|(range, style)| {
+            let highlight = HighlightStyle {
+                color: style.link.then_some(theme.primary),
+                font_weight: (style.bold || base_bold).then_some(FontWeight::SEMIBOLD),
+                font_style: style.italic.then_some(FontStyle::Italic),
+                background_color: style.code.then_some(code_bg),
+                underline: style.link.then_some(UnderlineStyle {
+                    thickness: px(1.0),
+                    color: Some(theme.primary),
+                    wavy: false,
+                }),
+                strikethrough: style.strike.then_some(gpui::StrikethroughStyle {
+                    thickness: px(1.0),
+                    color: Some(theme.muted),
+                }),
+                ..Default::default()
+            };
+            (range.clone(), highlight)
+        })
+        .collect();
+    if bidi_text::has_rtl(&inline.text) {
+        let mut el = bidi_text::BidiText::new(inline.text.clone()).with_highlights(highlights);
+        if !inline.links.is_empty() {
+            el = el.with_links(inline.links.clone(), |url, _, cx| {
+                if let Some(valid) = approved_url(url.as_str()) {
+                    cx.open_url(valid.as_str());
+                }
+            });
+        }
+        return el.selectable().into_any_element();
+    }
+    StyledText::new(inline.text.clone())
+        .with_highlights(highlights)
+        .into_any_element()
 }
 
 fn parse_custom_block(
@@ -812,6 +990,7 @@ fn parse_custom_block(
                             _ => ParsedInline {
                                 text: SharedString::default(),
                                 runs: Vec::new(),
+                                links: Vec::new(),
                             },
                         })
                         .collect::<Vec<_>>(),
@@ -1183,6 +1362,7 @@ pub fn markdown(
     labels: MarkdownLabels,
     copied_block: Option<usize>,
     on_copy_code: Option<CodeCopyHandler>,
+    page_links: Option<PageLinks>,
     cx: &App,
 ) -> impl IntoElement {
     let dark = cx
@@ -1206,6 +1386,13 @@ pub fn markdown(
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     element_id.hash(&mut hasher);
     let view_key = hasher.finish();
+
+    let max_page = page_links.as_ref().map_or(0, |pl| pl.target.page_count);
+    let tooltip_labels = page_links
+        .as_ref()
+        .map(|pl| pl.target.labels.clone())
+        .unwrap_or_default();
+    let click_page_links = page_links;
 
     let extensions = MarkdownExtensions::default()
         .raw_html(false)
@@ -1237,23 +1424,138 @@ pub fn markdown(
             };
             render_heading_block(data, cx).into_any_element()
         })
-        .parser_revision(1);
+        .parser_revision(2);
 
-    TextView::markdown(element_id, source)
-        .selectable(true)
-        .markdown_extensions(extensions)
-        .style(text_view_style(dark, mono))
-        .inline_code_style(inline_code)
-        .blockquote_style(blockquote)
+    let native = |id: ElementId, text: SharedString| {
+        let tooltip_labels = tooltip_labels.clone();
+        let click_page_links = click_page_links.clone();
+        TextView::markdown(id, text)
+            .selectable(true)
+            .markdown_extensions(extensions.clone())
+            .style(text_view_style(dark, mono))
+            .inline_code_style(inline_code.clone())
+            .blockquote_style(blockquote.clone())
+            .text_size(px(tokens::TEXT_SIZE_BODY))
+            .line_height(relative(tokens::LINE_HEIGHT_BODY))
+            .text_color(theme.text)
+            .link(move |link, _| {
+                if let Some(page) = parse_page_link(link.url.as_str()) {
+                    return (page <= max_page).then(|| link.clone());
+                }
+                approved_url(link.url.as_str()).map(|_| link.clone())
+            })
+            .link_tooltip(move |url, window, cx| {
+                let label: SharedString = if let Some(page) = parse_page_link(url.as_str()) {
+                    cx.try_global::<Settings>()
+                        .map(|settings| {
+                            let strings = &settings.active.strings;
+                            let ordinal = strings.format_uint(page as u64);
+                            let shown = match tooltip_labels.label(page) {
+                                Some(printed) if printed != page.to_string() => {
+                                    format!("{printed} ({ordinal})")
+                                }
+                                _ => ordinal,
+                            };
+                            strings
+                                .text("documentSourceSidebar.goToPage")
+                                .replace("{page}", &shown)
+                        })
+                        .unwrap_or_else(|| format!("Go to page {page}"))
+                        .into()
+                } else {
+                    url.clone()
+                };
+                Tooltip::element(move |_, cx| tooltip_body(label.clone(), "".into(), "".into(), cx))
+                    .build(window, cx)
+            })
+            .on_link_click(move |url, _, window, cx| {
+                if let Some(page) = parse_page_link(url.as_str()) {
+                    if let Some(links) = &click_page_links
+                        && page <= links.target.page_count
+                    {
+                        (links.on_click)(page, window, cx);
+                    }
+                    return;
+                }
+                if let Some(valid) = approved_url(url.as_str()) {
+                    cx.open_url(valid.as_str());
+                }
+            })
+            .into_any_element()
+    };
+
+    // A custom TextView block is an atomic selection. Keep its selection
+    // participant and a selectable RTL paragraph as siblings instead.
+    let source: SharedString = source.into();
+    let paragraphs = rtl_paragraphs(&source);
+    if paragraphs.is_empty() {
+        return native(element_id, source);
+    }
+    let mut column = div()
+        .id(element_id)
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
         .text_size(px(tokens::TEXT_SIZE_BODY))
         .line_height(relative(tokens::LINE_HEIGHT_BODY))
         .text_color(theme.text)
-        .link(|link, _| approved_url(link.url.as_str()).map(|_| link.clone()))
-        .on_link_click(|url, _, _, cx| {
-            if let Some(valid) = approved_url(url.as_str()) {
-                cx.open_url(valid.as_str());
+        .gap(px(tokens::SPACE_SM));
+    let mut start = 0;
+    for (range, inline) in paragraphs {
+        let before = source[start..range.start].trim_end();
+        if !before.trim().is_empty() {
+            column = column.child(native(("markdown", start).into(), before.to_owned().into()));
+        }
+        column = column.child(
+            div()
+                .id(("rtl", range.start))
+                .w_full()
+                .min_w_0()
+                .whitespace_normal()
+                .child(styled_inline(&inline, theme, dark, false)),
+        );
+        start = range.end;
+    }
+    let after = source[start..].trim_start_matches(['\r', '\n']);
+    if !after.is_empty() {
+        column = column.child(native(("markdown", start).into(), after.to_owned().into()));
+    }
+    column.into_any_element()
+}
+
+fn rtl_paragraphs(source: &str) -> Vec<(Range<usize>, ParsedInline)> {
+    use markdown_ast::Node;
+    if !bidi_text::has_rtl(source) {
+        return vec![];
+    }
+    let Ok(Node::Root(root)) = markdown::to_mdast(source, &markdown::ParseOptions::gfm()) else {
+        return vec![];
+    };
+    // Keep document-scoped definitions, footnotes and complex embedded
+    // content in the original view, which owns their reference resolution.
+    if root
+        .children
+        .iter()
+        .any(|node| matches!(node, Node::Definition(_) | Node::FootnoteDefinition(_)))
+    {
+        return vec![];
+    }
+    root.children
+        .into_iter()
+        .filter_map(|node| {
+            let Node::Paragraph(p) = node else {
+                return None;
+            };
+            let pos = p.position?;
+            let range = pos.start.offset..pos.end.offset;
+            if !bidi_text::has_rtl(&source[range.clone()]) {
+                return None;
             }
+            let inline = parse_inline(&p.children);
+            bidi_text::has_rtl(&inline.text).then_some((range, inline))
         })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1266,6 +1568,7 @@ mod tests {
         source: SharedString,
         copied_block: Option<usize>,
         on_copy: Option<CodeCopyHandler>,
+        page_links: Option<PageLinks>,
     }
 
     impl Render for Host {
@@ -1274,14 +1577,18 @@ mod tests {
                 copy_code: "Copy code".into(),
                 copied_code: "Copied".into(),
             };
-            div().size_full().child(markdown(
-                "test-md",
-                self.source.clone(),
-                labels,
-                self.copied_block,
-                self.on_copy.clone(),
-                cx,
-            ))
+            div()
+                .size_full()
+                .child(gpui_base::TextSelectionLayer)
+                .child(markdown(
+                    "test-md",
+                    self.source.clone(),
+                    labels,
+                    self.copied_block,
+                    self.on_copy.clone(),
+                    self.page_links.clone(),
+                    cx,
+                ))
         }
     }
 
@@ -1358,6 +1665,7 @@ mod tests {
                     source,
                     copied_block: None,
                     on_copy: None,
+                    page_links: None,
                 })
             })
             .unwrap();
@@ -1425,6 +1733,7 @@ mod tests {
             on_copy: Some(Arc::new(move |key, text, _| {
                 sink.lock().unwrap().push((key, text));
             })),
+            page_links: None,
         });
 
         visual.update(|window, cx| {
@@ -1494,6 +1803,7 @@ mod tests {
             on_copy: Some(Arc::new(move |key, _, _| {
                 *sink.lock().unwrap() = Some(key);
             })),
+            page_links: None,
         });
 
         visual.update(|window, cx| {
@@ -1528,6 +1838,389 @@ mod tests {
         assert_eq!(
             after, before,
             "toggling copy/check icon must not reflow the code block header"
+        );
+    }
+
+    #[test]
+    fn linkify_page_references_links_clear_forms_and_skips_unsafe_contexts() {
+        let link = |text: &str, page: usize| format!("[{text}]({}{page})", page_link_prefix());
+        let plain = |page_count| PageTarget {
+            page_count,
+            labels: crate::page_labels::PageLabels::default(),
+        };
+
+        // Clear single-page and range forms across all nine shipped languages.
+        assert_eq!(
+            linkify_page_references("See page 4 and **Page 12** (p. 2, pp. 3–5).", &plain(20)),
+            format!(
+                "See {} and **{}** ({}, {}).",
+                link("page 4", 4),
+                link("Page 12", 12),
+                link("p. 2", 2),
+                link("pp. 3–5", 3),
+            )
+        );
+        assert_eq!(
+            linkify_page_references(
+                "DE: Seite 6, Seiten 3 bis 5, S. 12, SS. 12-15; lowercase s. 12 stays plain.",
+                &plain(20)
+            ),
+            format!(
+                "DE: {}, {}, {}, {}; lowercase s. 12 stays plain.",
+                link("Seite 6", 6),
+                link("Seiten 3 bis 5", 3),
+                link("S. 12", 12),
+                link("SS. 12-15", 12),
+            )
+        );
+        assert_eq!(
+            linkify_page_references(
+                "ES/PT: página 10, páginas 3 a 7, pág. 4, págs. 2-5. FR: page 3 à 6.",
+                &plain(20)
+            ),
+            format!(
+                "ES/PT: {}, {}, {}, {}. FR: {}.",
+                link("página 10", 10),
+                link("páginas 3 a 7", 3),
+                link("pág. 4", 4),
+                link("págs. 2-5", 2),
+                link("page 3 à 6", 3),
+            )
+        );
+        assert_eq!(
+            linkify_page_references(
+                "IT: pagina 4, pagine 3 a 7, pag. 5, pagg. 3–5. NL: pagina's 3 tot 7, pagina\u{2019}s 4 t/m 6, blz. 8.",
+                &plain(20)
+            ),
+            format!(
+                "IT: {}, {}, {}, {}. NL: {}, {}, {}.",
+                link("pagina 4", 4),
+                link("pagine 3 a 7", 3),
+                link("pag. 5", 5),
+                link("pagg. 3–5", 3),
+                link("pagina's 3 tot 7", 3),
+                link("pagina\u{2019}s 4 t/m 6", 4),
+                link("blz. 8", 8),
+            )
+        );
+        assert_eq!(
+            linkify_page_references(
+                "RU: страница 8, страницы 3 до 5, страницах 4 по 7, стр. 9, с. 4, сс. 4–7, стр 3.",
+                &plain(20)
+            ),
+            format!(
+                "RU: {}, {}, {}, {}, {}, {}, {}.",
+                link("страница 8", 8),
+                link("страницы 3 до 5", 3),
+                link("страницах 4 по 7", 4),
+                link("стр. 9", 9),
+                link("с. 4", 4),
+                link("сс. 4–7", 4),
+                link("стр 3", 3),
+            )
+        );
+
+        // Printed PageLabels take precedence over physical position, with ordinal fallback.
+        let labels = crate::page_labels::PageLabels::from_ranges(
+            &[
+                crate::history::metadata::LabelRange {
+                    start_page: 1,
+                    style: Some("r".into()),
+                    prefix: String::new(),
+                    start_number: 1,
+                },
+                crate::history::metadata::LabelRange {
+                    start_page: 5,
+                    style: Some("D".into()),
+                    prefix: String::new(),
+                    start_number: 1,
+                },
+                crate::history::metadata::LabelRange {
+                    start_page: 11,
+                    style: Some("D".into()),
+                    prefix: "A-".into(),
+                    start_number: 1,
+                },
+            ],
+            13,
+        );
+        let labeled = PageTarget {
+            page_count: 13,
+            labels,
+        };
+        assert_eq!(
+            linkify_page_references(
+                "See page 3, page iv, pages i–iv, page A-2, pages A-1–A-3, and page 12.",
+                &labeled
+            ),
+            format!(
+                "See {}, {}, {}, {}, {}, and {}.",
+                link("page 3", 7),
+                link("page iv", 4),
+                link("pages i–iv", 1),
+                link("page A-2", 12),
+                link("pages A-1–A-3", 11),
+                link("page 12", 12),
+            )
+        );
+        // English "I" and Italian "i"/"vi" prose words must not match Roman labels.
+        let roman_false =
+            "On this page I found a typo. In questa pagina i risultati e pagina vi sono.";
+        assert_eq!(linkify_page_references(roman_false, &labeled), roman_false);
+
+        // Ranges/bounds/arithmetic/continuations: never wrong.
+        assert_eq!(
+            linkify_page_references(
+                "On page 3, 5 rows are empty. Page 1 of 20. Pages 3 and 4 items. On page 5 - 3 items failed.",
+                &plain(20)
+            ),
+            format!(
+                "On {}, 5 rows are empty. {} of 20. {} and 4 items. On {} - 3 items failed.",
+                link("page 3", 3),
+                link("Page 1", 1),
+                link("Pages 3", 3),
+                link("page 5", 5),
+            )
+        );
+
+        let untouched = [
+            "Page 0, page 99, pages 99-5, pages 3-99, pages 5-3.",
+            "page 1.5, page 2:30, page 2a, page 5.pdf, webpage 2, front-page 2.",
+            "example.com/p.5 www.example.com/page-3 /tmp/p.2 C:\\docs\\p.2 v1.0.p.2 https://example.org/p.5",
+            "J. S. 12, A. P. 5, И. С. 4.",
+            "See Smith (2020), p. 5 and (Smith, 2020, p. 5).",
+            "In RFC 9110, page 5.",
+            "In ISO 32000-1, p. 12.",
+            "See Vol. 2, p. 5.",
+            "In another PDF, page 5.",
+            "In \"Clean Code\", page 5.",
+            "In *Design Patterns*, p. 5.",
+            "# Heading on page 4",
+            "Setext heading on page 4\n---",
+            "| Loc |\n| --- |\n| Page 4 |",
+            "    indented code page 4",
+            "- item\n    ```txt\n    page 4\n    ```",
+            "Code `page 3` and [page 4](https://example.org) and \\[page 4](https://example.org).",
+            "Shortcut [page 4]\n\n[page 4]: https://example.org",
+            "<!--\npage 4\n-->",
+        ];
+        for sample in untouched {
+            assert_eq!(
+                linkify_page_references(sample, &plain(10)),
+                sample,
+                "must stay untouched: {sample:?}"
+            );
+        }
+
+        // Unmatched backtick stops at blank line; paragraphs after code fences still link.
+        let fenced_and_unmatched = concat!(
+            "Lone `backtick on page 2\n\n",
+            "```txt\npage 6\n```\n",
+            "After fence: page 7."
+        );
+        assert_eq!(
+            linkify_page_references(fenced_and_unmatched, &plain(10)),
+            format!(
+                "Lone `backtick on {}\n\n```txt\npage 6\n```\nAfter fence: {}.",
+                link("page 2", 2),
+                link("page 7", 7),
+            )
+        );
+
+        // Fixed evb-page:// scheme is never accepted (only the per-process nonce prefix).
+        assert!(approved_url("evb-page://4").is_none());
+        assert!(parse_page_link("evb-page://4").is_none());
+        assert_eq!(
+            parse_page_link(&format!("{}4", page_link_prefix())),
+            Some(4)
+        );
+        assert_eq!(parse_page_link(&format!("{}0", page_link_prefix())), None);
+    }
+
+    #[gpui::test]
+    fn page_links_click_drag_select_keyboard_and_role_in_prose_and_lists(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let labels = crate::page_labels::PageLabels::from_ranges(
+            &[
+                crate::history::metadata::LabelRange {
+                    start_page: 1,
+                    style: Some("r".into()),
+                    prefix: String::new(),
+                    start_number: 1,
+                },
+                crate::history::metadata::LabelRange {
+                    start_page: 4,
+                    style: Some("D".into()),
+                    prefix: String::new(),
+                    start_number: 1,
+                },
+            ],
+            8,
+        );
+        let target = PageTarget {
+            page_count: 8,
+            labels,
+        };
+        let raw = "page 2 and [fake](evb-page://2)\n\n- page iii";
+        let linked = SharedString::from(linkify_page_references(raw, &target).into_owned());
+        let jumped: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = jumped.clone();
+        let page_links = PageLinks {
+            target,
+            on_click: Arc::new(move |page, _, _| {
+                sink.lock().unwrap().push(page);
+            }),
+        };
+        let (_, visual) = cx.add_window_view(move |_, _| Host {
+            source: linked,
+            copied_block: None,
+            on_copy: None,
+            page_links: Some(page_links),
+        });
+        visual.simulate_accessibility_activation();
+
+        let (prose_underline, list_underline) = visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let nodes = crate::ui::a11y_nodes(window);
+            let mut link_labels: Vec<String> = nodes
+                .values()
+                .filter(|node| node["aria"]["role"] == "Link")
+                .map(|node| node["aria"]["label"].as_str().unwrap_or_default().to_owned())
+                .collect();
+            link_labels.sort();
+            assert_eq!(
+                link_labels,
+                vec!["page 2", "page iii"],
+                "expected Role::Link only for valid prose and list page links (never spoofed evb-page://)"
+            );
+            let scale = window.scale_factor();
+            let mut underlines: Vec<gpui::Bounds<gpui::Pixels>> = window
+                .painted_underlines()
+                .into_iter()
+                .map(|underline| underline.bounds.map(|value| px(value.0 / scale)))
+                .collect();
+            underlines.sort_by(|a, b| {
+                a.top()
+                    .partial_cmp(&b.top())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| {
+                        a.left()
+                            .partial_cmp(&b.left())
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+            });
+            assert_eq!(
+                underlines.len(),
+                2,
+                "expected underlines for 'page 2' and 'page iii' only, got {underlines:?}"
+            );
+            (underlines[0], underlines[1])
+        });
+
+        // Drag-selecting across "page 2" must NOT jump.
+        let prose_y = prose_underline.top() - px(4.);
+        let drag_start = gpui::point(prose_underline.left() + px(1.), prose_y);
+        let drag_end = gpui::point(prose_underline.right() - px(1.), prose_y);
+        visual.simulate_mouse_down(drag_start, gpui::MouseButton::Left, gpui::Modifiers::none());
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.simulate_mouse_move(drag_end, gpui::MouseButton::Left, gpui::Modifiers::none());
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.simulate_mouse_up(drag_end, gpui::MouseButton::Left, gpui::Modifiers::none());
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.run_until_parked();
+        assert!(
+            jumped.lock().unwrap().is_empty(),
+            "dragging to select text across a page link must not jump"
+        );
+
+        // Plain click on "page 2" jumps to physical page 5 (printed label "2").
+        let prose_center = gpui::point(prose_underline.center().x, prose_y);
+        visual.simulate_click(prose_center, gpui::Modifiers::none());
+        visual.run_until_parked();
+        assert_eq!(*jumped.lock().unwrap(), vec![5]);
+
+        // Plain click on "page iii" inside a list item jumps to physical page 3.
+        let list_center = gpui::point(list_underline.center().x, list_underline.top() - px(4.));
+        visual.simulate_click(list_center, gpui::Modifiers::none());
+        visual.run_until_parked();
+        assert_eq!(*jumped.lock().unwrap(), vec![5, 3]);
+
+        // Keyboard focus (Tab) + Enter activates the focused page link.
+        visual.update(|window, cx| {
+            window.blur(cx);
+            window.focus_next(cx);
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+        let keystroke = visual.update(|_, cx| {
+            gpui::Keystroke::parse_with_os("enter", cx.platform_info().os).unwrap()
+        });
+        visual.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        visual.simulate_event(gpui::KeyUpEvent { keystroke });
+        visual.run_until_parked();
+        assert_eq!(*jumped.lock().unwrap(), vec![5, 3, 5]);
+    }
+
+    #[test]
+    fn rtl_markdown_keeps_hard_breaks_links_and_reference_resolution() {
+        let paragraphs = rtl_paragraphs("שלום  \n[עולם 123](https://example.org)");
+        assert_eq!(paragraphs[0].1.text.as_str(), "שלום\nעולם 123");
+        assert_eq!(paragraphs[0].1.links[0].1.as_str(), "https://example.org/");
+        assert!(rtl_paragraphs("[שלום][ref]\n\n[ref]: https://example.org").is_empty());
+    }
+
+    #[test]
+    fn rtl_markdown_answer_renders_wrapped_rows_in_reading_order() {
+        use gpui::AppContext as _;
+
+        let source = SharedString::from(
+            "الأول الثاني الثالث الرابع الخامس السادس السابع الثامن التاسع العاشر الأخير",
+        );
+        let mut cx = gpui::HeadlessAppContext::new(crate::field::test_text_system());
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            crate::field::install(cx);
+        });
+        let window = cx
+            .open_window(gpui::size(px(140.), px(400.)), |_, cx| {
+                cx.new(|_| Host {
+                    source,
+                    copied_block: None,
+                    on_copy: None,
+                    page_links: None,
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let (_, lines) = bidi_text::capture_painted_lines(|| {
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+        });
+        assert!(
+            lines.len() >= 3,
+            "expected at least 3 wrapped rows in narrow Arabic markdown view, got {lines:#?}"
+        );
+        for pair in lines.windows(2) {
+            assert!(
+                pair[0].y < pair[1].y,
+                "markdown rows must advance top-to-bottom: {lines:#?}"
+            );
+        }
+        assert!(
+            lines[0].text.contains("الأول"),
+            "row 0 (smallest y) must hold the first Arabic word: {lines:#?}"
+        );
+        assert!(
+            lines.last().unwrap().text.contains("الأخير"),
+            "last row (largest y) must hold the last Arabic word: {lines:#?}"
         );
     }
 }

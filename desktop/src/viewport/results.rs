@@ -7,7 +7,12 @@ use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
 use crate::{
     search::{self, Hit},
-    shell::{catalog::Strings, settings::Settings, theme::Theme},
+    shell::{
+        catalog::{Command, Strings},
+        commands::{Action, Origin},
+        settings::Settings,
+        theme::{KeyboardControl as _, Theme},
+    },
     ui::{tokens, tooltip::TooltipExt as _},
 };
 use gpui::{
@@ -24,6 +29,8 @@ use unicode_bidi::{BidiClass, bidi_class};
 /// `--app-search-virtual-group-row-height` and `--app-search-virtual-row-height`.
 const PAGE_ROW: f32 = 36.;
 const HIT_ROW: f32 = 100.;
+/// The icon beside the text of an empty panel.
+const EMPTY_ICON: f32 = 18.;
 /// The list's inset on each side (`app-scroll-region--balanced`).
 const GUTTER: f32 = 15.;
 /// Rows built beyond each edge of the list.
@@ -85,13 +92,6 @@ pub(super) fn preview(excerpt: &search::Excerpt) -> (String, Range<usize>) {
         text.push('…');
     }
     (text.replace(['\n', '\r', '\t'], " "), matched)
-}
-
-/// `--app-document-search-result-focus-ring`.
-fn focus_ring(cx: &gpui::App) -> Hsla {
-    let dark = cx.global::<Settings>().active.dark;
-    let palette = crate::ui::contrast::palette(dark);
-    rgba(palette.document_search_result_focus_ring).into()
 }
 
 fn preview_element(
@@ -273,7 +273,7 @@ fn empty_state(
         .child(
             svg()
                 .path(icon)
-                .size(px(18. * scale))
+                .size(px(EMPTY_ICON * scale))
                 .flex_none()
                 .text_color(theme.primary),
         )
@@ -302,24 +302,94 @@ fn empty_state(
         .into_any_element()
 }
 
+/// Where the current match stands in the whole document: its number, the
+/// matches known so far, and whether there can be more. None while searching.
+fn position(found: &Found) -> Option<(usize, usize, bool)> {
+    let hit = found
+        .current
+        .and_then(|index| found.results.get(index))
+        .filter(|_| !found.searching)?;
+    let known = found.results.last()?.match_index + 1;
+    Some(match found.total {
+        Some(total) => (hit.match_index + 1, total, false),
+        None => (
+            hit.match_index + 1,
+            known,
+            found.truncated || found.cancelled,
+        ),
+    })
+}
+
+/// Opens OCR for the document, in line with the text above it.
+fn recognize_text_button(
+    label: String,
+    theme: Theme,
+    scale: f32,
+    cx: &mut Context<Viewer>,
+) -> AnyElement {
+    let button = div()
+        .id("search-recognize-text")
+        .debug_selector(|| "search-recognize-text".into())
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .flex_none()
+        .max_w_full()
+        .flex()
+        .items_center()
+        .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
+        .px(px(tokens::SPACE_9XL * scale))
+        .rounded(px(tokens::CONTROL_RADIUS))
+        .border_1()
+        .border_color(theme.border)
+        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.text)
+        .child(div().min_w_0().child(label))
+        .control_states(theme.bar, false)
+        .keyboard_control(theme)
+        .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+            viewer.run_action(Action::Reader(Command::Ocr), Origin::Toolbar, window, cx);
+        }));
+    div()
+        .flex()
+        .pl(px((tokens::SIDEBAR_ROW_PADDING_INLINE
+            + EMPTY_ICON
+            + tokens::SPACE_3XL)
+            * scale))
+        .pr(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+        .pb(px(tokens::SPACE_12XL * scale))
+        .child(button)
+        .into_any_element()
+}
+
 impl Viewer {
     /// Everything below the query bar. The keyboard's row shows a ring while
     /// the list has the focus.
-    pub(super) fn search_results(&self, ring: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn search_results(
+        &self,
+        ring: bool,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let found = self.found().filter(|found| !found.query.text.is_empty());
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let (scale, strings) = (active.scale(), active.strings.clone());
-        let empty = |voice, icon, title: &str, description: String| {
+        let empty = |voice, icon, title: &str, description: String, way_on: Option<AnyElement>| {
             Some(
                 div()
-                    .id("search-status")
-                    .message(voice, format!("{title}. {description}"))
-                    .debug_selector(|| "search-status".into())
+                    .id("search-empty")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(empty_state(icon, title, description, theme, scale))
+                    .child(
+                        div()
+                            .id("search-status")
+                            .message(voice, format!("{title}. {description}"))
+                            .debug_selector(|| "search-status".into())
+                            .child(empty_state(icon, title, description, theme, scale)),
+                    )
+                    .children(way_on)
                     .into_any_element(),
             )
         };
@@ -329,6 +399,7 @@ impl Viewer {
                 "ph:magnifying-glass",
                 strings.text("searchResults.enterSearchTerm"),
                 strings.text("searchResults.enterSearchHint").to_owned(),
+                None,
             );
         };
         if !found.searching
@@ -339,6 +410,7 @@ impl Viewer {
                 "ph:warning",
                 strings.text("searchResults.error"),
                 error.clone(),
+                None,
             );
         }
         // Stable says this only once the search is over.
@@ -347,6 +419,17 @@ impl Viewer {
             .filter(|_| !found.searching)
             .and_then(|coverage| incomplete_text(coverage, &strings));
         if !found.searching && !found.cancelled && found.results.is_empty() {
+            let wordless = found.coverage.is_some_and(|coverage| {
+                coverage.wordless && coverage.pages_scanned == coverage.page_count
+            }) && incomplete.is_none()
+                && Action::Reader(Command::Ocr)
+                    .state(self.focus_state(window, cx))
+                    .enabled;
+            let hint = if wordless {
+                "searchResults.noTextHint"
+            } else {
+                "searchResults.noResultsHint"
+            };
             let title = if incomplete.is_some() {
                 "searchResults.noResultsInCoverage"
             } else {
@@ -356,23 +439,53 @@ impl Viewer {
                 Voice::Status,
                 "ph:magnifying-glass",
                 strings.text(title),
-                incomplete
-                    .unwrap_or_else(|| strings.text("searchResults.noResultsHint").to_owned()),
+                incomplete.unwrap_or_else(|| strings.text(hint).to_owned()),
+                wordless.then(|| {
+                    let label = strings.text("toolbar.recognizeText").to_owned();
+                    recognize_text_button(label, theme, scale, cx)
+                }),
             );
         }
 
-        let summary = if found.searching && found.results.is_empty() {
-            strings.text("searchResults.searching").to_owned()
+        // The number never shortens in a narrow panel, only the query after it.
+        let (count, query) = if found.searching && found.results.is_empty() {
+            (strings.text("searchResults.searching").to_owned(), None)
         } else if found.cancelled && found.results.is_empty() {
-            strings.text("searchResults.noResultsInCoverage").to_owned()
+            let text = strings.text("searchResults.noResultsInCoverage");
+            (text.to_owned(), None)
         } else {
-            format!(
-                "{} {}",
-                strings.count("searchResults.resultCount", found.results.len()),
-                strings
-                    .text("searchResults.forQuery")
-                    .replace("{query}", &found.query.text)
-            )
+            let count = match position(found) {
+                Some((current, total, partial)) => strings
+                    .text(if partial {
+                        "searchResults.positionPartial"
+                    } else {
+                        "searchResults.position"
+                    })
+                    .replace("{current}", &current.to_string())
+                    .replace("{total}", &total.to_string()),
+                None => strings.count("searchResults.resultCount", found.results.len()),
+            };
+            let query = strings
+                .text("searchResults.forQuery")
+                .replace("{query}", &format!("\u{2068}{}\u{2069}", found.query.text));
+            (count, Some(query))
+        };
+        let summary = match &query {
+            Some(query) => format!("{count} {query}"),
+            None => count.clone(),
+        };
+        let wrapped = found.wrapped.filter(|_| !found.searching).map(|forward| {
+            strings
+                .text(if forward {
+                    "searchResults.wrappedToFirst"
+                } else {
+                    "searchResults.wrappedToLast"
+                })
+                .to_owned()
+        });
+        let spoken = match &wrapped {
+            Some(wrapped) => format!("{summary}. {wrapped}"),
+            None => summary.clone(),
         };
         let progress = found
             .progress
@@ -408,7 +521,7 @@ impl Viewer {
         };
         let header = div()
             .id(id)
-            .message(voice, summary.clone())
+            .message(voice, spoken)
             .flex()
             .flex_none()
             .items_center()
@@ -424,17 +537,34 @@ impl Viewer {
                     .relative()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .flex()
+                    .gap(px(tokens::SPACE_XS * scale))
                     .when(found.cut.contains("summary"), |d| {
-                        d.app_tooltip(summary.clone(), "")
+                        d.app_tooltip(summary, "")
                     })
-                    .child(cut_probe(
-                        cx.entity(),
-                        "summary".into(),
-                        vec![(summary.clone().into(), 0..0)],
-                        1,
-                    ))
-                    .child(summary),
+                    .child(
+                        div()
+                            .debug_selector(|| "search-position".into())
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .child(count),
+                    )
+                    .when_some(query, |d, query| {
+                        d.child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(cut_probe(
+                                    cx.entity(),
+                                    "summary".into(),
+                                    vec![(query.clone().into(), 0..0)],
+                                    1,
+                                ))
+                                .child(query),
+                        )
+                    }),
             )
             .when_some(progress, |header, (scanned, total)| {
                 header.child(
@@ -461,6 +591,11 @@ impl Viewer {
                 .flex_1()
                 .min_h_0()
                 .child(header)
+                .when_some(wrapped, |panel, text| {
+                    panel.child(
+                        caption(text, theme.muted).debug_selector(|| "search-wrapped".into()),
+                    )
+                })
                 .when_some(range, |panel, range| {
                     panel.child(caption(range, theme.dimmed))
                 })
@@ -625,7 +760,7 @@ impl Viewer {
             .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
             .border_2()
             .border_color(gpui::transparent_black())
-            .when(cursor && ring, |row| row.border_color(focus_ring(cx)))
+            .when(cursor && ring, |row| row.border_color(theme.primary))
             .rounded(px(tokens::CONTROL_RADIUS))
             .bg(muted)
             .control_states(theme.bar, false)
@@ -726,7 +861,7 @@ impl Viewer {
             .border_1()
             .border_color(gpui::transparent_black())
             .control_states(theme.bar, current)
-            .when(cursor && ring, |row| row.border_color(focus_ring(cx)))
+            .when(cursor && ring, |row| row.border_color(theme.primary))
             .map(crate::ui::navigation_cursor)
             .child(
                 div()
@@ -816,7 +951,7 @@ impl Viewer {
 
 #[cfg(test)]
 mod tests {
-    use super::{Hit, Row, incomplete_text, preview, rows};
+    use super::{Hit, Row, Theme, incomplete_text, preview, rows};
     use crate::{search::Excerpt, shell::settings::Settings, viewport::Viewer};
     use gpui::{Entity, VisualTestContext, px};
     use std::collections::BTreeSet;
@@ -982,6 +1117,19 @@ mod tests {
         assert_eq!(state(cx).1, Some(2));
         keys(cx, "down");
         assert_eq!((state(cx).0, state(cx).1), (Some(2), None));
+        let hit = cx.debug_bounds("search-hit-2").unwrap();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let theme = Theme::new(cx.global::<Settings>().active.dark);
+            assert!(
+                window.painted_quads().iter().any(|q| {
+                    q.bounds == hit.scale(window.scale_factor())
+                        && q.border_widths != gpui::Edges::default()
+                        && q.border_color == theme.primary
+                }),
+                "the keyboard cursor needs an opaque ring over the selected hit"
+            );
+        });
         keys(cx, "up up enter");
         assert_eq!(state(cx).2, BTreeSet::new());
         assert!(cx.debug_bounds("search-hit-0").is_some());
@@ -1004,6 +1152,7 @@ mod tests {
             pages_scanned: 1200,
             truncated: true,
             incomplete_text: true,
+            wordless: false,
         };
         let strings = cx.update(|_, cx| cx.global::<Settings>().active.strings.clone());
         assert_eq!(
@@ -1057,6 +1206,60 @@ mod tests {
             "Some text could not be read. Search results may be incomplete."
         );
         assert!(cx.debug_bounds("search-incomplete").is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_search_in_pages_without_text_offers_ocr(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-wordless", cx);
+        panel(&view, cx);
+        let button = |cx: &mut VisualTestContext, scanned, wordless, incomplete_text, cancelled| {
+            view.update(cx, |viewer, cx| {
+                let found = viewer.found_mut().unwrap();
+                found.results.clear();
+                found.current = None;
+                found.cancelled = cancelled;
+                found.coverage = Some(crate::search::Coverage {
+                    page_count: 4,
+                    pages_scanned: scanned,
+                    truncated: false,
+                    incomplete_text,
+                    wordless,
+                });
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.refresh().unwrap();
+            cx.run_until_parked();
+            cx.debug_bounds("search-recognize-text")
+        };
+        assert!(
+            button(cx, 4, false, false, false).is_none(),
+            "the word is not there"
+        );
+        assert!(
+            button(cx, 4, true, true, false).is_none(),
+            "a page was not read"
+        );
+        assert!(
+            button(cx, 4, true, false, true).is_none(),
+            "the search was stopped"
+        );
+        assert!(
+            button(cx, 3, true, false, false).is_none(),
+            "a blank prefix does not establish that the whole document lacks text"
+        );
+        view.update(cx, |viewer, _| viewer.set_editor_busy_for_test(true));
+        assert!(
+            button(cx, 4, true, false, false).is_none(),
+            "a disabled OCR command cannot open the dialog"
+        );
+        view.update(cx, |viewer, _| viewer.set_editor_busy_for_test(false));
+        let shown = button(cx, 4, true, false, false).expect("the way to OCR");
+        assert!(shown.top() >= cx.debug_bounds("search-status").unwrap().bottom());
+        cx.simulate_click(shown.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(view.read(cx).controls.dialog_kind(), Some("ocr")));
         let _ = std::fs::remove_dir_all(dir);
     }
 

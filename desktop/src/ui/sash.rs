@@ -14,6 +14,7 @@ use std::{ops::RangeInclusive, rc::Rc};
 const ACTIVE_LINE: f32 = 3.0;
 const REACH_PANEL: f32 = 8.0;
 const REACH_SCROLLBAR: f32 = 3.0;
+const REACH_PAGE: f32 = 10.0;
 const REACH_TABS: f32 = 0.0;
 const KEY_STEP: f32 = 16.0;
 const KEY_STEP_SHIFT: f32 = 32.0;
@@ -35,7 +36,9 @@ pub enum SashAdjacent {
     Panel,
     /// A panel whose scrollbar sits along this edge (3 px reach).
     Scrollbar,
-    /// A tab strip starting right at this edge (0 px reach).
+    /// The foot of a page without a scrollbar along this edge (10 px reach).
+    Page,
+    /// The entire tab strip belongs to the lower pane, including its top edge.
     Tabs,
 }
 
@@ -198,6 +201,7 @@ fn reach_for(adjacent: SashAdjacent) -> f32 {
     match adjacent {
         SashAdjacent::Panel => REACH_PANEL,
         SashAdjacent::Scrollbar => REACH_SCROLLBAR,
+        SashAdjacent::Page => REACH_PAGE,
         SashAdjacent::Tabs => REACH_TABS,
     }
 }
@@ -651,6 +655,121 @@ mod tests {
                         )),
                 )
         }
+    }
+
+    /// One of two stacked panes: a page above the edge, a tab strip below.
+    struct Stacked {
+        height: f32,
+        above: SashAdjacent,
+        tab_presses: usize,
+    }
+
+    impl Render for Stacked {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let entity = cx.entity();
+            div()
+                .relative()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(div().id("page").w_full().h(px(self.height)).occlude())
+                .child(Sash::placeholder(Axis::Vertical))
+                .child(
+                    div()
+                        .id("tabs")
+                        .w_full()
+                        .h(px(36.0))
+                        .occlude()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|panes, _, _, _| {
+                                panes.tab_presses += 1;
+                            }),
+                        ),
+                )
+                .child(Sash::new(
+                    "stacked-sash",
+                    "Resize panes",
+                    Axis::Vertical,
+                    self.height,
+                    SashPanel::Before,
+                    [self.above, SashAdjacent::Tabs],
+                    self.height,
+                    100.0..=500.0,
+                    300.0,
+                    move |next, _, _, cx| {
+                        entity.update(cx, |panes, cx| {
+                            panes.height = next;
+                            cx.notify();
+                        });
+                    },
+                ))
+        }
+    }
+
+    /// Every kind of edge offers at least 10 px to catch, unless a scrollbar lies along it above
+    /// tabs. None reaches the thumb of a scrollbar, which starts 3 px or more from the edge, and
+    /// the tabs below keep their full height.
+    #[gpui::test]
+    fn an_edge_between_stacked_panes_is_as_easy_to_catch(cx: &mut TestAppContext) {
+        for pair in [
+            [SashAdjacent::Scrollbar, SashAdjacent::Panel],
+            [SashAdjacent::Page, SashAdjacent::Tabs],
+            [SashAdjacent::Panel, SashAdjacent::Panel],
+        ] {
+            assert!(reach_for(pair[0]) + Sash::GAP + reach_for(pair[1]) >= 10.0);
+        }
+        assert!(reach_for(SashAdjacent::Scrollbar) <= 3.0);
+        assert_eq!(reach_for(SashAdjacent::Tabs), 0.0);
+
+        cx.update(|cx| {
+            cx.set_global(crate::shell::settings::Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let (view, cx) = cx.add_window_view(|_, _| Stacked {
+            height: 300.0,
+            above: SashAdjacent::Page,
+            tab_presses: 0,
+        });
+        cx.simulate_resize(size(px(800.0), px(600.0)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        for (above, y, caught) in [
+            (SashAdjacent::Page, 289.5, false),
+            (SashAdjacent::Page, 290.5, true),
+            (SashAdjacent::Page, 300.5, true),
+            (SashAdjacent::Page, 301.5, false),
+            (SashAdjacent::Page, 303.5, false),
+            (SashAdjacent::Scrollbar, 296.5, false),
+            (SashAdjacent::Scrollbar, 297.5, true),
+        ] {
+            view.update(cx, |panes, cx| {
+                panes.above = above;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let at = point(px(400.0), px(y));
+            cx.simulate_mouse_move(at, None, Modifiers::none());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let lit = cx.read(|cx| painted_sash("stacked-sash", cx).unwrap().lit);
+            assert_eq!(lit, caught, "line at y={y}");
+            cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+            let held = cx.read(|cx| Sash::is_dragging("stacked-sash", cx));
+            assert_eq!(held, caught, "grip at y={y}");
+            cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        }
+        assert_eq!(cx.read(|cx| view.read(cx).tab_presses), 2);
+        cx.simulate_mouse_down(
+            point(px(400.0), px(299.0)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_move(
+            point(px(400.0), px(339.0)),
+            Some(MouseButton::Left),
+            Modifiers::none(),
+        );
+        assert_eq!(cx.read(|cx| view.read(cx).height), 340.0);
     }
 
     #[gpui::test]

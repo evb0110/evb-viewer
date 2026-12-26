@@ -1986,3 +1986,418 @@ fn an_unreadable_choice_is_asked_for_and_not_guessed(cx: &mut gpui::TestAppConte
     assert_eq!(receiver(&owner, cx).unwrap(), "claude");
     assert_eq!(std::fs::read(&path).unwrap(), b"{ broken");
 }
+
+fn setup_send_harness<'a>(
+    cx: &'a mut gpui::TestAppContext,
+    tab_name: &str,
+) -> (
+    tempfile::TempDir,
+    DocumentTab,
+    Key,
+    Entity<SendFocusHost>,
+    &'a mut gpui::VisualTestContext,
+) {
+    use crate::assistant::{
+        chat::{Chats, Environment},
+        providers::Driver,
+        scope::Scopes,
+        secrets,
+        shell_environment::ShellEnvironment,
+    };
+    use futures::channel::mpsc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let pdf_path = dir.path().join("sample.pdf");
+    std::fs::write(&pdf_path, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let revision = crate::engine::file_revision(&pdf_path).unwrap();
+    let options = crate::viewport::Options {
+        pilot: false,
+        file: None,
+        tile: 512,
+        log: None,
+        cycles: None,
+        script: Vec::new(),
+        pause: std::time::Duration::ZERO,
+        edits: None,
+        memory: None,
+    };
+    let viewer_options = options.clone();
+    cx.update(|cx| {
+        crate::field::install(cx);
+        bind(cx);
+        cx.set_global(Settings::load(None));
+        Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
+        crate::ui::install(cx);
+        crate::application::install_test_workspace(cx);
+        let recent = crate::workspace::recent::Recent::load(None, false).unwrap();
+        crate::workspace::session::install(None, None, recent, options, (900., 640.), cx);
+        runtime::install_with(Some(dir.path().to_path_buf()), false, Vec::new(), cx);
+        runtime::load_instances(cx);
+    });
+    let opened = cx.update(|cx| {
+        cx.global::<crate::workspace::session::Session>()
+            .readers
+            .inert_pdf(
+                pdf_path.clone(),
+                crate::layout::PageBox {
+                    view_box: [0., 0., 612., 792.],
+                    rotation: 0,
+                    user_unit: 1.,
+                },
+            )
+    });
+    let tab_id = tab_name.to_owned();
+    let (host, visual) = cx.add_window_view(move |window, cx| {
+        let shared = cx.new(|cx| {
+            crate::workspace::document::SharedDocument::new(pdf_path.clone(), revision, None, cx)
+        });
+        let viewer = cx.new(|cx| {
+            Viewer::tab(
+                viewer_options,
+                crate::viewport::TabSeed {
+                    tab_id: Some(tab_id.clone()),
+                    initial: Some(Ok(opened)),
+                    shared: Some(shared),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+        });
+        let other_field = cx.new(|cx| Field::inline_search("other", "Other field".into(), cx));
+        let focus_lost = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let lost_counter = focus_lost.clone();
+        let _on_focus_lost = cx.on_focus_lost(window, move |_, _, _| {
+            lost_counter.set(lost_counter.get() + 1);
+        });
+        SendFocusHost {
+            tab: tab_id,
+            viewer,
+            other_field,
+            focus_lost,
+            _on_focus_lost,
+        }
+    });
+    visual.run_until_parked();
+
+    let (owner, key) = visual.update(|window, cx| {
+        let viewer = host.read(cx).viewer.clone();
+        let owner = DocumentTab::of(tab_name.to_owned(), viewer.read(cx), cx);
+        assert!(owner.document.is_some());
+        ensure(&owner, cx);
+        runtime::select_instance(&owner, "codex".into(), cx);
+        set_open(&owner, Some(&viewer), true, window, cx);
+
+        let path = dir.path().to_path_buf();
+        let env = std::sync::Arc::new(Environment {
+            secrets: secrets::Store::open(&path, secrets::system()),
+            profile: Some(path.clone()),
+            cwd: path,
+            shell: std::sync::Arc::new(ShellEnvironment::new(Vec::new())),
+            server_url: Box::new(|| Err("unused".into())),
+        });
+        let (send, _recv) = mpsc::unbounded();
+        let mut chats = Chats::new(Scopes::default(), env, send);
+        let key = Key {
+            instance: "codex".into(),
+            owner: owner.clone(),
+        };
+        let conversation = chats.open_for_test(&key, Driver::Codex);
+        conversation.status = Status::Idle;
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.selected = Some("codex".into());
+        assistant.chats = Some(chats);
+        (owner, key)
+    });
+    (dir, owner, key, host, visual)
+}
+
+struct SendFocusHost {
+    tab: String,
+    viewer: Entity<Viewer>,
+    other_field: Entity<Field>,
+    focus_lost: std::rc::Rc<std::cell::Cell<usize>>,
+    _on_focus_lost: gpui::Subscription,
+}
+
+impl gpui::Render for SendFocusHost {
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        let mounted = mount(
+            Some(self.tab.clone()),
+            Some(self.viewer.clone()),
+            window,
+            cx,
+        );
+        div()
+            .size_full()
+            .flex()
+            .flex_row()
+            .justify_between()
+            .child(div().w(px(200.)).p_2().child(self.other_field.clone()))
+            .children(mounted.map(|(element, _)| element))
+    }
+}
+
+#[gpui::test]
+fn disabled_send_button_offers_neither_click_nor_focus(cx: &mut gpui::TestAppContext) {
+    let (_dir, owner, _key, _host, visual) = setup_send_harness(cx, "tab-send-a11y");
+    visual.simulate_accessibility_activation();
+
+    let send_a11y = |visual: &mut gpui::VisualTestContext, expected_label: &str| {
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let nodes = crate::ui::a11y_nodes(window);
+            let node = nodes
+                .values()
+                .find(|node| {
+                    node["aria"]["role"] == "Button" && node["aria"]["label"] == expected_label
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "missing Button with label {expected_label:?} in {:?}",
+                        nodes
+                            .values()
+                            .map(|n| (
+                                &n["aria"]["role"],
+                                &n["aria"]["label"],
+                                &n["aria"]["on_action"],
+                            ))
+                            .collect::<Vec<_>>()
+                    )
+                });
+            let offers = |name: &str| {
+                node["aria"]["on_action"]
+                    .as_array()
+                    .is_some_and(|actions| actions.iter().any(|action| action == name))
+            };
+            (offers("Click"), offers("Focus"))
+        })
+    };
+
+    // Empty draft: Send button must report disabled and offer neither Click nor Focus.
+    let empty_label = visual.update(|_, cx| text(cx, "assistant.emptyDraft"));
+    assert_eq!(send_a11y(visual, &empty_label), (false, false));
+
+    // Typing a draft enables Send: not disabled, and offers both Click and Focus.
+    visual.update(|window, cx| {
+        let field = cx.global::<Assistant>().panels[&owner].field.clone();
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, "Summarize page 2", window, cx);
+        });
+    });
+    let send_label = visual.update(|_, cx| text(cx, "assistant.send"));
+    assert_eq!(send_a11y(visual, &send_label), (true, true));
+}
+
+#[gpui::test]
+fn enter_during_ime_preserves_the_draft_and_attachment(cx: &mut gpui::TestAppContext) {
+    let (_dir, owner, key, _host, visual) = setup_send_harness(cx, "tab-ime");
+    // Starting an IME composition with an attached image disables Send again.
+    // Put conversation in Streaming so a real Enter keystroke would steer if not blocked.
+    visual.update(|window, cx| {
+        let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+        let conversation = chats.open_for_test(&key, crate::assistant::providers::Driver::Codex);
+        conversation.status = Status::Streaming;
+
+        let mut png = Vec::new();
+        image::RgbImage::new(2, 2)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            png,
+        )));
+        assert!(paste_image(&owner, cx));
+        let field = cx.global::<Assistant>().panels[&owner].field.clone();
+        let field_focus = field.read(cx).focus_handle(cx);
+        field.update(cx, |field, cx| {
+            field.clear_text(cx);
+            field.replace_and_mark_text_in_range(None, "かん", None, window, cx);
+        });
+        window.focus(&field_focus, cx);
+    });
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+
+    // Dispatch a real Enter keystroke while composing: must neither send nor insert a newline.
+    visual.simulate_keystrokes("enter");
+    visual.update(|_, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert!(panel.field.read(cx).is_composing());
+        assert_eq!(panel.field.read(cx).text(), "かん");
+        assert_eq!(panel.images.len(), 1);
+        let conversation = cx
+            .global::<Assistant>()
+            .chats
+            .as_ref()
+            .unwrap()
+            .get(&key)
+            .unwrap();
+        assert!(conversation.queued().is_empty());
+    });
+
+    // Committing the IME text and pressing Enter through the same keybinding sends cleanly.
+    visual.update(|window, cx| {
+        let field = cx.global::<Assistant>().panels[&owner].field.clone();
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, "漢", window, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    visual.simulate_keystrokes("enter");
+    visual.update(|window, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert_eq!(panel.field.read(cx).text(), "");
+        assert!(panel.images.is_empty());
+        assert!(panel.field.read(cx).focus_handle(cx).is_focused(window));
+        let conversation = cx
+            .global::<Assistant>()
+            .chats
+            .as_ref()
+            .unwrap()
+            .get(&key)
+            .unwrap();
+        assert_eq!(conversation.queued(), vec!["漢"]);
+    });
+}
+
+#[gpui::test]
+fn action_button_focus_stays_in_panel_and_mouse_send_preserves_other_focus(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_dir, owner, key, host, visual) = setup_send_harness(cx, "tab-send-focus");
+
+    // 1. Mouse click on Send while another field is focused must send without stealing focus.
+    visual.update(|window, cx| {
+        let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+        let conversation = chats.open_for_test(&key, crate::assistant::providers::Driver::Codex);
+        conversation.status = Status::Streaming;
+        let field = cx.global::<Assistant>().panels[&owner].field.clone();
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, "steer from mouse", window, cx);
+        });
+        let other_focus = host.read(cx).other_field.read(cx).focus_handle(cx);
+        window.focus(&other_focus, cx);
+        window.draw(cx).clear(cx);
+        host.read(cx).focus_lost.set(0);
+    });
+    let send_bounds = visual
+        .debug_bounds("assistant-send")
+        .expect("Send button should render");
+    visual.simulate_click(send_bounds.center(), gpui::Modifiers::none());
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let other_focus = host.read(cx).other_field.read(cx).focus_handle(cx);
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert_eq!(panel.field.read(cx).text(), "");
+        assert!(
+            other_focus.is_focused(window),
+            "mouse clicking Send must not steal focus from another field"
+        );
+        assert_eq!(host.read(cx).focus_lost.get(), 0);
+        let conversation = cx
+            .global::<Assistant>()
+            .chats
+            .as_ref()
+            .unwrap()
+            .get(&key)
+            .unwrap();
+        assert_eq!(conversation.queued(), vec!["steer from mouse"]);
+    });
+
+    // 2. Activating focused Stop with Enter disables the button (Stopping) and moves focus to composer.
+    visual.update(|window, cx| {
+        let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+        let conversation = chats.open_for_test(&key, crate::assistant::providers::Driver::Codex);
+        conversation.status = Status::Streaming;
+        let action_focus = cx.global::<Assistant>().panels[&owner].buttons[2].clone();
+        window.draw(cx).clear(cx);
+        window.focus(&action_focus, cx);
+        window.draw(cx).clear(cx);
+        assert!(action_focus.is_focused(window));
+        host.read(cx).focus_lost.set(0);
+    });
+    visual.simulate_keystrokes("enter");
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let field_focus = cx.global::<Assistant>().panels[&owner]
+            .field
+            .read(cx)
+            .focus_handle(cx);
+        assert_eq!(
+            host.read(cx).focus_lost.get(),
+            0,
+            "disabling Stop must not trigger window focus_lost"
+        );
+        assert!(
+            field_focus.is_focused(window),
+            "focus must move into the composer when Stop enters Stopping"
+        );
+    });
+
+    // 3. Turn completing naturally while Stop is focused disables the button and keeps focus in composer.
+    visual.update(|window, cx| {
+        let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+        let conversation = chats.open_for_test(&key, crate::assistant::providers::Driver::Codex);
+        conversation.status = Status::Streaming;
+        let action_focus = cx.global::<Assistant>().panels[&owner].buttons[2].clone();
+        window.draw(cx).clear(cx);
+        window.focus(&action_focus, cx);
+        window.draw(cx).clear(cx);
+        assert!(action_focus.is_focused(window));
+        host.read(cx).focus_lost.set(0);
+
+        // Turn finishes on its own (Idle + empty draft => action_disabled = true).
+        let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+        let conversation = chats.open_for_test(&key, crate::assistant::providers::Driver::Codex);
+        conversation.status = Status::Idle;
+        window.draw(cx).clear(cx);
+
+        let field_focus = cx.global::<Assistant>().panels[&owner]
+            .field
+            .read(cx)
+            .focus_handle(cx);
+        assert_eq!(
+            host.read(cx).focus_lost.get(),
+            0,
+            "Stop disappearing on turn completion must not trigger window focus_lost"
+        );
+        assert!(
+            field_focus.is_focused(window),
+            "focus must move into the composer when a focused Stop button disables"
+        );
+    });
+
+    // 4. Activating focused Send via keyboard moves focus into the composer.
+    visual.update(|window, cx| {
+        let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+        let conversation = chats.open_for_test(&key, crate::assistant::providers::Driver::Codex);
+        conversation.status = Status::Streaming;
+        let field = cx.global::<Assistant>().panels[&owner].field.clone();
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, "steer from keyboard", window, cx);
+        });
+        let action_focus = cx.global::<Assistant>().panels[&owner].buttons[2].clone();
+        window.draw(cx).clear(cx);
+        window.focus(&action_focus, cx);
+        window.draw(cx).clear(cx);
+        assert!(action_focus.is_focused(window));
+        host.read(cx).focus_lost.set(0);
+    });
+    visual.simulate_keystrokes("enter");
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let field_focus = cx.global::<Assistant>().panels[&owner]
+            .field
+            .read(cx)
+            .focus_handle(cx);
+        assert_eq!(host.read(cx).focus_lost.get(), 0);
+        assert!(
+            field_focus.is_focused(window),
+            "keyboard Send must return focus to the composer"
+        );
+    });
+}
