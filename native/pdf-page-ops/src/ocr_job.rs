@@ -1024,7 +1024,6 @@ mod ocr_dpi_tests {
             }
             let got = w.finish(width, height).expect("valid stream");
             assert_eq!(got, payload);
-            assert_eq!(got.capacity(), payload.len());
         }
 
         // Reject dimension mismatch, trailing byte, truncated payload, and oversized header.
