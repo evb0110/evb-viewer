@@ -4,8 +4,8 @@
 use super::*;
 use crate::annotations::{TextAlignment, TextSizePolicy};
 use crate::synthesized_appearance::{
-    annotation_colour, annotation_inner_rect, border_dash, colour_operands, ellipse_path,
-    rectangle_appearance,
+    annotation_colour, annotation_inner_rect, border_dash, border_is_underlined, colour_operands,
+    ellipse_path, rectangle_appearance,
 };
 
 #[path = "print_free_text.rs"]
@@ -20,11 +20,16 @@ const FIELD_FLAG_MULTILINE: i64 = 1 << 12;
 const FIELD_FLAG_PASSWORD: i64 = 1 << 13;
 const FIELD_FLAG_RADIO: i64 = 1 << 15;
 const FIELD_FLAG_PUSHBUTTON: i64 = 1 << 16;
+const FIELD_FLAG_COMBO: i64 = 1 << 17;
+const FIELD_FLAG_MULTISELECT: i64 = 1 << 21;
 const FIELD_FLAG_RADIOS_IN_UNISON: i64 = 1 << 25;
 const MAX_FIELD_PARENT_DEPTH: usize = 64;
+const MAX_CHOICE_OPTIONS: usize = 1024;
+const MAX_CHOICE_STRING_BYTES: usize = 64 * 1024;
+const MAX_CHOICE_TOTAL_BYTES: usize = 1024 * 1024;
 
 fn is_valid_appearance_stream(document: &impl PdfObjectSource, stream: &Stream) -> bool {
-    if stream.content.is_empty() {
+    if stream.content.is_empty() && !is_unread_base_stream(document, stream) {
         return true;
     }
     if read_appearance_bbox(document, stream).is_none() {
@@ -77,10 +82,11 @@ pub(super) fn normal_appearance_object<'a>(
     }
 }
 
-/// The subtypes EVB draws itself: FreeText and those `synthesized_appearance`
-/// draws. Auto printing leaves other subtypes, such as form fields, to the
-/// printer; composed print additionally synthesizes text markups and basic
-/// widgets.
+/// The non-widget subtypes EVB draws itself: FreeText and those
+/// `synthesized_appearance` draws. Auto printing also synthesizes printable
+/// form widgets that lack a usable appearance or require regeneration under
+/// `/AcroForm /NeedAppearances true`; composed print additionally synthesizes
+/// text markups.
 const EVB_DRAWN_SUBTYPES: [&[u8]; 8] = [
     b"FreeText",
     b"Text",
@@ -102,12 +108,88 @@ const EVB_SHAPE_SUBTYPES: [&[u8]; 7] = [
     b"Ink",
 ];
 
-/// The ceiling for one embedded font program FreeText synthesis reads.
+/// The ceiling for one embedded font program print synthesis reads.
 const FONT_PROGRAM_BYTES: usize = 16 * 1024 * 1024;
 /// The font program bytes one print job reads in all.
 const FONT_PROGRAMS_BYTES: usize = 64 * 1024 * 1024;
 /// The stream-backed `/RC` bytes one Auto print job hydrates in all.
 const RICH_TEXT_STREAMS_BYTES: usize = 16 * 1024 * 1024;
+/// The stream-backed text-widget `/V` bytes one Auto print job hydrates in all.
+const WIDGET_VALUE_STREAMS_BYTES: usize = 16 * 1024 * 1024;
+
+fn acroform_need_appearances(document: &Document) -> bool {
+    document
+        .catalog()
+        .ok()
+        .and_then(|catalog| catalog.get(b"AcroForm").ok())
+        .and_then(|value| document.dereference(value).ok()?.1.as_dict().ok())
+        .and_then(|acroform| acroform.get(b"NeedAppearances").ok())
+        .and_then(|value| document.dereference(value).ok()?.1.as_bool().ok())
+        .unwrap_or(false)
+}
+
+fn clear_need_appearances(document: &mut Document) -> Option<ObjectId> {
+    let catalog_id = document.trailer.get(b"Root").ok()?.as_reference().ok()?;
+    let mut current = document
+        .get_dictionary(catalog_id)
+        .ok()?
+        .get(b"AcroForm")
+        .ok()?
+        .clone();
+    let mut target_id = None;
+    let mut seen = HashSet::new();
+    for _ in 0..=PDF_REFERENCE_LIMIT {
+        match current {
+            Object::Reference(id) => {
+                if !seen.insert(id) {
+                    return None;
+                }
+                target_id = Some(id);
+                current = document.get_object(id).ok()?.clone();
+            }
+            Object::Dictionary(mut acroform) => {
+                acroform.set("NeedAppearances", Object::Boolean(false));
+                return if let Some(acroform_id) = target_id {
+                    document
+                        .objects
+                        .insert(acroform_id, Object::Dictionary(acroform));
+                    Some(acroform_id)
+                } else {
+                    document
+                        .get_dictionary_mut(catalog_id)
+                        .ok()?
+                        .set("AcroForm", Object::Dictionary(acroform));
+                    Some(catalog_id)
+                };
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn widget_needs_synthesis(
+    document: &Document,
+    annotation: &Dictionary,
+    widget_id: Option<ObjectId>,
+    page_id: ObjectId,
+    need_appearances: bool,
+) -> Option<InheritedWidgetField> {
+    if resolved_subtype(document, annotation) != Some(b"Widget")
+        || !is_printed(document, annotation)
+    {
+        return None;
+    }
+    let has_usable_ap = annotation_normal_appearance(document, annotation).is_some();
+    if has_usable_ap && !need_appearances {
+        return None;
+    }
+    let field = collect_inherited_widget_field(document, annotation, widget_id, page_id);
+    if has_usable_ap && !matches!(field.ft.as_deref(), Some(b"Tx" | b"Ch")) {
+        return None;
+    }
+    Some(field)
+}
 
 /// The font dictionaries a FreeText's text may use, in order: its own /DR, its
 /// page's inherited resources and the AcroForm /DR. A page needs no MediaBox.
@@ -168,10 +250,14 @@ fn font_program_id(document: &Document, font: &Object) -> Option<ObjectId> {
         .ok()
 }
 
-/// The embedded font programs a missing FreeText appearance on the page may
-/// draw with: the only source streams Auto reads from a structural load. A
-/// lookup that fails leaves its fonts out, so synthesis uses its fallbacks.
-fn free_text_font_programs(document: &Document, page_id: ObjectId) -> Vec<ObjectId> {
+/// The embedded font programs missing FreeText or form-widget appearances on
+/// the page may draw with. A lookup that fails leaves its fonts out, so
+/// synthesis uses its fallbacks.
+fn print_font_programs(
+    document: &Document,
+    page_id: ObjectId,
+    need_appearances: bool,
+) -> Vec<ObjectId> {
     let Ok(page) = document.get_dictionary(page_id) else {
         return Vec::new();
     };
@@ -180,26 +266,49 @@ fn free_text_font_programs(document: &Document, page_id: ObjectId) -> Vec<Object
     };
     let mut programs = Vec::new();
     for item in annots {
+        let widget_id = item.as_reference().ok();
         let Ok(annotation) = document.dereference(item).and_then(|(_, v)| v.as_dict()) else {
             continue;
         };
-        if resolved_subtype(document, annotation) == Some(b"FreeText")
-            && is_printed(document, annotation)
-            && annotation_normal_appearance(document, annotation).is_none()
-        {
-            for fonts in free_text_fonts(document, annotation, page_id).unwrap_or_default() {
-                programs.extend(
-                    fonts
-                        .iter()
-                        .filter_map(|(_, font)| font_program_id(document, font)),
-                );
+        if !is_printed(document, annotation) {
+            continue;
+        }
+        match resolved_subtype(document, annotation) {
+            Some(b"FreeText") if annotation_normal_appearance(document, annotation).is_none() => {
+                for fonts in free_text_fonts(document, annotation, page_id).unwrap_or_default() {
+                    programs.extend(
+                        fonts
+                            .iter()
+                            .filter_map(|(_, font)| font_program_id(document, font)),
+                    );
+                }
             }
+            Some(b"Widget") => {
+                if let Some(field) = widget_needs_synthesis(
+                    document,
+                    annotation,
+                    widget_id,
+                    page_id,
+                    need_appearances,
+                ) {
+                    if matches!(field.ft.as_deref(), Some(b"Tx" | b"Ch")) {
+                        for fonts in &field.dr_dicts {
+                            programs.extend(
+                                fonts
+                                    .iter()
+                                    .filter_map(|(_, font)| font_program_id(document, font)),
+                            );
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
     }
     programs
 }
 
-/// Reads the unread font programs that missing FreeText appearances may draw
+/// Reads the unread font programs that synthesized print appearances may draw
 /// with, each by its byte range, at most `FONT_PROGRAMS_BYTES` in all; a
 /// program the annotations share is read once. A program above its own
 /// ceiling or past the budget, or one the source cannot read, stays unread,
@@ -218,9 +327,12 @@ fn read_font_programs_within<S: ByteSource>(
     page_ids: &BTreeMap<u32, ObjectId>,
     budget: usize,
 ) {
+    let need_appearances = acroform_need_appearances(&incremental.previous_document);
     let programs = page_ids
         .values()
-        .flat_map(|page_id| free_text_font_programs(&incremental.previous_document, *page_id))
+        .flat_map(|page_id| {
+            print_font_programs(&incremental.previous_document, *page_id, need_appearances)
+        })
         .collect::<std::collections::BTreeSet<_>>();
     let mut left = budget;
     for id in programs {
@@ -240,6 +352,96 @@ fn read_font_programs_within<S: ByteSource>(
             left = left.saturating_sub(read);
         }
     }
+}
+
+/// Hydrates unread indirect stream-backed `/V` values on printable `Tx` widgets
+/// that Auto print will synthesize, bounded per stream and per job.
+fn read_widget_value_streams<S: ByteSource>(
+    incremental: &mut IncrementalDocument,
+    source: &SourcePdf<S>,
+    page_ids: &BTreeMap<u32, ObjectId>,
+    need_appearances: bool,
+) {
+    let mut value_streams = std::collections::BTreeSet::new();
+    for &page_id in page_ids.values() {
+        let Ok(page) = incremental.previous_document.get_dictionary(page_id) else {
+            continue;
+        };
+        let Ok(Some((_, annots))) = read_optional_page_annots(&incremental.previous_document, page)
+        else {
+            continue;
+        };
+        for item in annots {
+            let widget_id = item.as_reference().ok();
+            let Ok(annotation) = incremental
+                .previous_document
+                .dereference(item)
+                .and_then(|(_, v)| v.as_dict())
+            else {
+                continue;
+            };
+            if let Some(field) = widget_needs_synthesis(
+                &incremental.previous_document,
+                annotation,
+                widget_id,
+                page_id,
+                need_appearances,
+            ) {
+                if field.ft.as_deref() == Some(b"Tx") {
+                    if let Some(id) = field.v_stream_id {
+                        value_streams.insert(id);
+                    }
+                }
+            }
+        }
+    }
+    let mut left = WIDGET_VALUE_STREAMS_BYTES;
+    for id in value_streams {
+        if !incremental.unavailable_base_streams.contains(&id) {
+            continue;
+        }
+        let ceiling = MAX_STAMP_APPEARANCE_STREAM_BYTES.min(left);
+        if ceiling == 0 {
+            break;
+        }
+        if incremental
+            .materialize_base_stream(source as StructuralSource, id, ceiling)
+            .is_ok()
+        {
+            let read = incremental
+                .previous_document
+                .get_object(id)
+                .and_then(Object::as_stream)
+                .map_or(0, |stream| stream.content.len());
+            left = left.saturating_sub(read);
+        }
+    }
+}
+
+fn all_printed_widgets_have_normal_appearance(
+    document: &Document,
+    page_ids: &BTreeMap<u32, ObjectId>,
+) -> bool {
+    for &page_id in page_ids.values() {
+        let Ok(page) = document.get_dictionary(page_id) else {
+            continue;
+        };
+        let Ok(Some((_, annots))) = read_optional_page_annots(document, page) else {
+            continue;
+        };
+        for item in annots {
+            let Ok(annotation) = document.dereference(item).and_then(|(_, v)| v.as_dict()) else {
+                continue;
+            };
+            if resolved_subtype(document, annotation) == Some(b"Widget")
+                && is_printed(document, annotation)
+                && annotation_normal_appearance(document, annotation).is_none()
+            {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Hydrates unread indirect `/RC` streams on printable FreeText annotations
@@ -307,12 +509,116 @@ struct InheritedWidgetField {
     ft: Option<Vec<u8>>,
     ff: i64,
     v: Option<Object>,
+    v_stream_id: Option<ObjectId>,
+    dv: Option<Object>,
     da: Option<Vec<u8>>,
     q: Option<i64>,
     opt: Option<Vec<String>>,
+    opt_raw: Option<Object>,
+    i_raw: Option<Object>,
+    ti: Option<i64>,
     kid_index: Option<usize>,
     sibling_ids: Vec<ObjectId>,
     dr_dicts: Vec<Dictionary>,
+}
+
+struct ChoiceOption {
+    export_value: String,
+    display_value: String,
+}
+
+fn read_choice_string(
+    object: &Object,
+    remaining_bytes: &mut usize,
+) -> std::result::Result<String, PrintAnnotationOmissionReason> {
+    let Object::String(raw, _) = object else {
+        return Err(PrintAnnotationOmissionReason::InvalidAppearance);
+    };
+    if raw.len() > MAX_CHOICE_STRING_BYTES || raw.len() > *remaining_bytes {
+        return Err(PrintAnnotationOmissionReason::InvalidAppearance);
+    }
+    *remaining_bytes -= raw.len();
+    pdf_string_to_text(object).ok_or(PrintAnnotationOmissionReason::InvalidAppearance)
+}
+
+fn read_choice_options(
+    document: &Document,
+    object: &Object,
+    remaining_bytes: &mut usize,
+) -> std::result::Result<Vec<ChoiceOption>, PrintAnnotationOmissionReason> {
+    let items = document
+        .dereference(object)
+        .ok()
+        .and_then(|(_, value)| value.as_array().ok())
+        .ok_or(PrintAnnotationOmissionReason::InvalidAppearance)?;
+    if items.len() > MAX_CHOICE_OPTIONS {
+        return Err(PrintAnnotationOmissionReason::InvalidAppearance);
+    }
+    let mut options = Vec::with_capacity(items.len());
+    for item in items {
+        let resolved = document
+            .dereference(item)
+            .map_err(|_| PrintAnnotationOmissionReason::InvalidAppearance)?
+            .1;
+        let (export_value, display_value) = match resolved {
+            Object::Array(pair) => {
+                if pair.len() != 2 {
+                    return Err(PrintAnnotationOmissionReason::InvalidAppearance);
+                }
+                let export_obj = document
+                    .dereference(&pair[0])
+                    .map_err(|_| PrintAnnotationOmissionReason::InvalidAppearance)?
+                    .1;
+                let display_obj = document
+                    .dereference(&pair[1])
+                    .map_err(|_| PrintAnnotationOmissionReason::InvalidAppearance)?
+                    .1;
+                (
+                    read_choice_string(export_obj, remaining_bytes)?,
+                    read_choice_string(display_obj, remaining_bytes)?,
+                )
+            }
+            Object::String(_, _) => {
+                let text = read_choice_string(resolved, remaining_bytes)?;
+                (text.clone(), text)
+            }
+            _ => return Err(PrintAnnotationOmissionReason::InvalidAppearance),
+        };
+        options.push(ChoiceOption {
+            export_value,
+            display_value,
+        });
+    }
+    Ok(options)
+}
+
+fn read_choice_values(
+    document: &Document,
+    object: &Object,
+    remaining_bytes: &mut usize,
+) -> std::result::Result<Vec<String>, PrintAnnotationOmissionReason> {
+    let resolved = document
+        .dereference(object)
+        .map_err(|_| PrintAnnotationOmissionReason::InvalidAppearance)?
+        .1;
+    match resolved {
+        Object::String(_, _) => Ok(vec![read_choice_string(resolved, remaining_bytes)?]),
+        Object::Array(items) => {
+            if items.len() > MAX_CHOICE_OPTIONS {
+                return Err(PrintAnnotationOmissionReason::InvalidAppearance);
+            }
+            let mut values = Vec::with_capacity(items.len());
+            for item in items {
+                let resolved_item = document
+                    .dereference(item)
+                    .map_err(|_| PrintAnnotationOmissionReason::InvalidAppearance)?
+                    .1;
+                values.push(read_choice_string(resolved_item, remaining_bytes)?);
+            }
+            Ok(values)
+        }
+        _ => Err(PrintAnnotationOmissionReason::InvalidAppearance),
+    }
 }
 
 fn read_opt_strings(document: &Document, object: &Object) -> Option<Vec<String>> {
@@ -356,9 +662,14 @@ fn collect_inherited_widget_field(
     let mut ft = None;
     let mut ff = None;
     let mut v = None;
+    let mut v_stream_id = None;
+    let mut dv = None;
     let mut da = None;
     let mut q = None;
     let mut opt = None;
+    let mut opt_raw = None;
+    let mut i_raw = None;
+    let mut ti = None;
     let mut kid_index = None;
     let mut sibling_ids = Vec::new();
     let mut dr_dicts = Vec::new();
@@ -390,9 +701,21 @@ fn collect_inherited_widget_field(
         }
         if v.is_none() {
             if let Ok(value) = dict.get(b"V") {
+                if let Ok((resolved_id, resolved)) = document.dereference(value) {
+                    if !resolved.is_null() {
+                        if let (Some(id), Object::Stream(_)) = (resolved_id, resolved) {
+                            v_stream_id = Some(id);
+                        }
+                        v = Some(resolved.clone());
+                    }
+                }
+            }
+        }
+        if dv.is_none() {
+            if let Ok(value) = dict.get(b"DV") {
                 if let Ok((_, resolved)) = document.dereference(value) {
                     if !resolved.is_null() {
-                        v = Some(resolved.clone());
+                        dv = Some(resolved.clone());
                     }
                 }
             }
@@ -411,9 +734,30 @@ fn collect_inherited_widget_field(
                 }
             }
         }
-        if opt.is_none() {
+        if opt_raw.is_none() {
             if let Ok(value) = dict.get(b"Opt") {
-                opt = read_opt_strings(document, value);
+                if let Ok((_, resolved)) = document.dereference(value) {
+                    if !resolved.is_null() {
+                        opt = read_opt_strings(document, resolved);
+                        opt_raw = Some(resolved.clone());
+                    }
+                }
+            }
+        }
+        if i_raw.is_none() {
+            if let Ok(value) = dict.get(b"I") {
+                if let Ok((_, resolved)) = document.dereference(value) {
+                    if !resolved.is_null() {
+                        i_raw = Some(resolved.clone());
+                    }
+                }
+            }
+        }
+        if ti.is_none() {
+            if let Ok(value) = dict.get(b"TI") {
+                if let Ok((_, Object::Integer(top_index))) = document.dereference(value) {
+                    ti = Some(*top_index);
+                }
             }
         }
         if sibling_ids.is_empty() {
@@ -482,9 +826,14 @@ fn collect_inherited_widget_field(
         ft,
         ff: ff.unwrap_or(0),
         v,
+        v_stream_id,
+        dv,
         da,
         q,
         opt,
+        opt_raw,
+        i_raw,
+        ti,
         kid_index,
         sibling_ids,
         dr_dicts,
@@ -717,12 +1066,23 @@ fn widget_mk_colors(
     (bg, bc)
 }
 
+fn widget_mk_rotation(document: &Document, annotation: &Dictionary) -> i64 {
+    use crate::free_text_frame::entry;
+    entry(document, annotation, b"MK")
+        .and_then(|v| v.as_dict().ok())
+        .and_then(|mk| entry(document, mk, b"R"))
+        .and_then(|v| v.as_i64().ok())
+        .filter(|r| r % 90 == 0)
+        .map_or(0, |r| r.rem_euclid(360))
+}
+
 fn synthesize_widget_frame(
     document: &Document,
     annotation: &Dictionary,
     rect: PdfRect,
     is_circle: bool,
     default_border: bool,
+    rotation: i64,
 ) -> (String, f64) {
     let (bg, bc) = widget_mk_colors(document, annotation, default_border);
     let raw_width = shape_stroke_width(document, annotation)
@@ -755,7 +1115,35 @@ fn synthesize_widget_frame(
     } else {
         b"Square".as_slice()
     };
-    if let Some(shape) = rectangle_appearance(
+    if rotation != 0 && !is_circle && border_is_underlined(document, &temp) {
+        if let Some(inner) = annotation_inner_rect(document, &temp) {
+            if let Ok(geometry) = crate::text_box_font::geometry(inner, 0, rotation) {
+                let inset = border_width / 2.0;
+                let (gw, gh) = (geometry.width, geometry.height);
+                content.push_str(&format!("{} cm\n", format_operands(&geometry.matrix)));
+                if bg.is_some() {
+                    let fill_w = (gw - border_width).max(0.0);
+                    let fill_h = (gh - border_width).max(0.0);
+                    content.push_str(&format!(
+                        "{} {} {} {} re f\n",
+                        format_operands(&[inset]),
+                        format_operands(&[inset]),
+                        format_operands(&[fill_w]),
+                        format_operands(&[fill_h]),
+                    ));
+                }
+                if stroke.is_some() {
+                    content.push_str(&format!(
+                        "{} {} m {} {} l S\n",
+                        format_operands(&[inset]),
+                        format_operands(&[inset]),
+                        format_operands(&[(gw - inset).max(inset)]),
+                        format_operands(&[inset]),
+                    ));
+                }
+            }
+        }
+    } else if let Some(shape) = rectangle_appearance(
         document,
         &temp,
         subtype,
@@ -770,11 +1158,138 @@ fn synthesize_widget_frame(
 }
 
 /// Only the viewer slice has already resolved choice labels, indices, and
-/// inherited values. The print composer sees the original field graph.
+/// inherited values. The print paths see the original field graph.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WidgetMode {
     Source,
     Projected,
+}
+
+fn sanitize_choice_label(value: &str) -> String {
+    value
+        .replace("\r\n", " ")
+        .replace(['\r', '\n', '\u{2028}', '\u{2029}'], " ")
+}
+
+fn source_choice_text(
+    document: &Document,
+    field: &InheritedWidgetField,
+    preserve_stored_when_empty: bool,
+) -> std::result::Result<(String, PrintTextFlow), PrintAnnotationOmissionReason> {
+    let combo = (field.ff & FIELD_FLAG_COMBO) != 0;
+    let single = combo || (field.ff & FIELD_FLAG_MULTISELECT) == 0;
+    let mut remaining_bytes = MAX_CHOICE_TOTAL_BYTES;
+    let mut options = match &field.opt_raw {
+        Some(raw) => read_choice_options(document, raw, &mut remaining_bytes)?,
+        None => Vec::new(),
+    };
+    let mut selected = std::collections::BTreeSet::new();
+    if let Some(raw_i) = &field.i_raw {
+        let indices = document
+            .dereference(raw_i)
+            .ok()
+            .and_then(|(_, v)| v.as_array().ok())
+            .ok_or(PrintAnnotationOmissionReason::InvalidAppearance)?;
+        if indices.len() > MAX_CHOICE_OPTIONS {
+            return Err(PrintAnnotationOmissionReason::InvalidAppearance);
+        }
+        for item in indices {
+            let index = document
+                .dereference(item)
+                .ok()
+                .and_then(|(_, v)| v.as_i64().ok())
+                .and_then(|v| usize::try_from(v).ok())
+                .ok_or(PrintAnnotationOmissionReason::InvalidAppearance)?;
+            if index >= options.len() {
+                return Err(PrintAnnotationOmissionReason::InvalidAppearance);
+            }
+            selected.insert(index);
+        }
+    }
+
+    // `/I` disambiguates duplicate export values and overrides a stale `/V`.
+    let mut custom = None;
+    if selected.is_empty() {
+        let raw_value = field.v.as_ref().or(field.dv.as_ref());
+        let values = match raw_value {
+            Some(raw) => read_choice_values(document, raw, &mut remaining_bytes)?,
+            None => Vec::new(),
+        };
+        if single && values.len() > 1 {
+            return Err(PrintAnnotationOmissionReason::InvalidAppearance);
+        }
+        if !combo && options.is_empty() {
+            for value in values {
+                selected.insert(options.len());
+                options.push(ChoiceOption {
+                    export_value: String::new(),
+                    display_value: value,
+                });
+            }
+        } else {
+            let mut by_export: HashMap<&str, Option<usize>> = HashMap::with_capacity(options.len());
+            for (index, option) in options.iter().enumerate() {
+                by_export
+                    .entry(option.export_value.as_str())
+                    .and_modify(|idx| *idx = None)
+                    .or_insert(Some(index));
+            }
+            for value in values {
+                match by_export.get(value.as_str()) {
+                    Some(Some(index)) => {
+                        selected.insert(*index);
+                    }
+                    Some(None) => {
+                        return Err(PrintAnnotationOmissionReason::AmbiguousWidgetState);
+                    }
+                    None if combo => custom = Some(value),
+                    None => {}
+                }
+            }
+        }
+    }
+    if single && selected.len() > 1 {
+        return Err(PrintAnnotationOmissionReason::InvalidAppearance);
+    }
+
+    if combo {
+        let value = selected
+            .first()
+            .map(|&i| options[i].display_value.as_str())
+            .or(custom.as_deref());
+        if value.is_none() && options.is_empty() {
+            if preserve_stored_when_empty {
+                return Err(PrintAnnotationOmissionReason::InvalidAppearance);
+            }
+            return Ok((String::new(), PrintTextFlow::Combo));
+        }
+        Ok((
+            sanitize_choice_label(value.unwrap_or_default()),
+            PrintTextFlow::Combo,
+        ))
+    } else {
+        if options.is_empty() {
+            if preserve_stored_when_empty {
+                return Err(PrintAnnotationOmissionReason::InvalidAppearance);
+            }
+            return Ok((String::new(), PrintTextFlow::Combo));
+        }
+        let top = field
+            .ti
+            .and_then(|ti| usize::try_from(ti).ok())
+            .filter(|&ti| ti < options.len());
+        let labels: Vec<String> = options
+            .iter()
+            .map(|option| sanitize_choice_label(&option.display_value))
+            .collect();
+        Ok((
+            labels.join("\n"),
+            PrintTextFlow::List {
+                top,
+                selected: selected.into_iter().collect(),
+            },
+        ))
+    }
 }
 
 fn projected_choice_text(
@@ -803,6 +1318,7 @@ fn projected_choice_text(
 }
 
 fn text_field_body(
+    document: &Document,
     field: &InheritedWidgetField,
 ) -> std::result::Result<(String, PrintTextFlow), PrintAnnotationOmissionReason> {
     let raw_text = match &field.v {
@@ -811,6 +1327,9 @@ fn text_field_body(
             pdf_string_to_text(value).ok_or(PrintAnnotationOmissionReason::InvalidAppearance)?
         }
         Some(Object::Stream(stream)) => {
+            if is_unread_base_stream(document, stream) {
+                return Err(PrintAnnotationOmissionReason::InvalidAppearance);
+            }
             let bytes =
                 crate::decompressed_stream_with_limit(stream, MAX_STAMP_APPEARANCE_STREAM_BYTES)
                     .map_err(|_| PrintAnnotationOmissionReason::InvalidAppearance)?;
@@ -847,6 +1366,7 @@ fn synthesize_widget_appearance(
     annotation: &Dictionary,
     field: &InheritedWidgetField,
     widgets: WidgetMode,
+    preserve_stored_when_empty: bool,
     fonts: &mut PrintFonts,
 ) -> std::result::Result<ObjectId, PrintAnnotationOmissionReason> {
     let Some(rect) = read_annotation_rect(document, annotation) else {
@@ -859,6 +1379,7 @@ fn synthesize_widget_appearance(
         .map(|parsed| parsed.da)
         .unwrap_or_default();
     let fg_color = da.fill.clone().unwrap_or_else(|| vec![0.0]);
+    let rotation = widget_mk_rotation(document, annotation);
 
     match field.ft.as_deref() {
         Some(b"Btn") => {
@@ -870,7 +1391,7 @@ fn synthesize_widget_appearance(
             // An unchecked button without a picture shows nothing of its own:
             // official forms print the box as part of the page.
             let (mut content, border_width) =
-                synthesize_widget_frame(document, annotation, rect, is_radio, checked);
+                synthesize_widget_frame(document, annotation, rect, is_radio, checked, rotation);
             if checked {
                 let mut temp = annotation.clone();
                 temp.set("Rect", rect_object(rect));
@@ -878,31 +1399,38 @@ fn synthesize_widget_appearance(
                 let inset = border_width
                     .min(inner.width() * 0.25)
                     .min(inner.height() * 0.25);
-                let x1 = inner.x1 + inset;
-                let y1 = inner.y1 + inset;
-                let w = (inner.width() - 2.0 * inset).max(0.0);
-                let h = (inner.height() - 2.0 * inset).max(0.0);
-                if w > 0.0 && h > 0.0 {
+                let mark_rect = PdfRect {
+                    x1: inner.x1 + inset,
+                    y1: inner.y1 + inset,
+                    x2: inner.x2 - inset,
+                    y2: inner.y2 - inset,
+                };
+                if mark_rect.width() > 0.0 && mark_rect.height() > 0.0 {
+                    let geometry = crate::text_box_font::geometry(mark_rect, 0, rotation)
+                        .map_err(|_| PrintAnnotationOmissionReason::InvalidGeometry)?;
+                    let (w, h) = (geometry.width, geometry.height);
                     if is_radio {
-                        let center = (x1 + w / 2.0, y1 + h / 2.0);
+                        let center = (w / 2.0, h / 2.0);
                         let radii = (w * 0.28, h * 0.28);
                         content.push_str(&format!(
-                            "q\n{}\n{}f\nQ\n",
+                            "q\n{} cm\n{}\n{}f\nQ\n",
+                            format_operands(&geometry.matrix),
                             colour_operands(&fg_color, true),
                             ellipse_path(center, radii),
                         ));
                     } else {
                         let stroke_w = (w.min(h) * 0.14).clamp(0.8, 3.0);
                         content.push_str(&format!(
-                            "q\n{} {} w 1 J 1 j\n{} {} m\n{} {} l\n{} {} l\nS\nQ\n",
+                            "q\n{} cm\n{} {} w 1 J 1 j\n{} {} m\n{} {} l\n{} {} l\nS\nQ\n",
+                            format_operands(&geometry.matrix),
                             colour_operands(&fg_color, false),
                             format_operands(&[stroke_w]),
-                            format_operands(&[x1 + w * 0.20]),
-                            format_operands(&[y1 + h * 0.50]),
-                            format_operands(&[x1 + w * 0.42]),
-                            format_operands(&[y1 + h * 0.24]),
-                            format_operands(&[x1 + w * 0.80]),
-                            format_operands(&[y1 + h * 0.76]),
+                            format_operands(&[w * 0.20]),
+                            format_operands(&[h * 0.50]),
+                            format_operands(&[w * 0.42]),
+                            format_operands(&[h * 0.24]),
+                            format_operands(&[w * 0.80]),
+                            format_operands(&[h * 0.76]),
                         ));
                     }
                 }
@@ -918,15 +1446,17 @@ fn synthesize_widget_appearance(
         Some(b"Tx" | b"Ch") => {
             let choice = field.ft.as_deref() == Some(b"Ch");
             let (text, flow) = if choice {
-                if widgets != WidgetMode::Projected {
-                    return Err(PrintAnnotationOmissionReason::UnsupportedWidget);
+                match widgets {
+                    WidgetMode::Projected => projected_choice_text(annotation, field)?,
+                    WidgetMode::Source => {
+                        source_choice_text(document, field, preserve_stored_when_empty)?
+                    }
                 }
-                projected_choice_text(annotation, field)?
             } else {
-                text_field_body(field)?
+                text_field_body(document, field)?
             };
             let (mut content, border_width) =
-                synthesize_widget_frame(document, annotation, rect, false, false);
+                synthesize_widget_frame(document, annotation, rect, false, false, rotation);
             let mut resources = Dictionary::new();
             if !text.is_empty() || matches!(flow, PrintTextFlow::List { .. }) {
                 let mut temp = annotation.clone();
@@ -942,17 +1472,6 @@ fn synthesize_widget_appearance(
                     y2: inner.y2 - pad,
                 };
                 if text_rect.width() > 0.0 && text_rect.height() > 0.0 {
-                    let rotation = if choice {
-                        use crate::free_text_frame::entry;
-                        entry(document, annotation, b"MK")
-                            .and_then(|v| v.as_dict().ok())
-                            .and_then(|mk| entry(document, mk, b"R"))
-                            .and_then(|v| v.as_i64().ok())
-                            .filter(|r| r % 90 == 0)
-                            .map_or(0, |r| r.rem_euclid(360))
-                    } else {
-                        0
-                    };
                     let geometry = crate::text_box_font::geometry(text_rect, 0, rotation)
                         .map_err(|_| PrintAnnotationOmissionReason::InvalidGeometry)?;
                     let size_policy = if da.is_autosize() || (choice && da.font_size().is_none()) {
@@ -989,6 +1508,73 @@ fn synthesize_widget_appearance(
             Ok(document.add_object(Stream::new(form, content.into_bytes())))
         }
         _ => Err(PrintAnnotationOmissionReason::UnsupportedWidget),
+    }
+}
+
+enum WidgetMaterializeResult {
+    Unchanged,
+    Modified,
+    Omitted(PrintAnnotationOmissionReason),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn materialize_widget_annotation(
+    document: &mut Document,
+    annotation: &mut Dictionary,
+    widget_id: Option<ObjectId>,
+    page_id: ObjectId,
+    has_usable_ap: bool,
+    need_appearances: bool,
+    widgets: WidgetMode,
+    fonts: &mut PrintFonts,
+) -> Result<WidgetMaterializeResult> {
+    let regenerate = widgets == WidgetMode::Source && need_appearances;
+    if has_usable_ap && !regenerate {
+        return Ok(WidgetMaterializeResult::Unchanged);
+    }
+    let field = collect_inherited_widget_field(document, annotation, widget_id, page_id);
+    if has_usable_ap {
+        if !matches!(field.ft.as_deref(), Some(b"Tx" | b"Ch")) {
+            return Ok(WidgetMaterializeResult::Unchanged);
+        }
+        return match synthesize_widget_appearance(
+            document, annotation, &field, widgets, true, fonts,
+        ) {
+            Ok(appearance) => {
+                wrap_synthesized_graphics_state(document, annotation, appearance)?;
+                annotation.remove(b"CA");
+                annotation.remove(b"BM");
+                annotation.set(
+                    "AP",
+                    Dictionary::from_iter([("N", Object::Reference(appearance))]),
+                );
+                Ok(WidgetMaterializeResult::Modified)
+            }
+            Err(_) => Ok(WidgetMaterializeResult::Unchanged),
+        };
+    }
+    match resolve_widget_state_from_ap_dict(document, annotation, &field) {
+        Ok(Some(state_name)) => {
+            annotation.set("AS", Object::Name(state_name));
+            Ok(WidgetMaterializeResult::Modified)
+        }
+        Err(reason) => Ok(WidgetMaterializeResult::Omitted(reason)),
+        Ok(None) => {
+            match synthesize_widget_appearance(document, annotation, &field, widgets, false, fonts)
+            {
+                Ok(appearance) => {
+                    wrap_synthesized_graphics_state(document, annotation, appearance)?;
+                    annotation.remove(b"CA");
+                    annotation.remove(b"BM");
+                    annotation.set(
+                        "AP",
+                        Dictionary::from_iter([("N", Object::Reference(appearance))]),
+                    );
+                    Ok(WidgetMaterializeResult::Modified)
+                }
+                Err(reason) => Ok(WidgetMaterializeResult::Omitted(reason)),
+            }
+        }
     }
 }
 
@@ -1104,6 +1690,7 @@ pub(crate) fn materialize_print_appearances_for_layout(
             None => return Ok(Vec::new()),
         }
     };
+    let need_appearances = widgets == WidgetMode::Source && acroform_need_appearances(document);
     let mut changed = Vec::new();
     let mut direct_changed = false;
     for (idx, item) in items.iter_mut().enumerate() {
@@ -1122,56 +1709,38 @@ pub(crate) fn materialize_print_appearances_for_layout(
             continue;
         }
         let subtype = resolved_subtype(document, &annotation).map(<[u8]>::to_vec);
+        let subtype_slice = subtype.as_deref();
+        let is_widget = subtype_slice == Some(b"Widget");
         let needs_flag =
             !annotation.has(b"F") && read_managed_shape_stable_key(&annotation).is_some();
         let has_usable_ap = annotation_normal_appearance(document, &annotation).is_some();
-        if !needs_flag && has_usable_ap {
+        if !needs_flag && has_usable_ap && !(is_widget && need_appearances) {
             continue;
         }
         if needs_flag {
             set_print_flag(&mut annotation, ANNOTATION_FLAG_PRINT);
         }
         let mut modified = needs_flag;
-        if !has_usable_ap {
-            let subtype_slice = subtype.as_deref();
-            if subtype_slice == Some(b"Widget") {
-                let field =
-                    collect_inherited_widget_field(document, &annotation, widget_id, page_id);
-                match resolve_widget_state_from_ap_dict(document, &annotation, &field) {
-                    Ok(Some(state_name)) => {
-                        annotation.set("AS", Object::Name(state_name));
-                        modified = true;
-                    }
-                    Err(reason) => {
-                        omitted_in_pass1.insert((page_number, annotation_index));
-                        report.record_omission(page_number, annotation_index, reason);
-                    }
-                    Ok(None) => {
-                        match synthesize_widget_appearance(
-                            document,
-                            &annotation,
-                            &field,
-                            widgets,
-                            fonts,
-                        ) {
-                            Ok(appearance) => {
-                                wrap_synthesized_graphics_state(document, &annotation, appearance)?;
-                                annotation.remove(b"CA");
-                                annotation.remove(b"BM");
-                                annotation.set(
-                                    "AP",
-                                    Dictionary::from_iter([("N", Object::Reference(appearance))]),
-                                );
-                                modified = true;
-                            }
-                            Err(reason) => {
-                                omitted_in_pass1.insert((page_number, annotation_index));
-                                report.record_omission(page_number, annotation_index, reason);
-                            }
-                        }
-                    }
+        if is_widget {
+            match materialize_widget_annotation(
+                document,
+                &mut annotation,
+                widget_id,
+                page_id,
+                has_usable_ap,
+                need_appearances,
+                widgets,
+                fonts,
+            )? {
+                WidgetMaterializeResult::Unchanged => {}
+                WidgetMaterializeResult::Modified => modified = true,
+                WidgetMaterializeResult::Omitted(reason) => {
+                    omitted_in_pass1.insert((page_number, annotation_index));
+                    report.record_omission(page_number, annotation_index, reason);
                 }
-            } else if subtype_slice.is_some_and(|s| {
+            }
+        } else if !has_usable_ap {
+            if subtype_slice.is_some_and(|s| {
                 matches!(s, b"Highlight" | b"Underline" | b"StrikeOut" | b"Squiggly")
             }) {
                 match synthesize_markup_appearance(document, &annotation, subtype_slice.unwrap()) {
@@ -1275,10 +1844,11 @@ pub(crate) fn materialize_print_appearances_for_layout(
     Ok(changed)
 }
 
-/// Auto-print pass: gives each printed EVB-drawn annotation on the page that
-/// lacks a usable normal appearance the one a stock reader would draw, with
-/// opacity and blend mode inside it. Other subtypes stay untouched for the
-/// system printer.
+/// Auto-print pass: gives each printed EVB-drawn annotation or form widget on
+/// the page that lacks a usable normal appearance (or requires regeneration
+/// under `/AcroForm /NeedAppearances true`) the appearance a stock reader would
+/// draw, with opacity and blend mode inside it. Other subtypes stay untouched
+/// for the system printer.
 pub(crate) fn materialize_print_appearances(
     document: &mut Document,
     page_id: ObjectId,
@@ -1291,59 +1861,87 @@ pub(crate) fn materialize_print_appearances(
             None => return Ok(Vec::new()),
         }
     };
+    let need_appearances = acroform_need_appearances(document);
     let mut changed = Vec::new();
     let mut direct_changed = false;
     for item in &mut items {
-        let Some(mut annotation) = (match &*item {
-            Object::Reference(id) => document.get_dictionary(*id).ok().cloned(),
-            Object::Dictionary(annotation) => Some(annotation.clone()),
-            _ => None,
-        }) else {
-            continue;
+        let (widget_id, mut annotation) = match &*item {
+            Object::Reference(id) => match document.get_dictionary(*id) {
+                Ok(dict) => (Some(*id), dict.clone()),
+                Err(_) => continue,
+            },
+            Object::Dictionary(annotation) => (None, annotation.clone()),
+            _ => continue,
         };
         if !is_printed(document, &annotation) {
             continue;
         }
         let subtype = resolved_subtype(document, &annotation).map(<[u8]>::to_vec);
+        let subtype_slice = subtype.as_deref();
+        let has_usable_ap = annotation_normal_appearance(document, &annotation).is_some();
         let needs_flag =
             !annotation.has(b"F") && read_managed_shape_stable_key(&annotation).is_some();
-        let needs_appearance = subtype
-            .as_deref()
-            .is_some_and(|s| EVB_DRAWN_SUBTYPES.contains(&s))
-            && annotation_normal_appearance(document, &annotation).is_none();
-        if !needs_flag && !needs_appearance {
-            continue;
-        }
-        if needs_flag {
-            set_print_flag(&mut annotation, ANNOTATION_FLAG_PRINT);
-        }
-        if needs_appearance {
-            let synthesized = if subtype.as_deref() == Some(b"FreeText") {
-                match missing_free_text_appearance(document, &annotation, page_id, fonts, false) {
-                    Ok(FreeTextAppearance::Synthesized {
-                        appearance,
-                        print_rect,
-                    }) => {
-                        if let Some(print_rect) = print_rect {
-                            annotation.set("Rect", rect_object(print_rect));
-                        }
-                        Some(appearance)
-                    }
-                    Ok(FreeTextAppearance::NoDraw) | Err(_) => None,
-                }
-            } else {
-                synthesized_appearance(document, &mut annotation)
-            };
-            if let Some(appearance) = synthesized {
-                wrap_synthesized_graphics_state(document, &annotation, appearance)?;
-                annotation.remove(b"CA");
-                annotation.remove(b"BM");
-                annotation.set(
-                    "AP",
-                    Dictionary::from_iter([("N", Object::Reference(appearance))]),
-                );
-            } else if !needs_flag {
+        if subtype_slice == Some(b"Widget") {
+            let mut modified = needs_flag;
+            if needs_flag {
+                set_print_flag(&mut annotation, ANNOTATION_FLAG_PRINT);
+            }
+            if matches!(
+                materialize_widget_annotation(
+                    document,
+                    &mut annotation,
+                    widget_id,
+                    page_id,
+                    has_usable_ap,
+                    need_appearances,
+                    WidgetMode::Source,
+                    fonts,
+                )?,
+                WidgetMaterializeResult::Modified
+            ) {
+                modified = true;
+            }
+            if !modified {
                 continue;
+            }
+        } else {
+            let needs_appearance =
+                subtype_slice.is_some_and(|s| EVB_DRAWN_SUBTYPES.contains(&s)) && !has_usable_ap;
+            if !needs_flag && !needs_appearance {
+                continue;
+            }
+            if needs_flag {
+                set_print_flag(&mut annotation, ANNOTATION_FLAG_PRINT);
+            }
+            if needs_appearance {
+                let synthesized = if subtype_slice == Some(b"FreeText") {
+                    match missing_free_text_appearance(document, &annotation, page_id, fonts, false)
+                    {
+                        Ok(FreeTextAppearance::Synthesized {
+                            appearance,
+                            print_rect,
+                        }) => {
+                            if let Some(print_rect) = print_rect {
+                                annotation.set("Rect", rect_object(print_rect));
+                            }
+                            Some(appearance)
+                        }
+                        Ok(FreeTextAppearance::NoDraw) | Err(_) => None,
+                    }
+                } else {
+                    synthesized_appearance(document, &mut annotation)
+                };
+                if let Some(appearance) = synthesized {
+                    wrap_synthesized_graphics_state(document, &annotation, appearance)?;
+                    annotation.remove(b"CA");
+                    annotation.remove(b"BM");
+                    annotation.set(
+                        "AP",
+                        Dictionary::from_iter([("N", Object::Reference(appearance))]),
+                    );
+                } else if !needs_flag {
+                    continue;
+                }
             }
         }
         if let Object::Reference(id) = item {
@@ -1365,21 +1963,19 @@ pub(crate) fn materialize_print_appearances(
     Ok(changed)
 }
 
-/// Auto printing keeps every page, box, rotation and content stream: one
-/// incremental revision adds only the missing appearances and the objects that
-/// name them, so memory follows those annotations rather than the document.
-/// Nothing is written when no printed annotation needs an appearance or flag; the
-/// caller then prints the source itself.
-#[cfg(test)]
-pub(crate) fn write_print_appearances_path(input_path: &Path, output_path: &Path) -> Result<()> {
-    let (source, mut incremental) = SourcePdf::open_append_base_path(input_path)?;
+fn materialize_auto_print_revision<S: ByteSource>(
+    incremental: &mut IncrementalDocument,
+    source: &SourcePdf<S>,
+    page_ids: &BTreeMap<u32, ObjectId>,
+) -> Result<bool> {
     let base_max_id = incremental.previous_document.max_id;
+    let need_appearances = acroform_need_appearances(&incremental.previous_document);
+    read_font_programs(incremental, source, page_ids);
+    read_free_text_rc_streams(incremental, source, page_ids);
+    read_widget_value_streams(incremental, source, page_ids, need_appearances);
     let mut changed = Vec::new();
-    let page_ids = incremental.previous_document.get_pages();
-    read_font_programs(&mut incremental, &source, &page_ids);
-    read_free_text_rc_streams(&mut incremental, &source, &page_ids);
     let mut fonts = PrintFonts::default();
-    for page_id in page_ids.into_values() {
+    for &page_id in page_ids.values() {
         changed.extend(materialize_print_appearances(
             &mut incremental.previous_document,
             page_id,
@@ -1388,7 +1984,14 @@ pub(crate) fn write_print_appearances_path(input_path: &Path, output_path: &Path
     }
     fonts.embed(&mut incremental.previous_document)?;
     if changed.is_empty() {
-        return Ok(());
+        return Ok(false);
+    }
+    if need_appearances
+        && all_printed_widgets_have_normal_appearance(&incremental.previous_document, page_ids)
+    {
+        if let Some(id) = clear_need_appearances(&mut incremental.previous_document) {
+            changed.push(id);
+        }
     }
     // The synthesized objects move into the revision with the rewritten ones.
     let document = &mut incremental.previous_document;
@@ -1402,6 +2005,21 @@ pub(crate) fn write_print_appearances_path(input_path: &Path, output_path: &Path
     }
     revision.max_id = document.max_id;
     revision.version = document.version.clone();
+    Ok(true)
+}
+
+/// Auto printing keeps every page, box, rotation and content stream: one
+/// incremental revision adds only the missing appearances and the objects that
+/// name them, so memory follows those annotations rather than the document.
+/// Nothing is written when no printed annotation needs an appearance or flag; the
+/// caller then prints the source itself.
+#[cfg(test)]
+pub(crate) fn write_print_appearances_path(input_path: &Path, output_path: &Path) -> Result<()> {
+    let (source, mut incremental) = SourcePdf::open_append_base_path(input_path)?;
+    let page_ids = incremental.previous_document.get_pages();
+    if !materialize_auto_print_revision(&mut incremental, &source, &page_ids)? {
+        return Ok(());
+    }
     let revision_bytes = build_incremental_revision(&mut incremental)?;
     let expected_object_ids = collect_incremental_append_object_ids(&incremental);
     with_staged_incremental_output(input_path, output_path, |staged_output_path| {
@@ -1428,35 +2046,11 @@ pub(crate) fn write_print_appearances_to_source<S: ByteSource>(
     let mut incremental = pdf
         .take_append_base()
         .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-    let base_max_id = incremental.previous_document.max_id;
-    let mut changed = Vec::new();
     let page_ids = incremental.previous_document.get_pages();
     let pages = u32::try_from(page_ids.len())?;
-    read_font_programs(&mut incremental, &pdf, &page_ids);
-    read_free_text_rc_streams(&mut incremental, &pdf, &page_ids);
-    let mut fonts = PrintFonts::default();
-    for page_id in page_ids.into_values() {
-        changed.extend(materialize_print_appearances(
-            &mut incremental.previous_document,
-            page_id,
-            &mut fonts,
-        )?);
-    }
-    fonts.embed(&mut incremental.previous_document)?;
-    if changed.is_empty() {
+    if !materialize_auto_print_revision(&mut incremental, &pdf, &page_ids)? {
         return Ok((pages, false));
     }
-    let document = &mut incremental.previous_document;
-    let added = document.objects.split_off(&(base_max_id + 1, 0));
-    let revision = &mut incremental.new_document;
-    revision.objects.extend(added);
-    for id in changed {
-        revision
-            .objects
-            .insert(id, document.get_object(id)?.clone());
-    }
-    revision.max_id = document.max_id;
-    revision.version = document.version.clone();
     let revision_bytes = build_incremental_revision(&mut incremental)?;
     let expected_object_ids = collect_incremental_append_object_ids(&incremental);
     validate_incremental_append_bytes(
@@ -1785,5 +2379,317 @@ mod tests {
 
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn auto_print_hydrates_widget_value_streams_fonts_and_clears_need_appearances() {
+        let mut doc = Document::with_version("1.7");
+        let pages = doc.new_object_id();
+
+        // Embedded TrueType font referenced via /AcroForm /DR.
+        let font_program = doc.add_object(Stream::new(
+            Dictionary::new(),
+            crate::text_box_font::FONTS[2].to_vec(),
+        ));
+        let descriptor = doc.add_object(dictionary! {
+            "Type" => "FontDescriptor",
+            "FontName" => "DocFormSans",
+            "FontFile2" => font_program,
+            "Flags" => 32,
+            "FontBBox" => vec![0.into(), (-200).into(), 1000.into(), 900.into()],
+            "ItalicAngle" => 0,
+            "Ascent" => 900,
+            "Descent" => -200,
+            "CapHeight" => 700,
+            "StemV" => 80,
+        });
+        let doc_font = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "TrueType",
+            "BaseFont" => "DocFormSans",
+            "FontDescriptor" => descriptor,
+        });
+
+        // Flate-compressed indirect stream-backed /V inherited from /Parent.
+        let mut v_stream = Stream::new(
+            Dictionary::new(),
+            b"Streamed form value with plenty of padding for flate compression!".to_vec(),
+        );
+        v_stream.compress().unwrap();
+        let v_stream_id = doc.add_object(v_stream);
+        let parent_tx = doc.add_object(dictionary! {
+            "FT" => "Tx",
+            "T" => Object::string_literal("stream_tx"),
+            "V" => v_stream_id,
+        });
+        // Broken unread base /AP (zero-area BBox) must be treated as unusable in Auto print.
+        let bad_ap = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 0.into(), 0.into()],
+            },
+            b"1 0 0 rg 0 0 10 10 re f".to_vec(),
+        ));
+        let widget_tx = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Widget",
+            "Parent" => parent_tx,
+            "Rect" => vec![10.into(), 60.into(), 220.into(), 90.into()],
+            "F" => 4,
+            "AP" => dictionary! { "N" => bad_ap },
+        });
+        // Unmaterializable printable Pushbutton prevents clearing NeedAppearances.
+        let pushbutton = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Widget",
+            "FT" => "Btn",
+            "Ff" => FIELD_FLAG_PUSHBUTTON,
+            "T" => Object::string_literal("push"),
+            "Rect" => vec![10.into(), 10.into(), 60.into(), 30.into()],
+            "F" => 4,
+        });
+
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages,
+            "MediaBox" => vec![0.into(), 0.into(), 240.into(), 110.into()],
+            "Annots" => vec![widget_tx.into(), pushbutton.into()],
+        });
+        doc.set_object(
+            pages,
+            dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+        );
+        let acroform = doc.add_object(dictionary! {
+            "Fields" => vec![parent_tx.into(), pushbutton.into()],
+            "NeedAppearances" => true,
+            "DR" => dictionary! { "Font" => dictionary! { "DocF" => doc_font } },
+            "DA" => Object::string_literal("/DocF 12 Tf 0 g"),
+        });
+        let catalog = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages,
+            "AcroForm" => acroform,
+        });
+        doc.trailer.set("Root", catalog);
+
+        let run_auto = |document: &mut Document| -> Vec<u8> {
+            let mut base = Vec::new();
+            document.save_to(&mut base).unwrap();
+            let mut out = base.clone();
+            let (page_count, changed) =
+                write_print_appearances_to_source(&base[..], base.len() as u64, |rev| {
+                    out.extend_from_slice(rev);
+                    Ok(rev.to_vec())
+                })
+                .unwrap();
+            assert_eq!(page_count, 1);
+            assert!(changed);
+            out
+        };
+
+        // 1. With an appearance-less printable Pushbutton still present, NeedAppearances stays true.
+        let out_with_push = run_auto(&mut doc);
+        let loaded = Document::load_mem(&out_with_push).unwrap();
+        assert!(
+            acroform_need_appearances(&loaded),
+            "NeedAppearances must stay true while an appearance-less printable Pushbutton remains"
+        );
+        let ap_stream =
+            annotation_normal_appearance(&loaded, loaded.get_dictionary(widget_tx).unwrap())
+                .expect("stream-backed Tx with invalid BBox /AP must be synthesized");
+        let content =
+            String::from_utf8(crate::decompressed_stream_with_limit(ap_stream, 64 * 1024).unwrap())
+                .unwrap();
+        let expected_hex: String = "Streamed form value"
+            .encode_utf16()
+            .map(|u| format!("{u:04X}"))
+            .collect();
+        assert!(
+            content.contains(&expected_hex),
+            "Auto print must hydrate Flate stream-backed /V, got: {content}"
+        );
+        assert!(
+            content.contains("/TextFont3"),
+            "Auto print must hydrate document FontFile2 for widgets, got: {content}"
+        );
+
+        // 2. Without the Pushbutton, NeedAppearances is cleared to false on indirect /AcroForm.
+        doc.get_dictionary_mut(page_id)
+            .unwrap()
+            .set("Annots", vec![widget_tx.into()]);
+        let out_indirect = run_auto(&mut doc);
+        let loaded_indirect = Document::load_mem(&out_indirect).unwrap();
+        assert!(
+            !acroform_need_appearances(&loaded_indirect),
+            "NeedAppearances must be cleared on indirect /AcroForm when all printed widgets have /AP"
+        );
+
+        // 3. Direct inline /AcroForm inside Catalog is also cleared cleanly.
+        let inline_acro = doc.get_dictionary(acroform).unwrap().clone();
+        doc.get_dictionary_mut(catalog)
+            .unwrap()
+            .set("AcroForm", Object::Dictionary(inline_acro));
+        let out_direct = run_auto(&mut doc);
+        let loaded_direct = Document::load_mem(&out_direct).unwrap();
+        assert!(
+            !acroform_need_appearances(&loaded_direct),
+            "NeedAppearances must be cleared on direct inline /AcroForm"
+        );
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn composed_print_choice_and_rotated_widgets_raster_check() {
+        use crate::print_layout::{print_layout_bytes, PrintOrientation, PrintViewMode};
+        use evb_pdf_tile::{SinglePageSlice, TileBackground};
+
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let content = doc.add_object(Stream::new(Dictionary::new(), Vec::new()));
+
+        // Ambiguous choice with valid stored green /AP under NeedAppearances true keeps stored /AP.
+        let stored_green = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 60.into(), 24.into()],
+            },
+            b"0 0.8 0 rg 0 0 60 24 re f".to_vec(),
+        ));
+        let amb_choice_keep = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "FT" => "Ch", "Ff" => FIELD_FLAG_COMBO,
+            "T" => Object::string_literal("amb_keep"), "F" => 4,
+            "Opt" => vec![
+                Object::Array(vec![Object::string_literal("x"), Object::string_literal("First")]),
+                Object::Array(vec![Object::string_literal("x"), Object::string_literal("Second")]),
+            ],
+            "V" => Object::string_literal("x"),
+            "Rect" => vec![10.into(), 10.into(), 70.into(), 34.into()],
+            "AP" => dictionary! { "N" => stored_green },
+        });
+        // Ambiguous choice WITHOUT stored /AP emits AmbiguousWidgetState omission warning.
+        let amb_choice_omit = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "FT" => "Ch", "Ff" => FIELD_FLAG_COMBO,
+            "T" => Object::string_literal("amb_omit"), "F" => 4,
+            "Opt" => vec![
+                Object::Array(vec![Object::string_literal("x"), Object::string_literal("First")]),
+                Object::Array(vec![Object::string_literal("x"), Object::string_literal("Second")]),
+            ],
+            "V" => Object::string_literal("x"),
+            "Rect" => vec![80.into(), 10.into(), 140.into(), 34.into()],
+        });
+        // Valid combo with /DV fallback (no /V) and /MK /R 90 checkbox.
+        let dv_combo = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "FT" => "Ch", "Ff" => FIELD_FLAG_COMBO,
+            "T" => Object::string_literal("dv_combo"), "F" => 4,
+            "Opt" => vec![Object::Array(vec![
+                Object::string_literal("k"),
+                Object::string_literal("DefaultLabel"),
+            ])],
+            "DV" => Object::string_literal("k"),
+            "Rect" => vec![10.into(), 44.into(), 140.into(), 68.into()],
+        });
+        let btn_r90 = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "FT" => "Btn",
+            "T" => Object::string_literal("chk90"), "V" => "Yes", "F" => 4,
+            "Rect" => vec![150.into(), 10.into(), 210.into(), 70.into()],
+            "MK" => dictionary! { "R" => 90, "BC" => Vec::<Object>::new() },
+        });
+
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 841.89.into(), 595.28.into()],
+            "Contents" => content,
+            "Annots" => vec![
+                amb_choice_keep.into(),
+                amb_choice_omit.into(),
+                dv_combo.into(),
+                btn_r90.into(),
+            ],
+        });
+        doc.set_object(
+            pages_id,
+            dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+        );
+        let catalog = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+            "AcroForm" => dictionary! {
+                "NeedAppearances" => true,
+                "Fields" => vec![
+                    amb_choice_keep.into(),
+                    amb_choice_omit.into(),
+                    dv_combo.into(),
+                    btn_r90.into(),
+                ],
+                "DA" => Object::string_literal("/Helv 12 Tf 0 g"),
+            },
+        });
+        doc.trailer.set("Root", catalog);
+
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let printed = print_layout_bytes(
+            &bytes,
+            None,
+            PrintViewMode::Single,
+            PrintOrientation::Landscape,
+        )
+        .unwrap();
+        let report: PrintLayoutReport = serde_json::from_slice(&printed.report).unwrap();
+        assert_eq!(report.omitted_annotation_count, 1);
+        assert_eq!(
+            report.warnings,
+            vec![PrintLayoutWarning::AnnotationAppearanceOmitted {
+                page_number: 1,
+                annotation_index: 2,
+                reason: PrintAnnotationOmissionReason::AmbiguousWidgetState,
+            }]
+        );
+
+        let (width, height) = (842usize, 595usize);
+        let pixels = SinglePageSlice::open(printed.data)
+            .unwrap()
+            .render_tile(
+                width as u32,
+                height as u32,
+                TileBackground::OpaqueWhite,
+                [1.0, 0.0, 0.0, -1.0, 0.0, 595.28],
+            )
+            .and_then(evb_pdf_tile::Rendered::complete)
+            .unwrap();
+        let count_rect = |rect: [usize; 4], pred: fn(&[u8]) -> bool| -> usize {
+            let mut n = 0;
+            for y in (height - rect[3])..(height - rect[1]) {
+                for x in rect[0]..rect[2] {
+                    let px = &pixels[(y * width + x) * 4..(y * width + x) * 4 + 4];
+                    if pred(px) {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        assert!(
+            count_rect([10, 10, 70, 34], |px| px[1] > 150
+                && px[0] < 60
+                && px[2] < 60)
+                > 500,
+            "Ambiguous Choice under NeedAppearances true must fall back to valid stored green /AP"
+        );
+        assert!(
+            count_rect([10, 44, 140, 68], |px| px[0] < 120
+                && px[1] < 120
+                && px[2] < 120)
+                > 30,
+            "Choice combo with /DV fallback must paint dark glyphs"
+        );
+        // Rotated 90 CCW checkmark in [150, 10, 210, 70]: bottom-left empty, top-left and bottom-right inked.
+        let is_dark = |px: &[u8]| px[0] < 120 && px[1] < 120 && px[2] < 120;
+        assert_eq!(count_rect([150, 10, 176, 36], is_dark), 0);
+        assert!(count_rect([150, 44, 176, 70], is_dark) > 10);
+        assert!(count_rect([184, 10, 210, 36], is_dark) > 10);
     }
 }
