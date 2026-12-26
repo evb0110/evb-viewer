@@ -79,6 +79,88 @@ class EngineJobsTest {
         assertFalse(dir.exists())
     }
 
+    @Test fun restartFinishesInterruptedDisposalButKeepsAnUnmarkedJob() {
+        val jobs = service()
+        stage()
+        jobs.submit(id)
+        jobs.execute(id) { _, _ -> }
+        val metadata = dir.resolve("state.json")
+        val saved = tmp.root.resolve("saved-state")
+        assertTrue(metadata.renameTo(saved))
+        val discarded = root.resolve(".discarded").resolve(UUID.randomUUID().toString())
+        assertTrue(discarded.mkdirs())
+        // The process stopped just after moving a complete job. Its state still says complete.
+        dir.copyRecursively(discarded)
+        val oldState = JSONObject(saved.readText()).put("id", discarded.name)
+        discarded.resolve("state.json").writeText(oldState.toString())
+        assertEquals("firstsecond", discarded.resolve("scratch/nested/output.pdf").readText())
+        assertEquals("{}", service().status())
+        assertFalse(discarded.exists())
+        assertEquals("firstsecond", dir.resolve("scratch/nested/output.pdf").readText())
+        assertTrue(saved.renameTo(metadata))
+        assertEquals(id, JSONObject(service().status()).getString("id"))
+        assertEquals("firstsecond", EngineJobs.output(root, id).readText())
+    }
+
+    @Test fun failedRecursiveDeleteIsRetriedAfterCancellationAndAcknowledgement() {
+        for (completed in listOf(false, true)) {
+            val jobs = service()
+            stage()
+            jobs.submit(id)
+            if (completed) jobs.execute(id) { _, _ -> } else jobs.pause(id, "interrupted")
+            // A real child deletion fails after the directory moves. Restore access for the second restart.
+            val source = if (completed) EngineJobs.output(root, id) else {
+                val scratch = dir.resolve("scratch").apply { mkdir() }
+                dir.resolve("input-0").copyTo(scratch.resolve("checkpoint"))
+            }
+            val relative = source.relativeTo(dir)
+            val pending = root.resolve(".discarded").resolve(id)
+            val kept = pending.resolve(relative)
+            val bytes = source.readBytes()
+            try {
+                org.junit.Assume.assumeTrue(source.parentFile!!.setWritable(false) && !source.parentFile!!.canWrite())
+                if (completed) jobs.acknowledge(id) else assertTrue(jobs.cancel(id))
+                assertFalse(dir.exists())
+                assertArrayEquals(bytes, kept.readBytes())
+                assertEquals("{}", service().status())
+                assertArrayEquals(bytes, kept.readBytes())
+            } finally {
+                for (parent in listOf(source.parentFile, kept.parentFile)) {
+                    if (parent!!.exists()) parent.setWritable(true)
+                }
+            }
+            assertEquals("{}", service().status())
+            assertFalse(pending.exists())
+        }
+    }
+
+    @Test fun failedDisposalMoveLeavesTheJobAvailableToDiscardAgain() {
+        val jobs = service()
+        stage()
+        jobs.submit(id)
+        jobs.execute(id) { _, _ -> }
+        val obstruction = root.resolve(".discarded")
+        obstruction.writeText("busy")
+        assertThrows(java.io.IOException::class.java) { jobs.acknowledge(id) }
+        assertEquals(id, JSONObject(jobs.status()).getString("id"))
+        assertEquals("firstsecond", EngineJobs.output(root, id).readText())
+        assertTrue(obstruction.delete())
+        jobs.acknowledge(id)
+        assertFalse(dir.exists())
+        assertEquals("{}", service().status())
+    }
+
+    @Test fun failedInitialStateWriteKeepsInputsOutOfJobRecovery() {
+        val jobs = service()
+        stage()
+        val staged = tmp.root.resolve("staging/$id")
+        assertTrue(staged.resolve("state.json").mkdir())
+        assertThrows(java.io.IOException::class.java) { jobs.submit(id) }
+        assertFalse(dir.exists())
+        assertEquals("first", staged.resolve("input-0").readText())
+        assertEquals("{}", service().status())
+    }
+
     @Test fun cancellationWinsAgainstLateWrites() {
         val jobs = service()
         stage()
