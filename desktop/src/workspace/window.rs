@@ -5885,6 +5885,16 @@ impl Render for WorkspaceWindow {
                 viewer.update(cx, |viewer, cx| viewer.handle_paste(window, cx));
             }
         }))
+        .on_action(cx.listener(|w, _: &field::NextMatch, _, cx| {
+            if let Some(viewer) = w.active_viewer().cloned() {
+                viewer.update(cx, |viewer, cx| viewer.step_match(true, cx));
+            }
+        }))
+        .on_action(cx.listener(|w, _: &field::PreviousMatch, _, cx| {
+            if let Some(viewer) = w.active_viewer().cloned() {
+                viewer.update(cx, |viewer, cx| viewer.step_match(false, cx));
+            }
+        }))
         .on_action(
             cx.listener(|w, _: &NewTab, window, cx| w.run_guarded(Action::NewTab, window, cx)),
         )

@@ -3255,10 +3255,14 @@ fn menu_rows(
                             {
                                 "F1"
                             } else if action.as_any().is::<crate::field::NextMatch>() {
-                                "F3"
+                                if cfg!(target_os = "macos") {
+                                    "⌘G"
+                                } else {
+                                    "F3"
+                                }
                             } else if action.as_any().is::<crate::field::PreviousMatch>() {
                                 if cfg!(target_os = "macos") {
-                                    "⇧F3"
+                                    "⇧⌘G"
                                 } else {
                                     "Shift+F3"
                                 }

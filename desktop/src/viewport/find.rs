@@ -885,10 +885,15 @@ pub(super) mod tests {
 
         cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.run_search("Row", cx)));
         three_matches(&view, cx, false);
-        assert_eq!(choose("Find Next", cx).as_deref(), Some("F3"));
+        let next = if cfg!(target_os = "macos") {
+            "⌘G"
+        } else {
+            "F3"
+        };
+        assert_eq!(choose("Find Next", cx).as_deref(), Some(next));
         assert_eq!(state(&view, cx).1, Some(1));
         let back = if cfg!(target_os = "macos") {
-            "⇧F3"
+            "⇧⌘G"
         } else {
             "Shift+F3"
         };
@@ -1174,6 +1179,132 @@ pub(super) mod tests {
                 "Search button ({run:?}) must sit to the right of Aa/W/.* ({regex:?})"
             );
         });
+    }
+
+    #[gpui::test]
+    fn macos_cmd_g_steps_matches_and_option_cmd_g_opens_go_to_page(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            layout::PageBox,
+            search::{self, Event},
+            workspace::{
+                document::SharedDocument,
+                session::{self, tests::test_session},
+                window::{self, Seed},
+            },
+        };
+        use gpui::AppContext as _;
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("one.pdf");
+        std::fs::write(&path, "%PDF-1.4\n% one.pdf\n").unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let (shared, _requests) = cx.update(|cx| {
+            crate::field::install(cx);
+            crate::shell::commands::bind_keys(cx);
+            let options = test_session(cx);
+            let page = PageBox {
+                view_box: [0., 0., 612., 792.],
+                rotation: 0,
+                user_unit: 1.,
+            };
+            let opened = cx
+                .global::<session::Session>()
+                .readers
+                .inert_pdf_pages(path.clone(), vec![page; 3]);
+            let shared = cx.new(|cx| {
+                let mut doc = SharedDocument::new(path, revision.clone(), None, cx);
+                doc.set_total_pages(3);
+                doc
+            });
+            let requests = shared.update(cx, |doc, _| doc.search.observe_requests(&revision));
+            let mut seed = Seed::opened(Ok(opened));
+            seed.tab.shared = Some(shared.clone());
+            window::open(options, vec![seed], None, cx);
+            (shared, requests)
+        });
+        cx.run_until_parked();
+        let handle = cx.read(|cx| session::workspaces(cx)[0]);
+        let viewer = cx.read(|cx| handle.read(cx).unwrap().active_viewer().cloned().unwrap());
+
+        handle
+            .update(cx, |_, window, cx| {
+                viewer.update(cx, |v, cx| {
+                    v.focus_search(window, cx);
+                    v.run_search("Row", cx);
+                    let found = v.found().unwrap();
+                    let (doc, generation) = (found.document, found.generation);
+                    v.search_event(
+                        doc,
+                        Event::Results {
+                            generation,
+                            window: search::Window {
+                                results: vec![
+                                    hit(1, 0, 0, "Row"),
+                                    hit(2, 1, 0, "Row"),
+                                    hit(3, 2, 0, "Row"),
+                                ],
+                                truncated: false,
+                                page_count: 3,
+                                coverage: None,
+                            },
+                            elapsed: Default::default(),
+                            provisional: false,
+                        },
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| viewer.read(cx).found().unwrap().current),
+            Some(0)
+        );
+
+        let next = if cfg!(target_os = "macos") {
+            "cmd-g"
+        } else {
+            "f3"
+        };
+        let prev = if cfg!(target_os = "macos") {
+            "cmd-shift-g"
+        } else {
+            "shift-f3"
+        };
+        let go_to_page = if cfg!(target_os = "macos") {
+            "cmd-alt-g"
+        } else {
+            "ctrl-g"
+        };
+
+        cx.simulate_keystrokes(handle.window(), next);
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| viewer.read(cx).found().unwrap().current),
+            Some(1)
+        );
+        assert_eq!(cx.read(|cx| viewer.read(cx).page), 2);
+
+        cx.simulate_keystrokes(handle.window(), prev);
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| viewer.read(cx).found().unwrap().current),
+            Some(0)
+        );
+        assert_eq!(cx.read(|cx| viewer.read(cx).page), 1);
+
+        // Option+Cmd+G on macOS (Ctrl+G elsewhere) opens Go to Page without stepping matches.
+        cx.simulate_keystrokes(handle.window(), go_to_page);
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| viewer.read(cx).found().unwrap().current),
+            Some(0)
+        );
+        assert!(
+            cx.read(|cx| viewer.read(cx).page_editor_open_for_test()),
+            "{go_to_page} must open the Go to Page editor"
+        );
+        let _ = shared;
     }
 }
 
@@ -1757,7 +1888,7 @@ impl Viewer {
     }
 
     /// Next or Previous match, across result windows.
-    pub(super) fn step_match(&mut self, forward: bool, cx: &mut Context<Self>) {
+    pub(crate) fn step_match(&mut self, forward: bool, cx: &mut Context<Self>) {
         if !self.can_step_match(cx) {
             return;
         }
