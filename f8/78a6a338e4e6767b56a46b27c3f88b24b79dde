@@ -1,0 +1,46 @@
+desktop/updater/src/selector.rs
+  s_fb7e263c258a8e::t_7fd4fa0d8ffa85 47,1666,1669,1675-1683,1685,1688,2027-2031,2033,2037-2039,2048
+  s_fb7e263c258a8e::t_0684929791e4b4 2051
+desktop/scripts/package.test.mjs
+  s_fb7e263c258a8e::t_50a26b8dc15358 448
+  s_fb7e263c258a8e::t_d2be13ca82d72c 779-780,783-791,793,798-808,810,824,830-831,905-907,918-925,941,962
+  s_fb7e263c258a8e::t_0684929791e4b4 1004-1006
+desktop/updater/src/windows.rs
+  s_fb7e263c258a8e::t_7fd4fa0d8ffa85 49,414-422
+  s_fb7e263c258a8e::t_0684929791e4b4 1295,1308-1316
+desktop/scripts/windows/setup-test.ps1
+  s_fb7e263c258a8e::t_50a26b8dc15358 1812-1814,1818-1820,1822-1823
+desktop/src/updates/tests.rs
+  s_fb7e263c258a8e::t_0684929791e4b4 36-38,572,1113,1122,1270,1302,1324,1340,1601,1634,1646,1669,1689,1810,1952,2785,3176,3202,3220-3263,3285
+  ai_agent 525-531
+desktop/updater/src/windows/successor.rs
+  s_fb7e263c258a8e::t_7fd4fa0d8ffa85 817
+desktop/updater/tests/selector.rs
+  s_fb7e263c258a8e::t_0684929791e4b4 848
+desktop/updater/src/windows/rights.rs
+  s_fb7e263c258a8e::t_0684929791e4b4 207-208
+  s_fb7e263c258a8e::t_7fd4fa0d8ffa85 3,6,8,17,40-70,149
+build/installer.nsh
+  s_fb7e263c258a8e::t_7efa56af98bce0 168-170,176-177,243-287,473-476,527-545,549,571,1143-1225,1248,1899,2013,2015,2031-2032,2040-2041,2047,2052,2055-2058,2066,2068-2073,2076-2087,2089,2099-2100,2108,2114,2125-2130,2132,2135,2137-2148,2150-2151,2242-2307,2412,2456,2791-2800,2867,3101
+desktop/updater/src/lib.rs
+  s_fb7e263c258a8e::t_7fd4fa0d8ffa85 37
+desktop/src/updates/windows.rs
+  s_fb7e263c258a8e::t_0684929791e4b4 2
+  s_fb7e263c258a8e::t_7fd4fa0d8ffa85 19-20,90,129-131,261,263-265
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "f878a6a338e4e6767b56a46b27c3f88b24b79dde",
+  "prompts": {},
+  "sessions": {
+    "s_fb7e263c258a8e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1ec2fa15-42b3-4a2e-8d9a-bbcdfd3e2c5d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
