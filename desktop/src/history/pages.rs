@@ -21,6 +21,8 @@ pub struct PageMap {
     pages: Vec<Slot>,
     /// Zero-based result pages whose geometry changed in place (rotation, crop): the same page, drawn anew.
     touched: Vec<u32>,
+    /// Result positions of the pages the reader picked up, distinct from those shifted aside.
+    moved: Vec<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +62,7 @@ impl PageMap {
             previous: count,
             pages: (0..count).map(Slot::From).collect(),
             touched: Vec::new(),
+            moved: Vec::new(),
         }
     }
 
@@ -84,6 +87,7 @@ impl PageMap {
                 .map(Slot::From)
                 .collect(),
             touched: Vec::new(),
+            moved: Vec::new(),
         })
     }
 
@@ -101,6 +105,7 @@ impl PageMap {
             previous: count,
             pages: order.iter().copied().map(Slot::From).collect(),
             touched: Vec::new(),
+            moved: Vec::new(),
         })
     }
 
@@ -121,7 +126,13 @@ impl PageMap {
             .chain(moved.iter().copied())
             .chain(rest(insert_at..count))
             .collect();
-        Self::reorder(&order)
+        let mut map = Self::reorder(&order)?;
+        let start = insert_at - moved.partition_point(|&page| page < insert_at) as u32;
+        map.moved = (start..)
+            .zip(moved)
+            .filter_map(|(to, from)| (to != from).then_some(to))
+            .collect();
+        Ok(map)
     }
 
     /// `createInsertIdentityDelta`: `inserted` new pages after the first `after` pages.
@@ -138,6 +149,7 @@ impl PageMap {
             previous: count,
             pages,
             touched: Vec::new(),
+            moved: Vec::new(),
         })
     }
 
@@ -202,37 +214,15 @@ impl PageMap {
     /// The result pages that show what the map did, ascending: those added, drawn anew or moved. Where it
     /// only removed pages, those now standing in their places.
     pub fn outcome(&self) -> Vec<u32> {
-        // The longest run of pages still in their old order did not move: `ends[n]` is where the run of
-        // length `n + 1` with the lowest last page ends, and `before` links each run backwards.
-        let source = |index: usize| match self.pages[index] {
-            Slot::From(page) => Some(page),
-            Slot::Inserted => None,
-        };
-        let mut ends: Vec<usize> = Vec::new();
-        let mut before = vec![None; self.pages.len()];
-        for index in 0..self.pages.len() {
-            let Some(page) = source(index) else { continue };
-            let length = ends.partition_point(|&end| source(end) < Some(page));
-            before[index] = length.checked_sub(1).map(|shorter| ends[shorter]);
-            if length == ends.len() {
-                ends.push(index);
-            } else {
-                ends[length] = index;
-            }
+        if !self.moved.is_empty() {
+            return self.moved.clone();
         }
-        let mut stayed = vec![false; self.pages.len()];
-        let mut last = ends.last().copied();
-        while let Some(index) = last {
-            stayed[index] = true;
-            last = before[index];
-        }
-        let shown: Vec<u32> = (0u32..)
-            .zip(&stayed)
-            .filter(|(page, stayed)| !**stayed || self.redrawn(*page))
-            .map(|(page, _)| page)
-            .collect();
-        if !shown.is_empty() {
-            return shown;
+        if self.next_count() >= self.previous {
+            return self
+                .not_as_before()
+                .into_iter()
+                .map(|page| page - 1)
+                .collect();
         }
         let mut places = Vec::new();
         let mut kept = 0;
@@ -256,19 +246,22 @@ impl PageMap {
                 pages[*page as usize] = Slot::From(index as u32);
             }
         }
-        let mut touched: Vec<u32> = self
-            .touched
-            .iter()
-            .filter_map(|&page| match self.pages.get(page as usize) {
-                Some(Slot::From(source)) => Some(*source),
-                _ => None,
-            })
-            .collect();
-        touched.sort_unstable();
+        let original = |result: &[u32]| {
+            let mut sources: Vec<u32> = result
+                .iter()
+                .filter_map(|&page| match self.pages[page as usize] {
+                    Slot::From(source) => Some(source),
+                    Slot::Inserted => None,
+                })
+                .collect();
+            sources.sort_unstable();
+            sources
+        };
         Self {
             previous: self.next_count(),
             pages,
-            touched,
+            touched: original(&self.touched),
+            moved: original(&self.moved),
         }
     }
 
@@ -298,6 +291,8 @@ impl PageMap {
             previous: self.previous,
             pages,
             touched,
+            // A composed map carries reading positions, never a single Undo target.
+            moved: Vec::new(),
         }
     }
 }
@@ -305,6 +300,13 @@ impl PageMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undo_and_redo_follow_the_selected_block_even_when_it_crosses_one_page() {
+        let moved = PageMap::move_pages(8, &[2, 3, 4], 6).unwrap();
+        assert_eq!(moved.outcome(), [3, 4, 5]);
+        assert_eq!(moved.invert().outcome(), [2, 3, 4]);
+    }
 
     #[test]
     fn the_outcome_names_the_pages_that_show_a_change() {
