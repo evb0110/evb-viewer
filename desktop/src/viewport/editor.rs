@@ -266,6 +266,7 @@ pub(super) struct Editor {
     draft: Option<Draft>,
     note_placements: HashMap<String, (Point<f32>, Option<Size<Pixels>>)>,
     busy: Option<BusyKind>,
+    pub(super) save_as_optimize: Option<std::sync::Arc<crate::pilot_edit::SaveAsOptimize>>,
     notice: Option<NoticeText>,
     notice_warning: bool,
     /// The last Save from this view left out recovered metadata. Its notice stands beside `notice`,
@@ -1930,6 +1931,13 @@ impl Viewer {
         self.publish_with_receipt(intent, None, cx);
     }
 
+    pub(super) fn skip_save_as_optimization(&mut self, cx: &mut Context<Self>) {
+        if let Some(opt) = &self.editor.save_as_optimize {
+            opt.skip();
+            cx.notify();
+        }
+    }
+
     pub(super) fn publish_with_receipt(
         &mut self,
         intent: FailedSave,
@@ -2006,12 +2014,31 @@ impl Viewer {
             }
             Some(Ok(ticket)) => ticket,
         };
+        let (ticket, optimize_events) = if ticket.optimize_lossless() {
+            let (control, events) = crate::pilot_edit::SaveAsOptimize::new();
+            self.editor.save_as_optimize = Some(control.clone());
+            (ticket.with_optimize_control(control), Some(events))
+        } else {
+            self.editor.save_as_optimize = None;
+            (ticket, None)
+        };
         self.editor.busy = Some(BusyKind::Saving);
         self.editor.feedback_key("");
         self.sync_loading_delays(cx);
         let work = cx.background_executor().spawn(async move { ticket.run() });
+        let optimize_watch = optimize_events.map(|mut events| {
+            cx.spawn(async move |this, cx| {
+                use futures::StreamExt as _;
+                while events.next().await.is_some() {
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            })
+        });
         cx.spawn(async move |this, cx| {
             let done = work.await;
+            drop(optimize_watch);
             let (result, partial) = shared.update(cx, |shared, cx| {
                 let result = shared.finish_save(done, cx);
                 (result, shared.saved_without_waiting())
@@ -2027,6 +2054,7 @@ impl Viewer {
             }
             let _ = this.update(cx, |viewer, cx| {
                 viewer.editor.busy = None;
+                viewer.editor.save_as_optimize = None;
                 viewer.sync_loading_delays(cx);
                 if viewer.shared() != Some(&shared) {
                     viewer.settle_close(false, cx);

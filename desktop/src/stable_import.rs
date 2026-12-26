@@ -853,7 +853,7 @@ fn import_shared_settings(stable_dir: &Path, next_dir: &Path, from_next: bool) -
         ("rememberDocumentView", false),
         ("equalizePageWidths", false),
         ("systemTitleBar", false),
-        ("optimizePdfOnSaveAs", false),
+        ("optimizePdfOnSaveAs", true),
         ("assistantPanelEnabled", false),
         ("penTabletMode", false),
         ("annotationKeepActive", false),
@@ -3197,5 +3197,39 @@ mod tests {
         assert!(merge_profile(&from, &blocked).is_err());
         assert!(!blocked_settings.exists());
         assert_eq!(fs::read(&journal).unwrap(), before);
+    }
+
+    #[test]
+    fn stable_import_preserves_explicit_optimize_pdf_on_save_as_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let stable_off = dir.path().join("stable-off");
+        let next_off = dir.path().join("next-off");
+        fs::create_dir_all(&stable_off).unwrap();
+        write_json(
+            &stable_off.join("settings.json"),
+            &json!({"version": 2, "optimizePdfOnSaveAs": false}),
+        );
+        let sync_off = run_sync(&stable_off, &next_off);
+        assert_eq!(sync_off.copied, vec![Part::Settings]);
+        let loaded_off = crate::shell::settings::Settings::load(Some(&next_off));
+        assert!(
+            !loaded_off.active.optimize_pdf_on_save_as,
+            "an existing false optimizePdfOnSaveAs choice must stay off after import"
+        );
+
+        let stable_absent = dir.path().join("stable-absent");
+        let next_absent = dir.path().join("next-absent");
+        fs::create_dir_all(&stable_absent).unwrap();
+        write_json(
+            &stable_absent.join("settings.json"),
+            &json!({"version": 2, "theme": "dark"}),
+        );
+        let sync_absent = run_sync(&stable_absent, &next_absent);
+        assert_eq!(sync_absent.copied, vec![Part::Settings]);
+        let loaded_absent = crate::shell::settings::Settings::load(Some(&next_absent));
+        assert!(
+            loaded_absent.active.optimize_pdf_on_save_as,
+            "when optimizePdfOnSaveAs was never set, Next defaults it on"
+        );
     }
 }

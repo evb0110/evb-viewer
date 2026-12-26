@@ -1422,6 +1422,7 @@ export default {
     common: {
         loading: 'Загрузка...',
         retry: 'Повторить',
+        skip: 'Пропустить',
         cancel: 'Отмена',
         close: 'Закрыть',
         hide: 'Скрыть',
@@ -1719,6 +1720,7 @@ export default {
         saveCopyAction: 'Сохранить копию…',
         adjustAction: 'Изменить настройки',
         cancelling: 'Отмена…',
+        makingSmaller: 'Уменьшение файла…',
         recommended: 'Рекомендуется',
         guarantee: 'Скрытый OCR-текст, ссылки, закладки и аннотации сохраняются.',
         dirtyNote: 'Несохранённые изменения будут сохранены перед оптимизацией.',
@@ -2380,7 +2382,8 @@ export default {
         tabMemoryAggressive: 'Сразу освобождать их память',
         pdfSaveAs: 'Сохранение',
         optimizePdfOnSaveAs: 'Уменьшать файлы при «Сохранить как»',
-        optimizePdfOnSaveAsDescription: 'Качество изображений не меняется. Сохранение занимает больше времени.',
+        optimizePdfOnSaveAsDescription:
+            'Качество изображений не меняется. Подписанные, защищённые, архивные файлы и файлы с формами не изменяются.',
         defaultAnnotationColor: 'Цвет аннотаций по умолчанию',
         annotationColorLabel: 'Установить цвет аннотаций по умолчанию: {color}',
         shortcuts: 'Горячие клавиши',

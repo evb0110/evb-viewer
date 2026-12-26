@@ -676,7 +676,7 @@ impl Preferences {
                 .as_str()
                 .and_then(PerformanceMode::from_json_str)
                 .unwrap_or_default(),
-            optimize_pdf_on_save_as: data["optimizePdfOnSaveAs"] == true,
+            optimize_pdf_on_save_as: data["optimizePdfOnSaveAs"].as_bool().unwrap_or(true),
             assistant: data["assistantPanelEnabled"] == true,
             agent_mcp: consent::given(data),
             unprotected_silenced: unprotected_notice::read(data, consent::is_next()),
@@ -2202,7 +2202,7 @@ mod tests {
             assert!(!defaults.system_title_bar);
             assert_eq!(defaults.tab_memory_policy, TabMemoryPolicy::Conservative);
             assert_eq!(defaults.performance_mode, PerformanceMode::Auto);
-            assert!(!defaults.optimize_pdf_on_save_as);
+            assert!(defaults.optimize_pdf_on_save_as);
             assert!(!defaults.pen_tablet_mode);
             assert!(!defaults.annotation_keep_active);
             assert_eq!(defaults.pen_pressure, PenPressure::Strong);
@@ -2230,7 +2230,7 @@ mod tests {
                 cx,
             );
             Settings::set_preference(PreferenceEdit::PerformanceMode(PerformanceMode::High), cx);
-            Settings::set_preference(PreferenceEdit::OptimizePdfOnSaveAs(true), cx);
+            Settings::set_preference(PreferenceEdit::OptimizePdfOnSaveAs(false), cx);
             Settings::set_preference(PreferenceEdit::PenTabletMode(true), cx);
             Settings::set_preference(PreferenceEdit::AnnotationKeepActive(true), cx);
             Settings::set_preference(PreferenceEdit::SuppressUnencryptedSaveNotice(true), cx);
@@ -2246,7 +2246,7 @@ mod tests {
         assert!(active.system_title_bar);
         assert_eq!(active.tab_memory_policy, TabMemoryPolicy::Aggressive);
         assert_eq!(active.performance_mode, PerformanceMode::High);
-        assert!(active.optimize_pdf_on_save_as);
+        assert!(!active.optimize_pdf_on_save_as);
         assert!(active.pen_tablet_mode);
         assert!(active.annotation_keep_active);
         assert_eq!(active.pen_pressure, PenPressure::Strong);
@@ -2260,7 +2260,7 @@ mod tests {
         assert_eq!(reloaded.data["systemTitleBar"], true);
         assert_eq!(reloaded.data["tabMemoryPolicy"], "aggressive");
         assert_eq!(reloaded.data["performanceMode"], "high");
-        assert_eq!(reloaded.data["optimizePdfOnSaveAs"], true);
+        assert_eq!(reloaded.data["optimizePdfOnSaveAs"], false);
         assert_eq!(reloaded.data["penTabletMode"], true);
         assert_eq!(reloaded.data["annotationKeepActive"], true);
         assert_eq!(reloaded.data["penPressure"], "strong");
@@ -2276,6 +2276,16 @@ mod tests {
             let reloaded = Settings::load(Some(dir.path()));
             assert_eq!(reloaded.active.usage_count, enabled);
             assert_eq!(reloaded.data["usageCountEnabled"], enabled);
+        }
+
+        for enabled in [true, false] {
+            cx.update(|cx| {
+                Settings::set_preference(PreferenceEdit::OptimizePdfOnSaveAs(enabled), cx)
+            });
+            cx.run_until_parked();
+            let reloaded = Settings::load(Some(dir.path()));
+            assert_eq!(reloaded.active.optimize_pdf_on_save_as, enabled);
+            assert_eq!(reloaded.data["optimizePdfOnSaveAs"], enabled);
         }
 
         assert_eq!(reloaded.active.error_reports, Consent::Denied);
@@ -2305,6 +2315,30 @@ mod tests {
         assert_eq!(bad.performance_mode, PerformanceMode::Auto);
         assert_eq!(bad.pen_pressure, PenPressure::Normal);
         assert_eq!(bad.default_annotation_color, DEFAULT_ANNOTATION_COLOR);
+    }
+
+    #[test]
+    fn optimize_pdf_on_save_as_defaults_on_and_preserves_explicit_off() {
+        assert!(Preferences::from_json(&json!({})).optimize_pdf_on_save_as);
+        assert!(
+            Preferences::from_json(&json!({"optimizePdfOnSaveAs": "invalid"}))
+                .optimize_pdf_on_save_as
+        );
+        assert!(
+            !Preferences::from_json(&json!({"optimizePdfOnSaveAs": false})).optimize_pdf_on_save_as
+        );
+        assert!(
+            Preferences::from_json(&json!({"optimizePdfOnSaveAs": true})).optimize_pdf_on_save_as
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("settings.json"),
+            br#"{"version":2,"optimizePdfOnSaveAs":false}"#,
+        )
+        .unwrap();
+        let loaded = Settings::load(Some(dir.path()));
+        assert!(!loaded.active.optimize_pdf_on_save_as);
     }
 
     #[gpui::test]

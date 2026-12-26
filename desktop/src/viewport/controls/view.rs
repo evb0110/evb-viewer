@@ -2509,6 +2509,34 @@ impl Viewer {
             );
         }
 
+        if self.visual_busy_shown(cx)
+            && self
+                .editor
+                .save_as_optimize
+                .as_ref()
+                .is_some_and(|opt| opt.is_active())
+        {
+            let skip_viewer = weak.clone();
+            let mut item = ToastItem::new(
+                format!("viewer-save-optimize-{tab_id}"),
+                ToastTone::Info,
+                text(cx, "optimizePdf.makingSmaller"),
+            )
+            .lifetime(ToastLifetime::Persistent)
+            .dismissible(false)
+            .action(ToastAction::new(
+                "skip-save-optimize",
+                text(cx, "common.skip"),
+                move |_, cx| {
+                    let _ = skip_viewer.update(cx, |viewer, cx| {
+                        viewer.skip_save_as_optimization(cx);
+                    });
+                },
+            ));
+            item.spinning = true;
+            items.push(item);
+        }
+
         if let Some(toast) = self.editor_toast(tab_id, &weak, cx) {
             items.push(toast);
         }
@@ -7312,5 +7340,117 @@ fn damaged_open_notice_is_localized_and_keeps_technical_reason(cx: &mut gpui::Te
             );
         })
     });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn save_as_optimize_progress_toast_waits_for_delay_and_skip_writes_as_is(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::pilot_edit::SaveAsOptimize;
+    use std::time::Duration;
+
+    let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("save-as-opt-toast", cx);
+    let (control, _rx) = SaveAsOptimize::new();
+    assert!(control.enter_for_test());
+
+    // Fast (< 300 ms) optimization never flashes the progress toast.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.editor.set_busy_for_test(true);
+            viewer.editor.save_as_optimize = Some(control.clone());
+            viewer.sync_loading_delays(cx);
+            viewer.force_busy_elapsed_for_test(Duration::from_millis(100));
+        });
+        window.draw(cx).clear(cx);
+    });
+    cx.read(|cx| {
+        let toasts = view.read(cx).notice_toasts("tab-1", &view, cx);
+        assert!(
+            toasts
+                .iter()
+                .all(|t| t.id.as_ref() != "viewer-save-optimize-tab-1"),
+            "short Save As optimization must not flash progress toast"
+        );
+    });
+
+    // Noticeably long (>= 300 ms) optimization shows spinning persistent toast with Skip.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.force_busy_elapsed_for_test(Duration::from_secs(1));
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
+    });
+    let skip_click = cx.read(|cx| {
+        let toasts = view.read(cx).notice_toasts("tab-1", &view, cx);
+        let toast = toasts
+            .iter()
+            .find(|t| t.id.as_ref() == "viewer-save-optimize-tab-1")
+            .expect("slow Save As optimization must show progress toast");
+        let strings = &cx
+            .global::<crate::shell::settings::Settings>()
+            .active
+            .strings;
+        assert_eq!(
+            toast.title.as_ref(),
+            strings.text("optimizePdf.makingSmaller")
+        );
+        assert!(toast.spinning);
+        assert!(!toast.dismissible);
+        assert_eq!(toast.lifetime, ToastLifetime::Persistent);
+        let skip = toast
+            .actions
+            .iter()
+            .find(|a| a.id.as_ref() == "skip-save-optimize")
+            .expect("progress toast must expose Skip action");
+        assert_eq!(skip.label.as_ref(), strings.text("common.skip"));
+        skip.on_click.clone()
+    });
+
+    // Clicking Skip requests cancellation immediately and hides the toast.
+    cx.update(|window, cx| {
+        skip_click(window, cx);
+    });
+    assert!(control.is_skipped());
+    cx.read(|cx| {
+        let toasts = view.read(cx).notice_toasts("tab-1", &view, cx);
+        assert!(
+            toasts
+                .iter()
+                .all(|t| t.id.as_ref() != "viewer-save-optimize-tab-1"),
+            "Skip must hide the optimization progress toast immediately"
+        );
+    });
+
+    // Leaving optimization also clears the toast even while Save is still busy.
+    let (control2, _rx2) = SaveAsOptimize::new();
+    assert!(control2.enter_for_test());
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.editor.save_as_optimize = Some(control2.clone());
+            cx.notify();
+        });
+    });
+    cx.read(|cx| {
+        let toasts = view.read(cx).notice_toasts("tab-1", &view, cx);
+        assert!(
+            toasts
+                .iter()
+                .any(|t| t.id.as_ref() == "viewer-save-optimize-tab-1")
+        );
+    });
+    control2.leave_for_test();
+    cx.read(|cx| {
+        let toasts = view.read(cx).notice_toasts("tab-1", &view, cx);
+        assert!(
+            toasts
+                .iter()
+                .all(|t| t.id.as_ref() != "viewer-save-optimize-tab-1"),
+            "finishing optimization must hide the progress toast"
+        );
+    });
+
     let _ = std::fs::remove_dir_all(dir);
 }
