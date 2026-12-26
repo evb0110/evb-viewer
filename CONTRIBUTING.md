@@ -24,9 +24,9 @@ Prerequisites:
 
 Common commands:
 
-- `pnpm install` — install dependencies, prepare Nuxt, and check the Electron installation
-- `pnpm run dev` / `pnpm run dev:web` — run the Electron or browser app locally
-- `pnpm run build:desktop` — build the web bundle, Electron main/preload, and native tools
+- `pnpm install` — install web/tooling dependencies and prepare Nuxt
+- `cd desktop && cargo run -p evb-desktop` — run the native desktop app locally
+- `pnpm run dev:web` — run the browser app locally (`pnpm run dev` and `pnpm run build:desktop` target the legacy Electron shell)
 - `pnpm run lint`, `pnpm run typecheck`, `pnpm run test:unit` (or `pnpm exec vitest run --project unit-*`) — verify changes
 - `pnpm run visual:review` captures [named viewer states for visual review](docs/visual-review.md) in headless Chromium
 

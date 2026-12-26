@@ -199,7 +199,13 @@ describe('verify CLI and plan selection', () => {
             mergeBase: 'abc1234',
         });
         expect(scopedRustPlan.prerequisites).toEqual([]);
-        expect(scopedRustPlan.checks.map((step) => step.name)).toEqual(['chance-tests', 'rust:fmt', 'lint:rust', 'test:rust']);
+        expect(scopedRustPlan.checks.map((step) => step.name)).toEqual([
+            'chance-tests',
+            'size-limits',
+            'rust:fmt',
+            'lint:rust',
+            'test:rust',
+        ]);
         const rustFmt = scopedRustPlan.checks.find((step) => step.name === 'rust:fmt');
         const lintRust = scopedRustPlan.checks.find((step) => step.name === 'lint:rust');
         const testRust = scopedRustPlan.checks.find((step) => step.name === 'test:rust');
@@ -573,4 +579,17 @@ it('checks changed test files for results that depend on chance', () => {
     expect(chanceStep(null, 'abc1234')).toEqual(args);
     expect(chanceStep(['app/a.vue', 'docs/a.md'], 'abc1234')).toBeUndefined();
     expect(chanceStep(null, null)).toBeUndefined();
+});
+
+it('checks changed source files for undocumented size limits', () => {
+    const sizeLimitStep = (files: string[] | null, mergeBase: string | null) =>
+        verifyModule
+            .buildVerifyPlan({ files, mergeBase, env: {}, fileExists: () => true, noTests: true })
+            .checks.find((step) => step.name === 'size-limits')?.args;
+    const args = ['scripts/check-size-limits.mjs', 'abc1234'];
+    expect(sizeLimitStep(['desktop/src/output/capture.rs'], 'abc1234')).toEqual(args);
+    expect(sizeLimitStep(['packages/contracts/a.ts'], 'abc1234')).toEqual(args);
+    expect(sizeLimitStep(null, 'abc1234')).toEqual(args);
+    expect(sizeLimitStep(['tests/unit/a.test.ts', 'docs/a.md'], 'abc1234')).toBeUndefined();
+    expect(sizeLimitStep(null, null)).toBeUndefined();
 });

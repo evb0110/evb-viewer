@@ -53,6 +53,7 @@ gpui-base = { version = "=1.1.0", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
 jiff = "0.2.46"
 log = "0.4"
+markdown = "=1.0.0"
 # Reads a placed PNG with the rules of Save, whose engine links the same version.
 png = "0.18"
 regex = "1"
@@ -98,7 +99,7 @@ gpui_platform_linux = { version = "=0.3.0", default-features = false }
 raw-window-handle = "0.6"
 async-io = "2"
 futures-lite = "2"
-zbus = { version = "5", default-features = false, features = ["async-io"] }
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 # GPUI 0.3 only advertises text on X11 and Wayland, and hides a failed clipboard write on Windows.
@@ -123,6 +124,8 @@ gpui = { version = "=0.3.0", features = ["test-support"] }
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # What a Linux screen reader is told about a node.
 accesskit_atspi_common = "=0.19.1"
+# Serve a test print portal on a private bus.
+zbus = { version = "6", default-features = false, features = ["service"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # test-support also lets `cargo test -p evb-desktop -p gpui_platform_macos` run the vendored tests.

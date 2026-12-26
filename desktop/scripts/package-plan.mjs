@@ -58,6 +58,7 @@ export function packagePlan({ identity = 'next', version, unsigned = false, dril
     const store = identity === 'store';
     const rehearsal = identity === 'rehearsal';
     const stable = identity === 'stable';
+    const viewer = stable || identity === 'native-nightly';
     const mac = platform === 'darwin';
     const windows = platform === 'win32';
     if ((!mac && !windows && platform !== 'linux') || !['x64', 'arm64'].includes(arch) || (mac && arch !== 'arm64')) {
@@ -90,7 +91,7 @@ export function packagePlan({ identity = 'next', version, unsigned = false, dril
         }
     } else {
         const nightly = parseNightlyTag(`v${version}`);
-        if (!nightly || (!rehearsal && identity !== 'nightly')) {
+        if (!nightly || (!rehearsal && !viewer && identity !== 'nightly')) {
             throw new Error('Direct native packages require a dated Nightly version');
         }
         if (rehearsal !== (nightly.baseVersion === '0.0.1')) {
@@ -102,14 +103,14 @@ export function packagePlan({ identity = 'next', version, unsigned = false, dril
     }
     const direct = !preview && !store;
     // The Electron app's names, so this build takes its place.
-    const shipping = store || stable;
+    const shipping = store || viewer;
     const productName = shipping ? 'EVB Viewer' : 'EVB Viewer Next';
     const packageName = shipping ? 'evb-viewer' : 'evb-viewer-next';
     const executable = shipping && (windows || mac) ? productName : packageName;
     const extension = windows ? '.exe' : '';
     const helper = direct ? (windows ? 'evb-update-launcher' : 'evb-update-helper') : undefined;
     // Installed Electron versions start the updated app through this.
-    const legacyLauncher = stable && mac ? 'evb-shipit' : undefined;
+    const legacyLauncher = viewer && mac ? 'evb-shipit' : undefined;
     const files = [
         ['evb-viewer-next' + extension, executable + extension],
         ['evb-engine' + extension, 'evb-engine' + extension],
@@ -129,7 +130,7 @@ export function packagePlan({ identity = 'next', version, unsigned = false, dril
         throw new Error('A pinned Developer ID team is required');
     }
     const windowsPublisher = signed && windows ? env.EVB_WINDOWS_UPDATER_PUBLISHER || null : null;
-    const distribution = preview ? 'next' : stable || store ? identity : 'direct';
+    const distribution = preview ? 'next' : viewer ? 'stable' : store ? 'store' : 'direct';
     return {
         identity,
         version,
@@ -199,7 +200,7 @@ export function updateMetadata(plan, installers) {
     if (!plan.direct || (!mac && plan.platform !== 'win32')) {
         return undefined;
     }
-    const { primary, other } = nativeInstallerNames(plan, plan.version);
+    const { primary, other } = nativeInstallerNames(plan, plan.version, plan.identity);
     const [url, name] = mac ? other : [primary, ...other];
     const data = readFileSync(path.join(installers, url));
     if (!data.length) {
@@ -214,7 +215,7 @@ export function updateMetadata(plan, installers) {
                 files: [{ url, sha512, size: data.length }],
                 path: url,
                 sha512,
-                ...(plan.identity === 'stable' && !mac && { minimumSystemVersion: windowsFloor }),
+                ...(plan.expected.distribution === 'stable' && !mac && { minimumSystemVersion: windowsFloor }),
                 releaseDate: new Date().toISOString(),
             },
             { lineWidth: 0 },

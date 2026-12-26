@@ -59,6 +59,8 @@ pub(super) struct Export {
     estimate: Estimate,
     /// The outcome line, whether it warns, the dialog Retry reopens, and its reveal path.
     pub(super) outcome: Option<ExportOutcome>,
+    /// The outcome of an extraction, whose PDF takes the front in its own tab.
+    extracted: Option<u64>,
     /// Outcome of the most recent completed export run, for agent waiters.
     last_result: Option<Result<(), String>>,
     /// Non-blocking print warning toast (omitted annotations / layout warnings, matching Stable).
@@ -205,8 +207,10 @@ impl Viewer {
             format!("{title} · {name}")
         };
         self.editor.feedback_key("");
+        let seq = next_export_outcome_seq();
+        self.export.extracted = Some(seq);
         self.export.outcome = Some(ExportOutcome {
-            seq: next_export_outcome_seq(),
+            seq,
             description: None,
             detail: None,
             line,
@@ -215,6 +219,36 @@ impl Viewer {
             reveal: Some(path),
         });
         self.record(serde_json::json!({"event": "pages-extracted"}));
+    }
+
+    /// Whether the export notice names an extracted PDF. It stays when that PDF's tab is in front.
+    pub(crate) fn extraction_notice(&self) -> bool {
+        let shown = self.export.outcome.as_ref().map(|outcome| outcome.seq);
+        shown.is_some() && shown == self.export.extracted
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pages_extracted_for_test(
+        &mut self,
+        written: output::pdf_copy::Written,
+        cx: &mut Context<Self>,
+    ) {
+        self.finish_extract_pages(Ok(written), cx);
+        cx.notify();
+    }
+
+    /// The Assistant's Extract with `task` for its worker. Answers what the Assistant waits for.
+    #[cfg(test)]
+    pub(crate) fn agent_extraction_for_test(
+        &mut self,
+        task: gpui::Task<Result<output::pdf_copy::Written, crate::engine::Error>>,
+        cx: &mut Context<Self>,
+    ) -> super::agent::Wait {
+        let pages = serde_json::json!({"selectedPages": [1]});
+        let (receipt, wait, _) =
+            super::agent::PageReceipt::new(pages, std::time::Duration::from_secs(60));
+        self.follow_extraction(task, Some(receipt), cx);
+        wait
     }
 
     /// Asks where, then writes the DOCX of the selected 1-based physical `pages`
@@ -245,12 +279,7 @@ impl Viewer {
             .any(|code| registry::language(code).is_some_and(|l| l.rtl));
         let owner = source.owner;
         let selected_count = pages.len() as u32;
-        let directory = source
-            .destination
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."))
-            .to_owned();
+        let directory = crate::output::folder(&source.destination);
         let name = docx_name(&source.destination);
         let destination = cx.prompt_for_new_path(&directory, Some(&name));
         self.controls.set_picker(true);
@@ -1077,7 +1106,7 @@ impl Viewer {
             self.open_error("errors.export.writeFailed", None, cx);
             return;
         };
-        let folder = source.destination.parent().unwrap_or(Path::new("."));
+        let folder = crate::output::folder(&source.destination);
         let stem = source
             .destination
             .file_stem()
@@ -1087,7 +1116,7 @@ impl Viewer {
         let name = crate::store::publication::name_with_suffix(&format!("{stem}.{suffix}"), "")
             .unwrap_or_else(|_| format!("document.{suffix}"));
         let previous = window.focused(cx);
-        let response = cx.prompt_for_new_path(folder, Some(&name));
+        let response = cx.prompt_for_new_path(&folder, Some(&name));
         self.controls.set_picker(true);
         self.export.outcome = None;
         self.export.last_result = None;
@@ -1346,7 +1375,7 @@ impl Viewer {
     pub(super) fn stage_prepared_print(
         &mut self,
         prepared: output::Prepared,
-        queues: Vec<String>,
+        queues: Vec<crate::print::Queue>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<output::Prepared> {
@@ -1361,27 +1390,27 @@ impl Viewer {
         Some(prepared)
     }
 
-    // Windows draws each sheet itself and can still cancel between sheets.
-    // Other platforms hand cancellation to the native print system.
+    // Windows draws each sheet itself and can still cancel between sheets. Linux
+    // waits for a print service that may never answer. macOS shows its own panel.
     pub(super) fn deliver_print(
         &mut self,
         prepared: output::Prepared,
-        printer: Option<String>,
+        printer: Option<crate::print::Destination>,
         _window: &Window,
         cx: &mut Context<Self>,
     ) {
         #[cfg(any(target_os = "linux", windows))]
         let parent = crate::print::dialog_parent(_window);
-        #[cfg(windows)]
+        #[cfg(any(target_os = "linux", windows))]
         let stop = Stop::default();
-        #[cfg(windows)]
+        #[cfg(any(target_os = "linux", windows))]
         let running = Running::SystemPrint(Some(stop.clone()));
-        #[cfg(not(windows))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         let running = Running::SystemPrint(None);
         self.export.running = Some((running, 0, prepared.sheets));
         self.export._task = Some(cx.spawn(async move |viewer, cx| {
             let result = cx.background_executor().spawn(async move {
-                prepared.deliver(printer, #[cfg(windows)] stop, #[cfg(any(target_os="linux", windows))] parent)
+                prepared.deliver(printer, #[cfg(any(target_os="linux", windows))] stop, #[cfg(any(target_os="linux", windows))] parent)
             }).await;
             let _ = viewer.update(cx, |viewer, cx| {
                 viewer.export.running = None;
@@ -1389,12 +1418,19 @@ impl Viewer {
                     Ok(report) => {
                         let unconfirmed = report["confirmed"] == false;
                         let key = if unconfirmed { "print.unconfirmed" } else { "print.submitted" };
+                        let strings = &cx.global::<Settings>().active.strings;
+                        let description = report.get("reducedResolution").map(|limit| {
+                            fill(strings.text("print.reducedResolution"), &[
+                                ("count", limit["sheets"].to_string()),
+                                ("dpi", limit["lowestDpi"].to_string()),
+                            ])
+                        });
                         viewer.record(serde_json::json!({"event":"print-finished","route":report["route"],"outcome":if unconfirmed {"unconfirmed"} else {"submitted"}}));
                         viewer.export.outcome = Some(ExportOutcome {
                             seq: next_export_outcome_seq(),
-                            description: None,
+                            description,
                             detail: None,
-                            line: cx.global::<Settings>().active.strings.text(key).to_owned(),
+                            line: strings.text(key).to_owned(),
                             warn: unconfirmed,
                             retry: None,
                             reveal: None,
@@ -1436,6 +1472,8 @@ impl Viewer {
         );
         let strings = &cx.global::<Settings>().active.strings;
         let message = match error.code.as_str() {
+            "paper-changed" => strings.text("print.paperChanged").to_owned(),
+            "actual-size" => strings.text("print.actualSizeTooLarge").to_owned(),
             "no-service" => strings.text("print.noService").to_owned(),
             "denied" => strings.text("print.denied").to_owned(),
             _ => strings.text("print.failed").to_owned(),
@@ -1569,6 +1607,29 @@ mod tests {
             assert_eq!(toast.tone, ToastTone::Warning);
             assert!(toast.actions.iter().any(|a| a.id.as_ref() == "export-open"));
         });
+    }
+
+    /// The print service may never answer.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn a_print_handed_to_the_linux_print_service_can_be_stopped(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("stop-system-print", cx);
+        cx.update(|window, cx| {
+            let toast = view.update(cx, |viewer, cx| {
+                let prepared = output::Prepared::for_test(0, Vec::new());
+                viewer.deliver_print(prepared, None, window, cx);
+                viewer.export_toast("t", &cx.entity(), cx).unwrap()
+            });
+            assert_eq!(toast.actions.len(), 1, "Cancel");
+            (toast.actions[0].on_click)(window, cx);
+            let Some((Running::SystemPrint(Some(stop)), ..)) = &view.read(cx).export.running else {
+                panic!("the print waits for its service");
+            };
+            assert!(stop.stopped());
+        });
+        cx.run_until_parked();
+        assert!(cx.read(|cx| view.read(cx).export.running.is_none()));
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -1787,8 +1848,15 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let prepared = output::Prepared::for_test(0, Vec::new());
-                let ready =
-                    viewer.stage_prepared_print(prepared, vec!["LaserJet".into()], window, cx);
+                let ready = viewer.stage_prepared_print(
+                    prepared,
+                    vec![crate::print::Queue {
+                        name: "LaserJet".into(),
+                        ..Default::default()
+                    }],
+                    window,
+                    cx,
+                );
                 assert!(
                     ready.is_none(),
                     "CUPS queue selection must open the chooser"
