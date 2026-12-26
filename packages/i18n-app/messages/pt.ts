@@ -3228,9 +3228,18 @@ export default {
             '{path} conduz a uma pasta usada por ambas as aplicações. Nada foi transferido e o seu trabalho continua no EVB Viewer Next. Dê a cada aplicação a sua própria pasta e inicie novamente o EVB Viewer.',
         linkedDescription:
             'A pasta de dados do EVB Viewer Next, {path}, é uma ligação. Nada foi transferido. Coloque a pasta real no lugar da ligação e inicie novamente o EVB Viewer.',
-        appKeptTitle: 'O EVB Viewer Next ainda está instalado',
-        appKeptDescription:
-            'A pasta {path} também contém ficheiros que não fazem parte da aplicação, por isso nada foi eliminado nela. Mova os seus ficheiros para outro local e o EVB Viewer remove a aplicação antiga num arranque posterior.',
+        completeTitle: 'O seu trabalho do EVB Viewer Next está agora no EVB Viewer.',
+        completeDescription: 'Pode eliminar o EVB Viewer Next.',
+        checkPersonalFiles: 'Antes de eliminar a aplicação, verifique se contém ficheiros pessoais.',
+        checkFolder:
+            'A pasta {path} contém itens que não fazem parte da aplicação. Mova os seus ficheiros para outra pasta antes de desinstalar o EVB Viewer Next.',
+        unreadable:
+            'Não foi possível verificar todo o conteúdo da pasta {path}. Mova os seus ficheiros para outra pasta antes de desinstalar o EVB Viewer Next.',
+        hiddenCopy: 'Uma atualização anterior deixou uma cópia oculta do EVB Viewer Next em {path}.',
+        openFolder: 'Abrir pasta',
+        showOldFolder: 'Mostrar pasta anterior',
+        showInFinder: 'Mostrar no Finder',
+        installedApps: 'Aplicações instaladas',
         unfinishedDescription:
             'Parte do seu trabalho do EVB Viewer Next não chegou. A pasta {path} contém tudo. Se a pasta não existir, reponha-a a partir de uma cópia de segurança. Depois inicie novamente o EVB Viewer.',
     },

@@ -3223,9 +3223,17 @@ export default {
             '{path} lleva a una carpeta que usan ambas aplicaciones. No se ha trasladado nada y tu trabajo sigue en EVB Viewer Next. Da a cada aplicación su propia carpeta y vuelve a iniciar EVB Viewer.',
         linkedDescription:
             'La carpeta de datos de EVB Viewer Next, {path}, es un enlace. No se ha trasladado nada. Pon la carpeta real en lugar del enlace y vuelve a iniciar EVB Viewer.',
-        appKeptTitle: 'EVB Viewer Next sigue instalado',
-        appKeptDescription:
-            'Su carpeta {path} también contiene archivos que no son de la aplicación, así que no se ha borrado nada en ella. Mueve tus archivos a otro lugar y EVB Viewer quitará la aplicación antigua en un inicio posterior.',
+        completeTitle: 'Tu trabajo de EVB Viewer Next ya está en EVB Viewer.',
+        completeDescription: 'Puedes eliminar EVB Viewer Next.',
+        checkPersonalFiles: 'Antes de eliminar la aplicación, comprueba si contiene archivos personales.',
+        checkFolder:
+            'La carpeta {path} contiene elementos ajenos a la aplicación. Mueve tus archivos a otra carpeta antes de desinstalar EVB Viewer Next.',
+        unreadable: 'No se pudo revisar toda la carpeta {path}. Mueve tus archivos a otra carpeta antes de desinstalar EVB Viewer Next.',
+        hiddenCopy: 'Una actualización anterior dejó una copia oculta de EVB Viewer Next en {path}.',
+        openFolder: 'Abrir carpeta',
+        showOldFolder: 'Mostrar carpeta anterior',
+        showInFinder: 'Mostrar en el Finder',
+        installedApps: 'Aplicaciones instaladas',
         unfinishedDescription:
             'Una parte de tu trabajo de EVB Viewer Next no ha llegado. La carpeta {path} lo contiene todo. Si la carpeta falta, recupérala de una copia de seguridad. Después vuelve a iniciar EVB Viewer.',
     },

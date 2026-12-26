@@ -2065,61 +2065,154 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
-    /// Tells once that this app took the place of EVB Viewer Next, or that it still has to.
+    /// The session retains the notice until dismissal, even if this window closes.
     pub(super) fn show_next_import_notice(
         &mut self,
+        id: &'static str,
         notice: crate::store::installed::next::Notice,
         cx: &mut Context<Self>,
     ) {
         use crate::store::installed::next::Notice;
         let strings = &cx.global::<Settings>().active.strings;
-        let with_path = |title, key, path: &std::path::Path| {
+        let info = |id, title: &str, description: String| {
+            ui::ToastItem::new(id, ui::ToastTone::Info, title.to_owned())
+                .description(description)
+                .lifetime(ui::ToastLifetime::Persistent)
+        };
+        let blocked = |key, path: &Path| {
             let path = format!("\u{2068}{}\u{2069}", path.display());
-            (
-                strings.text(title),
+            info(
+                id,
+                strings.text("nextImport.laterTitle"),
                 strings.text(key).replace("{path}", &path),
             )
         };
-        let blocked = |key, path| with_path("nextImport.laterTitle", key, path);
-        // Apart from the others, because it can come after one of them.
-        let id = match notice {
-            Notice::AppKept(_) => "next-app-notice",
-            _ => "next-import-notice",
-        };
-        let (title, description) = match notice {
+        let item = match notice {
             Notice::Moved(left) => {
-                let mut description = strings.text("nextImport.movedDescription").to_owned();
-                if !left.is_empty() {
-                    let folders: Vec<_> = left
-                        .iter()
-                        .map(|folder| format!("\u{2068}{}\u{2069}", folder.display()))
-                        .collect();
-                    let kept = strings.text("nextImport.leftDescription");
-                    let kept = kept.replace("{path}", &folders.join(", "));
-                    description = format!("{description} {kept}");
-                }
-                (strings.text("nextImport.movedTitle"), description)
+                let paths = left
+                    .iter()
+                    .map(|folder| format!("\u{2068}{}\u{2069}", folder.display()))
+                    .collect::<Vec<_>>();
+                let kept = strings
+                    .text("nextImport.leftDescription")
+                    .replace("{path}", &paths.join(", "));
+                let host = self.toasts.downgrade();
+                info(
+                    id,
+                    strings.text("nextImport.movedTitle"),
+                    format!("{} {kept}", strings.text("nextImport.movedDescription")),
+                )
+                .action(ui::ToastAction::new(
+                    "show-old",
+                    strings.text("nextImport.showOldFolder").to_owned(),
+                    move |window, cx| {
+                        if left
+                            .iter()
+                            .all(|folder| shell::reveal::reveal_in_folder(folder, cx).is_ok())
+                        {
+                            let _ = host.update(cx, |host, cx| host.dismiss(id, window, cx));
+                        }
+                    },
+                ))
             }
-            Notice::Later => (
+            Notice::Complete { advice, marks } => {
+                use evb_updater::successor::NextApp;
+                let path_text = |key, path: &Path| {
+                    strings
+                        .text(key)
+                        .replace("{path}", &format!("\u{2068}{}\u{2069}", path.display()))
+                };
+                let message = match &advice {
+                    Some(NextApp::CheckFolder(path)) => path_text("nextImport.checkFolder", path),
+                    Some(NextApp::Unreadable(path)) => path_text("nextImport.unreadable", path),
+                    Some(NextApp::Hidden(path)) => path_text("nextImport.hiddenCopy", path),
+                    Some(NextApp::Installed(_)) => {
+                        let message = strings.text("nextImport.completeDescription");
+                        if cfg!(target_os = "macos") {
+                            format!(
+                                "{message} {}",
+                                strings.text("nextImport.checkPersonalFiles")
+                            )
+                        } else {
+                            message.to_owned()
+                        }
+                    }
+                    None | Some(NextApp::Missing) => String::new(),
+                };
+                let title = if advice.is_none() {
+                    strings.text("nextImport.completeTitle")
+                } else {
+                    crate::version::NEXT_NAME
+                };
+                let item = info(id, title, message).on_shown(move |cx| {
+                    cx.background_executor()
+                        .spawn(async move {
+                            crate::store::installed::next::completion_shown(&marks);
+                        })
+                        .detach();
+                });
+                match advice {
+                    Some(NextApp::CheckFolder(folder) | NextApp::Unreadable(folder)) => item
+                        .action(ui::ToastAction::new(
+                            "open-next-folder",
+                            strings.text("nextImport.openFolder").to_owned(),
+                            move |_, cx| {
+                                if folder.is_dir() {
+                                    let _ = shell::reveal::open_saved_file(&folder, cx);
+                                }
+                            },
+                        )),
+                    Some(NextApp::Hidden(path)) => item.action(ui::ToastAction::new(
+                        "show-hidden-next",
+                        strings.text("nextImport.showInFinder").to_owned(),
+                        move |_, cx| {
+                            let _ = shell::reveal::reveal_in_folder(&path, cx);
+                        },
+                    )),
+                    Some(NextApp::Installed(_app)) => {
+                        #[cfg(target_os = "macos")]
+                        let item = item.action(ui::ToastAction::new(
+                            "show-next",
+                            strings.text("nextImport.showInFinder").to_owned(),
+                            move |_, cx| {
+                                let _ = shell::reveal::reveal_in_folder(&_app, cx);
+                            },
+                        ));
+                        #[cfg(windows)]
+                        let item = item.action(ui::ToastAction::new(
+                            "installed-apps",
+                            strings.text("nextImport.installedApps").to_owned(),
+                            |_, cx| cx.open_url("ms-settings:appsfeatures"),
+                        ));
+                        #[cfg(target_os = "linux")]
+                        let item = {
+                            let command = "sudo apt remove evb-viewer-next";
+                            item.description(format!(
+                                "{}\n{command}",
+                                strings.text("nextImport.completeDescription")
+                            ))
+                            .copy_text(command)
+                        };
+                        item
+                    }
+                    _ => item,
+                }
+            }
+            Notice::Later => info(
+                id,
                 strings.text("nextImport.laterTitle"),
                 strings.text("nextImport.laterDescription").to_owned(),
             ),
-            Notice::Full => (
+            Notice::Full => info(
+                id,
                 strings.text("nextImport.laterTitle"),
                 strings.text("nextImport.fullDescription").to_owned(),
             ),
             Notice::Shared(path) => blocked("nextImport.sharedDescription", &path),
             Notice::Linked(path) => blocked("nextImport.linkedDescription", &path),
-            Notice::AppKept(path) => with_path(
-                "nextImport.appKeptTitle",
-                "nextImport.appKeptDescription",
-                &path,
-            ),
             Notice::Unfinished(path) => blocked("nextImport.unfinishedDescription", &path),
-        };
-        let item = ui::ToastItem::new(id, ui::ToastTone::Info, title.to_owned())
-            .description(description)
-            .lifetime(ui::ToastLifetime::Persistent);
+        }
+        .on_dismiss(move |_, cx| session::dismiss_next(id, cx));
         self.toasts.update(cx, |host, cx| host.push(item, cx));
         cx.notify();
     }

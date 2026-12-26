@@ -3237,9 +3237,18 @@ export default {
             '{path} leidt naar een map die beide apps gebruiken. Er is niets overgezet en uw werk staat nog in EVB Viewer Next. Geef elke app een eigen map en start EVB Viewer opnieuw.',
         linkedDescription:
             'De gegevensmap van EVB Viewer Next, {path}, is een koppeling. Er is niets overgezet. Zet de echte map op de plaats van de koppeling en start EVB Viewer opnieuw.',
-        appKeptTitle: 'EVB Viewer Next is nog geïnstalleerd',
-        appKeptDescription:
-            'De map {path} bevat ook bestanden die niet bij de app horen, dus daar is niets verwijderd. Verplaats uw bestanden naar een andere map, dan verwijdert EVB Viewer de oude app bij een latere start.',
+        completeTitle: 'Uw werk uit EVB Viewer Next staat nu in EVB Viewer.',
+        completeDescription: 'U kunt EVB Viewer Next verwijderen.',
+        checkPersonalFiles: 'Controleer voor het verwijderen of de app persoonlijke bestanden bevat.',
+        checkFolder:
+            'De map {path} bevat onderdelen die niet bij de app horen. Verplaats uw bestanden naar een andere map voordat u EVB Viewer Next verwijdert.',
+        unreadable:
+            'De map {path} kon niet volledig worden gecontroleerd. Verplaats uw bestanden naar een andere map voordat u EVB Viewer Next verwijdert.',
+        hiddenCopy: 'Een eerdere update heeft een verborgen kopie van EVB Viewer Next achtergelaten op {path}.',
+        openFolder: 'Map openen',
+        showOldFolder: 'Oude map tonen',
+        showInFinder: 'Toon in Finder',
+        installedApps: 'Geïnstalleerde apps',
         unfinishedDescription:
             'Een deel van uw werk uit EVB Viewer Next is niet aangekomen. De map {path} bevat alles. Ontbreekt de map, zet die dan terug vanuit een back-up. Start daarna EVB Viewer opnieuw.',
     },

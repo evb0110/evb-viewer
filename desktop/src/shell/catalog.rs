@@ -610,6 +610,7 @@ mod tests {
                 // These are about both apps, whichever of them shows them.
                 for key in [
                     "nextImport.movedTitle",
+                    "nextImport.completeTitle",
                     "nextImport.sharedDescription",
                     "nextImport.linkedDescription",
                     "nextImport.unfinishedDescription",
@@ -620,7 +621,13 @@ mod tests {
                     assert!(text.contains(NEXT), "{code} {key}: {text}");
                     assert_eq!(others.matches(STABLE).count(), 1, "{code} {key}: {text}");
                 }
-                for key in ["nextImport.laterTitle", "nextImport.appKeptTitle"] {
+                for key in [
+                    "nextImport.laterTitle",
+                    "nextImport.completeDescription",
+                    "nextImport.checkFolder",
+                    "nextImport.unreadable",
+                    "nextImport.hiddenCopy",
+                ] {
                     let text = strings.text(key);
                     assert!(text.contains(NEXT), "{code} {key}: {text}");
                 }

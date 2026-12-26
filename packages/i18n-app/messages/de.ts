@@ -3279,9 +3279,18 @@ export default {
             '{path} führt zu einem Ordner, den beide Apps verwenden. Es wurde nichts übernommen, Ihre Arbeit ist weiterhin in EVB Viewer Next. Geben Sie jeder App einen eigenen Ordner und starten Sie EVB Viewer erneut.',
         linkedDescription:
             'Der Datenordner von EVB Viewer Next, {path}, ist eine Verknüpfung. Es wurde nichts übernommen. Legen Sie den echten Ordner an die Stelle der Verknüpfung und starten Sie EVB Viewer erneut.',
-        appKeptTitle: 'EVB Viewer Next ist noch installiert',
-        appKeptDescription:
-            'Der Ordner {path} enthält auch Dateien, die nicht zur App gehören. Deshalb wurde dort nichts gelöscht. Verschieben Sie Ihre Dateien an einen anderen Ort, dann entfernt EVB Viewer die alte App bei einem späteren Start.',
+        completeTitle: 'Ihre Arbeit aus EVB Viewer Next ist jetzt in EVB Viewer.',
+        completeDescription: 'Sie können EVB Viewer Next löschen.',
+        checkPersonalFiles: 'Prüfen Sie vor dem Löschen, ob die App eigene Dateien von Ihnen enthält.',
+        checkFolder:
+            'Der Ordner {path} enthält Einträge, die nicht zur App gehören. Verschieben Sie Ihre Dateien vor der Deinstallation von EVB Viewer Next in einen anderen Ordner.',
+        unreadable:
+            'Der Ordner {path} konnte nicht vollständig geprüft werden. Verschieben Sie Ihre Dateien vor der Deinstallation von EVB Viewer Next in einen anderen Ordner.',
+        hiddenCopy: 'Ein früheres Update hat eine versteckte Kopie von EVB Viewer Next unter {path} hinterlassen.',
+        openFolder: 'Ordner öffnen',
+        showOldFolder: 'Alten Ordner anzeigen',
+        showInFinder: 'Im Finder anzeigen',
+        installedApps: 'Installierte Apps',
         unfinishedDescription:
             'Ein Teil Ihrer Arbeit aus EVB Viewer Next ist nicht angekommen. Der Ordner {path} enthält alles. Fehlt der Ordner, stellen Sie ihn aus einer Sicherung wieder her. Starten Sie dann EVB Viewer erneut.',
     },
