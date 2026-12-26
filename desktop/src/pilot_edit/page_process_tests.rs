@@ -5441,8 +5441,8 @@ fn a_save_keeps_the_earlier_text_of_a_note_too_long_for_a_draft() {
             let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
             testing::clear();
             assert_eq!(done.is_err(), is_cut, "{case}");
-            let named = done.ok().and_then(|mut done| {
-                let named = done.left_out.take();
+            let named = done.ok().map(|mut done| {
+                let named = std::mem::take(&mut done.left_out);
                 check.edits.finish_save(done).unwrap();
                 named
             });
@@ -5464,7 +5464,7 @@ fn a_save_keeps_the_earlier_text_of_a_note_too_long_for_a_draft() {
             if kept.len() != wanted || is_told() != (wanted == 1) {
                 lost.push(format!("{case}: {kept:?}, told: {}", is_told()));
             }
-            if !is_cut && named.as_ref() != kept.first() {
+            if !is_cut && named.as_ref() != Some(&kept) {
                 lost.push(format!("{case}: the Save names {named:?}"));
             }
         }
