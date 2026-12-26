@@ -2440,8 +2440,8 @@ impl Viewer {
     ) {
         use Action::*;
         use Command::*;
-        let receipt = if action == Reader(SaveAs) {
-            self.editor.pending_agent_save_as.take()
+        let receipt = if matches!(action, Reader(SaveAs) | RepairAndSave) {
+            self.editor.pending_agent_save.take()
         } else {
             None
         };
@@ -2490,7 +2490,7 @@ impl Viewer {
             // The action keeps its original target. Recheck availability on
             // completion, before recording or running it.
             self.after_note(window, cx, move |viewer, window, cx| {
-                viewer.editor.pending_agent_save_as = receipt;
+                viewer.editor.pending_agent_save = receipt;
                 viewer.dispatch_on(action, source, target, pages, window, cx);
             });
             return;
@@ -2664,8 +2664,8 @@ impl Viewer {
             Reader(SaveAs) => self.keep_note_open_then(window, cx, move |viewer, window, cx| {
                 viewer.save_guarded_with_receipt(protected::Saving::SaveAs, receipt, window, cx);
             }),
-            RepairAndSave => self.keep_note_open_then(window, cx, |viewer, window, cx| {
-                viewer.save_guarded(protected::Saving::Repair, window, cx);
+            RepairAndSave => self.keep_note_open_then(window, cx, move |viewer, window, cx| {
+                viewer.save_guarded_with_receipt(protected::Saving::Repair, receipt, window, cx);
             }),
             Edit => {
                 if !focus.sidebar {

@@ -1661,12 +1661,12 @@ fn an_unreadable_draft_is_reported_as_kept_with_its_folder(cx: &mut gpui::TestAp
     start_with_refused_drafts("unreadable-draft", b"{ not json", cx);
 }
 
-/// The same for work that a later version wrote during a Save. The start goes on, and the PDF opens as saved.
+/// The same for a damaged record of a Save. The start goes on, and the PDF opens as saved.
 #[gpui::test]
-fn work_of_a_later_version_is_reported_as_kept_with_its_folder(cx: &mut gpui::TestAppContext) {
+fn a_damaged_record_of_a_save_is_reported_as_kept_with_its_folder(cx: &mut gpui::TestAppContext) {
     let manifest = crate::store::manifest::Manifest::new("pdf".into(), None);
     let bytes = crate::store::manifest::encode_bytes(&manifest);
-    start_with_refused_drafts("later-version-draft", &bytes, cx);
+    start_with_refused_drafts("damaged-save-record", &bytes, cx);
 }
 
 fn start_with_refused_drafts(name: &str, record: &[u8], cx: &mut gpui::TestAppContext) {
@@ -12337,7 +12337,7 @@ fn work_typed_during_a_finished_save_comes_back_at_the_next_start() {
         } else {
             typed
         };
-        files.write(1, &drafts).unwrap();
+        files.write(&[(1, drafts)]).unwrap();
         let folder = document.path("");
         assert!(!document.state().dirty);
         drop(document);
@@ -12371,7 +12371,7 @@ fn work_typed_during_a_finished_save_comes_back_at_the_next_start() {
                 names.sort();
                 assert_eq!(
                     names,
-                    ["drafts-meanwhile-1-r1.json", "manifest.json"],
+                    ["drafts-meanwhile-1.json", "manifest.json"],
                     "{case}"
                 );
             }
