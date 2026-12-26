@@ -139,8 +139,11 @@ impl SystemColors {
         let (row_pointed, row_pressed) = (self.tint(0.2), self.tint(0.28));
         let (hover, selected, strong) = (self.tint(0.08), self.tint(0.12), self.tint(0.3));
         // A person may choose a highlight that only works as a fill. It is also an ink here,
-        // including over the strongest state fill (`pressed`).
-        let (accent, on_accent) = if ratio(self.highlight, pressed) >= 4.5 {
+        // including over every bar, strip and raised state fill.
+        let (accent, on_accent) = if [window, pointed, pressed, on, on_pointed]
+            .into_iter()
+            .all(|surface| ratio(self.highlight, surface) >= 4.5)
+        {
             (self.highlight, ink_on(self.highlight, self.highlight_text))
         } else {
             (text, ink_on(text, window))
@@ -311,8 +314,9 @@ pub(crate) mod tests {
 
     pub(crate) const AQUATIC: SystemColors =
         theme(0x202020ff, 0xffffffff, 0xa6a6a6ff, 0x8ee3f0ff, 0x263b50ff);
-    /// The themes Windows 11 comes with, one whose highlight is no ink, and two with a grey one.
-    pub(crate) const THEMES: [SystemColors; 7] = [
+    /// The themes Windows 11 comes with, one whose highlight is no ink, two with a grey one,
+    /// and a light theme whose highlight clears `pressed` (0.24) but fails `row_pressed` (0.28).
+    pub(crate) const THEMES: [SystemColors; 8] = [
         AQUATIC,
         theme(0xfffaefff, 0x3d3d3dff, 0x676767ff, 0x903909ff, 0xfff5e3ff),
         theme(0x2d3236ff, 0xffffffff, 0xa6a6a6ff, 0xa1bfdeff, 0x212d3bff),
@@ -320,6 +324,7 @@ pub(crate) mod tests {
         theme(0x000000ff, 0xffffffff, 0xa6a6a6ff, 0x000080ff, 0xffffffff),
         theme(0x000000ff, 0xffffffff, 0xa6a6a6ff, 0xa0a0a0ff, 0xffffffff),
         theme(0xffffffff, 0x000000ff, 0x595959ff, 0x606060ff, 0x000000ff),
+        theme(0xffffffff, 0x000000ff, 0x595959ff, 0x505050ff, 0xffffffff),
     ];
 
     fn hex(color: Hsla) -> u32 {
@@ -384,10 +389,24 @@ pub(crate) mod tests {
                 p.chrome_hover,
                 p.toolbar_control_active_bg,
                 p.bg_accented,
+                p.state_bar_hover,
+                p.state_bar_pressed,
+                p.state_bar_on,
+                p.state_bar_on_hover,
+                p.state_row_hover,
+                p.state_row_pressed,
             ] {
                 assert!(ratio(p.text, surface) >= 4.5, "text of {colors:x?}");
             }
-            for surface in [p.bg, p.chrome_hover, p.toolbar_control_active_bg] {
+            for surface in [
+                p.bg,
+                p.chrome_hover,
+                p.toolbar_control_active_bg,
+                p.state_bar_hover,
+                p.state_bar_pressed,
+                p.state_bar_on,
+                p.state_bar_on_hover,
+            ] {
                 assert!(ratio(p.primary, surface) >= 4.5, "accent of {colors:x?}");
             }
             // Filled controls: the main button, and one filled with a status colour.

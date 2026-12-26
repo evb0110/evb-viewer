@@ -1139,19 +1139,20 @@ mod tests {
                 let active_fill: Background =
                     if keyboard { states.on } else { states.on_hover }.into();
                 let other_fill: Background = states.on.into();
+                let quads = window.painted_quads();
                 for (bounds, fill, outlined) in
                     [(active, active_fill, keyboard), (other, other_fill, false)]
                 {
                     let scaled = bounds.scale(scale);
                     assert!(
-                        window.painted_quads().iter().any(|quad| {
+                        quads.iter().any(|quad| {
                             quad.bounds == scaled
                                 && quad.background == fill
                                 && quad.border_widths == Edges::default()
                         }),
                         "expected state fill {fill:?} at {bounds:?}"
                     );
-                    let border_quad = window.painted_quads().iter().find(|quad| {
+                    let border_quad = quads.iter().find(|quad| {
                         quad.bounds == scaled && quad.border_widths != Edges::default()
                     });
                     if outlined {

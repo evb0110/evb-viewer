@@ -816,7 +816,7 @@
     --app-state-row-hover: color-mix(in srgb, var(--app-text) 10%, transparent);
     --app-state-row-pressed: color-mix(in srgb, var(--app-text) 16%, transparent);
     --app-state-row-on: color-mix(in srgb, var(--app-color-brand-300) 22%, transparent);
-    --app-state-row-on-hover: color-mix(in srgb, var(--app-color-brand-300) 30%, transparent);
+    --app-state-row-on-hover: color-mix(in srgb, var(--app-color-brand-300) 28%, transparent);
 
     /* Start / landing screen — dark */
     --app-start-bg: color-mix(in oklab, var(--app-bg) 92%, black 8%);

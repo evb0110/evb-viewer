@@ -464,7 +464,7 @@ pub const DARK: Palette = Palette {
     state_row_hover: 0xfcfbf81a,
     state_row_pressed: 0xfcfbf829,
     state_row_on: 0x91b3cf38,
-    state_row_on_hover: 0x91b3cf4d,
+    state_row_on_hover: 0x91b3cf47,
     sidebar_bg: 0x222321ff,
     sidebar_scrim_bg: 0x0000007a,
     sidebar_border: 0x454541ff,

@@ -1214,16 +1214,39 @@ impl Viewer {
                     .border_color(theme.border)
                     .bg(gpui::rgb(u32::from_be_bytes([0, r, g, b])))
             });
+            let selected_mark = selected.then(|| {
+                div()
+                    .debug_selector(|| "note-selected-mark".into())
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .child(
+                        gpui::svg()
+                            .path("ph:check")
+                            .flex_none()
+                            .size(px(tokens::ICON_SIZE_XS))
+                            .text_color(theme.bar.on_ink),
+                    )
+            });
             let header = div()
                 .flex()
                 .items_center()
                 .gap(px(tokens::SIDEBAR_ROW_GAP))
                 .text_size(px(tokens::SIDEBAR_CAPTION_FONT_SIZE))
+                .children(selected_mark)
                 .child(
                     div()
                         .flex_none()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.primary)
+                        .font_weight(if selected {
+                            FontWeight::BOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(if selected {
+                            theme.bar.on_ink
+                        } else {
+                            theme.text
+                        })
                         .child(highlighted_text(page, &query_for_rows, highlight_bg)),
                 )
                 .child(
@@ -1231,7 +1254,11 @@ impl Viewer {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_color(theme.muted)
+                        .when(selected, |d| {
+                            d.font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.bar.on_ink)
+                        })
+                        .when(!selected, |d| d.text_color(theme.muted))
                         .child(highlighted_text(kind, &query_for_rows, highlight_bg)),
                 )
                 .children(chip)
@@ -2323,17 +2350,16 @@ mod tests {
             });
         });
         cx.run_until_parked();
-        cx.update(|window, cx| {
+        let (box_row, note_row) = cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             let tree = window.debug_a11y_tree_json().unwrap();
             assert!(
                 tree.contains("Page 1 · Rectangle · Stroke 0 pt"),
                 "missing shape summary"
             );
-            let center = view.read(cx).note_bounds["box"]
-                .0
-                .scale(window.scale_factor())
-                .center();
+            let box_row = view.read(cx).note_bounds["box"].0;
+            let note_row = view.read(cx).note_bounds["note"].0;
+            let center = box_row.scale(window.scale_factor()).center();
             let theme = Theme::new(cx.global::<Settings>().active.dark);
             let paints = window.painted_quads();
             let bounds = paints
@@ -2358,6 +2384,52 @@ mod tests {
             assert!(chip.bounds.center().x > bounds.center().x);
             let fill = in_row(gpui::rgb(0x00cc11).into()).expect("missing fill swatch");
             assert!(fill.bounds.center().y > chip.bounds.center().y);
+            (box_row, note_row)
+        });
+        let mark = cx
+            .debug_bounds("note-selected-mark")
+            .expect("selected annotation card renders a check mark");
+        assert!(mark.size.width > px(0.) && mark.size.height > px(0.));
+        assert!(
+            box_row.contains(&mark.center()),
+            "selection mark must lie inside the selected card"
+        );
+        assert!(
+            !note_row.contains(&mark.center()),
+            "unselected card must not carry the selection mark"
+        );
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.editor.select(Some("note".into()));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let (box_row, note_row) = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let bounds = &view.read(cx).note_bounds;
+            (bounds["box"].0, bounds["note"].0)
+        });
+        let moved_mark = cx
+            .debug_bounds("note-selected-mark")
+            .expect("newly selected annotation card renders the check mark");
+        assert!(
+            note_row.contains(&moved_mark.center()) && !box_row.contains(&moved_mark.center()),
+            "selection mark must move with selection"
+        );
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.editor.select(None);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("note-selected-mark").is_none(),
+            "unselected cards render no selection mark"
+        );
+        cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let field = viewer
                     .tab
