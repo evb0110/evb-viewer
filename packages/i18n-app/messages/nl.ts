@@ -2143,6 +2143,8 @@ export default {
         moveOut: 'Uitspringen',
         addSiblingAbove: 'Bladwijzer erboven toevoegen',
         addSiblingBelow: 'Bladwijzer eronder toevoegen',
+        chooseParent: 'Kies een andere bovenliggende bladwijzer.',
+        chooseTarget: 'Kies een bladwijzer om de naam te wijzigen.',
         addChild: 'Subbladwijzer toevoegen',
         collapse: 'Bladwijzer inklappen',
         expand: 'Bladwijzer uitklappen',

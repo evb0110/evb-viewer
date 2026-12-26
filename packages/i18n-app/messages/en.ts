@@ -2115,6 +2115,8 @@ export default {
         moveOut: 'Move out',
         addSiblingAbove: 'Add bookmark above',
         addSiblingBelow: 'Add bookmark below',
+        chooseParent: 'Choose another parent bookmark.',
+        chooseTarget: 'Choose a bookmark to rename.',
         addChild: 'Add nested bookmark',
         collapse: 'Collapse bookmark',
         expand: 'Expand bookmark',

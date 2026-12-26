@@ -2141,6 +2141,8 @@ export default {
         moveOut: 'Sposta fuori',
         addSiblingAbove: 'Aggiungi segnalibro sopra',
         addSiblingBelow: 'Aggiungi segnalibro sotto',
+        chooseParent: 'Scegli un altro segnalibro padre.',
+        chooseTarget: 'Scegli un segnalibro da rinominare.',
         addChild: 'Aggiungi segnalibro annidato',
         collapse: 'Comprimi segnalibro',
         expand: 'Espandi segnalibro',

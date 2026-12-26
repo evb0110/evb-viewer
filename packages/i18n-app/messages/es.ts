@@ -2133,6 +2133,8 @@ export default {
         moveOut: 'Sacar un nivel',
         addSiblingAbove: 'Añadir marcador encima',
         addSiblingBelow: 'Añadir marcador debajo',
+        chooseParent: 'Elige otro marcador principal.',
+        chooseTarget: 'Elige un marcador para cambiarle el nombre.',
         addChild: 'Añadir marcador anidado',
         collapse: 'Contraer marcador',
         expand: 'Expandir marcador',

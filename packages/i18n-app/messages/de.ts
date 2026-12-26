@@ -2158,6 +2158,8 @@ export default {
         moveOut: 'Ausrücken',
         addSiblingAbove: 'Lesezeichen darüber hinzufügen',
         addSiblingBelow: 'Lesezeichen darunter hinzufügen',
+        chooseParent: 'Wählen Sie ein anderes übergeordnetes Lesezeichen.',
+        chooseTarget: 'Wählen Sie ein Lesezeichen zum Umbenennen.',
         addChild: 'Untergeordnetes Lesezeichen hinzufügen',
         collapse: 'Lesezeichen einklappen',
         expand: 'Lesezeichen ausklappen',

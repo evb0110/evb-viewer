@@ -2145,6 +2145,8 @@ export default {
         moveOut: 'Mover para fora',
         addSiblingAbove: 'Adicionar marcador acima',
         addSiblingBelow: 'Adicionar marcador abaixo',
+        chooseParent: 'Escolha outro marcador principal.',
+        chooseTarget: 'Escolha um marcador para mudar o nome.',
         addChild: 'Adicionar marcador aninhado',
         collapse: 'Recolher marcador',
         expand: 'Expandir marcador',

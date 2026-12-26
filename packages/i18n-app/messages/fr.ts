@@ -2150,6 +2150,8 @@ export default {
         moveOut: 'Remonter d’un niveau',
         addSiblingAbove: 'Ajouter un signet au-dessus',
         addSiblingBelow: 'Ajouter un signet en dessous',
+        chooseParent: 'Choisissez un autre signet parent.',
+        chooseTarget: 'Choisissez un signet à renommer.',
         addChild: 'Ajouter un sous-signet',
         collapse: 'Réduire le signet',
         expand: 'Développer le signet',
