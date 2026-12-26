@@ -681,3 +681,24 @@ fn quit_ends_a_held_version_or_catalog_check(cx: &mut gpui::TestAppContext) {
         }
     }
 }
+
+/// A request thread can hold the bridge a moment longer than the app does. Letting go of it there
+/// wakes nothing: the test scheduler refuses a wake from another thread.
+#[gpui::test]
+fn a_request_that_outlives_the_owner_wakes_nothing(cx: &mut gpui::TestAppContext) {
+    let install = |cx: &mut App| install_with(None, false, Vec::new(), cx);
+    cx.update(|cx| {
+        cx.set_global(Settings::load(None));
+        install(cx);
+    });
+    cx.run_until_parked();
+    let bridge = cx.update(|cx| {
+        let held = cx.global::<Assistant>().bridge.clone();
+        install(cx);
+        held
+    });
+    cx.run_until_parked();
+    std::thread::spawn(move || drop(bridge)).join().unwrap();
+    cx.run_until_parked();
+    cx.update(shutdown);
+}

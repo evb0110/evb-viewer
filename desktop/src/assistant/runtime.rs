@@ -136,6 +136,9 @@ pub struct Assistant {
     /// False when startup could not read or recognize the preferences file.
     preferences_writable: bool,
     jobs: mpsc::UnboundedSender<Job>,
+    /// Do the jobs and take the providers' events. They end with this owner on its thread: a request
+    /// thread that outlives it holds a sender, whose end must not wake them.
+    _pumps: [gpui::Task<()>; 2],
     applied: (bool, bool),
     /// Codex is taking EVB's entry; a switch-off meanwhile removes it afterwards.
     registering: bool,
@@ -391,13 +394,12 @@ pub fn install_with(
 ) {
     let (jobs, mut job_stream) = mpsc::unbounded::<Job>();
     let (events, mut event_stream) = mpsc::unbounded::<Tagged>();
-    cx.spawn(async move |cx| {
+    let serve_jobs = cx.spawn(async move |cx| {
         while let Some(job) = job_stream.next().await {
             cx.update(|cx| job(cx));
         }
-    })
-    .detach();
-    cx.spawn(async move |cx| {
+    });
+    let apply_events = cx.spawn(async move |cx| {
         while let Some(event) = event_stream.next().await {
             cx.update(|cx| {
                 if let Some(chats) = cx.global_mut::<Assistant>().chats.as_mut()
@@ -408,8 +410,7 @@ pub fn install_with(
                 }
             });
         }
-    })
-    .detach();
+    });
     let (keyring, keyring_jobs) = mpsc::unbounded();
     start_keyring(keyring_jobs, cx);
     let (servers, server_jobs) = mpsc::unbounded();
@@ -425,6 +426,7 @@ pub fn install_with(
         automation,
         bridge: Arc::new(Bridge::new(jobs.clone())),
         jobs,
+        _pumps: [serve_jobs, apply_events],
         catalogs: HashMap::new(),
         statuses: HashMap::new(),
         probes: HashMap::new(),
