@@ -296,7 +296,9 @@ jobs:
         inputs.target == 'win-arm64' && 'windows-11-arm' ||
         'ubuntu-22.04'
       }}
-    timeout-minutes: 45
+    # Windows needs some 30 minutes to build and test, and the installer steps follow: at 45 a
+    # run whose tests had all passed was cancelled.
+    timeout-minutes: 70
     defaults:
       run:
         shell: bash

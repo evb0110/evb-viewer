@@ -211,6 +211,23 @@ pub(super) const SWATCHES: [&str; 9] = [
     "#ec4899",
 ];
 
+/// The text key of the name of an offered colour: a swatch above or a bookmark preset.
+/// Any other colour has no name and is shown by its code.
+pub(super) fn color_name(hex: &str) -> Option<&'static str> {
+    Some(match hex {
+        "#111827" | "#1f2937" => "annotationProperties.picker.colors.black",
+        "#ef4444" | "#b91c1c" => "annotationProperties.picker.colors.red",
+        "#f59e0b" | "#c2410c" => "annotationProperties.picker.colors.orange",
+        "#ffd400" => "annotationProperties.picker.colors.yellow",
+        "#22c55e" | "#047857" => "annotationProperties.picker.colors.green",
+        "#06b6d4" => "annotationProperties.picker.colors.cyan",
+        "#3b82f6" | "#1d4ed8" => "annotationProperties.picker.colors.blue",
+        "#8b5cf6" | "#7c3aed" => "annotationProperties.picker.colors.purple",
+        "#ec4899" => "annotationProperties.picker.colors.pink",
+        _ => return None,
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BusyKind {
     /// A Save / Save As publish is running on a worker (`SharedDocument::saving` is true).
@@ -264,6 +281,8 @@ pub(super) struct Editor {
     pub(super) style_numbers: Vec<super::styles::StyleNumberField>,
     pub(super) color_popover: Option<gpui::Entity<crate::ui::Popover>>,
     pub(super) fill_popover: Option<gpui::Entity<crate::ui::Popover>>,
+    pub(super) color_trigger_focus: Option<gpui::FocusHandle>,
+    pub(super) fill_trigger_focus: Option<gpui::FocusHandle>,
     pub(super) style_entry: Option<super::styles::StyleEntry>,
     pub(super) tool: Option<Tool>,
     /// The Hand was on when the tool was armed; it comes back when the tool ends, or the picture
@@ -603,12 +622,16 @@ impl Viewer {
         )
     }
 
+    pub(super) fn editor_busy(&self, cx: &gpui::App) -> bool {
+        self.editor.busy() || self.shared().is_some_and(|shared| shared.read(cx).saving)
+    }
+
     pub(super) fn current_color<'a>(&'a self, cx: &'a gpui::App) -> Option<&'a str> {
         if let Some(note) = self.editor.label_draft() {
             return note.label_field("color")?.as_str();
         }
-        if let Some(note) = self.editor.sticky_draft() {
-            return note.annotation().fields.get("color")?.as_str();
+        if let Some(draft) = &self.editor.draft {
+            return draft.note.annotation().fields.get("color")?.as_str();
         }
         let tool = self.tool_in_hand(cx);
         if tool.is_some() || self.editor.selected.is_empty() {
@@ -632,61 +655,76 @@ impl Viewer {
     }
 
     /// Recolour this selection, set the armed tool's colour, or set the default for unarmed markup.
-    pub(super) fn pick_color(&mut self, color: &str, cx: &mut Context<Self>) {
-        if self.editor.sticky_draft().is_some() {
-            self.recolor_sticky_draft(color, cx);
-            return;
+    /// Returns whether the colour change was accepted.
+    pub(super) fn pick_color(&mut self, color: &str, cx: &mut Context<Self>) -> bool {
+        if self.editor.composing_sticky_note() {
+            return self.recolor_sticky_draft(color, cx);
         }
-        if self.editor.composing() {
-            self.restyle_label("color", json!(color), cx);
-            return;
+        if self.editor.label_draft().is_some() {
+            return self.restyle_label("color", json!(color), cx);
         }
-        if self.editor.busy() {
-            return;
+        if self.editor_busy(cx) {
+            return false;
         }
         let tool = self.tool_in_hand(cx);
         if tool.is_none() && self.editor.selected().is_some() {
-            let Some((_, mut edits)) = self.edit_snapshot() else {
-                return;
-            };
-            match edits.change_selection(
-                self.editor
-                    .selected
-                    .iter()
-                    .map(|id| (id.as_str(), AnnotationEdit::Color(color))),
-            ) {
-                Ok(true) => {
-                    self.commit_edits(edits, cx);
-                    self.record(json!({"event":"annotation-recolored","color":color}));
+            return self.recolor_annotations(&self.editor.selected.clone(), color, cx);
+        }
+        match tool {
+            Some(tool) => {
+                let mut styles = cx.global::<Settings>().active.annotation_styles.clone();
+                match tool {
+                    Tool::Note => styles.note_color = color.into(),
+                    Tool::Highlight => styles.highlight_color = Some(color.into()),
+                    Tool::Underline => styles.underline_color = Some(color.into()),
+                    Tool::StrikeOut => styles.strikethrough_color = Some(color.into()),
+                    Tool::Squiggly => styles.squiggly_color = Some(color.into()),
+                    Tool::Text => styles.text_color = color.into(),
+                    Tool::Draw => styles.ink_color = Some(color.into()),
+                    Tool::Shape(_) => styles.shape_color = Some(color.into()),
                 }
-                Ok(false) => {}
-                Err(error) => self
-                    .editor
-                    .feedback_error("errors.annotation.update", &error),
+                Settings::set_annotation_styles(styles, cx);
             }
-        } else {
-            match tool {
-                Some(tool) => {
-                    let mut styles = cx.global::<Settings>().active.annotation_styles.clone();
-                    match tool {
-                        Tool::Note => styles.note_color = color.into(),
-                        Tool::Highlight => styles.highlight_color = Some(color.into()),
-                        Tool::Underline => styles.underline_color = Some(color.into()),
-                        Tool::StrikeOut => styles.strikethrough_color = Some(color.into()),
-                        Tool::Squiggly => styles.squiggly_color = Some(color.into()),
-                        Tool::Text => styles.text_color = color.into(),
-                        Tool::Draw => styles.ink_color = Some(color.into()),
-                        Tool::Shape(_) => styles.shape_color = Some(color.into()),
-                    }
-                    Settings::set_annotation_styles(styles, cx);
-                }
-                None => Settings::set_preference(
-                    PreferenceEdit::DefaultAnnotationColor(color.into()),
-                    cx,
-                ),
+            None => {
+                Settings::set_preference(PreferenceEdit::DefaultAnnotationColor(color.into()), cx)
             }
         }
         cx.notify();
+        true
+    }
+
+    /// Recolour the given annotations, whichever tool is armed.
+    /// Returns whether the colour change was accepted.
+    pub(super) fn recolor_annotations(
+        &mut self,
+        ids: &[String],
+        color: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.editor_busy(cx) {
+            return false;
+        }
+        let Some((_, mut edits)) = self.edit_snapshot() else {
+            return false;
+        };
+        let applied = match edits.change_selection(
+            ids.iter()
+                .map(|id| (id.as_str(), AnnotationEdit::Color(color))),
+        ) {
+            Ok(true) => {
+                self.commit_edits(edits, cx);
+                self.record(json!({"event":"annotation-recolored","color":color}));
+                true
+            }
+            Ok(false) => false,
+            Err(error) => {
+                self.editor
+                    .feedback_error("errors.annotation.update", &error);
+                false
+            }
+        };
+        cx.notify();
+        applied
     }
 
     /// The edits after a change in this view: the shared document takes them, and every view shows them.
@@ -933,6 +971,23 @@ impl Viewer {
     pub(super) fn keep_tool_active(&self, tool: Tool, cx: &gpui::App) -> bool {
         self.keep_every_tool(cx)
             || (cx.global::<Settings>().active.annotation_keep_active && tool != Tool::Note)
+    }
+
+    pub(super) fn can_toggle_keep_tool_active(&self, cx: &gpui::App) -> bool {
+        !self.keep_every_tool(cx) && self.tool_in_hand(cx) != Some(Tool::Note)
+    }
+
+    pub(super) fn set_keep_tool_active(&mut self, enabled: bool, cx: &mut Context<Self>) -> bool {
+        if !self.can_toggle_keep_tool_active(cx) {
+            return false;
+        }
+        Settings::set_preference(PreferenceEdit::AnnotationKeepActive(enabled), cx);
+        self.record(json!({
+            "event": "annotation-keep-active",
+            "enabled": enabled,
+        }));
+        cx.notify();
+        true
     }
 
     /// The tool a press of `source` on a page uses. The press, the cursor and the marked button all
@@ -1501,9 +1556,14 @@ impl Viewer {
         !self.has_unsaved_note(cx)
     }
 
-    /// Escape cancels an inline label. The floating note window keeps changed text.
+    /// Escape closes the text box or the note window and keeps what was written there. A text box
+    /// left without text closes as it was before.
     pub(super) fn escape_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.editing_label().is_some() {
+        let emptied = self
+            .editor
+            .note_draft(cx)
+            .is_some_and(|note| !note.sticky_note() && note.text.trim().is_empty());
+        if emptied {
             self.cancel_note(window, cx);
         } else {
             self.finish_note(FinishNote::Leave, window, cx);

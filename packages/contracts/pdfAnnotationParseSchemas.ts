@@ -96,14 +96,19 @@ const repliesSchema = v.pipe(
     v.check((value) => Array.isArray(value) && value.length <= 4_096, 'annotation parse replies must contain at most 4096 replies'),
     v.array(noteReplySchema),
 );
+const parseDates = {
+    createdAt: nullableTimestamp('createdAt'),
+    modifiedAt: nullableTimestamp('modifiedAt'),
+    // Fields whose dates were written without a time zone.
+    zonelessDates: v.optional(v.pipe(v.array(v.picklist(['createdAt', 'modifiedAt'])), v.maxLength(2))),
+};
 const parseIdentity = {
     pageIndex: pageIndexSchema,
     objectNumber: positiveInteger('objectNumber'),
     generationNumber: nonNegativeInteger('generationNumber'),
     name: nonEmptyString('name'),
     author: nullableString('author'),
-    createdAt: nullableTimestamp('createdAt'),
-    modifiedAt: nullableTimestamp('modifiedAt'),
+    ...parseDates,
     replies: v.optional(repliesSchema),
 };
 const baseRectSchema = v.strictObject(
@@ -217,8 +222,7 @@ const noteCommon = {
     pageIndex: pageIndexSchema,
     name: nonEmptyString('name'),
     author: nullableString('author'),
-    createdAt: nullableTimestamp('createdAt'),
-    modifiedAt: nullableTimestamp('modifiedAt'),
+    ...parseDates,
     position: markerRectSchema,
     contents: nonEmptyString('annotation parse note.contents', true),
     color: v.optional(v.nullable(rgbColorSchema('annotation parse note.color')), null),

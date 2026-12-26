@@ -1,7 +1,7 @@
 // D16. Use the same source modules as the other clients. Cargo invokes this
 // script in a sparse checkout, before npm dependencies are available.
 import { registerHooks } from 'node:module';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { shellInputs } from '../../desktop-shell-inputs.ts';
@@ -282,3 +282,8 @@ writeFileSync(
     join(output, 'native_mutation_limits.rs'),
     `${mutationLimits.map(([name, type, value]) => `pub const ${name}: ${type} = ${value};`).join('\n')}\n`,
 );
+
+// Compress the MCP contract at build time so the binary does not embed ~449 KiB of raw JSON.
+console.log('cargo:rerun-if-changed=src/assistant/mcp/contract.json');
+const mcpContract = JSON.stringify(JSON.parse(readFileSync(new URL('../src/assistant/mcp/contract.json', import.meta.url), 'utf8')));
+writeFileSync(join(output, 'mcp_contract.json.gz'), gzipSync(mcpContract, { level: 9 }));

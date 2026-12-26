@@ -25,7 +25,7 @@ pub(crate) mod held;
 pub(crate) mod installed;
 #[cfg(test)]
 pub use installed::space::ROOM;
-pub use installed::space::leaves_room;
+pub use installed::space::{CopySpace, leaves_room};
 pub mod kept_notices;
 pub mod lease;
 pub mod manifest;

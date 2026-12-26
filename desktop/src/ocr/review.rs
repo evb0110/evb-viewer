@@ -8,8 +8,7 @@ use super::layout::{self, Direction, Kind, Layout, Region};
 use crate::history::pages::{PageMap, Slot};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// `DOCUMENT_TEXT_CATALOG` page, as the review reads it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -285,8 +284,20 @@ fn split_blank_lines(text: &str) -> Vec<String> {
 
 /// `createReviewLayout`: the page's paragraphs, each once, in the regions and cells that hold them.
 pub fn review_layout(page: &Page) -> (Vec<Paragraph>, Vec<ReviewRegion>) {
+    let owned;
+    let layout = match page
+        .layout
+        .as_ref()
+        .filter(|layout| !layout.regions.is_empty())
+    {
+        Some(layout) => layout,
+        None => {
+            owned = page_layout(page);
+            &owned
+        }
+    };
     let mut paragraphs = Vec::new();
-    let regions = page_layout(page)
+    let regions = layout
         .regions
         .iter()
         .map(|region| {
@@ -350,8 +361,22 @@ pub fn correction(page: &Page, paragraphs: &[Paragraph]) -> Option<Value> {
     if word_map.len() != paragraphs.len() {
         return None;
     }
+    if !paragraphs.iter().any(|p| p.source != p.text) {
+        return None;
+    }
     let mut changes: Vec<(usize, &str, &str)> = Vec::new();
     for (paragraph, stored_indices) in paragraphs.iter().zip(word_map) {
+        if paragraph.source == paragraph.text {
+            let count = paragraph
+                .source
+                .split(is_space)
+                .filter(|word| !word.is_empty())
+                .count();
+            if count != stored_indices.len() {
+                return None;
+            }
+            continue;
+        }
         let before = words(&paragraph.source);
         let after = words(&paragraph.text);
         if before.len() != after.len()
@@ -735,17 +760,18 @@ const DELETED_DRAFTS_KEPT: usize = 32;
 
 #[derive(Clone, Debug)]
 struct StoredDraft {
-    source: Page,
-    draft: Draft,
+    source: Arc<Page>,
+    draft: Arc<Draft>,
     pending: bool,
 }
 
 impl StoredDraft {
     fn matches(&self, page: &Page) -> bool {
-        self.source.digest == page.digest
-            && self.source.text == page.text
-            && self.source.layout == page.layout
-            && self.source.word_map == page.word_map
+        std::ptr::eq(self.source.as_ref(), page)
+            || (self.source.digest == page.digest
+                && self.source.text == page.text
+                && self.source.layout == page.layout
+                && self.source.word_map == page.word_map)
     }
 }
 
@@ -775,9 +801,16 @@ impl Drafts {
     /// only to its own page ordinal when the page text, layout, and word map still match.
     pub fn applicable(&self, page: &Page) -> Option<&Draft> {
         let stored = self.pages.get(&page.number)?;
-        stored.matches(page).then_some(&stored.draft)
+        stored.matches(page).then_some(stored.draft.as_ref())
     }
 
+    /// Shared handle to an applicable draft, avoiding a full-page clone on renders and resizes.
+    pub fn applicable_shared(&self, page: &Page) -> Option<Arc<Draft>> {
+        let stored = self.pages.get(&page.number)?;
+        stored.matches(page).then(|| Arc::clone(&stored.draft))
+    }
+
+    #[cfg(test)]
     pub fn get(&self, page: &Page) -> Draft {
         self.applicable(page)
             .cloned()
@@ -798,12 +831,45 @@ impl Drafts {
 
     pub fn put(&mut self, page: &Page, draft: Draft) {
         self.generation += 1;
+        let pending = draft.changed();
         self.pages.insert(
             page.number,
             Arc::new(StoredDraft {
-                source: page.clone(),
-                pending: draft.changed(),
-                draft,
+                source: Arc::new(page.clone()),
+                draft: Arc::new(draft),
+                pending,
+            }),
+        );
+    }
+
+    /// Updates an existing applicable draft in place (copy-on-write when a snapshot shares it),
+    /// or seeds one from a shared `page` and its unmodified `base` draft without re-cloning the
+    /// page text, layout, or word map. Always advances `generation` and refreshes `pending`.
+    pub fn edit_shared(
+        &mut self,
+        page: &Arc<Page>,
+        base: &Arc<Draft>,
+        change: impl FnOnce(&mut Draft),
+    ) {
+        self.generation += 1;
+        if let Some(entry) = self.pages.get_mut(&page.number)
+            && entry.matches(page)
+        {
+            let stored = Arc::make_mut(entry);
+            let draft = Arc::make_mut(&mut stored.draft);
+            change(draft);
+            stored.pending = draft.changed();
+            return;
+        }
+        let mut draft = (**base).clone();
+        change(&mut draft);
+        let pending = draft.changed();
+        self.pages.insert(
+            page.number,
+            Arc::new(StoredDraft {
+                source: Arc::clone(page),
+                draft: Arc::new(draft),
+                pending,
             }),
         );
     }
@@ -829,7 +895,7 @@ impl Drafts {
             .map(|(&number, entry)| SavedPage {
                 source: Page {
                     number,
-                    ..entry.source.clone()
+                    ..(*entry.source).clone()
                 },
                 paragraphs: entry
                     .draft
@@ -1504,6 +1570,104 @@ Per"
         assert_eq!(
             crate::output::docx::to_docx(&p1_initial, &drafts).text,
             "Hello world"
+        );
+    }
+
+    #[test]
+    fn shared_draft_edits_preserve_snapshot_isolation_generation_pending_and_correction_invariants()
+    {
+        let mut regions = Vec::with_capacity(502);
+        let mut full_text = String::new();
+        for i in 0..500usize {
+            let line = format!("Note {i} alpha beta");
+            full_text.push_str(&line);
+            full_text.push('\n');
+            regions.push(Region {
+                columns: vec![vec![line]],
+                direction: Direction::Ltr,
+                kind: Some(Kind::Note),
+                heading_level: None,
+                table: None,
+            });
+        }
+        let page = Arc::new(page(&full_text, Some(Layout { regions })));
+        let base = Arc::new(Draft::new(&page));
+        let mut drafts = Drafts::default();
+
+        // Unedited page has no correction, no pending generation, and no stored draft.
+        assert_eq!(correction(&page, &base.paragraphs), None);
+        assert!(drafts.applicable_shared(&page).is_none());
+        assert_eq!(drafts.pending(), None);
+
+        // First shared edit seeds a stored draft sharing `page` and advances generation + pending.
+        drafts.edit_shared(&page, &base, |draft| {
+            draft.edit(499, "Note 499 gamma beta".into(), Choice::Auto);
+        });
+        let gen1 = drafts
+            .pending()
+            .expect("first shared edit must mark pending generation");
+        assert_eq!(drafts.page_indices().collect::<Vec<_>>(), vec![1]);
+        assert_eq!(drafts.records().len(), 1);
+        let first_ptr = Arc::as_ptr(&drafts.applicable_shared(&page).unwrap());
+
+        // Subsequent unique edit reuses the Draft allocation in place while bumping generation.
+        drafts.edit_shared(&page, &base, |draft| {
+            draft.edit(499, "Note 499 delta beta".into(), Choice::Auto);
+        });
+        let gen2 = drafts
+            .pending()
+            .expect("second shared edit must keep pending generation");
+        assert!(gen2 > gen1, "in-place edit must advance generation");
+        let second_shared = drafts.applicable_shared(&page).unwrap();
+        assert_eq!(
+            Arc::as_ptr(&second_shared),
+            first_ptr,
+            "in-place edit must reuse the unique Draft allocation"
+        );
+        assert_eq!(
+            correction(&page, &second_shared.paragraphs),
+            Some(json!({
+                "pageIndex": 1,
+                "words": [{"index": 499 * 4 + 2, "before": "alpha", "after": "delta"}]
+            }))
+        );
+
+        // Snapshot isolation: mutating after `snapshot()` copy-on-writes instead of mutating
+        // the exported snapshot, while still bumping generation.
+        let snap = drafts.snapshot();
+        drop(second_shared);
+        drafts.edit_shared(&page, &base, |draft| {
+            draft.edit(499, "Note 499 epsilon beta".into(), Choice::Auto);
+        });
+        let gen3 = drafts.pending().expect("cow edit must stay pending");
+        assert!(gen3 > gen2, "cow edit must advance generation");
+        assert_eq!(
+            snap.applicable(&page).unwrap().paragraphs[499].text,
+            "Note 499 delta beta"
+        );
+        assert_eq!(
+            drafts.applicable(&page).unwrap().paragraphs[499].text,
+            "Note 499 epsilon beta"
+        );
+
+        // Mismatched word_map on an untouched paragraph must still reject correction even when
+        // another paragraph is edited.
+        let mut broken = (*page).clone();
+        broken.word_map.as_mut().unwrap()[0].pop();
+        assert_eq!(
+            correction(&broken, &drafts.applicable(&page).unwrap().paragraphs),
+            None
+        );
+
+        // Undoing back to source clears `pending` and `records()` while preserving Redo.
+        for _ in 0..3 {
+            drafts.edit_shared(&page, &base, |draft| draft.step(true));
+        }
+        assert_eq!(drafts.pending(), None);
+        assert!(drafts.records().is_empty());
+        assert_eq!(
+            drafts.applicable(&page).unwrap().paragraphs[499].text,
+            "Note 499 alpha beta"
         );
     }
 }

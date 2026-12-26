@@ -50,7 +50,11 @@ manager, `src/linux/wayland/window.rs` takes `configure_bounds` or the size of t
 command above with the filter `a_window_has_the_room`.
 
 **Long file drops (EVB Viewer, A22.02).** `src/linux/x11/client.rs` reads the whole dropped file list,
-not only its first 4 KiB, and refuses a list the source sends in pieces.
+not only its first 4 KiB, and refuses a list the source sends in pieces. It prefers `text/uri-list`
+to a text type the source names first ([GPUI #533](https://github.com/zed-industries/gpui/pull/533)),
+uses the source's own coordinates ([#947](https://github.com/zed-industries/gpui/pull/947)), and holds
+a drop until the list it asked for arrives. `src/linux/wayland/client.rs` holds a drop the same way.
+Run the command above with the filters `xdnd` and `drop`.
 
 **Pinch scale (EVB Viewer).** Both clients send each pinch update as the change relative to the
 previous scale, not the difference of the two, so the app's product of `1 + delta` follows the
@@ -67,6 +71,22 @@ waits for a picture and a picture is found beside its text. Run the command abov
 
 **X11 clipboard owner that does not answer (EVB Viewer).** `src/linux/x11/clipboard.rs` gives up
 after the first time-out (4 s) instead of asking for each of 15 formats in turn (up to a minute).
+
+**X11 text copied with its picture (EVB Viewer).** `src/linux/x11/clipboard.rs` returns the text and
+the picture when the owner offers both, as spreadsheets do. Run
+`xvfb-run -a cargo test --locked -p gpui_platform_linux -p evb-desktop --lib -- --ignored text_copied`
+from `desktop/` on Linux.
+
+**X11 window state and empty preedit (EVB Viewer).** `src/linux/x11/window.rs` keeps a minimized
+window maximized ([GPUI #532](https://github.com/zed-industries/gpui/pull/532)) and ignores an empty
+preedit without a composition ([#944](https://github.com/zed-industries/gpui/pull/944)). Run the
+command above with the filter `preedit`.
+
+**Early Wayland title and app id (EVB Viewer).** `src/linux/wayland/window.rs` sets both before the
+renderer exists ([GPUI #645](https://github.com/zed-industries/gpui/pull/645)).
+
+**Portal that stops (EVB Viewer).** `src/linux/platform.rs` ends an open file dialog with an error
+when the portal leaves the session bus.
 
 **Wayland axis-only wheels (EVB Viewer).** Use the axis delta for wheel
 frames without discrete or value120 steps. Run the command above with

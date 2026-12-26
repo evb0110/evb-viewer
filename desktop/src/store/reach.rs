@@ -771,6 +771,7 @@ mod tests {
         let since = Instant::now();
         let left = asked(paths(["slow"]), SHORT, |_, progress| {
             for _ in 0..12 {
+                // chance-ok: the slow drive is what is tested; each step has six times as long as it takes
                 thread::sleep(SHORT / 6);
                 progress();
             }

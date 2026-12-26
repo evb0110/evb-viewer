@@ -2,11 +2,13 @@
 // EVB Viewer Nightly and Next share the protected Nightly environment.
 // Each has its own tags and release attempts, independent of Electron.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
 import { assertNoReleaseInFlight, bumpReleaseVersion, readLatestStableTag, releaseVersionParts, run } from './cut-release.mjs';
 import { isTransientGitHubCliError } from './github-workflow-run.mjs';
 import { ACTIVE_RELEASE_RUN_STATUSES, assertNoLiveReleaseInFlight } from './live-release-freeze.mjs';
@@ -79,6 +81,12 @@ export function parseNextVersion(version, product = 'next') {
         throw new Error(`Invalid Next release version: ${version}`);
     }
     return { version, tag: product + '-v' + version };
+}
+
+/** @param {TPlatforms} platforms */
+export function nightlyNotes(platforms) {
+    const systems = platforms === 'mac' ? 'Apple silicon Macs' : 'macOS, Windows and Linux';
+    return `Experimental build for ${systems}. Replaces EVB Viewer and shares its profile. Back up your work before installing.`;
 }
 
 /** @param {string} version @param {TProduct} [product] @param {TPlatforms} [platforms] @returns {string[]} */
@@ -460,6 +468,7 @@ function parseWorkflowJobs(raw, label) {
             throw new Error(`Malformed job entry in ${label}`);
         }
         return {
+            id: isPositiveInt(item.id) ? item.id : 0,
             name: item.name,
             status: item.status,
             conclusion: typeof item.conclusion === 'string' ? item.conclusion : null,
@@ -546,6 +555,200 @@ export function requireGreenBreakpoint(sha, runCommand = run) {
         }
     }
     throw new Error(`No green ${BREAKPOINT_WORKFLOW} ${BREAKPOINT_GATE_JOB_NAME} run on main for ${sha}`);
+}
+
+// The breakpoint job with macOS Clippy, the desktop tests that need no engine and
+// the package dry-run. Tests with the real engine run on Linux and Windows only.
+const MAC_EVIDENCE_JOB_NAME = 'Desktop Native & Package Dry-Run (macOS)';
+// The push CI job with the same Clippy and tests, unless it was narrowed to some crates.
+const MAC_PUSH_JOB_NAME = 'Desktop Native (aarch64-apple-darwin)';
+const RUST_TEST_JOB_RE = /^(?:Desktop (?:Native|Engine)\b|Rust \()/u;
+// release.yml runs it on the signed package after the draft.
+const MAC_CHECK_JOB_NAME = 'Start, open and save in the signed Nightly';
+const SAVE_JOB_RE = /^(?:Native PDF Save Integration|Windows Atomic PDF Replacement)$/u;
+// Saving and recovery code is mostly shared, so its tests count on every system.
+const SAVE_TEST_RE = /(?:^|::| )(?:store|workspace|output)::|sav(?:e|ing)|recover|draft|checkpoint|restor|publication|atomic/iu;
+const BOOKKEEPING_JOB_RE = /^(?:gates_ok|breakpoint_ok|Select Breakpoint Lanes|Sync )/u;
+
+/** @param {number} jobId */
+function readJobLog(jobId) {
+    // Test logs exceed the default 1 MiB output limit.
+    return execFileSync('gh', ['api', `${API}/actions/jobs/${jobId}/logs`], {
+        encoding: 'utf8',
+        maxBuffer: 256 * 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'pipe'],
+    });
+}
+
+/**
+ * Names the Rust tests that a libtest or cargo-nextest log reports as failed.
+ * `stopped` means that the names may be incomplete: a test program crashed, or
+ * the log counts more failures than it names. `unfinished` says how many tests
+ * nextest ran before it stopped at a failure.
+ * @param {string} log
+ */
+export function readFailedTests(log) {
+    const failed = new Set();
+    let nextest = false;
+    let stopped = /process didn't exit successfully: .*\((?:signal|exit code: 0x)/u.test(log);
+    let unfinished = '';
+    let started = false;
+    /** @type {Set<string>} */
+    const nextestFailed = new Set();
+    /** @type {string[] | null} */
+    let listed = null;
+    for (const raw of log.split('\n')) {
+        const line = stripVTControlCharacters(raw)
+            .replace(/^(?:.*\t)?\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z ?/u, '')
+            .trim();
+        started ||= /^running [1-9]\d* tests?$/u.test(line);
+        // Parallel tests can print between the name and its verdict, so the last name on the line owns it.
+        const verdict = /.*\btest (\S+)(?: - should panic)? \.\.\. FAILED$/u.exec(line);
+        if (verdict) {
+            failed.add(verdict[1]);
+        }
+        // The list before the result is complete, also when a verdict was torn from its name.
+        if (line === 'failures:') {
+            listed = [];
+        } else if (listed && /^[\w:]+$/u.test(line)) {
+            listed.push(line);
+        }
+        const result = /^test result: (?:ok|FAILED)\. \d+ passed; (\d+) failed;/u.exec(line);
+        if (result) {
+            const names = listed ?? [];
+            stopped ||= names.length < Number(result[1]);
+            if (Number(result[1]) > 0) {
+                names.forEach((name) => failed.add(name));
+            }
+            listed = null;
+        }
+        nextest ||= /^Starting \d+ tests? across /u.test(line);
+        const status =
+            /^(?:TRY \d+ )?(?:FAIL|SIG[A-Z0-9]+|ABORT|TIMEOUT|LEAK-FAIL|XFAIL)\s+\[[^\]]*\]\s+(?:\([^)]*\)\s+)?(\S+)\s+(\S+)$/u.exec(line);
+        if (status) {
+            nextestFailed.add(`${status[1]} ${status[2]}`);
+            // Nextest repeats the test's own libtest output.
+            failed.delete(status[2]);
+        }
+        const summary = /^Summary \[[^\]]*\]\s+(\d+)(?:\/(\d+))? tests? run: (.*)$/u.exec(line);
+        if (summary) {
+            nextest = false;
+            const count = [...(summary[3] ?? '').matchAll(/(\d+) (?:exec failed|failed|timed out)/gu)].reduce(
+                (sum, match) => sum + Number(match[1]),
+                0,
+            );
+            stopped ||= nextestFailed.size < count;
+            if (summary[2] && summary[1] !== summary[2]) {
+                unfinished = `${summary[1]} of ${summary[2]} tests ran`;
+            }
+        }
+    }
+    for (const name of nextestFailed) {
+        failed.delete(name.slice(name.indexOf(' ') + 1));
+        failed.add(name);
+    }
+    // Nextest that started and printed no summary was killed.
+    stopped ||= nextest || (failed.size === 0 && started);
+    return { failed: [...failed].sort(compareStrings), stopped, unfinished };
+}
+
+/**
+ * Push CI limits its desktop jobs to the crates in `DESKTOP_CRATES`; an empty
+ * list means the whole workspace. A log without the list proves nothing.
+ * @param {string} log
+ */
+export function ranWholeDesktopWorkspace(log) {
+    const lists = [...log.matchAll(/^\S+Z +DESKTOP_CRATES: (.*?)\r?$/gmu)].map((match) => match[1]);
+    return lists.length > 0 && lists.every((list) => list === '[]');
+}
+
+/**
+ * The publication gate of a Mac-only native Nightly. It needs the macOS job of
+ * a breakpoint run or of push CI on exactly `sha`, where the push job must have
+ * tested the whole workspace. The other jobs of both runs may still be running
+ * or red. The build run must have checked the signed app. A save or recovery
+ * failure blocks on every system. All other red and missing lanes are returned
+ * as release notes.
+ * @param {string} sha
+ * @param {number} buildRunId
+ * @param {typeof run} runCommand
+ * @param {(jobId: number) => string} [readLog]
+ */
+export function requireMacNightlyEvidence(sha, buildRunId, runCommand, readLog = readJobLog) {
+    /** @param {number} runId @param {string} label */
+    const readJobs = (runId, label) =>
+        parseWorkflowJobs(
+            runCommand('gh', ['api', '-H', 'Accept: application/vnd.github+json', `${API}/actions/runs/${runId}/jobs?per_page=100`]),
+            label,
+        );
+    if (!readJobs(buildRunId, 'build jobs').some((job) => job.name === MAC_CHECK_JOB_NAME && job.conclusion === 'success')) {
+        throw new Error(`Build run ${buildRunId} has no green job '${MAC_CHECK_JOB_NAME}'`);
+    }
+    const breakpoints = listBreakpointRunsForSha(sha, runCommand).map((item) => ({
+        jobs: readJobs(item.id, 'platform-breakpoint jobs'),
+    }));
+    const push = parseWorkflowRuns(
+        runCommand('gh', [
+            'api',
+            '-H',
+            'Accept: application/vnd.github+json',
+            `${API}/actions/workflows/ci.yml/runs?head_sha=${sha}&branch=main&event=push&per_page=20`,
+        ]),
+        'push CI runs',
+    )
+        .filter((item) => item.head_branch === 'main' && item.head_sha === sha && item.event === 'push')
+        .sort((left, right) => right.id - left.id)[0];
+    const pushJobs = push ? readJobs(push.id, 'push CI jobs') : [];
+    const breakpointJobs = breakpoints.flatMap(({ jobs }) => jobs);
+    const pushMacJob = pushJobs.find((job) => job.name === MAC_PUSH_JOB_NAME && job.conclusion === 'success');
+    if (
+        !breakpointJobs.some((job) => job.name === MAC_EVIDENCE_JOB_NAME && job.conclusion === 'success') &&
+        !(pushMacJob && ranWholeDesktopWorkspace(readLog(pushMacJob.id)))
+    ) {
+        throw new Error(
+            `No green ${BREAKPOINT_WORKFLOW} job '${MAC_EVIDENCE_JOB_NAME}', and no green push CI job '${MAC_PUSH_JOB_NAME}' ` +
+                `for the whole desktop workspace, on main for ${sha}`,
+        );
+    }
+
+    /** @type {string[]} */
+    const failures = [];
+    /** @type {string[]} */
+    const missing = [
+        ...(breakpointJobs.length === 0 ? ['the platform breakpoint'] : []),
+        ...(pushJobs.length === 0 ? ["main's full checks"] : []),
+    ];
+    /** @type {string[]} */
+    const blockers = [];
+    for (const job of [...breakpointJobs, ...pushJobs]) {
+        if (BOOKKEEPING_JOB_RE.test(job.name) || job.conclusion === 'success') {
+            continue;
+        }
+        if (job.status !== 'completed' || job.conclusion === 'cancelled' || job.conclusion === 'skipped') {
+            // One macOS job is enough, so the other one is not missing.
+            if (job.name !== MAC_EVIDENCE_JOB_NAME && job.name !== MAC_PUSH_JOB_NAME) {
+                missing.push(job.name);
+            }
+            continue;
+        }
+        const { failed, stopped, unfinished } = readFailedTests(readLog(job.id));
+        const names = failed.length > 0 ? `: ${failed.join(', ')}` : '';
+        failures.push(job.name + names + (unfinished && ` (${unfinished})`));
+        if (SAVE_JOB_RE.test(job.name)) {
+            blockers.push(job.name);
+        }
+        if (stopped && RUST_TEST_JOB_RE.test(job.name)) {
+            blockers.push(`${job.name}: its tests crashed, or failed without naming every test`);
+        }
+        blockers.push(...failed.filter((name) => SAVE_TEST_RE.test(name)).map((name) => `${job.name}: ${name}`));
+    }
+    if (blockers.length > 0) {
+        throw new Error(`Save or recovery checks are not green for ${sha}:\n${[...new Set(blockers)].join('\n')}`);
+    }
+    /** @param {string} title @param {string[]} items */
+    const section = (title, items) =>
+        items.length === 0 ? '' : `\n\n${title}\n${[...new Set(items)].map((item) => `- ${item}`).join('\n')}`;
+    return `Checked on macOS: the desktop tests that need no engine, and starting, opening and saving in the signed app.${section('Failed on this commit:', failures)}${section('Not run on this commit:', missing)}`;
 }
 
 /**
@@ -1034,6 +1237,7 @@ function readNextBuildManifest(buildRunId, version, execute, product = 'next') {
  *   product?: TProduct,
  *   envText?: string | undefined,
  *   stderr?: {write: (chunk: string) => unknown} | undefined,
+ *   readLog?: typeof readJobLog,
  * }} [options]
  */
 export function publishNextRelease(
@@ -1043,6 +1247,7 @@ export function publishNextRelease(
         product = 'next',
         envText = process.env.NUXT_RELEASE_WITHDRAWN_TAGS ?? '',
         stderr = { write: (chunk) => process.stderr.write(chunk) },
+        readLog = readJobLog,
     } = {},
 ) {
     const { tag } = parseNextVersion(version, product);
@@ -1106,8 +1311,12 @@ export function publishNextRelease(
         }
     }
 
-    requireGreenPush(sha, execute);
-    requireGreenBreakpoint(sha, execute);
+    const macOnly = product === 'native' && manifest.platforms === 'mac';
+    const notes = macOnly ? requireMacNightlyEvidence(sha, buildRun.id, execute, readLog) : '';
+    if (!macOnly) {
+        requireGreenPush(sha, execute);
+        requireGreenBreakpoint(sha, execute);
+    }
     verifyNextRelease({ execute, product, ...manifest, draft: true });
 
     execute('gh', [
@@ -1121,6 +1330,7 @@ export function publishNextRelease(
         'prerelease=true',
         '-f',
         'make_latest=false',
+        ...(notes ? ['-f', `body=${nightlyNotes('mac')}\n\n${notes}`] : []),
     ]);
     verifyNextRelease({ execute, product, ...manifest, draft: false });
     stderr.write(`Published ${tag} (release ${release.id}) on ${sha}.\n`);
