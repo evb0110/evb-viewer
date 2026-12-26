@@ -153,6 +153,9 @@ pub(super) struct RawKey {
     pub(super) records: usize,
 }
 
+pub(super) type TurnedOriginals = Vec<(u16, Arc<RenderImage>)>;
+pub(super) type RawCandidates = (Option<Arc<RenderImage>>, TurnedOriginals);
+
 /// Identifies a high-DPI detail tile render over a retained base preview (PR-S12).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) struct DetailKey {
@@ -381,8 +384,9 @@ pub(super) struct Workspace {
     /// Monotonic retry counter so clicking Retry asks `Kept` for a fresh render
     /// while keeping the previously rendered frame painted.
     preview_retry: u64,
-    /// Per-page raw original cache keyed by file edition and sampling policy (PR-S13, R2.4, R24.1).
-    raw_cache: LruCache<RawKey, Arc<RenderImage>>,
+    /// Per-page raw and turned original cache keyed by `(file edition + sampling policy, rotation degrees)`
+    /// so every settings variant of a rotated page shares one turned `Arc<RenderImage>` (PR-S13, R2.4, R24.1, R24.2).
+    raw_cache: LruCache<(RawKey, u16), Arc<RenderImage>>,
     /// Per-page rendered preview cache across page navigation & undo (PR-S13).
     preview_cache: LruCache<Key, Arc<Rendered>>,
     /// Preview zoom factor (`1.0` = Fit, up to `4.0`) and normalized pan offset (PR-S12).
@@ -517,10 +521,77 @@ impl Workspace {
         self.detail.forget();
     }
 
-    /// Empties rebuildable scan preview and raw page image caches.
-    pub(super) fn clear_caches(&mut self) {
+    /// Looks up cached raw (`0°`) and already-turned (`90°`/`180°`/`270°`) originals for `raw_key`
+    /// without disturbing LRU order for angles not currently needed.
+    pub(super) fn raw_candidates(&mut self, raw_key: &RawKey) -> RawCandidates {
+        let unturned = self.raw_cache.get(&(raw_key.clone(), 0));
+        let turned = self
+            .raw_cache
+            .entries
+            .iter()
+            .filter(|((k, deg), ..)| k == raw_key && *deg != 0)
+            .map(|((_, deg), img, _)| (*deg, img.clone()))
+            .collect();
+        (unturned, turned)
+    }
+
+    /// Stores the unturned raw page (when present) and its turned variant (when rotated) under the
+    /// shared `raw_cache` byte limit.
+    pub(super) fn cache_original(
+        &mut self,
+        raw_key: RawKey,
+        raw: Option<Arc<RenderImage>>,
+        turned: &Arc<RenderImage>,
+        rotation: u16,
+        limit: u64,
+    ) {
+        if let Some(raw) = raw {
+            let bytes = preview::image_bytes(&raw);
+            self.raw_cache
+                .insert((raw_key.clone(), 0), raw, bytes, limit);
+        }
+        if rotation != 0 {
+            let bytes = preview::image_bytes(turned);
+            self.raw_cache
+                .insert((raw_key, rotation), turned.clone(), bytes, limit);
+        }
+    }
+
+    /// Empties rebuildable scan preview, raw original, and zoomed detail tile caches while keeping
+    /// the currently shown base preview intact. Returns the approximate unique pixel bytes freed.
+    pub(super) fn clear_caches(&mut self) -> u64 {
+        let mut retained = std::collections::HashSet::new();
+        if let Some(shown) = self.shown_rendered() {
+            retained.insert(Arc::as_ptr(&shown.original) as usize);
+            for output in &shown.outputs {
+                retained.insert(Arc::as_ptr(&output.image) as usize);
+            }
+        }
+        let mut seen = retained;
+        let mut freed = 0u64;
+        let mut count = |image: &Arc<RenderImage>| {
+            if seen.insert(Arc::as_ptr(image) as usize) {
+                freed = freed.saturating_add(preview::image_bytes(image));
+            }
+        };
+        for (_, image, _) in &self.raw_cache.entries {
+            count(image);
+        }
+        for (_, rendered, _) in &self.preview_cache.entries {
+            count(&rendered.original);
+            for output in &rendered.outputs {
+                count(&output.image);
+            }
+        }
+        if let Some(Some(tiles)) = self.detail.shown() {
+            for tile in tiles {
+                count(&tile.image);
+            }
+        }
         self.raw_cache = LruCache::new();
         self.preview_cache = LruCache::new();
+        self.clear_detail();
+        freed
     }
 
     /// Satisfies `key` from `preview` or `preview_cache` when possible, retiring any in-flight
@@ -1892,9 +1963,11 @@ mod tests {
         page.put_pixel(0, 0, image::Rgba([1, 2, 3, 255]));
         let raw = image_of(page.clone(), 0);
         let build = |degrees: u16| {
-            Rendered::from_parts(
+            let turned = preview::resolve_turned_original(&[], Some(&raw), degrees).unwrap();
+            Rendered::from_turned_parts(
                 key.clone(),
-                &raw,
+                turned,
+                degrees,
                 &json!({"rotationDegrees": degrees}),
                 Vec::new(),
                 true,
@@ -1920,9 +1993,10 @@ mod tests {
                 generation: 0,
             };
             let raw = image_of(image::RgbaImage::new(4, 4), 0);
-            let shown = Arc::new(Rendered::from_parts(
+            let shown = Arc::new(Rendered::from_turned_parts(
                 key.clone(),
-                &raw,
+                raw.clone(),
+                0,
                 &json!({}),
                 Vec::new(),
                 true,
@@ -2646,14 +2720,15 @@ mod tests {
         });
         let raw = image_of(image::RgbaImage::new(1600, 1000), 0);
         let out_img = image::RgbaImage::from_pixel(800, 1000, image::Rgba([255, 255, 255, 255]));
-        let rendered = Rendered::from_parts(
+        let rendered = Rendered::from_turned_parts(
             Key {
                 page: 1,
                 settings: String::new(),
                 records: 0,
                 generation: 0,
             },
-            &raw,
+            raw.clone(),
+            0,
             &json!({"rotationDegrees": 0}),
             vec![job::PreviewOutput {
                 metadata,
@@ -4621,6 +4696,7 @@ mod tests {
                             reference_height_points: Some(600.0),
                             width_driver: None,
                             height_driver: None,
+                            cropped_margin_scale: None,
                             total_count: 1,
                             entries: vec![MatchedSizeEntry {
                                 page: 2,
@@ -5439,5 +5515,205 @@ mod tests {
             "expected scan preview header and stage across setting change: {frames_setting:?}"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rotated_previews_share_one_turned_original_across_settings_variants_and_stay_pixel_equal() {
+        let mut page = image::RgbaImage::new(15, 10);
+        for (x, y, pixel) in page.enumerate_pixels_mut() {
+            *pixel = image::Rgba([(x * 13) as u8, (y * 23) as u8, ((x + y) * 7) as u8, 255]);
+        }
+        let raw = preview::image_of(page.clone(), 0);
+        let raw_key = RawKey {
+            generation: 1,
+            input: std::path::PathBuf::from("synthetic.pdf"),
+            file_revision: Some("rev-1".to_owned()),
+            page: 1,
+            high_dpi: true,
+            records: 0,
+        };
+        let limit = 1024 * 1024 * 64;
+
+        for degrees in [0u16, 90, 180, 270] {
+            let mut ws = Workspace::default();
+            let expected = preview::image_of(page.clone(), degrees);
+            let mut variants = Vec::new();
+            for variant in 0..10 {
+                let (cached_raw, cached_turned) = ws.raw_candidates(&raw_key);
+                let (source_raw, turned) = match preview::resolve_turned_original(
+                    &cached_turned,
+                    cached_raw.as_ref(),
+                    degrees,
+                ) {
+                    Some(turned) => (cached_raw, turned),
+                    None => {
+                        let turned = preview::resolve_turned_original(&[], Some(&raw), degrees)
+                            .expect("rotated from raw");
+                        (Some(raw.clone()), turned)
+                    }
+                };
+                ws.cache_original(raw_key.clone(), source_raw, &turned, degrees, limit);
+                let key = Key {
+                    page: 1,
+                    settings: format!("variant-{variant}"),
+                    records: 0,
+                    generation: 1,
+                };
+                let built = Arc::new(Rendered::from_turned_parts(
+                    key.clone(),
+                    turned,
+                    degrees,
+                    &json!({"rotationDegrees": degrees}),
+                    Vec::new(),
+                    true,
+                ));
+                ws.preview_cache
+                    .insert(key, built.clone(), built.bytes(), limit);
+                variants.push(built);
+            }
+            let mut unique_ptrs = std::collections::HashSet::new();
+            let mut unique_bytes = 0u64;
+            for built in &variants {
+                assert!(
+                    Arc::ptr_eq(&built.original, &variants[0].original),
+                    "settings variants at {degrees}° must share one turned original Arc"
+                );
+                assert_eq!(built.original.size(0), expected.size(0));
+                assert_eq!(built.original.as_bytes(0), expected.as_bytes(0));
+                if unique_ptrs.insert(Arc::as_ptr(&built.original) as usize) {
+                    unique_bytes += preview::image_bytes(&built.original);
+                }
+            }
+            assert_eq!(unique_ptrs.len(), 1);
+            assert_eq!(unique_bytes, preview::image_bytes(&expected));
+        }
+
+        // Bounded eviction: when a single page's turned original exceeds half the byte limit,
+        // inserting the turned variant evicts the older unturned entry rather than growing past limit.
+        let mut bounded = Workspace::default();
+        let entry_bytes = preview::image_bytes(&raw);
+        let turned90 = preview::resolve_turned_original(&[], Some(&raw), 90).unwrap();
+        bounded.cache_original(
+            raw_key.clone(),
+            Some(raw.clone()),
+            &turned90,
+            90,
+            entry_bytes,
+        );
+        assert_eq!(bounded.raw_cache.entries.len(), 1);
+        assert_eq!(bounded.raw_cache.entries[0].0.1, 90);
+        // Next settings variant at 90° still hits the cached turned original without needing raw.
+        let (cached_raw, cached_turned) = bounded.raw_candidates(&raw_key);
+        assert!(cached_raw.is_none());
+        let reused = preview::resolve_turned_original(&cached_turned, None, 90).unwrap();
+        assert!(Arc::ptr_eq(&reused, &turned90));
+    }
+
+    #[gpui::test]
+    fn free_rebuildable_caches_clears_scan_caches_and_detail_tiles(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let raw_shown = preview::image_of(image::RgbaImage::new(10, 10), 0);
+            let raw_extra = preview::image_of(image::RgbaImage::new(20, 10), 0);
+            let detail_img = preview::image_of(image::RgbaImage::new(30, 10), 0);
+            let shown_key = Key {
+                page: 1,
+                settings: "shown".to_owned(),
+                records: 0,
+                generation: 1,
+            };
+            let extra_key = Key {
+                page: 2,
+                settings: "extra".to_owned(),
+                records: 0,
+                generation: 1,
+            };
+            let raw_key = |page| RawKey {
+                generation: 1,
+                input: std::path::PathBuf::from("sample.pdf"),
+                file_revision: Some("rev-1".to_owned()),
+                page,
+                high_dpi: false,
+                records: 0,
+            };
+            let shown = Arc::new(Rendered::from_turned_parts(
+                shown_key.clone(),
+                raw_shown.clone(),
+                0,
+                &json!({}),
+                Vec::new(),
+                true,
+            ));
+            let extra = Arc::new(Rendered::from_turned_parts(
+                extra_key.clone(),
+                raw_extra.clone(),
+                0,
+                &json!({}),
+                Vec::new(),
+                true,
+            ));
+            let detail_key = DetailKey {
+                base: shown_key.clone(),
+                viewports: vec![(Half::Full, (0, 0, 1000, 1000))],
+            };
+            let detail_tile = DetailTile {
+                half: Half::Full,
+                region: Area::PAGE,
+                image: detail_img.clone(),
+            };
+
+            let limit = 1024 * 1024;
+            // Clear any baseline page tiles planned during `editable_tab` setup so the returned
+            // byte count isolates scan cache + detail tile eviction.
+            let _ = viewer.free_rebuildable_caches(cx);
+            viewer.scan.set_shown_rendered(shown.clone());
+            viewer.scan.raw_cache.insert(
+                (raw_key(1), 0),
+                raw_shown.clone(),
+                preview::image_bytes(&raw_shown),
+                limit,
+            );
+            viewer.scan.raw_cache.insert(
+                (raw_key(2), 0),
+                raw_extra.clone(),
+                preview::image_bytes(&raw_extra),
+                limit,
+            );
+            viewer
+                .scan
+                .preview_cache
+                .insert(shown_key, shown.clone(), shown.bytes(), limit);
+            viewer
+                .scan
+                .preview_cache
+                .insert(extra_key, extra.clone(), extra.bytes(), limit);
+            viewer
+                .scan
+                .detail
+                .set_ready(detail_key.clone(), Some(vec![detail_tile]));
+
+            let freed = viewer.free_rebuildable_caches(cx);
+            assert!(viewer.scan.raw_cache.entries.is_empty());
+            assert!(viewer.scan.preview_cache.entries.is_empty());
+            assert!(viewer.scan.detail.shown().is_none());
+            assert!(Arc::ptr_eq(viewer.scan.shown_rendered().unwrap(), &shown));
+            // Only unshared cached entries (raw_extra + detail_img) count as freed; raw_shown stays
+            // live in shown_rendered.
+            let expected_freed =
+                preview::image_bytes(&raw_extra) + preview::image_bytes(&detail_img);
+            assert_eq!(freed, expected_freed);
+
+            // Hiding the tab also drops zoomed detail tiles alongside raw/preview caches.
+            viewer.scan.detail.set_ready(
+                detail_key,
+                Some(vec![DetailTile {
+                    half: Half::Full,
+                    region: Area::PAGE,
+                    image: detail_img,
+                }]),
+            );
+            viewer.set_pane_visible(false);
+            assert!(viewer.scan.detail.shown().is_none());
+            assert!(Arc::ptr_eq(viewer.scan.shown_rendered().unwrap(), &shown));
+        });
     }
 }

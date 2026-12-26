@@ -5446,30 +5446,93 @@ fn a_save_keeps_the_earlier_text_of_a_note_too_long_for_a_draft() {
     assert!(lost.is_empty(), "{lost:#?}");
 }
 
-/// The file's own annotations cannot be read, as one page lists more than the reader takes. What the reader
-/// adds is saved all the same, after every byte the file had.
-#[test]
-#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
-fn new_annotations_are_saved_into_a_file_whose_own_cannot_be_read() {
-    let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
-    let source = root.join("unreadable.pdf");
-    let list = "6 0 R ".repeat(100_001);
+fn pdf_with_third_page_notes(source: &Path, list: &str, extra: &str) {
     let sheet = |rest: &str| {
         format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >>{rest} >>")
     };
     write_pdf(
-        &source,
+        source,
         vec![
             "<< /Type /Catalog /Pages 2 0 R >>".into(),
             "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".into(),
             sheet(""),
             sheet(""),
             sheet(&format!(" /Annots [{list}]")),
-            "<< /Type /Annot /Subtype /Text /Rect [40 130 60 150] /Contents (Own) >>".into(),
+            format!(
+                "<< /Type /Annot /Subtype /Text /Rect [40 130 60 150] /Contents (Own) {extra} >>"
+            ),
         ],
     );
+}
+
+/// An oversized list skips only its page. Save must leave it intact and publish the new mark.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn new_annotations_survive_a_partial_inventory() {
+    let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
+    let source = root.join("partial-list.pdf");
+    let list = "6 0 R ".repeat(100_001);
+    pdf_with_third_page_notes(&source, &list, "");
     let original = fs::read(&source).unwrap();
-    assert!(PilotEdit::read_annotations(&source).is_err());
+    let read = || {
+        let (entities, inventory, metadata) = super::kinds::read_inventory(
+            &source,
+            3,
+            1,
+            &crate::jobs::Stop::default(),
+            super::MAX_ANNOTATION_RECORDS,
+        )
+        .unwrap();
+        assert!(!inventory.complete);
+        assert_eq!(
+            inventory.omissions,
+            [super::InventoryOmission::UnreadablePages]
+        );
+        assert_eq!(inventory.unreadable_pages, [2]);
+        assert_eq!(inventory.scanned_page_count, 2);
+        (entities, inventory, metadata)
+    };
+    let (entities, inventory, metadata) = read();
+    assert!(entities.is_empty());
+    let revision = engine::file_revision(&source).unwrap();
+    let store = PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join("partial-list");
+    let mut edits = PilotEdit::new(source.clone(), Some(Store::open(&store).unwrap()));
+    let page = PageBox {
+        view_box: [0., 0., 300., 200.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    edits
+        .import_with_pages(entities, &revision, &[page; 3])
+        .unwrap();
+    edits.import_metadata(metadata);
+    edits.set_inventory(inventory);
+    edits.highlight(0, page, &[INK_QUAD]).unwrap();
+    let id = edits.live().next().unwrap().identity.id.clone();
+    edits.save(None, &revision, &[page; 3]).unwrap();
+    assert!(!edits.dirty());
+    assert!(fs::read(&source).unwrap().starts_with(&original));
+    let (saved, _, _) = read();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].page_index, 0);
+    assert_eq!(saved[0].identity.id, id);
+}
+
+/// An annotation object over the value ceiling fails the entire read. Recovered additions
+/// can still be appended without replacing any bytes of the original.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn new_annotations_are_saved_into_a_file_whose_own_cannot_be_read() {
+    let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
+    let source = root.join("unreadable.pdf");
+    let list = "6 0 R ";
+    let extra = format!("/Vendor [{}]", "1 ".repeat(2_000_001));
+    pdf_with_third_page_notes(&source, list, &extra);
+    let original = fs::read(&source).unwrap();
+    assert_eq!(
+        PilotEdit::read_annotations(&source).unwrap_err().code,
+        "too-large"
+    );
 
     let revision = engine::file_revision(&source).unwrap();
     let store = PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join("unreadable");

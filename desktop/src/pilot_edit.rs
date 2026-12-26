@@ -669,6 +669,7 @@ fn edits_fit(
                 .values()
                 .map(|note| note.annotation().page_index),
         )
+        .chain(recovered.review.page_indices())
         .chain(recovered.late.iter().map(late_edits::LateEdit::page_index))
         .collect();
     // Bookmarks, labels and the opening page name pages of the whole document.
@@ -868,6 +869,8 @@ pub struct PilotEdit {
     paging: bool,
     /// How many pages the Assistant took out since the last Save, for the next write of the drafts.
     removed_by_assistant: u32,
+    /// In transit to or from the draft writer. The shared document owns live review edits.
+    pub(crate) review: crate::ocr::review::Drafts,
     /// How the change that made `bytes` current affected page order.
     moved: Option<(u64, PageChange)>,
     /// Recovered work that waits for the read of the bytes.
@@ -1465,6 +1468,7 @@ impl PilotEdit {
             bytes: 0,
             paging: false,
             removed_by_assistant: 0,
+            review: Default::default(),
             moved: None,
             late: Vec::new(),
             is_partly_recovered: false,
@@ -1834,6 +1838,7 @@ impl PilotEdit {
             edits.generation = recovered.generation;
             Arc::make_mut(&mut edits.history).recover(recovered.entities, recovered.changed_fields);
             Arc::make_mut(&mut edits.history).recover_metadata(recovered.metadata);
+            edits.review = recovered.review;
             notes = recovered.notes;
             edits.late = recovered.late;
             edits.is_partly_recovered = recovered.unread;
@@ -2949,7 +2954,7 @@ impl PilotEdit {
         notes: &NoteDrafts,
         permit: &std::sync::Weak<()>,
     ) -> (Result<Option<String>, Error>, Option<DocumentProjection>) {
-        let unsaved = self.dirty() || !notes.is_empty();
+        let unsaved = self.dirty() || !notes.is_empty() || self.review.pending().is_some();
         let held = |slot: &Option<DocumentDirectory>| {
             slot.as_ref()
                 .is_some_and(DocumentDirectory::holds_unsaved_work)
@@ -3002,7 +3007,8 @@ impl PilotEdit {
         }
         // A real-app drill holds a draft write in flight while the system ends the session (W42).
         crate::store::drill::delay_at("drafts");
-        let pending = self.history.pending() || !notes.is_empty();
+        let pending =
+            self.history.pending() || !notes.is_empty() || self.review.pending().is_some();
         if slot.is_none() && !pending {
             return Ok(None);
         }

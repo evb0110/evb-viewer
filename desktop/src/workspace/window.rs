@@ -3789,7 +3789,7 @@ impl WorkspaceWindow {
     pub(super) fn work_snapshot(
         &self,
         cx: &App,
-        documents: &mut std::collections::BTreeMap<u64, (bool, u64, u64)>,
+        documents: &mut std::collections::BTreeMap<u64, (bool, u64, u64, Option<u64>)>,
         tabs: &mut std::collections::BTreeMap<String, Option<crate::pilot_edit::NoteDraft>>,
     ) {
         for (id, viewer) in &self.tabs {
@@ -3800,7 +3800,10 @@ impl WorkspaceWindow {
                     .edits
                     .as_ref()
                     .map_or(0, crate::pilot_edit::PilotEdit::generation);
-                documents.insert(doc.key, (doc.dirty(), edit_gen, doc.generation));
+                documents.insert(
+                    doc.key,
+                    (doc.dirty(), edit_gen, doc.generation, doc.review.pending()),
+                );
             }
             tabs.insert(id.clone(), viewer.unsaved_note_draft(cx));
         }
@@ -3856,11 +3859,7 @@ impl WorkspaceWindow {
             };
             let (confirmed, requires_save_as) = {
                 let doc = shared.read(cx);
-                let confirmed = doc
-                    .edits
-                    .as_ref()
-                    .filter(|edits| edits.dirty())
-                    .is_some_and(|edits| answers.covers_document(doc.key, edits.generation()));
+                let confirmed = doc.discard_confirmed(answers);
                 (confirmed, doc.requires_save_as)
             };
             if !confirmed {
@@ -3900,15 +3899,13 @@ impl WorkspaceWindow {
             };
             let should_retire = {
                 let doc = shared.read(cx);
-                let doc_confirmed = doc
-                    .edits
-                    .as_ref()
-                    .filter(|edits| edits.dirty())
-                    .is_some_and(|edits| answers.covers_document(doc.key, edits.generation()));
+                let doc_confirmed = doc.discard_confirmed(answers);
                 // The directory holds the edits and the notes together: a note nobody was asked
                 // about keeps it.
                 let kept_note = (note.is_some() && !note_confirmed) || doc.has_open_note();
-                !kept_note && (doc_confirmed || (note_confirmed && !doc.dirty()))
+                !kept_note
+                    && (doc_confirmed
+                        || (note_confirmed && !doc.dirty() && doc.review.pending().is_none()))
             };
             if should_retire {
                 shared.update(cx, |doc, cx| doc.discard_for_restart(cx));
