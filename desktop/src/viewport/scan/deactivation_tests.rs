@@ -1,6 +1,6 @@
 //! A drag whose release went to another window must not finish on a later click.
 use super::{preview::image_of, *};
-use gpui::{Modifiers, VisualTestContext, point, size};
+use gpui::{Modifiers, MouseButton, VisualTestContext, point, size};
 
 const COMMITTED: Rect = Rect {
     rotation_degrees: 0,

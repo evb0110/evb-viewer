@@ -533,10 +533,13 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
     );
     const outputEstimate = computed(() => {
         const estimate = estimateScanCleanupOutputPages(options.totalPages.value, options.settings, authoritativeLayoutByPage.value);
-        if (!shouldShowScanCleanupOutputEstimate(options.totalPages.value, options.settings, authoritativeLayoutByPage.value)) {
+        if (
+            !estimate.exact ||
+            !shouldShowScanCleanupOutputEstimate(options.totalPages.value, options.settings, authoritativeLayoutByPage.value)
+        ) {
             return '';
         }
-        return t(estimate.exact ? 'scanCleanup.estimateExact' : 'scanCleanup.estimateAbout', {
+        return t('scanCleanup.estimateExact', {
             input: options.totalPages.value,
             output: estimate.outputPages,
         });

@@ -4,10 +4,12 @@ use crate::{
     scan::{
         job::{Basis, Layout, PageRecord, Records},
         review::{Ended, Review, RunEnd},
+        settings::{Margins, Split},
     },
+    ui::tokens,
     viewport::tab::tests::uneditable_tab,
 };
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, size};
+use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, size};
 use std::path::PathBuf;
 
 const LOCALES: [&str; 9] = ["en", "de", "es", "fr", "it", "nl", "pt", "pt-BR", "ru"];
@@ -149,7 +151,7 @@ fn the_button_says_what_it_cleans(cx: &mut TestAppContext) {
     let scope = |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).scan_scope(cx));
     let select = |cx: &mut VisualTestContext, pages: &[u32]| {
         let pages = pages.iter().copied().collect();
-        cx.update(|_, cx| view.update(cx, |viewer, _| viewer.scan.selected = pages));
+        cx.update(|_, cx| view.update(cx, |viewer, _| viewer.scan.selected.replace(pages)));
         draw(cx);
     };
     let whole = foot::Scope {
@@ -281,16 +283,17 @@ fn one_press_and_one_cancel_from_checking_to_cleaning(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("foot-press", PAGES, cx);
     check(&view, cx, 2);
     editable(&view, cx);
-    // Before the press checking is a line of text, with no bar and nothing to cancel.
-    assert!(shown(cx, "scan-checking") && shown(cx, "scan-start-copy"));
-    assert!(!shown(cx, "scan-progress") && !shown(cx, "scan-stoprun"));
+    // Before the press checking shows progress in the middle and on the bar's lower edge,
+    // with the primary cleanup button still in place and nothing to stop.
+    assert!(shown(cx, "scan-checking") && shown(cx, "scan-check-progress"));
+    assert!(shown(cx, "scan-cleanup") && !shown(cx, "scan-progress") && !shown(cx, "scan-stoprun"));
 
     // Cancel while pages are still checked: the button is back and checking goes on.
     let serial = review(&view, cx, |review| {
         review.detecting.as_ref().unwrap().serial
     });
     click(cx, "scan-cleanup");
-    assert!(shown(cx, "scan-progress") && !shown(cx, "scan-cleanup"));
+    assert!(shown(cx, "scan-progress") && !shown(cx, "scan-cleanup") && shown(cx, "scan-stoprun"));
     assert_eq!(review(&view, cx, Review::run_filled), 0.0);
     scan(&view, cx, |review, _| {
         review.progress(serial, 4, PAGES as u32);
@@ -334,12 +337,13 @@ fn one_press_and_one_cancel_from_checking_to_cleaning(cx: &mut TestAppContext) {
         assert!(run.stop.stopped());
         run.serial
     });
-    // A second click on the fading Cancel asks for nothing new.
+    // A second click on the fading Stop asks for nothing new.
     click(cx, "scan-stoprun");
     scan(&view, cx, |review, _| {
         assert!(review.end_run(run, RunEnd::Stopped));
     });
-    assert!(shown(cx, "scan-ready") && shown(cx, "scan-cleanup"));
+    assert!(shown(cx, "scan-status") && shown(cx, "scan-cleanup"));
+    assert!(!shown(cx, "scan-progress") && !shown(cx, "scan-stoprun"));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -347,7 +351,7 @@ fn one_press_and_one_cancel_from_checking_to_cleaning(cx: &mut TestAppContext) {
 fn findings_and_failures_lead_somewhere(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("foot-findings", PAGES, cx);
     checked(&view, &dir, cx, &[3, 5]);
-    assert!(shown(cx, "scan-ready"));
+    assert!(shown(cx, "scan-status") && shown(cx, "scan-findings"));
     click(cx, "scan-findings");
     cx.read(|cx| {
         let viewer = view.read(cx);
@@ -370,11 +374,11 @@ fn a_failed_check_offers_retry_and_a_failed_cleanup_can_be_dismissed(cx: &mut Te
     click(cx, "scan-retry");
     assert!(!shown(cx, "scan-check-failed"));
 
-    // Without edit state the press is refused, and the reason stands by the button.
+    // Without edit state the press is refused, and the reason stands in the top bar.
     click(cx, "scan-cleanup");
     assert!(shown(cx, "scan-run-failed") && shown(cx, "scan-cleanup"));
     click(cx, "icon-button:scan-dismiss-error");
-    assert!(!shown(cx, "scan-run-failed") && shown(cx, "scan-start-copy"));
+    assert!(!shown(cx, "scan-run-failed") && shown(cx, "scan-cleanup"));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -417,6 +421,8 @@ fn the_foot_keeps_its_place_in_every_state_language_and_size(cx: &mut TestAppCon
                 window.refresh();
             });
             let mut place = None;
+            let mut primary_slot = None;
+            let mut switch_place = None;
             for state in ["checking", "ready", "running"] {
                 scan(&view, cx, |review, _| *review = Default::default());
                 match state {
@@ -430,32 +436,57 @@ fn the_foot_keeps_its_place_in_every_state_language_and_size(cx: &mut TestAppCon
                     }
                 }
                 let case = format!("{locale} {width} x{scale} {state}");
-                let foot = cx.debug_bounds("scan-foot").unwrap();
-                if foot.bottom() > px(height) || foot.left() < px(0.) || foot.right() > px(width) {
-                    bad.push(format!("{case}: off screen {foot:?}"));
+                let bar = cx.debug_bounds("scan-toolbar").unwrap();
+                if bar.bottom() > px(height) || bar.left() < px(0.) || bar.right() > px(width) {
+                    bad.push(format!("{case}: off screen {bar:?}"));
                 }
-                let first = *place.get_or_insert(foot);
-                if first != foot {
-                    bad.push(format!("{case}: moved from {first:?} to {foot:?}"));
+                let first = *place.get_or_insert(bar);
+                if first != bar {
+                    bad.push(format!("{case}: bar moved from {first:?} to {bar:?}"));
+                }
+                let action = cx
+                    .debug_bounds("scan-cleanup")
+                    .or_else(|| cx.debug_bounds("scan-stoprun"))
+                    .unwrap_or_else(|| panic!("{case}: missing primary action"));
+                let first_slot = *primary_slot.get_or_insert(action);
+                if first_slot != action {
+                    bad.push(format!(
+                        "{case}: primary button shifted from {first_slot:?} to {action:?}"
+                    ));
+                }
+                if let Some(switch) = cx.debug_bounds("scan-preview-comparison") {
+                    let first_switch = *switch_place.get_or_insert(switch);
+                    if first_switch != switch {
+                        bad.push(format!(
+                            "{case}: comparison switch shifted from {first_switch:?} to {switch:?}"
+                        ));
+                    }
                 }
                 for id in [
+                    "scan-back",
                     "scan-cleanup",
                     "scan-stoprun",
                     "scan-findings",
                     "scan-checking",
+                    "scan-preview-comparison",
                 ] {
                     if let Some(at) = cx.debug_bounds(id)
-                        && (at.left() < foot.left()
-                            || at.right() > foot.right()
-                            || at.top() < foot.top()
-                            || at.bottom() > foot.bottom())
+                        && (at.left() < bar.left()
+                            || at.right() > bar.right()
+                            || at.top() < bar.top()
+                            || at.bottom() > bar.bottom())
                     {
-                        bad.push(format!("{case}: {id} {at:?} leaves {foot:?}"));
+                        bad.push(format!("{case}: {id} {at:?} leaves {bar:?}"));
                     }
                 }
             }
         }
     }
+    cx.update(|_, cx| {
+        cx.global_mut::<Settings>()
+            .active
+            .set_scale_override_for_test(None);
+    });
     assert!(bad.is_empty(), "{bad:#?}");
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -629,10 +660,11 @@ fn a_failed_write_is_reported_in_the_foot_until_a_write_succeeds(cx: &mut TestAp
         NotStored::Failed,
     ] {
         scan(&view, cx, |review, _| review.not_stored = Some(reason));
-        let foot = cx.debug_bounds("scan-foot").unwrap();
+        let panel = cx.debug_bounds("scan-settings").unwrap();
+        let tabs = cx.debug_bounds("scan-settings-tab-bar").unwrap();
         let message = cx.debug_bounds("scan-choices-not-saved").unwrap();
-        assert!(foot.contains(&message.center()));
-        assert!(message.top() >= cx.debug_bounds("scan-cleanup").unwrap().bottom());
+        assert!(panel.contains(&message.center()));
+        assert!(message.top() >= tabs.bottom());
         click(cx, "scan-back");
         assert!(!shown(cx, "scan-choices-not-saved"));
         cx.read(|cx| {
@@ -769,5 +801,1423 @@ fn interaction_cancel_only_stops_the_run_that_painted_the_button(cx: &mut TestAp
         .unwrap()
         .stop
         .stopped()));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn one_top_row_hides_middle_then_title_and_keeps_button_visible_in_narrow_locales(
+    cx: &mut TestAppContext,
+) {
+    let (dir, view, cx) = open("scan-narrow-toolbar", 158, cx);
+    scan(&view, cx, |review, generation| {
+        let serial = review.begin(basis(generation), 158).serial;
+        review.progress(serial, 64, 158);
+    });
+
+    // Wide desktop: Back, title, checking status, switch, and primary button are all visible.
+    assert!(shown(cx, "scan-toolbar"));
+    assert!(shown(cx, "scan-back"));
+    assert!(shown(cx, "scan-title"));
+    assert!(shown(cx, "scan-checking"));
+    assert!(shown(cx, "scan-preview-comparison"));
+    assert!(shown(cx, "scan-cleanup"));
+    assert!(!shown(cx, "scan-preview-header"));
+    assert!(!shown(cx, "scan-foot"));
+
+    // Narrow / split pane in the longest languages: middle gives way first, then title,
+    // while the primary button and switch stay completely inside the single top bar.
+    for locale in ["en", "de", "ru", "fr"] {
+        cx.update(|window, cx| {
+            cx.global_mut::<Settings>().active.strings =
+                crate::shell::catalog::Strings::new(crate::shell::catalog::language(locale));
+            window.refresh();
+        });
+        let mut saw_middle_hidden = false;
+        let mut saw_title_hidden = false;
+        for width in [960., 760., 620., 520., 460.] {
+            cx.simulate_resize(size(px(width), px(720.)));
+            draw(cx);
+            let bar = cx.debug_bounds("scan-toolbar").unwrap();
+            let btn = cx
+                .debug_bounds("scan-cleanup")
+                .unwrap_or_else(|| panic!("{locale} {width}: scan-cleanup missing"));
+            let back = cx.debug_bounds("scan-back").unwrap();
+            assert!(
+                btn.left() >= bar.left()
+                    && btn.right() <= bar.right() + px(1.)
+                    && back.left() >= bar.left()
+                    && back.right() <= btn.left(),
+                "{locale} {width}: bar={bar:?} back={back:?} btn={btn:?}"
+            );
+            let has_middle = shown(cx, "scan-checking");
+            let has_title = shown(cx, "scan-title");
+            if !has_middle {
+                saw_middle_hidden = true;
+            }
+            if !has_title {
+                saw_title_hidden = true;
+                assert!(
+                    !has_middle,
+                    "{locale} {width}: middle must give way before title"
+                );
+            }
+        }
+        assert!(saw_middle_hidden, "{locale}: middle never gave way");
+        assert!(saw_title_hidden, "{locale}: title never gave way");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn opening_shows_original_and_auto_switches_once_when_settled(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-open-auto-switch", PAGES, cx);
+    // On open: Original is shown immediately (no grey loading card) and switch starts on Original.
+    assert_eq!(
+        cx.read(|cx| view.read(cx).scan.preview_view_mode),
+        PreviewViewMode::Original
+    );
+    assert!(shown(cx, "scan-original"));
+    assert!(!shown(cx, "scan-cleaned"));
+    assert!(!shown(cx, "scan-preview-loading"));
+
+    // While detection is running and match_page_size is on, an undetected preview stays on Original
+    // so the page never jumps in size later.
+    check(&view, cx, 2);
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            let generation = viewer.shared().unwrap().read(cx).generation;
+            let picture = preview::image_of(image::RgbaImage::new(200, 300), 0);
+            viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                key: Key {
+                    page: 1,
+                    settings: viewer.scan_options(cx).engine_settings().to_string(),
+                    records: 0,
+                    generation,
+                },
+                original: picture.clone(),
+                turned: (200, 300),
+                rotation: 0,
+                outputs: vec![Shown {
+                    half: Half::Full,
+                    image: picture,
+                    canvas_size: (200.0, 300.0),
+                    mode: OutputMode::Bw,
+                    region: Area {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 1.0,
+                        h: 1.0,
+                    },
+                    content: None,
+                    canvas_content: Area {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 1.0,
+                        h: 1.0,
+                    },
+                    fold_clip: (0.0, 0.0),
+                    margin_geometry: None,
+                }],
+                detected: false,
+                layout_known: true,
+                layout: Default::default(),
+            }));
+            cx.notify();
+        });
+    });
+    draw(cx);
+    assert_eq!(
+        cx.read(|cx| view.read(cx).scan.preview_view_mode),
+        PreviewViewMode::Original,
+        "must stay on Original while matched page size is still unsettled"
+    );
+    assert!(shown(cx, "scan-original"));
+
+    // Once detection settles and the cleaned preview is ready, auto-switch moves ONCE to Cleaned.
+    checked(&view, &dir, cx, &[]);
+    preview(&view, cx);
+    assert_eq!(
+        cx.read(|cx| view.read(cx).scan.preview_view_mode),
+        PreviewViewMode::Cleaned
+    );
+    assert!(shown(cx, "scan-cleaned"));
+
+    // Switching back to Original clears auto-switch permanently: subsequent settled previews do not flip back.
+    click(cx, "scan-preview-view-mode-0");
+    assert_eq!(
+        cx.read(|cx| view.read(cx).scan.preview_view_mode),
+        PreviewViewMode::Original
+    );
+    preview(&view, cx);
+    assert_eq!(
+        cx.read(|cx| view.read(cx).scan.preview_view_mode),
+        PreviewViewMode::Original
+    );
+
+    // If the user edits before the first settled preview arrives, auto-switch never overrides them.
+    let (dir2, view2, cx2) = open("scan-open-user-edit", PAGES, cx);
+    cx2.update(|_, cx| {
+        view2.update(cx, |viewer, cx| {
+            viewer.scan_edit(|o| o.margins_mm = Margins::all(12.0), cx);
+        });
+    });
+    draw(cx2);
+    checked(&view2, &dir2, cx2, &[]);
+    preview(&view2, cx2);
+    assert_eq!(
+        cx2.read(|cx| view2.read(cx).scan.preview_view_mode),
+        PreviewViewMode::Original,
+        "manual edit suppresses one-shot auto-switch"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(dir2);
+}
+
+#[gpui::test]
+fn stage_controls_float_below_fitted_page_without_covering_print(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-stage-pill", PAGES, cx);
+    checked(&view, &dir, cx, &[]);
+    preview(&view, cx);
+
+    let controls = cx
+        .debug_bounds("scan-stage-controls")
+        .expect("floating stage controls");
+    let cleaned = cx.debug_bounds("scan-cleaned").expect("cleaned page");
+    let stage = cx.debug_bounds("scan-preview-stage").expect("stage");
+    assert!(
+        controls.left() >= stage.left()
+            && controls.right() <= stage.right()
+            && controls.bottom() <= stage.bottom(),
+        "controls {controls:?} outside stage {stage:?}"
+    );
+    assert!(
+        cleaned.bottom() <= controls.top() + px(1.),
+        "fitted cleaned page {cleaned:?} must not be covered by stage controls {controls:?}"
+    );
+
+    click(cx, "scan-preview-view-mode-0");
+    let original = cx.debug_bounds("scan-original").expect("original page");
+    let controls = cx.debug_bounds("scan-stage-controls").unwrap();
+    assert!(
+        original.bottom() <= controls.top() + px(1.),
+        "fitted original page {original:?} must not be covered by stage controls {controls:?}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn tab_order_follows_back_switch_button_rail_stage_panel(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-tab-order", PAGES, cx);
+    checked(&view, &dir, cx, &[]);
+    preview(&view, cx);
+    cx.simulate_accessibility_activation();
+    draw(cx);
+
+    let mut order = Vec::new();
+    for _ in 0..80 {
+        let hit = cx.update(|window, cx| {
+            window.focus_next(cx);
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let focus = tree["gpui_focus"].as_str()?;
+            let label = tree["nodes"][focus]["aria"]["label"].as_str()?;
+            Some(label.to_owned())
+        });
+        if let Some(label) = hit {
+            if order.first().is_some_and(|first| first == &label) && order.len() > 5 {
+                break;
+            }
+            if order.last().is_none_or(|prev| prev != &label) {
+                order.push(label);
+            }
+        }
+    }
+    let back_idx = order
+        .iter()
+        .position(|label| label.contains("Back"))
+        .unwrap_or_else(|| panic!("missing \"Back\" in tab order: {order:#?}"));
+    order.rotate_left(back_idx);
+    let pos = |needle: &str| {
+        order
+            .iter()
+            .position(|label| label.contains(needle))
+            .unwrap_or_else(|| panic!("missing {needle:?} in tab order: {order:#?}"))
+    };
+    let back = pos("Back");
+    let switch = order
+        .iter()
+        .position(|l| l == "Original" || l == "Cleaned")
+        .unwrap_or_else(|| panic!("missing comparison switch in tab order: {order:#?}"));
+    let button = pos("Clean up");
+    let rail = order
+        .iter()
+        .position(|l| {
+            l.contains("Needs review")
+                || l.contains("Check all pages")
+                || l.contains("Include in output")
+                || l.starts_with("Page 1")
+        })
+        .unwrap_or_else(|| panic!("missing rail control in tab order: {order:#?}"));
+    let stage = order
+        .iter()
+        .position(|l| l.contains("Zoom in") || l.contains("Fit"))
+        .unwrap_or_else(|| panic!("missing stage control in tab order: {order:#?}"));
+    let panel = pos("All pages");
+
+    assert!(
+        back < switch && switch < button && button < rail && rail < stage && stage < panel,
+        "expected Back({back}) < switch({switch}) < button({button}) < rail({rail}) < stage({stage}) < panel({panel}); full order={order:#?}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn right_panel_controls_alignment_no_dots_divider_menus_and_contrast_themes(
+    cx: &mut TestAppContext,
+) {
+    use crate::scan::settings::PageLayout;
+    use crate::ui::contrast::SystemColors;
+
+    let (dir, view, cx) = open("scan-panel-audit", PAGES, cx);
+    cx.simulate_resize(size(px(1280.), px(960.)));
+    checked(&view, &dir, cx, &[]);
+    preview(&view, cx);
+
+    // 1. All pages | Page 1 segmented control has ordinary 32px height inside panel padding.
+    let panel = cx.debug_bounds("scan-settings").unwrap();
+    let tab0 = cx.debug_bounds("scan-settings-tabs-0").unwrap();
+    let tab1 = cx.debug_bounds("scan-settings-tabs-1").unwrap();
+    assert!(
+        tab0.left() > panel.left() + px(8.) && tab1.right() < panel.right() - px(8.),
+        "segmented tab switch must sit inside panel padding: panel={panel:?} tab0={tab0:?} tab1={tab1:?}"
+    );
+    assert!(
+        (f32::from(tab0.size.height) - tokens::CONTROL_HEIGHT_SM).abs() <= 2.5,
+        "expected ordinary 32px segmented height, got {:?}",
+        tab0.size.height
+    );
+
+    // 2. Consistent left edge: Output label and Advanced trigger align at 0px within panel padding.
+    let output_label = cx.debug_bounds("scan-doc-output-label").unwrap();
+    let advanced_trigger = cx.debug_bounds("scan-advanced-trigger").unwrap();
+    assert!(
+        (output_label.left() - advanced_trigger.left()).abs() <= px(0.5),
+        "Advanced trigger {:?} must align flush with sibling labels {:?}",
+        advanced_trigger.left(),
+        output_label.left()
+    );
+
+    // 3. Switch to Page tab: unmodified page has no changed banner, shows helper under Output,
+    //    no divider row on single page even if a stale manual_split exists, and Use These Settings For aligns flush.
+    click(cx, "scan-settings-tabs-1");
+    assert!(!shown(cx, "scan-page-changed-banner"));
+    assert!(!shown(cx, "scan-page-customized"));
+    assert!(shown(cx, "scan-page-output-helper"));
+    let use_for = cx.debug_bounds("scan-page-apply-scope-btn").unwrap();
+    let page_adv = cx.debug_bounds("scan-advanced-trigger").unwrap();
+    assert!(
+        (use_for.left() - page_adv.left()).abs() <= px(0.5),
+        "Use These Settings For {:?} must align flush with Advanced {:?}",
+        use_for.left(),
+        page_adv.left()
+    );
+
+    // Stale manual_split on a single (non-split) page must NOT show the Divider row.
+    scan(&view, cx, |review, _| {
+        review.edit(|o| {
+            o.edit_page(1, |p| {
+                p.layout_override = PageLayout::Single;
+                p.manual_split = Some(Split {
+                    x_normalized: 0.494,
+                    rotation_degrees: 0,
+                });
+            });
+        });
+    });
+    assert!(
+        !shown(cx, "scan-page-split-row"),
+        "Divider row must only show where a page is effectively split"
+    );
+
+    // Split page with manual divider + margins shows quiet "Changed here" card with Reset Page,
+    // shows Divider / Moved by hand / Find Automatically (no %), and zero 6px dot in rail or tab.
+    cx.simulate_accessibility_activation();
+    scan(&view, cx, |review, _| {
+        review.edit(|o| {
+            o.edit_page(1, |p| {
+                p.layout_override = PageLayout::Spread;
+                p.manual_split = Some(Split {
+                    x_normalized: 0.494,
+                    rotation_degrees: 0,
+                });
+                p.margins_mm = Some(Margins::all(14.0));
+            });
+        });
+    });
+    assert!(shown(cx, "scan-page-changed-banner"));
+    assert!(shown(cx, "scan-page-reset-overrides"));
+    assert!(shown(cx, "scan-page-split-row"));
+    assert!(shown(cx, "scan-page-split-clear"));
+    assert!(!shown(cx, "scan-page-customized"));
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    assert!(
+        !tree.contains("49.4%"),
+        "manual divider percentage must not appear anywhere"
+    );
+    assert!(
+        tree.contains("Find Automatically"),
+        "missing Find Automatically button"
+    );
+    assert!(
+        tree.contains("Changed"),
+        "rail summary should show Changed in words"
+    );
+
+    // Clicking Find Automatically clears manual_split and hides the Divider row.
+    click(cx, "scan-page-split-clear");
+    assert!(!shown(cx, "scan-page-split-row"));
+    assert_eq!(review(&view, cx, |r| r.options.page(1).manual_split), None);
+
+    // Clicking inline Reset Page clears remaining page overrides and dismisses the banner.
+    click(cx, "scan-page-reset-overrides");
+    assert!(!shown(cx, "scan-page-changed-banner"));
+
+    // 4. Verify all Scan Cleanup menus fit inside the viewport with zero overflow in DE, RU, FR.
+    for locale in ["de", "ru", "fr"] {
+        cx.update(|window, cx| {
+            cx.global_mut::<Settings>().active.strings =
+                crate::shell::catalog::Strings::new(crate::shell::catalog::language(locale));
+            window.refresh();
+        });
+        draw(cx);
+        // Open Use These Settings For menu: headingless, 3 rows, inside window.
+        click(cx, "scan-page-apply-scope-btn");
+        let menu_panel = cx
+            .debug_bounds("menu-rich-panel")
+            .unwrap_or_else(|| panic!("{locale}: apply-scope menu missing"));
+        assert!(
+            menu_panel.left() >= px(0.) && menu_panel.right() <= px(1280.),
+            "{locale}: apply-scope menu overflowed {menu_panel:?}"
+        );
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+    }
+
+    // 5. High-contrast themes (light + dark) render cleanly without shifting or panicking.
+    for (dark, sys) in [
+        (
+            false,
+            SystemColors {
+                window: 0xFFFF_FFFF,
+                text: 0x0000_00FF,
+                gray: 0x6060_60FF,
+                highlight: 0x0000_80FF,
+                highlight_text: 0xFFFF_FFFF,
+            },
+        ),
+        (
+            true,
+            SystemColors {
+                window: 0x0000_00FF,
+                text: 0xFFFF_FFFF,
+                gray: 0xA0A0_A0FF,
+                highlight: 0xFFFF_00FF,
+                highlight_text: 0x0000_00FF,
+            },
+        ),
+    ] {
+        cx.update(|window, cx| {
+            cx.global_mut::<Settings>().active.dark = dark;
+            crate::ui::contrast::set(Some(sys), cx);
+            window.refresh();
+        });
+        draw(cx);
+        assert!(shown(cx, "scan-toolbar") && shown(cx, "scan-cleanup"));
+    }
+    cx.update(|window, cx| {
+        crate::ui::contrast::set(None, cx);
+        cx.global_mut::<Settings>().active.dark = false;
+        window.refresh();
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+#[ignore]
+fn scan_one_row_screenshots() {
+    use crate::{
+        application::grant::Grant,
+        scan::job::Summary,
+        ui::{ToastHost, ToastLabels},
+        viewport::{
+            chrome::ChromeViewerHost,
+            tab::tests::{install_app, test_tab},
+        },
+        workspace::document::SharedDocument,
+    };
+    use gpui::{AppContext as _, HeadlessAppContext, Render};
+
+    let out_dir = PathBuf::from(
+        std::env::var_os("EVB_SCAN_SCREENSHOT_DIR").expect("EVB_SCAN_SCREENSHOT_DIR must be set"),
+    );
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    /// Draws a neutral synthetic scanned two-page book spread (warm aged paper, spine shadow,
+    /// scanner edge, clean typographic placeholder lines — zero real text or private content).
+    fn synthetic_original_spread(w: u32, h: u32, seed: u32) -> image::RgbaImage {
+        let mut img = image::RgbaImage::new(w, h);
+        let fill_rect =
+            |img: &mut image::RgbaImage, x0: u32, y0: u32, rw: u32, rh: u32, px: [u8; 4]| {
+                for y in y0.min(h)..(y0 + rh).min(h) {
+                    for x in x0.min(w)..(x0 + rw).min(w) {
+                        img.put_pixel(x, y, image::Rgba(px));
+                    }
+                }
+            };
+        // Outer scanner bed border + warm aged paper with spine shadow gradient.
+        let margin_x = w / 28;
+        let margin_y = h / 22;
+        let cx = (w as f32) * 0.494;
+        for y in 0..h {
+            for x in 0..w {
+                let in_paper =
+                    x >= margin_x && x < w - margin_x && y >= margin_y && y < h - margin_y;
+                if !in_paper {
+                    img.put_pixel(x, y, image::Rgba([0xB4, 0xAE, 0xA2, 0xFF]));
+                    continue;
+                }
+                let dist_spine = ((x as f32) - cx).abs();
+                let gutter_shade = if dist_spine < (w as f32) * 0.065 {
+                    let t = 1.0 - dist_spine / ((w as f32) * 0.065);
+                    (t * t * 44.0) as u8
+                } else {
+                    0
+                };
+                let edge_x = (x - margin_x).min(w - margin_x - 1 - x);
+                let edge_shade = if edge_x < 10 {
+                    (10 - edge_x) as u8 * 2
+                } else {
+                    0
+                };
+                let shade = gutter_shade.saturating_add(edge_shade);
+                img.put_pixel(
+                    x,
+                    y,
+                    image::Rgba([
+                        0xEEu8.saturating_sub(shade),
+                        0xE8u8.saturating_sub(shade),
+                        0xDAu8.saturating_sub(shade),
+                        0xFF,
+                    ]),
+                );
+            }
+        }
+        let ink = [0x3B, 0x39, 0x35, 0xFF];
+        let faint = [0x78, 0x73, 0x69, 0xFF];
+        let line_h = (h / 56).max(3);
+        let line_step = (h / 26).max(6);
+        for side in 0..2u32 {
+            let page_l = if side == 0 {
+                margin_x + w / 16
+            } else {
+                (cx as u32) + w / 18
+            };
+            let text_w = (w / 2).saturating_sub(w / 7);
+            // Running header + rule
+            fill_rect(
+                &mut img,
+                page_l + text_w / 4,
+                margin_y + h / 16,
+                text_w / 2,
+                line_h.max(2),
+                faint,
+            );
+            fill_rect(&mut img, page_l, margin_y + h / 11, text_w, 1, faint);
+            // Chapter bar on page 1 left
+            let start_row = if side == 0 && seed.is_multiple_of(3) {
+                fill_rect(
+                    &mut img,
+                    page_l,
+                    margin_y + h / 7,
+                    (text_w * 3) / 5,
+                    (line_h * 2).max(5),
+                    ink,
+                );
+                3
+            } else {
+                0
+            };
+            for row in start_row..18u32 {
+                let y = margin_y + h / 8 + row * line_step;
+                if y + line_h >= h - margin_y - h / 11 {
+                    break;
+                }
+                let para_break = (row + seed + side * 3) % 7 == 6;
+                let indent = if (row + seed + side * 3).is_multiple_of(7) {
+                    text_w / 12
+                } else {
+                    0
+                };
+                let rw = if para_break {
+                    (text_w * 5) / 8
+                } else {
+                    let jitter = (row * 17 + seed * 13 + side * 7) % 9;
+                    text_w.saturating_sub(indent + (text_w * jitter) / 90)
+                };
+                fill_rect(&mut img, page_l + indent, y, rw, line_h, ink);
+            }
+            // Page folio mark
+            fill_rect(
+                &mut img,
+                page_l + text_w / 2 - (w / 60).max(4),
+                h - margin_y - h / 14,
+                (w / 30).max(8),
+                line_h.max(2),
+                faint,
+            );
+        }
+        img
+    }
+
+    /// Draws one crisp cleaned B&W half-page matching the synthetic spread.
+    fn synthetic_cleaned_half(w: u32, h: u32, side: u32, seed: u32) -> image::RgbaImage {
+        let mut img = image::RgbaImage::from_pixel(w, h, image::Rgba([0xFF, 0xFF, 0xFF, 0xFF]));
+        let fill_rect =
+            |img: &mut image::RgbaImage, x0: u32, y0: u32, rw: u32, rh: u32, px: [u8; 4]| {
+                for y in y0.min(h)..(y0 + rh).min(h) {
+                    for x in x0.min(w)..(x0 + rw).min(w) {
+                        img.put_pixel(x, y, image::Rgba(px));
+                    }
+                }
+            };
+        let pad_x = w / 8;
+        let pad_y = h / 10;
+        let text_w = w.saturating_sub(pad_x * 2);
+        let ink = [0x14, 0x14, 0x16, 0xFF];
+        let rule = [0x60, 0x60, 0x66, 0xFF];
+        let line_h = (h / 54).max(3);
+        let line_step = (h / 25).max(7);
+        // Header + crisp rule
+        fill_rect(
+            &mut img,
+            pad_x + text_w / 4,
+            pad_y - h / 24,
+            text_w / 2,
+            line_h.max(2),
+            rule,
+        );
+        fill_rect(&mut img, pad_x, pad_y - h / 48, text_w, 1, rule);
+        let start_row = if side == 0 && seed.is_multiple_of(3) {
+            fill_rect(
+                &mut img,
+                pad_x,
+                pad_y + h / 32,
+                (text_w * 3) / 5,
+                (line_h * 2).max(6),
+                ink,
+            );
+            3
+        } else {
+            0
+        };
+        for row in start_row..18u32 {
+            let y = pad_y + h / 28 + row * line_step;
+            if y + line_h >= h - pad_y {
+                break;
+            }
+            let para_break = (row + seed + side * 3) % 7 == 6;
+            let indent = if (row + seed + side * 3).is_multiple_of(7) {
+                text_w / 12
+            } else {
+                0
+            };
+            let rw = if para_break {
+                (text_w * 5) / 8
+            } else {
+                let jitter = (row * 17 + seed * 13 + side * 7) % 9;
+                text_w.saturating_sub(indent + (text_w * jitter) / 90)
+            };
+            fill_rect(&mut img, pad_x + indent, y, rw, line_h, ink);
+        }
+        fill_rect(
+            &mut img,
+            pad_x + text_w / 2 - (w / 32).max(4),
+            h - pad_y + h / 36,
+            (w / 16).max(8),
+            line_h.max(2),
+            rule,
+        );
+        img
+    }
+
+    struct ScanShotHost {
+        chrome: Entity<ChromeViewerHost>,
+        toasts: Entity<ToastHost>,
+    }
+
+    impl Render for ScanShotHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .relative()
+                .size_full()
+                .child(self.chrome.clone())
+                .child(self.toasts.clone())
+        }
+    }
+
+    let tmp_dir = crate::store::testing::scratch("scan-one-row-shots");
+    let pdf_path = tmp_dir.join("book-scans.pdf");
+    std::fs::write(&pdf_path, b"%PDF-1.4\n").unwrap();
+    let grant = Grant::acquire(pdf_path.clone()).unwrap();
+
+    let total_pages: usize = 158;
+    let spread_orig = synthetic_original_spread(840, 580, 0);
+    let spread_left = synthetic_cleaned_half(400, 560, 0, 0);
+    let spread_right = synthetic_cleaned_half(400, 560, 1, 0);
+
+    let orig_render = preview::image_of(spread_orig.clone(), 0);
+    let left_render = preview::image_of(spread_left, 0);
+    let right_render = preview::image_of(spread_right, 0);
+
+    let make_records = |options: &Options, generation: u64| {
+        Records::for_test(
+            &tmp_dir,
+            basis(generation),
+            options.detection_signature(),
+            (1..=total_pages as u32)
+                .map(|page| PageRecord {
+                    page,
+                    layout: Layout::Spread,
+                    confidence: if page == 4 || page == 19 { 0.35 } else { 0.96 },
+                    recommended: Some(OutputMode::Bw),
+                    reason: None,
+                    rotation: 0,
+                    content: Default::default(),
+                    cut: Some(0.5),
+                    conflict: false,
+                    cohort_conflict: None,
+                    decision_basis: None,
+                    text_axis_sideways: false,
+                    suggested_keep_half: None,
+                })
+                .collect(),
+        )
+    };
+
+    let make_rendered = |options: &Options, generation: u64, records_ptr: usize| {
+        Arc::new(Rendered {
+            key: Key {
+                page: 1,
+                settings: options.engine_settings().to_string(),
+                records: records_ptr,
+                generation,
+            },
+            original: orig_render.clone(),
+            turned: (840, 580),
+            rotation: 0,
+            outputs: vec![
+                Shown {
+                    half: Half::Left,
+                    image: left_render.clone(),
+                    canvas_size: (400.0, 560.0),
+                    mode: OutputMode::Bw,
+                    region: Area {
+                        x: 0.04,
+                        y: 0.04,
+                        w: 0.44,
+                        h: 0.92,
+                    },
+                    content: Some(Area {
+                        x: 0.08,
+                        y: 0.08,
+                        w: 0.38,
+                        h: 0.84,
+                    }),
+                    canvas_content: Area {
+                        x: 0.12,
+                        y: 0.10,
+                        w: 0.76,
+                        h: 0.80,
+                    },
+                    fold_clip: (0.0, 0.0),
+                    margin_geometry: None,
+                },
+                Shown {
+                    half: Half::Right,
+                    image: right_render.clone(),
+                    canvas_size: (400.0, 560.0),
+                    mode: OutputMode::Bw,
+                    region: Area {
+                        x: 0.51,
+                        y: 0.04,
+                        w: 0.45,
+                        h: 0.92,
+                    },
+                    content: Some(Area {
+                        x: 0.54,
+                        y: 0.08,
+                        w: 0.38,
+                        h: 0.84,
+                    }),
+                    canvas_content: Area {
+                        x: 0.12,
+                        y: 0.10,
+                        w: 0.76,
+                        h: 0.80,
+                    },
+                    fold_clip: (0.0, 0.0),
+                    margin_geometry: None,
+                },
+            ],
+            detected: true,
+            layout_known: true,
+            layout: (
+                options.layout_mode,
+                options.page(1).layout_override,
+                options.page(1).manual_split,
+            ),
+        })
+    };
+
+    for (dark, theme_tag) in [(false, "light"), (true, "dark")] {
+        let mut cx = HeadlessAppContext::with_platform(
+            crate::field::test_text_system(),
+            Arc::new(crate::ui::Assets),
+            gpui_platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            install_app(None, None, cx);
+            crate::field::install(cx);
+            cx.update_global::<Settings, _>(|settings, _| {
+                settings.active.dark = dark;
+            });
+            cx.set_reduce_motion(true);
+        });
+
+        let open_shot_window = |cx: &mut HeadlessAppContext, w: f32, h: f32| {
+            let mut viewer_slot = None;
+            let mut toasts_slot = None;
+            let window = cx
+                .open_window(size(px(w), px(h)), |window, cx| {
+                    let shared = cx.new(|cx| {
+                        SharedDocument::new(
+                            PathBuf::from("book-scans.pdf"),
+                            "rev-shot".into(),
+                            None,
+                            cx,
+                        )
+                    });
+                    let viewer = cx.new(|cx| {
+                        let mut v = test_tab("scan-shot", shared, &grant, window, cx);
+                        let doc = v.document.as_mut().unwrap();
+                        doc.pages = vec![
+                            crate::layout::PageBox {
+                                view_box: [0.0, 0.0, 840.0, 580.0],
+                                rotation: 0,
+                                user_unit: 1.0,
+                            };
+                            total_pages
+                        ];
+                        doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                        v.toggle_scan(window, cx);
+                        v
+                    });
+                    let chrome = cx.new(|cx| ChromeViewerHost::new(viewer.clone(), window, cx));
+                    let toasts = ToastHost::new(
+                        ToastLabels {
+                            dismiss: "Close".into(),
+                            dismiss_all: "Dismiss all".into(),
+                            details: "Details".into(),
+                            copy: "Copy".into(),
+                            copied: "Copied".into(),
+                        },
+                        cx,
+                    );
+                    viewer_slot = Some(viewer);
+                    toasts_slot = Some(toasts.clone());
+                    cx.new(|_| ScanShotHost { chrome, toasts })
+                })
+                .unwrap();
+            let window: gpui::AnyWindowHandle = window.into();
+            cx.simulate_window_scale_factor_change(window, 2.0);
+            (window, viewer_slot.unwrap(), toasts_slot.unwrap())
+        };
+
+        let draw_and_fill_rail = |cx: &mut HeadlessAppContext,
+                                  window: gpui::AnyWindowHandle,
+                                  viewer: &Entity<Viewer>| {
+            let mut seq = 1000u64;
+            for _ in 0..3 {
+                cx.update(|cx| viewer.update(cx, |_, cx| cx.notify()));
+                cx.run_until_parked();
+                cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+                    .unwrap();
+                cx.update(|cx| {
+                    viewer.update(cx, |v, cx| {
+                        let Some(doc) = v.document.as_mut() else {
+                            return;
+                        };
+                        let mut uploaded_any = false;
+                        while let Some(key) = doc.tiles.next_rail_request(seq, &v.ledger) {
+                            let _ = doc.tiles.delivered(seq, true, &mut v.ledger);
+                            seq += 1;
+                            let rgba = if key.page == 1 {
+                                spread_orig.clone()
+                            } else {
+                                synthetic_original_spread(320, 220, key.page)
+                            };
+                            let pic = preview::image_of(rgba, 0);
+                            doc.tiles.uploaded(&key, pic, &mut v.ledger);
+                            doc.tiles.painted(&key, &mut v.ledger);
+                            uploaded_any = true;
+                        }
+                        if uploaded_any {
+                            cx.notify();
+                        }
+                    });
+                });
+            }
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+        };
+
+        let save_shot = |cx: &mut HeadlessAppContext,
+                         window: gpui::AnyWindowHandle,
+                         viewer: &Entity<Viewer>,
+                         name: &str| {
+            draw_and_fill_rail(cx, window, viewer);
+            let img = cx.capture_screenshot(window).unwrap();
+            img.save(out_dir.join(format!("scan-one-row-{name}-{theme_tag}.png")))
+                .unwrap();
+        };
+
+        // Main 1280x800 (@2x = 2560x1600) window
+        let (window, viewer, toasts) = open_shot_window(&mut cx, 1280., 800.);
+
+        // 1. just-opened: stand-in Original shown immediately, switch on Original, checking just started.
+        cx.update(|cx| {
+            let shared = viewer.read(cx).shared().unwrap().clone();
+            shared.update(cx, |doc, cx| {
+                let generation = doc.generation;
+                let serial = doc.scan.begin(basis(generation), total_pages as u32).serial;
+                doc.scan.progress(serial, 1, total_pages as u32);
+                cx.notify();
+            });
+        });
+        save_shot(&mut cx, window, &viewer, "just-opened");
+
+        // 2. checking: 64 of 158 pages checked, edge bar filled ~40%, switch on Original.
+        cx.update(|cx| {
+            let shared = viewer.read(cx).shared().unwrap().clone();
+            shared.update(cx, |doc, cx| {
+                let serial = doc.scan.detecting.as_ref().unwrap().serial;
+                doc.scan.progress(serial, 64, total_pages as u32);
+                cx.notify();
+            });
+        });
+        save_shot(&mut cx, window, &viewer, "checking");
+
+        // 3. checked: all 158 pages checked -> "158 scans become 316 pages", auto-switched to Cleaned spread.
+        cx.update(|cx| {
+            let shared = viewer.read(cx).shared().unwrap().clone();
+            let (options, generation, rec_ver) = shared.update(cx, |doc, cx| {
+                let generation = doc.generation;
+                let serial = doc.scan.detecting.as_ref().unwrap().serial;
+                let recs = make_records(&doc.scan.options, generation);
+                assert!(doc.scan.settle(serial, Ok(recs)));
+                cx.notify();
+                let rec_ptr = doc
+                    .scan
+                    .current(generation)
+                    .map_or(0, |r| Arc::as_ptr(r) as usize);
+                (doc.scan.options.clone(), generation, rec_ptr)
+            });
+            viewer.update(cx, |v, cx| {
+                v.scan
+                    .set_shown_rendered(make_rendered(&options, generation, rec_ver));
+                cx.notify();
+            });
+        });
+        save_shot(&mut cx, window, &viewer, "checked");
+
+        let capture_only = |cx: &mut HeadlessAppContext,
+                            window: gpui::AnyWindowHandle,
+                            viewer: &Entity<Viewer>,
+                            name: &str| {
+            cx.update(|cx| viewer.update(cx, |_, cx| cx.notify()));
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+            let img = cx.capture_screenshot(window).unwrap();
+            img.save(out_dir.join(format!("scan-one-row-{name}-{theme_tag}.png")))
+                .unwrap();
+        };
+
+        // 4. all-pages: checked All pages workspace.
+        save_shot(&mut cx, window, &viewer, "all-pages");
+
+        // 4b. menu-doc-output: All pages Output dropdown open (left check mark, wrapped rows).
+        cx.update_window(window, |_, window, cx| {
+            let select = viewer
+                .read(cx)
+                .scan
+                .controls_ui
+                .as_ref()
+                .unwrap()
+                .doc_output
+                .clone();
+            select.update(cx, |s, cx| s.open(window, cx));
+        })
+        .unwrap();
+        capture_only(&mut cx, window, &viewer, "menu-doc-output");
+        cx.update_window(window, |_, window, cx| {
+            let select = viewer
+                .read(cx)
+                .scan
+                .controls_ui
+                .as_ref()
+                .unwrap()
+                .doc_output
+                .clone();
+            select.update(cx, |s, cx| s.close(false, window, cx));
+        })
+        .unwrap();
+
+        // 5. pressed: primary button slot holds Stop, middle shows running progress, edge progress bar active.
+        cx.update(|cx| {
+            let shared = viewer.read(cx).shared().unwrap().clone();
+            shared.update(cx, |doc, cx| {
+                let opts = doc.scan.options.clone();
+                let run = doc.scan.begin_run((1..=total_pages as u32).collect(), opts);
+                let serial = run.serial;
+                doc.scan.run_progress(
+                    serial,
+                    &crate::engine::Progress {
+                        completed: 52,
+                        total: total_pages as u32,
+                        phase: Some("converting".into()),
+                        page: Some(52),
+                        input: None,
+                        pages: None,
+                    },
+                );
+                cx.notify();
+            });
+        });
+        save_shot(&mut cx, window, &viewer, "pressed");
+
+        // 6. finished: run complete, bar returned cleanly to Clean up 158 pages + real completion toast.
+        cx.update(|cx| {
+            let shared = viewer.read(cx).shared().unwrap().clone();
+            shared.update(cx, |doc, cx| {
+                let serial = doc.scan.run.as_ref().unwrap().serial;
+                let summary = Summary {
+                    input_pages: total_pages as u32,
+                    output_pages: (total_pages * 2) as u32,
+                    spreads_split: total_pages as u32,
+                    ..Summary::default()
+                };
+                assert!(doc.scan.end_run(serial, RunEnd::Opened(summary.clone())));
+                doc.scan.made = Some(summary);
+                doc.scan.made_partial = false;
+                cx.notify();
+            });
+            let toast = viewer
+                .read(cx)
+                .scan_toast("scan-shot", &viewer, cx)
+                .expect("completion toast");
+            toasts.update(cx, |host, cx| {
+                host.sync_group("viewer", vec![toast], cx);
+            });
+        });
+        save_shot(&mut cx, window, &viewer, "finished");
+
+        // Clear completion toast before panel & menu captures.
+        cx.update(|cx| {
+            toasts.update(cx, |host, cx| host.sync_group("viewer", vec![], cx));
+        });
+
+        // 7. page-tab: Page 1 tab unmodified ("Same as all pages", helper line, Advanced, Use These Settings For).
+        cx.update(|cx| {
+            viewer.update(cx, |v, cx| {
+                v.scan.settings_tab = SettingsTab::Page;
+                cx.notify();
+            });
+        });
+        save_shot(&mut cx, window, &viewer, "page-tab");
+
+        // 8. menu-output: Page Output dropdown open (left check mark, Same as all pages + second line).
+        draw_and_fill_rail(&mut cx, window, &viewer);
+        cx.update_window(window, |_, window, cx| {
+            let select = viewer
+                .read(cx)
+                .scan
+                .controls_ui
+                .as_ref()
+                .unwrap()
+                .page_output
+                .clone();
+            select.update(cx, |s, cx| s.open(window, cx));
+        })
+        .unwrap();
+        capture_only(&mut cx, window, &viewer, "menu-output");
+        cx.update_window(window, |_, window, cx| {
+            let select = viewer
+                .read(cx)
+                .scan
+                .controls_ui
+                .as_ref()
+                .unwrap()
+                .page_output
+                .clone();
+            select.update(cx, |s, cx| s.close(false, window, cx));
+        })
+        .unwrap();
+
+        // 8b. menu-layout: Page Layout dropdown open (left check mark, Same as all pages).
+        draw_and_fill_rail(&mut cx, window, &viewer);
+        cx.update_window(window, |_, window, cx| {
+            let select = viewer
+                .read(cx)
+                .scan
+                .controls_ui
+                .as_ref()
+                .unwrap()
+                .page_layout
+                .clone();
+            select.update(cx, |s, cx| s.open(window, cx));
+        })
+        .unwrap();
+        capture_only(&mut cx, window, &viewer, "menu-layout");
+        cx.update_window(window, |_, window, cx| {
+            let select = viewer
+                .read(cx)
+                .scan
+                .controls_ui
+                .as_ref()
+                .unwrap()
+                .page_layout
+                .clone();
+            select.update(cx, |s, cx| s.close(false, window, cx));
+        })
+        .unwrap();
+
+        // 9. menu-use-for: "Use These Settings For" menu open (no heading, 3 items when 1 page selected).
+        draw_and_fill_rail(&mut cx, window, &viewer);
+        cx.update_window(window, |_, window, cx| {
+            viewer.update(cx, |v, cx| v.scan_open_apply_scope_menu(window, cx));
+        })
+        .unwrap();
+        capture_only(&mut cx, window, &viewer, "menu-use-for");
+        cx.update_window(window, |_, window, cx| {
+            let menu = viewer
+                .read(cx)
+                .scan
+                .controls_ui
+                .as_ref()
+                .unwrap()
+                .apply_scope_menu
+                .clone();
+            menu.update(cx, |m, cx| m.close(window, cx));
+        })
+        .unwrap();
+
+        // 10. page-changed: Page 1 changed by hand (divider + margins) -> quiet banner + Reset Page,
+        //     rail says "Spread · B&W · Changed", Divider / Moved by hand + Find Automatically (no %, no dots).
+        cx.update(|cx| {
+            viewer.update(cx, |v, cx| {
+                v.scan_edit(
+                    |o| {
+                        o.edit_page(1, |p| {
+                            p.manual_split = Some(Split {
+                                x_normalized: 0.494,
+                                rotation_degrees: 0,
+                            });
+                            p.margins_mm = Some(Margins::all(14.0));
+                        });
+                    },
+                    cx,
+                );
+            });
+            let shared = viewer.read(cx).shared().unwrap().clone();
+            let (opts, generation, rec_ver) = shared.update(cx, |doc, cx| {
+                let generation = doc.generation;
+                let serial = doc.scan.begin(basis(generation), total_pages as u32).serial;
+                let recs = make_records(&doc.scan.options, generation);
+                assert!(doc.scan.settle(serial, Ok(recs)));
+                cx.notify();
+                let rec_ptr = doc
+                    .scan
+                    .current(generation)
+                    .map_or(0, |r| Arc::as_ptr(r) as usize);
+                (doc.scan.options.clone(), generation, rec_ptr)
+            });
+            viewer.update(cx, |v, cx| {
+                v.scan
+                    .set_shown_rendered(make_rendered(&opts, generation, rec_ver));
+                v.scan.preview_view_mode = PreviewViewMode::Cleaned;
+                cx.notify();
+            });
+        });
+        save_shot(&mut cx, window, &viewer, "page-changed");
+
+        // 11. narrow: narrow / split-pane window (580x760 @2x = 1160x1520).
+        let (narrow_win, narrow_viewer, _) = open_shot_window(&mut cx, 580., 760.);
+        cx.update(|cx| {
+            let shared = narrow_viewer.read(cx).shared().unwrap().clone();
+            let (options, generation, rec_ver) = shared.update(cx, |doc, cx| {
+                let generation = doc.generation;
+                let serial = doc.scan.begin(basis(generation), total_pages as u32).serial;
+                let recs = make_records(&doc.scan.options, generation);
+                assert!(doc.scan.settle(serial, Ok(recs)));
+                cx.notify();
+                let rec_ptr = doc
+                    .scan
+                    .current(generation)
+                    .map_or(0, |r| Arc::as_ptr(r) as usize);
+                (doc.scan.options.clone(), generation, rec_ptr)
+            });
+            narrow_viewer.update(cx, |v, cx| {
+                v.scan
+                    .set_shown_rendered(make_rendered(&options, generation, rec_ver));
+                cx.notify();
+            });
+        });
+        save_shot(&mut cx, narrow_win, &narrow_viewer, "narrow");
+    }
+
+    let _ = std::fs::remove_dir_all(tmp_dir);
+}
+
+#[gpui::test]
+fn top_row_caches_text_shaping_across_frames_and_resizes(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("foot-shape-cache", 12, cx);
+    let shape_calls =
+        |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).scan.toolbar_cache.shape_calls());
+    let initial = shape_calls(cx);
+    assert_eq!(initial, 6, "first frame shapes the six top-row labels once");
+
+    // Repeated frames, Original <-> Cleaned switches, and single-page navigation must not re-shape.
+    for page in 1..=6 {
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.scan_page_to(page, cx);
+                v.scan.preview_view_mode = if page % 2 == 0 {
+                    PreviewViewMode::Cleaned
+                } else {
+                    PreviewViewMode::Original
+                };
+                cx.notify();
+            });
+        });
+        draw(cx);
+    }
+    assert_eq!(
+        shape_calls(cx),
+        initial,
+        "repeated frames and paging must reuse cached text widths"
+    );
+
+    // Resizing the window across wide, medium, and narrow widths must not call shape_line again,
+    // while still dropping and restoring the middle status and title accurately.
+    for width in [960., 760., 560., 1280.] {
+        cx.simulate_resize(gpui::size(px(width), px(760.)));
+        draw(cx);
+    }
+    assert_eq!(
+        shape_calls(cx),
+        initial,
+        "window resizes must reuse cached text widths without calling shape_line"
+    );
+
+    // Changing to a multi-page selection shapes ONLY the new primary button label (+1, not +6).
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.scan.selected.replace(BTreeSet::from([2, 3, 5]));
+            cx.notify();
+        });
+    });
+    draw(cx);
+    let after_scope = shape_calls(cx);
+    assert_eq!(
+        after_scope,
+        initial + 1,
+        "scope change must re-shape only the primary button label"
+    );
+    draw(cx);
+    assert_eq!(shape_calls(cx), after_scope);
+
+    // Switching language invalidates and shapes once for the new locale, then caches again.
+    cx.update(|window, cx| {
+        cx.global_mut::<Settings>().active.strings =
+            crate::shell::catalog::Strings::new(crate::shell::catalog::language("de"));
+        window.refresh();
+    });
+    draw(cx);
+    let after_lang = shape_calls(cx);
+    assert_eq!(after_lang, after_scope + 6);
+    for _ in 0..4 {
+        draw(cx);
+    }
+    assert_eq!(
+        shape_calls(cx),
+        after_lang,
+        "subsequent frames in the new language must not re-shape"
+    );
+
+    // Switching UI scale invalidates once, then caches again.
+    cx.update(|window, cx| {
+        cx.global_mut::<Settings>()
+            .active
+            .set_scale_override_for_test(Some(1.25));
+        window.refresh();
+    });
+    draw(cx);
+    let after_scale = shape_calls(cx);
+    assert_eq!(after_scale, after_lang + 6);
+    draw(cx);
+    assert_eq!(shape_calls(cx), after_scale);
+    cx.update(|_, cx| {
+        cx.global_mut::<Settings>()
+            .active
+            .set_scale_override_for_test(None);
+    });
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn top_row_does_not_walk_pages_on_repeated_frames_or_single_page_navigation(
+    cx: &mut TestAppContext,
+) {
+    let total_pages: usize = 500;
+    let (dir, view, cx) = open("foot-walk-cache", total_pages, cx);
+
+    // Settle detection with 250 spreads (500 outputs) + 250 singles (250 outputs) = 750 pages,
+    // and 2 low-confidence pages worth a look.
+    cx.update(|_, cx| {
+        let shared = view.read(cx).shared().unwrap().clone();
+        shared.update(cx, |doc, cx| {
+            let generation = doc.generation;
+            let basis = Basis {
+                input: dir.join("walk.pdf"),
+                generation,
+                file_revision: None,
+                copy_of: None,
+            };
+            let detection = doc.scan.options.detection_signature();
+            let pages: Vec<PageRecord> = (1..=total_pages as u32)
+                .map(|page| {
+                    let mut rec = record(page, matches!(page, 10 | 20));
+                    rec.layout = if page % 2 == 1 {
+                        Layout::Spread
+                    } else {
+                        Layout::Single
+                    };
+                    rec
+                })
+                .collect();
+            let serial = doc.scan.begin(basis.clone(), total_pages as u32).serial;
+            assert!(
+                doc.scan
+                    .settle(serial, Ok(Records::for_test(&dir, basis, detection, pages)))
+            );
+            cx.notify();
+        });
+    });
+    draw(cx);
+
+    let counts = |cx: &mut VisualTestContext| {
+        cx.read(|cx| {
+            let cache = &view.read(cx).scan.toolbar_cache;
+            (cache.doc_summary_walks, cache.scope_walks)
+        })
+    };
+    let (walks_after_settle, scope_walks_after_settle) = counts(cx);
+    assert_eq!(scope_walks_after_settle, 0);
+    assert_eq!(
+        cx.read(|cx| view.read(cx).scan_exact_output_counts(cx)),
+        Some((500, 750))
+    );
+
+    // Ten repeated frames with paging, Original <-> Cleaned toggles, zone toggles, and resizes
+    // must trigger ZERO document page walks and ZERO scope walks.
+    for step in 0..10u32 {
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.scan_page_to(step + 1, cx);
+                v.scan.preview_view_mode = if step % 2 == 0 {
+                    PreviewViewMode::Cleaned
+                } else {
+                    PreviewViewMode::Original
+                };
+                cx.notify();
+            });
+        });
+        cx.simulate_resize(gpui::size(px(1100. + (step as f32) * 15.), px(780.)));
+        draw(cx);
+    }
+    assert_eq!(
+        counts(cx),
+        (walks_after_settle, 0),
+        "repeated frames, paging, and resizes must not walk all pages again"
+    );
+
+    // Multi-selecting a subset walks ONLY the selected pages once and leaves doc_summary intact.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.scan.selected.replace(BTreeSet::from([3, 4, 5]));
+            cx.notify();
+        });
+    });
+    draw(cx);
+    assert_eq!(counts(cx), (walks_after_settle, 1));
+    for _ in 0..5 {
+        draw(cx);
+    }
+    assert_eq!(
+        counts(cx),
+        (walks_after_settle, 1),
+        "repeated frames with multi-selection must not re-walk selected pages"
+    );
+
+    // Editing an option invalidates doc_summary once and updates exact counts immediately.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.scan_edit(|o| o.edit_page(1, |p| p.excluded = true), cx);
+        });
+    });
+    draw(cx);
+    let (walks_after_edit, scope_after_edit) = counts(cx);
+    assert_eq!(walks_after_edit, walks_after_settle + 1);
+    assert_eq!(scope_after_edit, 2);
+    assert_eq!(
+        cx.read(|cx| view.read(cx).scan_exact_output_counts(cx)),
+        Some((499, 748))
+    );
+    for _ in 0..5 {
+        draw(cx);
+    }
+    assert_eq!(counts(cx), (walks_after_edit, scope_after_edit));
+
+    // Toggling skip_blank_pages invalidates once and hides exact count.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.scan_edit(|o| o.skip_blank_pages = true, cx);
+        });
+    });
+    draw(cx);
+    assert_eq!(counts(cx).0, walks_after_edit + 1);
+    assert_eq!(
+        cx.read(|cx| view.read(cx).scan_exact_output_counts(cx)),
+        None
+    );
+
     let _ = std::fs::remove_dir_all(dir);
 }

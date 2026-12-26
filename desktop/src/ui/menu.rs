@@ -16,9 +16,9 @@ use crate::{
     shell::{settings::Settings, theme::Theme as Colors},
     ui::tokens::{
         self, CONTROL_HEIGHT_MD, CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_RADIUS,
-        FONT_SIZE_SM, FONT_SIZE_XS, ICON_SIZE_SM, OPACITY_DISABLED, OUTLINE_LOADING_ICON_HEIGHT,
-        RADIUS_SM, RADIUS_XS, SPACE_2XL, SPACE_3XL, SPACE_3XS, SPACE_4XL, SPACE_9XL, SPACE_LG,
-        SPACE_SM, TEXT_SIZE_BODY_SM, TEXT_SIZE_KICKER,
+        FONT_SIZE_SM, FONT_SIZE_XS, ICON_SIZE_SM, LINE_HEIGHT_TEXT, OPACITY_DISABLED,
+        OUTLINE_LOADING_ICON_HEIGHT, RADIUS_SM, RADIUS_XS, SPACE_2XL, SPACE_3XL, SPACE_3XS,
+        SPACE_4XL, SPACE_9XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY_SM, TEXT_SIZE_KICKER,
     },
 };
 use gpui::{
@@ -26,7 +26,7 @@ use gpui::{
     FocusHandle, Focusable as _, FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, Role, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled as _, Subscription, Window, WindowId,
-    anchored, canvas, deferred, div, point, prelude::FluentBuilder as _, px, rgba, svg,
+    anchored, canvas, deferred, div, point, prelude::FluentBuilder as _, px, relative, rgba, svg,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -1404,7 +1404,8 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             let heading = div()
                 .id(("menu-heading", index))
                 .min_w_0()
-                .truncate()
+                .whitespace_normal()
+                .line_height(relative(LINE_HEIGHT_TEXT))
                 .text_size(s(font_size))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(if pdf_context {
@@ -2022,6 +2023,8 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             .into_any_element()
         });
 
+        let viewport_edges = px(MENU_MARGIN) + window.client_inset().unwrap_or_default();
+        let viewport_max_w = (window.viewport_size().width - viewport_edges * 2.).max(px(120.));
         div()
             .id("menu-rich-panel")
             .debug_selector(|| "menu-rich-panel".into())
@@ -2031,11 +2034,18 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             .occlude()
             .flex()
             .flex_col()
-            .min_w(px(self.min_width * scale))
-            .when(!toolbar && !pdf_context, |panel| {
-                // The gutter takes no room from the rows.
-                panel.max_w(s(MAX_WIDTH + if gutter { GUTTER - SPACE_SM } else { 0. }))
-            })
+            .min_w(px(self.min_width * scale).min(viewport_max_w))
+            .when_else(
+                !toolbar && !pdf_context,
+                |panel| {
+                    // The gutter takes no room from the rows.
+                    panel.max_w(
+                        s(MAX_WIDTH + if gutter { GUTTER - SPACE_SM } else { 0. })
+                            .min(viewport_max_w),
+                    )
+                },
+                |panel| panel.max_w(viewport_max_w),
+            )
             .rounded(s(CONTROL_RADIUS + 2.))
             .bg(colors.overlay)
             .border_1()

@@ -746,6 +746,9 @@ impl OcrOffer {
 #[derive(Default)]
 pub struct Review {
     pub options: Options,
+    /// Monotonic counter bumped whenever choices, detection records, detection end state, or
+    /// size warnings change so top-row UI summaries stay O(1) across repeated frames.
+    revision: u64,
     undo: Vec<EditDelta>,
     redo: Vec<EditDelta>,
     /// The last finished detection. Read it through `current`.
@@ -1124,12 +1127,34 @@ impl Review {
                 .is_some_and(|d| d.basis.generation == generation && d.detection == signature)
     }
 
+    /// Monotonic revision of choices, detection records/end state, and size warnings.
+    pub fn state_revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Identity of the currently stored detection records, or `0` when none are stored.
+    pub fn records_ptr(&self) -> usize {
+        self.records
+            .as_ref()
+            .map_or(0, |records| Arc::as_ptr(records) as usize)
+    }
+
+    /// Identity of the active size-warning projection for `generation`, or `0` when stale.
+    pub fn size_warnings_ptr(&self, generation: u64) -> usize {
+        if self.size_review_generation == generation {
+            Arc::as_ptr(&self.size_warnings) as usize
+        } else {
+            0
+        }
+    }
+
     /// Starts tracking a detection of `basis` for the target choices; a running one is stopped.
     pub fn begin(&mut self, basis: Basis, total: u32) -> &Detecting {
         self.stop();
         self.expire_queued_run(basis.generation);
         self.serial += 1;
         self.ended = None;
+        self.revision = self.revision.wrapping_add(1);
         self.plan_checking(0, total);
         let detection = self
             .detection_options(basis.generation)
@@ -1200,7 +1225,10 @@ impl Review {
                 self.records = Some(Arc::new(records));
                 self.rebuild_size_warnings();
             }
-            Err(ended) => self.ended = Some((detecting.basis, detecting.detection, ended)),
+            Err(ended) => {
+                self.ended = Some((detecting.basis, detecting.detection, ended));
+                self.revision = self.revision.wrapping_add(1);
+            }
         }
         true
     }
@@ -1232,6 +1260,7 @@ impl Review {
     }
 
     fn rebuild_size_warnings(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
         if !self.options.match_page_size {
             self.size_warnings = Arc::new(SizeWarnings::default());
             return;
@@ -1532,6 +1561,7 @@ impl Review {
         if self.detecting.as_ref().is_some_and(|d| d.stop.stopped()) {
             self.detecting = None;
         }
+        self.revision = self.revision.wrapping_add(1);
     }
 }
 

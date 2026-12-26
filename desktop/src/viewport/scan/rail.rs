@@ -200,6 +200,7 @@ pub(super) fn scan_rail_row_summary(
     own: &PageOverride,
     record: Option<&job::PageRecord>,
     run_state: PageRunState,
+    customized: bool,
     strings: &crate::shell::catalog::Strings,
 ) -> String {
     if own.excluded {
@@ -231,6 +232,9 @@ pub(super) fn scan_rail_row_summary(
     }
     if own.rotation_degrees != 0 {
         parts.push(format!("{}°", own.rotation_degrees));
+    }
+    if customized {
+        parts.push(strings.text("scanCleanup.pages.changed").to_owned());
     }
     parts.join(" · ")
 }
@@ -831,14 +835,14 @@ impl Viewer {
             .flex()
             .flex_col()
             .justify_center()
-            .min_h(s(tokens::SCAN_HEADER_HEIGHT))
+            .min_h(s(tokens::CONTROL_HEIGHT_SM + tokens::SPACE_7XL))
             .gap(s(tokens::SPACE_XS))
             .px(s(if narrow_rail {
                 tokens::SPACE_LG
             } else {
                 tokens::SPACE_5XL
             }))
-            .py(s(tokens::SPACE_XS))
+            .py(s(tokens::SPACE_SM))
             .border_b_1()
             .border_color(theme.border)
             .bg(theme.chrome)
@@ -932,8 +936,9 @@ impl Viewer {
                     let customized = options.page_overrides.contains_key(&page);
                     let is_leader = page == viewer.scan.page;
                     let is_selected = is_leader || viewer.scan.selected.contains(&page);
-                    let summary =
-                        scan_rail_row_summary(&options, &own, record, run_state, &strings);
+                    let summary = scan_rail_row_summary(
+                        &options, &own, record, run_state, customized, &strings,
+                    );
                     let attention_text = page_findings.first().map(|&f| {
                         strings
                             .text(findings::summary_key(f, size_review))
@@ -1000,22 +1005,6 @@ impl Viewer {
                     let at = item.bounds.origin - viewer.scan.rail.origin;
 
                     let mut markers = div().flex().items_center().gap(s(tokens::SPACE_SM));
-                    if customized {
-                        let custom_label = strings
-                            .text("scanCleanup.settings.scope.pageCustomized")
-                            .to_owned();
-                        markers = markers.child(
-                            div()
-                                .id(("scan-page-customized", page as usize))
-                                .role(Role::Image)
-                                .aria_label(SharedString::from(custom_label.clone()))
-                                .app_tooltip(custom_label, "")
-                                .size(s(6.0))
-                                .rounded_full()
-                                .bg(theme.primary)
-                                .flex_none(),
-                        );
-                    }
                     match run_state {
                         PageRunState::Detecting | PageRunState::Processing => {
                             if let Some(active_label) = run_label.clone() {
@@ -1276,11 +1265,15 @@ impl Viewer {
                                 )
                                 .child(
                                     div()
+                                        .id(("scan-row-summary", page as usize))
                                         .w_full()
                                         .text_center()
                                         .text_size(s(tokens::TEXT_SIZE_CAPTION))
                                         .text_color(scan_rail_caption_color(theme))
                                         .truncate()
+                                        .when(!summary.is_empty(), |el| {
+                                            el.app_tooltip(summary.clone(), "")
+                                        })
                                         .child(summary),
                                 ),
                         )

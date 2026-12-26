@@ -12,27 +12,21 @@
 //! A preview shows the choices it was rendered with; while a newer one renders the older stays,
 //! marked as updating, and a preview of other choices, bytes or detection never replaces a newer one.
 use super::Viewer;
-use crate::shell::status::{Message as _, Voice};
-use crate::ui::ControlStates as _;
 use crate::{
     ocr::session::fill,
     scan::{
-        job::{Layout, Summary},
+        job::Summary,
         settings::{
             Alignment, Half, LayoutMode, Options, OutputMode, PageLayout, PageOverride,
             PictureZoneLayer, Rect,
         },
     },
-    shell::{
-        settings::Settings,
-        theme::{KeyboardControl as _, Theme},
-    },
-    ui::{self, Kept, tokens},
+    shell::{settings::Settings, theme::Theme},
+    ui::{self, Kept},
 };
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, FocusHandle, KeyDownEvent, KeyUpEvent,
-    MouseButton, MouseDownEvent, Pixels, Point, RenderImage, Role, SharedString, Window, div,
-    prelude::*, px, svg,
+    AnyElement, App, Bounds, Context, FocusHandle, KeyDownEvent, KeyUpEvent, Pixels, Point,
+    RenderImage, Role, SharedString, Window, div, prelude::*, px,
 };
 use serde_json::json;
 use std::{collections::BTreeSet, sync::Arc};
@@ -53,6 +47,85 @@ use controls::NARROW_SETTINGS_HEIGHT;
 use overlays::nudge_alignment;
 use preview::{NARROW_PREVIEW_HEIGHT, PREVIEW_ZOOM_FIT, step_preview_zoom};
 use rail::{PAGE_LIST_DEFAULT, PAGE_LIST_MAX, PAGE_LIST_MIN, ScanRail};
+
+/// Selected 1-based page set with a monotonic revision counter so the top toolbar can detect
+/// selection changes in O(1) without scanning the set on every frame.
+mod selection {
+    use std::{collections::BTreeSet, ops::Deref};
+
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub(super) struct SelectedPages {
+        pages: BTreeSet<u32>,
+        revision: u64,
+    }
+
+    impl SelectedPages {
+        pub(super) fn from_page(page: u32) -> Self {
+            Self {
+                pages: BTreeSet::from([page]),
+                revision: 1,
+            }
+        }
+
+        pub(super) fn revision(&self) -> u64 {
+            self.revision
+        }
+
+        pub(super) fn replace(&mut self, pages: BTreeSet<u32>) {
+            if self.pages != pages {
+                self.pages = pages;
+                self.revision = self.revision.wrapping_add(1);
+            }
+        }
+
+        pub(super) fn clear(&mut self) {
+            if !self.pages.is_empty() {
+                self.pages.clear();
+                self.revision = self.revision.wrapping_add(1);
+            }
+        }
+
+        pub(super) fn insert(&mut self, page: u32) -> bool {
+            let changed = self.pages.insert(page);
+            if changed {
+                self.revision = self.revision.wrapping_add(1);
+            }
+            changed
+        }
+
+        pub(super) fn remove(&mut self, page: &u32) -> bool {
+            let changed = self.pages.remove(page);
+            if changed {
+                self.revision = self.revision.wrapping_add(1);
+            }
+            changed
+        }
+
+        pub(super) fn retain(&mut self, f: impl FnMut(&u32) -> bool) {
+            let before = self.pages.len();
+            self.pages.retain(f);
+            if self.pages.len() != before {
+                self.revision = self.revision.wrapping_add(1);
+            }
+        }
+    }
+
+    impl Deref for SelectedPages {
+        type Target = BTreeSet<u32>;
+
+        fn deref(&self) -> &Self::Target {
+            &self.pages
+        }
+    }
+
+    impl PartialEq<BTreeSet<u32>> for SelectedPages {
+        fn eq(&self, other: &BTreeSet<u32>) -> bool {
+            self.pages == *other
+        }
+    }
+}
+
+use selection::SelectedPages;
 
 /// Under Stable's 40rem the settings go below the preview, beside an 8rem page
 /// column, and the two keep its 16rem and 12rem heights.
@@ -332,10 +405,11 @@ pub(super) struct ZoneDrag {
 }
 
 /// Which preview stage view is active (`PreviewShell.vue` `viewMode`).
+/// Opens on Original so the user sees the scan immediately without a placeholder or jump.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(super) enum PreviewViewMode {
-    #[default]
     Cleaned,
+    #[default]
     Original,
 }
 
@@ -358,6 +432,8 @@ pub(super) struct Workspace {
     page: u32,
     /// Active preview mode (`Cleaned` vs `Original`) and temporary Hold-C original peek.
     preview_view_mode: PreviewViewMode,
+    /// One-shot auto-switch from Original to Cleaned once the opened page settles.
+    auto_switch_to_cleaned: bool,
     compare_original_held: bool,
     /// Whether the manual zone editor bar/overlay is toggled on.
     zone_editing: bool,
@@ -378,7 +454,7 @@ pub(super) struct Workspace {
     /// Settings-panel-private GPUI control entities owned by `controls.rs`.
     controls_ui: Option<controls::ScanControlsUi>,
     /// Selected 1-based page numbers for multi-page bulk editing (PR-S06).
-    selected: BTreeSet<u32>,
+    selected: SelectedPages,
     /// Anchor page for Shift+click range selection.
     anchor: Option<u32>,
     /// Active scope for per-page controls.
@@ -427,6 +503,8 @@ pub(super) struct Workspace {
     refused: Option<&'static str>,
     /// Virtualized thumbnail page rail state (PR-S14).
     pub(in crate::viewport) rail: ScanRail,
+    /// Per-width/language/font text shaping and page-walk summary caches for the single top row.
+    toolbar_cache: foot::ToolbarCache,
 }
 
 impl Default for Workspace {
@@ -438,7 +516,8 @@ impl Default for Workspace {
             settings_width: SETTINGS_WIDTH_DEFAULT,
             crop_focus: None,
             page: 0,
-            preview_view_mode: PreviewViewMode::Cleaned,
+            preview_view_mode: PreviewViewMode::Original,
+            auto_switch_to_cleaned: true,
             compare_original_held: false,
             zone_editing: false,
             margin_boundary_visible: false,
@@ -449,7 +528,7 @@ impl Default for Workspace {
             technical_details_open: false,
             preview_ui: preview::PreviewUiState::default(),
             controls_ui: None,
-            selected: BTreeSet::new(),
+            selected: SelectedPages::default(),
             anchor: None,
             scope: EditScope::Page,
             preview: Kept::new(),
@@ -475,6 +554,7 @@ impl Default for Workspace {
             measured: None,
             refused: None,
             rail: ScanRail::default(),
+            toolbar_cache: foot::ToolbarCache::default(),
         }
     }
 }
@@ -595,6 +675,7 @@ impl Workspace {
         }
         self.raw_cache = LruCache::new();
         self.preview_cache = LruCache::new();
+        self.toolbar_cache.clear();
         self.clear_detail();
         freed
     }
@@ -683,7 +764,7 @@ impl Viewer {
             open: true,
             focus: Some(focus.clone()),
             page,
-            selected: BTreeSet::from([page]),
+            selected: SelectedPages::from_page(page),
             anchor: Some(page),
             ..Default::default()
         };
@@ -756,7 +837,7 @@ impl Viewer {
             open: true,
             focus: Some(focus),
             page,
-            selected: BTreeSet::from([page]),
+            selected: SelectedPages::from_page(page),
             anchor: Some(page),
             ..Default::default()
         };
@@ -788,6 +869,7 @@ impl Viewer {
         let Some(shared) = self.shared().cloned() else {
             return;
         };
+        self.scan.auto_switch_to_cleaned = false;
         let pages = self.pages().len() as u32;
         shared.update(cx, |document, cx| document.edit_scan(pages, edit, cx));
         if self.scan_options(cx).preserve_original_quality {
@@ -944,7 +1026,7 @@ impl Viewer {
                     .filter(|&p| p >= 1 && p <= max_page)
                     .or(Some(next_page));
                 self.scan.page = next_page;
-                self.scan.selected = next_selected;
+                self.scan.selected.replace(next_selected);
                 self.scan.anchor = next_anchor;
                 if self.scan.scope == EditScope::Selected && self.scan.selected.len() < 2 {
                     self.scan.scope = EditScope::Page;
@@ -962,7 +1044,7 @@ impl Viewer {
             Err(_) => {
                 let next_page = self.scan.page.clamp(1, max_page);
                 self.scan.page = next_page;
-                self.scan.selected = BTreeSet::from([next_page]);
+                self.scan.selected.replace(BTreeSet::from([next_page]));
                 self.scan.anchor = Some(next_page);
                 self.scan.scope = EditScope::Page;
             }
@@ -1126,60 +1208,19 @@ impl Viewer {
         true
     }
 
-    fn scan_output_estimate(&self, cx: &App) -> Option<String> {
+    /// Single owner for the exact `(input_scans, output_pages)` count.
+    /// Returns `None` whenever any included page's layout is not yet known or
+    /// `skip_blank_pages` is on, so Scan Cleanup never displays a guessed number.
+    #[cfg(test)]
+    pub(super) fn scan_exact_output_counts(&self, cx: &App) -> Option<(u32, u32)> {
         let shared = self.shared()?;
         let document = shared.read(cx);
-        let options = &document.scan.options;
-        let total = self.scan_page_count();
-        if total == 0 {
-            return None;
-        }
         let records = document.scan.current(document.generation);
-        let mut input_pages: u32 = 0;
-        let mut output_pages: u32 = 0;
-        let mut exact = true;
-        for page in 1..=total {
-            let own = options.page(page);
-            if own.excluded {
-                continue;
-            }
-            let delta = match own.layout_override {
-                PageLayout::Single | PageLayout::KeepLeft | PageLayout::KeepRight => 1,
-                PageLayout::Spread => 2,
-                PageLayout::Auto => match options.layout_mode {
-                    LayoutMode::ForceSingle => 1,
-                    LayoutMode::ForceTwoPage => 2,
-                    LayoutMode::Auto => {
-                        match records.and_then(|r| r.page(page)).map(|p| p.layout) {
-                            Some(Layout::Spread) => 2,
-                            Some(Layout::Single | Layout::Offcut) => 1,
-                            None => {
-                                exact = false;
-                                1
-                            }
-                        }
-                    }
-                },
-            };
-            input_pages += 1;
-            output_pages += delta;
-        }
-        if options.skip_blank_pages {
-            exact = false;
-        }
-        let strings = &cx.global::<Settings>().active.strings;
-        let key = if exact {
-            "scanCleanup.estimateExact"
-        } else {
-            "scanCleanup.estimateAbout"
-        };
-        Some(fill(
-            strings.text(key),
-            &[
-                ("input", input_pages.to_string()),
-                ("output", output_pages.to_string()),
-            ],
-        ))
+        foot::exact_output_counts_for(
+            self.scan_page_count(),
+            &document.scan.options,
+            records.map(Arc::as_ref),
+        )
     }
 
     /// Whether the workspace has room for one column beside the page list only.
@@ -1223,120 +1264,6 @@ impl Viewer {
             .page_list_width
             .clamp(PAGE_LIST_MIN, page_list_max);
         (page_list_w, settings_w)
-    }
-
-    fn scan_toolbar(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let settings = &cx.global::<Settings>().active;
-        let strings = settings.strings.clone();
-        let scale = settings.scale();
-        let s = |v: f32| px(v * scale);
-
-        let back_label = strings.text("common.back").to_owned();
-        let title_text = strings.text("scanCleanup.workspaceTitle").to_owned();
-
-        // Left zone: Back button + serif display title (matches Stable's
-        // `ScanCleanupToolbar.vue`; Undo/Redo remain on keyboard and Edit menu).
-        let left_zone = div()
-            .flex()
-            .flex_1()
-            .when(self.scan_narrow(), |el| el.flex_none())
-            .min_w_0()
-            .items_center()
-            .gap(s(tokens::SPACE_5XL))
-            .overflow_hidden()
-            .child(
-                div()
-                    .id("scan-back")
-                    .debug_selector(|| "scan-back".into())
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(back_label.clone()))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(s(tokens::SPACE_SM))
-                    .h(s(tokens::CONTROL_HEIGHT_SM))
-                    .px(s(tokens::SPACE_3XL))
-                    .rounded(s(tokens::TOOLBAR_BUTTON_RADIUS))
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .text_size(s(tokens::TEXT_SIZE_BODY_SM))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(theme.text)
-                    .map(crate::ui::navigation_cursor)
-                    .keyboard_control(*theme)
-                    .control_states(theme.bar, false)
-                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                        window.prevent_default()
-                    })
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                        viewer.close_scan(window, cx);
-                    }))
-                    .child(
-                        svg()
-                            .path("ph:caret-left")
-                            .size(s(tokens::CONTROL_ICON_SM))
-                            .flex_none()
-                            .text_color(theme.muted),
-                    )
-                    .child(back_label),
-            )
-            .when(!self.scan_narrow(), |el| {
-                el.child(
-                    div()
-                        .min_w_0()
-                        .font_family(crate::ui::display_font(cx))
-                        .text_size(s(tokens::TEXT_SIZE_TITLE_LG))
-                        .font_weight(gpui::FontWeight::NORMAL)
-                        .text_color(theme.text)
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(title_text),
-                )
-            });
-
-        // Center zone: how many pages the new file gets. The foot of the settings starts a cleanup
-        // and tells what it does.
-        let estimate = self.scan_output_estimate(cx);
-        let center_slot = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .justify_center()
-            .children(estimate.map(|estimate| {
-                div()
-                    .id("scan-status")
-                    .debug_selector(|| "scan-status".into())
-                    .message(Voice::Quiet, estimate.clone())
-                    .min_w_0()
-                    .text_size(s(tokens::TEXT_SIZE_KICKER))
-                    .text_color(theme.muted)
-                    .truncate()
-                    .child(estimate)
-            }));
-
-        div()
-            .id("scan-toolbar")
-            .debug_selector(|| "scan-toolbar".to_owned())
-            .role(Role::Toolbar)
-            .aria_label(SharedString::from(
-                strings.text("scanCleanup.workspaceTitle").to_owned(),
-            ))
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_between()
-            .gap(s(tokens::SPACE_7XL))
-            .h(px((crate::viewport::TOOLBAR * scale).round()))
-            .px(s(tokens::SPACE_7XL))
-            .bg(theme.chrome)
-            .border_b_1()
-            .border_color(theme.border)
-            .child(left_zone)
-            .child(center_slot)
-            // Keeps the estimate in the middle.
-            .when(!self.scan_narrow(), |el| el.child(div().flex_1()))
-            .into_any_element()
     }
 
     /// Hand the finished cleanup to one window, even with several views of the source.
@@ -1467,9 +1394,15 @@ impl Viewer {
     }
 
     /// The toolbar, drawn in the window's shared toolbar row.
-    pub(super) fn scan_toolbar_element(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn scan_toolbar_element(
+        &mut self,
+        width: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.scan_maybe_auto_switch_to_cleaned(cx);
         let theme = Theme::new(cx.global::<Settings>().active.dark);
-        self.scan_toolbar(&theme, cx)
+        self.scan_toolbar(width, &theme, window, cx)
     }
 
     pub(super) fn scan_element(
@@ -1482,6 +1415,7 @@ impl Viewer {
         }
         self.shared()?;
         self.scan_refresh_preview(cx);
+        self.scan_maybe_auto_switch_to_cleaned(cx);
         let theme = Theme::new(cx.global::<Settings>().active.dark);
         let (page_list_w, settings_w) = self.scan_effective_panel_widths();
         self.scan.page_list_width = page_list_w;
@@ -1573,7 +1507,6 @@ impl Viewer {
                 .child(settings_sash)
         };
         // A pane too short for the narrow arrangement scrolls as a whole.
-        let foot = self.scan_foot_below(cx).then(|| self.scan_foot(&theme, cx));
         let content = div()
             .id("scan-cleanup")
             .role(Role::Region)
@@ -1596,7 +1529,6 @@ impl Viewer {
                 .min_h_0()
                 .bg(theme.chrome)
                 .child(content)
-                .children(foot)
                 .children(self.scan_menu_layer(cx))
                 .into_any_element(),
         )
@@ -1702,6 +1634,7 @@ mod tests {
         },
         *,
     };
+    use crate::ui::tokens;
     use crate::{
         ocr::{
             chooser::Pages,
@@ -1715,7 +1648,7 @@ mod tests {
         },
         workspace::document::SharedDocument,
     };
-    use gpui::{Modifiers, MouseMoveEvent, MouseUpEvent, point, size};
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point, size};
 
     const PAGE: Area = Area {
         x: 0.0,
@@ -2210,26 +2143,72 @@ mod tests {
             suggested_keep_half: None,
         };
         assert_eq!(
-            scan_rail_row_summary(&options, &own, Some(&record), PageRunState::Idle, &strings),
+            scan_rail_row_summary(
+                &options,
+                &own,
+                Some(&record),
+                PageRunState::Idle,
+                false,
+                &strings
+            ),
             "Spread · B&W"
         );
         assert_eq!(
-            scan_rail_row_summary(&options, &own, None, PageRunState::Detecting, &strings),
+            scan_rail_row_summary(
+                &options,
+                &own,
+                Some(&record),
+                PageRunState::Idle,
+                true,
+                &strings
+            ),
+            "Spread · B&W · Changed"
+        );
+        assert_eq!(
+            scan_rail_row_summary(
+                &options,
+                &own,
+                None,
+                PageRunState::Detecting,
+                false,
+                &strings
+            ),
             "Checking…"
         );
         own.rotation_degrees = 90;
         assert_eq!(
-            scan_rail_row_summary(&options, &own, Some(&record), PageRunState::Idle, &strings),
+            scan_rail_row_summary(
+                &options,
+                &own,
+                Some(&record),
+                PageRunState::Idle,
+                false,
+                &strings
+            ),
             "Spread · B&W · 90°"
         );
         options.preserve_original_quality = true;
         assert_eq!(
-            scan_rail_row_summary(&options, &own, Some(&record), PageRunState::Idle, &strings),
+            scan_rail_row_summary(
+                &options,
+                &own,
+                Some(&record),
+                PageRunState::Idle,
+                false,
+                &strings
+            ),
             "Spread · 90°"
         );
         own.excluded = true;
         assert_eq!(
-            scan_rail_row_summary(&options, &own, Some(&record), PageRunState::Idle, &strings),
+            scan_rail_row_summary(
+                &options,
+                &own,
+                Some(&record),
+                PageRunState::Idle,
+                true,
+                &strings
+            ),
             "Excluded"
         );
     }
@@ -2470,14 +2449,14 @@ mod tests {
                         "{locale} {width}×{height}: preview {preview:?}, settings {settings:?}"
                     );
                 }
-                // The one button stays in sight without scrolling.
-                let foot = cx.debug_bounds("scan-foot").unwrap();
+                // The one button stays in sight in the single top row without scrolling.
+                let toolbar = cx.debug_bounds("scan-toolbar").unwrap();
                 let button = cx.debug_bounds("scan-cleanup").unwrap();
                 assert!(
-                    button.top() >= foot.top()
-                        && button.bottom() <= foot.bottom()
-                        && foot.bottom() <= px(height),
-                    "{locale} {width}×{height}: button {button:?}, foot {foot:?}"
+                    button.top() >= toolbar.top()
+                        && button.bottom() <= toolbar.bottom()
+                        && toolbar.bottom() <= px(height),
+                    "{locale} {width}×{height}: button {button:?}, toolbar {toolbar:?}"
                 );
                 // The Page tab keeps its own cleanup command under Advanced.
                 cx.update(|_, cx| {
@@ -2952,7 +2931,7 @@ mod tests {
                 viewer.scan.rail.needs_review_only = true;
                 viewer.scan.page = 2;
                 viewer.scan.anchor = Some(1);
-                viewer.scan.selected = BTreeSet::from([2]);
+                viewer.scan.selected.replace(BTreeSet::from([2]));
 
                 let (displayed, _) = viewer.scan_rail_displayed(cx);
                 assert_eq!(displayed, vec![2, 4]);
@@ -3235,6 +3214,7 @@ mod tests {
                     layout: Default::default(),
                 });
                 viewer.scan.set_shown_rendered(shown);
+                viewer.scan.preview_view_mode = PreviewViewMode::Cleaned;
                 let stage = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(800.)));
                 let sheet = Bounds::new(point(px(150.), px(25.)), size(px(500.), px(750.)));
                 viewer.scan.preview_ui.stage_bounds = Some(stage);
@@ -3631,27 +3611,30 @@ mod tests {
         cx.simulate_resize(size(px(1280.), px(800.)));
         cx.run_until_parked();
 
-        let pages_hdr = cx
-            .debug_bounds("scan-pages-header")
-            .expect("scan-pages-header bounds");
-        let preview_hdr = cx
-            .debug_bounds("scan-preview-header")
-            .expect("scan-preview-header bounds");
         assert!(
-            (f32::from(pages_hdr.size.height) - tokens::SCAN_HEADER_HEIGHT).abs() < 1.0,
-            "expected pages header height {}, got {}",
-            tokens::SCAN_HEADER_HEIGHT,
-            f32::from(pages_hdr.size.height)
+            cx.debug_bounds("scan-preview-header").is_none(),
+            "second preview header row must be removed"
         );
         assert!(
-            (f32::from(preview_hdr.size.height) - tokens::SCAN_HEADER_HEIGHT).abs() < 1.0,
-            "expected preview header height {}, got {}",
-            tokens::SCAN_HEADER_HEIGHT,
-            f32::from(preview_hdr.size.height)
+            cx.debug_bounds("scan-foot").is_none(),
+            "settings panel footer must be removed"
+        );
+        let toolbar = cx
+            .debug_bounds("scan-toolbar")
+            .expect("scan-toolbar bounds");
+        assert!(
+            (f32::from(toolbar.size.height) - crate::viewport::TOOLBAR).abs() < 1.0,
+            "expected scan-toolbar height {}, got {}",
+            crate::viewport::TOOLBAR,
+            f32::from(toolbar.size.height)
         );
         assert!(
-            (f32::from(pages_hdr.bottom()) - f32::from(preview_hdr.bottom())).abs() < 1.0,
-            "expected header bottom borders to align: pages={pages_hdr:?} preview={preview_hdr:?}"
+            cx.debug_bounds("scan-pages-header").is_some(),
+            "scan-pages-header bounds"
+        );
+        assert!(
+            cx.debug_bounds("scan-stage-controls").is_some(),
+            "floating scan-stage-controls bounds"
         );
 
         let light = Theme::new(false);
@@ -4598,7 +4581,7 @@ mod tests {
                 viewer.pane = size(px(900.), px(900.));
                 viewer.scan.page_list_width = 128.0;
                 viewer.scan.page = 1;
-                viewer.scan.selected = BTreeSet::from([1, 2]);
+                viewer.scan.selected.replace(BTreeSet::from([1, 2]));
                 cx.notify();
             });
             window.draw(cx).clear(cx);
@@ -4989,6 +4972,8 @@ mod tests {
                 viewer.toggle_scan(window, cx);
                 let total = viewer.scan_page_count();
                 assert!(total > 1);
+                // Auto without detection records never guesses.
+                assert_eq!(viewer.scan_exact_output_counts(cx), None);
                 viewer.scan_edit(
                     |options| {
                         options.layout_mode = LayoutMode::ForceTwoPage;
@@ -4998,13 +4983,12 @@ mod tests {
                     cx,
                 );
                 assert_eq!(
-                    viewer.scan_output_estimate(cx).unwrap(),
-                    format!(
-                        "Source pages: {} → output pages: {}",
-                        total - 1,
-                        2 * (total - 1)
-                    )
+                    viewer.scan_exact_output_counts(cx),
+                    Some((total - 1, 2 * (total - 1)))
                 );
+                // Skip blank pages makes output count inexact -> say nothing.
+                viewer.scan_edit(|options| options.skip_blank_pages = true, cx);
+                assert_eq!(viewer.scan_exact_output_counts(cx), None);
             });
         });
         cx.run_until_parked();
@@ -5308,6 +5292,8 @@ mod tests {
         let serial = cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
+                viewer.scan.preview_view_mode = PreviewViewMode::Cleaned;
+                viewer.scan.auto_switch_to_cleaned = false;
                 let shared = viewer.shared().cloned().unwrap();
                 shared.update(cx, |document, _| {
                     let basis = job::Basis {
@@ -5625,7 +5611,7 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
-        let selectors = ["scan-preview-header", "scan-preview-stage"];
+        let selectors = ["scan-toolbar", "scan-preview-stage", "scan-stage-controls"];
         // Page turn (uncached/pending -> settles via cache or error while keeping retained frame).
         let frames_page = crate::ui::kept::assert_stable_across_frames_with_clock(
             cx,
