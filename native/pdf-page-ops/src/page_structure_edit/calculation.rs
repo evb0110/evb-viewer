@@ -52,17 +52,18 @@ pub(super) fn follow_renames(script: &str, renames: &HashMap<String, String>) ->
         if name.contains('\\') {
             return None;
         }
-        let renamed = match renamed_field(name, renames) {
-            Some(renamed) => renamed,
-            None if list => name
-                .split(',')
+        let renamed = if list && name.contains(',') {
+            name.split(',')
                 .map(|name| {
                     let name = name.trim();
                     renamed_field(name, renames).unwrap_or_else(|| name.to_owned())
                 })
                 .collect::<Vec<_>>()
-                .join(","),
-            None => return Some(()),
+                .join(",")
+        } else if let Some(renamed) = renamed_field(name, renames) {
+            renamed
+        } else {
+            return Some(());
         };
         edits.push((literal.clone(), renamed));
         Some(())
@@ -236,6 +237,10 @@ mod tests {
             (
                 r#"function twice(x) { return (x * 2); } event.value = twice(getField("A").value);"#,
                 r#"function twice(x) { return (x * 2); } event.value = twice(getField("A+1").value);"#,
+            ),
+            (
+                r#"AFSimple_Calculate("SUM", "form.x,form.y,A");"#,
+                r#"AFSimple_Calculate("SUM", "form+2.x,form+2.y,A+1");"#,
             ),
             ("event.value = 1;", "event.value = 1;"),
         ] {

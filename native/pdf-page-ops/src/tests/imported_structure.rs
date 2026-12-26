@@ -120,10 +120,24 @@ fn joined_forms_with_the_same_indirect_names_stay_separate_and_calculate() {
 fn a_calculation_that_cannot_follow_its_renamed_fields_keeps_its_value() {
     let first = saved(invoice(["1", "2", "3"], false, SUM));
     let dynamic = r#"var all = 0; for (var i in names) all += getField(names[i]).value;"#;
-    let second = saved(invoice(["10", "20", "30"], false, dynamic));
+    let mut second = invoice(["10", "20", "30"], false, dynamic);
+    let validate = dictionary! {"S" => "JavaScript", "JS" => Object::string_literal("event.rc = true;")};
+    let page = second.get_pages()[&1];
+    let fields = second.get_dictionary(page).unwrap().get(b"Annots").unwrap().as_array().unwrap();
+    let id = fields[2].as_reference().unwrap();
+    let actions = second.get_dictionary_mut(id).unwrap().get_mut(b"AA").unwrap().as_dict_mut().unwrap();
+    actions.set("V", validate);
+    let second = saved(second);
     let merged = page_structure_bytes(PageStructureEdit::Merge, &[&first, &second]).unwrap().data;
     let output = Document::load_mem(&merged).unwrap();
     assert_eq!(calculation_order(&output), owned(&[("Total", SUM), ("A", ""), ("A+1", "")]));
+    let imported = output.get_pages()[&2];
+    let widgets = output.get_dictionary(imported).unwrap().get(b"Annots").unwrap().as_array().unwrap();
+    let total = output.get_dictionary(widgets[2].as_reference().unwrap()).unwrap();
+    assert_eq!(total.get(b"V").unwrap().as_str().unwrap(), b"30");
+    let actions = total.get(b"AA").unwrap().as_dict().unwrap();
+    assert!(!actions.has(b"C"));
+    assert!(actions.has(b"V"));
     // Nothing is renamed, so nothing has to be followed.
     let plain = saved(create_test_document().0);
     let merged = page_structure_bytes(PageStructureEdit::Merge, &[&plain, &second]).unwrap().data;

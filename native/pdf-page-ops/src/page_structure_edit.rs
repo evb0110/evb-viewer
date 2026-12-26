@@ -1422,13 +1422,13 @@ fn follow_calculation(
     let Some(calculation) = calculation_action(source, field) else {
         return Ok(true);
     };
-    if calculation.has(b"Next") {
-        return Ok(false);
-    }
-    let Ok(script) = calculation.get(b"JS") else {
-        return Ok(true);
-    };
-    let script = match deref_local_with_id(source, script) {
+    let script = match calculation
+        .get(b"JS")
+        .ok()
+        .and_then(|js| deref_local_with_id(source, js))
+    {
+        _ if calculation.has(b"Next") => None,
+        _ if !calculation.has(b"JS") => return Ok(true),
         Some((_, script @ Object::String(_, _))) => lopdf::decode_text_string(script).ok(),
         Some((Some(id), Object::Stream(_))) => {
             decode_stream(source_index, id, MAX_CALCULATION_SCRIPT_BYTES)
@@ -1440,16 +1440,10 @@ fn follow_calculation(
         }
         _ => None,
     };
-    let Some(followed) = script.and_then(|script| calculation::follow_renames(&script, renames))
-    else {
-        return Ok(false);
-    };
-    // Other fields may share the action or the dictionary that holds it: this field gets its own.
+    let followed = script.and_then(|script| calculation::follow_renames(&script, renames));
+    // A viewer can invoke /C independently of /CO. Detach a calculation that would
+    // use the wrong fields, without changing other actions or fields sharing /AA.
     let target = &mut clone_context.target;
-    let Some(mut action) = calculation_action(target, copy).cloned() else {
-        return Ok(false);
-    };
-    action.set("JS", lopdf::text_string(&followed));
     let mut actions = target
         .get_dictionary(copy)?
         .get(b"AA")
@@ -1458,9 +1452,22 @@ fn follow_calculation(
         .and_then(|actions| actions.as_dict().ok())
         .cloned()
         .unwrap_or_default();
-    actions.set("C", action);
-    target.get_dictionary_mut(copy)?.set("AA", actions);
-    Ok(true)
+    if let Some(script) = &followed {
+        let Some(mut action) = calculation_action(target, copy).cloned() else {
+            return Ok(false);
+        };
+        action.set("JS", lopdf::text_string(script));
+        actions.set("C", action);
+    } else {
+        actions.remove(b"C");
+    }
+    let field = target.get_dictionary_mut(copy)?;
+    if actions.is_empty() {
+        field.remove(b"AA");
+    } else {
+        field.set("AA", actions);
+    }
+    Ok(followed.is_some())
 }
 
 /// The action that calculates a field, /AA /C.
