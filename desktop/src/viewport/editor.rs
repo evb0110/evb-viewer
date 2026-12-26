@@ -265,8 +265,9 @@ pub(super) struct Editor {
     pub(super) fill_popover: Option<gpui::Entity<crate::ui::Popover>>,
     pub(super) style_entry: Option<super::styles::StyleEntry>,
     pub(super) tool: Option<Tool>,
-    /// The Hand was on when the tool was armed; it comes back when the tool ends.
-    hand_before: bool,
+    /// The Hand was on when the tool was armed; it comes back when the tool ends, or the picture
+    /// placed after it.
+    pub(super) hand_before: bool,
     /// The pen touches counted when the mouse last chose a tool (`Viewer::tool_for`).
     mouse_chose_at: PenTouches,
     /// The mouse or the pen, whichever last moved over the window.
@@ -445,7 +446,7 @@ impl Editor {
         self.notice_warning = persistent_warning;
     }
 
-    /// A freehand stroke is being drawn. The wheel leaves the page still under it; a figure or a text
+    /// A freehand stroke is being drawn. The wheel and a pinch leave the page still under it; a figure or a text
     /// box follows a scroll, so it can reach past the window.
     pub(super) fn inking(&self) -> bool {
         self.stroke.is_some()
@@ -960,7 +961,7 @@ impl Viewer {
 
     /// The tool or Zoom to Area is done: the pointer that was on before comes back, the Hand or
     /// Text selection. With something selected the reader goes on with that, so Text selection
-    /// stays. Whatever takes the presses on the page next calls this first: only one does at a time.
+    /// stays, and a picture being placed keeps it until `clear_picture`. Whatever takes the presses on the page next calls this first: only one does at a time.
     pub(super) fn end_tool(&mut self) {
         self.retire_form_notice();
         self.drag = None;
@@ -968,16 +969,20 @@ impl Viewer {
         if self.editor.busy() {
             return;
         }
+        let hand_before = self.editor.hand_before;
+        let placing = self.editor.image.is_some();
         if self.editor.tool.is_some() {
-            self.hand = self.editor.hand_before && self.editor.selected.is_empty();
+            self.hand = hand_before && self.editor.selected.is_empty() && !placing;
         }
         self.editor.disarm();
+        self.editor.hand_before = hand_before && placing;
     }
 
     /// The reader chose the Hand or Text selection.
     pub(super) fn choose_pointer(&mut self, hand: bool, cx: &mut Context<Self>) {
         self.cancel_capture(cx);
         self.end_tool();
+        self.editor.hand_before = false;
         self.hand = hand;
         if hand && let Some(doc) = &mut self.document {
             doc.text.clear();
@@ -1013,7 +1018,7 @@ impl Viewer {
         } else {
             let hand_before = match self.editor.tool {
                 Some(_) => self.editor.hand_before,
-                None => self.hand,
+                None => self.hand || self.editor.hand_before,
             };
             self.editor.disarm();
             self.hand = false;

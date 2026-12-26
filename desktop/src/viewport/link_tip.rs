@@ -81,7 +81,7 @@ impl Viewer {
         if self.capture.active()
             || self.area_armed
             || self.drag.is_some()
-            || self.editor.tool.is_some()
+            || self.tool_in_hand(cx).is_some()
             || text.dragging()
         {
             return None;

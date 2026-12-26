@@ -1097,6 +1097,11 @@ fn only_one_mode_takes_the_presses_on_a_page(cx: &mut gpui::TestAppContext) {
         assert!(viewer.editor.image.is_some());
     });
     assert_eq!(on(cx), NOTHING);
+    assert_ne!(
+        marked(&view, cx),
+        hand,
+        "a press beside the picture accepts it"
+    );
     view.update_in(cx, |viewer, _, cx| viewer.finish_image(false, cx));
     assert_eq!(marked(&view, cx), hand);
     let _ = fs::remove_dir_all(dir);
@@ -2538,6 +2543,33 @@ fn a_released_pointer_completes_the_drag_once_even_if_mouse_up_was_lost(
         assert!(!edits.can_undo());
         assert!(!edits.dirty());
     });
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// A mouse holds the figure or the text box while the other hand pinches on a trackpad.
+#[gpui::test]
+fn a_pinch_zooms_while_a_figure_or_a_text_box_is_drawn(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("sketch-pinch", cx);
+    for tool in [Tool::Shape(Figure::Rectangle), Tool::Text] {
+        view.update_in(cx, |viewer, _, cx| viewer.arm(tool, cx));
+        cx.run_until_parked();
+        let p = at(&view, cx, 0.15, 0.12);
+        let q = at(&view, cx, 0.3, 0.2);
+        cx.simulate_mouse_down(p, Left, Modifiers::none());
+        cx.simulate_mouse_move(q, Left, Modifiers::none());
+        assert!(cx.read(|cx| view.read(cx).editor.drawing()), "{tool:?}");
+        cx.simulate_event(gpui::PinchEvent {
+            position: q,
+            delta: 0.25,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_ne!(at(&view, cx, 0.15, 0.12), p, "{tool:?}");
+        cx.simulate_keystrokes("escape");
+        cx.simulate_mouse_up(q, Left, Modifiers::none());
+        cx.run_until_parked();
+    }
     let _ = fs::remove_dir_all(dir);
 }
 

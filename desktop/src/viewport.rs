@@ -5339,7 +5339,8 @@ impl Render for Viewer {
             // pointer moves, and trackpad fingers need not move it.
             .capture_pinch(cx.listener(|viewer, event: &PinchEvent, window, cx| {
                 if !viewer.capture.active()
-                    && !viewer.editor.drawing()
+                    && !viewer.editor.inking()
+                    && viewer.editor.eraser.is_none()
                     && !viewer.editor.pen_down()
                     && viewer
                         .page_hitbox
