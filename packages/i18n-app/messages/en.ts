@@ -2407,7 +2407,7 @@ export default {
         installIncomplete:
             'The update stopped halfway, so the app may not open any more. If the disk is full, free up some space. Then open a terminal and run “sudo dpkg --configure -a”. If the app still does not open, install it again from the website.',
         setupIncomplete:
-            'The last update stopped halfway, so parts of the app may be missing. Your documents are safe. Download the setup from the website and run it to repair the app.',
+            'The last update was not finished. Your documents are safe. Download the setup from the website and run it to finish the update.',
         packagesBusy:
             'Another program is installing software right now, but your current version keeps working: try again in a few minutes, or download the version and install it yourself.',
         dependenciesMissing:

@@ -2432,7 +2432,7 @@ export default {
         installIncomplete:
             'La actualización se detuvo a medias, así que puede que la aplicación ya no se abra. Si el disco está lleno, libera espacio. Después abre un terminal y ejecuta «sudo dpkg --configure -a». Si la aplicación sigue sin abrirse, instálala de nuevo desde el sitio web.',
         setupIncomplete:
-            'La última actualización se detuvo a medias, así que pueden faltar partes de la aplicación. Tus documentos están a salvo. Descarga el instalador desde el sitio web y ejecútalo para reparar la aplicación.',
+            'La última actualización no se completó. Tus documentos están a salvo. Descarga el instalador desde el sitio web y ejecútalo para completar la actualización.',
         packagesBusy:
             'Otro programa está instalando software en este momento, pero tu versión actual sigue funcionando: inténtalo de nuevo en unos minutos o descarga la versión e instálala manualmente.',
         dependenciesMissing:

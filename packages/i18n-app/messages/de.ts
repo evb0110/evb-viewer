@@ -2462,7 +2462,7 @@ export default {
         installIncomplete:
             'Das Update ist auf halbem Weg stehen geblieben, daher lässt sich die App vielleicht nicht mehr öffnen. Wenn die Festplatte voll ist, schaffen Sie Platz. Öffnen Sie dann ein Terminal und führen Sie „sudo dpkg --configure -a“ aus. Lässt sich die App immer noch nicht öffnen, installieren Sie sie erneut von der Website.',
         setupIncomplete:
-            'Das letzte Update ist auf halbem Weg stehen geblieben, daher fehlen vielleicht Teile der App. Ihre Dokumente sind sicher. Laden Sie das Setup von der Website herunter und führen Sie es aus, um die App zu reparieren.',
+            'Das letzte Update wurde nicht abgeschlossen. Ihre Dokumente sind sicher. Laden Sie das Setup von der Website herunter und führen Sie es aus, um das Update abzuschließen.',
         packagesBusy:
             'Ein anderes Programm installiert gerade Software, Ihre aktuelle Version funktioniert aber weiter: Versuchen Sie es in einigen Minuten erneut oder laden Sie die Version herunter und installieren Sie sie selbst.',
         dependenciesMissing:
