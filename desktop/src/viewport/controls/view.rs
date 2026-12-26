@@ -889,22 +889,45 @@ impl Viewer {
                 - right
                 - task_chrome
                 - 2. * section_gap;
-            let style = gpui::TextStyle {
-                font_family: crate::ui::FONT.into(),
-                font_weight: gpui::FontWeight::MEDIUM,
-                ..Default::default()
+            let language = cx.global::<Settings>().active.strings.language;
+            let scale_bits = scale.to_bits();
+            let scale_factor_bits = window.scale_factor().to_bits();
+            let widths = match self.controls.task_label_widths.get() {
+                Some(cached)
+                    if cached.language == language
+                        && cached.scale_bits == scale_bits
+                        && cached.scale_factor_bits == scale_factor_bits =>
+                {
+                    cached.widths
+                }
+                _ => {
+                    let style = gpui::TextStyle {
+                        font_family: crate::ui::FONT.into(),
+                        font_weight: gpui::FontWeight::MEDIUM,
+                        ..Default::default()
+                    };
+                    let measured = ["mobile.annotate", "toolbar.scanAndOcr"].map(|key| {
+                        let label = text(cx, key);
+                        let run = style.to_run(label.len());
+                        f32::from(
+                            window
+                                .text_system()
+                                .shape_line(label.into(), px(13. * scale), &[run], None)
+                                .width
+                                .ceil(),
+                        )
+                    });
+                    self.controls
+                        .task_label_widths
+                        .set(Some(super::TaskLabelWidths {
+                            language,
+                            scale_bits,
+                            scale_factor_bits,
+                            widths: measured,
+                        }));
+                    measured
+                }
             };
-            let widths = ["mobile.annotate", "toolbar.scanAndOcr"].map(|key| {
-                let label = text(cx, key);
-                let run = style.to_run(label.len());
-                f32::from(
-                    window
-                        .text_system()
-                        .shape_line(label.into(), px(13. * scale), &[run], None)
-                        .width
-                        .ceil(),
-                )
-            });
             if widths.iter().sum::<f32>() <= available {
                 Some(TaskTriggers::Labels)
             } else {

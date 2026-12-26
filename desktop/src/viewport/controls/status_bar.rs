@@ -65,7 +65,7 @@ pub(crate) fn format_bytes(bytes: u64, strings: &Strings) -> String {
     strings.format_bytes(bytes)
 }
 
-fn revision_file_bytes(revision: &str) -> Option<u64> {
+pub(in crate::viewport) fn revision_file_bytes(revision: &str) -> Option<u64> {
     revision.split('-').next()?.parse::<u64>().ok()
 }
 
@@ -88,7 +88,7 @@ pub(crate) fn status_folder_label(can_show_in_folder: bool, strings: &Strings) -
     }
 }
 
-fn status_save_action(failure: Option<SaveKind>) -> Action {
+pub(in crate::viewport) fn status_save_action(failure: Option<SaveKind>) -> Action {
     match failure {
         Some(SaveKind::SaveAs) => Action::Reader(Command::SaveAs),
         Some(SaveKind::Repair) => Action::RepairAndSave,

@@ -1262,6 +1262,7 @@ impl Viewer {
             self.rested = false;
         }
         freed = freed.saturating_add(self.scan.clear_caches());
+        self.controls.clear_caches();
         cx.notify();
         freed
     }
@@ -3328,7 +3329,13 @@ impl Viewer {
             return Frame::default();
         }
         self.sync_whiteboard_flow(cx);
+        let page_before = self.page;
         let geometry = self.fit(viewport, scale_factor, cx);
+        if self.page != page_before
+            && (self.tab.sidebar.as_ref().is_some_and(|s| s.open) || self.review_open())
+        {
+            cx.notify();
+        }
         let now = cx.background_executor().now();
         let moving = self.wheel.motion(now).moving;
         let driven = self.dragging_pages() || moving;
@@ -5307,6 +5314,9 @@ impl Render for Viewer {
         // Note windows and style groups contribute only the current frame's controls.
         self.edit_buttons.clear();
         self.style_buttons.clear();
+        // Keep `self.page` (and geometry on resize/Undo) current before sidebar/review elements
+        // prepaint, including in inactive split panes and fullscreen where SharedToolbar does not run.
+        self.fit_before_toolbar(window, cx);
         let (sidebar_docked, sidebar_overlay) = self.sidebar_elements(window, cx);
         let review_stacked = self.review_stacked(cx);
         let review = self.review_element(window, cx);
