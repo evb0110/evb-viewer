@@ -30,7 +30,13 @@ use x11rb::{
 };
 
 use std::{
-    cell::RefCell, ffi::c_void, fmt::Display, num::NonZeroU32, ptr::NonNull, rc::Rc, sync::Arc,
+    cell::{Cell, RefCell},
+    ffi::c_void,
+    fmt::Display,
+    num::NonZeroU32,
+    ptr::NonNull,
+    rc::Rc,
+    sync::Arc,
 };
 
 use super::{
@@ -356,10 +362,45 @@ impl X11WindowState {
     }
 }
 
+/// Demand-driven frame tracking for X11 windows, mirroring macOS's
+/// `DisplayLinkFrames`. The periodic calloop refresh timer parks after any tick
+/// in which GPUI neither presented nor requested another frame, so an idle X11
+/// window wakes at 0 Hz instead of polling at the monitor's refresh rate.
+#[derive(Default)]
+pub(crate) struct FrameDemand {
+    woken: Cell<bool>,
+    presented: Cell<bool>,
+}
+
+impl FrameDemand {
+    pub(crate) fn wake(&self) {
+        self.woken.set(true);
+    }
+
+    pub(crate) fn did_present(&self) {
+        self.presented.set(true);
+    }
+
+    pub(crate) fn begin_frame(&self) {
+        self.woken.set(false);
+        self.presented.set(false);
+    }
+
+    pub(crate) fn should_park_after_frame(&self) -> bool {
+        !self.presented.get() && !self.woken.get()
+    }
+
+    pub(crate) fn has_pending_wake(&self) -> bool {
+        self.woken.get()
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct X11WindowStatePtr {
     pub state: Rc<RefCell<X11WindowState>>,
     pub(crate) callbacks: Rc<RefCell<Callbacks>>,
+    client: X11ClientStatePtr,
+    demand: Rc<FrameDemand>,
     xcb: Rc<XCBConnection>,
     pub(crate) x_window: xproto::Window,
 }
@@ -1053,7 +1094,7 @@ impl X11Window {
         let ptr = X11WindowStatePtr {
             state: Rc::new(RefCell::new(X11WindowState::new(
                 handle,
-                client,
+                client.clone(),
                 executor,
                 gpu_context,
                 compositor_gpu,
@@ -1070,6 +1111,8 @@ impl X11Window {
                 is_bgr,
             )?)),
             callbacks: Rc::new(RefCell::new(Callbacks::default())),
+            client,
+            demand: Rc::new(FrameDemand::default()),
             xcb: xcb.clone(),
             x_window,
         };
@@ -1326,6 +1369,26 @@ impl X11WindowStatePtr {
         if let Some(fun) = callbacks.close.take() {
             fun()
         }
+    }
+
+    pub(crate) fn schedule_frame(&self) {
+        self.demand.wake();
+        self.client.wake_refresh_loop(self.x_window);
+    }
+
+    pub(crate) fn begin_frame(&self) {
+        self.demand.begin_frame();
+    }
+
+    pub(crate) fn should_park_after_frame(&self) -> bool {
+        if !self.demand.should_park_after_frame() {
+            return false;
+        }
+        !self.state.borrow().force_render_after_recovery
+    }
+
+    pub(crate) fn has_pending_wake(&self) -> bool {
+        self.demand.has_pending_wake()
     }
 
     pub fn refresh(&self, mut request_frame_options: RequestFrameOptions) {
@@ -1930,6 +1993,13 @@ impl PlatformWindow for X11Window {
         self.0.state.borrow().fullscreen
     }
 
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        let window = self.0.clone();
+        Some(Rc::new(move || {
+            window.schedule_frame();
+        }))
+    }
+
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
         self.0.callbacks.borrow_mut().request_frame = Some(callback);
     }
@@ -2005,14 +2075,21 @@ impl PlatformWindow for X11Window {
             }
 
             inner.force_render_after_recovery = true;
+            self.0.demand.wake();
             return;
         }
 
         renderer.draw(scene);
+        self.0.demand.did_present();
 
         if renderer.needs_redraw() {
             inner.force_render_after_recovery = true;
+            self.0.demand.wake();
         }
+    }
+
+    fn schedule_frame(&self) {
+        self.0.schedule_frame();
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
@@ -2421,5 +2498,31 @@ mod tests {
         assert_eq!(pick_visual(&set(Some(visual(2)), None), true).id, 2);
         assert_eq!(pick_visual(&set(None, Some(visual(3))), false).id, 3);
         assert_eq!(pick_visual(&set(None, None), true).id, 1);
+    }
+
+    #[test]
+    fn frame_demand_parks_only_when_gpui_neither_presents_nor_requests_again() {
+        let demand = FrameDemand::default();
+
+        demand.begin_frame();
+        demand.did_present();
+        assert!(
+            !demand.should_park_after_frame(),
+            "a frame that presented keeps the refresh timer alive for a follow-up tick"
+        );
+
+        demand.begin_frame();
+        demand.wake();
+        assert!(
+            !demand.should_park_after_frame(),
+            "a frame wake during the tick keeps the refresh timer alive"
+        );
+
+        demand.wake();
+        demand.begin_frame();
+        assert!(
+            demand.should_park_after_frame(),
+            "an idle tick with no presentation and no new wake parks the timer"
+        );
     }
 }
