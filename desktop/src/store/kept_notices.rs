@@ -11,14 +11,18 @@
 //! over it, and the list does not say which. The record stays then, and the copy is told as an earlier
 //! version until it is dismissed here. So a copy dismissed in the old app can be told here once more.
 //!
+//! A Save writes a copy down before the file gets that name (`expect`), so the reader hears of it also when the
+//! app ends in between. The list only tells: nothing here moves a file. While the copy is not there, the
+//! version can still be under its hidden name, and the notice says so.
+//!
 //! A key of an earlier build of this app is in lower case on macOS and Windows. It is found too, and the
 //! copy's name says which of two PDFs that differ only in case it is about. Where that does not help, both
 //! show the copy, until it is dismissed at one of them, and say that it can be of the other.
-use super::fsio;
+use super::{drill, fsio, lease, publication, reach};
 use crate::shell::catalog::Strings;
 use serde_json::{Map, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs, io,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -496,37 +500,120 @@ fn tell(notices: &mut Notices, wanted: &Wanted, mut told: Vec<Copy>) {
     }
 }
 
-/// What `note` wrote.
-pub struct Noted(Option<String>);
+/// The list of this process, and each copy on it that was written down before its move, with its key.
+struct Expected {
+    profile: PathBuf,
+    keys: HashMap<PathBuf, String>,
+}
 
-/// Writes a copy a save kept down at once, as `path` is spelled, and asks no drive. `remember` puts it in its
-/// right place.
+#[cfg(not(test))]
+static EXPECTED: Mutex<Option<Expected>> = Mutex::new(None);
+
+#[cfg(not(test))]
+fn expected<T>(work: impl FnOnce(&mut Option<Expected>) -> T) -> T {
+    work(&mut EXPECTED.lock().unwrap_or_else(|poison| poison.into_inner()))
+}
+
+// Many tests stand for as many apps, each on its own thread.
+#[cfg(test)]
+thread_local! {
+    static EXPECTED: std::cell::RefCell<Option<Expected>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn expected<T>(work: impl FnOnce(&mut Option<Expected>) -> T) -> T {
+    EXPECTED.with_borrow_mut(work)
+}
+
+/// Every copy that a Save keeps from now on gets on the list of `profile` before its file moves.
+pub(crate) fn begin(profile: &Path) {
+    let begun = Expected {
+        profile: profile.to_owned(),
+        keys: HashMap::new(),
+    };
+    expected(|expected| *expected = Some(begun));
+}
+
+/// Writes down that a version of `original` is about to get the name `kept`. The Save goes on where that
+/// fails: then the window writes it down afterwards.
+pub(super) fn expect(original: &Path, kept: &Path, cause: KeptCause) {
+    let profile = expected(|expected| expected.as_ref().map(|it| it.profile.clone()));
+    let Some(profile) = profile.filter(|_| reach::still_wanted().is_ok()) else {
+        return;
+    };
+    let written = write(
+        &profile,
+        &KeptOriginal::new(original, kept.to_owned(), cause),
+    );
+    expected(|expected| {
+        let Some(expected) = expected else { return };
+        match written {
+            Ok(key) => {
+                expected.keys.insert(kept.to_owned(), key);
+            }
+            Err(error) => {
+                expected.keys.remove(kept);
+                log::warn!("a kept version is not written down before its move: {error}");
+            }
+        }
+    });
+}
+
+/// Another file took the name `kept` first.
+pub(super) fn take_back(kept: &Path) {
+    let found = expected(|expected| {
+        let expected = expected.as_mut()?;
+        let key = expected.keys.remove(kept)?;
+        Some((expected.profile.clone(), key))
+    });
+    if let Some((profile, key)) = found
+        && let Err(error) = change(&profile, |notices| {
+            notices.remove(&key);
+        })
+    {
+        log::warn!("the list of kept versions names a file that is none: {error}");
+    }
+}
+
+/// The key of a copy on the list.
+pub struct Noted(String);
+
+/// Makes sure that a copy a save kept is on the list, as `path` is spelled, and asks no drive. `remember_noted`
+/// puts it in its right place. One that `expect` wrote down is not written again: the reader can have dismissed
+/// it since.
 pub fn note(profile: &Path, notice: &KeptOriginal) -> io::Result<Noted> {
+    let known = expected(|expected| {
+        let expected = expected.as_ref().filter(|it| it.profile == profile)?;
+        expected.keys.get(&notice.kept).cloned()
+    });
+    known.map_or_else(|| write(profile, notice), Ok).map(Noted)
+}
+
+/// Answers the key once it is on the disk for good.
+fn write(profile: &Path, notice: &KeptOriginal) -> io::Result<String> {
     let absolute = std::path::absolute(&notice.original);
     let absolute = absolute.unwrap_or_else(|_| notice.original.clone());
     let kept = notice.kept.to_string_lossy().into_owned();
     let name = CAUSES.iter().find(|(_, cause)| *cause == notice.cause);
     let name = name.map_or(CAUSES[0].0, |(name, _)| name);
     let key = key_of(&plain(&absolute.to_string_lossy()), name, &kept);
-    let mut is_new = false;
     let _held = WRITE_LOCK
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     let file = path(profile);
     let mut notices = read_to_change(&file)?;
-    notices.entry(key.clone()).or_insert_with(|| {
-        is_new = true;
-        kept
-    });
-    if is_new {
+    if notices.insert(key.clone(), kept).is_none() {
         write_map(&file, &notices)?;
     }
-    Ok(Noted(is_new.then_some(key)))
+    drill::point("kept-synced")?;
+    // The replacement of the list, also one that an earlier try made.
+    fsio::sync_dir(profile)?;
+    Ok(key)
 }
 
 /// Remembers a copy a save kept, beside those remembered before and instead of what `note` wrote of it.
 pub fn remember_noted(profile: &Path, notice: &KeptOriginal, noted: &Noted) -> io::Result<()> {
-    remember_instead(profile, notice, noted.0.as_deref())
+    remember_instead(profile, notice, Some(&noted.0))
 }
 
 /// Remembers a copy a save kept, beside those remembered before.
@@ -634,35 +721,72 @@ pub(super) fn merge(
     })
 }
 
-/// Returns the kept copies recorded for `original` that still exist on disk.
+/// The copies of `original` on the list. For one that is not there the notice names the hidden file, if that
+/// is. With neither, the copy is gone: moved or deleted, or it never came to be. It leaves the list then, so
+/// that another file of that name is not told as one. A copy that cannot be asked for stays and is not told now.
 pub fn find(profile: &Path, original: &Path) -> Vec<KeptOriginal> {
     let Ok(notices) = read_map(&path(profile)) else {
         return Vec::new();
     };
     let wanted = Wanted::new(original);
-    copies(&notices)
-        .into_iter()
-        .filter_map(|copy| {
-            let cause = match (wanted.claim(&copy.pdf, &copy.kept), copy.held) {
-                (Claim::No, _) => return None,
-                (Claim::Unclear, _) => KeptCause::Unclear,
-                (Claim::Sure, Held::Left) => KeptCause::Earlier,
-                (Claim::Sure, Held::Plain | Held::Own) => copy.cause,
-            };
-            Some(KeptOriginal::new(original, copy.kept.into(), cause))
-        })
-        .filter(|notice| fs::metadata(&notice.kept).is_ok())
-        .collect()
+    let listed = copies(&notices).into_iter().filter_map(|copy| {
+        let cause = match (wanted.claim(&copy.pdf, &copy.kept), copy.held) {
+            (Claim::No, _) => return None,
+            (Claim::Unclear, _) => KeptCause::Unclear,
+            (Claim::Sure, Held::Left) => KeptCause::Earlier,
+            (Claim::Sure, Held::Plain | Held::Own) => copy.cause,
+        };
+        Some(KeptOriginal::new(original, copy.kept.into(), cause))
+    });
+    let (mut found, mut missing) = (Vec::new(), Vec::new());
+    for notice in listed {
+        match fs::metadata(&notice.kept) {
+            Ok(_) => found.push(notice),
+            Err(error) if fsio::is_missing(&error) => missing.push(notice),
+            Err(_) => {}
+        }
+    }
+    // While the PDF is not there either, its folder can be away. And a Save that works on it now moves both.
+    if missing.is_empty() || fs::metadata(original).is_err() {
+        return found;
+    }
+    let Ok(_lock) = lease::lock_destination(original) else {
+        return found;
+    };
+    missing.retain(|notice| fs::metadata(&notice.kept).is_err_and(|it| fsio::is_missing(&it)));
+    let hidden = publication::displaced_path(original);
+    match fsio::entry(&hidden) {
+        Ok(meta) if meta.is_file() => {
+            let notice = missing.pop();
+            found.extend(notice.map(|notice| KeptOriginal::new(original, hidden, notice.cause)));
+        }
+        Err(error) if fsio::is_missing(&error) => {
+            if let Err(error) = change(profile, |notices| drop_all(notices, &wanted, &missing)) {
+                log::warn!("a kept version that is gone stays on the list: {error}");
+            }
+        }
+        _ => {}
+    }
+    found
 }
 
-/// Forgets one kept copy once the user dismisses its notice.
+fn drop_all(notices: &mut Notices, wanted: &Wanted, gone: &[KeptOriginal]) {
+    notices.retain(|key, kept| {
+        !gone.iter().any(|gone| gone.kept == Path::new(kept))
+            || wanted.claim(parts(key, kept).0, kept) != Claim::Sure
+    });
+}
+
+/// Forgets one kept copy once the user dismisses its notice. With one that is still hidden goes every copy
+/// that is not there.
 pub fn forget(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
     let wanted = Wanted::new(&notice.original);
     let kept = notice.kept.to_string_lossy();
+    let is_hidden = notice.kept == publication::displaced_path(&notice.original);
     change(profile, |notices| {
         wanted.settle(notices, &kept);
         let mut told = wanted.copies(notices);
-        told.retain(|copy| copy.kept != kept);
+        told.retain(|copy| copy.kept != kept && !(is_hidden && fs::metadata(&copy.kept).is_err()));
         tell(notices, &wanted, told);
     })
 }
@@ -701,14 +825,24 @@ mod tests {
         remember(&profile, &notice).unwrap();
         assert_eq!(find(&profile, &original), std::slice::from_ref(&notice));
 
-        // Deleting the kept file hides the notice.
-        fs::remove_file(&kept).unwrap();
+        // While nobody can tell where the kept file is, the notice waits.
+        let away = dir.join("away");
+        for name in [&original, &kept] {
+            fs::rename(name, name.with_extension("away")).unwrap();
+        }
         assert!(find(&profile, &original).is_empty());
-
-        // Recreating the kept file brings it back until explicitly dismissed.
-        fs::write(&kept, b"%PDF-1.4 old\n").unwrap();
+        for name in [&original, &kept] {
+            fs::rename(name.with_extension("away"), name).unwrap();
+        }
         assert_eq!(find(&profile, &original), std::slice::from_ref(&notice));
 
+        // Without the kept file it goes, and another file of that name is not told as one.
+        fs::rename(&kept, &away).unwrap();
+        assert!(find(&profile, &original).is_empty());
+        fs::rename(&away, &kept).unwrap();
+        assert!(find(&profile, &original).is_empty());
+
+        remember(&profile, &notice).unwrap();
         forget(&profile, &notice).unwrap();
         assert!(find(&profile, &original).is_empty());
         fs::remove_dir_all(&dir).unwrap();

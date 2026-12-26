@@ -1028,7 +1028,12 @@ fn every_kept_copy_is_known_under_its_new_name() {
     write(&theirs.join(BOARD), b"%PDF-1.7 drawn by hand");
     for (copy, cause) in copies {
         write(&theirs.join(copy), copy.as_bytes());
-        kept_notices::remember(&pair.next, &notice(&theirs, copy, cause)).unwrap();
+        let notice = notice(&theirs, copy, cause);
+        // The first as a Save leaves it that was cut right after.
+        match cause {
+            KeptCause::FailedSave => drop(kept_notices::note(&pair.next, &notice).unwrap()),
+            _ => kept_notices::remember(&pair.next, &notice).unwrap(),
+        }
     }
     let ours = boards(&pair.profile);
     write(&ours.join(BOARD), b"%PDF-1.7 drawn by hand");

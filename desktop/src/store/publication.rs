@@ -7,6 +7,7 @@
 //! when it holds the bytes the document knows (`Original`). Size, time and file id can survive a change,
 //! so other bytes stay beside the file as "(original)".
 
+use super::kept_notices::{self, KeptCause};
 use super::lease;
 use super::manifest::PendingPublish;
 use super::replace::{self, PathState, Target};
@@ -373,7 +374,12 @@ fn name_within(limit: usize, file_name: &str, suffix: &str) -> io::Result<String
 /// `keepOriginalBeside`: moves `source` to "<stem> (original)<ext>", then "(original 2)" and on, never over
 /// another file. A taken name that already is this file (a move a crash cut short) is used. Where the volume
 /// takes no name that long, the stem gives way: a name as long as that of `target` is one it takes.
-pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf> {
+/// With a `cause` the list of kept originals has the name before the file does.
+pub fn keep_original_beside(
+    source: &Path,
+    target: &Path,
+    cause: Option<KeptCause>,
+) -> io::Result<PathBuf> {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
     let mut limit = MAX_PATH_COMPONENT_BYTES;
     for copy in 1u32.. {
@@ -392,10 +398,21 @@ pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf>
         let taken = found.is_ok();
         // One that is not proved to be this file, also because it cannot be read, is another file.
         if !taken || fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
+            if let Some(cause) = cause {
+                kept_notices::expect(target, &kept, cause);
+                drill::point("kept-listed")?;
+            }
             if taken {
                 fsio::remove_on_drive(source)?;
             } else {
-                fsio::move_to_missing(source, &kept, false)?;
+                let moved = fsio::move_to_missing(source, &kept, false);
+                if moved
+                    .as_ref()
+                    .is_err_and(|error| error.kind() == io::ErrorKind::AlreadyExists)
+                {
+                    kept_notices::take_back(&kept);
+                }
+                moved?;
             }
             return Ok(kept);
         }
@@ -417,6 +434,12 @@ fn settle_displaced(
     staging: Option<&Path>,
 ) -> io::Result<Option<PathBuf>> {
     let displaced = displaced_path(destination);
+    // Without a Save that has just installed its bytes, it is one that failed or never finished.
+    let cause = match installed {
+        Some(_) => KeptCause::OtherProgram,
+        None => KeptCause::FailedSave,
+    };
+    let keep_beside = || keep_original_beside(&displaced, destination, Some(cause)).map(Some);
     let Some(found) = witness::path_fact(&displaced)? else {
         return Ok(None);
     };
@@ -433,7 +456,7 @@ fn settle_displaced(
                 return Ok(None);
             }
             // Another file appeared at the destination meanwhile: never overwrite it.
-            Err(_) => return keep_original_beside(&displaced, destination).map(Some),
+            Err(_) => return keep_beside(),
         }
     }
     // In doubt it is another file: its bytes decide below, or it is kept.
@@ -465,7 +488,7 @@ fn settle_displaced(
         fsio::sync_parent(destination);
         return Ok(None);
     }
-    keep_original_beside(&displaced, destination).map(Some)
+    keep_beside()
 }
 
 /// Puts back or keeps beside the destination what a Save that failed or never finished moved aside.
@@ -532,7 +555,11 @@ pub fn settle(
             if is_same {
                 staging_removed = fsio::remove_on_drive(temp);
             } else if fsio::entry(temp).is_ok() {
-                kept_originals.push(keep_original_beside(temp, destination)?);
+                kept_originals.push(keep_original_beside(
+                    temp,
+                    destination,
+                    Some(KeptCause::FailedSave),
+                )?);
             }
         } else if ours {
             // Its content decides where that is known: it can have changed with its size and time as they were.
@@ -563,7 +590,11 @@ pub fn settle(
                         fsio::remove_on_drive(temp)?;
                     }
                     Err(_) => {
-                        kept_originals.push(keep_original_beside(temp, destination)?);
+                        kept_originals.push(keep_original_beside(
+                            temp,
+                            destination,
+                            Some(KeptCause::FailedSave),
+                        )?);
                     }
                 }
             }
@@ -658,7 +689,11 @@ pub fn publish(
         && replace::inspect(&displaced) == PathState::File
     {
         // The reader chose a free name: an old version put back there would refuse this Save.
-        kept_originals.push(keep_original_beside(&displaced, destination)?);
+        kept_originals.push(keep_original_beside(
+            &displaced,
+            destination,
+            Some(KeptCause::FailedSave),
+        )?);
     }
     kept_originals.extend(keep_displaced(destination)?);
     fsio::assert_no_symlink(destination)?;
