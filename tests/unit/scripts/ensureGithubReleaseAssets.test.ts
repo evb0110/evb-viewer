@@ -7,16 +7,74 @@ import { assertImmutableAsset, ensureGithubReleaseAssets, UPLOAD_CONCURRENCY } f
 
 const directories: string[] = [];
 
-afterEach(async () =>
-    Promise.all(
-        directories.splice(0).map((directory) =>
-            rm(directory, {
-                force: true,
-                recursive: true,
-            }),
-        ),
-    ),
-);
+afterEach(async () => {
+    vi.restoreAllMocks();
+    await Promise.all(directories.splice(0).map((directory) => rm(directory, { force: true, recursive: true })));
+});
+
+const digest = (content: string) => `sha256:${createHash('sha256').update(content).digest('hex')}`;
+
+/** A release on GitHub that takes uploads and lists what it has. */
+async function githubRelease(local: Record<string, string>, remote: Record<string, string>) {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const directory = await mkdtemp(join(tmpdir(), 'evb-gh-assets-set-'));
+    directories.push(directory);
+    await Promise.all(Object.entries(local).map(([name, content]) => writeFile(join(directory, name), content)));
+    const assets = new Map(Object.entries(remote).map(([name, content]) => [name, { name, digest: digest(content), state: 'uploaded' }]));
+    const uploads: string[] = [];
+    const runAsync = async (args: string[]) => {
+        if (args[1] === 'view') {
+            return JSON.stringify({ assets: [...assets.values()] });
+        }
+        const file = args[3] ?? '';
+        uploads.push(basename(file));
+        assets.set(basename(file), { name: basename(file), digest: digest(await readFile(file, 'utf8')), state: 'uploaded' });
+        return '';
+    };
+    const options = {
+        assetPaths: Object.keys(local).map((name) => join(directory, name)),
+        repo: 'owner/repo',
+        runAsync,
+        tag: 'v0.2.0',
+        uploadRetryDelayMs: 0,
+    };
+    return { assets, options, uploads };
+}
+
+describe('the draft holds exactly the files of this run', () => {
+    const local = { 'app.exe': 'new app', SHA256SUMS: 'sums' };
+
+    it('refuses a reused draft with a file of an earlier try, and uploads nothing', async () => {
+        const { options, uploads } = await githubRelease(local, { SHA256SUMS: 'sums', 'app-ia32.exe': 'old app' });
+        await expect(ensureGithubReleaseAssets(options)).rejects.toThrow('files that are not part of this release: app-ia32.exe');
+        expect(uploads).toEqual([]);
+    });
+
+    it('completes a draft whose upload was cut off', async () => {
+        const { options, uploads } = await githubRelease(local, { SHA256SUMS: 'sums' });
+        await ensureGithubReleaseAssets(options);
+        expect(uploads).toEqual(['app.exe']);
+    });
+
+    it('checks the draft again right before the promotion without changing it', async () => {
+        const { assets, options, uploads } = await githubRelease(local, local);
+        await ensureGithubReleaseAssets({ ...options, verifyOnly: true });
+
+        assets.set('notes.txt', { name: 'notes.txt', digest: digest('late'), state: 'uploaded' });
+        await expect(ensureGithubReleaseAssets({ ...options, verifyOnly: true })).rejects.toThrow('notes.txt');
+
+        assets.delete('notes.txt');
+        assets.set('app.exe', { name: 'app.exe', digest: digest('other bytes'), state: 'uploaded' });
+        await expect(ensureGithubReleaseAssets({ ...options, verifyOnly: true })).rejects.toThrow('mismatch for app.exe');
+
+        assets.set('app.exe', { name: 'app.exe', digest: digest('new app'), state: 'starter' });
+        await expect(ensureGithubReleaseAssets({ ...options, verifyOnly: true })).rejects.toThrow('not completely uploaded: app.exe');
+
+        assets.delete('app.exe');
+        await expect(ensureGithubReleaseAssets({ ...options, verifyOnly: true })).rejects.toThrow('is missing app.exe');
+        expect(uploads).toEqual([]);
+    });
+});
 
 describe('immutable GitHub release assets', () => {
     it('rejects a same-name replacement with different bytes', async () => {

@@ -20,17 +20,17 @@ export const nativeMatrix = {
     'linux-arm64': { platform: 'linux', arch: 'arm64' },
 } as const satisfies Readonly<Record<string, INativeTarget>>;
 
-// Windows 10 version 1803, the first the app runs on. The Electron updater
-// compares it with os.release(), so an older Windows is never offered an app
-// it cannot start. desktop/scripts/windows/stable.nsh checks it again.
-export const windowsFloor = '10.0.17134';
+export type TNativePlatforms = 'mac' | 'all';
 
-export function nativeInstallerNames({ platform, arch }: INativeTarget, version: string) {
-    // Next only has dated versions. A plain one is EVB Viewer itself, whose
-    // names installed Electron versions look for.
+export function nativeTargets(platforms: TNativePlatforms) {
+    return platforms === 'mac' ? { 'mac-arm64': nativeMatrix['mac-arm64'] } : nativeMatrix;
+}
+
+export function nativeInstallerNames({ platform, arch }: INativeTarget, version: string, identity?: INativeBuild['identity']) {
     const stable = isReleaseTagForChannel('v' + version, 'stable');
-    const base = (stable ? 'EVB-Viewer-' : 'EVB-Viewer-Next-') + version + '-';
-    const feed = stable ? 'latest-' : 'next-';
+    const nightly = identity === 'native-nightly';
+    const base = (stable || nightly ? 'EVB-Viewer-' : 'EVB-Viewer-Next-') + version + '-';
+    const feed = stable ? 'latest-' : nightly ? 'native-nightly-' : 'next-';
     if (platform === 'linux') {
         return { primary: base + (arch === 'x64' ? 'amd64' : arch) + '.deb', other: [] };
     }
@@ -44,7 +44,7 @@ export function nativeInstallerNames({ platform, arch }: INativeTarget, version:
 }
 
 export interface INativeBuild {
-    readonly identity: 'nightly' | 'rehearsal' | 'stable';
+    readonly identity: 'native-nightly' | 'nightly' | 'rehearsal' | 'stable';
     readonly version: string;
     readonly commit: string;
 }
@@ -62,7 +62,7 @@ async function binding(target: INativeTarget, build: INativeBuild, directory: st
     if (!leg) {
         throw new Error('Unexpected native release target');
     }
-    const { primary, other } = nativeInstallerNames(target, build.version);
+    const { primary, other } = nativeInstallerNames(target, build.version, build.identity);
     const assets = [];
     for (const name of [primary, ...other]) {
         const file = join(directory, name);
@@ -104,12 +104,13 @@ export async function verifyNativeMatrix(
     version: string,
     assets: string,
     receipts: string,
-    identity: 'nightly' | 'stable' = 'nightly',
+    identity: Exclude<INativeBuild['identity'], 'rehearsal'> = 'nightly',
+    platforms: TNativePlatforms = 'all',
 ) {
     const installers = new Set<string>();
     const verified = [];
     const bindings = new Set<string>();
-    for (const target of Object.values(nativeMatrix)) {
+    for (const target of Object.values(nativeTargets(platforms))) {
         const leg = await verifyNativeLeg(target, { identity, commit, version }, assets, receipts);
         bindings.add(leg.name);
         verified.push(...leg.assets);

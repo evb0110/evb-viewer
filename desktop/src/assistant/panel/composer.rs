@@ -1,8 +1,12 @@
 //! Composer input, preset chips, pasted image attachments + lightbox, and
 //! send/stop dispatch matching Stable's `AssistantComposer.vue` and
 //! `AgentAssistantPanel.vue`.
-use super::{Pasted, SendMessage, Target, focus_composer, key_of, picker, selected_instance, text};
+use super::{
+    Pasted, SendMessage, Target, focus_composer, key_of, picker, selected_instance, sign_in_needed,
+    text,
+};
 use crate::{
+    application::update,
     assistant::{
         attachments,
         chat::{DocumentTab, Outgoing, Status},
@@ -76,10 +80,15 @@ pub(super) fn deliver(
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
+    if !update::accepting(cx) {
+        return false;
+    }
     let Some((key, guard)) = key_of(target, cx) else {
         return false;
     };
-    let Some(instance) = selected_instance(&target.owner, cx) else {
+    let Some(instance) =
+        selected_instance(&target.owner, cx).filter(|i| sign_in_needed(i, cx).is_none())
+    else {
         return false;
     };
     let window_id = window.window_handle().window_id().as_u64();
@@ -89,7 +98,13 @@ pub(super) fn deliver(
     let result = chats.send(&key, &instance, window_id, guard, outgoing);
     let strings = cx.global::<Settings>().active.strings.clone();
     let sent = match result {
-        Ok(()) => true,
+        Ok(()) => {
+            // The conversation stays with its provider, whatever is switched on later.
+            if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner) {
+                panel.instance = Some(key.instance);
+            }
+            true
+        }
         Err(refused) => {
             if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner) {
                 panel.error = Some(refused.render(&strings));
@@ -312,25 +327,22 @@ pub(super) fn render_presets(
     theme: Theme,
     cx: &App,
 ) -> AnyElement {
-    let palette = if cx.global::<Settings>().active.dark {
-        tokens::DARK
-    } else {
-        tokens::LIGHT
-    };
+    let disabled = disabled || !update::accepting(cx);
+    let palette = crate::ui::contrast::palette(cx.global::<Settings>().active.dark);
     let mut row = div()
         .id("assistant-presets")
         .flex()
         .flex_wrap()
         .justify_center()
         .gap(px(tokens::SPACE_SM));
-    for (index, (_, label_key, icon, prompt)) in PRESETS.iter().enumerate() {
+    for (index, &(id, label_key, icon, prompt)) in PRESETS.iter().enumerate() {
         let label = text(cx, label_key);
         let preset_target = target.clone();
         let sent = label.clone();
-        let prompt = *prompt;
         row = row.child(
             div()
                 .id(("assistant-preset", index))
+                .debug_selector(move || id.to_owned())
                 .role(A11y::Button)
                 .aria_label(SharedString::from(label.clone()))
                 .flex()
@@ -356,7 +368,7 @@ pub(super) fn render_presets(
                 })
                 .child(
                     svg()
-                        .path(*icon)
+                        .path(icon)
                         .size(px(tokens::ICON_SIZE_XS))
                         .flex_none()
                         .text_color(theme.text),
@@ -367,7 +379,11 @@ pub(super) fn render_presets(
     row.into_any_element()
 }
 
-fn provider_disabled_reason(owner: &DocumentTab, has_document: bool, cx: &App) -> Option<String> {
+pub(super) fn provider_disabled_reason(
+    owner: &DocumentTab,
+    has_document: bool,
+    cx: &App,
+) -> Option<String> {
     if !has_document {
         return Some(text(cx, "assistant.noDocumentDescription"));
     }
@@ -376,6 +392,9 @@ fn provider_disabled_reason(owner: &DocumentTab, has_document: bool, cx: &App) -
     };
     if !instance.enabled {
         return Some(text(cx, "assistant.instanceDisabled"));
+    }
+    if sign_in_needed(&instance, cx).is_some() {
+        return Some(text(cx, "assistant.signInRequired"));
     }
     None
 }
@@ -397,7 +416,7 @@ pub(super) fn render_composer(
     cx: &mut App,
 ) -> AnyElement {
     let dark = cx.global::<Settings>().active.dark;
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let primary_fg: gpui::Hsla = rgba(palette.primary_fg).into();
 
     let busy = status
@@ -417,9 +436,13 @@ pub(super) fn render_composer(
     let field_focus_handle = field_read.focus_handle(cx);
 
     let provider_reason = provider_disabled_reason(owner, has_document, cx);
-    let send_disabled_reason = provider_reason.clone().or_else(|| {
-        (composing || (draft_empty && pasted.is_empty())).then(|| text(cx, "assistant.emptyDraft"))
-    });
+    let send_disabled_reason = (!update::accepting(cx))
+        .then(|| text(cx, "updates.restartingStatus"))
+        .or_else(|| provider_reason.clone())
+        .or_else(|| {
+            (composing || (draft_empty && pasted.is_empty()))
+                .then(|| text(cx, "assistant.emptyDraft"))
+        });
 
     // While a turn runs, an empty composer stops it and a draft steers it.
     let show_stop = busy && draft_empty && pasted.is_empty();
@@ -733,7 +756,7 @@ pub(super) fn render_lightbox(
     let (_, name, thumb) = pasted.get(idx)?.clone();
     let total = pasted.len();
     let dark = cx.global::<Settings>().active.dark;
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     let overlay_bg = rgba(palette.assistant_image_overlay_bg);
     let overlay_fg: gpui::Hsla = rgba(palette.assistant_image_overlay_text).into();
     let caption = if total > 1 {

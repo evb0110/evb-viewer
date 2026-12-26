@@ -64,7 +64,7 @@ describe('browser document lifecycle UI', () => {
             await waitForOpenFileReady(page);
             await page.locator('.rail-item', { hasText: 'Settings' }).click();
             const optimize = page.getByRole('switch', {
-                name: 'Optimize saved PDFs',
+                name: 'Make files smaller on Save As',
                 exact: true,
             });
             if ((await optimize.getAttribute('aria-checked')) !== 'true') {

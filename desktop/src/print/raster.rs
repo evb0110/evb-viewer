@@ -7,17 +7,19 @@ use crate::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{fs::File, io::Read, ops::RangeInclusive};
+use std::{
+    fs::File,
+    io::Read,
+    ops::{Range, RangeInclusive},
+};
 
 /// The engine draws no more pages than this at once.
-const MAX_GROUP: u64 = 8;
+const MAX_GROUP: usize = 8;
 
 /// The sheets one engine job draws side by side: as many as the engine gets
 /// workers for from this budget, so little memory means a small group.
 fn group_size(budget: JobBudget) -> u32 {
-    (budget.memory_mb.saturating_sub(256) / 384)
-        .min(budget.cores as u64)
-        .clamp(1, MAX_GROUP) as u32
+    budget.workers().min(MAX_GROUP) as u32
 }
 
 #[derive(Deserialize)]
@@ -90,9 +92,249 @@ pub(super) fn place(page: &PageSize, paper: &Paper) -> Place {
     }
 }
 
-/// Turns a page a quarter to the left.
-pub(super) fn turn(page: image::RgbaImage) -> image::RgbaImage {
-    image::imageops::rotate270(&page)
+/// Below this small text is soft on paper.
+pub(super) const LEAST_DPI: u32 = 300;
+
+/// The resolution to draw pages at: the printer's own. Above 600 dpi paper shows no more, while the
+/// bitmap sent to the printer grows with the square.
+pub(super) fn resolution(paper: &Paper) -> u32 {
+    paper.dpi.0.max(paper.dpi.1).clamp(LEAST_DPI.into(), 600.) as u32
+}
+
+/// A page as Windows takes it: rows from the top, each filled up to four bytes, either one grey
+/// byte for each pixel or blue, green and red.
+pub(super) struct Bitmap {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) grey: bool,
+    pub(super) rows: Vec<u8>,
+}
+
+/// Most pages have no colour. Sent as grey they take a quarter of what 32 bit rows take, which
+/// counts in the print queue: Windows keeps the rows of every page there as they are.
+pub(super) fn bitmap(png: &[u8], turned: bool) -> Result<Bitmap, Error> {
+    let page = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+        .map_err(|error| Error::new("protocol", error))?
+        .into_rgb8();
+    let (across, down) = page.dimensions();
+    let pixels = page.as_raw().as_chunks::<3>().0;
+    let grey = pixels
+        .iter()
+        .all(|&[red, green, blue]| red == green && green == blue);
+    let (width, height) = if turned {
+        (down, across)
+    } else {
+        (across, down)
+    };
+    let across = across as usize;
+    let bytes = width as usize * if grey { 1 } else { 3 };
+    let stride = bytes.next_multiple_of(4);
+    let mut rows = vec![0; stride * height as usize];
+    for (y, row) in rows.chunks_exact_mut(stride).enumerate() {
+        // A turned page is read column by column, the right one first, so it needs no copy.
+        let (start, step) = if turned {
+            (across - 1 - y, across)
+        } else {
+            (y * across, 1)
+        };
+        let from = pixels[start..].iter().step_by(step);
+        if grey {
+            for (&[level, ..], to) in from.zip(&mut row[..bytes]) {
+                *to = level;
+            }
+        } else {
+            for (&[red, green, blue], to) in from.zip(row.as_chunks_mut::<3>().0) {
+                *to = [blue, green, red];
+            }
+        }
+    }
+    Ok(Bitmap {
+        width,
+        height,
+        grey,
+        rows,
+    })
+}
+
+/// The rows of one strip, about a tenth of an inch at 600 dpi: the gaps between lines of text and
+/// the margins are most of a page.
+const STRIP: usize = 64;
+
+/// The least length of a part in the coarser grid, where a page is scaled. Its edges are rounded in
+/// the finer grid, which would make a line cut out alone up to half as dark or as wide again.
+const ROOM: usize = 4;
+
+/// What one page may take in the print queue at more than the least resolution. Text on white paper
+/// stays below it at 600 dpi on A4, also with a line marked in colour; a coloured or tinted sheet
+/// would take 35 to 104 MB.
+pub(super) const QUEUE: usize = 24 << 20;
+
+/// One direction of a page: its pixels, and the device pixels they are scaled to. A part is cut out
+/// along the coarser of the two grids, with a little room around it. So it is scaled as within the
+/// whole page, and a line of one pixel never shrinks to nothing.
+struct Axis {
+    pixels: usize,
+    start: i32,
+    device: usize,
+}
+
+impl Axis {
+    fn new(pixels: u32, origin: f64, size: f64) -> Self {
+        let start = origin.round() as i32;
+        let end = (origin + size).round() as i32;
+        Self {
+            pixels: pixels as usize,
+            start,
+            device: (end - start).max(1) as usize,
+        }
+    }
+
+    fn shrinks(&self) -> bool {
+        self.device < self.pixels
+    }
+
+    /// The parts between these device edges, or between these pixels where the page is not shrunk.
+    fn part(&self, coarse: Range<usize>) -> (Range<usize>, Range<i32>) {
+        let map = |at: usize, from: usize, to: usize| (at * to + from / 2) / from;
+        let (pixels, device) = if self.shrinks() {
+            let pixel = |at| map(at, self.device, self.pixels);
+            (pixel(coarse.start)..pixel(coarse.end), coarse)
+        } else {
+            let device = |at| map(at, self.pixels, self.device);
+            (coarse.clone(), device(coarse.start)..device(coarse.end))
+        };
+        let on_paper = |at: usize| self.start + at as i32;
+        (pixels, on_paper(device.start)..on_paper(device.end))
+    }
+
+    /// The part that holds `ink`.
+    fn around(&self, ink: Range<usize>) -> (Range<usize>, Range<i32>) {
+        if self.device == self.pixels {
+            return self.part(ink);
+        }
+        let (ink, length) = if self.shrinks() {
+            let first = ink.start * self.device / self.pixels;
+            let end = (ink.end * self.device).div_ceil(self.pixels);
+            (first..end, self.device)
+        } else {
+            (ink, self.pixels)
+        };
+        self.part(ink.start.saturating_sub(ROOM)..(ink.end + ROOM).min(length))
+    }
+
+    /// The whole length in parts of about `STRIP` pixels, each at the end of the one before.
+    fn strips(&self) -> impl Iterator<Item = (Range<usize>, Range<i32>)> + '_ {
+        let (length, step) = if self.shrinks() {
+            (self.device, (STRIP * self.device / self.pixels).max(1))
+        } else {
+            (self.pixels, STRIP)
+        };
+        // A shorter rest belongs to the last strip.
+        let count = ((length + step - ROOM.min(step)) / step).max(1);
+        (0..count).map(move |at| {
+            let end = if at + 1 == count {
+                length
+            } else {
+                (at + 1) * step
+            };
+            self.part(at * step..end)
+        })
+    }
+}
+
+/// A part of the page with something on it.
+#[derive(Debug, PartialEq)]
+pub(super) struct Area {
+    /// Its pixels in the page.
+    pub(super) rows: Range<usize>,
+    pub(super) columns: Range<usize>,
+    /// Its device pixels in the printable area.
+    pub(super) down: Range<i32>,
+    pub(super) across: Range<i32>,
+    /// Without colour, so it is sent as grey even where the page has colour elsewhere.
+    pub(super) grey: bool,
+}
+
+impl Area {
+    /// The bytes of one row as they are sent, filled up to four.
+    fn stride(&self) -> usize {
+        (self.columns.len() * if self.grey { 1 } else { 3 }).next_multiple_of(4)
+    }
+}
+
+impl Bitmap {
+    fn depth(&self) -> usize {
+        if self.grey { 1 } else { 3 }
+    }
+
+    /// The strips with something on them, without their white sides. The paper is white already, so
+    /// the rest stays out of the print queue.
+    pub(super) fn areas(&self, place: &Place) -> Vec<Area> {
+        let depth = self.depth();
+        let line = self.width as usize * depth;
+        let stride = line.next_multiple_of(4);
+        let width = Axis::new(self.width, place.origin.0, place.size.0);
+        let height = Axis::new(self.height, place.origin.1, place.size.1);
+        let mut areas = Vec::new();
+        for (rows, down) in height.strips() {
+            let strip = &self.rows[rows.start * stride..rows.end * stride];
+            let (mut left, mut right) = (line, 0);
+            for row in strip.chunks_exact(stride).map(|row| &row[..line]) {
+                if let Some(first) = row.iter().position(|&level| level != 255) {
+                    let last = row.iter().rposition(|&level| level != 255);
+                    left = left.min(first);
+                    right = right.max(last.unwrap_or(first) + 1);
+                }
+            }
+            if left < right {
+                let (columns, across) = width.around(left / depth..right.div_ceil(depth));
+                let bytes = columns.start * depth..columns.end * depth;
+                let grey = self.grey
+                    || strip.chunks_exact(stride).all(|row| {
+                        let pixels = row[bytes.clone()].as_chunks::<3>().0;
+                        pixels
+                            .iter()
+                            .all(|[blue, green, red]| blue == green && green == red)
+                    });
+                areas.push(Area {
+                    rows,
+                    columns,
+                    down,
+                    across,
+                    grey,
+                });
+            }
+        }
+        areas
+    }
+
+    /// The bytes of one area, each row filled up to four bytes.
+    pub(super) fn cut(&self, area: &Area) -> Vec<u8> {
+        let depth = self.depth();
+        let stride = (self.width as usize * depth).next_multiple_of(4);
+        let line = area.columns.len() * depth;
+        let mut bytes = vec![0; area.stride() * area.rows.len()];
+        for (row, to) in area.rows.clone().zip(bytes.chunks_exact_mut(area.stride())) {
+            let from = row * stride + area.columns.start * depth;
+            let from = &self.rows[from..from + line];
+            if area.grey && !self.grey {
+                for (&[level, ..], to) in from.as_chunks::<3>().0.iter().zip(to) {
+                    *to = level;
+                }
+            } else {
+                to[..line].copy_from_slice(from);
+            }
+        }
+        bytes
+    }
+
+    /// What the areas take in the print queue.
+    pub(super) fn queued(areas: &[Area]) -> usize {
+        areas
+            .iter()
+            .map(|area| area.stride() * area.rows.len())
+            .sum()
+    }
 }
 
 pub(super) fn check(stop: &Stop) -> Result<(), Error> {
@@ -102,26 +344,30 @@ pub(super) fn check(stop: &Stop) -> Result<(), Error> {
     Ok(())
 }
 
-/// Draws every sheet in order, a group of them in one engine job. A group of
-/// heavy sheets can take long, so `run` gets the question whether the print was
-/// cancelled and must end the job at once when it was.
+/// Draws every sheet in order, a group of them in one engine job. `page`
+/// answers whether it took the sheet; one that would fill the print queue is
+/// drawn again alone at the least resolution. A group of heavy sheets can take
+/// long, so `run` gets the question whether the print was cancelled and must
+/// end the job at once when it was.
 pub(super) fn draw(
     sheets: u32,
+    dpi: u32,
     budget: JobBudget,
     stop: &Stop,
     mut run: impl FnMut(&Scratch, Value, &dyn Fn() -> bool) -> Result<Outcome, Error>,
-    mut page: impl FnMut(&[u8], &PageSize) -> Result<(), Error>,
+    mut page: impl FnMut(&[u8], &PageSize, u32) -> Result<bool, Error>,
 ) -> Result<(), Error> {
     let step = group_size(budget);
     let mut first = 1;
     while first <= sheets {
         let last = sheets.min(first.saturating_add(step - 1));
-        match rasterize(first..=last, stop, &mut run) {
-            Ok(group) => group.draw(stop, &mut page)?,
+        match rasterize(first..=last, dpi, stop, &mut run) {
+            Ok(group) => group.draw(dpi, stop, &mut run, &mut page)?,
             // Together they pass the engine's limit, which each keeps alone.
             Err(error) if error.code == "too-large" && first < last => {
                 for number in first..=last {
-                    rasterize(number..=number, stop, &mut run)?.draw(stop, &mut page)?;
+                    rasterize(number..=number, dpi, stop, &mut run)?
+                        .draw(dpi, stop, &mut run, &mut page)?;
                 }
             }
             Err(error) => return Err(error),
@@ -135,7 +381,7 @@ pub(super) fn draw(
 struct Group {
     // Closed before the scratch below removes it.
     file: File,
-    sheets: Vec<(u64, PageSize)>,
+    sheets: Vec<(u32, u64, PageSize)>,
     // Each engine job owns its own output and checkpoints. Both go before the
     // next group starts, leaving the prepared PDF alone.
     _scratch: Scratch,
@@ -143,6 +389,7 @@ struct Group {
 
 fn rasterize(
     numbers: RangeInclusive<u32>,
+    dpi: u32,
     stop: &Stop,
     run: &mut impl FnMut(&Scratch, Value, &dyn Fn() -> bool) -> Result<Outcome, Error>,
 ) -> Result<Group, Error> {
@@ -155,11 +402,12 @@ fn rasterize(
             "kind": "image-export",
             "options": {
                 "source": "pdf", "format": "png", "desktop": true,
-                "print": true, "pageNumbers": numbers,
+                "print": true, "printDpi": dpi, "pageNumbers": numbers,
             },
         }),
         &|| stop.stopped(),
     )?;
+    check(stop)?;
     let stream = outcome
         .output
         .ok_or_else(|| Error::new("protocol", "the print raster has no output"))?;
@@ -184,10 +432,11 @@ fn rasterize(
     }
     Ok(Group {
         file,
-        sheets: files
+        sheets: numbers
             .into_iter()
-            .map(|part| part.length)
+            .zip(files.into_iter().map(|part| part.length))
             .zip(page_sizes)
+            .map(|((number, length), size)| (number, length, size))
             .collect(),
         _scratch: scratch,
     })
@@ -196,14 +445,27 @@ fn rasterize(
 impl Group {
     fn draw(
         mut self,
+        dpi: u32,
         stop: &Stop,
-        page: &mut impl FnMut(&[u8], &PageSize) -> Result<(), Error>,
+        run: &mut impl FnMut(&Scratch, Value, &dyn Fn() -> bool) -> Result<Outcome, Error>,
+        page: &mut impl FnMut(&[u8], &PageSize, u32) -> Result<bool, Error>,
     ) -> Result<(), Error> {
-        for (length, size) in &self.sheets {
+        for (number, length, size) in &self.sheets {
             check(stop)?;
             let mut png = vec![0; *length as usize];
             self.file.read_exact(&mut png)?;
-            page(&png, size)?;
+            let taken = page(&png, size, dpi)?;
+            drop(png);
+            check(stop)?;
+            if !taken && dpi > LEAST_DPI {
+                let mut retry = rasterize(*number..=*number, LEAST_DPI, stop, run)?;
+                let (_, retry_length, retry_size) = &retry.sheets[0];
+                let mut retry_png = vec![0; *retry_length as usize];
+                retry.file.read_exact(&mut retry_png)?;
+                let _ = page(&retry_png, retry_size, LEAST_DPI)?;
+                drop(retry_png);
+                check(stop)?;
+            }
         }
         Ok(())
     }
@@ -281,25 +543,454 @@ mod tests {
     }
 
     #[test]
-    fn a_turned_page_has_its_top_at_the_left_edge() {
-        // One row: the left pixel, then the right one.
-        let row = image::RgbaImage::from_raw(2, 1, vec![1, 1, 1, 255, 2, 2, 2, 255]).unwrap();
-        let column = turn(row);
-        assert_eq!(column.dimensions(), (1, 2));
-        assert_eq!(
-            column.get_pixel(0, 1).0[0],
-            1,
-            "the left side is at the foot"
+    fn a_page_is_drawn_at_the_resolution_of_the_printer_within_300_and_600() {
+        for (dpi, wish) in [
+            ((180., 180.), 300),
+            ((300., 300.), 300),
+            ((600., 600.), 600),
+            ((1200., 1200.), 600),
+            ((360., 180.), 360),
+            ((300., 600.), 600),
+        ] {
+            assert_eq!(resolution(&Paper { dpi, ..a4() }), wish, "{dpi:?}");
+        }
+    }
+
+    fn png(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
+        encoded(&image::RgbImage::from_raw(width, height, rgb.to_vec()).unwrap())
+    }
+
+    fn encoded(page: &image::RgbImage) -> Vec<u8> {
+        let mut png = std::io::Cursor::new(Vec::new());
+        page.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        png.into_inner()
+    }
+
+    #[test]
+    fn a_page_without_colour_is_sent_as_grey_and_any_other_as_blue_green_red() {
+        // Two rows of three pixels.
+        let grey = png(
+            3,
+            2,
+            &[0, 0, 0, 9, 9, 9, 255, 255, 255, 1, 1, 1, 2, 2, 2, 3, 3, 3],
         );
+        let page = bitmap(&grey, false).unwrap();
+        assert!(page.grey);
+        assert_eq!((page.width, page.height), (3, 2));
+        assert_eq!(page.rows, [0, 9, 255, 0, 1, 2, 3, 0]);
+        // Turned to the left: the right column is the first row.
+        let page = bitmap(&grey, true).unwrap();
+        assert_eq!((page.width, page.height), (2, 3));
+        assert_eq!(page.rows, [255, 3, 0, 0, 9, 2, 0, 0, 0, 1, 0, 0]);
+        let page = bitmap(&png(1, 2, &[7, 7, 7, 10, 20, 30]), false).unwrap();
+        assert!(!page.grey);
+        assert_eq!(page.rows, [7, 7, 7, 0, 30, 20, 10, 0]);
+    }
+
+    /// Where a page goes that is printed pixel by pixel.
+    fn unscaled(page: &Bitmap) -> Place {
+        Place {
+            turned: false,
+            origin: (0., 0.),
+            size: (page.width.into(), page.height.into()),
+        }
+    }
+
+    #[test]
+    fn white_paper_stays_out_of_the_print_queue() {
+        let strip = STRIP as u32;
+        let mut page = image::RgbImage::from_pixel(9, strip * 3 + 7, image::Rgb([255; 3]));
+        let white = bitmap(&encoded(&page), false).unwrap();
+        assert!(white.areas(&unscaled(&white)).is_empty());
+        page.put_pixel(4, strip, image::Rgb([0; 3]));
+        page.put_pixel(6, strip + 1, image::Rgb([5; 3]));
+        page.put_pixel(0, strip * 3 + 6, image::Rgb([9, 0, 0]));
+        let page = bitmap(&encoded(&page), false).unwrap();
+        let areas = page.areas(&unscaled(&page));
+        assert_eq!(
+            areas,
+            [
+                Area {
+                    rows: STRIP..STRIP * 2,
+                    columns: 4..7,
+                    down: STRIP as i32..STRIP as i32 * 2,
+                    across: 4..7,
+                    grey: true,
+                },
+                Area {
+                    rows: STRIP * 3..STRIP * 3 + 7,
+                    columns: 0..1,
+                    down: STRIP as i32 * 3..STRIP as i32 * 3 + 7,
+                    across: 0..1,
+                    grey: false,
+                },
+            ]
+        );
+        // Three grey pixels, filled up to four bytes; then one of three bytes, filled up to four.
+        assert_eq!(Bitmap::queued(&areas), STRIP * 4 + 7 * 4);
+        let bytes = page.cut(&areas[0]);
+        assert_eq!(bytes.len(), STRIP * 4);
+        assert_eq!(bytes[..8], [0, 255, 255, 0, 255, 255, 5, 0]);
+        assert_eq!(page.cut(&areas[1])[24..], [0, 0, 9, 0]);
+    }
+
+    /// The same black mark, printed from a page of 600 and of 300 dpi, upright and turned: it stands
+    /// where the whole page would put it, within a pixel of the page.
+    #[test]
+    fn neither_the_resolution_nor_white_left_out_moves_anything() {
+        for (width, height) in [(595.28, 841.89), (841.89, 595.28), (300., 200.)] {
+            let place = place(&page(width, height), &a4());
+            // The mark in inches from the left and the top of the page as it lies on the paper.
+            let mark = [(1.5, 2.25), (1., 1.5)];
+            let upright = if place.turned {
+                (height, width)
+            } else {
+                (width, height)
+            };
+            for dpi in [600., LEAST_DPI as f64] {
+                let pixels = |points: f64| (points / 72. * dpi).round() as u32;
+                let (across, down) = (pixels(upright.0), pixels(upright.1));
+                let stride = (across as usize).next_multiple_of(4);
+                let mut rows = vec![255; stride * down as usize];
+                let edge = |inches: f64| (inches * dpi) as usize;
+                for y in edge(mark[1].0)..edge(mark[1].1) {
+                    rows[y * stride..][edge(mark[0].0)..edge(mark[0].1)].fill(0);
+                }
+                let page = Bitmap {
+                    width: across,
+                    height: down,
+                    grey: true,
+                    rows,
+                };
+                let areas = page.areas(&place);
+                let scale = place.size.0 / (upright.0 / 72.);
+                let near = |found: i32, origin: f64, inches: f64| {
+                    let wanted = origin + inches * scale;
+                    assert!(
+                        (f64::from(found) - wanted).abs() <= 2.,
+                        "{dpi} dpi: {found}, not {wanted}"
+                    );
+                };
+                for area in &areas {
+                    // Where the ink of this strip starts and ends, on the paper.
+                    let bytes = page.cut(area);
+                    let row = bytes
+                        .chunks(area.stride())
+                        .map(|row| &row[..area.columns.len()])
+                        .find(|row| row.contains(&0))
+                        .unwrap();
+
+                    let on_paper = |column: usize| {
+                        area.across.start + (column * area.across.len() / row.len()) as i32
+                    };
+                    let first = row.iter().position(|&level| level == 0).unwrap();
+                    let last = row.iter().rposition(|&level| level == 0).unwrap();
+                    near(on_paper(first), place.origin.0, mark[0].0);
+                    near(on_paper(last + 1), place.origin.0, mark[0].1);
+                }
+                for pair in areas.windows(2) {
+                    assert_eq!(pair[0].rows.end, pair[1].rows.start);
+                    assert_eq!(pair[0].down.end, pair[1].down.start, "no gap");
+                }
+                // The first row with ink in the first strip.
+                let first = &areas[0];
+                let bytes = page.cut(first);
+                let ink = bytes
+                    .chunks(first.stride())
+                    .position(|row| row[..first.columns.len()].contains(&0))
+                    .unwrap();
+                let ink = ink * first.down.len() / first.rows.len();
+                near(first.down.start + ink as i32, place.origin.1, mark[1].0);
+            }
+        }
+    }
+
+    /// The device pixels of `size` as the printer shows them: each the mean of the pixels it covers.
+    fn printed(page: &Bitmap, areas: &[Area], size: (usize, usize)) -> Vec<f64> {
+        let mut paper = vec![255.; size.0 * size.1];
+        // How much of pixel `from` the device pixel `to` covers, of `pixels` scaled to `device`.
+        let covers = |from: usize, pixels: usize, to: usize, device: usize| {
+            let scale = pixels as f64 / device as f64;
+            let end = ((to + 1) as f64 * scale).min((from + 1) as f64);
+            (end - (to as f64 * scale).max(from as f64)).max(0.) / scale
+        };
+        for area in areas {
+            let bytes = page.cut(area);
+            let (rows, columns) = (area.rows.len(), area.columns.len());
+            let (down, across) = (area.down.len(), area.across.len());
+            for y in 0..down {
+                for x in 0..across {
+                    let mut level = 0.;
+                    for row in y * rows / down..((y + 1) * rows).div_ceil(down) {
+                        let high = covers(row, rows, y, down);
+                        if high > 0. {
+                            for column in x * columns / across..((x + 1) * columns).div_ceil(across)
+                            {
+                                let wide = covers(column, columns, x, across);
+                                level +=
+                                    high * wide * f64::from(bytes[row * area.stride() + column]);
+                            }
+                        }
+                    }
+                    let at = (area.down.start as usize + y) * size.0;
+                    paper[at + area.across.start as usize + x] = level;
+                }
+            }
+        }
+        paper
+    }
+
+    /// A rule of one pixel, upright and lying, at each place a rounding can meet it, on pages printed
+    /// smaller, as large and larger than their pixels: it is on the paper, where the whole page has it.
+    #[test]
+    fn a_rule_of_one_pixel_is_printed_as_in_the_whole_page() {
+        let (width, height) = (100_usize, 2 * STRIP + 2);
+        for (across, down) in [
+            (width / 2, height / 2),
+            (width / 2 + 1, height / 2 + 1),
+            (width / 3, height / 3),
+            (width * 7 / 10, height * 7 / 10),
+            (width, height),
+            (width * 3 / 2, height * 3 / 2),
+            (width * 2, height * 2),
+        ] {
+            let paper = (across + 3, down + 2);
+            let place = Place {
+                turned: false,
+                origin: (2.4, 1.4),
+                size: (across as f64, down as f64),
+            };
+            let stride = width.next_multiple_of(4);
+            // Across the middle and the end of the page, and across the seam of its strips.
+            let upright = (40..49).chain([0, width - 1]);
+            let lying = (STRIP - 5..STRIP + 5).chain([0, height - 1]);
+            let rules = upright
+                .map(|x| (x..x + 1, 20..90))
+                .chain(lying.map(|y| (10..60, y..y + 1)));
+            for (columns, lines) in rules {
+                let mut rows = vec![255; stride * height];
+                for y in lines.clone() {
+                    rows[y * stride..][columns.clone()].fill(0);
+                }
+                let page = Bitmap {
+                    width: width as u32,
+                    height: height as u32,
+                    grey: true,
+                    rows,
+                };
+                let whole = Area {
+                    rows: 0..height,
+                    columns: 0..width,
+                    down: 1..1 + down as i32,
+                    across: 2..2 + across as i32,
+                    grey: true,
+                };
+                let case = format!("{columns:?} {lines:?} on {across} x {down}");
+                let wanted = printed(&page, &[whole], paper);
+                let areas = page.areas(&place);
+                assert!(!areas.is_empty(), "{case}");
+                assert!(
+                    areas
+                        .iter()
+                        .all(|area| !area.across.is_empty() && !area.down.is_empty()),
+                    "{case}: {areas:?}"
+                );
+                let found = printed(&page, &areas, paper);
+                let ink = |paper: &[f64]| paper.iter().map(|level| 255. - level).sum::<f64>();
+                let (all, cut) = (ink(&wanted), ink(&found));
+                assert!((all - cut).abs() < all / 8., "{case}: {cut} of {all}");
+                // No ink further than one device pixel from where the whole page has it.
+                for (at, _) in found.iter().enumerate().filter(|(_, level)| **level < 250.) {
+                    let (x, y) = (at % paper.0, at / paper.0);
+                    let near = (y.saturating_sub(1)..(y + 2).min(paper.1)).any(|y| {
+                        (x.saturating_sub(1)..(x + 2).min(paper.0))
+                            .any(|x| wanted[y * paper.0 + x] < 255.)
+                    });
+                    assert!(near, "{case}: ink at {x}, {y}");
+                }
+                // At half the size and at its own size nothing differs at all.
+                if width.is_multiple_of(across) && height.is_multiple_of(down) {
+                    assert_eq!(found, wanted, "{case}");
+                }
+            }
+        }
+    }
+
+    /// A printed page of 45 lines on A4 at 600 dpi goes to the printer sharp; one with a tinted
+    /// background does not, and at 300 dpi even a sheet full of colour is a quarter of before.
+    #[test]
+    fn only_a_page_that_would_fill_the_queue_loses_resolution() {
+        let page = |dpi: u32, paper: u8, colour: bool| {
+            let (width, height) = (dpi * 827 / 100, dpi * 1169 / 100);
+            let line = dpi / 6;
+            let rows = (0..width * height).flat_map(|at| {
+                let (x, y) = (at % width, at / width);
+                let text = (dpi..width - dpi).contains(&x)
+                    && (dpi..height - dpi).contains(&y)
+                    && y % line < line * 6 / 10;
+                let level = if text { 0 } else { paper };
+                // Black or grey strips of a coloured page would be sent as grey.
+                let blue = if colour && level != 255 { 200 } else { level };
+                std::iter::once(blue).chain(std::iter::repeat_n(level, if colour { 2 } else { 0 }))
+            });
+            let stride = (width as usize * if colour { 3 } else { 1 }).next_multiple_of(4);
+            let mut padded = Vec::with_capacity(stride * height as usize);
+            for level in rows {
+                padded.push(level);
+                if padded.len() % stride == width as usize * if colour { 3 } else { 1 } {
+                    padded.resize(padded.len().next_multiple_of(stride), 0);
+                }
+            }
+            let page = Bitmap {
+                width,
+                height,
+                grey: !colour,
+                rows: padded,
+            };
+            Bitmap::queued(&page.areas(&unscaled(&page)))
+        };
+        assert!(page(600, 255, false) < QUEUE, "text on white paper");
+        assert!(page(600, 240, false) > QUEUE, "a tinted scan");
+        assert!(page(600, 255, true) > QUEUE, "coloured text");
+        assert!(page(600, 240, true) > QUEUE, "a sheet full of colour");
+        assert!(page(300, 240, false) < 9 << 20);
+        assert!(page(300, 240, true) < 27 << 20);
+    }
+
+    /// A4 at 600 dpi with 60 lines of text from edge to edge of the type area, one of them marked in yellow.
+    #[test]
+    fn a_marked_line_makes_only_its_own_strips_coloured() {
+        let (width, height) = (4960, 7016);
+        let marked = 3000..3060;
+        let mut page = image::RgbImage::from_pixel(width, height, image::Rgb([255; 3]));
+        for y in 500..6500 {
+            for x in 500..4400 {
+                let ink = y % 100 < 60 && x % 7 < 3;
+                if ink || marked.contains(&y) {
+                    let mark = image::Rgb([255, 235, 60]);
+                    page.put_pixel(x, y, if ink { image::Rgb([90; 3]) } else { mark });
+                }
+            }
+        }
+        let page = bitmap(&encoded(&page), false).unwrap();
+        assert!(!page.grey);
+        let areas = page.areas(&unscaled(&page));
+        let coloured: Vec<_> = areas.iter().filter(|area| !area.grey).collect();
+        let strips = 3000 / STRIP..3059 / STRIP + 1;
+        assert_eq!(coloured.len(), strips.len());
+        assert_eq!(coloured[0].rows.start, strips.start * STRIP);
+        assert!(Bitmap::queued(&areas) < QUEUE, "it keeps 600 dpi");
+        let whole = |area: &Area| Area {
+            rows: area.rows.clone(),
+            columns: area.columns.clone(),
+            down: area.down.clone(),
+            across: area.across.clone(),
+            grey: false,
+        };
+        assert!(Bitmap::queued(&areas.iter().map(whole).collect::<Vec<_>>()) > QUEUE);
+
+        // The strips meet on the paper, whatever each of them is.
+        let place = place(
+            &PageSize {
+                width_pts: 595.28,
+                height_pts: 841.89,
+            },
+            &a4(),
+        );
+        let mut seams = 0;
+        for pair in page.areas(&place).windows(2) {
+            if pair[0].rows.end == pair[1].rows.start {
+                assert_eq!(pair[0].down.end, pair[1].down.start, "no gap, no overlap");
+                seams += usize::from(pair[0].grey != pair[1].grey);
+            }
+            if pair[0].columns == pair[1].columns {
+                assert_eq!(pair[0].across, pair[1].across, "no shift");
+            }
+        }
+        assert_eq!(seams, 2, "above and below the mark");
+
+        // The grey ink has one value on both sides.
+        for area in &areas {
+            let bytes = page.cut(area);
+            let depth = if area.grey { 1 } else { 3 };
+            let row = (area.rows.clone())
+                .position(|row| row >= 500 && row % 100 < 60)
+                .unwrap();
+            // The first column with ink is 504 (7 * 72), whatever the strip.
+            let ink = row * area.stride() + (504 - area.columns.start) * depth;
+            assert!(
+                bytes[ink..ink + depth].iter().all(|&level| level == 90),
+                "{area:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sheet_that_is_not_taken_is_drawn_again_at_the_least_resolution() {
+        let mut seen = Vec::new();
+        let mut places = Vec::new();
+        let mut started = Vec::new();
+        let run = |scratch: &Scratch, job: Value, _: &dyn Fn() -> bool| {
+            started.push((
+                numbers(&job),
+                job["options"]["printDpi"].as_u64().unwrap() as u32,
+            ));
+            sheet_at(None, scratch, job)
+        };
+        draw(
+            3,
+            600,
+            budget(4, 4096),
+            &Stop::default(),
+            run,
+            |png, size, dpi| {
+                places.push(place(size, &a4()));
+                let number = u32::from_be_bytes(png.try_into().unwrap());
+                seen.push((number, dpi));
+                Ok(number != 2 || dpi == LEAST_DPI)
+            },
+        )
+        .unwrap();
+        assert_eq!(seen, [(1, 600), (2, 600), (2, LEAST_DPI), (3, 600)]);
+        // Sheets 1..=3 ran in one group; only sheet 2 re-rendered at LEAST_DPI.
+        assert_eq!(started, [(vec![1, 2, 3], 600), (vec![2], LEAST_DPI)]);
+        assert!(places.iter().all(|place| *place == places[0]));
+    }
+
+    #[test]
+    fn cancelling_before_a_lower_resolution_retry_starts_no_job() {
+        let stop = Stop::default();
+        let mut started = 0;
+        let result = draw(
+            3,
+            600,
+            budget(4, 4096),
+            &stop,
+            |scratch, job, _| {
+                started += 1;
+                sheet_at(None, scratch, job)
+            },
+            |_, _, _| {
+                stop.stop();
+                Ok(false)
+            },
+        );
+        assert_eq!(result.unwrap_err().code, "cancelled");
+        assert_eq!(started, 1);
     }
 
     // Echo each requested sheet number as its content marker. Like the engine,
     // refuse a job whose sheets pass the print budget together.
     fn sheet(scratch: &Scratch, job: Value) -> Result<Outcome, Error> {
+        sheet_at(Some(600), scratch, job)
+    }
+
+    fn sheet_at(dpi: Option<u32>, scratch: &Scratch, job: Value) -> Result<Outcome, Error> {
         assert_eq!(job["kind"], "image-export");
         let options = &job["options"];
         assert_eq!(options["print"], true);
         assert_eq!(options["format"], "png");
+        assert!(dpi.is_none_or(|dpi| options["printDpi"] == dpi));
         let numbers: Vec<u32> = serde_json::from_value(options["pageNumbers"].clone()).unwrap();
         if numbers.len() > 20 {
             return Err(Error::new("too-large", "too many sheets"));
@@ -343,16 +1034,17 @@ mod tests {
             let (mut pages, mut started) = (Vec::new(), 0);
             draw(
                 count,
+                600,
                 budget(cores, memory_mb),
                 &Stop::default(),
                 |scratch, job, _| {
                     started += 1;
                     sheet(scratch, job)
                 },
-                |png, size| {
+                |png, size, _| {
                     assert_eq!((size.width_pts, size.height_pts), (595.28, 841.89));
                     pages.push(u32::from_be_bytes(png.try_into().unwrap()));
-                    Ok(())
+                    Ok(true)
                 },
             )
             .unwrap();
@@ -366,6 +1058,7 @@ mod tests {
         let mut pages = Vec::new();
         draw(
             6,
+            600,
             budget(4, 4096),
             &Stop::default(),
             |scratch, job, _| {
@@ -375,9 +1068,9 @@ mod tests {
                 }
                 sheet(scratch, job)
             },
-            |png, _| {
+            |png, _, _| {
                 pages.push(u32::from_be_bytes(png.try_into().unwrap()));
-                Ok(())
+                Ok(true)
             },
         )
         .unwrap();
@@ -389,6 +1082,7 @@ mod tests {
         let mut drawn = 0;
         let result = draw(
             21,
+            600,
             budget(2, 4096),
             &Stop::default(),
             |scratch, job, _| {
@@ -397,9 +1091,9 @@ mod tests {
                 }
                 sheet(scratch, job)
             },
-            |_, _| {
+            |_, _, _| {
                 drawn += 1;
-                Ok(())
+                Ok(true)
             },
         );
         assert_eq!(result.unwrap_err().message, "oversized sheet");
@@ -412,16 +1106,17 @@ mod tests {
         let (mut rendered, mut drawn) = (0, 0);
         let result = draw(
             21,
+            600,
             budget(4, 4096),
             &stop,
             |scratch, job, _| {
                 rendered += 1;
                 sheet(scratch, job)
             },
-            |_, _| {
+            |_, _, _| {
                 drawn += 1;
                 stop.stop();
-                Ok(())
+                Ok(true)
             },
         );
         assert_eq!(result.unwrap_err().code, "cancelled");
@@ -434,6 +1129,7 @@ mod tests {
         let mut started = 0;
         let result = draw(
             21,
+            600,
             budget(4, 4096),
             &stop,
             |_, _, stopped| {
@@ -443,7 +1139,7 @@ mod tests {
                 assert!(stopped(), "the running job is not told of the cancel");
                 Err(Error::new("cancelled", "the engine was stopped"))
             },
-            |_, _| panic!("drew a sheet of a cancelled print"),
+            |_, _, _| panic!("drew a sheet of a cancelled print"),
         );
         assert_eq!(result.unwrap_err().code, "cancelled");
         assert_eq!(started, 1);
@@ -455,6 +1151,7 @@ mod tests {
         let mut started = 0;
         let result = draw(
             8,
+            600,
             budget(8, 4096),
             &stop,
             |_, _, _| {
@@ -462,7 +1159,7 @@ mod tests {
                 stop.stop();
                 Err(Error::new("too-large", "too many pixels"))
             },
-            |_, _| panic!("drew a sheet of a cancelled print"),
+            |_, _, _| panic!("drew a sheet of a cancelled print"),
         );
         assert_eq!(result.unwrap_err().code, "cancelled");
         assert_eq!(started, 1);
@@ -473,12 +1170,13 @@ mod tests {
         let stop = Stop::default();
         let result = draw(
             1,
+            600,
             budget(1, 4096),
             &stop,
             |scratch, job, _| sheet(scratch, job),
-            |_, _| {
+            |_, _, _| {
                 stop.stop();
-                Ok(())
+                Ok(true)
             },
         );
         assert_eq!(result.unwrap_err().code, "cancelled");
@@ -498,6 +1196,7 @@ mod tests {
         ] {
             let result = draw(
                 1,
+                600,
                 budget(1, 4096),
                 &Stop::default(),
                 |scratch, job, _| {
@@ -505,7 +1204,7 @@ mod tests {
                     output.report[key] = value.clone();
                     Ok(output)
                 },
-                |_, _| panic!("drew a malformed sheet"),
+                |_, _, _| panic!("drew a malformed sheet"),
             );
             assert_eq!(result.unwrap_err().code, "protocol");
         }

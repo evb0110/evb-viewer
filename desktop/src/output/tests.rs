@@ -121,13 +121,21 @@ fn djvu_conversion_presets_match_stable_strategies_and_subsamples() {
 }
 
 fn export(source: &Source, path: &Path, format: Format, pages: &[u32]) -> Outcome {
-    request(format, pages).run(
-        source,
-        path,
-        &Stop::default(),
-        &Strings::default(),
-        &mut |_, _| {},
-    )
+    export_in(source, path, format, pages, &Strings::default())
+}
+
+fn export_in(
+    source: &Source,
+    path: &Path,
+    format: Format,
+    pages: &[u32],
+    strings: &Strings,
+) -> Outcome {
+    let request = request(format, pages);
+    match request.choose(source, path, strings) {
+        Ok(chosen) => request.run(source, chosen, &Stop::default(), strings, &mut |_, _| {}),
+        Err(notice) => Outcome::Warning(notice),
+    }
 }
 
 fn saved(result: Outcome) -> (Vec<PathBuf>, Vec<u32>) {
@@ -158,8 +166,7 @@ fn reject_stale_source_even_if_the_new_file_is_the_same_length() {
         Outcome::Warning(message) if message.detail.as_ref().is_some_and(|d|d.ends_with(&error.message))
     ));
     let german = Strings::new(crate::shell::catalog::language("de"));
-    let result =
-        request(Format::Png, &[1]).run(&source, &dst, &Stop::default(), &german, &mut |_, _| {});
+    let result = export_in(&source, &dst, Format::Png, &[1], &german);
     assert!(
         matches!(result,Outcome::Warning(message) if message.line==german.text("errors.export.documentChanged") && message.detail.as_ref().is_some_and(|d|d.ends_with(&error.message)) && message.receipt_text()==format!("{} · {}",german.text("errors.export.images"),error.message)),
         "localized primary must not contain diagnostics"
@@ -173,7 +180,8 @@ fn reject_stale_source_even_if_the_new_file_is_the_same_length() {
     };
     let strings = Strings::default();
     let export_word = |name| {
-        word.run(&root.join(name), &Stop::default(), &strings, &|_, _| {})
+        word.choose(&root.join(name), &strings)
+            .and_then(|chosen| word.run(chosen, &Stop::default(), &strings, &|_, _| {}))
             .unwrap_err()
     };
     assert_eq!(
@@ -306,4 +314,37 @@ fn conversion_keeps_the_text_and_requires_the_granted_component_versions() {
         Outcome::Warning(_)
     ));
     assert_eq!(fs::read(image).unwrap(), old);
+}
+
+#[test]
+fn a_stopped_extraction_writes_nothing() {
+    let root = crate::store::testing::scratch("extract-stopped");
+    let source = root.join("book.pdf");
+    let chosen = root.join("chosen.pdf");
+    fs::write(&source, b"%PDF-1.7\n%%EOF\n").unwrap();
+    fs::write(&chosen, b"older copy").unwrap();
+    let stop = Stop::default();
+    stop.stop();
+    let source = local_source(&root, source);
+    let copy = source
+        .choose_copy(chosen.clone(), &Default::default())
+        .unwrap();
+    let error = source
+        .extract(vec![0], copy, &Default::default(), &stop)
+        .unwrap_err();
+    assert_eq!(error.code, "cancelled");
+    assert_eq!(fs::read(&chosen).unwrap(), b"older copy");
+    let _ = fs::remove_dir_all(root);
+}
+
+/// A document that was never saved has only a name.
+#[test]
+fn a_document_without_a_folder_is_proposed_the_readers_documents() {
+    let (new, documents) = (Path::new("new-document.pdf"), PathBuf::from("Documents"));
+    assert_eq!(folder_or(new, || Some(documents.clone())), documents);
+    let saved = Path::new("work").join("Book.pdf");
+    // Where the document has a folder nothing asks for the reader's, which can be on a drive that is away.
+    assert_eq!(folder_or(&saved, || unreachable!()), Path::new("work"));
+    let reader = dirs::document_dir().or_else(dirs::home_dir);
+    assert_eq!(folder(new), reader.unwrap_or_else(|| PathBuf::from(".")));
 }

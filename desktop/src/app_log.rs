@@ -3,7 +3,7 @@
 //! the UI thread to a size-bounded rotating log file when the process owns a
 //! profile. Diagnostic and test runs that claim no profile write no file.
 
-use crate::version::Identity;
+use crate::{store::fsio, version::Identity};
 use regex::Regex;
 use std::{
     fmt, fs,
@@ -361,7 +361,7 @@ fn snapshot(
     use std::fmt::Write as _;
     let lock = if config.dir.try_exists()? {
         let lock = open_log_lock(config)?;
-        lock.try_lock().map_err(io::Error::other)?;
+        lock.0.try_lock().map_err(io::Error::other)?;
         Some(lock)
     } else {
         None
@@ -429,29 +429,31 @@ fn snapshot(
     Ok(output)
 }
 
-pub(crate) fn save_snapshot(path: &Path, language: &str, graphics: &str) -> io::Result<()> {
-    let config = SINK
-        .get()
+fn active_config() -> io::Result<Config> {
+    SINK.get()
         .map(|s| s.config.clone())
         .or_else(|| default_log_dir().map(Config::default_in))
-        .ok_or_else(|| io::Error::other("log directory unavailable"))?;
+        .ok_or_else(|| io::Error::other("log directory unavailable"))
+}
+
+pub(crate) fn log_dir() -> io::Result<PathBuf> {
+    active_config().map(|config| config.dir)
+}
+
+/// The log as it is now, without private paths and secrets.
+pub(crate) fn take_snapshot(language: &str, graphics: &str) -> io::Result<String> {
+    let config = active_config()?;
     if SINK.get().is_some_and(|sink| !sink.flush(FLUSH_TIMEOUT)) {
         return Err(io::Error::other("log flush did not finish"));
     }
-    let path = crate::store::fsio::resolve_destination(path)?;
-    if crate::store::guard::reserved_for_output(&path, &config.dir)? {
-        return Err(io::Error::other("cannot save in application state"));
-    }
-    crate::store::fsio::assert_no_symlink(&path)?;
-    let output = snapshot(
+    snapshot(
         &config,
         &crate::application::profile_root()?,
         dirs::home_dir().as_deref(),
         &export_header(language, graphics),
         LAST_UPDATE_HANDOFF.get().map(String::as_str),
         LOG_EXPORT_LIMIT,
-    )?;
-    crate::store::fsio::write_atomic(&path, output.as_bytes())
+    )
 }
 
 fn build_details() -> String {
@@ -877,25 +879,44 @@ fn run_writer(config: Config, rx: mpsc::Receiver<Command>, dropped: Arc<AtomicUs
     flush_buffer(&mut buffer, &mut last_prune);
 }
 
-fn open_log_lock(config: &Config) -> io::Result<fs::File> {
-    fs::OpenOptions::new()
+/// The lock file of the log. What locked it is free as soon as this goes.
+struct LogLock(fs::File);
+
+impl Drop for LogLock {
+    fn drop(&mut self) {
+        // A fork in another thread can keep the file open until exec.
+        let _ = self.0.unlock();
+    }
+}
+
+fn open_log_lock(config: &Config) -> io::Result<LogLock> {
+    fsio::private_file(&mut fs::OpenOptions::new())
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
         .open(config.lock_path())
+        .map(LogLock)
 }
 
 fn write_payload(config: &Config, payload: &str, last_prune: &mut Option<Instant>) {
     if payload.is_empty() {
         return;
     }
-    if fs::create_dir_all(&config.dir).is_err() {
+    if fsio::private_dir(&config.dir).is_err() {
         return;
+    }
+    if last_prune.is_none() {
+        // Earlier versions made these files with the rights the folder above gave them.
+        for entry in fs::read_dir(&config.dir).into_iter().flatten().flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                fsio::keep_private(&entry.path());
+            }
+        }
     }
     let lock_file = open_log_lock(config).ok();
     if let Some(lock) = &lock_file {
-        let _ = lock.lock();
+        let _ = lock.0.lock();
     }
 
     let log_path = config.log_path();
@@ -906,7 +927,7 @@ fn write_payload(config: &Config, payload: &str, last_prune: &mut Option<Instant
         rotated = true;
     }
 
-    if let Ok(mut file) = fs::OpenOptions::new()
+    if let Ok(mut file) = fsio::private_file(&mut fs::OpenOptions::new())
         .create(true)
         .append(true)
         .open(&log_path)
@@ -1025,6 +1046,19 @@ fn install_log_bridge() {
 mod tests {
     use super::*;
 
+    /// A child that another thread forks shares the open files until its exec, and with them the lock.
+    #[cfg(unix)]
+    #[test]
+    fn the_log_can_be_exported_while_a_forked_child_shares_the_lock_of_a_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::default_in(dir.path().to_owned());
+        let lock = open_log_lock(&config).unwrap();
+        lock.0.lock().unwrap();
+        let _child = lock.0.try_clone().unwrap();
+        drop(lock);
+        snapshot(&config, dir.path(), None, "", None, 100).unwrap();
+    }
+
     #[test]
     fn redacts_url_query_fragment_credentials_and_secrets_while_keeping_paths() {
         let input = concat!(
@@ -1100,6 +1134,27 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn other_users_cannot_read_the_logs() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::store::testing::scratch("app-log-private");
+        let config = Config::default_in(dir.clone());
+        let old = backup_path(&config.log_path(), 1);
+        fs::write(&old, "older\n").unwrap();
+        for (path, mode) in [(&dir, 0o755), (&old, 0o644)] {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        write_payload(&config, "line\n", &mut None);
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        for file in [&old, &config.log_path(), &config.lock_path()] {
+            assert_eq!(mode(file), 0o600, "{}", file.display());
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

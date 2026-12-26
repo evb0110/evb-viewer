@@ -5,13 +5,17 @@ use crate::{
     parse_complete_content_with_inline_images, ByteSource, NativeError, NativeErrorCode,
     PageTreeResolver, Reader, Result, SourcePdf, TargetedLoader,
 };
-use evb_pdf_reader::{pdf_source::RangeCacheSource, types::PdfObjectSource};
+use evb_pdf_reader::{
+    pdf_source::RangeCacheSource,
+    types::{PdfObjectSource, PAGE_TREE_DEPTH_LIMIT},
+};
 use flate2::{write::ZlibEncoder, Compression, Decompress, FlushDecompress, Status};
 use lopdf::{xref::XrefEntry, Dictionary, Document, Object, ObjectId, Stream};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 
 mod pages;
+mod recovery;
 mod write;
 pub(crate) use write::write_packed_document;
 
@@ -70,6 +74,10 @@ pub struct Rotation {
 pub struct Report {
     pub page_count: u32,
     pub warnings: Vec<String>,
+    // A repair that may lack pages of the file it was made from: the file is
+    // cut off, or its page tree names more pages than it has.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pages_missing: bool,
 }
 
 pub fn execute(operation: &Operation, inputs: &[&[u8]], output: &mut impl Write) -> Result<Report> {
@@ -234,6 +242,7 @@ fn page_count<S: ByteSource>(source: &S, len: u64) -> Result<Report> {
         Ok(page_count) => Ok(Report {
             page_count,
             warnings: Vec::new(),
+            pages_missing: false,
         }),
         Err(error) if is_terminal_native_error(error.as_ref()) || len > MAX_EAGER_BYTES => {
             Err(error)
@@ -245,6 +254,7 @@ fn page_count<S: ByteSource>(source: &S, len: u64) -> Result<Report> {
             Ok(Report {
                 page_count: u32::try_from(pages.len())?,
                 warnings,
+                pages_missing: false,
             })
         }
     }
@@ -280,6 +290,7 @@ fn check_and_inspect<S: ByteSource>(source: &S, len: u64, objects: &[String]) ->
             Ok(Report {
                 page_count: u32::try_from(pages.len())?,
                 warnings,
+                pages_missing: false,
             })
         }
         Err(error) => {
@@ -308,6 +319,7 @@ fn check_and_inspect<S: ByteSource>(source: &S, len: u64, objects: &[String]) ->
             Ok(Report {
                 page_count: u32::try_from(pages.len())?,
                 warnings,
+                pages_missing: false,
             })
         }
     }
@@ -471,6 +483,7 @@ fn assemble_sources<S: ByteSource>(
     Ok(Report {
         page_count,
         warnings,
+        pages_missing: false,
     })
 }
 
@@ -582,6 +595,7 @@ fn execute_classic_indexed<S: ByteSource>(
             Ok(Report {
                 page_count,
                 warnings: Vec::new(),
+                pages_missing: false,
             })
         }
         Err(error) => {
@@ -673,6 +687,7 @@ fn execute_rewrite_modern<S: ByteSource>(
             Ok(Report {
                 page_count,
                 warnings: Vec::new(),
+                pages_missing: false,
             })
         }
         Err(error) => {
@@ -708,7 +723,11 @@ fn execute_mutating<S: ByteSource>(
 
     let bytes = read_eager(&inputs[0].0, inputs[0].1)?;
     let mut warnings = Vec::new();
-    let (mut doc, pages) = load(&bytes, &mut warnings)?;
+    let mut pages_missing = false;
+    let (mut doc, pages) = match operation {
+        Operation::ConformanceRepair => load_for_repair(&bytes, &mut warnings, &mut pages_missing)?,
+        _ => load(&bytes, &mut warnings)?,
+    };
     let page_count = u32::try_from(pages.len())?;
     assert_plaintext_base(&doc, "Cannot rewrite an encrypted PDF")?;
     let reals = write::spellings(&bytes, &doc)?;
@@ -752,6 +771,7 @@ fn execute_mutating<S: ByteSource>(
     Ok(Report {
         page_count,
         warnings,
+        pages_missing,
     })
 }
 
@@ -814,64 +834,100 @@ fn missing_objects(doc: &Document) -> bool {
 }
 
 fn load(bytes: &[u8], warnings: &mut Vec<String>) -> Result<(Document, Vec<ObjectId>)> {
-    let loaded = load_pdf_bytes(bytes);
+    let doc = load_document(bytes, warnings, load_pdf_bytes)?;
+    let pages = page_ids(&doc)?;
+    Ok((doc, pages))
+}
+
+/// `load` for the copy that an unreadable document opens as: here, and only
+/// here, a damaged page tree is mended. `pages_missing`: pages of the document
+/// may not be among those that are left. A file whose own index and page tree
+/// agree has them all. One that was rebuilt or mended may lack some unless all
+/// of it is accounted for.
+fn load_for_repair(
+    bytes: &[u8],
+    warnings: &mut Vec<String>,
+    pages_missing: &mut bool,
+) -> Result<(Document, Vec<ObjectId>)> {
+    let mut found = Vec::new();
+    let (doc, pages) = match load(bytes, &mut found) {
+        Ok(loaded) => loaded,
+        Err(error) if is_page_tree_error(error.as_ref()) => {
+            found.clear();
+            let mut doc = load_document(bytes, &mut found, recovery::load_with_any_page_tree)?;
+            *pages_missing = recovery::mend_page_tree(&mut doc)?;
+            found.push("PDF page tree is damaged, kept the pages that are in the file".into());
+            let pages = page_ids(&doc)?;
+            (doc, pages)
+        }
+        Err(error) => return Err(error),
+    };
+    // Every step of a repair leaves a warning.
+    *pages_missing |= recovery::is_cut_off(bytes)
+        || (!found.is_empty() && !recovery::is_all_there(bytes, &doc, &pages));
+    warnings.append(&mut found);
+    Ok((doc, pages))
+}
+
+/// The code of `page_tree_damaged`, which no other refusal of a load has.
+fn is_page_tree_error(error: &(dyn std::error::Error + 'static)) -> bool {
+    error
+        .downcast_ref::<NativeError>()
+        .is_some_and(|e| e.code == NativeErrorCode::InvalidRequest)
+}
+
+fn page_ids(doc: &Document) -> Result<Vec<ObjectId>> {
+    let tree = PageTreeResolver::validated(doc)?;
+    let pages = tree.validated_pages().ok_or("Missing page tree")?;
+    if pages.is_empty() {
+        return Err(no_pages_error());
+    }
+    Ok(pages.to_vec())
+}
+
+fn load_document(
+    bytes: &[u8],
+    warnings: &mut Vec<String>,
+    parse: fn(&[u8]) -> Result<Document>,
+) -> Result<Document> {
+    let loaded = parse(bytes);
     let damaged = match &loaded {
         Ok(doc) => !doc.is_encrypted() && doc.xref_recovery.is_none() && missing_objects(doc),
-        Err(error) => error
-            .downcast_ref::<NativeError>()
-            .is_some_and(|e| e.code == NativeErrorCode::CorruptXref),
+        // A wrong offset or section start can surface as any refusal: a missing
+        // page tree, a stream without an end, or too many objects.
+        Err(error) => !error.downcast_ref::<NativeError>().is_some_and(|e| {
+            matches!(
+                e.code,
+                NativeErrorCode::Encrypted | NativeErrorCode::NeedsPassword
+            )
+        }),
     };
-    let doc = if damaged {
-        // Hide only the unusable terminal pointer. The normal reader still
-        // applies structural, object and stream limits, then lopdf reconstructs
-        // from object headers and the newest trailer, including incremental data.
-        drop(loaded);
-        let mut copy = bytes.to_vec();
-        let marker = copy
-            .windows(9)
-            .rposition(|w| w == b"startxref")
-            .ok_or("Missing startxref")?;
-        copy[marker] = b'%';
-        // A linearized PDF also has a first-page trailer with a dummy
-        // startxref of zero. It cannot serve as a previous revision.
-        if copy[..marker.min(1024)]
-            .windows(11)
-            .any(|w| w == b"/Linearized")
-        {
-            if let Some(first) = copy[..marker].windows(9).position(|w| w == b"startxref") {
-                if copy[first + 9..]
-                    .trim_ascii_start()
-                    .strip_prefix(b"0")
-                    .is_some_and(|tail| tail.trim_ascii_start().starts_with(b"%%EOF"))
+    let doc = match loaded {
+        Ok(doc) if !damaged => doc,
+        Err(error) if !damaged => return Err(error),
+        loaded => {
+            // Keeps the refusal only: two parsed copies of a large file are too much.
+            let first = loaded.err();
+            match (parse(&recovery::without_index(bytes)), first) {
+                (Ok(doc), _) => doc,
+                // A rebuild that finds no document says less than the first refusal,
+                // and a damaged page tree is what the repair can still mend.
+                (Err(rebuild), Some(first))
+                    if !rebuild.is::<NativeError>() || is_page_tree_error(first.as_ref()) =>
                 {
-                    copy[first] = b'%';
+                    return Err(first)
                 }
+                (Err(rebuild), _) => return Err(rebuild),
             }
         }
-        load_pdf_bytes(&copy)?
-    } else {
-        loaded?
     };
     if doc.is_encrypted() || is_encrypted_trailer(&doc.trailer) {
         return Err(encrypted_error());
     }
     if damaged || doc.xref_recovery.is_some() {
-        if !bytes.windows(7).any(|w| w == b"trailer")
-            && !doc
-                .objects
-                .values()
-                .any(|o| o.type_name().ok() == Some(b"XRef"))
-        {
-            return Err("Cannot recover PDF without a trailer".into());
-        }
         warnings.push("PDF file is damaged, recovered cross-reference table".into());
     }
-    let tree = PageTreeResolver::validated(&doc)?;
-    let pages = tree.validated_pages().ok_or("Missing page tree")?;
-    if pages.is_empty() {
-        return Err(no_pages_error());
-    }
-    Ok((doc, pages.to_vec()))
+    Ok(doc)
 }
 
 fn check(doc: &Document, pages: &[ObjectId], warnings: &mut Vec<String>) -> Result<()> {
@@ -1285,12 +1341,18 @@ pub(super) fn recompress_stream_bytes(
     kind: &RecompressStreamKind,
     raw: &[u8],
 ) -> std::result::Result<Option<Stream>, String> {
+    // Nothing to compress, and an empty appearance marks a note of older versions.
+    if raw.is_empty() {
+        return Ok(None);
+    }
     let mut dict = stream_dict.clone();
     let data = match kind {
         RecompressStreamKind::Raw => {
             let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
             encoder.write_all(raw).map_err(|e| e.to_string())?;
             dict.set("Filter", "FlateDecode");
+            // Without a filter these meant nothing.
+            dict.remove(b"DecodeParms");
             encoder.finish().map_err(|e| e.to_string())?
         }
         RecompressStreamKind::Flate => {
@@ -1334,7 +1396,8 @@ fn recompress_source_stream<S: ByteSource + ?Sized>(
     offset: u64,
     raw_len: u64,
 ) -> Result<Option<Stream>> {
-    if stream.dict.has(b"F") {
+    // Nothing to compress, and an empty appearance marks a note of older versions.
+    if raw_len == 0 || stream.dict.has(b"F") {
         return Ok(None);
     }
     let Some(filters) = resolve_stream_filters(doc, &stream.dict) else {
@@ -1346,6 +1409,7 @@ fn recompress_source_stream<S: ByteSource + ?Sized>(
             let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
             source.copy_range(offset, raw_len, &mut encoder)?;
             dict.set("Filter", "FlateDecode");
+            dict.remove(b"DecodeParms");
             encoder.finish()?
         }
         [name] if canonical_filter_name(name) == b"FlateDecode" => {
@@ -1600,4 +1664,113 @@ fn rotate_streams_without_eager_full_file_read() {
         .as_i64()
         .unwrap();
     assert_eq!(rotate, 90);
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[test]
+fn optimize_keeps_empty_streams_and_drops_unused_decode_parameters() {
+    use lopdf::dictionary;
+
+    let content = b"0 0 10 10 re f\n".repeat(20);
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let page_id = doc.new_object_id();
+    let note_id = doc.new_object_id();
+    let popup_id = doc.new_object_id();
+    let blank_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 0.into(), 0.into()],
+        },
+        Vec::new(),
+    ));
+    let content_id = doc.add_object(Stream::new(
+        dictionary! {
+            "DecodeParms" => dictionary! { "Predictor" => 15, "Columns" => 4 },
+        },
+        content.clone(),
+    ));
+    doc.set_object(
+        note_id,
+        dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "FreeText",
+            "Rect" => vec![100.into(), 100.into(), 106.into(), 106.into()],
+            "Contents" => Object::string_literal("Old note"),
+            "Popup" => popup_id,
+            "AP" => dictionary! { "N" => blank_id },
+        },
+    );
+    doc.set_object(
+        popup_id,
+        dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Popup",
+            "Parent" => note_id,
+            "Rect" => vec![100.into(), 100.into(), 106.into(), 106.into()],
+        },
+    );
+    doc.set_object(
+        page_id,
+        dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 600.into(), 800.into()],
+            "Contents" => content_id,
+            "Annots" => vec![note_id.into(), popup_id.into()],
+        },
+    );
+    doc.set_object(
+        pages_id,
+        dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    let mut sound = Vec::new();
+    doc.save_to(&mut sound).unwrap();
+    // A wrong startxref takes the in-memory way.
+    let marker = b"startxref\n";
+    let at = sound
+        .windows(marker.len())
+        .rposition(|window| window == marker)
+        .unwrap();
+    let mut damaged = sound[..at].to_vec();
+    damaged.extend_from_slice(b"startxref\n7\n%%EOF");
+
+    for (name, input) in [("sound", sound), ("damaged", damaged)] {
+        let mut out = Vec::new();
+        execute(
+            &Operation::OptimizeRewrite { recompress: true },
+            &[input.as_slice()],
+            &mut out,
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let doc = Document::load_mem(&out).unwrap();
+        let page_id = doc.get_pages()[&1];
+        let note = doc
+            .objects
+            .values()
+            .filter_map(|object| object.as_dict().ok())
+            .find(|dict| dict.has(b"Popup"))
+            .unwrap();
+        let view = crate::PdfRect {
+            x1: 0.0,
+            y1: 0.0,
+            x2: 600.0,
+            y2: 800.0,
+        };
+        assert!(
+            crate::is_free_text_note_marker(&doc, note, view, 0),
+            "{name}: the note became a text box"
+        );
+        let stream_id = doc.get_page_contents(page_id)[0];
+        let stream = doc.get_object(stream_id).unwrap().as_stream().unwrap();
+        assert!(!stream.dict.has(b"DecodeParms"), "{name}");
+        assert!(stream.dict.has(b"Filter"), "{name}");
+        assert_eq!(stream.decompressed_content().unwrap(), content, "{name}");
+    }
 }

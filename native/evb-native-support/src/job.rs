@@ -1,6 +1,9 @@
 //! I/O available to a document job. Inputs are immutable snapshots. All names
 //! passed to the scratch methods are relative to this job's private directory.
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    sync::{atomic::AtomicBool, Arc},
+};
 
 pub trait Host {
     fn input_len(&self, index: usize) -> io::Result<u64>;
@@ -34,7 +37,23 @@ pub trait Host {
     ) -> io::Result<()> {
         self.progress(completed, total)
     }
+    /// Reports where a job of several inputs is inside one of them.
+    fn progress_input(
+        &self,
+        completed: u32,
+        total: u32,
+        phase: &'static str,
+        at: InputProgress,
+    ) -> io::Result<()> {
+        self.progress_detail(completed, total, Some(phase), at.page)
+    }
     fn workers(&self) -> usize;
+
+    /// The flag that is set when the job is cancelled, for work that runs away
+    /// from the thread of the host.
+    fn cancel_flag(&self) -> Option<Arc<AtomicBool>> {
+        None
+    }
 
     /// Effective memory allowance in MiB supplied by the host, when known.
     fn memory_mb(&self) -> Option<usize> {
@@ -61,6 +80,15 @@ pub trait Host {
         }
         self.rename(&staging, name)
     }
+}
+
+/// A place inside one input: its index in the job, the pages of it that are finished, and how many
+/// it has when that is known.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InputProgress {
+    pub input: u32,
+    pub page: Option<u32>,
+    pub pages: Option<u32>,
 }
 
 /// Present one snapshot as a seekable input to streaming decoders.

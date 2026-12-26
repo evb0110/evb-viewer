@@ -57,7 +57,11 @@ pub(super) enum CanvasChoice {
         id: String,
         generation: u64,
     },
-    CopyAnnotationText(String),
+    CopyAnnotationText {
+        text: String,
+        /// Words may be missing.
+        partial: bool,
+    },
     SetAnnotationColor {
         id: String,
         color: &'static str,
@@ -97,7 +101,7 @@ impl CanvasChoice {
             Self::OpenLink(_) => "open-link",
             Self::CopyLink(_) => "copy-link",
             Self::OpenAnnotationNote { .. } => "open-popup-note",
-            Self::CopyAnnotationText(_) => "copy-annotation-text",
+            Self::CopyAnnotationText { .. } => "copy-annotation-text",
             Self::SetAnnotationColor { .. } => "set-annotation-color",
             Self::DeleteAnnotation { .. } => "delete-annotation",
             Self::CopySelection => "copy-selection",
@@ -116,6 +120,10 @@ impl CanvasChoice {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum BookmarkChoice {
     Edit,
+    MoveUp,
+    MoveDown,
+    Indent,
+    Outdent,
     AddSiblingAbove,
     AddSiblingBelow,
     AddChild,
@@ -129,6 +137,10 @@ impl BookmarkChoice {
     pub(super) fn name(&self) -> &'static str {
         match self {
             Self::Edit => "bookmark-edit",
+            Self::MoveUp => "bookmark-move-up",
+            Self::MoveDown => "bookmark-move-down",
+            Self::Indent => "bookmark-indent",
+            Self::Outdent => "bookmark-outdent",
             Self::AddSiblingAbove => "bookmark-add-sibling-above",
             Self::AddSiblingBelow => "bookmark-add-sibling-below",
             Self::AddChild => "bookmark-add-child",
@@ -181,20 +193,6 @@ fn annotation_delete_key(entity: &Entity) -> &'static str {
     }
 }
 
-fn annotation_copy_text(entity: &Entity) -> String {
-    let key = match entity.kind {
-        Kind::TextBox => "text",
-        _ => "contents",
-    };
-    entity
-        .fields
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .trim()
-        .to_owned()
-}
-
 fn annotation_color(entity: &Entity) -> Option<String> {
     let raw = if entity.kind == Kind::Shape {
         entity
@@ -230,6 +228,23 @@ fn link_label(target: &LinkTarget, strings: &Strings) -> String {
 }
 
 impl Viewer {
+    /// The note of an annotation, or the words that a mark without a note stands on. The flag says
+    /// that words may be missing.
+    pub(super) fn annotation_copy_text(&self, entity: &Entity) -> (String, bool) {
+        let key = match entity.kind {
+            Kind::TextBox => "text",
+            _ => "contents",
+        };
+        let text = entity.fields.get(key).and_then(Value::as_str);
+        let text = text.unwrap_or_default().trim();
+        if !text.is_empty() {
+            return (text.to_owned(), false);
+        }
+        let words = self.words_of(&[entity.identity.id.as_str()].into()).found;
+        let words = words.into_values().flatten().next().unwrap_or_default();
+        (words.text, !words.complete)
+    }
+
     /// Right-click on the document canvas at `position` (C3, handoff 7).
     ///
     /// Samples `point_hit(position)` once, captures every target (`page`,
@@ -251,7 +266,7 @@ impl Viewer {
         };
         let focus = self.focus_state(window, cx);
         let is_pdf = focus.pdf;
-        let has_selection = hit.selected_text
+        let mut has_selection = hit.selected_text
             || self
                 .document
                 .as_ref()
@@ -298,8 +313,12 @@ impl Viewer {
             // so the Annotations sidebar and Style Inspector reflect it at once.
             if !self.editor.selected.contains(&annot_id) {
                 self.editor.select(Some(annot_id.clone()));
-                if let Some(doc) = &mut self.document {
-                    doc.text.clear();
+                // A press on the selected words is about them, whatever mark lies there.
+                if !hit.selected_text {
+                    if let Some(doc) = &mut self.document {
+                        doc.text.clear();
+                    }
+                    has_selection = false;
                 }
             }
             push_separator(&mut entries);
@@ -326,11 +345,11 @@ impl Viewer {
                 );
             }
             if !is_image {
-                let copy_text = annotation_copy_text(&entity);
-                let disabled = copy_text.is_empty();
+                let (text, partial) = self.annotation_copy_text(&entity);
+                let disabled = text.is_empty();
                 entries.push(
                     ui::MenuItem::new(
-                        Choice::Canvas(CanvasChoice::CopyAnnotationText(copy_text)),
+                        Choice::Canvas(CanvasChoice::CopyAnnotationText { text, partial }),
                         strings.text("contextMenu.copyTextToClipboard"),
                     )
                     .disabled(disabled)
@@ -592,7 +611,7 @@ impl Viewer {
             match &choice {
                 CanvasChoice::OpenLink(_)
                 | CanvasChoice::CopyLink(_)
-                | CanvasChoice::CopyAnnotationText(_)
+                | CanvasChoice::CopyAnnotationText { .. }
                 | CanvasChoice::CopySelection
                 | CanvasChoice::CopySelectionParagraphs
                 | CanvasChoice::CopySelectionWithPage => {}
@@ -645,9 +664,11 @@ impl Viewer {
                 self.editor.select(Some(id));
                 self.edit_selected(window, cx);
             }
-            CanvasChoice::CopyAnnotationText(text) => {
+            CanvasChoice::CopyAnnotationText { text, partial } => {
                 if !text.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    self.controls.say_marked_words_copied(partial);
+                    cx.notify();
                 }
             }
             CanvasChoice::SetAnnotationColor {
@@ -738,8 +759,8 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Outline (bookmarks) context menu matching Stable's `PdfOutlineContextMenu.vue`.
-    /// Only opens in bookmark Edit Mode, matching `DocumentBookmarkTreeItem.vue:182`.
+    /// Outline (bookmarks) context menu: opens directly on right-click, `⋯`, or menu key
+    /// whenever the document's bookmarks can be edited.
     pub(super) fn bookmark_context_menu(
         &mut self,
         path: Vec<usize>,
@@ -747,11 +768,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.accepts_input()
-            || !update::accepting(cx)
-            || !self.bookmark_edit_mode()
-            || path.is_empty()
-        {
+        if !self.accepts_input() || !update::accepting(cx) || path.is_empty() {
             return;
         }
         let Some(entries) = self.bookmark_menu_entries(&path, cx) else {
@@ -844,12 +861,52 @@ impl Viewer {
         }))
         .collect();
 
+        let is_mac = cfg!(target_os = "macos");
+        let alt_key = |arrow: &str| {
+            if is_mac {
+                format!("⌥{arrow}")
+            } else {
+                format!("Alt+{arrow}")
+            }
+        };
+        let delete_hint = if is_mac { "⌦" } else { "Del" };
+
         let mut entries = vec![
             ui::MenuItem::new(
                 item_choice(BookmarkChoice::Edit),
-                strings.text("bookmarks.editBookmark"),
+                strings.text("bookmarks.rename"),
             )
+            .shortcut("F2")
             .into(),
+            ui::MenuItem::new(
+                item_choice(BookmarkChoice::MoveUp),
+                strings.text("bookmarks.moveUp"),
+            )
+            .shortcut(alt_key("↑"))
+            .disabled(!state.can_move_up)
+            .into(),
+            ui::MenuItem::new(
+                item_choice(BookmarkChoice::MoveDown),
+                strings.text("bookmarks.moveDown"),
+            )
+            .shortcut(alt_key("↓"))
+            .disabled(!state.can_move_down)
+            .into(),
+            ui::MenuItem::new(
+                item_choice(BookmarkChoice::Indent),
+                strings.text("bookmarks.nest"),
+            )
+            .shortcut(alt_key("→"))
+            .disabled(!state.can_indent)
+            .into(),
+            ui::MenuItem::new(
+                item_choice(BookmarkChoice::Outdent),
+                strings.text("bookmarks.moveOut"),
+            )
+            .shortcut(alt_key("←"))
+            .disabled(!state.can_outdent)
+            .into(),
+            ui::MenuEntry::Separator,
             ui::MenuItem::new(
                 item_choice(BookmarkChoice::AddSiblingAbove),
                 strings.text("bookmarks.addSiblingAbove"),
@@ -864,6 +921,7 @@ impl Viewer {
                 item_choice(BookmarkChoice::AddChild),
                 strings.text("bookmarks.addChild"),
             )
+            .disabled(!state.can_add_child)
             .into(),
             ui::MenuEntry::Separator,
             ui::MenuEntry::BookmarkStyle {
@@ -875,23 +933,25 @@ impl Viewer {
             ui::MenuItem::new(
                 item_choice(BookmarkChoice::Remove),
                 if state.removed > 1 {
-                    strings.count("bookmarks.removeSelectedBookmarks", state.removed)
+                    strings.count("bookmarks.deleteSelectedBookmarks", state.removed)
                 } else {
-                    strings.text("bookmarks.removeBookmark").to_owned()
+                    strings.text("bookmarks.delete").to_owned()
                 },
             )
+            .shortcut(delete_hint)
             .danger()
             .into(),
         ];
 
         if state.styled > 1 {
-            // Above the style rows, as Stable's scope line.
-            let at = entries
+            // Above the style rows, as the multi-selection scope line.
+            if let Some(at) = entries
                 .iter()
-                .position(|entry| matches!(entry, ui::MenuEntry::Separator))
-                .map_or(0, |separator| separator + 1);
-            let scope = strings.count("bookmarks.styleSelectedBookmarks", state.styled);
-            entries.insert(at, ui::MenuEntry::Label(scope.into()));
+                .position(|entry| matches!(entry, ui::MenuEntry::BookmarkStyle { .. }))
+            {
+                let scope = strings.count("bookmarks.styleSelectedBookmarks", state.styled);
+                entries.insert(at, ui::MenuEntry::Label(scope.into()));
+            }
         }
         Some(entries)
     }
@@ -935,7 +995,13 @@ mod tests {
             "annotations.circleLabel",
             "annotations.polygonLabel",
             "annotationProperties.color",
+            "bookmarks.addBookmark",
             "bookmarks.editBookmark",
+            "bookmarks.rename",
+            "bookmarks.moveUp",
+            "bookmarks.moveDown",
+            "bookmarks.nest",
+            "bookmarks.moveOut",
             "bookmarks.addSiblingAbove",
             "bookmarks.addSiblingBelow",
             "bookmarks.addChild",
@@ -946,6 +1012,9 @@ mod tests {
             "bookmarks.defaultColor",
             "bookmarks.setColor",
             "bookmarks.removeBookmark",
+            "bookmarks.delete",
+            "bookmarks.defaultPageTitle",
+            "bookmarks.removed",
             "contextMenu.annotationMenu",
             "contextMenu.outlineMenu",
             "contextMenu.addNote",
@@ -1087,15 +1156,28 @@ mod tests {
     }
 
     #[gpui::test]
-    fn bookmark_context_menu_matches_stable_order_and_mutates_target(cx: &mut TestAppContext) {
+    fn bookmark_context_menu_opens_directly_with_move_actions_and_mutates_target(
+        cx: &mut TestAppContext,
+    ) {
         let (dir, view, cx) = editable_tab("c3-bookmark-menu", cx);
-        // Seed bookmarks catalog metadata so outline edits are enabled on this test tab.
         let shared = cx.update(|_, cx| view.read(cx).shared().expect("shared").clone());
+        let entry = |title: &str, page: u64| serde_json::json!({"title": title, "pageIndex": page, "items": []});
         cx.update(|_, cx| {
             shared.update(cx, |shared, cx| {
                 if let Some(edits) = shared.edits.as_mut() {
                     edits.import_metadata(crate::history::metadata::Metadata {
-                        bookmarks: Some(Vec::new()),
+                        bookmarks: Some(vec![
+                            serde_json::json!({
+                                "title": "First",
+                                "pageIndex": 0,
+                                "items": [
+                                    entry("Child A", 0),
+                                    entry("Child B", 1),
+                                    entry("Child C", 2),
+                                ],
+                            }),
+                            entry("Second", 1),
+                        ]),
                         ..Default::default()
                     });
                     cx.notify();
@@ -1107,42 +1189,66 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_sidebar(window, cx);
                 viewer.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx);
-                viewer.add_top_level_bookmark(cx);
             });
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                // Read mode (default): right-click / bookmark context menu does nothing,
-                // matching Stable `DocumentBookmarkTreeItem.vue:182`.
-                assert!(!viewer.bookmark_edit_mode());
-                viewer.bookmark_context_menu(vec![0], point(px(60.), px(120.)), window, cx);
-                assert!(
-                    !viewer.controls.menu_open(cx),
-                    "outline context menu must stay closed in read mode"
-                );
-
-                // Edit Mode: menu opens with Stable's exact items and order.
-                viewer.toggle_bookmark_edit_mode(window, cx);
-                assert!(viewer.bookmark_edit_mode());
-                viewer.bookmark_context_menu(vec![0], point(px(60.), px(120.)), window, cx);
+                // Opens immediately with no edit mode toggle; a middle nested child enables all four moves.
+                viewer.bookmark_context_menu(vec![0, 1], point(px(60.), px(120.)), window, cx);
                 assert!(viewer.controls.menu_open(cx));
                 let names = viewer.controls.choices(cx);
                 assert_eq!(
-                    &names[..6],
+                    &names[..10],
                     &[
                         "bookmark-edit",
+                        "bookmark-move-up",
+                        "bookmark-move-down",
+                        "bookmark-indent",
+                        "bookmark-outdent",
                         "bookmark-add-sibling-above",
                         "bookmark-add-sibling-below",
                         "bookmark-add-child",
                         "bookmark-toggle-bold",
                         "bookmark-toggle-italic",
                     ],
-                    "bookmark menu must follow Stable's PdfOutlineContextMenu order: {names:?}"
+                    "bookmark menu must expose Rename, Move up/down, Nest, Move out, Add and Style: {names:?}"
                 );
                 assert_eq!(names.last().copied(), Some("bookmark-remove"));
 
-                // Toggle bold, set color, add child, add sibling above, then remove.
+                // Move availability matches tree position, and disabled moves are not selectable choices.
+                let first_state = viewer.bookmark_menu_state(&[0]).expect("first");
+                assert!(!first_state.can_move_up);
+                assert!(first_state.can_move_down);
+                assert!(!first_state.can_indent);
+                assert!(!first_state.can_outdent);
+
+                viewer.bookmark_context_menu(vec![1], point(px(60.), px(120.)), window, cx);
+                let last_root_names = viewer.controls.choices(cx);
+                assert!(last_root_names.contains(&"bookmark-move-up"));
+                assert!(!last_root_names.contains(&"bookmark-move-down"));
+                assert!(last_root_names.contains(&"bookmark-indent"));
+                assert!(!last_root_names.contains(&"bookmark-outdent"));
+
+                let second_state = viewer.bookmark_menu_state(&[1]).expect("second");
+                assert!(second_state.can_move_up);
+                assert!(!second_state.can_move_down);
+                assert!(second_state.can_indent);
+                assert!(!second_state.can_outdent);
+
+                // Move up, move down, nest, and move out via menu choices.
+                let second = viewer.bookmark_identity(&[1]).expect("second");
+                viewer.apply_bookmark_choice(second, BookmarkChoice::MoveUp, window, cx);
+                let moved = viewer.bookmark_identity(&[0]).expect("moved");
+                viewer.apply_bookmark_choice(moved, BookmarkChoice::MoveDown, window, cx);
+                let nested = viewer.bookmark_identity(&[1]).expect("nested");
+                viewer.apply_bookmark_choice(nested, BookmarkChoice::Indent, window, cx);
+                let child_state = viewer.bookmark_menu_state(&[0, 3]).expect("nested child");
+                assert!(child_state.can_outdent);
+                let child = viewer.bookmark_identity(&[0, 3]).expect("nested child");
+                viewer.apply_bookmark_choice(child, BookmarkChoice::Outdent, window, cx);
+
+                // Toggle bold, set color, add child (and commit), add sibling above (and commit), then delete.
                 let target = viewer.bookmark_identity(&[0]).expect("target");
                 viewer.apply_bookmark_choice(target, BookmarkChoice::ToggleBold, window, cx);
                 let target = viewer.bookmark_identity(&[0]).expect("target");
@@ -1154,6 +1260,7 @@ mod tests {
                 );
                 let target = viewer.bookmark_identity(&[0]).expect("target");
                 viewer.apply_bookmark_choice(target, BookmarkChoice::AddChild, window, cx);
+                viewer.commit_inline_editors(window, cx);
             });
         });
         cx.run_until_parked();
@@ -1165,12 +1272,13 @@ mod tests {
                 assert!(!state.italic);
                 assert_eq!(state.color.as_deref(), Some("#1d4ed8"));
                 assert!(
-                    viewer.bookmark_menu_state(&[0, 0]).is_some(),
-                    "child bookmark must exist at [0, 0]"
+                    viewer.bookmark_menu_state(&[0, 3]).is_some(),
+                    "added child bookmark must exist at [0, 3]"
                 );
 
                 let target = viewer.bookmark_identity(&[0]).expect("target");
                 viewer.apply_bookmark_choice(target, BookmarkChoice::AddSiblingAbove, window, cx);
+                viewer.commit_inline_editors(window, cx);
             });
         });
         cx.run_until_parked();
@@ -1185,20 +1293,12 @@ mod tests {
             });
         });
         cx.run_until_parked();
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
                 assert!(
-                    viewer.bookmark_menu_state(&[1]).is_none(),
-                    "removing [0] leaves one root bookmark"
+                    viewer.bookmark_menu_state(&[2]).is_none(),
+                    "removing [0] leaves two root bookmarks"
                 );
-                // Leaving Edit Mode closes any open menu and blocks reopening.
-                viewer.bookmark_context_menu(vec![0], point(px(60.), px(120.)), window, cx);
-                assert!(viewer.controls.menu_open(cx));
-                viewer.toggle_bookmark_edit_mode(window, cx);
-                assert!(!viewer.bookmark_edit_mode());
-                assert!(!viewer.controls.menu_open(cx));
-                viewer.bookmark_context_menu(vec![0], point(px(60.), px(120.)), window, cx);
-                assert!(!viewer.controls.menu_open(cx));
             });
         });
         let _ = fs::remove_dir_all(dir);
@@ -1226,7 +1326,6 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_sidebar(window, cx);
                 viewer.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx);
-                viewer.toggle_bookmark_edit_mode(window, cx);
             });
         });
 

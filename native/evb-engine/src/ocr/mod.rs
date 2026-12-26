@@ -306,6 +306,9 @@ pub struct OcrCheckpointWord {
 #[serde(rename_all = "camelCase")]
 pub struct OcrCheckpoint {
     pub version: u32,
+    /// Revision of the reader. Pages of another reader are read again.
+    #[serde(default)]
+    pub recognizer: u32,
     pub page_number: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer: Option<Layer>,
@@ -1268,7 +1271,7 @@ fn load_needed_models(
     for (idx, code) in model_names.iter().enumerate() {
         available_inputs.entry(code.clone()).or_insert(idx + 1);
     }
-    let store = ModelStore::new(available_inputs);
+    let store = ModelStore::new(available_inputs, host.cancel_flag());
     for (idx, code) in model_names.iter().enumerate() {
         if needed_set.contains(code.as_str()) && !store.has_model_entry(code) {
             let bytes = host.input(idx + 1)?;
@@ -1339,7 +1342,10 @@ fn restore_checkpoint(host: &impl Host, page_number: u32) -> Result<Option<OcrCh
     let Ok(checkpoint) = serde_json::from_slice::<OcrCheckpoint>(&bytes) else {
         return Ok(None);
     };
-    if checkpoint.version != CHECKPOINT_VERSION || checkpoint.page_number != page_number {
+    if checkpoint.version != CHECKPOINT_VERSION
+        || checkpoint.recognizer != evb_ocr::REVISION
+        || checkpoint.page_number != page_number
+    {
         return Ok(None);
     }
     Ok(Some(checkpoint))
@@ -1399,10 +1405,9 @@ fn build_empty_report(
     errors: MessageCollector<String>,
     diagnostics: MessageCollector<OcrDiagnostic>,
 ) -> OcrReport {
-    let has_warning_diag = diagnostics
-        .items
-        .iter()
-        .any(|d| d.severity == OcrDiagnosticSeverity::Warning);
+    // The selection warns of every page it skipped without proof of text. The diagnostics may name none
+    // of them, because pages with text fill their list first.
+    let all_have_text = !had_target_pages && warnings.items.is_empty();
     let has_no_text_diag = diagnostics
         .items
         .iter()
@@ -1411,7 +1416,7 @@ fn build_empty_report(
     let (completion_messages, omitted_count) =
         collect_completion_messages(warnings, errors, &diagnostics);
 
-    if !had_target_pages && !has_warning_diag {
+    if all_have_text {
         return OcrReport {
             outcome: OcrOutcome::NoPagesToProcess,
             page_count,
@@ -1457,4 +1462,38 @@ fn build_empty_report(
         omitted_count,
         result_sha256: None,
     }
+}
+
+#[test]
+fn an_unreadable_page_after_a_full_list_of_pages_with_text_is_reported() {
+    let report = |last_is_unreadable: bool| {
+        let mut warnings = MessageCollector::default();
+        let mut diagnostics = MessageCollector::default();
+        let pages = MAX_JOB_MESSAGES as u32 + 1;
+        for page in 1..=pages {
+            let is_unreadable = last_is_unreadable && page == pages;
+            let message = format!("Skipped page {page}");
+            if is_unreadable {
+                warnings.push(message.clone());
+            }
+            diagnostics.push(OcrDiagnostic {
+                code: OcrDiagnosticCode::ExistingTextSkipped,
+                severity: if is_unreadable {
+                    OcrDiagnosticSeverity::Warning
+                } else {
+                    OcrDiagnosticSeverity::Info
+                },
+                message,
+                page_number: Some(page),
+            });
+        }
+        let errors = MessageCollector::default();
+        let report = build_empty_report(pages, pages, false, warnings, errors, diagnostics);
+        assert_eq!(report.omitted_count, 1);
+        report
+    };
+    assert_eq!(report(false).outcome, OcrOutcome::NoPagesToProcess);
+    let unreadable = report(true);
+    assert_eq!(unreadable.outcome, OcrOutcome::Failed);
+    assert_eq!(unreadable.errors, ["Skipped page 10001"]);
 }

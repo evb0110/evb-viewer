@@ -58,6 +58,10 @@ pub struct ExportOptions {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     print: Option<bool>,
+    /// The resolution wanted for a print job. The pixel limits may lower it.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    print_dpi: Option<u32>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     max_part_bytes: Option<u32>,

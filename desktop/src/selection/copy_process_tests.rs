@@ -1,10 +1,10 @@
 //! A scripted view process sends a second reply after a terminal failure. This
 //! makes consuming the wrong reply observable without waiting for a timeout.
 use super::*;
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+use std::{fs, process::Command};
 
 const ENGINE: &str = r#"#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 case = os.environ["EVB_COPY_CASE"]
 def reply(kind, **fields):
     print(json.dumps(dict(type=kind, bytes=0, **fields)), flush=True)
@@ -16,6 +16,12 @@ for line in sys.stdin:
     if "open" in req:
         with open("requests", "a") as log:
             print("open", file=log)
+        if case == "hung-open":
+            time.sleep(60)
+        if case == "replaced":
+            with open("other.pdf", "wb") as other:
+                other.write(b"%PDF-1.4 another book")
+            os.replace("other.pdf", "book.pdf")
         if case == "open":
             reply("error", code="invalid-source", message="refused open")
         if case == "djvu":
@@ -38,6 +44,8 @@ for line in sys.stdin:
         p, g = req["payload"]["pageNumber"], req["generation"]
         with open("requests", "a") as log:
             print(p, file=log)
+        if p == 2 and case == "hung":
+            time.sleep(60)
         if p == 2 and case == "modified":
             with open("book.pdf", "ab") as book:
                 book.write(b"changed")
@@ -49,11 +57,6 @@ for line in sys.stdin:
         reply("data", generation=g, data={"kind":"text","content":{"items":[item],"styles":{}}})
 "#;
 
-/// Whether the engine was asked for three pages.
-fn found_enough(requests: &str) -> bool {
-    fs::read_to_string(requests).unwrap().lines().count() > 3
-}
-
 #[test]
 fn copy_uses_only_the_current_terminal_reply() {
     if let Ok(case) = std::env::var("EVB_COPY_CASE") {
@@ -61,26 +64,55 @@ fn copy_uses_only_the_current_terminal_reply() {
         if let Some(pages) = std::env::var_os("EVB_COPY_PAGES") {
             assert_eq!(pages, "chosen");
             let mut found = Vec::new();
-            let stopped = || found_enough("requests");
+            let pages_found = Cell::new(0);
+            let started = Instant::now();
+            let asked = |last: &str| fs::read_to_string("requests").unwrap().ends_with(last);
+            // An engine that hangs is given up as soon as it has the request.
+            let stopped = || match case.as_str() {
+                "hung" => asked("2\n"),
+                "hung-open" => asked("open\n"),
+                _ => pages_found.get() == 3,
+            };
             let result = read_pages(
                 grant,
                 "revision".into(),
                 [3, 2, 5, 9],
                 &stopped,
                 |page, text| {
+                    pages_found.set(pages_found.get() + 1);
                     found.push((page, text.ok().map(|text| text.text().to_owned())));
+                    page
                 },
             );
             let three = (3, Some("3".to_owned()));
+            assert!(started.elapsed() < Duration::from_secs(20), "{case}");
             match case.as_str() {
                 // One page's failure leaves the others, and a stop reads no more.
                 "missing" => {
-                    assert_eq!(result, Ok(()));
+                    assert_eq!(result, Ok(vec![3, 2, 5]));
                     assert_eq!(found, [three, (2, None), (5, Some("5".to_owned()))]);
                 }
                 "modified" => {
-                    assert!(result.unwrap_err().contains("modified"));
+                    assert_eq!(
+                        result,
+                        Err(ReadError::Changed("stale-revision: modified".into()))
+                    );
                     assert_eq!(found, [three]);
+                }
+                // The engine opened another file at the same path and read it without a fault.
+                "replaced" => {
+                    assert!(matches!(result, Err(ReadError::Changed(_))), "{result:?}");
+                    assert_eq!(found.len(), 3);
+                }
+                // A stop during a page keeps the pages before it and asks for no other.
+                "hung" => {
+                    assert_eq!(result, Ok(vec![3, 2]));
+                    assert_eq!(found, [three, (2, None)]);
+                    assert_eq!(fs::read_to_string("requests").unwrap(), "open\n3\n2\n");
+                }
+                "hung-open" => {
+                    assert!(matches!(result, Err(ReadError::Engine(_))) && found.is_empty());
+                    assert_eq!(fs::read_to_string("requests").unwrap(), "open\n");
                 }
                 _ => unreachable!(),
             }
@@ -140,15 +172,13 @@ fn copy_uses_only_the_current_terminal_reply() {
     let dir = tempfile::tempdir().unwrap();
     let runner = dir.path().join("copy-test");
     let exe = std::env::current_exe().unwrap();
-    if fs::hard_link(&exe, &runner).is_err() {
-        fs::copy(exe, &runner).unwrap();
-    }
+    crate::test_exec::copy_executable(&exe, &runner);
     let engine = dir.path().join("evb-engine");
-    fs::write(&engine, ENGINE).unwrap();
-    fs::set_permissions(engine, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_exec::write_script(&engine, ENGINE);
     fs::write(dir.path().join("book.pdf"), b"%PDF-1.4\n").unwrap();
     let whole = ["open", "stale", "modified", "missing", "older", "djvu"].map(|case| (case, None));
-    let chosen = ["missing", "modified"].map(|case| (case, Some("chosen")));
+    let chosen =
+        ["missing", "modified", "replaced", "hung", "hung-open"].map(|case| (case, Some("chosen")));
     for (case, pages) in whole.into_iter().chain(chosen) {
         fs::write(dir.path().join("requests"), "").unwrap();
         let output = Command::new(&runner)
@@ -156,6 +186,8 @@ fn copy_uses_only_the_current_terminal_reply() {
             .args([
                 "--exact",
                 "selection::copy::process_tests::copy_uses_only_the_current_terminal_reply",
+                // Lets the copy find the stand-in engine beside it.
+                "--include-ignored",
                 "--nocapture",
             ])
             .env("EVB_COPY_CASE", case)

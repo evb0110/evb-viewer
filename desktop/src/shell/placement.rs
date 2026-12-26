@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const DEFAULT_SIZE: (f32, f32) = (1000., 800.);
-/// Keeps the collapsed toolbar, status bar and Linux CSD inset usable.
+/// Keeps the collapsed toolbar, status bar and Linux CSD inset usable. The platform goes below it
+/// where the monitor has less room.
 pub const MIN_WINDOW_SIZE: (f32, f32) = (480., 320.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -138,7 +139,12 @@ impl Placement {
         visible: Bounds<Pixels>,
     ) -> WindowBounds {
         let (mode, mut bounds) = if let Some(p) = saved.filter(|_| explicit.is_none()) {
-            (p.mode, p.bounds)
+            // Full screen shows no controls, so it is for this session only.
+            let mode = match p.mode {
+                Mode::Fullscreen => Mode::Maximized,
+                mode => mode,
+            };
+            (mode, p.bounds)
         } else {
             let (w, h) = explicit.filter(|s| valid_size(*s)).unwrap_or(DEFAULT_SIZE);
             let dimensions = size(px(w), px(h));
@@ -171,8 +177,7 @@ impl Placement {
             .min(visible.origin.y + (visible.size.height - bounds.size.height));
         match mode {
             Mode::Normal => WindowBounds::Windowed(bounds),
-            Mode::Maximized => WindowBounds::Maximized(bounds),
-            Mode::Fullscreen => WindowBounds::Fullscreen(bounds),
+            Mode::Maximized | Mode::Fullscreen => WindowBounds::Maximized(bounds),
         }
     }
 }
@@ -200,20 +205,17 @@ mod tests {
         let maximized = saved(Mode::Maximized);
         let resolve = |p| Placement::resolve(p, None, area);
         assert_eq!(
-            resolve(Some(full.clone())),
-            WindowBounds::Fullscreen(full.bounds)
-        );
-        assert_eq!(
             resolve(Some(full.clone().cascade())),
             WindowBounds::Windowed(rect(89., 101., 860., 540.))
         );
         assert_eq!(
-            Placement::resolve(Some(full), Some(DEFAULT_SIZE), area),
+            Placement::resolve(Some(full.clone()), Some(DEFAULT_SIZE), area),
             WindowBounds::Windowed(rect(300., 130., 1000., 800.))
         );
         if cfg!(target_os = "macos") {
             assert_eq!(resolve(None), WindowBounds::Windowed(area));
             assert_eq!(resolve(Some(maximized)), WindowBounds::Windowed(area));
+            assert_eq!(resolve(Some(full)), WindowBounds::Windowed(area));
         } else {
             assert_eq!(
                 resolve(None),
@@ -222,6 +224,10 @@ mod tests {
             assert_eq!(
                 resolve(Some(maximized.clone())),
                 WindowBounds::Maximized(maximized.bounds)
+            );
+            assert_eq!(
+                resolve(Some(full.clone())),
+                WindowBounds::Maximized(full.bounds)
             );
         }
     }

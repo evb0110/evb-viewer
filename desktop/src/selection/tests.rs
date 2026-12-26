@@ -330,15 +330,15 @@ fn scroll_during_read_then_reverse_drag_and_unmount() {
     assert_eq!(text.request(1, 1), Some(text_query(1)));
     text.place([placed(2)].into_iter());
     assert!(
-        text.receive(1, 2, Some(layer::PageData::Text(inventory("mixed"))))
+        text.receive(1, Some(layer::PageData::Text(inventory("mixed"))))
             .is_none()
     );
     assert_eq!(text.bytes(), 0);
     assert_eq!(text.request(2, 2), Some(text_query(2)));
-    text.receive(2, 2, Some(layer::PageData::Text(inventory("emoji"))));
+    text.receive(2, Some(layer::PageData::Text(inventory("emoji"))));
     text.place([placed(2), placed(1)].into_iter());
     assert_eq!(text.request(3, 2), Some(text_query(1)));
-    text.receive(3, 3, Some(layer::PageData::Text(inventory("ligature"))));
+    text.receive(3, Some(layer::PageData::Text(inventory("ligature"))));
     text.begin(pointer(130., 904.), 1);
     assert!(text.extend(pointer(110., 92.)));
     assert_eq!(text.copy_text(), "ﬃce\nA😀");
@@ -382,11 +382,7 @@ fn scrolling_past_both_ends_retains_text_but_no_page_targets() {
     for n in 1..=3 {
         text.place([placed(n)].into_iter());
         assert_eq!(text.request(n as u64, n), Some(text_query(n as u32)));
-        text.receive(
-            n as u64,
-            n as u64,
-            Some(layer::PageData::Text(inventory("emoji"))),
-        );
+        text.receive(n as u64, Some(layer::PageData::Text(inventory("emoji"))));
         if n == 1 {
             text.begin(pointer(110., 92.), 1);
         } else {
@@ -416,7 +412,7 @@ fn asking_for_a_selection_slices_only_its_end_pages() {
         text.place((1..=n).map(placed));
         assert_eq!(text.request(n as u64, n), Some(text_query(n as u32)));
         let data = Some(layer::PageData::Text(inventory("emoji")));
-        text.receive(n as u64, n as u64, data);
+        text.receive(n as u64, data);
     }
     assert!(text.select_all());
     SELECTS.set(0);
@@ -432,7 +428,7 @@ fn shift_click_reads_a_page_that_left_before_it_was_in_the_range() {
         text.place([placed(n)].into_iter());
         assert_eq!(text.request(n as u64, n), Some(text_query(n as u32)));
         let data = Some(layer::PageData::Text(inventory("emoji")));
-        text.receive(n as u64, n as u64, data);
+        text.receive(n as u64, data);
     };
     load(&mut text, 1);
     text.begin(pointer(110., 92.), 1);
@@ -443,7 +439,7 @@ fn shift_click_reads_a_page_that_left_before_it_was_in_the_range() {
     text.end();
     assert!(!text.has_selection(), "page 2 is not here yet");
     assert_eq!(text.request(4, 3), Some(text_query(2)));
-    text.receive(4, 4, Some(layer::PageData::Text(inventory("emoji"))));
+    text.receive(4, Some(layer::PageData::Text(inventory("emoji"))));
     assert!(text.has_selection());
     assert_eq!(text.copy_text(), "😀\nA😀\nA😀");
     assert_eq!(text.request(5, 3).unwrap()["kind"], "structure");
@@ -471,16 +467,24 @@ fn fit_bounding_links_keep_their_height() {
     }
 }
 
+/// `linked_page` without links, with text that could not all be read.
+pub(crate) fn page_with_unreadable_text() -> layer::Layer {
+    page_of(inventory_partial(), json!([]))
+}
+
 pub(crate) fn linked_page(annotations: Value) -> layer::Layer {
+    page_of(inventory("emoji"), annotations)
+}
+
+fn page_of(page: Inventory, annotations: Value) -> layer::Layer {
     let mut text = layer::Layer::default();
     text.place([placed(1)].into_iter());
     text.request(1, 1);
-    text.receive(1, 1, Some(layer::PageData::Text(inventory("emoji"))));
+    text.receive(1, Some(layer::PageData::Text(page)));
     text.request(1, 1);
-    text.receive(1, 1, Some(layer::PageData::Structure(None)));
+    text.receive(1, Some(layer::PageData::Structure(None)));
     text.request(1, 1);
     text.receive(
-        1,
         1,
         layer::PageData::decode(json!({"kind":"annotations","annotations":annotations})),
     );
@@ -544,7 +548,7 @@ fn selection_keeps_pdf_quads_after_view_rotation_and_escape_clears_it() {
     let mut text = layer::Layer::default();
     text.place([placed(1)].into_iter());
     text.request(1, 1);
-    text.receive(1, 1, Some(layer::PageData::Text(inventory("mixed"))));
+    text.receive(1, Some(layer::PageData::Text(inventory("mixed"))));
     text.begin(pointer(203., 92.), 1);
     text.extend(pointer(167., 92.));
     text.end();
@@ -577,11 +581,11 @@ fn broken_and_oversized_text_reads_leave_other_pages_usable() {
     assert_eq!(text.request(1, 1), Some(text_query(2)));
     let mut too_large = inventory("emoji");
     too_large.text.reserve(layer::MAX_SINGLE_PAGE_TEXT_BYTES);
-    text.receive(1, 1, Some(layer::PageData::Text(too_large)));
+    text.receive(1, Some(layer::PageData::Text(too_large)));
     assert_eq!(text.status(2), layer::TextStatus::Unavailable);
     assert_eq!(text.bytes(), 0);
     assert_eq!(text.request(1, 1), Some(text_query(3)));
-    text.receive(1, 1, Some(layer::PageData::Text(inventory("emoji"))));
+    text.receive(1, Some(layer::PageData::Text(inventory("emoji"))));
     // Every text read comes before any structure read.
     assert_eq!(
         text.request(1, 1),
@@ -597,16 +601,14 @@ fn a_lost_link_answer_spares_a_page_that_left_and_came_back() {
     let mut text = layer::Layer::default();
     text.place([placed(1)].into_iter());
     text.request(1, 1);
-    text.receive(1, 1, Some(layer::PageData::Text(inventory("mixed"))));
+    text.receive(1, Some(layer::PageData::Text(inventory("mixed"))));
     text.request(1, 1);
     text.receive(
-        1,
         1,
         layer::PageData::decode(json!({"kind":"structure","tree":null})),
     );
     text.request(1, 1);
     text.receive(
-        1,
         1,
         layer::PageData::decode(json!({
             "kind":"annotations", "nextIndex":null,
@@ -625,16 +627,30 @@ fn a_lost_link_answer_spares_a_page_that_left_and_came_back() {
 }
 
 #[test]
+fn a_late_link_answer_spares_a_page_that_left_and_came_back() {
+    let mut text = linked_page(json!([
+        {"subtype":"Link","id":"a","rect":[100,680,150,720],"dest":"anchor"}
+    ]));
+    assert_eq!(text.request(2, 1).unwrap()["kind"], "destination");
+    text.place([placed(2)].into_iter());
+    text.place([placed(1)].into_iter());
+    text.receive(
+        2,
+        layer::PageData::decode(json!({"kind":"destination","destination":null})),
+    );
+    assert_eq!(text.request(3, 1), Some(text_query(1)));
+}
+
+#[test]
 fn saved_notes_follow_visible_pages_and_reject_stale_or_repeated_cursors() {
     let mut text = layer::Layer::default();
     text.place([placed(1)].into_iter());
     text.request(1, 1);
-    text.receive(1, 1, Some(layer::PageData::Text(inventory("mixed"))));
+    text.receive(1, Some(layer::PageData::Text(inventory("mixed"))));
     let text_bytes = text.bytes();
     // Without notes, the structure and then the links are read (M16).
     assert_eq!(text.request(1, 1).unwrap()["kind"], "structure");
     text.receive(
-        1,
         1,
         layer::PageData::decode(json!({"kind":"structure","tree":null})),
     );
@@ -653,14 +669,14 @@ fn saved_notes_follow_visible_pages_and_reject_stale_or_repeated_cursors() {
                 "id":"18R", "rect":[0,5,120,24], "contentsObj":{"str":"ܫܠܳܡܳܐ"}}]
         }))
     };
-    text.receive(1, 2, batch());
+    // An answer to another request is not this one's.
+    text.receive(7, batch());
     assert_eq!(text.bytes(), text_bytes);
-    assert_eq!(text.request(2, 1), Some(first));
-    text.receive(2, 2, batch());
+    assert_eq!(text.request(1, 1), Some(first));
+    text.receive(1, batch());
     assert!(text.bytes() > text_bytes);
     assert_eq!(text.request(2, 1).unwrap()["startIndex"], 2);
     text.receive(
-        2,
         2,
         layer::PageData::decode(json!({
             "kind":"annotations", "nextIndex":2, "annotations":[]
@@ -677,12 +693,11 @@ fn tab_visits_only_visible_resolved_links_and_retires_the_departing_page() {
     let viewport = placed(1).bounds;
     text.place([placed(1)].into_iter());
     text.request(1, 1);
-    text.receive(1, 1, Some(layer::PageData::Text(inventory("mixed"))));
+    text.receive(1, Some(layer::PageData::Text(inventory("mixed"))));
     assert_eq!(text.request(1, 1).unwrap()["kind"], "structure");
-    text.receive(1, 1, Some(layer::PageData::Structure(None)));
+    text.receive(1, Some(layer::PageData::Structure(None)));
     assert_eq!(text.request(1, 1).unwrap()["kind"], "annotations");
     text.receive(
-        1,
         1,
         layer::PageData::decode(json!({
             "kind":"annotations",
@@ -734,7 +749,7 @@ fn a_refused_annotation_read_does_not_retire_valid_text() {
     text.read_notes = true;
     text.place([placed(1)].into_iter());
     text.request(1, 1);
-    text.receive(1, 1, Some(layer::PageData::Text(inventory("mixed"))));
+    text.receive(1, Some(layer::PageData::Text(inventory("mixed"))));
     let before = text.bytes();
     assert_eq!(text.request(1, 1).unwrap()["kind"], "annotations");
     text.lost_in_flight();
@@ -767,27 +782,29 @@ fn text_status_uses_non_user_facing_diagnostic_enum() {
 
     // Empty / scanned page without selectable text.
     assert!(text.request(1, 1).is_some());
-    text.receive(1, 1, Some(layer::PageData::Text(inventory_empty())));
+    text.receive(1, Some(layer::PageData::Text(inventory_empty())));
     assert_eq!(text.status(1), layer::TextStatus::Empty);
     assert_eq!(text.status(1).as_str(), "empty");
 
     // Partial / truncated text page.
     assert!(text.request(1, 1).is_some());
-    text.receive(1, 1, Some(layer::PageData::Text(inventory_partial())));
+    text.receive(1, Some(layer::PageData::Text(inventory_partial())));
     assert_eq!(text.status(2), layer::TextStatus::Partial);
     assert_eq!(text.status(2).as_str(), "partial");
+    assert!(!text.has_text_on(2), "the rest of the page may have none");
 
     // Failed / unavailable text read.
     assert!(text.request(1, 1).is_some());
-    text.receive(1, 1, None);
+    text.receive(1, None);
     assert_eq!(text.status(3), layer::TextStatus::Unavailable);
     assert_eq!(text.status(3).as_str(), "unavailable");
 
     // Normal complete text page.
     assert!(text.request(1, 1).is_some());
-    text.receive(1, 1, Some(layer::PageData::Text(inventory("emoji"))));
+    text.receive(1, Some(layer::PageData::Text(inventory("emoji"))));
     assert_eq!(text.status(4), layer::TextStatus::Ready);
     assert_eq!(text.status(4).as_str(), "ready");
+    assert!(text.has_text_on(4));
 }
 
 fn indexed_hit(page_match_index: usize, start_offset: usize, matched: &str) -> crate::search::Hit {
@@ -867,6 +884,28 @@ fn drifted_ocr_hits_use_the_page_ordinals_of_the_requested_window() {
     }
 }
 
+#[test]
+fn an_item_offset_counts_the_utf16_text_before_the_item() {
+    let mut data = corpus()["syriac"].take();
+    let items = data["content"]["items"].as_array_mut().unwrap();
+    // A vowel painted on its own begins inside the grapheme of the item before it.
+    let mut vowel = items[0].clone();
+    vowel["str"] = json!("\u{735}");
+    vowel["hasEOL"] = json!(false);
+    items[0]["hasEOL"] = json!(false);
+    items.insert(1, vowel);
+    let split = Inventory::from_data(data).unwrap();
+    let inside = split.items().nth(1).unwrap().1.start;
+    assert!(split.utf16_at_byte(inside).is_none(), "not a grapheme end");
+    for page in [split, inventory("mixed"), inventory("emoji")] {
+        for (entry, bytes) in page.items() {
+            let before = page.text()[..bytes.start].encode_utf16().count();
+            assert_eq!(page.item_offset(entry, 1), Some(before + 1));
+        }
+        assert_eq!(page.item_offset(usize::MAX, 0), None);
+    }
+}
+
 /// M16: every engine hit of the corpus maps back through the search
 /// projection's source map onto the same logical range of the inventory.
 #[test]
@@ -911,9 +950,9 @@ fn double_and_triple_clicks_select_a_word_and_a_line_and_select_all_spans_pages(
     let mut text = layer::Layer::default();
     text.place([placed(1), placed(2)].into_iter());
     text.request(1, 1);
-    text.receive(1, 1, Some(layer::PageData::Text(inventory("mixed"))));
+    text.receive(1, Some(layer::PageData::Text(inventory("mixed"))));
     text.request(2, 1);
-    text.receive(2, 2, Some(layer::PageData::Text(inventory("syriac"))));
+    text.receive(2, Some(layer::PageData::Text(inventory("syriac"))));
     let word = inventory("mixed");
     let start = word.text().find("abc").unwrap();
     let offset = word.text()[..start].encode_utf16().count() + 1;
@@ -948,7 +987,6 @@ fn a_named_destination_resolves_through_the_catalog_and_page_reference() {
     );
     text.receive(
         2,
-        2,
         layer::PageData::decode(json!({
             "kind":"destination", "destination":[{"num":22,"gen":0},{"name":"XYZ"},null,560,null]
         })),
@@ -957,7 +995,7 @@ fn a_named_destination_resolves_through_the_catalog_and_page_reference() {
         text.request(3, 1),
         Some(json!({"kind":"pageIndex","ref":{"num":22,"gen":0}}))
     );
-    text.receive(3, 3, Some(layer::PageData::PageIndex(Some(5))));
+    text.receive(3, Some(layer::PageData::PageIndex(Some(5))));
     let Some(layer::LinkTarget::Page(6, at)) = text.target_at(pointer(110., 92.)) else {
         panic!("named destination did not resolve");
     };
@@ -1173,16 +1211,31 @@ fn marked_inventory(entries: &[(&str, &str, f64, f64)]) -> Inventory {
         "content": {
             "items": items,
             "styles": {
-                "f1": { "ascent": 800, "descent": -200, "charWidths": {} }
+                "f1": { "ascent": 0.8, "descent": -0.2, "charWidths": {} }
             }
         }
     }))
     .expect("marked inventory")
 }
 
+#[test]
+fn a_mark_covers_the_words_under_it_in_text_order() {
+    let page = marked_inventory(&[
+        ("mc0", "Metric", 72.0, 660.0),
+        ("mc1", "Value", 240.0, 660.0),
+        ("mc2", "Revenue", 72.0, 635.0),
+    ]);
+    assert_eq!(page.words_in(&[[240., 655., 270., 675.]]), "Value");
+    assert_eq!(
+        page.words_in(&[[72., 630., 114., 650.], [72., 655., 270., 675.]]),
+        "Metric Value Revenue"
+    );
+    assert_eq!(page.words_in(&[]), "");
+}
+
 struct A11yProbeView {
     layer: layer::Layer,
-    actions: std::rc::Rc<std::cell::RefCell<Vec<layer::LinkAction>>>,
+    actions: std::rc::Rc<std::cell::RefCell<Vec<layer::PageAction>>>,
 }
 
 impl gpui::Render for A11yProbeView {
@@ -1204,6 +1257,137 @@ impl gpui::Render for A11yProbeView {
                 *actions.borrow_mut() = emitted;
             })
     }
+}
+
+/// OCR of a tagged scan adds text that no tag names. A screen reader said nothing on such a page.
+#[gpui::test]
+fn text_and_links_that_no_tag_names_are_still_spoken(cx: &mut gpui::TestAppContext) {
+    let figure = json!({"role": "Figure", "children": []});
+    for children in [json!([]), json!([figure])] {
+        let mut text = layer::Layer::default();
+        text.place([placed(1)].into_iter());
+        assert!(text.request(1, 1).is_some());
+        let inventory = marked_inventory(&[("mc0", "Read by OCR", 72.0, 720.0)]);
+        text.receive(1, Some(layer::PageData::Text(inventory)));
+        assert_eq!(text.request(1, 1).unwrap()["kind"], "structure");
+        text.receive(
+            1,
+            layer::PageData::decode(json!({
+                "kind": "structure", "tree": {"role": "Root", "children": children}
+            })),
+        );
+        assert_eq!(text.request(1, 1).unwrap()["kind"], "annotations");
+        text.receive(
+            1,
+            layer::PageData::decode(json!({
+                "kind": "annotations",
+                "annotations": [
+                    {"subtype": "Link", "id": "19R", "rect": [72, 395, 160, 415], "url": "https://example.invalid"}
+                ]
+            })),
+        );
+        let actions = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let layer = text.clone();
+            let actions = actions.clone();
+            move |_, _| A11yProbeView {
+                layer: layer.clone(),
+                actions: actions.clone(),
+            }
+        });
+        cx.simulate_accessibility_activation();
+        let tree = cx.update(|window, cx| {
+            window.refresh();
+            let _ = window.draw(cx);
+            window.debug_a11y_tree_json().expect("a11y tree")
+        });
+        assert!(tree.contains("Read by OCR"), "{tree}");
+        assert_eq!(actions.borrow().len(), 1);
+    }
+}
+
+/// The page is a tagged scan that names only its picture; the engine's own OCR writer fills it.
+#[gpui::test]
+#[ignore = "needs evb-engine beside the test binary"]
+fn a_tagged_scan_that_ocr_has_filled_is_spoken(cx: &mut gpui::TestAppContext) {
+    use crate::{engine::Reply, session::Session};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let scan = dir.path().join("scan.pdf");
+    let filled = dir.path().join("filled.pdf");
+    let picture = "/Figure << /MCID 0 >> BDC 0.9 g 100 100 200 200 re f EMC";
+    write_minimal_pdf(
+        &scan,
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 5 0 R >>"
+                .to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /StructParents 0 >>"
+                .to_owned(),
+            format!(
+                "<< /Length {} >>\nstream\n{picture}\nendstream",
+                picture.len()
+            ),
+            "<< /Type /StructTreeRoot /K 6 0 R /ParentTree << /Nums [0 [6 0 R]] >> >>".to_owned(),
+            "<< /Type /StructElem /S /Figure /P 5 0 R /Pg 3 0 R /K 0 >>".to_owned(),
+        ],
+    );
+    let word = |text: &str, x: f64, space: bool| {
+        json!({
+            "text": text, "bbox": [x, 50.0, x + 60.0, 70.0], "direction": "ltr", "spaceAfter": space
+        })
+    };
+    let layer = json!({
+        "rasterWidthPx": 612.0, "rasterHeightPx": 792.0,
+        "blocks": [{"lines": [{
+            "bbox": [20.0, 50.0, 160.0, 70.0], "direction": "ltr",
+            "words": [word("Read", 20.0, true), word("aloud", 100.0, false)]
+        }]}]
+    });
+    crate::ocr::process_tests::with_layer(&scan, &layer, &filled);
+
+    let revision = crate::engine::file_revision(&filled).unwrap();
+    let mut session = Session::open(filled, revision).unwrap();
+    while !matches!(
+        session.next(Duration::from_secs(20)).unwrap().unwrap(),
+        Reply::Opened
+    ) {}
+    let mut text = layer::Layer::default();
+    text.place([placed(1)].into_iter());
+    let mut generation = 1;
+    let mut tagged = false;
+    while let Some(query) = text.request(generation, 1) {
+        session.read_viewer_data(generation, query).unwrap();
+        let data = loop {
+            match session.next(Duration::from_secs(20)).unwrap().unwrap() {
+                Reply::Data {
+                    generation: answered,
+                    data,
+                    ..
+                } if answered == generation => break data,
+                _ => continue,
+            }
+        };
+        let data = data.and_then(layer::PageData::decode);
+        tagged |= matches!(&data, Some(layer::PageData::Structure(Some(_))));
+        text.receive(generation, data);
+        generation += 1;
+    }
+    let _ = session.close();
+    assert!(tagged, "OCR keeps the tags of the page");
+
+    let (_, cx) = cx.add_window_view(move |_, _| A11yProbeView {
+        layer: text,
+        actions: Default::default(),
+    });
+    cx.simulate_accessibility_activation();
+    let tree = cx.update(|window, cx| {
+        window.refresh();
+        let _ = window.draw(cx);
+        window.debug_a11y_tree_json().expect("a11y tree")
+    });
+    assert!(tree.contains("Read") && tree.contains("aloud"), "{tree}");
 }
 
 #[gpui::test]
@@ -1229,7 +1413,7 @@ fn tagged_pdf_preserves_nested_tables_lists_and_containers_in_a11y_tree(
     let mut text = layer::Layer::default();
     text.place([placed(1)].into_iter());
     assert!(text.request(1, 1).is_some());
-    text.receive(1, 1, Some(layer::PageData::Text(inv)));
+    text.receive(1, Some(layer::PageData::Text(inv)));
     assert_eq!(text.request(1, 1).unwrap()["kind"], "structure");
     let tree = json!({
         "kind": "structure",
@@ -1307,10 +1491,9 @@ fn tagged_pdf_preserves_nested_tables_lists_and_containers_in_a11y_tree(
             }]
         }
     });
-    text.receive(1, 1, layer::PageData::decode(tree));
+    text.receive(1, layer::PageData::decode(tree));
     assert_eq!(text.request(1, 1).unwrap()["kind"], "annotations");
     text.receive(
-        1,
         1,
         layer::PageData::decode(json!({
             "kind": "annotations",
@@ -1376,6 +1559,8 @@ fn tagged_pdf_preserves_nested_tables_lists_and_containers_in_a11y_tree(
 
     // Artifact must be omitted completely.
     assert!(!json_text.contains("Page header artifact"));
+    // AccessKit counts heading levels from zero.
+    assert_eq!(find_role("Heading")[0].1["aria"]["level"], 0);
 
     // Outer pages document contains the PDF Document node directly (not flattened cells).
     let (_, pages_doc) = nodes
@@ -1477,9 +1662,9 @@ fn untagged_and_very_long_tagged_pages_stay_fast_and_bounded(cx: &mut gpui::Test
     let mut untagged = layer::Layer::default();
     untagged.place([placed(1)].into_iter());
     assert!(untagged.request(1, 1).is_some());
-    untagged.receive(1, 1, Some(layer::PageData::Text(untagged_inv)));
+    untagged.receive(1, Some(layer::PageData::Text(untagged_inv)));
     assert_eq!(untagged.request(1, 1).unwrap()["kind"], "structure");
-    untagged.receive(1, 1, Some(layer::PageData::Structure(None)));
+    untagged.receive(1, Some(layer::PageData::Structure(None)));
 
     // 2. Very long tagged page: 2,500-row x 4-col table (10,000 cells, 12,500+ struct nodes).
     let tagged_entries: Vec<(String, String, f64, f64)> = (0..10_000)
@@ -1528,10 +1713,10 @@ fn untagged_and_very_long_tagged_pages_stay_fast_and_bounded(cx: &mut gpui::Test
     let mut tagged = layer::Layer::default();
     tagged.place([placed(1)].into_iter());
     assert!(tagged.request(1, 1).is_some());
-    tagged.receive(1, 1, Some(layer::PageData::Text(tagged_inv)));
+    tagged.receive(1, Some(layer::PageData::Text(tagged_inv)));
     assert_eq!(tagged.request(1, 1).unwrap()["kind"], "structure");
     let build_start = Instant::now();
-    tagged.receive(1, 1, layer::PageData::decode(big_tree));
+    tagged.receive(1, layer::PageData::decode(big_tree));
     let build_elapsed = build_start.elapsed();
     assert!(
         build_elapsed.as_millis() < 2_000,
@@ -1547,10 +1732,9 @@ fn untagged_and_very_long_tagged_pages_stay_fast_and_bounded(cx: &mut gpui::Test
     let mut deep_layer = layer::Layer::default();
     deep_layer.place([placed(1)].into_iter());
     assert!(deep_layer.request(1, 1).is_some());
-    deep_layer.receive(1, 1, Some(layer::PageData::Text(deep_inv)));
+    deep_layer.receive(1, Some(layer::PageData::Text(deep_inv)));
     assert_eq!(deep_layer.request(1, 1).unwrap()["kind"], "structure");
     deep_layer.receive(
-        1,
         1,
         layer::PageData::decode(json!({"kind": "structure", "tree": deep})),
     );
@@ -1688,7 +1872,7 @@ fn links_past_256_stay_clickable_and_notes_budget_never_drops_links_or_paginatio
     text.read_notes = true;
     text.place([placed(1)].into_iter());
     assert!(text.request(1, 1).is_some());
-    text.receive(1, 1, Some(layer::PageData::Text(inventory("mixed"))));
+    text.receive(1, Some(layer::PageData::Text(inventory("mixed"))));
     assert_eq!(text.request(1, 1).unwrap()["kind"], "annotations");
 
     // Batch 1: an oversized >32 MiB note followed by a small note and 200 links, with nextIndex.
@@ -1716,7 +1900,6 @@ fn links_past_256_stay_clickable_and_notes_budget_never_drops_links_or_paginatio
     }
     text.receive(
         1,
-        1,
         layer::PageData::decode(json!({
             "kind": "annotations",
             "nextIndex": 202,
@@ -1740,7 +1923,6 @@ fn links_past_256_stay_clickable_and_notes_budget_never_drops_links_or_paginatio
         }));
     }
     text.receive(
-        1,
         1,
         layer::PageData::decode(json!({
             "kind": "annotations",
@@ -1769,7 +1951,7 @@ fn dense_visible_page_evicts_offscreen_retained_text_instead_of_becoming_unselec
     p1.text.reserve(12 << 20);
     text.place([placed(1)].into_iter());
     assert!(text.request(1, 1).is_some());
-    text.receive(1, 1, Some(layer::PageData::Text(p1)));
+    text.receive(1, Some(layer::PageData::Text(p1)));
     assert_eq!(text.status(1), layer::TextStatus::Ready);
     text.begin(pointer(110., 92.), 1);
     text.end();
@@ -1779,7 +1961,7 @@ fn dense_visible_page_evicts_offscreen_retained_text_instead_of_becoming_unselec
     let mut p2 = inventory("emoji");
     p2.text.reserve(24 << 20);
     assert_eq!(text.request(2, 2), Some(text_query(2)));
-    text.receive(2, 2, Some(layer::PageData::Text(p2)));
+    text.receive(2, Some(layer::PageData::Text(p2)));
     // Page 2 must stay selectable (evicting off-screen retained page 1 instead of becoming Unavailable).
     assert_eq!(text.status(2), layer::TextStatus::Ready);
     assert!(
@@ -1806,7 +1988,7 @@ fn copy_in_portions_streams_2000_pages_without_double_buffering_and_reports_fail
     let mut text = layer::Layer::default();
     text.place([placed(1)].into_iter());
     assert!(text.request(1, 1).is_some());
-    text.receive(1, 1, Some(layer::PageData::Text(inventory("emoji"))));
+    text.receive(1, Some(layer::PageData::Text(inventory("emoji"))));
 
     // Select All on a 2,000-page document must NOT retain 2,000 pages in memory.
     let before_bytes = text.text_bytes();
@@ -1970,7 +2152,7 @@ fn real_engine_proves_links_past_256_and_portioned_multipage_copy() {
             }
         };
         let decoded = data.and_then(layer::PageData::decode);
-        layer.receive(req_gen, req_gen, decoded);
+        layer.receive(req_gen, decoded);
         req_gen += 1;
     }
     let _ = session.close();
@@ -2447,7 +2629,40 @@ fn a_double_click_on_the_last_letter_takes_its_word() {
     let mut text = layer::Layer::default();
     text.place([placed(1)].into_iter());
     text.request(1, 1);
-    text.receive(1, 1, Some(layer::PageData::Text(inventory("ligature"))));
+    text.receive(1, Some(layer::PageData::Text(inventory("ligature"))));
     text.begin(pointer(148., 92.), 2);
     assert_eq!(text.copy_text(), "oﬃce");
+}
+
+/// The engine's reading of a page whose font draws "ffi" with one glyph. It names no width for
+/// letters that share a glyph.
+#[test]
+fn a_match_inside_a_glyph_of_several_letters_marks_the_whole_glyph() {
+    let data = json!({"kind": "text", "content": {"items": [{
+        "str": "office", "dir": "ltr", "transform": [20., 0., 0., 20., 40., 200.],
+        "width": 47.12, "height": 20., "fontName": "f", "hasEOL": false}],
+        "styles": {"f": {"fontFamily": "sans-serif", "ascent": 0.718, "descent": -0.207,
+            "vertical": false, "charWidths": {"o": 556, "c": 500, "e": 500}}}, "lang": null}});
+    let mut page = Inventory::from_data(data).unwrap();
+    page.index_search([0., 0., 400., 300.]);
+    let marked = |text: &str| {
+        let hit = indexed_hit(0, "office".find(text).unwrap(), text);
+        let query = crate::search::Query {
+            text: text.into(),
+            ..Default::default()
+        };
+        let hits = std::slice::from_ref(&hit);
+        let (start, end) = page
+            .visual_hit_range(&Default::default(), &query, hits, &hit)
+            .unwrap();
+        let quads = page.mark_quads(start, end).unwrap();
+        assert_eq!(quads.len(), 1, "{text}");
+        [quads[0][0].round(), quads[0][2].round()]
+    };
+    // o is 11.12 wide, the glyph 16, c and e 10 each.
+    assert_eq!(marked("fi"), [51., 67.]);
+    assert_eq!(marked("ff"), [51., 67.]);
+    assert_eq!(marked("of"), [40., 67.]);
+    assert_eq!(marked("ice"), [51., 87.]);
+    assert_eq!(marked("ce"), [67., 87.]);
 }

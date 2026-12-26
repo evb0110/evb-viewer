@@ -1,14 +1,18 @@
 //! A document's OCR: its chosen settings and its one run, which every view of the document shows
 //! and none of them owns (Electron's "The document's OCR run: views show it, none of them owns it").
 use super::{
-    chooser::Settings,
+    chooser::{Pages, Settings},
     models::{Models, State},
     registry,
     run::{Handle, Outline, Phase},
 };
-use crate::{jobs::eta::Estimate, shell::catalog::Strings};
+use crate::{jobs::eta::Estimate, pilot_edit::Commit, shell::catalog::Strings};
 use gpui::{App, Global};
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, OnceLock, Weak},
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
@@ -37,15 +41,48 @@ pub enum Status {
     Finished(Outcome),
 }
 
+/// One admitted run: what it was asked for, its own stop and its own ending. Whoever
+/// started it keeps it, so a later run of the document never answers for it.
+pub struct Run {
+    pub settings: Settings,
+    pub pages: Pages,
+    /// What applying its result changed.
+    pub commit: Commit,
+    handle: Handle,
+    outcome: OnceLock<Outcome>,
+}
+
+impl Run {
+    pub fn new(settings: Settings, pages: Pages, handle: Handle) -> Arc<Self> {
+        Arc::new(Self {
+            settings,
+            pages,
+            commit: Commit::default(),
+            handle,
+            outcome: OnceLock::new(),
+        })
+    }
+
+    /// How this run ended, or none while it goes on.
+    pub fn outcome(&self) -> Option<&Outcome> {
+        self.outcome.get()
+    }
+}
+
 #[derive(Default)]
 pub struct Session {
+    /// What the dialog edits: the next run's settings, never the last one's.
     pub settings: Settings,
     /// The languages were chosen or used in this file. Until then it offers those of the last OCR.
     pub own_languages: bool,
     pub status: Status,
+    /// The last admitted run, running or finished.
+    pub run: Option<Arc<Run>>,
+    /// The run an assistant request still waits for; its cancel means that one. Only the request
+    /// holds it, so this ends with the request.
+    pub awaited: Weak<Arc<Run>>,
     /// How long the pages of the run still take.
     pub estimate: Estimate,
-    pub handle: Option<Handle>,
     /// A stop was asked for and the run has not ended yet.
     pub stopping: bool,
     /// The run's outcome has not been shown in a dialog yet.
@@ -84,12 +121,40 @@ impl Session {
 
     /// Stops a run before its result is committed; a committed result stays and says so.
     pub fn cancel(&mut self) {
-        if self.active() {
-            if let Some(handle) = &self.handle {
-                handle.cancel();
-            }
+        if self.active()
+            && let Some(run) = &self.run
+        {
+            run.handle.cancel();
             self.stopping = true;
         }
+    }
+
+    /// Whether an assistant's cancel has a run to stop: the one its request waits
+    /// for, or else whichever goes on.
+    pub fn assistant_may_cancel(&self) -> bool {
+        let ended = |run: Arc<Arc<Run>>| run.outcome().is_some();
+        self.active() && !self.awaited.upgrade().is_some_and(ended)
+    }
+
+    /// Admits a run and shows it from its first phase.
+    pub fn begin(&mut self, run: Arc<Run>) {
+        self.run = Some(run);
+        self.stopping = false;
+        self.unseen = false;
+        self.status = Status::Running(Phase::Preparing);
+        self.estimate = Estimate::default();
+    }
+
+    /// Ends `run` on its receipt, and in the document's status unless a newer run has it.
+    pub fn end(&mut self, run: &Arc<Run>, outcome: Outcome) {
+        let _ = run.outcome.set(outcome.clone());
+        if !self.run.as_ref().is_some_and(|last| Arc::ptr_eq(last, run)) {
+            return;
+        }
+        self.unseen = true;
+        self.status = Status::Finished(outcome);
+        self.stopping = false;
+        self.generation += 1;
     }
 
     /// Models whose download failed in the last run, for the picker's error state.
@@ -115,7 +180,7 @@ pub fn fill(template: &str, values: &[(&str, String)]) -> String {
         })
 }
 
-fn megabytes(bytes: u64, strings: &Strings) -> String {
+pub fn megabytes(bytes: u64, strings: &Strings) -> String {
     strings.format_fixed(bytes as f64 / 1_000_000.0, 1)
 }
 

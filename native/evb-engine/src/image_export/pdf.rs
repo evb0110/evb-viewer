@@ -26,7 +26,7 @@ const DEFAULT_EXPORT_DPI: u64 = 300;
 // buffers RGB8 (3 B/px) before encoding.
 const EXPORT_STRIP_MAX_PIXELS: u64 = 256_000_000;
 const EXPORT_BUFFERED_MAX_PIXELS: u64 = 160_000_000;
-// Print raster fallback policy: 180 physical DPI, JPEG u16 edge cap, 64 MP per page & job, 100 pages.
+// Print raster policy: 180 physical DPI unless the job names another, JPEG u16 edge cap, 64 MP per page & job, 100 pages.
 const PRINT_DPI: u32 = 180;
 const PRINT_MAX_PAGES: u32 = 100;
 const PRINT_MAX_EDGE: u32 = u16::MAX as u32;
@@ -385,14 +385,23 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
         )));
     }
     let pages = options.pages(count)?;
-    // GDI requests one selected PNG per sheet and uses the original physical
-    // page size. Other print routes rely on the original oversized-job refusal.
-    let gdi_sheet = print
+    // GDI requests one sheet or a small group of selected PNG sheets at the
+    // printer's resolution and uses the original physical page size. Other
+    // print routes rely on the original oversized-job refusal.
+    let gdi_group = print
         && options.desktop
         && options.format == ExportFormat::Png
-        && options.page_numbers.as_ref().is_some_and(|p| p.len() == 1);
-    let mut print_resolution = (PRINT_DPI, None);
+        && options.page_numbers.is_some()
+        && options.print_dpi.is_some();
+    let gdi_sheet = gdi_group
+        || (print
+            && options.desktop
+            && options.format == ExportFormat::Png
+            && options.page_numbers.as_ref().is_some_and(|p| p.len() == 1));
+    let print_dpi = options.print_dpi.unwrap_or(PRINT_DPI);
+    let mut print_clamped: Option<ExportDpiLimit> = None;
     let mut geometry = std::collections::HashMap::new();
+    let mut resolutions = std::collections::HashMap::new();
     let mut total_print_pixels = 0u64;
     let mut page_sizes = print.then(|| Vec::with_capacity(pages.len()));
     for &page in &pages {
@@ -406,15 +415,28 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
             rotation,
         };
         if print {
-            if gdi_sheet {
-                print_resolution = resolution_for_pages(
-                    Some(PRINT_DPI.into()),
+            let page_dpi = if gdi_sheet {
+                let (resolved, limit) = resolution_for_pages(
+                    Some(print_dpi.into()),
                     &[info.physical_points()],
                     PRINT_MAX_EDGE,
                     PRINT_MAX_PIXELS,
                 )?;
-            }
-            let size = info.size(print_resolution.0)?;
+                resolutions.insert(page, resolved);
+                if let Some(limit) = limit {
+                    if let Some(report) = &mut print_clamped {
+                        report.requested_dpi = report.requested_dpi.max(limit.requested_dpi);
+                        report.used_dpi = report.used_dpi.min(limit.used_dpi);
+                        report.page_count += 1;
+                    } else {
+                        print_clamped = Some(limit);
+                    }
+                }
+                resolved
+            } else {
+                print_dpi
+            };
+            let size = info.size(page_dpi)?;
             let page_pixels = u64::from(size.width) * u64::from(size.height);
             if size.width.max(size.height) > PRINT_MAX_EDGE || page_pixels > PRINT_MAX_PIXELS {
                 return Err(too_large(format!(
@@ -422,11 +444,13 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
                     size.width, size.height
                 )));
             }
-            total_print_pixels = total_print_pixels.saturating_add(page_pixels);
-            if total_print_pixels > PRINT_MAX_PIXELS {
-                return Err(too_large(format!(
-                    "Printable document total pixels exceed the {PRINT_MAX_PIXELS}-pixel print limit"
-                )));
+            if !gdi_group {
+                total_print_pixels = total_print_pixels.saturating_add(page_pixels);
+                if total_print_pixels > PRINT_MAX_PIXELS {
+                    return Err(too_large(format!(
+                        "Printable document total pixels exceed the {PRINT_MAX_PIXELS}-pixel print limit"
+                    )));
+                }
             }
             let (width_pts, height_pts) = info.physical_points();
             if let Some(sizes) = page_sizes.as_mut() {
@@ -438,14 +462,13 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
         }
         geometry.insert(page, info);
     }
-    let mut resolutions = std::collections::HashMap::new();
     let (dpi, max_edge, max_pixels, intent, dpi_clamped) = if print {
         (
-            print_resolution.0,
+            print_dpi,
             PRINT_MAX_EDGE,
             PRINT_MAX_PIXELS,
             Intent::Print,
-            print_resolution.1,
+            print_clamped,
         )
     } else {
         // Preserve the original book-wide scan probes. Reuse their evidence
@@ -572,7 +595,7 @@ mod print_tests {
     use super::{
         keep_scan_pixels, page_picture_bytes, picture_resolution, resolution_for_pages,
         ExportDpiLimit, ExportPageCoverage, ExportPageDpi, Page, PdfRect, ViewerSourceSession,
-        EXPORT_STRIP_MAX_PIXELS, MAX_EDGE,
+        EXPORT_STRIP_MAX_PIXELS, MAX_EDGE, PRINT_MAX_PIXELS,
     };
     use evb_raster_io::{decode_png, DecodeLimits};
     use serde_json::{json, Value};
@@ -670,23 +693,26 @@ mod print_tests {
         print: bool,
         desktop: bool,
     ) -> (Value, Option<Vec<u8>>) {
+        let mut options =
+            json!({ "source": "pdf", "format": format, "desktop": desktop, "print": print });
+        if let Some(pages) = pages {
+            options["pageNumbers"] = json!(pages);
+        }
+        run_options(tag, pdf_bytes, options)
+    }
+
+    fn run_options(tag: &str, pdf_bytes: &[u8], options: Value) -> (Value, Option<Vec<u8>>) {
         let dir = std::env::temp_dir().join(format!("evb-print-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let input = dir.join("input.pdf");
         let scratch = dir.join("scratch");
         fs::write(&input, pdf_bytes).unwrap();
-        let mut request = json!({
+        let request = json!({
             "inputs": [&input],
             "scratch": &scratch,
-            "job": {
-                "kind": "image-export",
-                "options": { "source": "pdf", "format": format, "desktop": desktop, "print": print }
-            }
+            "job": { "kind": "image-export", "options": options }
         });
-        if let Some(pages) = pages {
-            request["job"]["options"]["pageNumbers"] = json!(pages);
-        }
         let event = serde_json::to_value(crate::run(
             &serde_json::to_vec(&request).unwrap(),
             &crate::Control::default(),
@@ -806,6 +832,33 @@ mod print_tests {
         for n in [1, 2, 3] {
             assert_eq!(png_size(&png_pages(&pdf, &[n], true)[0]), (1530, 1980));
         }
+    }
+
+    #[test]
+    fn a_print_job_names_its_resolution_and_a_large_sheet_stays_inside_the_limit() {
+        let pdf = build_raw_pdf(
+            "",
+            &[
+                ("/MediaBox [0 0 595 842]", ""),
+                ("/MediaBox [0 0 2384 3370]", ""),
+            ],
+        );
+        let at = |page: u32, dpi: u32| {
+            let options = json!({
+                "source": "pdf", "format": "png", "desktop": true, "print": true,
+                "printDpi": dpi, "pageNumbers": [page],
+            });
+            let (event, output) = run_options(&format!("named-dpi-{page}-{dpi}"), &pdf, options);
+            assert_eq!(event["type"], "result", "{event}");
+            png_size(&output.unwrap())
+        };
+        assert_eq!(at(1, 300), (2480, 3509));
+        assert_eq!(at(1, 600), (4959, 7017));
+        // An A0 sheet at 600 dpi would have 558 million pixels.
+        let (width, height) = at(2, 600);
+        let pixels = u64::from(width) * u64::from(height);
+        assert!(pixels <= PRINT_MAX_PIXELS, "{width} x {height}");
+        assert!(pixels > PRINT_MAX_PIXELS * 9 / 10, "{width} x {height}");
     }
 
     fn inline_stencil(side: u32) -> String {
@@ -1517,5 +1570,74 @@ mod print_tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("export raster limit"), "{err}");
+    }
+
+    #[test]
+    fn gdi_sheet_group_draws_600_dpi_a4_sheets_and_clamps_each_sheet_alone() {
+        // Two A4 sheets at 600 dpi are ~69.6 MP combined (> 64 MP total),
+        // plus one A0 sheet whose single-page 600 dpi raster must clamp alone
+        // without lowering the A4 sheets.
+        let pdf = build_raw_pdf(
+            "",
+            &[
+                ("/MediaBox [0 0 595 842]", "0 0 0 rg 72 72 100 100 re f"),
+                ("/MediaBox [0 0 2384 3370]", "0 0 1 rg 72 72 100 100 re f"),
+                ("/MediaBox [0 0 595 842]", "1 0 0 rg 72 72 100 100 re f"),
+            ],
+        );
+        let dir = std::env::temp_dir().join(format!("evb-print-gdi-group-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("mixed.pdf");
+        fs::write(&pdf_path, &pdf).unwrap();
+        let scratch = dir.join("scratch");
+        let req = json!({
+            "inputs": [pdf_path],
+            "scratch": scratch,
+            "cores": 4,
+            "memoryMb": 4096,
+            "job": {
+                "kind": "image-export",
+                "options": {
+                    "source": "pdf",
+                    "format": "png",
+                    "desktop": true,
+                    "print": true,
+                    "printDpi": 600,
+                    "pageNumbers": [1, 2, 3],
+                }
+            }
+        });
+        let ev = serde_json::to_value(crate::run(
+            &serde_json::to_vec(&req).unwrap(),
+            &crate::Control::default(),
+            &|_, _| {},
+        ))
+        .unwrap();
+        assert_eq!(ev["type"], "result", "{ev}");
+        let report = &ev["result"]["report"];
+        assert_eq!(report["dpiClamped"]["pageCount"], 1, "{report}");
+        assert_eq!(report["dpiClamped"]["requestedDpi"], 600, "{report}");
+        let files = report["files"].as_array().unwrap();
+        assert_eq!(files.len(), 3);
+        let stream = fs::read(scratch.join(ev["result"]["output"].as_str().unwrap())).unwrap();
+        let dims: Vec<(u32, u32)> = files
+            .iter()
+            .map(|part| {
+                let start = part["offset"].as_u64().unwrap() as usize;
+                let len = part["length"].as_u64().unwrap() as usize;
+                let png = &stream[start..start + len];
+                assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+                let w = u32::from_be_bytes(png[16..20].try_into().unwrap());
+                let h = u32::from_be_bytes(png[20..24].try_into().unwrap());
+                (w, h)
+            })
+            .collect();
+        // Sheets 1 and 3 keep full 600 dpi (~4958 x 7017); sheet 2 clamps alone.
+        assert_eq!(dims[0], dims[2]);
+        assert!(dims[0].0 >= 4950 && dims[0].1 >= 7010, "{dims:?}");
+        assert!(dims[1].0.max(dims[1].1) <= 10_000, "{dims:?}");
+        assert!(u64::from(dims[1].0) * u64::from(dims[1].1) <= PRINT_MAX_PIXELS);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
