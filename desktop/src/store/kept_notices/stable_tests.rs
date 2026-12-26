@@ -38,8 +38,8 @@ fn kept_in(folder: &Path, name: &str) -> KeptOriginal {
 /// Dismisses what the list shows of this copy, as the reader does.
 fn forget(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
     let shown = find(profile, &notice.original);
-    let shown = shown.iter().filter(|shown| shown.kept == notice.kept);
-    shown.map(|shown| super::forget(profile, shown)).collect()
+    let mut shown = shown.iter().filter(|shown| shown.kept == notice.kept);
+    shown.try_for_each(|shown| super::forget(profile, shown))
 }
 
 /// A notice of `kept` that was never shown for `original`.
