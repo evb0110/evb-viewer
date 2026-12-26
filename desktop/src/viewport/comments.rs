@@ -203,16 +203,20 @@ fn parse_timestamp_ms(value: &Value) -> Option<i64> {
             offset
         )
     } else if raw.len() == 10 {
-        format!("{raw}T00:00:00Z")
+        format!("{raw}T00:00:00")
     } else {
         raw.to_owned()
     };
-    let instant = iso
-        .parse::<jiff::Timestamp>()
-        .or_else(|_| format!("{iso}Z").parse())
-        .ok()?;
+    let zoned = iso.parse::<jiff::Timestamp>().ok();
+    let read = zoned.or_else(|| format!("{iso}Z").parse().ok())?;
     // Early Next saves used the epoch as the writer's missing modification date.
-    (instant != jiff::Timestamp::UNIX_EPOCH).then(|| instant.as_millisecond())
+    if read == jiff::Timestamp::UNIX_EPOCH {
+        return None;
+    }
+    match zoned {
+        Some(instant) => Some(instant.as_millisecond()),
+        None => crate::local_time::as_written(read.as_millisecond()),
+    }
 }
 
 fn created_timestamp_ms(entity: &Entity) -> Option<i64> {
@@ -1668,16 +1672,11 @@ impl Viewer {
                 .text_color(theme.muted)
                 .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
                 .control_states(theme.bar.lifting(theme.text), on)
-                .child(
-                    gpui::svg()
-                        .path(if on {
-                            crate::shell::icons::on(icon)
-                        } else {
-                            icon
-                        })
-                        .size(px(15.))
-                        .text_color(if on { theme.primary } else { theme.muted }),
-                )
+                .child(gpui::svg().path(icon).size(px(15.)).text_color(if on {
+                    theme.primary
+                } else {
+                    theme.muted
+                }))
                 .when(compact, |d| d.app_tooltip(label.clone(), ""))
                 .when(!compact, |d| d.child(div().truncate().child(label)))
                 .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
@@ -1928,7 +1927,7 @@ mod tests {
             &entity("text", 0, Kind::TextBox, json!({"text": "Example"})),
             &Strings::default(),
         );
-        assert_eq!(Strings::default().text(textbox.kind), "Text");
+        assert_eq!(Strings::default().text(textbox.kind), "Text Box");
         let color: gpui::Hsla = gpui::rgb(0xab1234).into();
         for (subtype, highlight, underline, strikeout) in [
             ("Highlight", Some(color.opacity(0.45)), None, None),
@@ -1976,6 +1975,14 @@ mod tests {
             parse_timestamp_ms(&json!("D:20260615080400-04'30'")),
             Some(instant)
         );
+        // Without a zone the written time is what is shown.
+        for written in ["D:20260615140000", "2026-06-15T14:00:00"] {
+            let read = parse_timestamp_ms(&json!(written)).unwrap();
+            assert_eq!(
+                crate::local_time::local_datetime(read).unwrap().to_string(),
+                "2026-06-15T14:00:00"
+            );
+        }
         assert!(
             time_label(Some(instant), &Strings::default())
                 .unwrap()
@@ -2067,7 +2074,7 @@ mod tests {
         assert!(at("TextRun") < at("Mark"), "{read:#?}");
         assert_eq!(read[at("Mark")]["label"], format!("Highlight · {words}"));
         let button = &read[at("Button")];
-        assert_eq!(button["label"], "Pop-up Note · Check this");
+        assert_eq!(button["label"], "Note · Check this");
         let actions = button["on_action"].as_array().unwrap();
         for action in ["Click", "Focus"] {
             assert!(actions.iter().any(|on| on == action), "{actions:?}");

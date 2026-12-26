@@ -513,18 +513,32 @@ impl Context<'_> {
         let occurrence = input::number(&object, "occurrence")
             .or_else(|| input::number(&object, "matchIndex"))
             .map_or(1, |n| n.trunc().max(1.0) as usize);
+        let query = crate::search::Query {
+            text: text.trim().to_owned(),
+            match_case: flag("caseSensitive", "matchCase") == Some(true),
+            whole_word: input::boolean(&object, "wholeWord") == Some(true),
+            use_regex: false,
+        };
+        query.admissible()?;
+        let index = occurrence - 1;
+        let results = self.workspace.search(
+            &tab,
+            query,
+            Some(&[page as u32]),
+            index..occurrence,
+            self.cancel,
+        )?;
+        cancelled(self.cancel)?;
+        let missing =
+            || format!("{id} could not find occurrence {occurrence} of \"{text}\" on page {page}.");
+        let hit = results
+            .results
+            .first()
+            .filter(|hit| u64::from(hit.page_number) == page && hit.page_match_index == index)
+            .ok_or_else(missing)?;
         let data = self.workspace.read_page_data(&tab, page, self.cancel)?;
         cancelled(self.cancel)?;
-        let found = markup::find(
-            data,
-            &text,
-            occurrence,
-            flag("caseSensitive", "matchCase") == Some(true),
-            input::boolean(&object, "wholeWord") == Some(true),
-        )?
-        .ok_or_else(|| {
-            format!("{id} could not find occurrence {occurrence} of \"{text}\" on page {page}.")
-        })?;
+        let found = markup::place(data, hit)?.ok_or_else(missing)?;
         input["page"] = page.into();
         input["occurrence"] = occurrence.into();
         input["quads"] = json!(found.quads);
@@ -738,9 +752,9 @@ impl Context<'_> {
                     "excerpt": {
                         "prefix": hit.excerpt.prefix,
                         "suffix": hit.excerpt.suffix,
-                        "before": hit.excerpt.before,
-                        "match": hit.excerpt.matched,
-                        "after": hit.excerpt.after,
+                        "before": crate::search::text::joined(&hit.excerpt.before),
+                        "match": crate::search::text::joined(&hit.excerpt.matched),
+                        "after": crate::search::text::joined(&hit.excerpt.after),
                     },
                 })
             })

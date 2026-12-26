@@ -70,13 +70,38 @@ pub(crate) struct DrawCoordinator {
     /// nest GPUI draws. Nested draws are wasted work whose output is
     /// immediately redrawn, so we defer them instead.
     drawing: Cell<bool>,
+    /// Set by [`WindowsPlatform::thermal_state`] when GPUI's `on_request_frame`
+    /// callback actually enters its non-deferred body. GPUI invokes
+    /// `thermal_state()` on every non-deferred frame (including legitimate
+    /// clean frames) and skips it only when `draw_in_progress()` causes an
+    /// immediate early return, giving `draw_window` a definite deferral signal
+    /// without retrying clean frames.
+    frame_entered: Cell<bool>,
 }
 
 impl DrawCoordinator {
     pub(crate) fn new() -> Self {
         Self {
             drawing: Cell::new(false),
+            frame_entered: Cell::new(false),
         }
+    }
+
+    pub(crate) fn clear_frame_entered(&self) {
+        self.frame_entered.set(false);
+    }
+
+    pub(crate) fn mark_frame_entered(&self) {
+        self.frame_entered.set(true);
+    }
+
+    pub(crate) fn frame_entered(&self) -> bool {
+        self.frame_entered.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_drawing(&self) -> bool {
+        self.drawing.get()
     }
 
     fn try_begin_draw(&self) -> Option<DrawWindowGuard<'_>> {
@@ -456,6 +481,7 @@ impl WindowsWindowInner {
         // A minimized window draws no frames and keeps its swap chain. The frame callback waits
         // here until the next size, which need not be the one it was minimized with.
         if wparam.0 == SIZE_MINIMIZED as usize {
+            self.state.frame_requested.store(false, Ordering::Release);
             self.state
                 .restore_from_minimized
                 .set(self.state.callbacks.request_frame.take());
@@ -487,6 +513,7 @@ impl WindowsWindowInner {
             callback(new_logical_size, scale_factor);
             self.state.callbacks.resize.set(Some(callback));
         }
+        self.request_frame();
     }
 
     fn handle_size_move_loop(&self, handle: HWND) -> Option<isize> {
@@ -1690,6 +1717,7 @@ impl WindowsWindowInner {
         if let Err(err) = graphics.recover_renderer(&mut self.state.renderer.borrow_mut()) {
             // The window stays open and blank, and the frame thread tries again.
             log::error!("Device lost: {err:#}");
+            self.request_frame();
         }
         // Make sure the first `draw_window` after recovery (whether it comes
         // from the forced WM_GPUI_FORCE_UPDATE_WINDOW or a stray WM_PAINT in
@@ -1700,7 +1728,9 @@ impl WindowsWindowInner {
     }
 
     fn handle_dm_pointer_hit_test(&self, wparam: WPARAM) -> Option<isize> {
-        self.state.direct_manipulation.on_pointer_hit_test(wparam);
+        if self.state.direct_manipulation.on_pointer_hit_test(wparam) {
+            self.request_frame();
+        }
         None
     }
 
@@ -1713,15 +1743,19 @@ impl WindowsWindowInner {
             }
             // Validate the region so a nested message pump doesn't keep
             // re-dispatching WM_PAINT for the still-invalid region in a busy
-            // loop until the in-progress draw unwinds. A presentable window is
-            // re-invalidated on each vsync (see `begin_vsync_thread`), so the
-            // deferred frame still gets drawn, at most one vsync late. A window
-            // that stops being presentable is not drawn again until it is
-            // shown, at which point the next vsync invalidates it.
+            // loop until the in-progress draw unwinds, and ask the vsync thread
+            // for one follow-up pass once this draw finishes.
             unsafe { ValidateRect(Some(handle), None).ok().log_err() };
+            self.request_frame();
             return Some(0);
         };
         let mut request_frame = self.state.callbacks.request_frame.take()?;
+
+        // Consume the current paint region before frame work and the IME tail
+        // so any `RedrawWindow(..., RDW_INVALIDATE)` posted by the vsync thread
+        // during `request_frame` or `update_ime_enabled` remains pending for a
+        // follow-up `WM_PAINT` instead of being cleared on return.
+        unsafe { ValidateRect(Some(handle), None).ok().log_err() };
 
         self.state.direct_manipulation.update();
 
@@ -1734,6 +1768,9 @@ impl WindowsWindowInner {
                 self.state.callbacks.input.set(Some(func));
             }
         }
+        if self.state.direct_manipulation.is_active() {
+            self.request_frame();
+        }
 
         let force_render = force_render || self.state.force_render_pending.take();
         if force_render {
@@ -1745,6 +1782,7 @@ impl WindowsWindowInner {
             (None, FrameRequestSource::NativeCallback),
             |(at, source)| (Some(at), source),
         );
+        self.state.draw_coordinator.clear_frame_entered();
         request_frame(RequestFrameOptions {
             require_presentation: false,
             force_render,
@@ -1753,8 +1791,19 @@ impl WindowsWindowInner {
         });
 
         self.state.callbacks.request_frame.set(Some(request_frame));
+        if !self.state.draw_coordinator.frame_entered() && !self.destroyed.get() {
+            // GPUI returned early on `draw_in_progress()` without entering its
+            // frame body; re-arm vsync for a fresh pass once the outer draw unwinds.
+            if force_render {
+                self.state.force_render_pending.set(true);
+            }
+            self.request_frame();
+        }
+        #[cfg(test)]
+        if let Some(hook) = self.state.before_ime_tail_for_test.take() {
+            hook();
+        }
         self.update_ime_enabled(handle);
-        unsafe { ValidateRect(Some(handle), None).ok().log_err() };
 
         Some(0)
     }

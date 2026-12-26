@@ -6,7 +6,10 @@ use std::{
     path::PathBuf,
     rc::{Rc, Weak},
     str::FromStr,
-    sync::{Arc, Once, atomic::AtomicBool},
+    sync::{
+        Arc, Once,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -108,6 +111,11 @@ pub struct WindowsWindowState {
 
     pub callbacks: Callbacks,
     pub frame_signal: Arc<PlatformFrameSignal>,
+    /// Shared with [`TrackedWindow::frame_requested`].
+    pub frame_requested: Arc<AtomicBool>,
+    pub(crate) vsync_waker: Arc<VSyncWaker>,
+    #[cfg(test)]
+    pub(crate) before_ime_tail_for_test: Cell<Option<Box<dyn FnOnce()>>>,
     pub input_handler: Cell<Option<PlatformInputHandler>>,
     pub ime_enabled: Cell<bool>,
     pub pending_surrogate: Cell<Option<u16>>,
@@ -176,6 +184,7 @@ impl WindowsWindowState {
         min_size: Option<Size<Pixels>>,
         appearance: WindowAppearance,
         draw_coordinator: Rc<DrawCoordinator>,
+        vsync_waker: Arc<VSyncWaker>,
     ) -> Result<Self> {
         let scale_factor = {
             let monitor_dpi = unsafe { GetDpiForWindow(hwnd) } as f32;
@@ -225,6 +234,10 @@ impl WindowsWindowState {
             min_size,
             callbacks,
             frame_signal: Arc::new(PlatformFrameSignal::new()),
+            frame_requested: Arc::new(AtomicBool::new(false)),
+            vsync_waker,
+            #[cfg(test)]
+            before_ime_tail_for_test: Cell::new(None),
             input_handler: Cell::new(input_handler),
             ime_enabled: Cell::new(true),
             pending_surrogate: Cell::new(pending_surrogate),
@@ -321,6 +334,11 @@ impl WindowsWindowInner {
         FLASHING_HWNDS.with_borrow_mut(|windows| windows.retain(|&w| w != hwnd));
     }
 
+    pub(crate) fn request_frame(&self) {
+        self.state.frame_requested.store(true, Ordering::Release);
+        self.state.vsync_waker.wake();
+    }
+
     /// Whether the window is being presented: shown and not minimized. Windows
     /// has no notification for a window fully covered by other windows, so
     /// that case reports `Visible`.
@@ -343,6 +361,7 @@ impl WindowsWindowInner {
             context.min_size,
             context.appearance,
             context.draw_coordinator.clone(),
+            context.vsync_waker.clone(),
         )?;
 
         Ok(Rc::new(Self {
@@ -497,6 +516,7 @@ struct WindowCreateContext {
     windows_build_number: u32,
     graphics: GraphicsSession,
     draw_coordinator: Rc<DrawCoordinator>,
+    vsync_waker: Arc<VSyncWaker>,
     parent_hwnd: Option<HWND>,
 }
 
@@ -525,6 +545,7 @@ impl WindowsWindow {
             windows_build_number,
             graphics,
             draw_coordinator,
+            vsync_waker,
         } = creation_info;
         register_window_class(icon);
         let parent_hwnd = if params.kind == WindowKind::Dialog {
@@ -610,6 +631,7 @@ impl WindowsWindow {
             windows_build_number,
             graphics,
             draw_coordinator,
+            vsync_waker,
             parent_hwnd,
         };
         let creation_result = unsafe {
@@ -687,6 +709,8 @@ impl Drop for WindowsWindow {
         // the GPUI window is gone.
         self.inner.state.callbacks.active_status_change.take();
         self.inner.state.callbacks.visibility_change.take();
+        self.inner.state.callbacks.request_frame.take();
+        self.inner.state.restore_from_minimized.take();
         self.inner.dialog_owner.close();
         unsafe { ShowWindowAsync(self.inner.hwnd, SW_HIDE).ok().log_err() };
         // clone this `Rc` to prevent early release of the pointer
@@ -1145,12 +1169,30 @@ impl PlatformWindow for WindowsWindow {
             .set(Some(callback));
     }
 
+    fn schedule_frame(&self) {
+        self.inner.request_frame();
+    }
+
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        let frame_requested = self.state.frame_requested.clone();
+        let vsync_waker = self.state.vsync_waker.clone();
+        Some(Rc::new(move || {
+            frame_requested.store(true, Ordering::Release);
+            vsync_waker.wake();
+        }))
+    }
+
     fn draw(&self, scene: &Scene) {
-        self.state
+        if self
+            .state
             .renderer
             .borrow_mut()
             .draw(scene, self.state.background_appearance.get())
-            .log_err();
+            .log_err()
+            .is_none()
+        {
+            self.inner.request_frame();
+        }
     }
 
     #[cfg(feature = "test-support")]
@@ -1825,7 +1867,13 @@ pub(crate) fn is_window_presentable(hwnd: HWND) -> bool {
     unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() && !is_cloaked(hwnd) }
 }
 
-fn is_cloaked(hwnd: HWND) -> bool {
+/// Whether the window is shown and not minimized, yet currently cloaked by
+/// DWM (for example, on an inactive virtual desktop).
+pub(crate) fn is_cloaked_and_shown(hwnd: HWND) -> bool {
+    unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() && is_cloaked(hwnd) }
+}
+
+pub(crate) fn is_cloaked(hwnd: HWND) -> bool {
     let mut cloaked = 0u32;
     unsafe {
         DwmGetWindowAttribute(

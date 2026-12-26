@@ -5,7 +5,7 @@ use crate::assistant::{
     workspace::double::{Fake, tab},
 };
 
-fn identity() -> Identity {
+pub(super) fn identity() -> Identity {
     Identity {
         name: "evb_viewer".into(),
         title: "EVB Viewer".into(),
@@ -25,7 +25,7 @@ fn call(cx: &Context, method: &str, params: Value) -> Value {
     .unwrap()
 }
 
-fn tool(cx: &Context, name: &str, arguments: Value) -> Value {
+pub(super) fn tool(cx: &Context, name: &str, arguments: Value) -> Value {
     call(
         cx,
         "tools/call",
@@ -703,7 +703,7 @@ fn an_embedded_turn_is_denied_the_tools_its_cli_was_told_to_drop() {
     );
 }
 
-fn applied_actions(fake: &Fake) -> Vec<(String, Value, bool)> {
+pub(super) fn applied_actions(fake: &Fake) -> Vec<(String, Value, bool)> {
     fake.applied
         .lock()
         .unwrap()
@@ -904,6 +904,7 @@ fn a_text_markup_is_placed_over_the_quads_of_its_match() {
     let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
     let corpus: Value = serde_json::from_str(include_str!("../../selection/engine.json")).unwrap();
     *fake.page_data.lock().unwrap() = Some(corpus["plain"].clone());
+    fake.page_texts.lock().unwrap().insert(2, "office".into());
     let cancel = Cancel::default();
     let id = identity();
     let cx = Context {
@@ -943,6 +944,7 @@ fn text_markup_uses_the_tab_it_read_even_if_the_active_tab_changes() {
         let corpus: Value =
             serde_json::from_str(include_str!("../../selection/engine.json")).unwrap();
         *fake.page_data.lock().unwrap() = Some(corpus["plain"].clone());
+        fake.page_texts.lock().unwrap().insert(2, "office".into());
         *fake.after_page_read.lock().unwrap() = Some(Box::new(move |view| {
             view.active_tab = Some("tab-b".into());
             if close {
