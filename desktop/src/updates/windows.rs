@@ -16,8 +16,8 @@ pub(super) struct Windows {
     pub(super) store: HealthStore,
     /// What stands in the way of a setup that replaces this folder.
     pub(super) rights: fn(&Path) -> Option<Blocked>,
-    /// What keeps the setup in the second path from repairing itself there after a cut.
-    pub(super) repair: fn(&Path, &Path) -> Option<Blocked>,
+    /// What keeps this setup from preparing for a cut.
+    pub(super) repair: fn(&Path) -> Option<Blocked>,
     /// Whether every file of this folder is in place.
     pub(super) installation: fn(&Path) -> Installation,
     /// Whether a setup of this app is at work, whatever it has done so far.
@@ -260,7 +260,7 @@ impl Installer for Windows {
         // The launcher would find this out only after the app has closed.
         let setup = plain_path(stage.artifact_path())
             .map_err(|reason| Blocked::new(Problem::ByHand, reason))?;
-        if let Some(blocked) = (self.repair)(&self.install, &setup) {
+        if let Some(blocked) = (self.repair)(&setup) {
             return Err(blocked);
         }
         let source = self.install.join(LAUNCHER_EXECUTABLE);

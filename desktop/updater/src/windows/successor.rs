@@ -155,7 +155,6 @@ fn repair_remains(scope: Scope) -> io::Result<bool> {
         "Digest",
         "Installer",
         "Unsure",
-        "Past",
         "OtherApp",
     ] {
         harmless += u32::from(registry_value(root, &record, left)?.is_some());
@@ -180,7 +179,8 @@ pub(crate) fn awaited_setups() -> io::Result<Vec<PathBuf>> {
     let mut setups = Vec::new();
     for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
         for key in [STABLE_KEY, NEXT_KEY] {
-            for entry in ["setup", "setup-again"] {
+            // The last one shows a person that a setup for all users is not finished.
+            for entry in ["setup", "setup-again", "setup-all"] {
                 let entry = format!("!{key}-{entry}");
                 if let Some(command) = registry_value(root, RUN_ONCE, &entry)? {
                     let program = super::entry_program(&command)
@@ -773,18 +773,14 @@ mod tests {
             set_number(root, &own, "Folder");
             assert_eq!(judged(), "unknown");
 
-            // Cut here once, and a setup for the other scope has installed here since.
+            // Cut here once. The proof in the other record is for version 0.2.0 only.
             set(root, &own, "Folder", folder);
             whole(root, folder, "1");
             whole(second, folder, "3");
-            assert_eq!(judged(), "whole");
-            // What cannot be read beside a proof does not matter.
-            set_number(root, &own, "Whole");
-            assert_eq!(judged(), "whole");
-            whole(root, folder, "1");
-            // Its proof is older, so nobody can say which of the two is there.
+            assert_eq!(judged(), "incomplete");
+            // A setup for the other scope has installed here at some time, and nobody can
+            // say which of the two came last.
             set(second, &registered, "InstallLocation", folder);
-            whole(second, folder, "2");
             assert_eq!(judged(), "unknown");
             // The other one was cut here too, and later.
             whole(second, folder, "3");
@@ -795,16 +791,18 @@ mod tests {
             delete(second, &own);
             assert_eq!(judged(), "incomplete");
 
-            // Setup holds this name as long as it runs, and its record can go.
+            // Setup holds both names as long as it runs, and its record can go.
             // SAFETY: a NUL-terminated name, and a handle that is closed once.
             unsafe {
-                let mutex = CreateMutexW(std::ptr::null(), 1, wide(name).as_ptr());
-                assert!(!mutex.is_null());
-                assert_eq!(judged(), "at work");
-                whole(root, folder, "3");
-                assert_eq!(judged(), "whole");
-                whole(root, folder, "1");
-                CloseHandle(mutex);
+                for name in [name.to_owned(), format!(r"Global\{name}-setup")] {
+                    let mutex = CreateMutexW(std::ptr::null(), 1, wide(&name).as_ptr());
+                    assert!(!mutex.is_null());
+                    assert_eq!(judged(), "at work", "{name}");
+                    whole(root, folder, "3");
+                    assert_eq!(judged(), "whole");
+                    whole(root, folder, "1");
+                    CloseHandle(mutex);
+                }
             }
             assert_eq!(judged(), "incomplete");
             delete(root, &own);

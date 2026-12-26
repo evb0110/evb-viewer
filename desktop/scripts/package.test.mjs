@@ -197,7 +197,7 @@ test('setup keeps a complete app: the old folder moves aside only for a complete
             'evbRecord "${EVB_REPAIR_KEY}" NewApp "$R1"',
             '${if} $installMode != "all"\n  ${andIf} $evbRepair == "false"',
             'DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Tries',
-            '!insertmacro evbArm "${EVB_REPAIR_ENTRY}" "${EVB_REPAIR_ARGUMENTS}"\n',
+            '!insertmacro evbArm SHELL_CONTEXT "" "${EVB_REPAIR_ENTRY}" "${EVB_REPAIR_ARGUMENTS}"\n',
             '!insertmacro evbFlushRegistry',
             '${if} $evbFlushed == "false"',
             'Goto evbNotArmed',
@@ -360,15 +360,38 @@ test('nothing starts by itself with administrator rights', () => {
         const entries = script.split('\n').filter((line) => /WriteReg.*EVB_(RUN_ONCE|REPAIR_ENTRY|AGAIN_ENTRY|ASK_ENTRY)/u.test(line));
         assert.deepEqual(
             entries.map((line) => line.trim()),
-            ['WriteRegStr SHELL_CONTEXT "${EVB_RUN_ONCE}" "${ENTRY}" "$R2"'],
+            ['WriteRegStr ${ROOT} "${PREFIX}${EVB_RUN_ONCE}" "${ENTRY}" "$R2"'],
         );
         assert.match(macros.evbArm, /\$\{ARGUMENTS\} \/currentuser/u);
-        // An entry that an earlier build left goes before anything else happens.
-        inOrder(macros.customSectionStart, [
-            '${if} $installMode == "all"\n    !insertmacro evbForgetEntries',
-            'ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder',
+        // In the hive of a person setup for all users writes only a notice, and it does so
+        // before its record changes.
+        const raised = script.split('\n').filter((line) => /insertmacro evbArm (?!SHELL_CONTEXT)/u.test(line));
+        assert.deepEqual(
+            raised.map((line) => line.trim()),
+            ['!insertmacro evbArm HKU "$R0\\" "${EVB_ASK_ENTRY}" "--evb-unfinished=all"'],
+        );
+        inOrder(macros.customReplace, [
+            '${if} $installMode == "all"\n      !insertmacro evbRetireOther',
+            '${if} $installMode != "all"\n  ${andIf} $evbRepair == "false"\n    DeleteRegValue',
+            '!insertmacro evbArm SHELL_CONTEXT',
         ]);
-        inOrder(macros.evbForgetEntries, ['evbDropEntries SHELL_CONTEXT', 'HKCU "${EVB_RUN_ONCE}" "${EVB_ASK_ENTRY}"']);
+        inOrder(macros.preInit, ['HKLM "${EVB_REPAIR_KEY}" Folder', '${if} $R1 == ""', 'quitSuccess', 'evbShowUnfinished']);
+        inOrder(macros.evbForgetEntries, [
+            'evbDropEntries SHELL_CONTEXT',
+            'Call evbPersonSid',
+            'HKU "$R0\\${EVB_RUN_ONCE}" "${EVB_ASK_ENTRY}"',
+        ]);
+        // The record of a person gives no permission to a process with more rights.
+        inOrder(headerPart(macros, 'evbAskRecord'), ['"hand"', 'Call evbIsRaised', '${orIf} $R2 == "true"\n        Return', 'Repair']);
+        inOrder(macros.customSectionStart, ['Call evbIsRaised', '${andIf} $R2 == "false"', 'Call evbPutBack']);
+        inOrder(macros.evbClearFunctions, [
+            'StrCpy $R1 2\n',
+            '${andIf} $installMode != "all"\n      StrCpy $R0 "true"',
+            'Function ${UN}evbClearFolders',
+            'Call ${UN}evbIsRaised',
+            'Goto evbCleared',
+            'EnumRegValue',
+        ]);
         inOrder(macros.evbDropEntries, [
             '${ROOT} "${PREFIX}${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}"',
             '${ROOT} "${PREFIX}${EVB_RUN_ONCE}" "${EVB_AGAIN_ENTRY}"',
@@ -468,7 +491,12 @@ test('setup deletes nothing beside a program that runs, and asks to close it', (
         // Nothing is deleted through a link, and only a proven absence frees the rest.
         inOrder(clearing, [
             '!insertmacro evbFileType $R0\n          ${if} $R0 == "folder"\n',
-            '${if} $R5 == "file"\n              Delete "$R3\\${APP_EXECUTABLE_FILENAME}"',
+            // Only the version that setup has recorded for this very folder.
+            'Call ${UN}evbMayClear',
+            '${if} $R5 == "true"',
+            '"clear $R5"',
+            'evbFlushRegistry',
+            '${if} $evbFlushed == "true"\n                Delete "$R3\\${APP_EXECUTABLE_FILENAME}"',
             '!insertmacro evbFileType $R5',
             '${if} $R5 == "none"\n',
             'Call ${UN}evbClearFolder\n',
@@ -504,8 +532,8 @@ test('a repair that gives up runs again at the next sign-in, five times in all',
             '${if} $R4 >= ${EVB_REPAIR_TRIES}',
             '${orIf} $evbFlushed == "false"\n      StrCpy $evbLast "true"',
             '${elseif} $R5 == "${EVB_AGAIN_ENTRY}"',
-            'evbArm "${EVB_AGAIN_ENTRY}" "${EVB_AGAIN_ARGUMENTS}"',
-            'evbArm "${EVB_REPAIR_ENTRY}" "${EVB_REPAIR_ARGUMENTS}"',
+            'evbArm SHELL_CONTEXT "" "${EVB_AGAIN_ENTRY}" "${EVB_AGAIN_ARGUMENTS}"',
+            'evbArm SHELL_CONTEXT "" "${EVB_REPAIR_ENTRY}" "${EVB_REPAIR_ARGUMENTS}"',
             '!insertmacro evbFlushRegistry\n    ${if} $evbFlushed == "false"\n      StrCpy $evbLast "true"',
             'Rename "$R1" "$R0"',
         ]);
@@ -518,7 +546,11 @@ test('a damaged new version goes only for a proven old one, and never a version 
         const back = macros.customHeader.match(/Function evbPutBack[\s\S]*?FunctionEnd/u)[0];
         inOrder(back, [
             'OldApp',
-            'Push "$R1"\n      Push "$R4"\n      Call evbJudge\n      Pop $R3\n      ${if} $R3 == "same"',
+            'Push "$R1"\n      Push "$R4"\n      Call evbJudge\n      Pop $R3\n',
+            // One that cannot be read returns only if this very process has moved it there.
+            '${if} $R3 == "unreadable"\n      ${andIf} $R1 == $evbMoved',
+            '${if} $R3 == "same"',
+            'evbAllow "$R2" $R4',
             'evbRecord "${EVB_FOLDERS_KEY}" "$R2" "$R0"',
             '!insertmacro evbFlushRegistry\n        ${if} $evbFlushed == "true"',
             // Windows moves the folder of the native app although it runs.
@@ -585,40 +617,28 @@ test('a second try that fails keeps the way back to the complete old version', (
             '${if} $evbKnown == "false"\n',
             '!insertmacro evbKeepEntry DisplayName',
         ]);
-        const judge = macros.customHeader.match(/Function evbJudge[\s\S]*?FunctionEnd/u)[0];
-        inOrder(judge, [
-            'Call evbFingerprint',
-            'StrCpy $R2 "same"',
-            '${if} $evbUnread == ""',
-            'StrCpy $R2 "other"',
-            'StrCpy $R2 "unreadable"',
-            '${if} $R3 >= 5\n          ${ExitDo}',
+        const shared = (name) => macros.evbClearFunctions.match(new RegExp(`Function \\$\\{UN\\}${name}\\n[\\s\\S]*?FunctionEnd`, 'u'))[0];
+        // What cannot be read is unknown, and that never proves anything.
+        inOrder(shared('evbMeasure'), ['${if} $R4 != "none"', 'IntOp $R1 $R1 + 1', '${if} ${errors}\n          StrCpy $evbUnread "true"']);
+        inOrder(shared('evbReceipt'), [
+            '${if} $evbUnread == "false"',
+            '${andIf} $R2 = 64',
+            'StrCpy $R3 "unknown"',
+            '${if} $R4 >= 5',
             'Sleep 1000',
         ]);
-        const header = (name) => macros.customHeader.match(new RegExp(`Function ${name}\\n[\\s\\S]*?FunctionEnd`, 'u'))[0];
-        // What cannot be read is unknown in the record, never a value.
-        inOrder(header('evbMeasure'), [
-            // Only a confirmed absence counts as absent.
-            'Push "?$R3"\n        Call evbIsUnknown',
-            '${if} $R4 == "none"',
-            '${elseIfNot} ${FileExists} "$R0\\$R3"',
-            'StrCpy $evbUnread "$evbUnread|?$R3|"',
-            'IntOp $R1 $R1 + 1',
-            'Call evbIsUnknown',
-            'StrCpy $R5 "unknown"',
-            'FileOpen $R4 "$R0\\$R3" r',
-            'StrCpy $evbUnread "$evbUnread|$R3|"',
+        inOrder(shared('evbJudge'), [
+            '${orIf} $R1 == ""\n      StrCpy $R0 "other"',
+            '${elseif} $R0 == "unknown"\n    ${orIf} $R1 == "unknown"\n    ${orIf} $R2 == "|"\n      StrCpy $R0 "unreadable"',
+            '${elseif} $R0 == $R1\n      StrCpy $R0 "same"',
         ]);
-        inOrder(header('evbFingerprint'), ['Push "*"\n        Call evbIsUnknown', 'StrCpy $evbUnread "$evbUnread|*|"']);
-        inOrder(header('evbReceipt'), ['StrCpy $evbMask ""', '${orIf} $R2 >= 5', 'StrCpy $R0 "$R1$evbUnread"']);
-        inOrder(macros.customReplace, [
-            '${if} $evbUnproven == "false"\n    Push "$INSTDIR"\n    Call evbReceipt',
-            'Push "$evbStage"\n  Call evbReceipt',
+        inOrder(shared('evbMayClear'), [
+            '"stage"',
+            'Call ${UN}evbJudge',
+            '${if} $R1 == "same"\n        StrCpy $R0 "true"',
+            '${andIf} $R2 == "clear "',
         ]);
-        // An unknown file does not clear a folder that is still set aside.
-        inOrder(macros.evbProve, ['" OldApp\n', '${if} $R4 == "|"', '${andIf} ${FileExists} "$R3\\*.*"', 'StrCpy $evbProven "false"']);
-        // Every other use compares through evbJudge.
-        assert.equal(macros.customHeader.split('Call evbFingerprint').length, 3);
+        const header = (name) => headerPart(macros, name);
         // Nothing moves while the app is open there.
         inOrder(macros.customSectionStart, [
             'evbReturn:',
@@ -760,15 +780,14 @@ test('the record calls an app whole only after the proof, and until the next cha
         inOrder(macros.evbTimeAfter, ['GetSystemTimeAsFileTime', 'Int64Op $R4 > $R3', 'Int64Op $R3 + 1\n      Pop $R4']);
         inOrder(macros.evbSayWhole, ['evbTimeAfter Since', 'WholeAt "$R4"', 'Whole "${FOLDER}"', 'evbFlushRegistry']);
         inOrder(macros.evbAccept, [
-            // What is set aside keeps a name in the record.
-            'Past "$R0"',
             'OldApp "$R1"',
             'NewApp\n      !insertmacro evbFlushRegistry',
             '${if} $evbFlushed == "true"\n    !insertmacro evbSayWhole',
         ]);
         inOrder(macros.customReplace, [
             '${if} $evbRepair == "false"',
-            '" Repair\n',
+            'Repair ""',
+            '${if} $evbFlushed == "false"\n      Goto evbNotArmed',
             'evbRecord "${EVB_REPAIR_KEY}" Folder "$INSTDIR"',
             'OldApp "$R1"',
             'NewApp\n',
@@ -800,6 +819,8 @@ test('a repair acts only for its own record, and only on versions that this reco
             '!insertmacro evbProve "$R0"',
             'Call evbPutBack',
         ]);
+        // The uninstaller takes the same lock, unless a setup that has it runs the uninstaller.
+        inOrder(macros.evbCancelRepair, ['${ifNot} ${isUpdated}', 'Call un.evbAwaitOthers', 'evbAskToClose', 'evbForgetRepair']);
         inOrder(macros.evbLeaveToPerson, ['StrCpy $evbLast "true"', 'evbGiveUp', 'SetErrorLevel 2', 'Quit']);
         const gate = headerPart(macros, 'evbAskRecord');
         assert.doesNotMatch(gate, /WriteReg|DeleteReg|evbRecord|Rename|RMDir|Delete /u);
@@ -808,27 +829,23 @@ test('a repair acts only for its own record, and only on versions that this reco
             '${orIf} $R3 != "$R2-$evbToken"\n        Return',
             'HashFile} $R3 "SHA2-256" "$evbSetup"',
             '${orIf} $R2 != $R3\n        Return',
-            'Call evbIsOther',
+            'OtherApp',
             'Call evbHasStranger',
             'Call evbIdentify',
             'Call evbCheckPackage',
-            '${if} $R4 == "old"\n          StrCpy $evbGate "go"',
-            '${elseif} $R4 == "none"\n        ${andIf} $R2 == ""\n          StrCpy $evbGate "go"',
+            '${if} $R3 == "old"\n      ${orIf} $R2 == "same"\n      ${orIf} $R4 == ""\n        ${if} $R3 != "unknown"\n          StrCpy $evbGate "go"',
         ]);
         // A version of which a part could not be read is never one that the record knows.
-        inOrder(headerPart(macros, 'evbIdentify'), [
-            'StrCpy $R0 "unknown"',
-            '${if} $R2 != "|"',
-            'evbCompare NewApp new',
-            '${elseif} $R2 = 0',
-        ]);
+        inOrder(headerPart(macros, 'evbIdentify'), ['StrCpy $R0 "unknown"', '${elseif} $R1 != "unknown"', 'evbCompare NewApp new']);
         // Both are looked at again right before they move.
         inOrder(macros.customReplace, ['evbMove:', '${if} $R0 != $evbThere', 'Goto evbStop', 'Rename "$INSTDIR" "$evbGone"']);
-        inOrder(macros.customAfterReplace, [
-            'Call evbIsOther',
-            '${if} $R0 != "true"',
-            'StrCpy $evbOldElsewhere "false"',
-            '!insertmacro evbRemoveOther',
+        inOrder(macros.evbRemoveOther, [
+            'OtherApp',
+            '${elseif} $R1 != $R4',
+            'Call evbReceipt',
+            '${if} "$R4" != "$R5"',
+            'SetErrors',
+            'Rename "${FOLDER}" "$R0"',
         ]);
         // An unknown version that an ordinary setup finds is the way back, and proves nothing.
         inOrder(macros.customReplace, ['${elseif} $R4 == "unknown"', 'Unsure "1"', 'OldApp "$R1"']);
@@ -844,12 +861,13 @@ test('an earlier repair cannot find the record of a new setup', () => {
             'evbTakeEntry "${EVB_AGAIN_ENTRY}"',
             '!insertmacro evbFlushRegistry',
             'evbRecord "${EVB_REPAIR_KEY}" Folder "$INSTDIR"',
-            'evbArm "${EVB_REPAIR_ENTRY}"',
+            'evbArm SHELL_CONTEXT "" "${EVB_REPAIR_ENTRY}"',
             'DeleteRegValue SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_AGAIN_ENTRY}"',
             'Rename "$INSTDIR" "$evbGone"',
         ]);
         inOrder(macros.evbTakeEntry, ['${if} $R1 != ""', 'evbArm']);
-        inOrder(macros.evbRetireOther, ['Call evbSameFolder', 'evbDropEntries HKU', 'evbFlushKey 0x80000003']);
+        inOrder(macros.evbRetireOther, ['Call evbSameFolder', 'evbDropEntries HKU', 'evbArm HKU', 'evbFlushKey 0x80000003']);
+        inOrder(macros.evbDropEntries, ['DeleteRegValue', 'ReadRegStr', '${if} "$R3$R4" != ""', 'StrCpy $evbFlushed "false"']);
     }
 });
 
@@ -1035,7 +1053,8 @@ test('setup ends only an MCP proxy of its own app, and only when nothing else ru
         ]);
         inOrder(macros.evbRemoveOther, [
             'Call evbIsRunning\n        Pop $R1',
-            '${if} $R1 == "true"\n          StrCpy $evbHidden "open"\n          SetErrors\n          ${ExitDo}\n        ${endIf}\n        Rename "${FOLDER}" "$R0"',
+            '${if} $R1 == "true"\n          StrCpy $evbHidden "open"\n          SetErrors\n          ${ExitDo}\n        ${endIf}\n',
+            'Rename "${FOLDER}" "$R0"',
             '${ifNot} ${errors}',
         ]);
         inOrder(macros.customAfterReplace, [

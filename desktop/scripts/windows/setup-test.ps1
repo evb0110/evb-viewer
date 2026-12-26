@@ -141,6 +141,13 @@ function Assert-NoEntry($when) {
         }
     }
 }
+# After a cut for all users nothing repairs by itself. The person at the computer sees at
+# the next sign-in that a setup has to be started, as long as the record is there.
+function Assert-Notice($when) {
+    Assert ((Value $runOnce "!$id-setup-all") -match '^"[^"]+" --evb-unfinished=all /currentuser$') "$when left no notice"
+    Remove-ItemProperty -LiteralPath $runOnce -Name "!$id-setup-all"
+    Assert-NoEntry $when
+}
 # Windows itself runs the entries, as in a session without Explorer. It treats their
 # paths as Explorer does at a sign-in: with \\?\ in front the entry goes and nothing starts.
 function Invoke-Entry($entry) {
@@ -734,8 +741,14 @@ switch ($Part) {
         Set-Content -LiteralPath "$stuck\My notes.txt" -Value 'the older notes'
         Set-Content -LiteralPath "$stuck\resources\Older scan.pdf" -Value 'the older scan'
         Set-Content -LiteralPath "$stuck\ffmpeg.dll" -Value 'shipped'
-        New-Item -Force "HKCU:\$record\Folders" | Out-Null
+        New-Item -Force "HKCU:\$record\Folders", "HKCU:\$record\Apps" | Out-Null
         Set-ItemProperty -LiteralPath "HKCU:\$record\Folders" -Name $stuck -Value $app
+        # Without a word of setup on what it holds, nothing in it goes.
+        $before = Get-Names $stuck
+        Invoke-Setup $Setup '--updated /S /currentuser'
+        Assert (-not (Compare-Object $before (Get-Names $stuck))) 'setup cleared a folder that it knows nothing of'
+        if (-not (Test-Path -LiteralPath "HKCU:\$record\Apps")) { New-Item "HKCU:\$record\Apps" | Out-Null }
+        Set-ItemProperty -LiteralPath "HKCU:\$record\Apps" -Name $stuck -Value 'stage'
         # The app runs in it: nothing goes, not even a user file.
         Set-Content -LiteralPath "$stuck\EVB Viewer.exe" -Value 'shipped'
         $before = Get-Names $stuck
@@ -762,8 +775,11 @@ switch ($Part) {
         $link = "$app.old-0000CAFE"
         New-Item -ItemType Junction -Path $link -Target $behind | Out-Null
         New-Item -ItemType Junction -Path "$stuck\EVB Viewer.exe" -Target $behind | Out-Null
-        New-Item -Force "HKCU:\$record\Folders" | Out-Null
-        foreach ($folder in $link, $stuck) { Set-ItemProperty -LiteralPath "HKCU:\$record\Folders" -Name $folder -Value $app }
+        New-Item -Force "HKCU:\$record\Folders", "HKCU:\$record\Apps" | Out-Null
+        foreach ($folder in $link, $stuck) {
+            Set-ItemProperty -LiteralPath "HKCU:\$record\Folders" -Name $folder -Value $app
+            Set-ItemProperty -LiteralPath "HKCU:\$record\Apps" -Name $folder -Value 'stage'
+        }
         Invoke-Setup $Setup '--updated /S /currentuser'
         foreach ($name in 'EVB Viewer.exe', 'ffmpeg.dll') { Assert (Test-Path -LiteralPath "$behind\$name") "setup deleted $name through a link" }
         Assert (Test-Path -LiteralPath "$stuck\ffmpeg.dll") 'setup took files beside a program that is not surely gone'
@@ -949,13 +965,14 @@ switch ($Part) {
 
         # From one user to all users, killed while it unpacks. Nothing starts by itself.
         Stop-Setup "/S /allusers /D=$third" $third 'new' $second
-        Assert-NoEntry 'A killed setup for all users'
+        Assert-Notice 'A killed setup for all users'
         Assert ((Value $machine User) -eq $person) 'the record does not name the first user'
 
         # The second administrator starts setup first. The version of the first user stays
         # complete until that user runs a setup.
         Invoke-AsSecond $Setup "/S /allusers /D=$third"
         Assert-NoEntry 'The setup of a second administrator'
+        Assert ($null -eq (Value $machine Folder)) 'the setup of a second administrator left its record'
         Assert ((Value "HKLM:\Software\$id" InstallLocation) -eq $third) 'the second setup did not register the app for all users'
         Assert (Test-Path -LiteralPath (Join-Path $third 'EVB Viewer.exe')) 'the second setup left no app for all users'
         foreach ($name in 'EVB Viewer.exe', 'evb-engine.exe', 'Uninstall EVB Viewer.exe') {
@@ -1549,7 +1566,7 @@ switch ($Part) {
             }
             $known = Value "HKCU:\$record" OldApp
             $lock.Dispose()
-            Assert ($known -like "*|$name|*") "the record does not call $name unknown: $known"
+            Assert ($known -eq 'unknown') "the record does not call the version unknown although $name could not be read: $known"
             Assert ($setupRun.WaitForExit(180000)) 'setup after an unreadable file did not end'
             [Scanner]::End()
             Assert ($setupRun.ExitCode -eq 2) "setup after an unreadable file ended with $($setupRun.ExitCode)"
@@ -1613,12 +1630,11 @@ switch ($Part) {
 
     'all-cut' {
         # All users, cut between the two renames: there is no app. Windows starts nothing,
-        # and a setup started by hand is enough, without a scope and without a removal. An
-        # earlier test build has left its two entries and its copy of the setup.
+        # and a setup started by hand is enough, without a scope and without a removal.
         Invoke-Setup $old "/S /allusers /D=$third"
         Add-UserFiles $third
         Stop-Setup '--updated /S /allusers' $third 'old'
-        Assert-NoEntry 'A setup for all users killed between the renames'
+        Assert-Notice 'A setup for all users killed between the renames'
         $aside = Value $machine Aside
         foreach ($name in 'EVB Viewer.exe', 'ffmpeg.dll', 'resources\app.asar') {
             Assert (Test-Path -LiteralPath (Join-Path $aside $name)) "the folder set aside for all users lost $name"
@@ -1644,20 +1660,9 @@ switch ($Part) {
         Start-Sleep -Seconds 2
         Assert (-not (Compare-Object $before (Get-Names $aside))) 'setup took files from an app that runs'
         Assert-NoEntry 'A setup for all users that stops'
-        $copy = Join-Path $env:ProgramFiles 'EVB Viewer.setup-0000BEEF'
-        New-Item -ItemType Directory $copy | Out-Null
-        Copy-Item -LiteralPath $Setup (Join-Path $copy 'evb-update-launcher.exe')
-        Set-ItemProperty -LiteralPath "$machine\Folders" -Name $copy -Value ''
-        Set-ItemProperty -LiteralPath $machine -Name Setup -Value 'a hash'
-        foreach ($key in $runOnce, $runOnce.Replace('HKCU:', 'HKLM:')) {
-            if (-not (Test-Path -LiteralPath $key)) { New-Item $key | Out-Null }
-        }
-        Set-ItemProperty -LiteralPath $runOnce -Name "!$id-setup-all" -Value 'cmd.exe /c exit'
-        Set-ItemProperty -LiteralPath $runOnce.Replace('HKCU:', 'HKLM:') -Name "!$id-setup" -Value 'cmd.exe /c exit'
         Invoke-Setup $Setup '/S'
         Assert-Installed $third 'A setup by hand after a cut for all users' 'HKLM:'
         Assert-UserFiles $third 'A setup by hand after a cut for all users'
-        Assert (-not (Test-Path -LiteralPath $copy)) 'the copy of an earlier setup is still there'
         Assert (-not (Test-Path -LiteralPath "HKCU:\$uninstall")) 'a setup by hand for all users registered another version for the user'
         Write-Host 'ok: a setup by hand after a cut for all users'
     }
@@ -1671,7 +1676,7 @@ switch ($Part) {
         Invoke-Setup $old "/S /allusers /D=$open"
         Add-UserFiles $open
         Stop-Setup '--updated /S /allusers' $open 'old'
-        Assert-NoEntry 'A kill in an open folder'
+        Assert-Notice 'A kill in an open folder'
         Assert ((Value $machine Folder) -eq $open) 'setup in an open folder has no record'
         $aside = @(Get-Leftovers $open | Where-Object Name -Match '\.old-')
         Assert ($aside.Count -eq 1) 'setup in an open folder never moved the old version'
@@ -1763,11 +1768,8 @@ switch ($Part) {
         Add-UserFiles $shared
         Stop-Setup '--updated /S /allusers' $shared 'old'
         Assert ((Value $machine Folder) -eq $shared) 'the cut setup for all users has no record'
-        # What earlier test builds wrote as well.
-        Set-ItemProperty -LiteralPath $machine -Name Setup -Value 'a hash'
         Set-ItemProperty -LiteralPath $machine -Name User -Value $person
-        if (-not (Test-Path -LiteralPath $runOnce)) { New-Item $runOnce | Out-Null }
-        Set-ItemProperty -LiteralPath $runOnce -Name "!$id-setup-all" -Value 'cmd.exe /c exit'
+        Assert ((Value $runOnce "!$id-setup-all") -match ' --evb-unfinished=all ') 'the cut setup for all users left no notice'
         Invoke-Setup $Setup "/S /currentuser /D=$shared"
         Assert-Installed $shared 'A setup for the user after one for all users'
         Assert-UserFiles $shared 'A setup for the user after one for all users'
@@ -1777,6 +1779,7 @@ switch ($Part) {
         # Without the right to change that record, its own one gives the answer.
         New-Item -Force $machine | Out-Null
         Set-ItemProperty -LiteralPath $machine -Name Folder -Value $shared
+        if (-not (Test-Path -LiteralPath $runOnce)) { New-Item $runOnce | Out-Null }
         Set-ItemProperty -LiteralPath $runOnce -Name "!$id-setup-all" -Value 'cmd.exe /c exit'
         Edit-Rights $record 'AddAccessRule' 'LocalMachine'
         # The answer comes while the own record is still there, and a cut leaves it.
@@ -1883,16 +1886,19 @@ switch ($Part) {
             & $scene.Undo
             Write-Host "ok: a repair $($scene.Name) changes nothing"
         }
+        # Nor does the uninstaller act beside another setup.
+        $null = $busy.WaitOne()
+        Invoke-Setup (Join-Path $shared 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$shared" 32
+        $busy.ReleaseMutex()
         $busy.Dispose()
-        # The new version is complete in its place, so only the entries are missing.
-        $made = (Get-Item -LiteralPath $shared).CreationTimeUtc
+        Assert ((Test-Path -LiteralPath $engine) -and (Value $mine Folder) -eq $shared) 'the uninstaller did not wait for another setup'
+        Write-Host 'ok: the uninstaller waits for another setup'
         Invoke-Setup $repair $arguments
         Remove-ItemProperty -LiteralPath $runOnce -Name "!$id-setup" -ErrorAction SilentlyContinue
         Assert-Installed $shared 'The repair after the two moves'
-        Assert ((Get-Item -LiteralPath $shared).CreationTimeUtc -eq $made) 'the repair replaced a complete version'
         Invoke-Setup (Join-Path $shared 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$shared"
         Remove-Item -LiteralPath $shared, $elsewhere -Recurse -Force -ErrorAction SilentlyContinue
-        Write-Host 'ok: a repair finishes what is complete'
+        Write-Host 'ok: a repair completes its own version'
 
         # The very first setup is cut while it unpacks. Nothing is there to return.
         $process = Start-Launched $Setup "/S /currentuser /D=$shared"

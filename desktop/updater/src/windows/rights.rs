@@ -37,13 +37,10 @@ pub fn obstacle(install_dir: &Path) -> Option<Blocked> {
     }
 }
 
-/// What keeps `setup` from repairing itself after a cut. A setup for this user writes its
-/// command for the next sign-in and changes nothing without it, so it must fit before the
-/// app closes. One for all users is started by a person.
-pub fn repair_obstacle(install_dir: &Path, setup: &Path) -> Option<Blocked> {
-    if matches!(scope(install_dir), Ok(Scope::AllUsers)) {
-        return None;
-    }
+/// What keeps `setup` from preparing for a cut. It writes a command for the next sign-in and
+/// changes nothing without it, so it must fit before the app closes. One for this user
+/// repairs, and the shorter one for all users says that a person has to start setup.
+pub fn repair_obstacle(setup: &Path) -> Option<Blocked> {
     let fits = |path: &Path| super::repair_command(path).is_some();
     if fits(setup) || short_path(setup).is_ok_and(|short| fits(&short)) {
         return None;
@@ -108,8 +105,8 @@ fn judge(install_dir: &Path) -> Installation {
     );
     let registered = scope(install_dir);
     let (user, all) = (HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE);
-    for (hive, root, other) in [(Scope::ThisUser, user, all), (Scope::AllUsers, all, user)] {
-        match open_record(install_dir, root, other, &record) {
+    for (hive, root) in [(Scope::ThisUser, user), (Scope::AllUsers, all)] {
+        match open_record(install_dir, root, &record) {
             Ok(false) => {}
             // A setup for the other scope has installed here at some time, without a
             // word on which of the two came last.
@@ -127,11 +124,10 @@ fn judge(install_dir: &Path) -> Installation {
     unclear.map_or(Installation::Whole, Installation::Unknown)
 }
 
-/// Whether setup has started on this folder and not proven it whole since. Setup of
-/// either scope writes its proof into its own record, because only an administrator
-/// may change the one for all users. `Since` and `WholeAt` are times of Windows, and
-/// without them there is no proof.
-fn open_record(install_dir: &Path, root: HKEY, other: HKEY, record: &str) -> io::Result<bool> {
+/// Whether setup has started on this folder and not proven it whole since. `Since` and
+/// `WholeAt` are times of Windows, and without them there is no proof. What the record of
+/// the other scope says is for version 0.2.0 only: no time tells which of two came last.
+fn open_record(install_dir: &Path, root: HKEY, record: &str) -> io::Result<bool> {
     let Some(folder) = registry_value(root, record, "Folder")? else {
         return Ok(false);
     };
@@ -141,43 +137,35 @@ fn open_record(install_dir: &Path, root: HKEY, other: HKEY, record: &str) -> io:
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     }
-    let time = |root, name| -> io::Result<Option<u64>> {
+    let time = |name| -> io::Result<Option<u64>> {
         Ok(registry_value(root, record, name)?.and_then(|time| time.parse().ok()))
     };
-    let since = time(root, "Since")?;
-    let proven = |root| -> io::Result<bool> {
-        Ok(
-            registry_value(root, record, "Whole")?.as_deref() == Some(folder.as_str())
-                && time(root, "WholeAt")?
-                    .zip(since)
-                    .is_some_and(|(proof, since)| proof > since),
-        )
-    };
-    // One proof is enough, whatever cannot be read in the other record.
-    match (proven(root), proven(other)) {
-        (Ok(true), _) | (_, Ok(true)) => Ok(false),
-        (own, other) => Ok(!(own? || other?)),
-    }
+    let whole = registry_value(root, record, "Whole")?.as_deref() == Some(folder.as_str());
+    let later = time("WholeAt")?
+        .zip(time("Since")?)
+        .is_some_and(|(proof, since)| proof > since);
+    Ok(!(whole && later))
 }
 
-/// Whether a setup of this app runs in this session. It holds a mutex with the
-/// name of its key until its process ends.
+/// Whether a setup of this app runs in this session, or a setup or an uninstaller in any.
+/// Each holds a mutex until its process ends. Version 0.2.0 knows only the first one.
 pub fn setup_runs() -> bool {
-    let name: Vec<u16> = Identity::THIS_BUILD
-        .windows_setup_key()
-        .encode_utf16()
-        .chain([0])
-        .collect();
-    // SAFETY: a NUL-terminated name. The handle is closed once.
-    unsafe {
-        let mutex = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr());
-        if mutex.is_null() {
-            // One that may not be opened is there.
-            return GetLastError() != ERROR_FILE_NOT_FOUND;
-        }
-        CloseHandle(mutex);
-    }
-    true
+    let key = Identity::THIS_BUILD.windows_setup_key();
+    [key.to_owned(), format!(r"Global\{key}-setup")]
+        .iter()
+        .any(|name| {
+            let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+            // SAFETY: a NUL-terminated name. The handle is closed once.
+            unsafe {
+                let mutex = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr());
+                if mutex.is_null() {
+                    // One that may not be opened is there.
+                    return GetLastError() != ERROR_FILE_NOT_FOUND;
+                }
+                CloseHandle(mutex);
+            }
+            true
+        })
 }
 
 /// The obstacle of any setup for all users.

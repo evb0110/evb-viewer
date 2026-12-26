@@ -1267,7 +1267,7 @@ fn old_version_yields_to_launcher_then_suppresses_three_failed_starts() {
         install: probe.root.path().join("install"),
         store: probe.store(),
         rights: |_| None,
-        repair: |_, _| None,
+        repair: |_| None,
         installation: |_| Installation::Whole,
         setup_runs: || false,
         by_hand: None,
@@ -1337,7 +1337,7 @@ fn windows_manifest_matches_launcher_and_cancel_removes_preparation() {
         install: install.clone(),
         store: probe.store(),
         rights: |_| None,
-        repair: |_, _| None,
+        repair: |_| None,
         installation: |_| Installation::Whole,
         setup_runs: || false,
         by_hand: None,
@@ -2782,7 +2782,7 @@ fn windows_start(
                 install: probe.root.path().join("install"),
                 store: probe.store(),
                 rights: |_| None,
-                repair: |_, _| None,
+                repair: |_| None,
                 installation,
                 setup_runs: || false,
                 by_hand: None,
@@ -3173,7 +3173,7 @@ fn nothing_is_staged_or_handed_over_beside_a_windows_setup() {
                 install,
                 store: probe.store(),
                 rights: |_| None,
-                repair: |_, _| None,
+                repair: |_| None,
                 installation: |_| Installation::Whole,
                 setup_runs: || RUNS.load(Ordering::SeqCst),
                 by_hand: None,
@@ -3234,7 +3234,7 @@ fn a_setup_that_cannot_repair_itself_does_not_close_the_app() {
                 install,
                 store: probe.store(),
                 rights: |_| None,
-                repair: |_, setup| {
+                repair: |setup| {
                     assert!(setup.ends_with(staged()), "{}", setup.display());
                     Some(Blocked::new(Problem::ByHand, "too long"))
                 },
@@ -3282,7 +3282,7 @@ fn a_path_that_no_setup_can_use_leaves_the_update_to_the_user() {
                     install: probe.root.path().join("install"),
                     store: probe.store(),
                     rights: |_| None,
-                    repair: |_, _| None,
+                    repair: |_| None,
                     installation: |_| Installation::Whole,
                     setup_runs: || false,
                     by_hand: by_hand.map(str::to_owned),
