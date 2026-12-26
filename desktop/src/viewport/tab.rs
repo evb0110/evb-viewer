@@ -1377,6 +1377,7 @@ impl Viewer {
         ));
         self.tab.shared = Some(shared);
         self.tab.attached = true;
+        crate::assistant::runtime::schedule_retire_documents(cx);
     }
 
     /// Joins the opened document to its shared owner and applies the view it starts at: the seed's (a
@@ -1924,6 +1925,7 @@ impl Viewer {
         self.tab.sidebar = None;
         self.tab.settle_mark = None;
         self.tab.settle_task = None;
+        crate::assistant::runtime::schedule_retire_documents(cx);
     }
 
     pub(super) fn remember(&self, cx: &gpui::App) {

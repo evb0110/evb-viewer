@@ -590,8 +590,17 @@ fn a_manual_package_install_is_not_interrupted_while_apt_or_dpkg_holds_its_lock(
         let lock = File::create(&path).unwrap();
         lock.try_lock().unwrap();
         assert_eq!(report(), None, "{name} is held");
+        lock.unlock().unwrap();
         drop(lock);
-        assert_eq!(report(), Some(Problem::Incomplete), "{name} is idle");
+        // A parallel test can fork a child while the lock is held, keeping the
+        // inherited descriptor in `/proc/locks` until exec; wait briefly for it to clear.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut after = report();
+        while after.is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+            after = report();
+        }
+        assert_eq!(after, Some(Problem::Incomplete), "{name} is idle");
     }
 }
 

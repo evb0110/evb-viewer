@@ -2886,6 +2886,8 @@ export default {
                 '{file} wurde während des Exports geändert und deshalb beibehalten. Die frühere Version liegt daneben als {kept}.',
             restoredOnNextStart:
                 'EVB Viewer konnte die Dateien eines nicht abgeschlossenen Exports nicht zu Ende prüfen. Stellen Sie sicher, dass ihr Ordner erreichbar ist, und starten Sie EVB Viewer dann neu. Behalten Sie bis dahin alle Kopien, die neben Ihren Dateien liegen.',
+            unfinishedFile:
+                'Nach einem unterbrochenen Export ist eine versteckte Datei unter {path} geblieben. Sie ist möglicherweise unvollständig. Prüfen Sie sie, bevor Sie sie löschen.',
             nameTaken:
                 'Eine Datei mit diesem Namen ist bereits vorhanden und wurde nicht ersetzt. Wählen Sie einen anderen Namen oder wählen Sie diese Datei aus, um sie zu ersetzen.',
             stillHidden:

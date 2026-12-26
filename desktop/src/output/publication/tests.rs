@@ -337,6 +337,34 @@ fn an_export_never_takes_the_place_of_a_whiteboard() {
 }
 
 #[test]
+fn an_interrupted_export_names_a_renumbered_partial_file_without_removing_it() {
+    let b = Batch::new();
+    let folder = b.store.join("export-recovery/evb-job-abandoned");
+    fs::create_dir_all(&folder).unwrap();
+    File::create_new(folder.join(scratch::OWNER_FILE)).unwrap();
+    let mut entry = Entry::reserve(b.select("new.png")).unwrap();
+    fs::write(&entry.temp, b"partial or unrelated").unwrap();
+    // The plan was written for an empty file. FAT may renumber it on first write.
+    entry.inode = witness::path_stat(&entry.temp)
+        .unwrap()
+        .unwrap()
+        .ino
+        .wrapping_add(1);
+    record(&folder, std::slice::from_ref(&entry)).unwrap();
+    let recovered = recover([b.store.as_path()]);
+    let notices = recovered.notices(&crate::shell::catalog::Strings::default());
+    assert_eq!(fs::read(&entry.temp).unwrap(), b"partial or unrelated");
+    assert!(!entry.target.exists());
+    let hidden = entry.temp.file_name().unwrap().to_string_lossy();
+    assert!(
+        notices
+            .iter()
+            .any(|notice| notice.contains(hidden.as_ref())),
+        "{notices:?}"
+    );
+}
+
+#[test]
 fn a_recovery_record_cannot_adopt_an_unrelated_staging_file_as_the_original() {
     let b = Batch::new();
     let (journal, files) = b.prepare();
