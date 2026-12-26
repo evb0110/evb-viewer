@@ -773,8 +773,7 @@ impl Viewer {
             let custom_active = current
                 .as_deref()
                 .filter(|c| !SWATCHES.iter().any(|s| s.eq_ignore_ascii_case(c)));
-            let custom_rgb =
-                custom_active.and_then(|c| u32::from_str_radix(c.strip_prefix('#')?, 16).ok());
+            let custom_rgb = custom_active.and_then(crate::shell::settings::parse_hex_rrggbb);
             let initial_custom = current.clone().unwrap_or_default();
             let custom_label = format!("{color_prefix} {}", custom_active.unwrap_or("#rrggbb"));
             let custom_el = match custom_rgb {
@@ -796,14 +795,13 @@ impl Viewer {
                     .justify_center()
                     .text_xs()
                     .text_color(theme.muted)
-                    .hover(|s| s.bg(theme.bar.pressed))
+                    .control_states(theme.bar, false)
                     .child("…"),
             };
             let color_trigger_focus = self.ensure_style_trigger_focus(Property::Color, cx);
             let custom_el = custom_el
                 .role(Role::Button)
-                .track_focus(&color_trigger_focus)
-                .focus_visible(move |style| style.shadow(crate::ui::swatch::focus_ring(theme)))
+                .keyboard_swatch(&color_trigger_focus, theme)
                 .aria_label(custom_label.clone())
                 .aria_toggled(gpui::Toggled::from(custom_rgb.is_some()))
                 .app_tooltip(custom_label, "")
@@ -1065,7 +1063,7 @@ impl Viewer {
                 selected.unwrap_or("").to_owned()
             };
             let initial_fill = selected.unwrap_or("").to_owned();
-            let rgb = selected.and_then(|c| u32::from_str_radix(c.strip_prefix('#')?, 16).ok());
+            let rgb = selected.and_then(crate::shell::settings::parse_hex_rrggbb);
             let bg_muted: Hsla = rgba(palette.bg_muted).into();
             let bg_accented: Hsla = rgba(palette.bg_accented).into();
             let fill_trigger_focus = self.ensure_style_trigger_focus(Property::Fill, cx);
@@ -1073,8 +1071,7 @@ impl Viewer {
                 .id("annotation-fill-well")
                 .debug_selector(|| "annotation-fill-well".into())
                 .role(Role::Button)
-                .track_focus(&fill_trigger_focus)
-                .focus_visible(move |style| style.shadow(crate::ui::swatch::focus_ring(theme)))
+                .keyboard_swatch(&fill_trigger_focus, theme)
                 .aria_label(fill_label.clone())
                 .app_tooltip(
                     if well_tip.is_empty() {

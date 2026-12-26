@@ -1,9 +1,9 @@
 //! OCR, page operations, files, exports, printing and the page image (`useDocumentWorkspaceAgent.ts`,
 //! `createDocumentAgentFilePageHistoryActions.ts`, `createDocumentAgentPageImageCapture.ts`). Each runs
 //! the command the toolbar or menu runs; one that goes on after its step answers through a `Wait`.
-use super::{AgentTab, PageReceipt, Run, Viewer, Wait, later, saved_in_part};
+use super::{PageReceipt, Run, Viewer, Wait, completed, later};
 use crate::{
-    assistant::limits::{CAPTURE_TIMEOUT, OCR_TIMEOUT, PAGE_OP_TIMEOUT, SAVE_TIMEOUT},
+    assistant::limits::{CAPTURE_TIMEOUT, EXTRACTION_TIMEOUT, OCR_TIMEOUT, PAGE_OP_TIMEOUT},
     ocr::{
         chooser::{
             PageRange, Policy, Preprocessing, Quality, Segmentation, Settings as OcrSettings,
@@ -273,6 +273,17 @@ fn ocr_snapshot(
         Some(run) if shown => form(&run.settings),
         _ => Value::Null,
     };
+    let model_download = match status {
+        Status::Running(crate::ocr::run::Phase::Models(Some(download))) => json!({
+            "languageCode": download.model,
+            "receivedBytes": download.received,
+            "totalBytes": download.total,
+            "attempt": download.attempt,
+            "maxAttempts": download.max_attempts,
+            "retrying": download.retrying,
+        }),
+        _ => Value::Null,
+    };
     let applied = matches!(status, Status::Finished(Outcome::Applied { .. }));
     let mut out = draft.clone();
     let extra = json!({
@@ -281,7 +292,7 @@ fn ocr_snapshot(
         "processedCount": done, "progressCurrentPage": done, "progressTotalPages": total,
         "draftSettings": draft, "activeRunSettings": settings_of(active),
         "lastCompletedRunSettings": settings_of(applied),
-        "hasWorkingCopy": true, "error": error, "modelDownload": null, "outcome": outcome,
+        "hasWorkingCopy": true, "error": error, "modelDownload": model_download, "outcome": outcome,
         "lastRun": null, "hasResults": applied,
     });
     if let (Some(out), Value::Object(extra)) = (out.as_object_mut(), extra) {
@@ -311,7 +322,7 @@ impl Viewer {
         payload: Value,
         window: &mut Window,
         cx: &mut Context<Self>,
-        start: impl FnOnce(&mut Self, PageReceipt, &mut Context<Self>) + 'static,
+        start: impl FnOnce(&mut Self, PageReceipt, &mut Window, &mut Context<Self>) + 'static,
     ) -> Result<Run, String> {
         if self.agent_djvu() {
             return Ok(Run::Done(json!({"ok": false, "blocked": true,
@@ -319,30 +330,34 @@ impl Viewer {
         }
         self.commit_inline_editors(window, cx);
         self.agent_enabled(action, window, cx)?;
-        let (receipt, wait, commit) = PageReceipt::new(payload, PAGE_OP_TIMEOUT);
+        let timeout = match action {
+            Action::ExtractPages => EXTRACTION_TIMEOUT,
+            _ => PAGE_OP_TIMEOUT,
+        };
+        let (receipt, wait, commit) = PageReceipt::new(payload, timeout);
         if self.editor.composing() {
-            self.after_note(window, cx, move |viewer, _, cx| start(viewer, receipt, cx));
+            self.after_note(window, cx, move |viewer, window, cx| {
+                start(viewer, receipt, window, cx)
+            });
         } else {
-            start(self, receipt, cx);
+            start(self, receipt, window, cx);
         }
         Ok(Run::Change(wait, commit))
     }
 
-    /// Waits for a Save or Repair this step started, until nothing of it runs any more.
+    /// Runs `action`, a Save that takes the pending receipt, and waits for how it ends.
     fn agent_save_wait(
-        &self,
-        done: impl Fn(&Viewer, &App) -> Result<Value, String> + Send + 'static,
+        &mut self,
+        action: Action,
+        unfinished: &'static str,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Run {
-        let viewer = cx.entity();
-        Run::Wait(Wait {
-            poll: Box::new(move |cx| {
-                let view = viewer.read(cx);
-                let saving = view.shared().is_some_and(|s| s.read(cx).saving);
-                (!saving && !view.editor.busy() && !view.controls.picking()).then(|| done(view, cx))
-            }),
-            timeout: SAVE_TIMEOUT,
-        })
+    ) -> Result<Wait, String> {
+        let (receipt, wait) = super::super::editor::SaveReceipt::new(unfinished);
+        self.editor.pending_agent_save = Some(receipt);
+        let dispatched = self.agent_dispatch(action, window, cx);
+        drop(self.editor.pending_agent_save.take());
+        dispatched.map(|()| wait)
     }
 
     fn agent_export_wait(
@@ -371,22 +386,6 @@ impl Viewer {
             }),
             timeout: PAGE_OP_TIMEOUT,
         }))
-    }
-
-    /// How a repair Save that started at `before` ended.
-    pub(in crate::viewport) fn agent_repaired(
-        &self,
-        before: &AgentTab,
-        cx: &App,
-    ) -> Result<Value, String> {
-        let tab = self.agent_tab(cx);
-        if tab.partial_saves != before.partial_saves {
-            Ok(saved_in_part(self.agent_maintenance("repaired", cx)))
-        } else if tab.dirty || tab.revision == before.revision {
-            Err("Repair save did not complete.".into())
-        } else {
-            Ok(self.agent_maintenance("repaired", cx))
-        }
     }
 
     fn agent_maintenance(&self, kind: &str, cx: &App) -> Value {
@@ -633,19 +632,25 @@ impl Viewer {
             "ocr.start" => self.agent_ocr_start(input, window, cx),
             "ocr.cancel" => done(self.agent_ocr_cancel(cx)),
             "document.capture_page_image" => self.agent_capture(input, cx),
-            "file.save_as" => {
-                let (answer, wait) = later(SAVE_TIMEOUT);
-                self.editor.pending_agent_save_as =
-                    Some(super::super::editor::SaveAsReceipt::new(answer));
-                let dispatched = self.agent_dispatch(Action::Reader(Reader::SaveAs), window, cx);
-                drop(self.editor.pending_agent_save_as.take());
-                dispatched?;
-                Ok(Run::Wait(wait))
-            }
+            "file.save_as" => Ok(Run::Wait(self.agent_save_wait(
+                Action::Reader(Reader::SaveAs),
+                "Save As did not complete.",
+                window,
+                cx,
+            )?)),
             "file.repair_save" => {
-                let before = self.agent_tab(cx);
-                self.agent_dispatch(Action::RepairAndSave, window, cx)?;
-                Ok(self.agent_save_wait(move |view, cx| view.agent_repaired(&before, cx), cx))
+                let unfinished = "Repair save did not complete.";
+                let Wait { mut poll, timeout } =
+                    self.agent_save_wait(Action::RepairAndSave, unfinished, window, cx)?;
+                let viewer = cx.entity();
+                Ok(Run::Wait(Wait {
+                    poll: Box::new(move |cx| {
+                        let end = poll(cx)?;
+                        let repaired = viewer.read(cx).agent_maintenance("repaired", cx);
+                        Some(end.map(|end| completed(repaired, end)))
+                    }),
+                    timeout,
+                }))
             }
             "file.optimize_for_interaction" => {
                 let before = self.agent_tab(cx).path;
@@ -696,12 +701,18 @@ impl Viewer {
                     Action::RotatePagesCounterclockwise
                 };
                 let payload = self.agent_selection();
-                self.agent_page_op(action, payload, window, cx, move |viewer, receipt, cx| {
-                    let targets = viewer.selected_page_targets();
-                    if !targets.pages.is_empty() {
-                        viewer.rotate_pages(clockwise, targets, Some(receipt), cx);
-                    }
-                })
+                self.agent_page_op(
+                    action,
+                    payload,
+                    window,
+                    cx,
+                    move |viewer, receipt, _, cx| {
+                        let targets = viewer.selected_page_targets();
+                        if !targets.pages.is_empty() {
+                            viewer.rotate_pages(clockwise, targets, Some(receipt), cx);
+                        }
+                    },
+                )
             }
             "page_ops.delete_selected" => {
                 let payload = self.agent_selection();
@@ -710,7 +721,7 @@ impl Viewer {
                     payload,
                     window,
                     cx,
-                    |viewer, receipt, cx| {
+                    |viewer, receipt, _, cx| {
                         let targets = viewer.selected_page_targets();
                         if !targets.pages.is_empty() {
                             viewer.delete_pages(targets, Some(receipt), cx);
@@ -725,10 +736,10 @@ impl Viewer {
                     payload,
                     window,
                     cx,
-                    |viewer, receipt, cx| {
+                    |viewer, receipt, window, cx| {
                         let targets = viewer.selected_page_targets();
                         if !targets.pages.is_empty() {
-                            viewer.extract_pages(targets, Some(receipt), cx);
+                            viewer.request_extract_pages(targets, Some(receipt), window, cx);
                         }
                     },
                 )
@@ -742,7 +753,7 @@ impl Viewer {
                     json!({}),
                     window,
                     cx,
-                    move |viewer, receipt, cx| {
+                    move |viewer, receipt, _, cx| {
                         let shown = viewer.shown_generation();
                         viewer.insert_pages_at(after, false, shown, Some(receipt), cx);
                     },
@@ -760,7 +771,7 @@ impl Viewer {
                 } else {
                     (None, json!({"pages": pages, "cropRemoved": true}))
                 };
-                self.agent_page_op(crop, payload, window, cx, move |viewer, receipt, cx| {
+                self.agent_page_op(crop, payload, window, cx, move |viewer, receipt, _, cx| {
                     let shown = viewer.shown_generation();
                     viewer.crop_pages(zero_based, margins, shown, Some(receipt), cx);
                 })
@@ -831,6 +842,78 @@ mod tests {
         .unwrap();
         assert_eq!(options.languages.unwrap(), ["eng", "deu"]);
         assert!(!options.open);
+    }
+
+    #[gpui::test]
+    fn ocr_snapshot_reports_model_download_progress(cx: &mut gpui::TestAppContext) {
+        use crate::ocr::{models::Progress, run::Phase};
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            let settings = OcrSettings::default();
+            let active = ocr_snapshot(
+                &Status::Running(Phase::Models(Some(Progress {
+                    model: "fra",
+                    received: 2_500_000,
+                    total: 10_000_000,
+                    attempt: 1,
+                    max_attempts: 3,
+                    retrying: false,
+                }))),
+                &settings,
+                None,
+                (1, 5),
+                cx,
+            );
+            assert_eq!(active["isRunning"], true);
+            assert_eq!(active["phase"], "models");
+            assert_eq!(
+                active["modelDownload"],
+                json!({
+                    "languageCode": "fra",
+                    "receivedBytes": 2_500_000,
+                    "totalBytes": 10_000_000,
+                    "attempt": 1,
+                    "maxAttempts": 3,
+                    "retrying": false,
+                })
+            );
+
+            let retrying = ocr_snapshot(
+                &Status::Running(Phase::Models(Some(Progress {
+                    model: "fra",
+                    received: 0,
+                    total: 10_000_000,
+                    attempt: 2,
+                    max_attempts: 3,
+                    retrying: true,
+                }))),
+                &settings,
+                None,
+                (1, 5),
+                cx,
+            );
+            assert_eq!(retrying["modelDownload"]["attempt"], 2);
+            assert_eq!(retrying["modelDownload"]["retrying"], true);
+
+            let preparing = ocr_snapshot(
+                &Status::Running(Phase::Models(None)),
+                &settings,
+                None,
+                (1, 5),
+                cx,
+            );
+            assert_eq!(preparing["modelDownload"], Value::Null);
+
+            let processing = ocr_snapshot(
+                &Status::Running(Phase::Processing { done: 2, total: 5 }),
+                &settings,
+                None,
+                (1, 5),
+                cx,
+            );
+            assert_eq!(processing["modelDownload"], Value::Null);
+        });
     }
 
     #[gpui::test]
@@ -1215,6 +1298,7 @@ mod tests {
     fn extract_selected_reports_error_on_cancel_and_waits_for_finish_extract_pages(
         cx: &mut gpui::TestAppContext,
     ) {
+        use crate::output::pdf_copy::{PdfCopy, disturb_next_write};
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("extract-cancel", cx);
         let store = crate::store::Store::open(&dir.join("store")).unwrap();
         cx.update(|_, cx| {
@@ -1223,6 +1307,24 @@ mod tests {
         let mut wait = cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.rail.selection.toggle(1);
+                let doc = viewer.document.as_mut().unwrap();
+                doc.reader = crate::viewport::reader::Readers::default()
+                    .inert_pdf_catalog(doc.path.clone(), doc.pages[0], json!({"hasMetadata": true}))
+                    .reader;
+                let Run::Change(mut pending, _) = viewer
+                    .agent_action("page_ops.extract_selected", &Map::new(), false, window, cx)
+                    .unwrap()
+                else {
+                    panic!()
+                };
+                assert_eq!(viewer.controls.dialog_kind(), Some("extract"));
+                assert!((pending.poll)(cx).is_none());
+                viewer.dismiss(window, cx);
+                assert!((pending.poll)(cx).unwrap().is_err());
+                let doc = viewer.document.as_mut().unwrap();
+                doc.reader = crate::viewport::reader::Readers::default()
+                    .inert_pdf_catalog(doc.path.clone(), doc.pages[0], json!({}))
+                    .reader;
                 match viewer
                     .agent_action("page_ops.extract_selected", &Map::new(), false, window, cx)
                     .expect("extract_selected should start")
@@ -1233,6 +1335,8 @@ mod tests {
             })
         });
         assert!(cx.did_prompt_for_new_path());
+        let worker = crate::workspace::document::EXTRACTION_WAIT;
+        assert!(wait.timeout > worker, "it ends before the worker answers");
         assert!(
             cx.update(|_, cx| (wait.poll)(cx)).is_none(),
             "must stay pending while picker is open"
@@ -1247,28 +1351,63 @@ mod tests {
             "cancelled extract must return Err, got {outcome:?}"
         );
 
-        // Verify finish_extract_pages settles success only on Ok and error on Err.
+        // The worker's answer settles it, whatever it is.
         let selected = json!({"selectedPages": [1]});
         let (ok_receipt, mut ok_wait, commit) = PageReceipt::new(selected.clone(), PAGE_OP_TIMEOUT);
-        let (err_receipt, mut err_wait, _) = PageReceipt::new(selected, PAGE_OP_TIMEOUT);
+        let (err_receipt, mut err_wait, _) = PageReceipt::new(selected.clone(), PAGE_OP_TIMEOUT);
+        let (lost_receipt, mut lost_wait, _) = PageReceipt::new(selected.clone(), PAGE_OP_TIMEOUT);
+        let ended = |result| gpui::Task::ready(result);
         let saved = dir.join("extracted.pdf");
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 assert!((ok_wait.poll)(cx).is_none());
-                viewer.finish_extract_pages(Ok(saved), Some(ok_receipt), cx);
-                viewer.finish_extract_pages(
-                    Err(crate::engine::Error::new("io", "disk full")),
-                    Some(err_receipt),
-                    cx,
-                );
+                let written = crate::output::pdf_copy::Written {
+                    path: saved,
+                    content: String::new(),
+                };
+                viewer.follow_extraction(ended(Ok(written)), Some(ok_receipt), cx);
+                let full = crate::engine::Error::new("io", "disk full");
+                viewer.follow_extraction(ended(Err(full)), Some(err_receipt), cx);
+                let lost = crate::engine::Error::new("extract", "no answer")
+                    .with_reason(crate::engine::UserReason::PublicationUncertain);
+                viewer.follow_extraction(ended(Err(lost)), Some(lost_receipt), cx);
             });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
             assert_eq!(
                 (ok_wait.poll)(cx).unwrap().unwrap(),
                 json!({"selectedPages": [1]})
             );
             assert!((err_wait.poll)(cx).unwrap().is_err());
+            let told = (lost_wait.poll)(cx).unwrap().unwrap_err();
+            assert!(told.starts_with("Result unknown"), "{told}");
             assert!(commit.get().is_none(), "an extraction changes nothing");
         });
+        // What the writer itself says of a file it could not settle.
+        for (is_kept, named) in [(true, "over (original).pdf"), (false, "over.pdf")] {
+            let folder = dir.join(format!("over-{is_kept}"));
+            std::fs::create_dir(&folder).unwrap();
+            let (staged, target) = (dir.join("staged.pdf"), folder.join("over.pdf"));
+            std::fs::write(&staged, b"new-bytes").unwrap();
+            std::fs::write(&target, b"old-bytes").unwrap();
+            let words = Default::default();
+            let store = dir.join("export-store");
+            let copy = PdfCopy::select(target, &[], &store, &words).unwrap();
+            disturb_next_write(&folder, is_kept);
+            let error = copy.write(&staged, &words).unwrap_err();
+            crate::store::drill::testing::clear();
+            let (receipt, mut wait, _) = PageReceipt::new(selected.clone(), PAGE_OP_TIMEOUT);
+            view.update(cx, |viewer, cx| {
+                viewer.follow_extraction(gpui::Task::ready(Err(error)), Some(receipt), cx);
+            });
+            cx.run_until_parked();
+            let told = cx.update(|_, cx| (wait.poll)(cx)).unwrap().unwrap_err();
+            assert!(
+                told.starts_with("Result unknown") && told.contains(named),
+                "{told}"
+            );
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

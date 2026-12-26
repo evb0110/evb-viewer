@@ -3,6 +3,7 @@
 //! colours through `shell::theme::Theme` and never names the library.
 #[cfg(all(test, target_os = "linux"))]
 mod atspi_tests;
+pub mod bidi_text;
 pub mod checkbox;
 pub mod choice;
 pub mod chrome;
@@ -53,7 +54,9 @@ pub use gpui_component::{
 pub use icon_button::IconButton;
 #[allow(unused_imports)]
 pub use kept::Kept;
-pub use markdown::{CodeCopyHandler, MarkdownLabels, markdown};
+pub use markdown::{
+    CodeCopyHandler, MarkdownLabels, PageLinks, PageTarget, linkify_page_references, markdown,
+};
 pub use menu::{
     Menu, MenuAnchor, MenuChosen, MenuColorSwatch, MenuEntry, MenuIconButton, MenuItem, MenuSearch,
     MenuStyleFlagState, MenuStyleToggle, menu_layer,
@@ -368,7 +371,7 @@ fn sync(cx: &mut App) {
             theme.danger_foreground = hsla(palette.text_inverted);
             theme.button_danger_foreground = hsla(palette.text_inverted);
         }
-        theme.warning = hsla(palette.warning);
+        theme.warning = hsla(palette.warning_ink);
         theme.info = colors.info;
         theme.success = colors.success;
         theme.selection = colors.raised.on;

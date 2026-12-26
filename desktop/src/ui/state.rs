@@ -247,14 +247,18 @@ mod tests {
     }
 
     /// Every theme: light, dark and the system's contrast themes.
-    fn each_theme(cx: &mut TestAppContext, check: impl Fn(Theme, &str)) {
+    fn each_theme(cx: &mut TestAppContext, mut check: impl FnMut(Theme, bool, &str)) {
         cx.update(|cx| {
             cx.set_global(Settings::load(None));
             crate::ui::install(cx);
             for colors in [None].into_iter().chain(THEMES.map(Some)) {
                 set(colors, cx);
                 for dark in [false, true] {
-                    check(Theme::new(dark), &format!("dark: {dark}, {colors:x?}"));
+                    check(
+                        Theme::new(dark),
+                        dark,
+                        &format!("dark: {dark}, {colors:x?}"),
+                    );
                 }
             }
             set(None, cx);
@@ -263,50 +267,133 @@ mod tests {
 
     #[gpui::test]
     fn ink_and_ring_read_on_every_state_in_every_theme(cx: &mut TestAppContext) {
-        each_theme(cx, |theme, name| {
-            let surfaces = [
-                (theme.bar, theme.chrome),
-                (theme.strip, theme.tab_bar),
-                (theme.raised, theme.overlay),
-            ];
-            let ink = |color: Hsla, fill: u32| ratio(over(color, theme.chrome), fill);
-            for (states, surface) in surfaces {
-                for (state, fill) in fills(states) {
-                    let fill = over(fill, surface);
-                    for color in [theme.text, theme.primary, states.on_ink] {
-                        let found = ink(color, fill);
-                        assert!(found >= 4.5, "{state}: {found}, {name}");
-                    }
-                }
-                // The smaller second line of a row that is pointed at or current.
-                for fill in [states.hover, states.on] {
-                    let found = ink(theme.muted, over(fill, surface));
-                    assert!(found >= 4.5, "second line: {found}, {name}");
+        use crate::ui::choice::{Badge, BadgeTone, BadgeVariant};
+
+        let mut failures = Vec::new();
+        each_theme(cx, |theme, dark, name| {
+            let palette = contrast::palette(dark);
+            let matched = contrast::search_match(dark);
+            for (role, ink, fill) in [
+                ("primary", palette.primary_fg, palette.primary),
+                ("primary hover", palette.primary_fg, palette.primary_hover),
+                ("danger", palette.text_inverted, palette.error),
+            ] {
+                let found = ratio(ink, fill);
+                if found < 4.5 {
+                    failures.push(format!("{role}: {found:.3}, {name}"));
                 }
             }
-            // A control in a row lies on the row's own state.
-            for (states, surface) in [surfaces[0], surfaces[2]] {
-                for (row, under) in fills(states).into_iter().chain([("rest", surface)]) {
-                    for (state, fill) in fills(theme.row) {
-                        let fill = over(fill, under);
-                        let found = ink(theme.text, fill);
-                        assert!(found >= 4.5, "{state} in a row, {row}: {found}, {name}");
-                        if contrast::active() || row == "rest" {
-                            let found = ink(theme.row.on_ink, fill);
-                            assert!(
-                                found >= 4.5,
-                                "on_ink on {state} in a row, {row}: {found}, {name}"
+            let badges = [
+                Badge::new("Default").colors(dark),
+                Badge::new("Default")
+                    .variant(BadgeVariant::Soft)
+                    .colors(dark),
+                Badge::new("Size").tone(BadgeTone::Neutral).colors(dark),
+            ];
+            // Note headers mix the chosen pigment into the window. Black and
+            // white bound every channel, including for a custom note colour.
+            for accent in [[0; 3], [255; 3]] {
+                let note = Theme::note(dark, Some(accent));
+                for (role, ink, rest) in [
+                    ("delete", note.delete_fg, note.delete_bg),
+                    ("close", note.button_fg, note.button_bg),
+                ] {
+                    for fill in [rest, theme.row.hover, theme.row.pressed] {
+                        let bg = note.title_bg.blend(fill);
+                        let found = ratio(over(ink, bg), over(bg, theme.chrome));
+                        if found < 3. {
+                            failures.push(format!("note {role}: {found:.3}, {name}"));
+                        }
+                    }
+                }
+            }
+            let surfaces = [
+                ("bar", theme.bar, theme.chrome),
+                ("strip", theme.strip, theme.tab_bar),
+                ("raised", theme.raised, theme.overlay),
+            ];
+            for (surface, states, base) in surfaces {
+                for (state, fill) in [("rest", base)].into_iter().chain(fills(states)) {
+                    let bg = base.blend(fill);
+                    let mut check = |role: &str, ink: Hsla, bg: Hsla, minimum: f32| {
+                        let found = ratio(over(ink, bg), over(bg, base));
+                        if found < minimum {
+                            failures.push(format!("{surface} {state} {role}: {found:.3}, {name}"));
+                        }
+                    };
+                    for (role, ink) in [
+                        ("text", theme.text),
+                        ("title", theme.strong),
+                        ("metadata", theme.muted),
+                        ("placeholder", theme.dimmed),
+                        ("accent", theme.primary),
+                        ("selected", states.on_ink),
+                        ("warning", theme.warning),
+                        ("error", theme.error),
+                        ("success", theme.success),
+                        ("information", theme.info),
+                    ] {
+                        check(role, ink, bg, 4.5);
+                    }
+                    check("scroll thumb", rgba(palette.scrollbar_thumb).into(), bg, 3.);
+                    check(
+                        "hovered thumb",
+                        rgba(palette.scrollbar_thumb_hover).into(),
+                        bg,
+                        3.,
+                    );
+                    check("focus ring", theme.primary, bg, 3.);
+                    check("icon", theme.text.opacity(0.86), bg, 3.);
+                    if let Some(frame) = states.frame {
+                        check("selection frame", frame, bg, 3.);
+                    }
+                    if surface == "raised" {
+                        check("radio dot", theme.chrome, theme.primary, 3.);
+                        check("radio edge", theme.strong_border, bg, 3.);
+                        check("field edge", rgba(palette.field_border).into(), bg, 3.);
+                        for (tint, ink, _) in badges {
+                            check("badge", ink, bg.blend(tint), 4.5);
+                        }
+                    }
+                    if surface == "bar" {
+                        let highlight = matched.background_color.expect("matched text");
+                        for ink in [theme.text, theme.muted, states.on_ink] {
+                            check(
+                                "match",
+                                matched.color.unwrap_or(ink),
+                                bg.blend(highlight),
+                                4.5,
                             );
+                        }
+                        check("drag grip", theme.dimmed.opacity(0.8), bg, 3.);
+                    }
+                    // A nested action's translucent fill lies on the parent state.
+                    // Its text lifts on interaction. The tab close and row icons
+                    // can retain their own ink, as can the keyboard focus ring.
+                    for (action, tint) in fills(theme.row) {
+                        let nested = bg.blend(tint);
+                        check(action, theme.text, nested, 4.5);
+                        check(action, theme.strong, nested, 4.5);
+                        check(action, theme.muted, nested, 3.);
+                        check(action, theme.dimmed, nested, 3.);
+                        check(action, theme.primary, nested, 3.);
+                        check(action, theme.row.on_ink, nested, 3.);
+                        if surface == "bar" && state == "on" {
+                            check("selection delete", theme.error, nested, 3.);
+                        }
+                        if contrast::active() || state == "rest" {
+                            check(action, theme.row.on_ink, nested, 4.5);
                         }
                     }
                 }
             }
         });
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[gpui::test]
     fn no_two_states_look_the_same(cx: &mut TestAppContext) {
-        each_theme(cx, |theme, name| {
+        each_theme(cx, |theme, _, name| {
             for (states, surface) in [
                 (theme.bar, theme.chrome),
                 (theme.strip, theme.tab_bar),

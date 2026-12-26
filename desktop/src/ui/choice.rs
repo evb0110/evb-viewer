@@ -87,29 +87,21 @@ impl Badge {
         self.size = size;
         self
     }
-}
 
-impl RenderOnce for Badge {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (dark, scale) = cx
-            .try_global::<Settings>()
-            .map_or((false, 1.0), |settings| {
-                (settings.active.dark, settings.active.scale())
-            });
+    pub(super) fn colors(&self, dark: bool) -> (Hsla, Hsla, Hsla) {
         let theme = Theme::new(dark);
         let palette = crate::ui::contrast::palette(dark);
-        let s = |v: f32| px(v * scale);
 
         let tone_color: Hsla = match self.tone {
             BadgeTone::Primary => theme.primary,
             BadgeTone::Neutral => theme.text,
             BadgeTone::Success => theme.success,
             BadgeTone::Info => theme.info,
-            BadgeTone::Warning => rgba(palette.warning).into(),
+            BadgeTone::Warning => theme.warning,
             BadgeTone::Error => theme.error,
         };
 
-        let (bg, fg, border): (Hsla, Hsla, Hsla) = if self.tone == BadgeTone::Neutral {
+        if self.tone == BadgeTone::Neutral {
             match self.variant {
                 BadgeVariant::Solid => (
                     rgba(palette.bg_inverted).into(),
@@ -134,16 +126,28 @@ impl RenderOnce for Badge {
                 ),
                 BadgeVariant::Soft => (
                     tone_color.opacity(0.10),
-                    tone_color,
+                    theme.text,
                     gpui::transparent_black(),
                 ),
                 BadgeVariant::Subtle => (
                     tone_color.opacity(0.10),
-                    tone_color,
+                    theme.text,
                     tone_color.opacity(0.25),
                 ),
             }
-        };
+        }
+    }
+}
+
+impl RenderOnce for Badge {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (dark, scale) = cx
+            .try_global::<Settings>()
+            .map_or((false, 1.0), |settings| {
+                (settings.active.dark, settings.active.scale())
+            });
+        let (bg, fg, border) = self.colors(dark);
+        let s = |v: f32| px(v * scale);
 
         let (py, px_pad, radius, font_size) = match self.size {
             BadgeSize::Xs => (

@@ -65,7 +65,7 @@ fn numbered_with_notes(path: &Path, count: usize, opening: Option<usize>, notes:
     write_pdf(path, objects);
 }
 
-fn write_pdf(path: &Path, mut objects: Vec<String>) {
+pub(crate) fn write_pdf(path: &Path, mut objects: Vec<String>) {
     // An Info dictionary every rewrite must carry over unchanged.
     objects.push("<< /Title (Numbered fixture) /Author (EVB tests) >>".into());
     let info = objects.len();
@@ -247,7 +247,7 @@ fn an_animated_png_is_placed_and_saved_as_its_first_frame() {
     let saved = PilotEdit::read_annotations(&doc.source).unwrap();
     assert_eq!(saved.len(), 1);
     let object = |key: &str| saved[0].fields["image"][key].as_u64().unwrap();
-    let pixels = crate::viewport::read_saved_picture(
+    let (pixels, partial) = crate::viewport::read_saved_picture(
         doc.source.clone(),
         engine::file_revision(&doc.source).unwrap(),
         1,
@@ -255,6 +255,7 @@ fn an_animated_png_is_placed_and_saved_as_its_first_frame() {
         8_000_000.,
     )
     .unwrap();
+    assert!(!partial);
     assert_eq!((pixels.size(0).width.0, pixels.size(0).height.0), (60, 40));
     // BGRA: red, the first frame.
     let first = pixels.as_bytes(0).unwrap();
@@ -288,7 +289,7 @@ fn a_saved_picture_reads_back_before_and_after_a_move() {
         assert_eq!(saved.len(), 1);
         left.push(saved[0].fields["rect"]["left"].as_f64().unwrap());
         let object = |key: &str| saved[0].fields["image"][key].as_u64().unwrap();
-        let pixels = crate::viewport::read_saved_picture(
+        let (pixels, partial) = crate::viewport::read_saved_picture(
             doc.source.clone(),
             revision.clone(),
             1,
@@ -296,6 +297,7 @@ fn a_saved_picture_reads_back_before_and_after_a_move() {
             8_000_000.,
         )
         .unwrap();
+        assert!(!partial);
         assert_eq!((pixels.size(0).width.0, pixels.size(0).height.0), (80, 40));
         let bytes = pixels.as_bytes(0).unwrap();
         let at = |x: usize, y: usize| &bytes[4 * (y * 80 + x)..][..4];
@@ -433,7 +435,7 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
             assert_eq!(picture.fields["image"], before[0].fields["image"], "{case}");
         }
         let object = |key: &str| picture.fields["image"][key].as_u64().unwrap();
-        let pixels = crate::viewport::read_saved_picture(
+        let (pixels, partial) = crate::viewport::read_saved_picture(
             doc.source.clone(),
             engine::file_revision(&doc.source).unwrap(),
             1,
@@ -441,6 +443,7 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
             8_000_000.,
         )
         .unwrap();
+        assert!(!partial);
         let pixels = pixels.as_bytes(0).unwrap();
         let at = |x: usize| &pixels[4 * (20 * 80 + x)..][..4];
         // BGRA.
@@ -701,6 +704,151 @@ fn revision_id(check: &Check) -> Option<u64> {
         .and_then(|directory| directory.state().current.map(|current| current.id))
 }
 
+/// Cancel at each stage of an insertion: while a file is read, and after the last file, before the
+/// document takes the pages.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_cancelled_insertion_changes_nothing_and_the_next_one_is_one_undo_step() {
+    use super::pages::PageProgress;
+
+    let mut check = check("insert-cancel", 4);
+    run(&mut check, PageOp::Delete { pages: vec![3] }).unwrap();
+    let folder = check.source.with_file_name("insert-cancel-files");
+    fs::create_dir_all(&folder).unwrap();
+    let (scan, more) = (folder.join("scan.tif"), folder.join("more.pdf"));
+    super::combine_process_tests::long_tiff(&scan, 12);
+    numbered(&more, 2);
+    let insert = || PageOp::Insert {
+        after: 1,
+        sources: vec![more.clone(), scan.clone()],
+    };
+    let strings = crate::shell::catalog::Strings::default();
+    let before = (current(&check), revision_id(&check));
+    let bytes = fs::read(&before.0).unwrap();
+    for at in [
+        "Page 5 of 12 · File 2 of 2",
+        "Writing the PDF…",
+        "Finishing…",
+    ] {
+        let ticket = check
+            .edits
+            .begin_pages(insert(), &check.revision, boxes(&check))
+            .unwrap();
+        let stop = crate::jobs::Stop::default();
+        let mut lines = Vec::new();
+        let mut asked = None;
+        let done = ticket.run_cancellable(&stop, |progress| {
+            if let PageProgress::Files(progress) = progress {
+                let line = progress.line(&strings);
+                if line.starts_with(at) {
+                    asked.get_or_insert_with(std::time::Instant::now);
+                    stop.stop();
+                }
+                lines.push(line);
+            }
+        });
+        let waited = asked.unwrap_or_else(|| panic!("{at} is never told: {lines:?}"));
+        println!("{at}: stopped in {:?}", waited.elapsed());
+        let ended = check.edits.finish_pages(done).unwrap_err();
+        assert_eq!(ended.code, "cancelled", "{at}");
+        assert_eq!((current(&check), revision_id(&check)), before, "{at}");
+        assert_eq!(fs::read(&before.0).unwrap(), bytes, "{at}");
+    }
+
+    assert!(matches!(
+        run(&mut check, insert()).unwrap(),
+        Paged::Done { .. }
+    ));
+    assert_eq!(
+        engine::read_page_sizes(&current(&check))
+            .unwrap()
+            .page_count,
+        17
+    );
+    undo(&mut check);
+    assert_eq!(numbers(&current(&check)), ["1", "2", "3"]);
+}
+
+/// Cancel ends the job that runs at that moment, whichever it is: the unsaved edits, the page counts, the
+/// insertion itself, and the reads of the result.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn cancel_ends_every_job_of_an_insertion() {
+    use engine::watch::{self, Seen};
+    use std::{cell::RefCell, rc::Rc};
+
+    let mut check = check("insert-cancel-jobs", 3);
+    let more = check.source.with_file_name("insert-cancel-jobs-more.pdf");
+    numbered(&more, 2);
+    let pages = boxes(&check);
+    let mut note = super::NoteDraft::sticky(0, pages[0], [45., 155.], "#ffc400").unwrap();
+    note.text = "Not saved yet".into();
+    check.edits.accept_sticky(note).unwrap();
+    // A first operation leaves a working copy, so every run below begins alike.
+    let rotate = PageOp::Rotate {
+        pages: vec![2],
+        angle: 90,
+    };
+    run(&mut check, rotate).unwrap();
+    let mut note = super::NoteDraft::sticky(1, pages[1], [45., 155.], "#ffc400").unwrap();
+    note.text = "Not saved either".into();
+    check.edits.accept_sticky(note).unwrap();
+    let before = (current(&check), revision_id(&check));
+    let bytes = fs::read(&before.0).unwrap();
+
+    let mut stopped = Vec::new();
+    loop {
+        let op = PageOp::Insert {
+            after: 1,
+            sources: vec![more.clone()],
+        };
+        let ticket = check
+            .edits
+            .begin_pages(op, &check.revision, boxes(&check))
+            .unwrap();
+        let stop = crate::jobs::Stop::default();
+        let seen: Rc<RefCell<Vec<Seen>>> = Rc::default();
+        let (log, button, at) = (seen.clone(), stop.clone(), stopped.len() + 1);
+        watch::set(Some(Box::new(move |now| {
+            let mut log = log.borrow_mut();
+            log.push(now);
+            let started = log.iter().filter(|seen| matches!(seen, Seen::Started(_)));
+            if started.count() == at {
+                button.stop();
+            }
+        })));
+        let done = ticket.run_cancellable(&stop, |_| {});
+        watch::set(None);
+        let seen = seen.take();
+        if !stop.stopped() {
+            check.edits.finish_pages(done).unwrap();
+            break;
+        }
+        let Some(Seen::Started(job)) = seen.last().cloned() else {
+            panic!("this job did not end at Cancel: {seen:?}");
+        };
+        let ended = check.edits.finish_pages(done).unwrap_err();
+        assert_eq!(ended.code, "cancelled", "{job}: {ended}");
+        assert_eq!((current(&check), revision_id(&check)), before, "{job}");
+        assert_eq!(fs::read(&before.0).unwrap(), bytes, "{job}");
+        stopped.push(job);
+    }
+    println!("{stopped:?}");
+    let jobs = |operation: &str| {
+        let job = format!("pdf-operation {operation}");
+        stopped.iter().filter(|stopped| **stopped == job).count()
+    };
+    assert!(jobs("saveMutations") > 0, "the edits: {stopped:?}");
+    assert_eq!(jobs("readPageSizes"), 3, "{stopped:?}");
+    assert_eq!(jobs("insertPages"), 1, "{stopped:?}");
+    assert_eq!(jobs("parseAnnotationsToSink"), 1, "{stopped:?}");
+    assert_eq!(jobs("readCatalog"), 1, "{stopped:?}");
+    let count = engine::read_page_sizes(&current(&check))
+        .unwrap()
+        .page_count;
+    assert_eq!(count, 5);
+}
+
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn page_operation_reports_the_new_order_when_pruning_old_revisions_fails() {
@@ -885,7 +1033,14 @@ fn page_one_is_index_zero_and_page_three_index_two() {
         let source = output_source(&check);
         let strings = Default::default();
         let copy = source.choose_copy(path, &strings)?;
-        source.extract(pages, copy, &strings, &stop)
+        let written = source.extract(
+            pages,
+            crate::output::ExtractOptions::default(),
+            copy,
+            &strings,
+            &stop,
+        );
+        written.map(|written| written.path)
     };
     fs::write(root.join("occupied.pdf"), b"not approved").unwrap();
     assert!(extract(vec![0], root.join("occupied")).is_err());
@@ -4925,6 +5080,75 @@ fn carry_notes(during: &super::DuringSave, edits: &PilotEdit, notes: &super::Not
     during.write();
 }
 
+/// The Save has settled which revision it makes, and the reader types on. The app dies when the disk has the
+/// first write of these words and the new revision, and nothing after that.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn later_words_on_the_disk_outlive_a_cut_right_after_the_new_revision() {
+    use crate::store::{
+        directory::DocumentDirectory,
+        drill::{Forced, testing},
+    };
+    let mut check = check_pdf("later-words", |path| numbered(path, 2));
+    let pages = boxes(&check);
+    let mut written = super::NoteDraft::sticky(0, pages[0], [80., 700.], "#ffd400").unwrap();
+    written.text = "Saved".into();
+    check.edits.accept_sticky(written).unwrap();
+    let mut note = super::NoteDraft::sticky(1, pages[1], [80., 600.], "#ffd400").unwrap();
+    note.text = "First words".into();
+    let mut notes = super::NoteDrafts::from([("tab".to_owned(), note)]);
+    let ticket = check
+        .edits
+        .begin_save(None, &check.revision, pages.clone(), false)
+        .unwrap();
+    let during = ticket.during();
+    carry_notes(&during, &check.edits, &notes);
+
+    let writes = std::rc::Rc::new(std::cell::Cell::new(None));
+    let counted = writes.clone();
+    testing::on("manifest-temp-written", move || match counted.get() {
+        None => Ok(()),
+        Some(count) => {
+            counted.set(Some(count + 1));
+            if count == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::other(Forced))
+            }
+        }
+    });
+    notes.get_mut("tab").unwrap().text = "Later words".into();
+    let (edits, counted) = (check.edits.clone(), writes.clone());
+    testing::on("s2-revision-written", move || {
+        counted.set(Some(0));
+        carry_notes(&during, &edits, &notes);
+        assert!(counted.take().is_some_and(|count| count > 0));
+        Ok(())
+    });
+    testing::on("s2a-committed", || {
+        std::panic::resume_unwind(Box::new(Forced))
+    });
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
+    testing::clear();
+    assert!(ended.is_err(), "the Save never came there");
+
+    let store = check.edits.document.store.clone().unwrap();
+    let id = {
+        let slot = check.edits.document.directory.lock();
+        let slot = slot.unwrap_or_else(std::sync::PoisonError::into_inner);
+        slot.as_ref().unwrap().id().to_owned()
+    };
+    let source = check.source.clone();
+    drop(check);
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    assert!(directory.snapshot().current.is_some(), "the new revision");
+    let (_, open) = PilotEdit::recover(source, &store, directory, "tab", |page| {
+        pages.get(page as usize).copied()
+    })
+    .unwrap();
+    assert_eq!(open["tab"].text, "Later words");
+}
+
 /// A note is open in an editor while a Save runs, begun in that view or in another one, and the reader types
 /// on and draws a mark. The Save is cut at each of its points, or fails there, or ends. The next start has the
 /// last words and the mark.
@@ -5037,16 +5261,18 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
                         continue;
                     }
                     let directory = DocumentDirectory::open(&folder, &directory).unwrap();
-                    let left: Vec<_> = fs::read_dir(directory.path(""))
-                        .unwrap()
-                        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-                        .filter(|name| name.starts_with("drafts-"))
-                        .collect();
+                    let path = directory.path("");
                     let (mut edits, open) =
                         PilotEdit::recover(source.clone(), &folder, directory, "tab", |page| {
                             pages.get(page as usize).copied()
                         })
                         .unwrap();
+                    // Only a successful replay can retire the previous drafts and the Save record.
+                    let left: Vec<_> = fs::read_dir(path)
+                        .unwrap()
+                        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                        .filter(|name| name.starts_with("drafts-"))
+                        .collect();
                     runs += 1;
                     let found = open.get("tab").map(|note| note.text.clone());
                     if found.as_deref() != Some(&wanted) || left.len() != 1 {
@@ -5149,8 +5375,8 @@ fn a_save_keeps_the_earlier_text_of_a_note_too_long_for_a_draft() {
             let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
             testing::clear();
             assert_eq!(done.is_err(), is_cut, "{case}");
-            let named = done.ok().and_then(|mut done| {
-                let named = done.left_out.take();
+            let named = done.ok().map(|mut done| {
+                let named = std::mem::take(&mut done.left_out);
                 check.edits.finish_save(done).unwrap();
                 named
             });
@@ -5172,7 +5398,7 @@ fn a_save_keeps_the_earlier_text_of_a_note_too_long_for_a_draft() {
             if kept.len() != wanted || is_told() != (wanted == 1) {
                 lost.push(format!("{case}: {kept:?}, told: {}", is_told()));
             }
-            if !is_cut && named.as_ref() != kept.first() {
+            if !is_cut && named.as_ref() != Some(&kept) {
                 lost.push(format!("{case}: the Save names {named:?}"));
             }
         }
@@ -5697,7 +5923,13 @@ fn an_extraction_waits_its_turn_and_a_stop_leaves_no_file() {
     let extract = || {
         let source = output_source(&check);
         let copy = source.choose_copy(chosen.clone(), &Default::default())?;
-        source.extract(vec![0], copy, &Default::default(), &Stop::default())
+        source.extract(
+            vec![0],
+            crate::output::ExtractOptions::default(),
+            copy,
+            &Default::default(),
+            &Stop::default(),
+        )
     };
     assert_eq!(extract().unwrap_err().code, "shutting-down");
     assert!(!chosen.exists());
@@ -5705,4 +5937,36 @@ fn an_extraction_waits_its_turn_and_a_stop_leaves_no_file() {
     extract().unwrap();
     assert_eq!(engine::read_page_sizes(&chosen).unwrap().page_count, 1);
     assert_eq!(supervisor.running(), 0);
+}
+
+/// An extraction over a file that another program changed meanwhile keeps that file, and says so to the end.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn an_extraction_that_left_another_file_behind_is_uncertain() {
+    let check = check("extract-uncertain", 3);
+    let folder = check.source.parent().unwrap().join("extract-uncertain-out");
+    fs::create_dir_all(&folder).unwrap();
+    for (is_kept, named) in [(true, "kept (original).pdf"), (false, "hidden.pdf")] {
+        let chosen = folder.join(if is_kept { "kept.pdf" } else { "hidden.pdf" });
+        fs::write(&chosen, b"old-bytes").unwrap();
+        let source = output_source(&check);
+        let copy = source.choose_copy(chosen, &Default::default()).unwrap();
+        crate::output::pdf_copy::disturb_next_write(&folder, is_kept);
+        let error = source
+            .extract(
+                vec![0],
+                crate::output::ExtractOptions::default(),
+                copy,
+                &Default::default(),
+                &Default::default(),
+            )
+            .unwrap_err();
+        crate::store::drill::testing::clear();
+        let uncertain = engine::UserReason::PublicationUncertain;
+        assert_eq!(
+            (&*error.code, error.user_reason),
+            ("extract", Some(uncertain))
+        );
+        assert!(error.message.contains(named), "{}", error.message);
+    }
 }

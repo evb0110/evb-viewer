@@ -164,9 +164,13 @@ struct Seen {
 
 impl Seen {
     fn now(dir: &Path, age: Duration) -> Self {
+        Self::now_at(dir, age, Instant::now())
+    }
+
+    fn now_at(dir: &Path, age: Duration, since: Instant) -> Self {
         Self {
             touched: DirCheckpoints::touched(dir),
-            since: Instant::now(),
+            since,
             age,
         }
     }
@@ -226,6 +230,10 @@ impl DirCheckpoints {
     /// the rest of its time. Only the first sweep takes the age from the clock
     /// alone: a slot that is new or used since the last one starts at zero.
     fn sweep_at(&self, max_age: Duration, now: SystemTime) -> usize {
+        self.sweep_at_with(max_age, now, Instant::now())
+    }
+
+    fn sweep_at_with(&self, max_age: Duration, now: SystemTime, monotonic: Instant) -> usize {
         let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
         let is_first = !std::mem::replace(&mut known.is_swept, true);
         let slots = &mut known.slots;
@@ -246,12 +254,12 @@ impl DirCheckpoints {
             };
             let age = Self::touched(&dir).map_or(max_age, |touched| Self::age(&dir, touched, now));
             // Read again: the age of one from the future was written anew.
-            let found = Seen::now(&dir, if is_first { age } else { Duration::ZERO });
+            let found = Seen::now_at(&dir, if is_first { age } else { Duration::ZERO }, monotonic);
             let slot = match slots.remove(&dir) {
                 Some(slot) if slot.touched == found.touched => slot,
                 _ => found,
             };
-            let here = slot.age + slot.since.elapsed();
+            let here = slot.age + monotonic.saturating_duration_since(slot.since);
             slots.insert(dir.clone(), slot);
             if age < max_age || here < max_age {
                 release(owner);
@@ -510,19 +518,22 @@ mod tests {
             dir
         };
         let [renewed, left] = ["1", "2"].map(use_slot);
-        // Both have a moment left of their day when the open copy first looks.
+        // Both have a minute left of their day when the open copy first looks.
         let now = SystemTime::now();
-        let moment = Duration::from_millis(50);
+        let mono = Instant::now();
+        let moment = Duration::from_secs(60);
         for dir in [&renewed, &left] {
             let record = File::options().write(true).open(dir.join(RECORD_FILE));
             let used = now - MAX_AGE + moment;
             record.unwrap().set_modified(used).unwrap();
         }
-        assert_eq!(open.sweep_at(MAX_AGE, now), 0);
-        std::thread::sleep(moment);
+        assert_eq!(open.sweep_at_with(MAX_AGE, now, mono), 0);
         assert_eq!(use_slot("1"), renewed);
         let new = use_slot("3");
-        assert_eq!(open.sweep_at(MAX_AGE, now + 2 * MAX_AGE), 1);
+        assert_eq!(
+            open.sweep_at_with(MAX_AGE, now + 2 * MAX_AGE, mono + moment),
+            1
+        );
         assert!(renewed.is_dir() && new.is_dir() && !left.exists());
         let _ = fs::remove_dir_all(&root);
     }
