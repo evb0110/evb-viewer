@@ -49,9 +49,7 @@ impl Batch {
         let mut input = File::open(&self.output).unwrap();
         for (name, size) in [("one.png", 5), ("two.png", 6)] {
             fs::write(self.path(name), format!("old {name}")).unwrap();
-            // Without an input: on a volume without file ids every existing file could be the source.
-            let target = Destination::select(&self.path(name), &[], &self.store).unwrap();
-            let mut entry = Entry::reserve(target).unwrap();
+            let mut entry = Entry::reserve(self.select(name)).unwrap();
             entry
                 .stage(&mut input, size, &mut [0; 3], &|| Ok(()))
                 .unwrap();
@@ -381,7 +379,36 @@ fn a_change_after_chooser_acceptance_or_an_alias_of_the_source_is_never_overwrit
     );
     assert_eq!(fs::read(&path).unwrap(), b"firstsecond");
     fs::hard_link(&b.output, b.path("alias.png")).unwrap();
-    assert!(Destination::select(&b.path("alias.png"), &[&b.output], &b.store).is_err());
+    let refuses = |input: &Path, target: &str| {
+        let chosen = Destination::select(&b.path(target), &[input], &b.store);
+        chosen.is_err_and(|error| error.to_string() == "The output cannot replace its source")
+    };
+    // `photo.png` has the bytes of the source now, and they alone decide without file ids.
+    fs::write(&path, b"other bytes").unwrap();
+    for has_ids in [true, false] {
+        if !has_ids {
+            testing::no_file_ids();
+        }
+        assert!(refuses(&b.output, "alias.png"));
+        assert!(refuses(&path, "photo.png"));
+        assert!(!refuses(&b.output, "photo.png") && !refuses(&b.output, "free.png"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            let link = b.dir.path().join("link");
+            let _ = fs::remove_file(&link);
+            symlink(b.path("photo.png"), &link).unwrap();
+            assert!(refuses(&link, "photo.png") && !refuses(&link, "alias.png"));
+            let closed = b.path("closed.png");
+            fs::write(&closed, b"other bytes").unwrap();
+            fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
+            if File::open(&closed).is_err() {
+                assert!(refuses(&b.output, "closed.png"));
+            }
+        }
+        let _ = fs::remove_file(b.path("closed.png"));
+    }
+    testing::clear();
     assert!(Destination::select(&b.store.join("r1.pdf"), &[], &b.store).is_err());
 }
 

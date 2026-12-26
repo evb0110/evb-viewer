@@ -806,7 +806,7 @@ impl Viewer {
             return shared.read(cx).shows(grant);
         }
         if let Some(cold) = &self.tab.cold {
-            return crate::store::fsio::may_be_same_file(&cold.path, &grant.path);
+            return crate::store::fsio::leads_to_one_file(&cold.path, &grant.path);
         }
         !self.tab.settled
             && self
@@ -815,7 +815,7 @@ impl Viewer {
                 .as_ref()
                 .and_then(|tab| tab.source_ref.as_deref())
                 .is_some_and(|path| {
-                    crate::store::fsio::may_be_same_file(std::path::Path::new(path), &grant.path)
+                    crate::store::fsio::leads_to_one_file(std::path::Path::new(path), &grant.path)
                 })
     }
 

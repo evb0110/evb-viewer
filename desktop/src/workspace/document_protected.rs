@@ -68,7 +68,7 @@ fn may_be_one_file(own: Option<&str>, fact: &str) -> bool {
 impl SharedDocument {
     fn names(&self, path: &Path) -> bool {
         self.published_path()
-            .is_some_and(|source| fsio::may_be_same_file(source, path))
+            .is_some_and(|source| fsio::leads_to_one_file(source, path))
     }
 
     /// Whether the file at `path` is this document's and still the version it was opened from or

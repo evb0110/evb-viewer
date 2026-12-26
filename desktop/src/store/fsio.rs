@@ -290,14 +290,21 @@ pub fn is_proved_same_file(left: &Path, right: &Path) -> io::Result<bool> {
     Ok(same? == Some(true))
 }
 
-/// Whether two paths can name one file (`isSameFile`), a link followed. On a volume without file ids any two
-/// files can. Good for a refusal, never for a removal: that asks `is_proved_same_file`.
-pub fn may_be_same_file(left: &Path, right: &Path) -> bool {
+/// Whether two paths lead to one file or folder (`isSameFile`), a link followed: by its id, or by the resolved
+/// path where the volume gives no ids. A second hard link does not show there, so before a removal or an
+/// overwrite `is_proved_same_file` is asked too.
+pub fn leads_to_one_file(left: &Path, right: &Path) -> bool {
     let id = |path| {
         let stat = super::witness::path_stat(path).ok()??;
         Some((stat.dev, stat.told_ino()))
     };
-    id(left).is_some_and(|left| id(right) == Some(left))
+    match (id(left), id(right)) {
+        (Some((_, 0)), Some((_, 0))) => {
+            let resolved = |path| fs::canonicalize(path).ok();
+            resolved(left).is_some_and(|left| resolved(right) == Some(left))
+        }
+        (left, right) => left.is_some() && left == right,
+    }
 }
 
 /// `path` for a Windows call, NUL-terminated and free of the old length limit.
