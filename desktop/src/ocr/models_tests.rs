@@ -356,6 +356,28 @@ fn a_cancel_ends_the_download_and_leaves_nothing() {
 }
 
 #[test]
+fn unwinding_the_last_model_waiter_allows_a_fresh_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = traineddata(9);
+    let server = serve(
+        200,
+        vec![Reply::Stall(body.clone(), 256), Reply::Body(body.clone())],
+    );
+    let store = models(dir.path(), &server.url, &body);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        store.ensure(&["eng"], &Cancel::default(), &mut |progress| {
+            if progress.received > 0 {
+                panic!("model progress failed");
+            }
+        })
+    }));
+    assert!(result.is_err());
+    assert!(store.shared.lock().tasks.is_empty());
+    assert_eq!(ensure(&store, "eng").0, Ok(()));
+    assert_eq!(server.gets.load(Ordering::SeqCst), 2);
+}
+
+#[test]
 fn concurrent_callers_share_one_download() {
     let dir = tempfile::tempdir().unwrap();
     let body = traineddata(10);
@@ -632,7 +654,8 @@ print(json.dumps({"type":"result","result":{"kind":"ocr","report":report}}))
     let (tx, rx) = mpsc::channel();
     let _handle = crate::ocr::run::start(request, store.clone(), supervisor, move |ev| {
         tx.send(ev).unwrap();
-    });
+    })
+    .unwrap();
     let mut phases = Vec::new();
     loop {
         match rx.recv_timeout(Duration::from_secs(30)).unwrap() {
@@ -738,7 +761,8 @@ print(json.dumps({{"type":"result","result":{{"kind":"ocr","report":report}}}}))
     let (tx, rx) = mpsc::channel();
     let _handle = crate::ocr::run::start(request, store.clone(), supervisor, move |ev| {
         tx.send(ev).unwrap();
-    });
+    })
+    .unwrap();
     loop {
         match rx.recv_timeout(Duration::from_secs(30)).unwrap() {
             Event::Phase(_) => {}
