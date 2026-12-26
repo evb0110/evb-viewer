@@ -1375,7 +1375,7 @@ impl Viewer {
     pub(super) fn stage_prepared_print(
         &mut self,
         prepared: output::Prepared,
-        queues: Vec<String>,
+        queues: Vec<crate::print::Queue>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<output::Prepared> {
@@ -1395,7 +1395,7 @@ impl Viewer {
     pub(super) fn deliver_print(
         &mut self,
         prepared: output::Prepared,
-        printer: Option<String>,
+        printer: Option<crate::print::Destination>,
         _window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -1418,12 +1418,19 @@ impl Viewer {
                     Ok(report) => {
                         let unconfirmed = report["confirmed"] == false;
                         let key = if unconfirmed { "print.unconfirmed" } else { "print.submitted" };
+                        let strings = &cx.global::<Settings>().active.strings;
+                        let description = report.get("reducedResolution").map(|limit| {
+                            fill(strings.text("print.reducedResolution"), &[
+                                ("count", limit["sheets"].to_string()),
+                                ("dpi", limit["lowestDpi"].to_string()),
+                            ])
+                        });
                         viewer.record(serde_json::json!({"event":"print-finished","route":report["route"],"outcome":if unconfirmed {"unconfirmed"} else {"submitted"}}));
                         viewer.export.outcome = Some(ExportOutcome {
                             seq: next_export_outcome_seq(),
-                            description: None,
+                            description,
                             detail: None,
-                            line: cx.global::<Settings>().active.strings.text(key).to_owned(),
+                            line: strings.text(key).to_owned(),
                             warn: unconfirmed,
                             retry: None,
                             reveal: None,
@@ -1841,8 +1848,15 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let prepared = output::Prepared::for_test(0, Vec::new());
-                let ready =
-                    viewer.stage_prepared_print(prepared, vec!["LaserJet".into()], window, cx);
+                let ready = viewer.stage_prepared_print(
+                    prepared,
+                    vec![crate::print::Queue {
+                        name: "LaserJet".into(),
+                        ..Default::default()
+                    }],
+                    window,
+                    cx,
+                );
                 assert!(
                     ready.is_none(),
                     "CUPS queue selection must open the chooser"
