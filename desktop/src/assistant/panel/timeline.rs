@@ -2163,7 +2163,7 @@ mod tests {
                 "Provider unavailable",
                 Some(Notice::new(
                     "dialogs.agentAssistant.instanceUnavailable",
-                    &[("provider", "Codex")],
+                    &[],
                 )),
             ));
             cx.refresh_windows();
@@ -2186,7 +2186,7 @@ mod tests {
             "neutral assistant notice must expose Status label+value: {nodes:?}"
         );
         assert!(
-            has_spoken("Alert", "Codex"),
+            has_spoken("Alert", "This provider instance is disabled"),
             "assistant error must expose Alert label+value: {nodes:?}"
         );
         // Error alert must be on a text-only node, never a container holding buttons.

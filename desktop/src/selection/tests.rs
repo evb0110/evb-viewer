@@ -2702,8 +2702,8 @@ fn screen_reader_set_text_selection_selects_passage_on_untagged_and_multi_page_p
     ]);
     let page2 = marked_inventory(&[("p2a", "Opening words on page two.", 72.0, 720.0)]);
     let mut layer = layer::Layer::default();
-    layer.place([placed(1), placed(2)].into_iter());
-    for inv in [page1, page2] {
+    for (number, inv) in [(1, page1), (2, page2)] {
+        layer.place((1..=number).map(placed));
         assert!(layer.request(1, 1).is_some());
         layer.receive(1, Some(layer::PageData::Text(inv)));
         assert_eq!(layer.request(1, 1).unwrap()["kind"], "structure");
@@ -2739,16 +2739,17 @@ fn screen_reader_set_text_selection_selects_passage_on_untagged_and_multi_page_p
         "expected runs across both pages: {published:?}"
     );
 
-    // Select a single passage ("sentence") inside page 1's first run.
+    // This font has no per-letter widths. Each word is one selectable cluster,
+    // so "sentence" follows the "First" and space clusters.
     let p1_first = published.iter().find(|r| r.page == 1).unwrap();
     let sel = accesskit::TextSelection {
         anchor: accesskit::TextPosition {
             node: p1_first.id,
-            character_index: 6,
+            character_index: 2,
         },
         focus: accesskit::TextPosition {
             node: p1_first.id,
-            character_index: 14,
+            character_index: 3,
         },
     };
     let (anchor, focus) = layer::resolve_text_selection(&published, &sel).unwrap();
@@ -2767,8 +2768,8 @@ fn screen_reader_set_text_selection_selects_passage_on_untagged_and_multi_page_p
         let _ = window.draw(cx);
     });
     let echoed = selection.borrow().expect("published text_selection");
-    assert_eq!(echoed.anchor.character_index, 6);
-    assert_eq!(echoed.focus.character_index, 14);
+    assert_eq!(echoed.anchor.character_index, 2);
+    assert_eq!(echoed.focus.character_index, 3);
 
     // Select backwards across a page boundary (page 2 -> page 1).
     let p1_last = published.iter().rfind(|r| r.page == 1).unwrap();
@@ -2776,7 +2777,7 @@ fn screen_reader_set_text_selection_selects_passage_on_untagged_and_multi_page_p
     let cross = accesskit::TextSelection {
         anchor: accesskit::TextPosition {
             node: p2_first.id,
-            character_index: 7, // "Opening"
+            character_index: 1, // "Opening"
         },
         focus: accesskit::TextPosition {
             node: p1_last.id,
@@ -2785,7 +2786,8 @@ fn screen_reader_set_text_selection_selects_passage_on_untagged_and_multi_page_p
     };
     let (anchor, focus) = layer::resolve_text_selection(&published, &cross).unwrap();
     assert!(layer.select_accessible(anchor, focus));
-    assert_eq!(layer.copy_text(), "Second line on page one.\nOpening");
+    // The final item has its own line break in addition to the page separator.
+    assert_eq!(layer.copy_text(), "Second line on page one.\n\nOpening");
 
     // Unknown or stale node IDs must be ignored cleanly.
     let stale = accesskit::TextSelection {
@@ -2924,7 +2926,7 @@ fn pages_expose_page_borders_and_image_only_scan_label(cx: &mut gpui::TestAppCon
     // Page 2: normal text page.
     // Page 3: still waiting for text (must NOT falsely say "picture with no text").
     // Page 4: empty text + tagged Figure WITH alt text (must keep alt text, no false no-text label).
-    layer.place([placed(1), placed(2), placed(3), placed(4)].into_iter());
+    layer.place([placed(1)].into_iter());
     // Feed Page 1 (empty, untagged).
     assert!(layer.request(1, 1).is_some());
     layer.receive(1, Some(layer::PageData::Text(empty_inv())));
@@ -2936,6 +2938,7 @@ fn pages_expose_page_borders_and_image_only_scan_label(cx: &mut gpui::TestAppCon
         layer::PageData::decode(json!({"kind": "annotations", "annotations": []})),
     );
     // Feed Page 2 (readable text, untagged).
+    layer.place((1..=2).map(placed));
     assert!(layer.request(4, 2).is_some());
     layer.receive(4, Some(layer::PageData::Text(text_inv)));
     assert_eq!(layer.request(5, 2).unwrap()["kind"], "structure");
@@ -2946,6 +2949,7 @@ fn pages_expose_page_borders_and_image_only_scan_label(cx: &mut gpui::TestAppCon
         layer::PageData::decode(json!({"kind": "annotations", "annotations": []})),
     );
     // Feed Page 4 (empty text + tagged Figure with alt text).
+    layer.place([1, 2, 4].into_iter().map(placed));
     assert!(layer.request(7, 4).is_some());
     layer.receive(7, Some(layer::PageData::Text(empty_inv())));
     assert_eq!(layer.request(8, 4).unwrap()["kind"], "structure");
@@ -2965,6 +2969,7 @@ fn pages_expose_page_borders_and_image_only_scan_label(cx: &mut gpui::TestAppCon
         })),
     );
 
+    layer.place((1..=4).map(placed));
     let (_, cx) = cx.add_window_view(move |_, _| A11yProbeView::new(layer, Default::default()));
     cx.simulate_accessibility_activation();
     let json_text = cx.update(|window, cx| {
@@ -2996,8 +3001,8 @@ fn pages_expose_page_borders_and_image_only_scan_label(cx: &mut gpui::TestAppCon
     // Page 1: image-only scan emits the no-text label inside its Region.
     let p1_children: Vec<&Value> = page_regions[0]["children"]
         .as_array()
-        .unwrap()
-        .iter()
+        .into_iter()
+        .flatten()
         .map(|cid| &nodes[cid.as_str().unwrap()])
         .collect();
     assert_eq!(p1_children.len(), 1);

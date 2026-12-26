@@ -206,7 +206,6 @@ fn every_screen_without_a_document_names_its_controls(cx: &mut TestAppContext) {
         viewer.open_settings_page(window, cx);
         let page = viewer.controls.settings_page.as_mut().unwrap();
         page.shortcuts_open = true;
-        page.about_open = true;
     }));
     let settings_combos = cx.update(|window, _| {
         ui::a11y_nodes(window)
@@ -219,6 +218,10 @@ fn every_screen_without_a_document_names_its_controls(cx: &mut TestAppContext) {
             "settings: expected at least 3 ComboBox controls, found {settings_combos}"
         ));
     }
+    bad.extend(look("about", &view, cx, |viewer, _, cx| {
+        viewer.controls.settings_page.as_mut().unwrap().about_open = true;
+        cx.notify();
+    }));
     bad.extend(look("combine", &view, cx, |viewer, window, cx| {
         viewer.open_combine_page(window, cx);
         viewer.combine_add_paths(vec![file], cx);
@@ -354,7 +357,17 @@ fn assistant_panel_and_guide_name_every_control(cx: &mut TestAppContext) {
     bad.extend(visual.update(|window, cx| {
         window.draw(cx).clear(cx);
         let mut issues = check_frame("assistant mcp guide", window);
-        let dialogs = ui::a11y_nodes(window)
+        let nodes = ui::a11y_nodes(window);
+        if !nodes.values().any(|node| {
+            let aria = &node["aria"];
+            node["element_id"] == r#"Name("mcp-guide-status")"#
+                && aria["role"] == "Status"
+                && aria["label"].as_str().is_some_and(|text| !text.is_empty())
+                && aria["label"] == aria["value"]
+        }) {
+            issues.push("assistant mcp guide: missing spoken setup status".into());
+        }
+        let dialogs = nodes
             .values()
             .filter(|n| n["aria"]["role"] == "Dialog")
             .count();
