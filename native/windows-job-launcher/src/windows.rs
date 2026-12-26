@@ -1001,7 +1001,8 @@ mod tests {
     #[test]
     fn assignment_failure_refuses_execution_and_reaps_the_suspended_process() {
         let executable = std::env::current_exe().unwrap().into_os_string();
-        let error = super::launch_suspended(std::ptr::null_mut(), &[executable], true).unwrap_err();
+        let error =
+            super::launch_suspended(std::ptr::null_mut(), &[executable], true, false).unwrap_err();
         assert_eq!(error.raw_os_error(), Some(6));
     }
 
@@ -1082,7 +1083,7 @@ mod tests {
         let job = handle(unsafe { CreateJobObjectW(null(), null()) }).unwrap();
         let executable = std::env::current_exe().unwrap().into_os_string();
         let (process, _thread) =
-            launch_suspended(job.as_raw_handle(), &[executable], true).unwrap();
+            launch_suspended(job.as_raw_handle(), &[executable], true, false).unwrap();
         let process_handle = process.as_raw_handle();
         let pid = unsafe { GetProcessId(process_handle) };
         assert_eq!(query_active_processes(job.as_raw_handle()).unwrap(), 1);
@@ -1106,5 +1107,24 @@ mod tests {
         poll_until(deadline, "empty job", || {
             (query_active_processes(job.as_raw_handle()).unwrap() == 0).then_some(())
         });
+    }
+
+    #[test]
+    fn below_normal_priority_applies_priority_class_to_suspended_child() {
+        use windows_sys::Win32::System::Threading::GetPriorityClass;
+
+        let job = handle(unsafe { CreateJobObjectW(null(), null()) }).unwrap();
+        let executable = std::env::current_exe().unwrap().into_os_string();
+        let (process, _thread) =
+            launch_suspended(job.as_raw_handle(), &[executable], true, true).unwrap();
+        let process_handle = process.as_raw_handle();
+        let priority = unsafe { GetPriorityClass(process_handle) };
+        assert_eq!(priority, BELOW_NORMAL_PRIORITY_CLASS);
+        let deadline = Instant::now() + TIMEOUT;
+        check(unsafe { TerminateProcess(process_handle, 0) }).unwrap();
+        assert_eq!(
+            unsafe { WaitForSingleObject(process_handle, remaining_ms(deadline)) },
+            WAIT_OBJECT_0
+        );
     }
 }
