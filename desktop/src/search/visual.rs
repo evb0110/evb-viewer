@@ -207,13 +207,15 @@ impl Placement {
                 let (before_matched, before_exact) = excerpt_side_match(
                     &old.excerpt.before,
                     &new.excerpt.before,
-                    old.excerpt.prefix || new.excerpt.prefix,
+                    old.excerpt.prefix,
+                    new.excerpt.prefix,
                     true,
                 );
                 let (after_matched, after_exact) = excerpt_side_match(
                     &old.excerpt.after,
                     &new.excerpt.after,
-                    old.excerpt.suffix || new.excerpt.suffix,
+                    old.excerpt.suffix,
+                    new.excerpt.suffix,
                     false,
                 );
                 let whole = usize::from(whole_page(old) && whole_page(new));
@@ -245,7 +247,13 @@ impl Placement {
 /// verbatim match, `(1, 0)` when the non-whitespace characters match radiating
 /// away from the hit (tolerating OCR separator drift such as `"No.7 "` vs
 /// `"No. 7 "`), and `(0, 0)` otherwise.
-fn excerpt_side_match(old: &str, new: &str, truncated: bool, reverse: bool) -> (usize, usize) {
+fn excerpt_side_match(
+    old: &str,
+    new: &str,
+    old_truncated: bool,
+    new_truncated: bool,
+    reverse: bool,
+) -> (usize, usize) {
     if old.trim().is_empty() {
         return (0, 0);
     }
@@ -256,13 +264,15 @@ fn excerpt_side_match(old: &str, new: &str, truncated: bool, reverse: bool) -> (
         non_space_matches(
             old.chars().rev().filter(|&ch| !is_space(ch)),
             new.chars().rev().filter(|&ch| !is_space(ch)),
-            truncated,
+            old_truncated,
+            new_truncated,
         )
     } else {
         non_space_matches(
             old.chars().filter(|&ch| !is_space(ch)),
             new.chars().filter(|&ch| !is_space(ch)),
-            truncated,
+            old_truncated,
+            new_truncated,
         )
     };
     if matches_non_space { (1, 0) } else { (0, 0) }
@@ -271,7 +281,8 @@ fn excerpt_side_match(old: &str, new: &str, truncated: bool, reverse: bool) -> (
 fn non_space_matches(
     mut left: impl Iterator<Item = char>,
     mut right: impl Iterator<Item = char>,
-    truncated: bool,
+    left_truncated: bool,
+    right_truncated: bool,
 ) -> bool {
     let mut compared = 0usize;
     loop {
@@ -279,7 +290,8 @@ fn non_space_matches(
             (Some(a), Some(b)) if a == b => compared += 1,
             (Some(_), Some(_)) => return false,
             (None, None) => return compared > 0,
-            (Some(_), None) | (None, Some(_)) => return truncated && compared > 0,
+            (None, Some(_)) => return left_truncated && compared > 0,
+            (Some(_), None) => return right_truncated && compared > 0,
         }
     }
 }
@@ -945,6 +957,28 @@ mod tests {
             coverage: None,
         };
         assert_eq!(trunc_req.ranges(&trunc_placed).get(&1), Some(&(81, 85)));
+
+        // An untruncated start-of-page hit ("7 ") must not match a truncated mid-page hit.
+        let mut page_start_new = hit(2, 6, "\u{3b1}\u{3bb}\u{3c6}\u{3b1}");
+        page_start_new.page_match_index = 0;
+        page_start_new.excerpt.before = "7 ".into();
+        let mut mid_page_old = hit(80, 84, "\u{3b1}\u{3bb}\u{3c6}\u{3b1}");
+        mid_page_old.page_match_index = 1;
+        mid_page_old.excerpt.prefix = true;
+        mid_page_old.excerpt.before = "No.7 ".into();
+        let mismatch_req = Placement {
+            window: 11,
+            text: PageText::Unavailable,
+            hits: vec![mid_page_old],
+            query: request.query.clone(),
+        };
+        let mismatch_placed = Window {
+            results: vec![page_start_new],
+            truncated: false,
+            page_count: 1,
+            coverage: None,
+        };
+        assert!(mismatch_req.ranges(&mismatch_placed).is_empty());
 
         // Ambiguous space-drifted hits still refuse to guess.
         let mut dup = placed1.clone();

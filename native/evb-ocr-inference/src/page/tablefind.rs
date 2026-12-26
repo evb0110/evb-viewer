@@ -1488,6 +1488,21 @@ mod tests {
         (tf, h, ps)
     }
 
+    fn grid_table_boxes(tf: &TableFinder) -> Vec<TBox> {
+        let mut out = Vec::new();
+        let mut gs = GridSearch::new();
+        gs.start_full_search(&tf.table_grid);
+        loop {
+            let sv = &tf.segs;
+            let s = gs.next_full_search(&tf.table_grid, &|i| sv[i as usize].bx);
+            if s == NIL {
+                break;
+            }
+            out.push(tf.segs[s as usize].bx);
+        }
+        out
+    }
+
     #[test]
     fn delete_single_column_tables_keeps_rtl_two_column_tables_and_drops_single_column() {
         // Two single-glyph columns at [50, 62] and [203, 215] across 8 rows (gap = 141 > 2 * 12).
@@ -1498,7 +1513,7 @@ mod tests {
             let (mut tf, h, ps) = build_table_fixture(reflected_rtl, 8, two_cols);
             tf.delete_single_column_tables(&h, &ps);
             assert_eq!(
-                tf.table_boxes().len(),
+                grid_table_boxes(&tf).len(),
                 1,
                 "two-column table should survive (reflected_rtl={reflected_rtl})"
             );
@@ -1510,7 +1525,7 @@ mod tests {
             let (mut tf, h, ps) = build_table_fixture(reflected_rtl, 8, one_col);
             tf.delete_single_column_tables(&h, &ps);
             assert!(
-                tf.table_boxes().is_empty(),
+                grid_table_boxes(&tf).is_empty(),
                 "single-column candidate should be deleted (reflected_rtl={reflected_rtl})"
             );
         }
@@ -1531,7 +1546,7 @@ mod tests {
             let (mut tf, h, ps) = build_table_fixture(reflected_rtl, 2, cols_with_diacritic);
             tf.delete_single_column_tables(&h, &ps);
             assert!(
-                tf.table_boxes().is_empty(),
+                grid_table_boxes(&tf).is_empty(),
                 "2-row candidate must not survive via enclosed-blob double-counting (reflected_rtl={reflected_rtl})"
             );
         }
