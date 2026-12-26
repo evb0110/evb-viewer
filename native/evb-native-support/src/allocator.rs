@@ -1,3 +1,5 @@
+use std::alloc::{GlobalAlloc, Layout, System};
+
 /// Keeps glibc returning a freed raster to the system at once in a process that stays open.
 /// By default the first large buffer freed raises the size up to which buffers share an arena,
 /// and the arena then keeps them. Setting the size, here to glibc's own start value, turns the
@@ -12,3 +14,205 @@ pub fn return_freed_buffers() {
 
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 pub fn return_freed_buffers() {}
+
+/// Size at which macOS allocations bypass libmalloc's `MallocLargeCache` and map
+/// anonymous pages directly so giant transient decode and raster buffers (such as
+/// 24 MP CMYK Flate streams) return to the OS immediately on drop, while keeping
+/// normal smaller allocations on Apple's system allocator without slowing reading.
+#[cfg(target_os = "macos")]
+pub const MACOS_LARGE_MMAP_THRESHOLD: usize = 8 * 1024 * 1024;
+
+/// Engine global allocator. On macOS, large page-aligned allocations (`>= 8 MiB`)
+/// bypass `MallocLargeCache` via `mmap`/`munmap` (with zero-copy `mach_vm_copy`
+/// growth and tail `munmap` shrink) so repeated large image decodes do not retain
+/// ~128 MiB per draw. On other platforms this delegates directly to [`System`].
+pub struct EngineAllocator;
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::{Layout, System, MACOS_LARGE_MMAP_THRESHOLD};
+    use std::alloc::GlobalAlloc;
+    use std::ptr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static PAGE_SIZE: AtomicUsize = AtomicUsize::new(0);
+
+    extern "C" {
+        static mach_task_self_: libc::c_uint;
+        fn mach_vm_copy(
+            target_task: libc::c_uint,
+            source_address: u64,
+            size: u64,
+            dest_address: u64,
+        ) -> libc::c_int;
+    }
+
+    #[inline]
+    fn page_size() -> usize {
+        let cached = PAGE_SIZE.load(Ordering::Relaxed);
+        if cached != 0 {
+            return cached;
+        }
+        // SAFETY: sysconf(_SC_PAGESIZE) is thread-safe and does not allocate.
+        let queried = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        let size = if queried > 0 && (queried as usize).is_power_of_two() {
+            queried as usize
+        } else if cfg!(target_arch = "aarch64") {
+            16_384
+        } else {
+            4_096
+        };
+        PAGE_SIZE.store(size, Ordering::Relaxed);
+        size
+    }
+
+    #[inline]
+    fn mmap_len(layout: Layout) -> Option<usize> {
+        if layout.size() < MACOS_LARGE_MMAP_THRESHOLD {
+            return None;
+        }
+        let page = page_size();
+        if layout.align() > page {
+            return None;
+        }
+        layout.size().checked_add(page - 1).map(|n| n & !(page - 1))
+    }
+
+    #[inline]
+    unsafe fn mmap_anon(len: usize) -> *mut u8 {
+        let ptr = libc::mmap(
+            ptr::null_mut(),
+            len,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANON,
+            -1,
+            0,
+        );
+        if ptr == libc::MAP_FAILED {
+            ptr::null_mut()
+        } else {
+            ptr.cast::<u8>()
+        }
+    }
+
+    pub(super) unsafe fn alloc(layout: Layout) -> *mut u8 {
+        if let Some(len) = mmap_len(layout) {
+            return mmap_anon(len);
+        }
+        System.alloc(layout)
+    }
+
+    pub(super) unsafe fn alloc_zeroed(layout: Layout) -> *mut u8 {
+        if let Some(len) = mmap_len(layout) {
+            // Anonymous mmap pages on macOS are guaranteed zero-initialized by the kernel.
+            return mmap_anon(len);
+        }
+        System.alloc_zeroed(layout)
+    }
+
+    pub(super) unsafe fn dealloc(ptr: *mut u8, layout: Layout) {
+        if let Some(len) = mmap_len(layout) {
+            let _ = libc::munmap(ptr.cast::<libc::c_void>(), len);
+            return;
+        }
+        System.dealloc(ptr, layout);
+    }
+
+    pub(super) unsafe fn realloc(ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let old_mmap = mmap_len(layout);
+        let Ok(new_layout) = Layout::from_size_align(new_size, layout.align()) else {
+            return ptr::null_mut();
+        };
+        let new_mmap = mmap_len(new_layout);
+        match (old_mmap, new_mmap) {
+            (None, None) => System.realloc(ptr, layout, new_size),
+            (Some(old_len), Some(new_len)) if old_len == new_len => ptr,
+            (Some(old_len), Some(new_len)) if new_len < old_len => {
+                if libc::munmap(ptr.add(new_len).cast::<libc::c_void>(), old_len - new_len) == 0 {
+                    return ptr;
+                }
+                let new_ptr = mmap_anon(new_len);
+                if !new_ptr.is_null() {
+                    ptr::copy_nonoverlapping(ptr, new_ptr, new_size);
+                    let _ = libc::munmap(ptr.cast::<libc::c_void>(), old_len);
+                }
+                new_ptr
+            }
+            (Some(old_len), Some(new_len)) => {
+                let new_ptr = mmap_anon(new_len);
+                if !new_ptr.is_null() {
+                    let copy_len = old_len.min(new_len);
+                    let kr = mach_vm_copy(
+                        mach_task_self_,
+                        ptr as usize as u64,
+                        copy_len as u64,
+                        new_ptr as usize as u64,
+                    );
+                    if kr != 0 {
+                        ptr::copy_nonoverlapping(ptr, new_ptr, layout.size().min(new_size));
+                    }
+                    let _ = libc::munmap(ptr.cast::<libc::c_void>(), old_len);
+                }
+                new_ptr
+            }
+            _ => {
+                let new_ptr = alloc(new_layout);
+                if !new_ptr.is_null() {
+                    ptr::copy_nonoverlapping(ptr, new_ptr, layout.size().min(new_size));
+                    dealloc(ptr, layout);
+                }
+                new_ptr
+            }
+        }
+    }
+}
+
+unsafe impl GlobalAlloc for EngineAllocator {
+    #[inline]
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        #[cfg(target_os = "macos")]
+        {
+            macos::alloc(layout)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            System.alloc(layout)
+        }
+    }
+
+    #[inline]
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        #[cfg(target_os = "macos")]
+        {
+            macos::alloc_zeroed(layout)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            System.alloc_zeroed(layout)
+        }
+    }
+
+    #[inline]
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        #[cfg(target_os = "macos")]
+        {
+            macos::dealloc(ptr, layout);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            System.dealloc(ptr, layout);
+        }
+    }
+
+    #[inline]
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        #[cfg(target_os = "macos")]
+        {
+            macos::realloc(ptr, layout, new_size)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            System.realloc(ptr, layout, new_size)
+        }
+    }
+}
