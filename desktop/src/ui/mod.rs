@@ -39,7 +39,8 @@ pub use choice::{
     RadioCardVariant, RadioGroup, RadioIndicator, RadioOrientation,
 };
 pub use color_picker::{
-    ColorCancelled, ColorChanged, ColorCommitted, ColorPicker, ColorPickerLabels, color_picker,
+    ColorCancelled, ColorChanged, ColorCommitted, ColorNameWords, ColorPicker, ColorPickerLabels,
+    color_picker,
 };
 pub use dialog::{Dialog, DialogButton};
 #[allow(unused_imports)]

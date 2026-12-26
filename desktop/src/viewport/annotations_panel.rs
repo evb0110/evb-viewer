@@ -823,7 +823,8 @@ impl Viewer {
                     }
                 }));
             let color_popover = self.ensure_style_popover(Property::Color, cx);
-            let color_popover_content = self.style_color_popover_content(Property::Color, cx);
+            let color_popover_content =
+                self.style_color_popover_content(Property::Color, window, cx);
             let custom_trigger = ui::popover(
                 &color_popover,
                 "style-color-popover",
@@ -1126,7 +1127,7 @@ impl Viewer {
                     }
                 }));
             let fill_popover = self.ensure_style_popover(Property::Fill, cx);
-            let fill_popover_content = self.style_color_popover_content(Property::Fill, cx);
+            let fill_popover_content = self.style_color_popover_content(Property::Fill, window, cx);
             let fill_trigger = ui::popover(
                 &fill_popover,
                 "style-fill-popover",

@@ -203,6 +203,9 @@ impl PenPressure {
     }
 }
 
+/// Maximum number of recently used custom colours remembered for the colour picker.
+pub const MAX_RECENT_ANNOTATION_COLORS: usize = 9;
+
 /// Normalizes a `#rrggbb` hex color string, falling back to `DEFAULT_ANNOTATION_COLOR`.
 pub fn normalize_annotation_color(raw: &str) -> String {
     normalize_hex_color_opt(raw).unwrap_or_else(|| DEFAULT_ANNOTATION_COLOR.to_owned())
@@ -213,6 +216,24 @@ pub(crate) fn normalize_hex_color_opt(raw: &str) -> Option<String> {
     let bytes = trimmed.as_bytes();
     (bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit))
         .then(|| trimmed.to_ascii_lowercase())
+}
+
+/// Normalizes, deduplicates (keeping earliest occurrence), and caps a recent-colour list.
+pub(crate) fn normalize_recent_annotation_colors(
+    raw: impl IntoIterator<Item = String>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in raw {
+        if let Some(hex) = normalize_hex_color_opt(&item)
+            && !out.contains(&hex)
+        {
+            out.push(hex);
+            if out.len() >= MAX_RECENT_ANNOTATION_COLORS {
+                break;
+            }
+        }
+    }
+    out
 }
 
 fn clamp_finite(value: Option<f64>, default: f64, min: f64, max: f64) -> f64 {
@@ -549,6 +570,8 @@ pub struct Preferences {
     pub default_annotation_color: String,
     /// `annotationStyles`: persisted tool style defaults (A4 ED-06/ED-39).
     pub annotation_styles: AnnotationStyles,
+    /// `recentAnnotationColors`: most recently chosen `#rrggbb` colours in the colour picker.
+    pub recent_annotation_colors: Vec<String>,
     /// `authorName`: default author stamped on new annotations, falling back to the OS user (W25).
     pub author_name: String,
     /// `rememberDocumentView`: a normal open starts where the reader left the same bytes (M14).
@@ -665,6 +688,14 @@ impl Preferences {
             equalize_page_widths: data["equalizePageWidths"] == true,
             default_annotation_color,
             annotation_styles: AnnotationStyles::from_json(&data["annotationStyles"]),
+            recent_annotation_colors: normalize_recent_annotation_colors(
+                data["recentAnnotationColors"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned),
+            ),
             author_name,
             remember_view: data["rememberDocumentView"] == true,
             system_title_bar: data["systemTitleBar"] == true,
@@ -853,6 +884,7 @@ pub enum PreferenceEdit {
     EqualizePageWidths(bool),
     DefaultAnnotationColor(String),
     AnnotationStyles(Box<AnnotationStyles>),
+    RememberAnnotationColor(String),
     AuthorName(String),
     SystemTitleBar(bool),
     TabMemoryPolicy(TabMemoryPolicy),
@@ -1431,6 +1463,21 @@ impl Settings {
                 store.data["annotationStyles"] = normalized.to_json();
                 store.active.annotation_styles = normalized;
             }
+            PreferenceEdit::RememberAnnotationColor(color) => {
+                let Some(hex) = normalize_hex_color_opt(&color) else {
+                    return;
+                };
+                let recent = normalize_recent_annotation_colors(
+                    std::iter::once(hex).chain(store.active.recent_annotation_colors.clone()),
+                );
+                store.data["recentAnnotationColors"] = Value::Array(
+                    recent
+                        .iter()
+                        .map(|item| Value::String(item.clone()))
+                        .collect(),
+                );
+                store.active.recent_annotation_colors = recent;
+            }
             PreferenceEdit::AuthorName(name) => {
                 let trimmed: String = name.trim().chars().take(MAX_AUTHOR_NAME_LENGTH).collect();
                 store.data["authorName"] = trimmed.clone().into();
@@ -1529,6 +1576,16 @@ impl Settings {
     #[allow(dead_code, reason = "C8 storage handoff for Track A (A4 ED-06/ED-39)")]
     pub fn set_annotation_styles(styles: AnnotationStyles, cx: &mut App) {
         Self::set_preference(PreferenceEdit::AnnotationStyles(Box::new(styles)), cx);
+    }
+
+    /// Remembers `color` at the front of the colour picker's "Used lately" row.
+    pub fn remember_annotation_color(color: &str, cx: &mut App) {
+        if normalize_hex_color_opt(color).is_some() {
+            Self::set_preference(
+                PreferenceEdit::RememberAnnotationColor(color.to_owned()),
+                cx,
+            );
+        }
     }
 
     /// The stored object, for readers of fields this projection does not own.
@@ -2305,6 +2362,49 @@ mod tests {
         assert_eq!(bad.performance_mode, PerformanceMode::Auto);
         assert_eq!(bad.pen_pressure, PenPressure::Normal);
         assert_eq!(bad.default_annotation_color, DEFAULT_ANNOTATION_COLOR);
+    }
+
+    #[gpui::test]
+    fn recent_annotation_colors_deduplicate_cap_and_round_trip(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            assert!(
+                cx.global::<Settings>()
+                    .active
+                    .recent_annotation_colors
+                    .is_empty()
+            );
+            Settings::remember_annotation_color("not-a-color", cx);
+            assert!(
+                cx.global::<Settings>()
+                    .active
+                    .recent_annotation_colors
+                    .is_empty()
+            );
+            for index in 0..12 {
+                Settings::remember_annotation_color(&format!("#{index:02x}88cc"), cx);
+            }
+            // Re-choosing an older colour moves it to the front without duplicates.
+            Settings::remember_annotation_color("#0588CC", cx);
+        });
+        cx.run_until_parked();
+        let reloaded = Settings::load(Some(dir.path()));
+        assert_eq!(
+            reloaded.active.recent_annotation_colors.len(),
+            MAX_RECENT_ANNOTATION_COLORS
+        );
+        assert_eq!(reloaded.active.recent_annotation_colors[0], "#0588cc");
+        assert_eq!(reloaded.active.recent_annotation_colors[1], "#0b88cc");
+        assert_eq!(
+            reloaded
+                .active
+                .recent_annotation_colors
+                .iter()
+                .filter(|c| c.as_str() == "#0588cc")
+                .count(),
+            1
+        );
     }
 
     #[gpui::test]
