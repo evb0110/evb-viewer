@@ -1341,12 +1341,18 @@ pub(super) fn recompress_stream_bytes(
     kind: &RecompressStreamKind,
     raw: &[u8],
 ) -> std::result::Result<Option<Stream>, String> {
+    // Nothing to compress, and an empty appearance marks a note of older versions.
+    if raw.is_empty() {
+        return Ok(None);
+    }
     let mut dict = stream_dict.clone();
     let data = match kind {
         RecompressStreamKind::Raw => {
             let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
             encoder.write_all(raw).map_err(|e| e.to_string())?;
             dict.set("Filter", "FlateDecode");
+            // Without a filter these meant nothing.
+            dict.remove(b"DecodeParms");
             encoder.finish().map_err(|e| e.to_string())?
         }
         RecompressStreamKind::Flate => {
@@ -1390,7 +1396,8 @@ fn recompress_source_stream<S: ByteSource + ?Sized>(
     offset: u64,
     raw_len: u64,
 ) -> Result<Option<Stream>> {
-    if stream.dict.has(b"F") {
+    // Nothing to compress, and an empty appearance marks a note of older versions.
+    if raw_len == 0 || stream.dict.has(b"F") {
         return Ok(None);
     }
     let Some(filters) = resolve_stream_filters(doc, &stream.dict) else {
@@ -1402,6 +1409,7 @@ fn recompress_source_stream<S: ByteSource + ?Sized>(
             let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
             source.copy_range(offset, raw_len, &mut encoder)?;
             dict.set("Filter", "FlateDecode");
+            dict.remove(b"DecodeParms");
             encoder.finish()?
         }
         [name] if canonical_filter_name(name) == b"FlateDecode" => {
@@ -1656,4 +1664,113 @@ fn rotate_streams_without_eager_full_file_read() {
         .as_i64()
         .unwrap();
     assert_eq!(rotate, 90);
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[test]
+fn optimize_keeps_empty_streams_and_drops_unused_decode_parameters() {
+    use lopdf::dictionary;
+
+    let content = b"0 0 10 10 re f\n".repeat(20);
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let page_id = doc.new_object_id();
+    let note_id = doc.new_object_id();
+    let popup_id = doc.new_object_id();
+    let blank_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 0.into(), 0.into()],
+        },
+        Vec::new(),
+    ));
+    let content_id = doc.add_object(Stream::new(
+        dictionary! {
+            "DecodeParms" => dictionary! { "Predictor" => 15, "Columns" => 4 },
+        },
+        content.clone(),
+    ));
+    doc.set_object(
+        note_id,
+        dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "FreeText",
+            "Rect" => vec![100.into(), 100.into(), 106.into(), 106.into()],
+            "Contents" => Object::string_literal("Old note"),
+            "Popup" => popup_id,
+            "AP" => dictionary! { "N" => blank_id },
+        },
+    );
+    doc.set_object(
+        popup_id,
+        dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Popup",
+            "Parent" => note_id,
+            "Rect" => vec![100.into(), 100.into(), 106.into(), 106.into()],
+        },
+    );
+    doc.set_object(
+        page_id,
+        dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 600.into(), 800.into()],
+            "Contents" => content_id,
+            "Annots" => vec![note_id.into(), popup_id.into()],
+        },
+    );
+    doc.set_object(
+        pages_id,
+        dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    let mut sound = Vec::new();
+    doc.save_to(&mut sound).unwrap();
+    // A wrong startxref takes the in-memory way.
+    let marker = b"startxref\n";
+    let at = sound
+        .windows(marker.len())
+        .rposition(|window| window == marker)
+        .unwrap();
+    let mut damaged = sound[..at].to_vec();
+    damaged.extend_from_slice(b"startxref\n7\n%%EOF");
+
+    for (name, input) in [("sound", sound), ("damaged", damaged)] {
+        let mut out = Vec::new();
+        execute(
+            &Operation::OptimizeRewrite { recompress: true },
+            &[input.as_slice()],
+            &mut out,
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let doc = Document::load_mem(&out).unwrap();
+        let page_id = doc.get_pages()[&1];
+        let note = doc
+            .objects
+            .values()
+            .filter_map(|object| object.as_dict().ok())
+            .find(|dict| dict.has(b"Popup"))
+            .unwrap();
+        let view = crate::PdfRect {
+            x1: 0.0,
+            y1: 0.0,
+            x2: 600.0,
+            y2: 800.0,
+        };
+        assert!(
+            crate::is_free_text_note_marker(&doc, note, view, 0),
+            "{name}: the note became a text box"
+        );
+        let stream_id = doc.get_page_contents(page_id)[0];
+        let stream = doc.get_object(stream_id).unwrap().as_stream().unwrap();
+        assert!(!stream.dict.has(b"DecodeParms"), "{name}");
+        assert!(stream.dict.has(b"Filter"), "{name}");
+        assert_eq!(stream.decompressed_content().unwrap(), content, "{name}");
+    }
 }

@@ -9,10 +9,11 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 const PLAN: &str = "plan.json";
@@ -93,6 +94,12 @@ fn check_target(path: &Path, store: &Path) -> io::Result<()> {
     }
 }
 
+/// Whether an export would overwrite `input` by replacing the file at `path`. In doubt it would.
+fn is_source(input: &Path, path: &Path) -> bool {
+    let read = fs::canonicalize(input).unwrap_or_else(|_| input.to_owned());
+    fsio::leads_to_one_file(input, path) || fsio::is_proved_same_file(&read, path).unwrap_or(true)
+}
+
 impl Destination {
     pub(super) fn existed(&self) -> bool {
         self.before.is_some()
@@ -103,12 +110,24 @@ impl Destination {
     pub(super) fn select(path: &Path, inputs: &[&Path], store: &Path) -> io::Result<Self> {
         let path = fsio::resolve_destination(path)?;
         check_target(&path, store)?;
-        if inputs.iter().any(|input| {
-            lease::lookup_key(input) == lease::lookup_key(&path) || fsio::same_file(input, &path)
-        }) {
+        // The one who asked for an earlier write may have stopped waiting for it, but it can still change
+        // the file until it lets go.
+        if lease::is_held(&path) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "This app is still writing the file",
+            ));
+        }
+        // A file that appears after this look is not approved, so nobody checks it.
+        let before = witness::choice(&path)?;
+        drill::point("export-chosen")?;
+        let would_replace = |input: &&Path| {
+            lease::lookup_key(input) == lease::lookup_key(&path)
+                || (before.is_some() && is_source(input, &path))
+        };
+        if inputs.iter().any(would_replace) {
             return Err(fsio::invalid("The output cannot replace its source"));
         }
-        let before = witness::choice(&path)?;
         Ok(Self { path, before })
     }
 
@@ -172,22 +191,28 @@ impl Destination {
         )
     }
 
-    /// Stream a single document directly into its guarded staging file.
+    /// Stream a single document directly into its guarded staging file. Answers its content as a
+    /// `content-v2` fact.
     pub(super) fn write(
         self,
         store: &Path,
         check: &dyn Fn() -> io::Result<()>,
         mut write: impl FnMut(&mut File) -> io::Result<()>,
-    ) -> Result<(), Failure> {
+    ) -> Result<String, Failure> {
         publication::assert_writable(&self.path)?;
+        let mut content = None;
         Self::install(
             store,
             vec![self],
             CancelUntil::Replacement,
             check,
-            |entry, _| entry.write(&mut write),
+            |entry, _| {
+                entry.write(&mut write)?;
+                content = entry.exported.clone();
+                Ok(())
+            },
         )?;
-        Ok(())
+        Ok(content.ok_or_else(replace::changed)?)
     }
 
     fn install(
@@ -216,6 +241,8 @@ impl Destination {
         let result = finish(&files, journal.path(), result);
         if matches!(result, Err(Failure::Recovery(..))) {
             journal.retain();
+        } else {
+            close(journal);
         }
         result
     }
@@ -264,6 +291,57 @@ fn holds(path: &Path, content: Option<&str>) -> bool {
     content.is_some_and(|content| witness::holds(path, content).unwrap_or(false))
 }
 
+/// The first looks at files whose bytes decide what may be removed.
+#[derive(Default)]
+struct Looks(HashMap<PathBuf, witness::Look<String>>);
+
+impl Looks {
+    fn at(files: &[&Entry]) -> Self {
+        let paths = files.iter().flat_map(|file| [&file.target, &file.backup]);
+        let mut looks: HashMap<_, _> = paths
+            .filter_map(|path| Some((path.clone(), witness::first_look(path)?)))
+            .collect();
+        // One wait from the last look on serves them all.
+        let now = Instant::now();
+        looks.values_mut().for_each(|look| look.wait_from(now));
+        Self(looks)
+    }
+
+    /// As `holds`, after the first look where there was one.
+    fn hold(&self, path: &Path, content: Option<&str>) -> bool {
+        content.is_some_and(|content| {
+            witness::holds_after(self.0.get(path), path, content).unwrap_or(false)
+        })
+    }
+}
+
+/// `files` from the last to the first, in groups that are looked at together. A group is small enough that its
+/// bytes are still in memory at the second look.
+fn groups(files: &[Entry]) -> Vec<Vec<&Entry>> {
+    const MAX_BYTES: u64 = 256 * 1024 * 1024;
+    let size = |fact: &Option<String>| {
+        fact.as_deref()
+            .and_then(witness::size_and_mtime)
+            .map_or(0, |(size, _)| size)
+    };
+    let mut groups: Vec<Vec<&Entry>> = Vec::new();
+    let mut bytes = 0;
+    for file in files.iter().rev() {
+        let added = size(&file.staged) + size(&file.before);
+        match groups.last_mut() {
+            Some(group) if bytes + added <= MAX_BYTES => {
+                bytes += added;
+                group.push(file);
+            }
+            _ => {
+                bytes = added;
+                groups.push(vec![file]);
+            }
+        }
+    }
+    groups
+}
+
 fn record(folder: &Path, files: &[Entry]) -> io::Result<()> {
     let bytes = serde_json::to_vec(files)?;
     if bytes.len() as u64 > MAX_PLAN_BYTES {
@@ -309,13 +387,17 @@ impl Entry {
     /// and number tell. Another program can write into a file and put these back, so they are no proof for
     /// removing one that the reader can see.
     fn is_export(&self, path: &Path) -> io::Result<bool> {
+        self.is_export_after(&Looks::default(), path)
+    }
+
+    fn is_export_after(&self, looks: &Looks, path: &Path) -> io::Result<bool> {
         let found = witness::path_fact(path)?;
         if self.exported.is_none() {
             return Ok(found.is_some() && found == self.staged);
         }
         Ok(
             witness::same_length(found.as_deref(), self.staged.as_deref())
-                && holds(path, self.exported.as_deref()),
+                && looks.hold(path, self.exported.as_deref()),
         )
     }
 
@@ -422,15 +504,21 @@ impl Entry {
         self.staged.as_ref()?;
         self.before.as_ref()?;
         let there = |path: &Path| matches!(path.try_exists(), Ok(true));
-        let is_original = |path: &Path| {
-            let found = witness::path_fact(path).ok().flatten();
-            witness::same_length(found.as_deref(), self.before.as_deref())
+        // Only a staged export stays out of the notice. A file that nothing proves to be ours may be the
+        // reader's, also when it was changed since. Naming it removes nothing, so size and time are enough for
+        // a record without contents, whatever number its drive has now.
+        let is_ours = |path: &Path| {
+            if self.exported.is_some() {
+                self.is_export(path)
+            } else {
+                is_moved(path, self.staged.as_deref(), None)
+            }
         };
         let (before, approved) = (self.before.as_deref(), self.approved.as_deref());
         let hidden = if there(&self.backup) {
             &self.backup
-        } else if is_original(&self.temp)
-            && !self.is_export(&self.temp).unwrap_or(false)
+        } else if there(&self.temp)
+            && !is_ours(&self.temp).unwrap_or(false)
             && !is_moved(&self.target, before, approved).unwrap_or(false)
         {
             &self.temp
@@ -441,10 +529,12 @@ impl Entry {
     }
 
     /// Answers whether the export is at its target.
-    fn settle(&self, committed: bool, kept: &mut Vec<Kept>) -> io::Result<bool> {
+    fn settle(&self, looks: &Looks, committed: bool, kept: &mut Vec<Kept>) -> io::Result<bool> {
         for path in [&self.temp, &self.target, &self.backup] {
             fsio::assert_no_symlink(path)?;
         }
+        // A file with the same bytes at the target is then another program's.
+        let mut never_left = false;
         // A crash during exchange can leave the displaced original at the staging name.
         if let Some(stat) = witness::path_stat(&self.temp)? {
             let is_staged = if self.staged.is_some() {
@@ -452,7 +542,12 @@ impl Entry {
             } else {
                 self.owns(&stat)
             };
-            if is_staged || fsio::same_file(&self.temp, &self.backup) {
+            // A move that a crash cut short leaves both names on one file. Without the staged name nothing
+            // tells that file from a copy of another program, so in doubt the target stays.
+            never_left = is_staged
+                && !(stat.nlink > 1
+                    && fsio::is_proved_same_file(&self.temp, &self.target).unwrap_or(false));
+            if is_staged || fsio::is_proved_same_file(&self.temp, &self.backup)? {
                 fs::remove_file(&self.temp)?;
             } else if self.staged.is_none() {
                 // Nothing was replaced yet. The file is not proven to be the export's, so it stays.
@@ -471,7 +566,7 @@ impl Entry {
         if self.staged.is_none() {
             return Ok(false);
         }
-        let installed = self.is_export(&self.target)?;
+        let installed = !never_left && self.is_export_after(looks, &self.target)?;
         // Without the replaced file there is nothing to go back to: the export stays. So does one whose bytes
         // nothing proves, and the replaced file comes back beside it.
         let can_undo =
@@ -487,7 +582,7 @@ impl Entry {
             }
         }
         if self.backup.try_exists()? {
-            if committed && installed && holds(&self.backup, self.approved.as_deref()) {
+            if committed && installed && looks.hold(&self.backup, self.approved.as_deref()) {
                 fs::remove_file(&self.backup)?;
             } else {
                 drill::point("export-restore")?;
@@ -500,7 +595,7 @@ impl Entry {
 }
 
 fn restore(path: &Path, target: &Path, exported: bool, kept: &mut Vec<Kept>) -> io::Result<()> {
-    if fsio::same_file(path, target) {
+    if fsio::is_proved_same_file(path, target).unwrap_or(false) {
         fs::remove_file(path)?;
     } else if let Err(error) = fsio::move_to_missing(path, target, false) {
         if error.kind() != io::ErrorKind::AlreadyExists {
@@ -567,6 +662,21 @@ fn proven_volume(files: &[Entry]) -> io::Result<Option<u64>> {
     Ok(None)
 }
 
+/// Removes the record of a settled export, the plan first. A plan without its commit mark would make the next
+/// start undo the export, so while another program holds the plan, or its removal is not on the disk yet, the
+/// rest of the record waits for that start.
+fn close(journal: OwnedScratch) {
+    let plan = journal.path().join(PLAN);
+    let removed = match fsio::retry_windows(|| fs::remove_file(&plan)) {
+        Err(error) if fsio::is_missing(&error) => Ok(()),
+        result => result.and_then(|()| fsio::sync_dir(journal.path())),
+    };
+    match removed {
+        Ok(()) => drop(journal),
+        Err(_) => journal.retain(),
+    }
+}
+
 fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<PathBuf>, Failure> {
     let committed = folder.join(COMMIT).is_file();
     let mut kept = Vec::new();
@@ -586,10 +696,13 @@ fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<
                     file.staged.is_some() && file.is_export(&file.target).unwrap_or(true)
                 })));
     if !is_foreign {
-        for file in files.iter().rev() {
-            match file.settle(committed, &mut kept) {
-                Ok(installed) => is_replaced |= committed && !installed,
-                Err(_) => pending.push(file.target.clone()),
+        for group in groups(files) {
+            let looks = Looks::at(&group);
+            for file in group {
+                match file.settle(&looks, committed, &mut kept) {
+                    Ok(installed) => is_replaced |= committed && !installed,
+                    Err(_) => pending.push(file.target.clone()),
+                }
             }
         }
     }
@@ -870,9 +983,13 @@ fn settle_record(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> Result<()
     let proven = proven_volume(&files).map_err(waits)?.ok_or_else(absent)?;
     // One file that waits does not hold up the others.
     let mut settled = Ok(());
-    for file in files.iter().rev() {
-        let result = drill::point("export-settle").and_then(|()| file.settle(committed, kept));
-        settled = settled.and(result.map(drop));
+    for group in groups(&files) {
+        let looks = Looks::at(&group);
+        for file in group {
+            let result =
+                drill::point("export-settle").and_then(|()| file.settle(&looks, committed, kept));
+            settled = settled.and(result.map(drop));
+        }
     }
     settled.map_err(waits)?;
     // A drive that went away meanwhile looks settled too.

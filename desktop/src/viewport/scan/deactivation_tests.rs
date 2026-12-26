@@ -72,6 +72,8 @@ fn a_drag_left_by_the_window_keeps_the_committed_choice(cx: &mut gpui::TestAppCo
                     margin_geometry: None,
                 }],
                 detected: true,
+                layout_known: true,
+                layout: Default::default(),
             }));
         });
     });
@@ -109,6 +111,10 @@ fn a_drag_left_by_the_window_keeps_the_committed_choice(cx: &mut gpui::TestAppCo
     cx.update(|_, cx| {
         view.update(cx, |viewer, _| {
             viewer.scan.cutter_drag = Some(CutterDrag {
+                source: None,
+                original: true,
+                split: None,
+                span: f32::from(page.size.width),
                 start_x: 0.5,
                 now_x: 0.6,
                 start_px: 0.0,

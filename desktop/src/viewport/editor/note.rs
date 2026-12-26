@@ -202,7 +202,7 @@ impl Editor {
 impl Viewer {
     /// Recolours the open sticky note draft live (header, pin, and saved entity if existing).
     pub(super) fn recolor_sticky_draft(&mut self, color: &str, cx: &mut Context<Self>) {
-        if self.editor.busy() {
+        if self.editor.busy() || self.note_waits_for_pages(cx) {
             return;
         }
         let Some((id, read_only)) = self.editor.sticky_draft().map(|note| {
@@ -452,6 +452,12 @@ impl Viewer {
             Some(key @ ("noteWindow.writeNote" | "noteWindow.saving")) => Some(key),
             _ => None,
         };
+        let locked = self
+            .editor
+            .draft
+            .as_ref()
+            .is_some_and(|draft| crate::pilot_edit::locked(draft.note.annotation()));
+        let note_notice_key = note_notice_key.or(locked.then_some("errors.annotation.lockedNote"));
         // The editor toast speaks the same notice, except while a new note is written.
         let voice = if self.editor.composing_sticky_note() {
             Voice::Status
@@ -497,7 +503,7 @@ impl Viewer {
             .as_ref()
             .is_some_and(|edits| edits.get(draft.note.id()).is_some());
         let is_new_sticky = draft.note.annotation().kind == Kind::Note && !existing_note;
-        let can_delete_header = existing_note || draft.note.markup_comment();
+        let can_delete_header = !locked && (existing_note || draft.note.markup_comment());
 
         let active = &cx.global::<Settings>().active;
         let accent_rgb = kinds::rgb(draft.note.annotation().fields.get("color"));
@@ -1094,6 +1100,54 @@ mod tests {
             );
         });
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// No draft is written while a page operation runs, so a note or label opened then takes nothing that
+    /// a crash could lose.
+    #[gpui::test]
+    fn a_note_begun_during_a_page_operation_waits_for_its_end(cx: &mut gpui::TestAppContext) {
+        use crate::viewport::editor::Tool;
+        for tool in [Tool::Note, Tool::Text] {
+            let (dir, view, cx) = editable_tab(&format!("note-during-pages-{tool:?}"), cx);
+            let set_paging = |paging: bool, cx: &mut VisualTestContext| {
+                cx.update(|_, cx| {
+                    let shared = view.read(cx).shared().unwrap().clone();
+                    shared.update(cx, |document, cx| {
+                        document.paging = paging;
+                        document.edits.as_mut().unwrap().set_paging(paging);
+                        cx.notify();
+                    });
+                });
+                cx.run_until_parked();
+            };
+            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(tool, cx)));
+            cx.run_until_parked();
+            let at = cx.read(|cx| {
+                let document = view.read(cx).document.as_ref().unwrap();
+                let page = document.text.placement(1).unwrap().bounds;
+                page.origin + gpui::point(page.size.width * 0.2, page.size.height * 0.15)
+            });
+            set_paging(true, cx);
+            cx.simulate_click(at, Modifiers::none());
+            cx.simulate_input("Lost in a crash");
+            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.pick_color("#ef4444", cx)));
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                let note = viewer.note_draft(cx).expect("the card is open");
+                assert_eq!(note.text, "", "{tool:?}");
+                assert_ne!(viewer.current_color(cx), Some("#ef4444"), "{tool:?}");
+                assert!(!viewer.has_unsaved_note(cx), "{tool:?}");
+            });
+            set_paging(false, cx);
+            cx.simulate_input("Kept");
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let note = view.read(cx).note_draft(cx).unwrap();
+                assert_eq!(note.text, "Kept", "{tool:?}");
+            });
+            let _ = fs::remove_dir_all(dir);
+        }
     }
 
     #[gpui::test]

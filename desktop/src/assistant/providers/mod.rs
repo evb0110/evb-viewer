@@ -17,6 +17,7 @@ pub mod store;
 use super::{
     codex_registration::Codex,
     models::{Model, Settings},
+    process::Children,
     secrets::{Secret, Store},
     shell_environment::{ShellEnvironment, Vars, value},
 };
@@ -315,7 +316,7 @@ pub struct Launch {
     pub launch_args: Vec<String>,
 }
 
-fn executable(path: &Path) -> bool {
+pub(crate) fn executable(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -614,6 +615,10 @@ pub trait Session: Send {
 /// owns the channel; the chat drops it once that conversation is gone.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    /// The chat's own: this turn was stopped, and the provider did not confirm it in time.
+    StopUnconfirmed(u64),
+    /// Claude does not have the session to resume any more and has not read the message.
+    SessionLost,
     /// Codex could not resume the old thread and has opened a new one.
     FreshContext,
     /// The provider's own resumable id: a Codex thread or a Claude session.
@@ -655,6 +660,8 @@ pub struct Retry {
 pub struct Start<'a> {
     pub launch: Launch,
     pub cwd: &'a Path,
+    /// Whoever started the process may end it here, also while it is not answering.
+    pub within: &'a Children,
     pub mcp_url: String,
     pub mcp_token: String,
     /// The settings of the first turn. Claude fixes effort and Fast mode
@@ -684,17 +691,28 @@ pub struct Report {
 /// Reads the instance's model catalog and login from its CLI without starting a
 /// conversation: no MCP server, token or document is involved. Runs only
 /// when the user opens the model choice.
-pub fn probe(driver: Driver, launch: Launch, cwd: &Path) -> Result<Report, String> {
+pub fn probe(
+    driver: Driver,
+    launch: Launch,
+    cwd: &Path,
+    within: &Children,
+) -> Result<Report, String> {
     match driver {
-        Driver::Codex => codex::probe(launch, cwd),
-        Driver::Claude => claude::probe(launch, cwd),
-        Driver::Pi => pi::probe(launch, cwd),
+        Driver::Codex => codex::probe(launch, cwd, within),
+        Driver::Claude => claude::probe(launch, cwd, within),
+        Driver::Pi => pi::probe(launch, cwd, within),
     }
 }
 
 /// `ASSISTANT_ROLE_PROMPT`, captured with the MCP contract.
 pub fn role_prompt() -> &'static str {
     &crate::assistant::mcp::contract().role_prompt
+}
+
+/// The role prompt as an argument, on one line. On Windows npm installs a CLI as a command file, and
+/// `cmd.exe` drops the rest of the command after a line break.
+fn role_argument() -> String {
+    role_prompt().replace('\n', " ")
 }
 
 #[cfg(all(test, unix))]
