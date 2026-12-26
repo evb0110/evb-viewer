@@ -184,18 +184,25 @@ impl Viewer {
                 {
                     return;
                 }
+                let sample = evb_pointer::current();
+                let source = sample.source;
+                // A pen can supersede a tentative finger mark. Every other
+                // press waits for the current annotation to end.
+                if viewer.editor.annotation_button().is_some() {
+                    if viewer.editor.pointer == Pointer::Touch
+                        && source == Pointer::Pen
+                        && event.button == MouseButton::Left
+                    {
+                        viewer.cancel_annotation();
+                    } else {
+                        return;
+                    }
+                }
                 if viewer.deciding_close().is_none() {
                     crate::workspace::session::call_off_close(window, cx);
                 }
                 // This press can change the selection a typed value belongs to.
                 viewer.commit_inline_editors(window, cx);
-                let sample = evb_pointer::current();
-                let source = sample.source;
-                if viewer.editor.eraser.is_some()
-                    || (viewer.editor.pen_down() && source != viewer.editor.pointer)
-                {
-                    return;
-                }
                 if let Some(Drag::HeldPage(button)) = viewer.drag {
                     if event.button != button {
                         return;
@@ -227,6 +234,9 @@ impl Viewer {
                     window.focus(&viewer.focus, cx);
                     if viewer.finish_image(true, cx) {
                         viewer.begin_eraser(event.position, event.button, &sample);
+                        if viewer.editor.eraser.is_some() {
+                            viewer.wheel.fence();
+                        }
                     }
                     cx.notify();
                     return;
@@ -273,9 +283,6 @@ impl Viewer {
                         viewer.canvas_context_menu(event.position, window, cx);
                     }
                     return;
-                }
-                if source == Pointer::Pen && viewer.editor.pointer == Pointer::Touch {
-                    viewer.cancel_annotation();
                 }
                 viewer.editor.pointer = source;
                 if let Some(doc) = &mut viewer.document
@@ -361,6 +368,9 @@ impl Viewer {
                 } else {
                     viewer.press_text(event, cx);
                 }
+                if viewer.editor.drawing() {
+                    viewer.wheel.fence();
+                }
                 cx.notify();
             }))
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, window, cx| {
@@ -371,7 +381,10 @@ impl Viewer {
                     return;
                 }
                 let sample = evb_pointer::current();
-                if viewer.editor.pen_down() && sample.source != viewer.editor.pointer {
+                if viewer
+                    .editor
+                    .foreign_annotation_event(sample.source, event.pressed_button)
+                {
                     return;
                 }
                 if viewer.editor.eraser.is_some() {
