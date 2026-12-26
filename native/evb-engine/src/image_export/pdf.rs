@@ -438,7 +438,7 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
     let mut large_scans = std::collections::HashMap::new();
     let mut deep_pages = Vec::new();
     let exact_budget = evb_native_support::batch::decoded_batch_budget(host.memory_mb());
-    let cancel_token = host.cancellation();
+    let cancel_token = host.cancel_flag();
     let cancel = || -> Result<()> {
         if cancel_token
             .as_ref()

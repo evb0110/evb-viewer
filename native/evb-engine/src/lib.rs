@@ -68,6 +68,10 @@ impl Context<'_> {
 }
 
 impl Host for Context<'_> {
+    fn cancel_flag(&self) -> Option<std::sync::Arc<AtomicBool>> {
+        Some(self.control.cancelled.clone())
+    }
+
     fn input_len(&self, index: usize) -> io::Result<u64> {
         self.files.input_len(index)
     }
@@ -157,10 +161,6 @@ impl Host for Context<'_> {
         name: &str,
     ) -> io::Result<Option<Box<dyn evb_native_support::job::ReadWriteSeek + Send>>> {
         self.files.worker_spool(name).map(Some)
-    }
-
-    fn cancellation(&self) -> Option<std::sync::Arc<AtomicBool>> {
-        Some(std::sync::Arc::clone(&self.control.cancelled))
     }
 
     fn workers(&self) -> usize {

@@ -79,8 +79,9 @@ pub trait Host {
         Ok(None)
     }
 
-    /// A worker may observe cancellation without invoking a host callback.
-    fn cancellation(&self) -> Option<Arc<AtomicBool>> {
+    /// The flag that is set when the job is cancelled, for work that runs away
+    /// from the thread of the host.
+    fn cancel_flag(&self) -> Option<Arc<AtomicBool>> {
         None
     }
 

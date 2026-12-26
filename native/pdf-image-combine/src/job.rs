@@ -131,7 +131,7 @@ pub fn plan_images(
     let max_segment_bytes = budget;
     let all = u32::try_from(total)?;
     let mut told = false;
-    let token = host.cancellation();
+    let token = host.cancel_flag();
     let workers = if cfg!(target_family = "wasm") {
         1
     } else {
@@ -547,7 +547,7 @@ pub fn write_images_planned(
     width: Option<f64>,
 ) -> Result<usize> {
     let width = validate_image_page_width_points(width)?;
-    let token = host.cancellation();
+    let token = host.cancel_flag();
     let mut count = 0;
     // Decoder metadata grows linearly across monotonic frame indices, not one
     // full IFD walk per page. Keep only readers belonging to the active source.

@@ -507,6 +507,7 @@ dependencies = [
 name = "evb-ocr"
 version = "0.1.0"
 dependencies = [
+ "evb-ml",
  "evb-ocr-inference",
  "evb-ocr-policy",
  "evb-raster-io",

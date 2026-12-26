@@ -177,7 +177,7 @@ fn combine_inner(host: &impl Host, options: &ImageOptions) -> Result<ImageReport
     let page_count = evb_pdf_page_ops::merge_sources(&parts, &mut output)?;
     output.flush()?;
     if host
-        .cancellation()
+        .cancel_flag()
         .is_some_and(|cancelled| cancelled.load(std::sync::atomic::Ordering::Relaxed))
     {
         return Err(io::Error::from(io::ErrorKind::Interrupted).into());
