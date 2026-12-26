@@ -1400,3 +1400,124 @@ fn a_highlight_over_a_64mp_scan_renders_and_prints() {
     assert_eq!(rgb_at(50, 50), [255, 255, 0]);
     assert_eq!(rgb_at(80, 50), [255, 255, 255]);
 }
+
+#[test]
+fn a_large_flate_form_photo_is_refused_in_print_job_and_unmarked_64mp_scan_renders() {
+    use flate2::{write::ZlibEncoder, Compression};
+    use std::io::Write as _;
+
+    let scratch = Scratch::new("scan-434-engine");
+    let stream = |dict: &str, data: &[u8]| {
+        let mut obj = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        obj.extend_from_slice(data);
+        obj.extend_from_slice(b"\nendstream");
+        obj
+    };
+    let flate = |row: &[u8], height: usize| {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        for _ in 0..height {
+            encoder.write_all(row).unwrap();
+        }
+        encoder.finish().unwrap()
+    };
+
+    // 1. Unmarked 64.8 MP scan (no annotations) renders in both view and print job.
+    let mut scan_row = vec![0u8; 8100];
+    scan_row[3500..].fill(255);
+    let scan_data = flate(&scan_row, 8000);
+    let unmarked_path = scratch.0.join("unmarked-scan.pdf");
+    let unmarked_objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Scan 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+        stream("", b"q 100 0 0 100 0 0 cm /Scan Do Q"),
+        stream(
+            "/Type /XObject /Subtype /Image /Width 8100 /Height 8000 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode",
+            &scan_data,
+        ),
+    ];
+    fs::write(&unmarked_path, test_pdf(&unmarked_objects)).unwrap();
+    let unmarked_replies = view(&[
+        open(&unmarked_path, "unmarked"),
+        render(1, 1, (100, 100), 1.0, r#"{"intent":"display"}"#),
+    ]);
+    assert_eq!(
+        unmarked_replies[1].header["type"], "tile",
+        "{}",
+        unmarked_replies[1].header
+    );
+    let digest = hex(&Sha256::digest(&unmarked_replies[1].payload));
+    println!("UNMARKED_64MP_TILE_SHA256={digest}");
+    // Every pixel in the left strip is black and in the right strip is white.
+    assert_eq!(
+        &unmarked_replies[1].payload[(50 * 100 + 25) * 4..(50 * 100 + 26) * 4],
+        &[0, 0, 0, 255]
+    );
+    assert_eq!(
+        &unmarked_replies[1].payload[(50 * 100 + 50) * 4..(50 * 100 + 51) * 4],
+        &[255, 255, 255, 255]
+    );
+
+    // 2. Hostile highlight (dash array + clip) over the 64.8 MP scan is refused.
+    let hostile_path = scratch.0.join("hostile-mark.pdf");
+    let hostile_objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Scan 5 0 R >> >> /Contents 4 0 R /Annots [6 0 R] >>".to_vec(),
+        stream("", b"q 100 0 0 100 0 0 cm /Scan Do Q"),
+        stream(
+            "/Type /XObject /Subtype /Image /Width 8100 /Height 8000 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode",
+            &scan_data,
+        ),
+        b"<< /Type /Annot /Subtype /Highlight /F 4 /Rect [40 40 60 60] /AP << /N 7 0 R >> >>".to_vec(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [40 40 60 60] /Resources << >>",
+            b"[1 1 1 1 1 1 1 1] 0 d 40 40 20 20 re W n 1 1 0 rg 40 40 20 20 re f",
+        ),
+    ];
+    fs::write(&hostile_path, test_pdf(&hostile_objects)).unwrap();
+    let hostile_replies = view(&[
+        open(&hostile_path, "hostile"),
+        render(1, 1, (100, 100), 1.0, r#"{"intent":"display"}"#),
+    ]);
+    assert_eq!(
+        hostile_replies[1].header["type"], "error",
+        "{}",
+        hostile_replies[1].header
+    );
+
+    // 3. Large Flate picture inside a Form XObject is refused in a job (0.2.0 behavior).
+    let form_photo_path = scratch.0.join("form-photo.pdf");
+    let photo_data = flate(&vec![0u8; 6000 * 3], 4000);
+    let form_photo_objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Frm 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+        stream("", b"q /Frm Do Q"),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /Photo 6 0 R >> >>",
+            b"q 100 0 0 100 0 0 cm /Photo Do Q",
+        ),
+        stream(
+            "/Type /XObject /Subtype /Image /Width 6000 /Height 4000 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode",
+            &photo_data,
+        ),
+    ];
+    fs::write(&form_photo_path, test_pdf(&form_photo_objects)).unwrap();
+    let print_scratch = scratch.0.join("print-form-photo");
+    fs::create_dir_all(&print_scratch).unwrap();
+    let request = json!({
+        "inputs": [form_photo_path], "scratch": print_scratch,
+        "job": {"kind": "image-export", "options": {
+            "source": "pdf", "format": "png", "print": true, "desktop": true,
+            "pageNumbers": [1], "printDpi": 72,
+        }}
+    });
+    let event = serde_json::to_value(run(
+        &serde_json::to_vec(&request).unwrap(),
+        &Control::default(),
+        &|_, _| {},
+    ))
+    .unwrap();
+    assert_eq!(event["type"], "error", "{event}");
+}
