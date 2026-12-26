@@ -15,10 +15,10 @@ export default {
             items: {
                 preserveOriginalQuality: 'Qualidade: {value}',
                 layoutMode: 'Layout: {value}',
-                binarization: 'Binarização: {value}',
+                binarization: 'Método de preto e branco: {value}',
                 normalizeIllumination: 'Iluminação: {value}',
                 readingOrder: 'Ordem de leitura: {value}',
-                thickness: 'Limiar P&B: {value}',
+                thickness: 'Tinta P&B: {value}',
                 crop: 'Recorte: {value}',
                 matchPageSize: 'Ajustar tamanho: {value}',
                 pageAlignment: 'Alinhamento: {value}',
@@ -142,11 +142,18 @@ export default {
         advanced: {
             title: 'Avançado',
             binarization: {
-                label: 'Método de binarização',
+                label: 'Método de preto e branco',
                 auto: 'Automático',
-                otsu: 'Otsu',
-                sauvola: 'Sauvola',
-                wolf: 'Wolf',
+                otsu: 'Luz uniforme (Otsu)',
+                sauvola: 'Sombras e manchas (Sauvola)',
+                wolf: 'Texto desbotado (Wolf)',
+                description: {
+                    auto: 'Recomendado: escolhe um ajuste equilibrado de preto e branco para texto nítido e papel limpo.',
+                    otsu: 'Usa um único equilíbrio para a página inteira. Ideal para digitalizações com luz uniforme e sem sombras.',
+                    sauvola:
+                        'Ajusta-se localmente ao redor de cada palavra. Ajuda em digitalizações com sombras, manchas ou papel irregular.',
+                    wolf: 'Ajusta-se localmente usando a tinta mais escura da página. Ajuda a recuperar texto fraco em papel irregular.',
+                },
             },
             despeckle: {
                 label: 'Remoção de manchas',
@@ -155,15 +162,15 @@ export default {
                 normal: 'Normal',
                 aggressive: 'Intensiva',
             },
-            normalizeIllumination: 'Normalizar a iluminação irregular',
+            normalizeIllumination: 'Uniformizar a iluminação irregular',
             autoDewarp: 'Corrigir automaticamente a curvatura da página (experimental)',
             autoDewarpDepth: 'Profundidade da curvatura da página',
             autoDewarpDepthAutomatic: 'Automática',
             bwThreshold: {
-                label: 'Limiar P&B',
+                label: 'Tinta P&B',
                 lessInk: 'Menos tinta',
                 moreInk: 'Mais tinta',
-                previewUnaffected: 'Esta página usa o modo “{mode}”. O limiar P&B não tem efeito nesta página.',
+                previewUnaffected: 'Esta página usa o modo “{mode}”. A tinta P&B não tem efeito nesta página.',
                 previewUnresolved: 'O modo de saída desta página ainda não foi determinado.',
             },
         },
@@ -214,7 +221,7 @@ export default {
             keepThisSize: 'Manter este tamanho',
             detectedSingle: 'Detectada como página única.',
             detectedSpread: 'Detectada como página dupla.',
-            detectedOffcut: 'Detectada como página com recorte.',
+            detectedOffcut: 'Detectada como página com uma faixa lateral extra.',
             cohortConflictSpreadHint: 'Mantida como uma só página, embora a maioria das folhas deste tamanho seja de páginas duplas.',
             cohortConflictSingleHint: 'Dividida em duas páginas, embora a maioria das folhas deste tamanho seja de páginas únicas.',
             layoutFallbackHint: 'Não foi encontrado um lugar seguro para cortar esta folha, por isso ela foi mantida inteira.',
@@ -254,9 +261,9 @@ export default {
                     blank: 'A página parece em branco',
                     'color-chroma': 'Conteúdo colorido visível',
                     'text-with-pictures': 'Texto com regiões de imagem',
-                    'continuous-tone': 'Conteúdo de tom contínuo',
+                    'continuous-tone': 'Fotos ou sombreados suaves',
                     'bimodal-text': 'Separação nítida entre texto e fundo',
-                    'uncertain-tonal': 'Indícios incertos; os tons são preservados',
+                    'uncertain-tonal': 'Tipo de página incerto; tons preservados',
                 },
                 layout: 'Layout',
                 layoutValue: '{layout} · {confidence}',
@@ -264,7 +271,7 @@ export default {
                 splitAbstained: 'O detector de divisão não tomou uma decisão',
                 deskew: 'Correção de inclinação',
                 deskewManualValue: '{angle}° · manual',
-                binarization: 'Binarização',
+                binarization: 'Método de preto e branco',
                 contrastIllumination: 'Contraste / luz',
                 contrastIlluminationValue: '{contrast} / {illumination}',
                 edgeStroke: 'Bordas / traço',
@@ -302,7 +309,7 @@ export default {
             classification: {
                 single: 'Página única',
                 spread: 'Página dupla',
-                offcut: 'Recorte',
+                offcut: 'Faixa lateral',
             },
             override: {
                 auto: 'Auto',
@@ -405,7 +412,7 @@ export default {
             },
         },
         rasterNotice:
-            'A cor preserva as cores da digitalização; os tons de cinza as convertem em cinza. As páginas são rasterizadas na resolução de origem detectada (150–600 DPI).',
+            'A cor preserva as cores da digitalização; os tons de cinza as convertem em cinza. As páginas são salvas como imagens na resolução de origem detectada (150–600 DPI).',
         lossNotice:
             'O texto de origem e as anotações são preservados nas páginas limpas. Uma página cuja curvatura é corrigida ou que é deformada de outra forma mantém apenas a imagem, então um processamento que deformaria uma página com anotações é interrompido. Desative a correção da curvatura da página ou ative “Imagens originais” para mantê-las. Formulários, anexos e desenhos vetoriais não são transferidos.',
         imageOnly: 'As páginas são reconstruídas como imagens.',
@@ -534,7 +541,7 @@ export default {
             },
             subPageStage: {
                 decode: 'Decodificando página',
-                background: 'Normalizando fundo',
+                background: 'Uniformizando o fundo',
                 analyze: 'Analisando layout da página',
                 deskew: 'Endireitando página',
                 render: 'Renderizando página limpa',
@@ -557,8 +564,8 @@ export default {
                 other: 'Foram divididas {count} páginas duplas.',
             }),
             offcuts: plural({
-                one: 'Foi descartado {count} recorte.',
-                other: 'Foram descartados {count} recortes.',
+                one: 'Foi removida {count} faixa lateral extra.',
+                other: 'Foram removidas {count} faixas laterais extras.',
             }),
             blank: plural({
                 one: 'Foi pulada {count} página em branco.',
@@ -1218,7 +1225,7 @@ export default {
             },
         },
         preprocessing: {
-            label: 'Pré-processamento',
+            label: 'Limpeza da imagem',
             options: {
                 off: 'Desativado',
                 clean: 'Limpar digitalização',
@@ -1318,8 +1325,8 @@ export default {
             earlyPrintUnavailable:
                 'A página {page} parece um impresso antigo, mas os modelos de impressos antigos não estavam disponíveis, então o s longo (ſ), o æ e as ligaduras podem ser lidos errado.',
             preprocessingGeometryChanged:
-                'Página {page}: a limpeza da digitalização alterou a geometria da página; a imagem original foi usada.',
-            sourceDpiLimited: 'Página {page}: a resolução de origem limitou os DPI efetivos do OCR.',
+                'Página {page}: a limpeza da digitalização alterou o tamanho da página; a imagem original foi usada.',
+            sourceDpiLimited: 'Página {page}: a baixa resolução da digitalização limitou o detalhe do reconhecimento.',
             existingTextSkipped: 'Página {page}: o texto existente foi preservado.',
             noTextRecognized: 'Página {page}: nenhum texto foi reconhecido; a página não foi alterada.',
         },
@@ -1331,7 +1338,7 @@ export default {
         progressStage: {
             modelPrep: 'Baixando modelos de idioma...',
             pdfPrep: 'Preparando PDF...',
-            dpiInspection: 'Inspecionando DPI de origem...',
+            dpiInspection: 'Verificando a resolução da digitalização...',
             pageSizeProbing: 'Verificando tamanhos de página...',
             merging: 'Unindo PDF pesquisável...',
             indexing: 'Indexando texto OCR...',

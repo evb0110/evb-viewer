@@ -328,7 +328,7 @@ export async function prepareConversionSource(page: Page) {
     }
     await page
         .getByRole('checkbox', {
-            name: 'Normalize uneven illumination',
+            name: 'Even out uneven lighting',
             exact: true,
         })
         .setChecked(false);

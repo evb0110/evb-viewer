@@ -81,8 +81,7 @@ const CollapsibleStub = defineComponent({
     inheritAttrs: false,
     setup:
         (_props, { slots }) =>
-        () =>
-            slots.default?.({ open: false }),
+        () => [slots.default?.({ open: false }), slots.content?.()],
 });
 
 const EmptyStub = defineComponent({ setup: () => () => null });
@@ -164,6 +163,7 @@ function mountPanel(props: Record<string, unknown>, onInspectPage?: (page: numbe
     app.component('AppDropdownMenu', PassThroughStub);
     app.component('AppFormField', PassThroughStub);
     app.component('AppInputNumber', EmptyStub);
+    app.component('AppSlider', EmptyStub);
     app.mount(host);
     cleanups.add(() => {
         app.unmount();
@@ -413,5 +413,25 @@ describe('ScanCleanupSettingsPanel page output reason', () => {
             pageFacts,
         });
         expect(multiPageHost.querySelector('[data-page-output-reason]')).toBeNull();
+    });
+});
+
+describe('ScanCleanupSettingsPanel binarization description', () => {
+    it('explains the selected black-and-white method in the document Advanced section', () => {
+        const autoHost = mountPanel({
+            tab: 'document',
+            settings: createSettings({ binarization: 'auto' }),
+        });
+        expect(autoHost.querySelector('[data-binarization-description]')?.textContent).toBe(
+            'scanCleanup.advanced.binarization.description.auto',
+        );
+
+        const sauvolaHost = mountPanel({
+            tab: 'document',
+            settings: createSettings({ binarization: 'sauvola' }),
+        });
+        expect(sauvolaHost.querySelector('[data-binarization-description]')?.textContent).toBe(
+            'scanCleanup.advanced.binarization.description.sauvola',
+        );
     });
 });

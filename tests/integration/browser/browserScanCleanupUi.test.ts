@@ -189,7 +189,7 @@ async function exerciseBwThreshold(page: Page) {
         exact: true,
     });
     const threshold = page.getByRole('slider', {
-        name: 'B&W threshold',
+        name: 'B&W ink',
         exact: true,
     });
     const readout = page.locator('[data-bw-threshold-value]');
@@ -212,7 +212,7 @@ async function exerciseBwThreshold(page: Page) {
     expect(await advanced.getAttribute('aria-expanded')).toBe('false');
     await threshold.waitFor({ state: 'hidden' });
     await badge.waitFor({ state: 'visible' });
-    expect(await badge.textContent()).toBe('B&W threshold: +2');
+    expect(await badge.textContent()).toBe('B&W ink: +2');
     // The exact-name locator still resolves: the badge describes, not renames.
     expect(await advanced.getAttribute('aria-describedby')).toBe(await badge.getAttribute('id'));
     expect(await badge.evaluate((element) => getComputedStyle(element).textTransform)).toBe('none');
@@ -277,7 +277,7 @@ async function exerciseBwThreshold(page: Page) {
     await threshold.waitFor({ state: 'visible' });
     expect(await badge.count()).toBe(0);
     await select(page, 'Output', 'Grayscale');
-    await expect.poll(() => note.textContent()).toBe('This page uses Grayscale. The B&W threshold has no effect on this page.');
+    await expect.poll(() => note.textContent()).toBe('This page uses Grayscale. B&W ink has no effect on this page.');
     expect(await threshold.getAttribute('aria-describedby')).toBe(await note.getAttribute('id'));
     await threshold.focus();
     await threshold.press('ArrowLeft');
@@ -289,7 +289,7 @@ async function exerciseBwThreshold(page: Page) {
         .poll(() =>
             page
                 .getByRole('checkbox', {
-                    name: 'Normalize uneven illumination',
+                    name: 'Even out uneven lighting',
                     exact: true,
                 })
                 .evaluate((element) => element === document.activeElement),

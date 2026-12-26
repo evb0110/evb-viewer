@@ -15,10 +15,10 @@ export default {
             items: {
                 preserveOriginalQuality: 'Qualità: {value}',
                 layoutMode: 'Layout: {value}',
-                binarization: 'Binarizzazione: {value}',
+                binarization: 'Metodo bianco e nero: {value}',
                 normalizeIllumination: 'Illuminazione: {value}',
                 readingOrder: 'Ordine di lettura: {value}',
-                thickness: 'Soglia B/N: {value}',
+                thickness: 'Inchiostro B/N: {value}',
                 crop: 'Ritaglio: {value}',
                 matchPageSize: 'Adatta pagina: {value}',
                 pageAlignment: 'Allineamento: {value}',
@@ -57,7 +57,7 @@ export default {
             contentPlacement: 'Posizionamento dei contenuti',
             contentPlacementFixedHint: 'Oppure scegli una posizione fissa',
             inkNeedsContentBoxes:
-                'Il raddrizzamento automatico sostituisce il contenuto rilevato, quindi la posizione dell’inchiostro passa a «In alto al centro».',
+                'La correzione automatica della curvatura sostituisce il contenuto rilevato, quindi la posizione dell’inchiostro passa a «In alto al centro».',
             resetDocument: {
                 confirm: 'Ripristinare tutto ai valori predefiniti?',
                 body: 'Tutte le impostazioni, comprese quelle specifiche delle pagine, torneranno ai valori predefiniti. Questa operazione non può essere annullata.',
@@ -142,11 +142,17 @@ export default {
         advanced: {
             title: 'Avanzate',
             binarization: {
-                label: 'Metodo di binarizzazione',
+                label: 'Metodo bianco e nero',
                 auto: 'Automatico',
-                otsu: 'Otsu',
-                sauvola: 'Sauvola',
-                wolf: 'Wolf',
+                otsu: 'Luce uniforme (Otsu)',
+                sauvola: 'Ombre e macchie (Sauvola)',
+                wolf: 'Testo sbiadito (Wolf)',
+                description: {
+                    auto: 'Consigliato: sceglie impostazioni equilibrate in bianco e nero per testo nitido e carta pulita.',
+                    otsu: 'Usa un unico equilibrio per l’intera pagina. Ideale per scansioni illuminate in modo uniforme, senza ombre.',
+                    sauvola: 'Si adatta localmente attorno a ogni parola. Aiuta con scansioni con ombre, macchie o carta irregolare.',
+                    wolf: 'Si adatta localmente in base all’inchiostro più scuro della pagina. Aiuta a recuperare testo chiaro su carta irregolare.',
+                },
             },
             despeckle: {
                 label: 'Rimozione puntini',
@@ -160,10 +166,10 @@ export default {
             autoDewarpDepth: 'Profondità della curvatura della pagina',
             autoDewarpDepthAutomatic: 'Automatica',
             bwThreshold: {
-                label: 'Soglia B/N',
+                label: 'Inchiostro B/N',
                 lessInk: 'Meno inchiostro',
                 moreInk: 'Più inchiostro',
-                previewUnaffected: 'Questa pagina usa la modalità «{mode}». La soglia B/N non ha effetto su questa pagina.',
+                previewUnaffected: 'Questa pagina usa la modalità «{mode}». L’inchiostro B/N non ha effetto su questa pagina.',
                 previewUnresolved: 'La modalità di output di questa pagina non è ancora determinata.',
             },
         },
@@ -213,7 +219,7 @@ export default {
             keepThisSize: 'Mantieni questa dimensione',
             detectedSingle: 'Rilevata come pagina singola.',
             detectedSpread: 'Rilevata come doppia pagina.',
-            detectedOffcut: 'Rilevata come pagina con ritaglio.',
+            detectedOffcut: 'Rilevata come pagina con una striscia laterale in eccesso.',
             cohortConflictSpreadHint:
                 'Mantenuta come pagina unica, mentre la maggior parte dei fogli di questo formato sono doppie pagine.',
             cohortConflictSingleHint: 'Divisa in due pagine, mentre la maggior parte dei fogli di questo formato sono pagine singole.',
@@ -254,17 +260,17 @@ export default {
                     blank: 'La pagina sembra vuota',
                     'color-chroma': 'Contenuto a colori visibile',
                     'text-with-pictures': 'Testo con aree illustrate',
-                    'continuous-tone': 'Contenuto a tono continuo',
+                    'continuous-tone': 'Foto o sfumature morbide',
                     'bimodal-text': 'Netta separazione tra testo e sfondo',
-                    'uncertain-tonal': 'Evidenza incerta; i toni vengono conservati',
+                    'uncertain-tonal': 'Tipo di pagina incerto; sfumature conservate',
                 },
                 layout: 'Layout',
                 layoutValue: '{layout} · {confidence}',
-                reconciled: 'Riconciliato usando gli indizi dell’intero documento',
+                reconciled: 'Adattato al resto del documento',
                 splitAbstained: 'Il rilevatore di divisione non ha preso una decisione',
                 deskew: 'Correzione inclinazione',
                 deskewManualValue: '{angle}° · manuale',
-                binarization: 'Binarizzazione',
+                binarization: 'Metodo bianco e nero',
                 contrastIllumination: 'Contrasto / luce',
                 contrastIlluminationValue: '{contrast} / {illumination}',
                 edgeStroke: 'Bordi / tratto',
@@ -302,7 +308,7 @@ export default {
             classification: {
                 single: 'Pagina singola',
                 spread: 'Doppia pagina',
-                offcut: 'Ritaglio',
+                offcut: 'Striscia laterale',
             },
             override: {
                 auto: 'Auto',
@@ -403,7 +409,7 @@ export default {
             },
         },
         rasterNotice:
-            'Il colore conserva il colore della scansione; la scala di grigi lo converte in grigio. Le pagine vengono rasterizzate alla risoluzione sorgente rilevata (150–600 DPI).',
+            'Il colore conserva il colore della scansione; la scala di grigi lo converte in grigio. Le pagine vengono salvate come immagini alla risoluzione sorgente rilevata (150–600 DPI).',
         lossNotice:
             'Il testo di origine e le annotazioni vengono conservati sulle pagine pulite. Una pagina di cui si corregge la curvatura o che viene altrimenti deformata conserva solo la sua immagine, quindi un’elaborazione che deformerebbe una pagina con annotazioni si interrompe. Disattiva la correzione della curvatura della pagina o attiva «Immagini originali» per mantenerle. Moduli, allegati e disegni vettoriali non vengono trasferiti.',
         imageOnly: 'Le pagine vengono ricostruite come immagini.',
@@ -533,7 +539,7 @@ export default {
             },
             subPageStage: {
                 decode: 'Decodifica della pagina',
-                background: 'Normalizzazione dello sfondo',
+                background: 'Uniformazione dello sfondo',
                 analyze: 'Analisi del layout della pagina',
                 deskew: 'Raddrizzamento della pagina',
                 render: 'Rendering della pagina pulita',
@@ -556,8 +562,8 @@ export default {
                 other: 'Sono state divise {count} doppie pagine.',
             }),
             offcuts: plural({
-                one: 'È stato scartato {count} ritaglio.',
-                other: 'Sono stati scartati {count} ritagli.',
+                one: 'È stata rimossa {count} striscia laterale in eccesso.',
+                other: 'Sono state rimosse {count} strisce laterali in eccesso.',
             }),
             blank: plural({
                 one: 'È stata saltata {count} pagina vuota.',
@@ -1215,7 +1221,7 @@ export default {
             },
         },
         preprocessing: {
-            label: 'Pre-elaborazione',
+            label: 'Pulizia dell’immagine',
             options: {
                 off: 'Disattivata',
                 clean: 'Pulisci scansione',
@@ -1315,8 +1321,8 @@ export default {
             earlyPrintUnavailable:
                 'La pagina {page} sembra una stampa antica, ma i modelli per la stampa antica non erano disponibili, quindi la s lunga (ſ), la æ e le legature possono essere lette male.',
             preprocessingGeometryChanged:
-                'Pagina {page}: la pulizia della scansione ha modificato la geometria della pagina; è stata usata l’immagine originale.',
-            sourceDpiLimited: 'Pagina {page}: la risoluzione di origine ha limitato i DPI OCR effettivi.',
+                'Pagina {page}: la pulizia della scansione ha modificato le dimensioni della pagina; è stata usata l’immagine originale.',
+            sourceDpiLimited: 'Pagina {page}: la bassa risoluzione della scansione ha limitato il dettaglio del riconoscimento.',
             existingTextSkipped: 'Pagina {page}: il testo esistente è stato mantenuto.',
             noTextRecognized: 'Pagina {page}: nessun testo riconosciuto; la pagina non è stata modificata.',
         },
@@ -1328,7 +1334,7 @@ export default {
         progressStage: {
             modelPrep: 'Download dei modelli linguistici...',
             pdfPrep: 'Preparazione del PDF...',
-            dpiInspection: 'Ispezione DPI sorgente...',
+            dpiInspection: 'Controllo della risoluzione della scansione...',
             pageSizeProbing: 'Controllo dimensioni pagina...',
             merging: 'Unione del PDF ricercabile...',
             indexing: 'Indicizzazione del testo OCR...',

@@ -16,10 +16,10 @@ export default {
             items: {
                 preserveOriginalQuality: 'Qualität: {value}',
                 layoutMode: 'Layout: {value}',
-                binarization: 'Binarisierung: {value}',
+                binarization: 'Schwarz-Weiß-Verfahren: {value}',
                 normalizeIllumination: 'Beleuchtung: {value}',
                 readingOrder: 'Lesereihenfolge: {value}',
-                thickness: 'S/W-Schwelle: {value}',
+                thickness: 'S/W-Tinte: {value}',
                 crop: 'Zuschnitt: {value}',
                 matchPageSize: 'Seitengröße anpassen: {value}',
                 pageAlignment: 'Ausrichtung: {value}',
@@ -58,7 +58,7 @@ export default {
             contentPlacement: 'Inhaltsplatzierung',
             contentPlacementFixedHint: 'Oder eine feste Position wählen',
             inkNeedsContentBoxes:
-                'Die automatische Entzerrung ersetzt den erkannten Inhalt, daher weicht die Tintenplatzierung auf „Oben mittig“ aus.',
+                'Die automatische Korrektur der Seitenkrümmung ersetzt den erkannten Inhalt, daher weicht die Tintenplatzierung auf „Oben mittig“ aus.',
             resetDocument: {
                 confirm: 'Alles auf die Standardwerte zurücksetzen?',
                 body: 'Alle Einstellungen und individuellen Seiteneinstellungen werden auf die Standardwerte zurückgesetzt. Dies kann nicht rückgängig gemacht werden.',
@@ -143,11 +143,17 @@ export default {
         advanced: {
             title: 'Erweitert',
             binarization: {
-                label: 'Binarisierungsverfahren',
+                label: 'Schwarz-Weiß-Verfahren',
                 auto: 'Automatisch',
-                otsu: 'Otsu',
-                sauvola: 'Sauvola',
-                wolf: 'Wolf',
+                otsu: 'Gleichmäßiges Licht (Otsu)',
+                sauvola: 'Schatten und Flecken (Sauvola)',
+                wolf: 'Verblasste Schrift (Wolf)',
+                description: {
+                    auto: 'Empfohlen: wählt eine ausgewogene Schwarz-Weiß-Umwandlung für klare Schrift und sauberes Papier.',
+                    otsu: 'Verwendet einen Wert für die gesamte Seite. Am besten für gleichmäßig beleuchtete Scans ohne Schatten.',
+                    sauvola: 'Passt sich lokal rund um jedes Wort an. Hilft bei Scans mit Schatten, Flecken oder ungleichmäßigem Papier.',
+                    wolf: 'Passt sich lokal an der dunkelsten Tinte der Seite an. Hilft, blasse Schrift auf ungleichmäßigem Papier sichtbar zu machen.',
+                },
             },
             despeckle: {
                 label: 'Fleckenentfernung',
@@ -161,10 +167,10 @@ export default {
             autoDewarpDepth: 'Tiefe der Seitenkrümmung',
             autoDewarpDepthAutomatic: 'Automatisch',
             bwThreshold: {
-                label: 'S/W-Schwelle',
+                label: 'S/W-Tinte',
                 lessInk: 'Weniger Tinte',
                 moreInk: 'Mehr Tinte',
-                previewUnaffected: 'Diese Seite verwendet den Modus „{mode}“. Die S/W-Schwelle wirkt sich auf diese Seite nicht aus.',
+                previewUnaffected: 'Diese Seite verwendet den Modus „{mode}“. Die S/W-Tinte wirkt sich auf diese Seite nicht aus.',
                 previewUnresolved: 'Der Ausgabemodus dieser Seite steht noch nicht fest.',
             },
         },
@@ -214,7 +220,7 @@ export default {
             keepThisSize: 'Diese Größe behalten',
             detectedSingle: 'Als Einzelseite erkannt.',
             detectedSpread: 'Als Doppelseite erkannt.',
-            detectedOffcut: 'Als Seite mit Randstück erkannt.',
+            detectedOffcut: 'Als Seite mit überschüssigem Randstreifen erkannt.',
             cohortConflictSpreadHint: 'Als eine Seite belassen, obwohl die meisten Blätter dieser Größe Doppelseiten sind.',
             cohortConflictSingleHint: 'In zwei Seiten geteilt, obwohl die meisten Blätter dieser Größe Einzelseiten sind.',
             layoutFallbackHint: 'Für dieses Blatt wurde keine sichere Schnittlinie gefunden, daher blieb es ganz.',
@@ -255,9 +261,9 @@ export default {
                     blank: 'Seite scheint leer zu sein',
                     'color-chroma': 'Sichtbare Farbinhalte',
                     'text-with-pictures': 'Text mit Bildbereichen',
-                    'continuous-tone': 'Halbtoninhalt',
+                    'continuous-tone': 'Fotos oder weiche Tonübergänge',
                     'bimodal-text': 'Klare Trennung von Text und Hintergrund',
-                    'uncertain-tonal': 'Unsichere Hinweise; Tonwerte werden erhalten',
+                    'uncertain-tonal': 'Seitentyp unsicher; Grautöne werden erhalten',
                 },
                 layout: 'Seitenlayout',
                 layoutValue: '{layout} · {confidence}',
@@ -265,7 +271,7 @@ export default {
                 splitAbstained: 'Die Teilungserkennung hat keine Entscheidung getroffen',
                 deskew: 'Schräglagenkorrektur',
                 deskewManualValue: '{angle}° · manuell',
-                binarization: 'Binarisierung',
+                binarization: 'Schwarz-Weiß-Verfahren',
                 contrastIllumination: 'Kontrast / Licht',
                 contrastIlluminationValue: '{contrast} / {illumination}',
                 edgeStroke: 'Kanten / Strich',
@@ -275,7 +281,7 @@ export default {
                 despeckleFallback: 'Ersatzverfahren zur Fleckenentfernung',
                 fallbackUsed: 'Verwendet',
                 fallbackNotUsed: 'Nicht verwendet',
-                dewarp: 'Automatische Entkrümmung',
+                dewarp: 'Automatische Seitenkrümmungskorrektur',
                 dewarpApplied: 'Angewendet · {confidence}',
                 dewarpGated: 'Wegen Qualitätsprüfung nicht angewendet · {confidence}',
                 acceptedTrim: 'Übernommener Beschnitt',
@@ -303,7 +309,7 @@ export default {
             classification: {
                 single: 'Einzelseite',
                 spread: 'Doppelseite',
-                offcut: 'Randstück',
+                offcut: 'Randstreifen',
             },
             override: {
                 auto: 'Automatisch',
@@ -404,7 +410,7 @@ export default {
             },
         },
         rasterNotice:
-            'Farbe erhält die Farben des Scans; Graustufen wandeln ihn in Grau um. Die Seiten werden mit der erkannten Quellauflösung (150–600 DPI) gerastert.',
+            'Farbe erhält die Farben des Scans; Graustufen wandeln ihn in Grau um. Die Seiten werden als Bilder mit der erkannten Quellauflösung (150–600 DPI) gespeichert.',
         lossNotice:
             'Quelltext und Anmerkungen bleiben auf den bereinigten Seiten erhalten. Eine Seite, deren Krümmung korrigiert oder die anders umgeformt wird, behält nur ihr Bild; ein Lauf, der eine Seite mit Anmerkungen umformen würde, bricht daher ab. Schalten Sie die Korrektur der Seitenkrümmung aus oder „Originalbilder“ ein, um sie zu behalten. Formulare, Anhänge und Vektorgrafiken werden nicht übernommen.',
         imageOnly: 'Seiten werden als Bilder neu aufgebaut.',
@@ -538,7 +544,7 @@ export default {
             },
             subPageStage: {
                 decode: 'Seite wird dekodiert',
-                background: 'Hintergrund wird normalisiert',
+                background: 'Hintergrund wird ausgeglichen',
                 analyze: 'Seitenlayout wird analysiert',
                 deskew: 'Seite wird begradigt',
                 render: 'Bereinigte Seite wird gerendert',
@@ -561,8 +567,8 @@ export default {
                 other: '{count} Doppelseiten wurden geteilt.',
             }),
             offcuts: plural({
-                one: '{count} Randstück wurde verworfen.',
-                other: '{count} Randstücke wurden verworfen.',
+                one: '{count} überschüssiger Randstreifen wurde entfernt.',
+                other: '{count} überschüssige Randstreifen wurden entfernt.',
             }),
             blank: plural({
                 one: '{count} leere Seite wurde übersprungen.',
@@ -1224,7 +1230,7 @@ export default {
             },
         },
         preprocessing: {
-            label: 'Vorverarbeitung',
+            label: 'Bildbereinigung',
             options: {
                 off: 'Aus',
                 clean: 'Scan bereinigen',
@@ -1324,7 +1330,7 @@ export default {
             earlyPrintUnavailable:
                 'Seite {page} sieht nach einem Frühdruck aus, aber die Frühdruck-Modelle waren nicht verfügbar, daher können langes s (ſ), æ und Ligaturen falsch gelesen werden.',
             preprocessingGeometryChanged: 'Seite {page}: Scanbereinigung hat die Seitengröße geändert; das Originalbild wurde verwendet.',
-            sourceDpiLimited: 'Seite {page}: Die Quellauflösung hat die effektive OCR-DPI begrenzt.',
+            sourceDpiLimited: 'Seite {page}: Die niedrige Scanauflösung hat die Erkennungsgenauigkeit begrenzt.',
             existingTextSkipped: 'Seite {page}: Vorhandener Text wurde beibehalten.',
             noTextRecognized: 'Seite {page}: Es wurde kein Text erkannt; die Seite wurde nicht verändert.',
         },
@@ -1336,7 +1342,7 @@ export default {
         progressStage: {
             modelPrep: 'Sprachmodelle werden heruntergeladen...',
             pdfPrep: 'PDF wird vorbereitet...',
-            dpiInspection: 'Quell-DPI wird geprüft...',
+            dpiInspection: 'Scanauflösung wird geprüft...',
             pageSizeProbing: 'Seitengrößen werden geprüft...',
             merging: 'Durchsuchbares PDF wird zusammengeführt...',
             indexing: 'OCR-Text wird indexiert...',

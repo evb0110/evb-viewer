@@ -410,6 +410,15 @@ pub(super) fn binarization_key(method: Binarization) -> &'static str {
     }
 }
 
+pub(super) fn binarization_description_key(method: Binarization) -> &'static str {
+    match method {
+        Binarization::Auto => "scanCleanup.advanced.binarization.description.auto",
+        Binarization::Otsu => "scanCleanup.advanced.binarization.description.otsu",
+        Binarization::Sauvola => "scanCleanup.advanced.binarization.description.sauvola",
+        Binarization::Wolf => "scanCleanup.advanced.binarization.description.wolf",
+    }
+}
+
 pub(super) fn layout_key(mode: LayoutMode) -> &'static str {
     match mode {
         LayoutMode::Auto => "scanCleanup.layout.auto",
@@ -3417,7 +3426,16 @@ impl Viewer {
                             "scan-doc-binarization",
                             t("scanCleanup.advanced.binarization.label"),
                             cx,
-                        )),
+                        ))
+                        .child(
+                            div()
+                                .debug_selector(|| "scan-doc-binarization-note".into())
+                                .text_size(s(tokens::TEXT_SIZE_KICKER))
+                                .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                                .text_color(theme.muted)
+                                .whitespace_normal()
+                                .child(t(binarization_description_key(options.binarization))),
+                        ),
                 );
 
                 // Stroke thickness / B&W threshold slider
@@ -4836,7 +4854,7 @@ mod tests {
         assert_eq!(
             changed_settings(&options, &Strings::default()),
             [
-                "B&W threshold: +2",
+                "B&W ink: +2",
                 "Crop: disabled",
                 "Margins: L 7.5 / T 5 / R 5 / B 5 mm",
                 "Output: Black and white",
@@ -5909,6 +5927,129 @@ mod tests {
                 .active
                 .set_scale_override_for_test(None);
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn scan_and_ocr_plain_words_and_binarization_descriptions_cover_every_language() {
+        for (language, &(code, _)) in crate::shell::catalog::LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(language);
+
+            // Every binarization method has a localized plain label and a distinct description.
+            let mut descriptions = std::collections::HashSet::new();
+            for &method in Binarization::ALL {
+                let label_key = binarization_key(method);
+                let label = strings.text(label_key);
+                assert_ne!(label, label_key, "{code}: missing {label_key}");
+                if method != Binarization::Auto {
+                    let bare_surnames = ["otsu", "sauvola", "wolf", "оцу", "саувола", "вольф"];
+                    assert!(
+                        !bare_surnames.contains(&label.trim().to_lowercase().as_str()),
+                        "{code}: {label_key} must explain the method, got bare {label:?}"
+                    );
+                }
+
+                let desc_key = binarization_description_key(method);
+                let desc = strings.text(desc_key);
+                assert_ne!(desc, desc_key, "{code}: missing {desc_key}");
+                assert!(!desc.trim().is_empty(), "{code}: empty {desc_key}");
+                assert!(
+                    descriptions.insert(desc.to_owned()),
+                    "{code}: duplicate binarization description {desc:?}"
+                );
+            }
+
+            // Binarization / Preprocessing / Offcut jargon must not appear in primary labels.
+            let bin_label = strings.text("scanCleanup.advanced.binarization.label");
+            assert!(
+                !bin_label.to_lowercase().contains("binari")
+                    && !bin_label.to_lowercase().contains("бинариз"),
+                "{code}: binarization label still uses jargon: {bin_label:?}"
+            );
+            let ocr_cleanup = strings.text("ocr.preprocessing.label");
+            for jargon in [
+                "preprocessing",
+                "предобработ",
+                "prétraitement",
+                "vorverarbeitung",
+                "preprocesamiento",
+                "pre-elaborazione",
+                "pré-processamento",
+                "voorbewerking",
+            ] {
+                assert!(
+                    !ocr_cleanup.to_lowercase().contains(jargon),
+                    "{code}: ocr.preprocessing.label still uses jargon: {ocr_cleanup:?}"
+                );
+            }
+
+            let offcut = strings.text("scanCleanup.pages.classification.offcut");
+            for bad in ["offcut", "recorte", "ritaglio", "chute", "обрезок"] {
+                assert_ne!(
+                    offcut.trim().to_lowercase(),
+                    bad,
+                    "{code}: offcut label must not be {offcut:?}"
+                );
+            }
+            for count in [1usize, 2, 5] {
+                let summary = strings.count("scanCleanup.summaryDetails.offcuts", count);
+                assert!(
+                    !summary.to_lowercase().contains("offcut")
+                        && !summary.contains('{')
+                        && !summary.contains("scanCleanup."),
+                    "{code}: offcut summary({count}) invalid: {summary:?}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn binarization_note_renders_in_advanced_and_updates_for_each_method(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-binarization-note", cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(900.)));
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.toggle_scan(window, cx);
+                v.scan.settings_tab = super::SettingsTab::Document;
+                v.scan.advanced_open = false;
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("scan-doc-binarization-note").is_none(),
+            "binarization note should stay hidden while Advanced is collapsed"
+        );
+
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.scan.advanced_open = true;
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+
+        for &method in Binarization::ALL {
+            cx.update(|window, cx| {
+                view.update(cx, |v, cx| {
+                    v.scan_edit(|o| o.binarization = method, cx);
+                });
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+
+            let bounds = cx
+                .debug_bounds("scan-doc-binarization-note")
+                .unwrap_or_else(|| panic!("binarization note not drawn for {method:?}"));
+            assert!(
+                bounds.size.width > px(80.0) && bounds.size.height > px(10.0),
+                "binarization note for {method:?} collapsed: {bounds:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 }

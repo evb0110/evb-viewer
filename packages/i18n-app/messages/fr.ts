@@ -15,10 +15,10 @@ export default {
             items: {
                 preserveOriginalQuality: 'Qualité : {value}',
                 layoutMode: 'Mise en page : {value}',
-                binarization: 'Binarisation : {value}',
+                binarization: 'Méthode noir et blanc : {value}',
                 normalizeIllumination: 'Éclairage : {value}',
                 readingOrder: 'Ordre de lecture : {value}',
-                thickness: 'Seuil N&B : {value}',
+                thickness: 'Encre N&B : {value}',
                 crop: 'Recadrage : {value}',
                 matchPageSize: 'Taille de page : {value}',
                 pageAlignment: 'Alignement : {value}',
@@ -57,7 +57,7 @@ export default {
             contentPlacement: 'Placement de contenu',
             contentPlacementFixedHint: 'Ou choisissez une position fixe',
             inkNeedsContentBoxes:
-                'Le redressement automatique remplace le contenu détecté : le placement selon l’encre bascule sur « En haut au centre ».',
+                'La correction automatique de la courbure remplace le contenu détecté : le placement selon l’encre bascule sur « En haut au centre ».',
             resetDocument: {
                 confirm: 'Tout rétablir aux valeurs par défaut ?',
                 body: 'Tous les réglages, y compris ceux propres à chaque page, seront rétablis à leurs valeurs par défaut. Cette action est irréversible.',
@@ -142,11 +142,17 @@ export default {
         advanced: {
             title: 'Avancé',
             binarization: {
-                label: 'Méthode de binarisation',
+                label: 'Méthode noir et blanc',
                 auto: 'Auto',
-                otsu: 'Otsu',
-                sauvola: 'Sauvola',
-                wolf: 'Wolf',
+                otsu: 'Éclairage uniforme (Otsu)',
+                sauvola: 'Ombres et taches (Sauvola)',
+                wolf: 'Texte pâli (Wolf)',
+                description: {
+                    auto: 'Recommandé : choisit un réglage noir et blanc équilibré pour un texte net et un papier propre.',
+                    otsu: 'Utilise un seul équilibre sur toute la page. Idéal pour les scans éclairés uniformément, sans ombres.',
+                    sauvola: 'S’ajuste localement autour de chaque mot. Utile pour les scans avec ombres, taches ou papier irrégulier.',
+                    wolf: 'S’ajuste localement selon l’encre la plus foncée de la page. Aide à faire ressortir le texte pâle sur papier irrégulier.',
+                },
             },
             despeckle: {
                 label: 'Suppression des taches',
@@ -160,10 +166,10 @@ export default {
             autoDewarpDepth: 'Profondeur de courbure de la page',
             autoDewarpDepthAutomatic: 'Automatique',
             bwThreshold: {
-                label: 'Seuil N&B',
+                label: 'Encre N&B',
                 lessInk: 'Moins d’encre',
                 moreInk: 'Plus d’encre',
-                previewUnaffected: 'Cette page utilise le mode « {mode} ». Le seuil N&B n’a aucun effet sur cette page.',
+                previewUnaffected: 'Cette page utilise le mode « {mode} ». Le réglage Encre N&B n’a aucun effet sur cette page.',
                 previewUnresolved: 'Le mode de sortie de cette page n’est pas encore déterminé.',
             },
         },
@@ -213,7 +219,7 @@ export default {
             keepThisSize: 'Garder cette taille',
             detectedSingle: 'Détectée comme page simple.',
             detectedSpread: 'Détectée comme double page.',
-            detectedOffcut: 'Détectée comme page avec chute.',
+            detectedOffcut: 'Détectée comme page avec une bande de bord en trop.',
             cohortConflictSpreadHint: 'Conservée en une seule page, alors que la plupart des feuilles de ce format sont des doubles pages.',
             cohortConflictSingleHint: 'Coupée en deux pages, alors que la plupart des feuilles de ce format sont des pages simples.',
             layoutFallbackHint: 'Aucun endroit sûr pour couper cette feuille n’a été trouvé ; elle a donc été conservée entière.',
@@ -253,9 +259,9 @@ export default {
                     blank: 'La page semble vide',
                     'color-chroma': 'Contenu couleur visible',
                     'text-with-pictures': 'Texte avec zones d’image',
-                    'continuous-tone': 'Contenu en tons continus',
+                    'continuous-tone': 'Photos ou dégradés continus',
                     'bimodal-text': 'Séparation nette du texte et du fond',
-                    'uncertain-tonal': 'Indices incertains ; conservation des tons',
+                    'uncertain-tonal': 'Type de page incertain ; nuances conservées',
                 },
                 layout: 'Disposition',
                 layoutValue: '{layout} · {confidence}',
@@ -263,7 +269,7 @@ export default {
                 splitAbstained: 'Le détecteur de séparation n’a pas tranché',
                 deskew: 'Redressement',
                 deskewManualValue: '{angle}° · manuel',
-                binarization: 'Binarisation',
+                binarization: 'Méthode noir et blanc',
                 contrastIllumination: 'Contraste / lumière',
                 contrastIlluminationValue: '{contrast} / {illumination}',
                 edgeStroke: 'Contours / trait',
@@ -301,7 +307,7 @@ export default {
             classification: {
                 single: 'Page simple',
                 spread: 'Double page',
-                offcut: 'Chute',
+                offcut: 'Bande de bord',
             },
             override: {
                 auto: 'Auto',
@@ -403,7 +409,7 @@ export default {
             },
         },
         rasterNotice:
-            'Le mode couleur préserve les couleurs du scan ; les niveaux de gris les convertissent en gris. Les pages sont rastérisées à la résolution source détectée (150–600 DPI).',
+            'Le mode couleur préserve les couleurs du scan ; les niveaux de gris les convertissent en gris. Les pages sont enregistrées sous forme d’images à la résolution source détectée (150–600 DPI).',
         lossNotice:
             'Le texte source et les annotations sont conservés sur les pages nettoyées. Une page dont la courbure est corrigée ou qui est autrement déformée ne garde que son image : un traitement qui déformerait une page annotée s’arrête donc. Désactivez la correction de la courbure de la page ou activez « Images d’origine » pour les conserver. Les formulaires, les pièces jointes et les dessins vectoriels ne sont pas repris.',
         imageOnly: 'Les pages sont reconstruites en images.',
@@ -531,7 +537,7 @@ export default {
             },
             subPageStage: {
                 decode: 'Décodage de la page',
-                background: 'Normalisation de l’arrière-plan',
+                background: 'Uniformisation de l’arrière-plan',
                 analyze: 'Analyse de la mise en page',
                 deskew: 'Redressement de la page',
                 render: 'Rendu de la page nettoyée',
@@ -554,8 +560,8 @@ export default {
                 other: '{count} doubles pages ont été divisées.',
             }),
             offcuts: plural({
-                one: '{count} chute a été supprimée.',
-                other: '{count} chutes ont été supprimées.',
+                one: '{count} bande de bord en trop a été supprimée.',
+                other: '{count} bandes de bord en trop ont été supprimées.',
             }),
             blank: plural({
                 one: '{count} page blanche a été ignorée.',
@@ -1221,7 +1227,7 @@ export default {
             },
         },
         preprocessing: {
-            label: 'Prétraitement',
+            label: 'Nettoyage de l’image',
             options: {
                 off: 'Désactivé',
                 clean: 'Nettoyer le scan',
@@ -1321,8 +1327,8 @@ export default {
             earlyPrintUnavailable:
                 'La page {page} ressemble à un imprimé ancien, mais les modèles d’imprimés anciens n’étaient pas disponibles : le s long (ſ), le æ et les ligatures peuvent être mal lus.',
             preprocessingGeometryChanged:
-                'Page {page} : le nettoyage du scan a modifié la géométrie de la page ; l’image originale a été utilisée.',
-            sourceDpiLimited: 'Page {page} : la résolution source a limité les DPI OCR effectifs.',
+                'Page {page} : le nettoyage du scan a modifié la taille de la page ; l’image originale a été utilisée.',
+            sourceDpiLimited: 'Page {page} : la faible résolution du scan a limité la finesse de la reconnaissance.',
             existingTextSkipped: 'Page {page} : le texte existant a été conservé.',
             noTextRecognized: 'Page {page} : aucun texte n’a été reconnu ; la page n’a pas été modifiée.',
         },
@@ -1334,7 +1340,7 @@ export default {
         progressStage: {
             modelPrep: 'Téléchargement des modèles de langue...',
             pdfPrep: 'Préparation du PDF...',
-            dpiInspection: 'Inspection du DPI source...',
+            dpiInspection: 'Vérification de la résolution du scan...',
             pageSizeProbing: 'Vérification des tailles de page...',
             merging: 'Fusion du PDF indexable...',
             indexing: 'Indexation du texte OCR...',
