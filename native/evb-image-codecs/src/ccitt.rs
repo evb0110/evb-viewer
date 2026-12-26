@@ -276,7 +276,7 @@ impl<S: G4ByteSource> G4BitReader<S> {
 
     #[inline(always)]
     fn consume(&mut self, n: u32) {
-        self.buf <<= n;
+        self.buf = if n == 64 { 0 } else { self.buf << n };
         self.bits = self.bits.wrapping_sub(n);
     }
 
@@ -870,9 +870,89 @@ pub fn fill_black_runs(row: &mut [u8], changes: &[u32], width: u32) {
     }
 }
 
+/// Decode a Group 4 stream using the same checked transition decoder as
+/// decode_g4_rows, without allocating the full image. Early permitted EOFB
+/// retains the existing trailing-white-row interpretation.
+pub fn decode_g4_rows_stream(
+    bytes: impl Iterator<Item = io::Result<u8>>,
+    width: u32,
+    height: u32,
+    mut on_row: impl FnMut(&mut [u8]) -> Result<()>,
+) -> Result<usize> {
+    if width == 0 || height == 0 {
+        return Err("Invalid Group 4 stream dimensions".into());
+    }
+    let mut row = vec![0u8; (width as usize).div_ceil(8)];
+    let decoded = decode_g4_rows_with(
+        IterSource::new(bytes),
+        width,
+        height as usize,
+        |_, changes| {
+            row.fill(0);
+            fill_black_runs_i32(&mut row, changes, width as usize);
+            on_row(&mut row)
+        },
+    )?;
+    for _ in decoded..height as usize {
+        row.fill(0);
+        on_row(&mut row)?;
+    }
+    Ok(decoded)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g4_bit_reader_consumes_a_full_word_without_retaining_bits() {
+        // IterSource fills its initial 64-bit reservoir in one refill.
+        let bytes = [0xff; 16];
+        let mut reader = G4BitReader::new(IterSource::new(bytes.into_iter().map(Ok))).unwrap();
+        assert_eq!(reader.bits, 64);
+        assert_eq!(reader.buf, u64::MAX);
+        reader.consume(64);
+        assert_eq!(reader.bits, 0);
+        assert_eq!(reader.buf, 0);
+        reader.ensure().unwrap();
+        assert_eq!(reader.bits, 32);
+        assert_eq!(reader.buf, 0xffff_ffff_0000_0000);
+    }
+
+    #[test]
+    fn repeated_transition_dense_g4_rows_decode_exactly() {
+        // Alternating narrow stripes give long valid runs of V(0) codes on
+        // identical subsequent scanlines, spanning bit-reader word boundaries.
+        for width in [257u32, 1024, 2330] {
+            let height = 80u32;
+            let stride = (width as usize).div_ceil(8);
+            let mut bitmap = vec![0u8; stride * height as usize];
+            for (y, row) in bitmap.chunks_exact_mut(stride).enumerate() {
+                for x in 0..width as usize {
+                    if (x / 2 + y / 40) % 2 != 0 {
+                        row[x / 8] |= 0x80 >> (x % 8);
+                    }
+                }
+            }
+            let mut encoder = crate::bilevel::G4RowEncoder::new(Vec::new(), width, height).unwrap();
+            for row in bitmap.chunks_exact(stride) {
+                encoder.write_row(row).unwrap();
+            }
+            let encoded = encoder.finish().unwrap();
+            let mut whole = vec![0u8; bitmap.len()];
+            decode_g4_rows_slice(&encoded, width, stride, &mut whole).unwrap();
+            assert_eq!(whole, bitmap, "slice width {width}");
+            let mut streamed = Vec::new();
+            let rows =
+                decode_g4_rows_stream(encoded.iter().copied().map(Ok), width, height, |row| {
+                    streamed.extend_from_slice(row);
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(rows, height as usize);
+            assert_eq!(streamed, bitmap, "stream width {width}");
+        }
+    }
 
     #[test]
     fn decode_g4_accepts_unterminated_zero_padded_strips_like_fax() {

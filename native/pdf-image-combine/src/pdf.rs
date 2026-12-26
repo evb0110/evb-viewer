@@ -1,6 +1,11 @@
+mod tiff_stream;
 use evb_native_support::{NativeError, NativeErrorCode};
 use jbig2_codec::Bilevel;
 use std::{fmt::Write as FmtWrite, io::Write as IoWrite};
+pub(crate) use tiff_stream::{
+    spill_tiff_bilevel_payload, StreamData, StreamedTiffPage, TiffAlpha, TiffColorSpace,
+    TiffStreamCodec,
+};
 
 use crate::{
     flate::{deflate_best_bytes, deflate_constant_up_filtered_rows, deflate_up_filtered_slices},
@@ -55,6 +60,12 @@ pub(crate) enum ImagePayload {
         data: Vec<u8>,
         decode_params: String,
     },
+    PngFlate {
+        data: Vec<u8>,
+        decode_params: String,
+        bits_per_component: u8,
+        density_ppm: Option<(u32, u32)>,
+    },
     Jpeg {
         data: Vec<u8>,
     },
@@ -74,11 +85,20 @@ pub(crate) struct ImagePage {
     pub(crate) payload: ImagePayload,
 }
 
+struct ImagePageInfo<'a> {
+    natural_size: PdfPageSize,
+    color_space: &'a str,
+    icc_profile: Option<&'a [u8]>,
+    pdf15: bool,
+    has_mask: bool,
+}
+
 #[cfg(not(target_family = "wasm"))]
 impl ImagePage {
     pub(crate) fn payload_bytes(&self) -> u64 {
         let stream_bytes = match &self.payload {
             ImagePayload::RawFlate { data, .. }
+            | ImagePayload::PngFlate { data, .. }
             | ImagePayload::Jpeg { data }
             | ImagePayload::Jpx { data } => data.capacity().max(data.len()) as u64,
             ImagePayload::Bilevel(stream) => stream.payload_bytes(),
@@ -281,9 +301,16 @@ const CATALOG_15_BODY: &[u8] = b"<< /Type /Catalog /Version /1.5 /Pages 2 0 R >>
 
 #[cfg(test)]
 pub(crate) fn build_pdf(pages: &[ImagePage]) -> Result<Vec<u8>> {
-    let pdf_15 = pages
-        .iter()
-        .any(|page| matches!(page.payload, ImagePayload::Jpx { .. }));
+    let pdf_15 = pages.iter().any(|page| {
+        matches!(
+            page.payload,
+            ImagePayload::Jpx { .. }
+                | ImagePayload::PngFlate {
+                    bits_per_component: 16,
+                    ..
+                }
+        )
+    });
     let mut writer = PdfWriter::new_with_version(Vec::new(), None, pdf_15)?;
     for page in pages {
         writer.add_page(page)?;
@@ -373,7 +400,7 @@ pub(crate) struct PdfWriter<W: IoWrite> {
     image_page_width_points: Option<f64>,
     header_written: bool,
     pdf_15_header: bool,
-    uses_jpx: bool,
+    requires_pdf15: bool,
 }
 
 impl<W: IoWrite> PdfWriter<W> {
@@ -396,7 +423,7 @@ impl<W: IoWrite> PdfWriter<W> {
             image_page_width_points,
             header_written: false,
             pdf_15_header: false,
-            uses_jpx: false,
+            requires_pdf15: false,
         })
     }
 
@@ -469,6 +496,47 @@ impl<W: IoWrite> PdfWriter<W> {
         placement: Option<&PdfImagePlacement>,
         rotation_degrees: u16,
     ) -> Result<()> {
+        let density_ppm = match &page.payload {
+            ImagePayload::PngFlate { density_ppm, .. } => *density_ppm,
+            _ => None,
+        };
+        self.add_image_page_with(
+            ImagePageInfo {
+                natural_size: PdfPageSize {
+                    width_points: png_axis_points(page.width, page.dpi_x, density_ppm.map(|d| d.0)),
+                    height_points: png_axis_points(
+                        page.height,
+                        page.dpi_y,
+                        density_ppm.map(|d| d.1),
+                    ),
+                },
+                color_space: page.color_space,
+                icc_profile: page.icc_profile.as_deref(),
+                pdf15: matches!(
+                    page.payload,
+                    ImagePayload::Jpx { .. }
+                        | ImagePayload::PngFlate {
+                            bits_per_component: 16,
+                            ..
+                        }
+                ),
+                has_mask: false,
+            },
+            page_size,
+            placement,
+            rotation_degrees,
+            |writer, image, icc, _| writer.push_image_object(image, page, icc),
+        )
+    }
+
+    fn add_image_page_with(
+        &mut self,
+        info: ImagePageInfo<'_>,
+        page_size: Option<&PdfPageSize>,
+        placement: Option<&PdfImagePlacement>,
+        rotation_degrees: u16,
+        write_image: impl FnOnce(&mut Self, usize, Option<usize>, Option<usize>) -> Result<()>,
+    ) -> Result<()> {
         let (rotation_degrees, mirror_horizontal) = resolve_image_transform(rotation_degrees)?;
         if let Some(size) = page_size {
             validate_page_size(size)?;
@@ -483,29 +551,30 @@ impl<W: IoWrite> PdfWriter<W> {
             let page_size = page_size.ok_or("Image placement requires an explicit page size")?;
             validate_image_placement(placement, page_size)?;
         }
-        let icc_components = if let Some(profile) = page.icc_profile.as_deref() {
-            Some(validate_icc_profile_for_color_space(
-                profile,
-                page.color_space,
-            )?)
-        } else {
-            None
-        };
-        self.ensure_header_written(matches!(page.payload, ImagePayload::Jpx { .. }))?;
+        let icc_components = info
+            .icc_profile
+            .map(|profile| validate_icc_profile_for_color_space(profile, info.color_space))
+            .transpose()?;
+        self.ensure_header_written(info.pdf15)?;
+        self.requires_pdf15 |= info.pdf15;
         let page_object = self.next_object;
         let image_object = page_object + 1;
         let content_object = page_object + 2;
-        let icc_object = page.icc_profile.as_ref().map(|_| page_object + 3);
-        self.next_object += if icc_object.is_some() { 4 } else { 3 };
+        let icc_object = info.icc_profile.map(|_| page_object + 3);
+        let mask_object = info
+            .has_mask
+            .then_some(page_object + 3 + usize::from(icc_object.is_some()));
+        self.next_object +=
+            3 + usize::from(icc_object.is_some()) + usize::from(mask_object.is_some());
         self.page_objects.push(page_object);
 
         let image_name = format!("Im{}", self.page_objects.len());
         let mut page_width = page_size
             .map(|size| size.width_points)
-            .unwrap_or_else(|| points(page.width, page.dpi_x));
+            .unwrap_or(info.natural_size.width_points);
         let mut page_height = page_size
             .map(|size| size.height_points)
-            .unwrap_or_else(|| points(page.height, page.dpi_y));
+            .unwrap_or(info.natural_size.height_points);
         if let Some(target_width) = self.image_page_width_points {
             if rotation_degrees == 90 || rotation_degrees == 270 {
                 let scale = target_width / page_height;
@@ -527,14 +596,14 @@ impl<W: IoWrite> PdfWriter<W> {
             page_width, page_height, rotation, image_name, image_object, content_object
         );
         self.push_object(page_object, page_body.as_bytes())?;
-        self.push_image_object(image_object, page, icc_object)?;
+        write_image(self, image_object, icc_object, mask_object)?;
         if let (Some(object_number), Some(profile), Some(components)) =
-            (icc_object, page.icc_profile.as_ref(), icc_components)
+            (icc_object, info.icc_profile, icc_components)
         {
             let dict = format!(
                 "<< /N {} /Alternate /{} /Length {} >>",
                 components,
-                page.color_space,
+                info.color_space,
                 profile.len()
             );
             self.push_stream_object(object_number, dict.as_bytes(), profile)?;
@@ -791,7 +860,7 @@ impl<W: IoWrite> PdfWriter<W> {
     }
 
     pub(crate) fn finish_with_bytes_written(mut self) -> Result<(W, u64)> {
-        self.ensure_header_written(self.uses_jpx)?;
+        self.ensure_header_written(self.requires_pdf15)?;
         let mut kids = String::new();
         for page_object in &self.page_objects {
             let _ = write!(kids, "{page_object} 0 R ");
@@ -829,8 +898,8 @@ impl<W: IoWrite> PdfWriter<W> {
             }
             None => (None, after_pages),
         };
-        let classic_catalog_spec =
-            (self.uses_jpx && !self.pdf_15_header).then_some((object_count + 1, CATALOG_15_BODY));
+        let classic_catalog_spec = (self.requires_pdf15 && !self.pdf_15_header)
+            .then_some((object_count + 1, CATALOG_15_BODY));
         let (classic_catalog_offset, classic_xref_offset) = match classic_catalog_spec {
             Some((object_number, catalog_body)) => {
                 let offset = after_info;
@@ -1026,6 +1095,17 @@ impl<W: IoWrite> PdfWriter<W> {
             } => ColorImagePayloadRef::RawFlate {
                 data,
                 decode_params,
+                bits_per_component: 8,
+            },
+            ImagePayload::PngFlate {
+                data,
+                decode_params,
+                bits_per_component,
+                ..
+            } => ColorImagePayloadRef::RawFlate {
+                data,
+                decode_params,
+                bits_per_component: *bits_per_component,
             },
             ImagePayload::Jpeg { data } => ColorImagePayloadRef::Jpeg { data },
             ImagePayload::Jpx { data } => ColorImagePayloadRef::Jpx { data },
@@ -1072,7 +1152,7 @@ impl<W: IoWrite> PdfWriter<W> {
             ),
             LayeredImagePayload::Jpeg { data } => ("/DCTDecode", String::new(), data),
             LayeredImagePayload::Jpx { data } => {
-                self.uses_jpx = true;
+                self.requires_pdf15 = true;
                 ("/JPXDecode", String::new(), data)
             }
         };
@@ -1105,12 +1185,14 @@ impl<W: IoWrite> PdfWriter<W> {
             ColorImagePayloadRef::RawFlate {
                 data,
                 decode_params,
+                bits_per_component,
             } => {
                 let dict = format!(
-                    "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace {} /BitsPerComponent 8 /Filter /FlateDecode /DecodeParms {} /Length {} >>",
+                    "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace {} /BitsPerComponent {} /Filter /FlateDecode /DecodeParms {} /Length {} >>",
                     width,
                     height,
                     color_space_value,
+                    bits_per_component,
                     decode_params,
                     data.len()
                 );
@@ -1127,7 +1209,7 @@ impl<W: IoWrite> PdfWriter<W> {
                 self.push_stream_object(object_number, dict.as_bytes(), data)
             }
             ColorImagePayloadRef::Jpx { data } => {
-                self.uses_jpx = true;
+                self.requires_pdf15 = true;
                 let dict = format!(
                     "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace {} /BitsPerComponent 8 /Filter /JPXDecode /Length {} >>",
                     width,
@@ -1339,6 +1421,7 @@ fn validate_icc_profile_for_color_space(profile: &[u8], color_space: &str) -> Re
     let components = match color_space {
         "DeviceGray" => 1u8,
         "DeviceRGB" => 3u8,
+        "DeviceCMYK" => 4u8,
         other => {
             return Err(
                 format!("Unsupported PDF image color space for ICC profile: {other}").into(),
@@ -1366,6 +1449,7 @@ fn validate_icc_profile_for_color_space(profile: &[u8], color_space: &str) -> Re
     match profile.get(16..20) {
         Some(b"GRAY") if components == 1 => Ok(1),
         Some(b"RGB ") if components == 3 => Ok(3),
+        Some(b"CMYK") if components == 4 => Ok(4),
         Some(b"GRAY") => Err(
             "ICC profile declares GRAY (1 component) but PDF image color space is DeviceRGB (3 components)"
                 .into(),
@@ -1409,6 +1493,19 @@ impl<W: IoWrite> IoWrite for PdfWriter<W> {
     fn flush(&mut self) -> std::io::Result<()> {
         self.inner.flush()
     }
+}
+
+/// pHYs quantizes to integer pixels per meter. A canonical encoding of a
+/// whole DPI still represents that integer DPI within the quantization error.
+pub(crate) fn png_axis_is_integer_dpi(dpi: u32, ppm: u32) -> bool {
+    (f64::from(dpi) / 0.0254).round() == f64::from(ppm)
+}
+
+fn png_axis_points(pixels: u32, rounded_dpi: u32, ppm: Option<u32>) -> f64 {
+    if let Some(ppm) = ppm.filter(|&ppm| !png_axis_is_integer_dpi(rounded_dpi, ppm)) {
+        return f64::from(pixels) * 72.0 / (f64::from(ppm) * 0.0254);
+    }
+    points(pixels, rounded_dpi)
 }
 
 fn points(pixels: u32, dpi: u32) -> f64 {
@@ -1548,6 +1645,10 @@ impl BilevelPayload {
 /// outweigh a few bytes of bitmap data.
 const JBIG2_SKIP_FALLBACK_MIN_RAW_BYTES: usize = 4096;
 
+fn jbig2_compression_is_sufficient(raw_bytes: usize, encoded_bytes: usize) -> bool {
+    raw_bytes >= JBIG2_SKIP_FALLBACK_MIN_RAW_BYTES && encoded_bytes.saturating_mul(4) <= raw_bytes
+}
+
 fn should_verify_jbig2() -> bool {
     if cfg!(any(test, debug_assertions)) {
         return true;
@@ -1582,9 +1683,7 @@ fn encode_mask_payload(mask: &PbmP4Image) -> Result<BilevelPayload> {
     };
 
     if let Ok(mut data) = jbig2 {
-        if mask.bitmap.len() >= JBIG2_SKIP_FALLBACK_MIN_RAW_BYTES
-            && data.len().saturating_mul(4) <= mask.bitmap.len()
-        {
+        if jbig2_compression_is_sufficient(mask.bitmap.len(), data.len()) {
             data.shrink_to_fit();
             return Ok(BilevelPayload::Jbig2(data));
         }
@@ -1726,6 +1825,7 @@ enum ColorImagePayloadRef<'a> {
     RawFlate {
         data: &'a [u8],
         decode_params: &'a str,
+        bits_per_component: u8,
     },
     Jpeg {
         data: &'a [u8],
@@ -1744,6 +1844,7 @@ impl<'a> From<&'a LayeredImagePayload> for ColorImagePayloadRef<'a> {
             } => Self::RawFlate {
                 data,
                 decode_params,
+                bits_per_component: 8,
             },
             LayeredImagePayload::Jpeg { data } => Self::Jpeg { data },
             LayeredImagePayload::Jpx { data } => Self::Jpx { data },
@@ -4637,3 +4738,7 @@ if (budgetExceededError) {
         assert!(sink.is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "pdf/streamed_tiff_tests.rs"]
+mod streamed_tiff_tests;

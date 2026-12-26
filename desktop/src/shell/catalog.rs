@@ -58,6 +58,7 @@ pub(crate) enum NoticeText {
     FileName(&'static str, String),
     /// A page operation that failed, with the word that the document is as it was.
     Unchanged(&'static str),
+    UnchangedInput(&'static str, String, Option<u32>),
     /// A Save that failed, with the word that the reader's edits are still open.
     EditsOpen(&'static str),
     Picture {
@@ -80,6 +81,7 @@ impl NoticeText {
             | Self::Path(key, _)
             | Self::FileName(key, _)
             | Self::Unchanged(key)
+            | Self::UnchangedInput(key, ..)
             | Self::EditsOpen(key)
             | Self::Picture { key, .. } => key,
         }
@@ -107,6 +109,11 @@ impl NoticeText {
                 "{}. {}",
                 strings.text(key).trim_end_matches('.'),
                 strings.text("errors.pageOps.unchanged")
+            ),
+            Self::UnchangedInput(key, name, page) => format!(
+                "{} {}",
+                strings.file_page(name, *page),
+                Self::Unchanged(key).render(strings)
             ),
             Self::EditsOpen(key) => {
                 format!(
@@ -296,6 +303,18 @@ impl Strings {
                 min_group_digits: 4,
                 percent_suffix: "%",
             })
+    }
+
+    /// A file name stays separate from the page number even in right-to-left text.
+    pub(crate) fn file_page(&self, file: &str, page: Option<u32>) -> String {
+        let mut label = format!("\u{2068}{}\u{2069}", crate::bounded_json::shown(file));
+        if let Some(page) = page {
+            let number = self
+                .text("searchResults.page")
+                .replace("{page}", &self.format_uint(u64::from(page)));
+            label.push_str(&format!(" ({number})"));
+        }
+        label
     }
 
     /// The locale's decimal separator (`.` in English, `,` in German/Russian/etc.).

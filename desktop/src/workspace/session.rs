@@ -1540,10 +1540,7 @@ fn follow_image(
                     ));
                     log(json!({"event": "open-failed", "error": error.code}), cx);
                     let key = crate::application::open_error_key(&error.code, Some(&path));
-                    let reason = format!("[{}] {}", error.code, error.message);
-                    with_front_window(cx, move |cx| {
-                        show_error_with_reason(key, Some(path), Some(reason), target, cx)
-                    });
+                    show_error_with_reason(key, Some(path), Some(error), target, cx);
                 }
             }
         });
@@ -1633,7 +1630,7 @@ pub(crate) fn show_error_in(
 pub(crate) fn show_error_with_reason(
     key: &'static str,
     path: Option<PathBuf>,
-    reason: Option<String>,
+    reason: Option<Error>,
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
 ) {

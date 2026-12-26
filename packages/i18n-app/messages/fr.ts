@@ -2923,7 +2923,7 @@ export default {
             noteDraftRetained: 'Votre brouillon de note est conservé. {reason}',
         },
         djvu: {
-            open: 'Échec de la conversion DjVu',
+            open: 'Impossible d’ouvrir le document DjVu',
             convert: 'Échec de la conversion',
         },
         workspace: {
@@ -3063,6 +3063,10 @@ export default {
         renderingTiff: 'Rendu des pages TIFF…',
         combiningTiff: 'Assemblage des pages TIFF…',
         loweredDpi: 'Pages à résolution réduite : {count} (la plus haute demandée : {requested} DPI, la plus basse utilisée : {used} DPI)',
+        eightBitPages: plural({
+            one: '{count} page a été enregistrée avec seulement 8 bits par couleur : {pages}.',
+            other: '{count} pages ont été enregistrées avec seulement 8 bits par couleur : {pages}.',
+        }),
         tiffSplit: 'Réparti en {count} fichiers, car un fichier TIFF classique est limité à 4 Gio',
         statusDocx: 'Export du DOCX...',
         savingBeforeExport: 'Enregistrement avant l’export…',

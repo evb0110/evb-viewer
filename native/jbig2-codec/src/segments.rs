@@ -55,11 +55,24 @@ pub(crate) fn encode(
     Ok(output)
 }
 
-pub(crate) fn decode(
+enum GenericData<'a> {
+    Mmr(&'a [u8]),
+    Arithmetic(&'a [u8], bool),
+}
+
+struct GenericPage<'a> {
+    width: u32,
+    height: u32,
+    stride: usize,
+    data: GenericData<'a>,
+}
+
+/// Shared envelope validation before either a metadata proof or actual decode.
+fn inspect(
     data: &[u8],
     limits: DecodeLimits,
     require_canonical_arithmetic: bool,
-) -> Result<OwnedBilevel, Jbig2Error> {
+) -> Result<GenericPage<'_>, Jbig2Error> {
     let (page_header, page_data, remaining) = read_segment(data)?;
     if (require_canonical_arithmetic && page_header.number != 0)
         || page_header.segment_type != PAGE_INFORMATION
@@ -127,12 +140,12 @@ pub(crate) fn decode(
     }
     let generic_flags = region_data[17];
     if generic_flags & 1 != 0 {
-        return generic::decode_mmr(
-            region_width,
-            region_height,
+        return Ok(GenericPage {
+            width: region_width,
+            height: region_height,
             stride,
-            &region_data[GENERIC_REGION_BASE_HEADER_LENGTH..],
-        );
+            data: GenericData::Mmr(&region_data[GENERIC_REGION_BASE_HEADER_LENGTH..]),
+        });
     }
     const TEMPLATE_MASK: u8 = 0x06;
     const TYPICAL_PREDICTION: u8 = 0x08;
@@ -150,14 +163,39 @@ pub(crate) fn decode(
         ));
     }
 
-    generic::decode(
-        region_width,
-        region_height,
+    Ok(GenericPage {
+        width: region_width,
+        height: region_height,
         stride,
-        &region_data[GENERIC_REGION_HEADER_LENGTH..],
-        generic_flags & TYPICAL_PREDICTION != 0,
-        require_canonical_arithmetic,
-    )
+        data: GenericData::Arithmetic(
+            &region_data[GENERIC_REGION_HEADER_LENGTH..],
+            generic_flags & TYPICAL_PREDICTION != 0,
+        ),
+    })
+}
+
+pub(crate) fn inspect_source(data: &[u8], limits: DecodeLimits) -> Result<(u32, u32), Jbig2Error> {
+    let page = inspect(data, limits, false)?;
+    Ok((page.width, page.height))
+}
+
+pub(crate) fn decode(
+    data: &[u8],
+    limits: DecodeLimits,
+    require_canonical_arithmetic: bool,
+) -> Result<OwnedBilevel, Jbig2Error> {
+    let page = inspect(data, limits, require_canonical_arithmetic)?;
+    match page.data {
+        GenericData::Mmr(bytes) => generic::decode_mmr(page.width, page.height, page.stride, bytes),
+        GenericData::Arithmetic(bytes, typical) => generic::decode(
+            page.width,
+            page.height,
+            page.stride,
+            bytes,
+            typical,
+            require_canonical_arithmetic,
+        ),
+    }
 }
 
 pub(crate) fn verify_encoded(

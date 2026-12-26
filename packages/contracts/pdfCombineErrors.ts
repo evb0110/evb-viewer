@@ -1,3 +1,5 @@
+import * as v from 'valibot';
+
 const _PDF_COMBINE_CAPABILITY_ERROR_CODES = ['native-unavailable', 'native-failure'] as const;
 
 export type TPdfCombineCapabilityErrorCode = (typeof _PDF_COMBINE_CAPABILITY_ERROR_CODES)[number];
@@ -26,4 +28,27 @@ export class PdfCombineCapabilityError extends Error {
 
 export function isPdfCombineCapabilityError(error: unknown): error is PdfCombineCapabilityError {
     return error instanceof PdfCombineCapabilityError;
+}
+
+const COMBINE_INPUT_FAILURE_SCHEMA = v.object({
+    input: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
+    name: v.pipe(v.string(), v.minLength(1)),
+    page: v.nullable(v.pipe(v.number(), v.safeInteger(), v.minValue(1))),
+    detail: v.string(),
+});
+
+const COMBINE_INPUT_FAILURE_PREFIX = 'EVB_COMBINE_INPUT\n';
+
+/** The input and page a combine stopped at, carried by the native error message. */
+export type ICombineInputFailure = v.InferOutput<typeof COMBINE_INPUT_FAILURE_SCHEMA>;
+
+export function parseCombineInputFailure(message: string): ICombineInputFailure | null {
+    if (!message.startsWith(COMBINE_INPUT_FAILURE_PREFIX)) {
+        return null;
+    }
+    const parsed = v.safeParse(
+        v.pipe(v.string(), v.parseJson(), COMBINE_INPUT_FAILURE_SCHEMA),
+        message.slice(COMBINE_INPUT_FAILURE_PREFIX.length),
+    );
+    return parsed.success ? parsed.output : null;
 }

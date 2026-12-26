@@ -700,6 +700,8 @@ impl PageTicket {
                 told(Progress::new(sources.len()));
                 let made = super::combine::one_pdf_reporting(sources, stop, &mut told);
                 let made = made.map_err(|error| match error {
+                    // Conversion has already classified the failing source and frame.
+                    Some(error) if super::combine::input_failure(&error).is_some() => error,
                     Some(error) => preserve_page_error(&op, error),
                     None => Error::new("cancelled", "Cancelled"),
                 })?;
