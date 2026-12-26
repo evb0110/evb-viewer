@@ -246,6 +246,21 @@ fn bad_search_input_returns_the_catalogue_key_before_indexing() {
     }
 }
 
+#[test]
+fn non_ignored_subscribe_without_stand_in_does_not_spawn_worker() {
+    if std::env::args().any(|arg| arg == "--ignored" || arg == "--include-ignored") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let grant = super::Grant::acquire(path).unwrap();
+    let mut pool = super::Pool::default();
+    let source = super::Source::Pdf { grant, pages: 1 };
+    assert!(pool.subscribe(source, "rev-1").is_err());
+    assert!(!pool.has_worker());
+}
+
 #[derive(Deserialize)]
 struct Golden {
     pages: Vec<GoldenPage>,
@@ -1247,7 +1262,9 @@ fn a_replaced_pdf_fails_before_the_first_extraction() {
         .set_modified(modified)
         .unwrap();
     assert_eq!(engine::file_revision(&path).unwrap(), revision);
-    let (search, events) = Search::start(Source::Pdf { grant, pages: 1 }, &revision).unwrap();
+    let (search, events) = Pool::default()
+        .connect(Source::Pdf { grant, pages: 1 }, &revision, PathBuf::new())
+        .unwrap();
     search.query(Request {
         generation: 1,
         query: Query {
