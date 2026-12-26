@@ -777,8 +777,11 @@ fn save_as_preserves_a_new_version_displaced_after_the_last_check() {
 /// Its bytes are kept beside the file as "(original)" and the result names that file.
 #[test]
 fn a20_bytes_written_during_the_replacement_are_kept_as_original() {
-    for exchange in [true, false] {
+    for (exchange, has_ids) in [(true, true), (false, true), (true, false), (false, false)] {
         let fixture = Fixture::new("a20-race");
+        if !has_ids {
+            hooks::no_file_ids();
+        }
         let book = fixture.file("Book.pdf", ORIGINAL);
         let mut doc = fixture.open_from(&book);
         append(&mut doc, EDIT_A);
@@ -804,6 +807,71 @@ fn a20_bytes_written_during_the_replacement_are_kept_as_original() {
         assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
         assert_eq!(fixture.beside(), ["Book (original).pdf", "Book.pdf"]);
     }
+}
+
+/// A volume without file ids gives nothing to compare two names by. A Save, a Save As over a file and a Save
+/// after a move that was cut between its link and its removal leave nothing beside the files there either.
+#[test]
+fn a_volume_without_file_ids_gets_no_extra_copy() {
+    for (exchange, has_ids) in [(true, true), (false, true), (true, false), (false, false)] {
+        let fixture = Fixture::new("no-ids");
+        if !has_ids {
+            hooks::no_file_ids();
+        }
+        if !exchange {
+            hooks::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
+        }
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let copy = fixture.file("Copy.pdf", EXTERNAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        assert_saved(&save(&mut doc));
+        assert_eq!(fixture.beside(), ["Book.pdf", "Copy.pdf"]);
+        append(&mut doc, EDIT_B);
+        if fs::hard_link(&book, publication::displaced_path(&book)).is_ok() {
+            assert_saved(&save(&mut doc));
+            assert_eq!(fixture.beside(), ["Book.pdf", "Copy.pdf"]);
+        }
+        assert_saved(&save_as(&mut doc, &copy).unwrap());
+        assert_eq!(fixture.beside(), ["Book.pdf", "Copy.pdf"]);
+        let whole = concat(&[ORIGINAL, EDIT_A, EDIT_B]);
+        assert_eq!(fs::read(&copy).unwrap(), whole);
+        // A version that an earlier Save left aside is not the file at the name.
+        let left = publication::displaced_path(&copy);
+        fs::write(&left, EXTERNAL).unwrap();
+        append(&mut doc, EDIT_A);
+        assert_saved(&save(&mut doc));
+        hooks::clear();
+        let kept = fixture.files.join("Copy (original).pdf");
+        assert_eq!(fs::read(&kept).unwrap(), EXTERNAL);
+        assert_eq!(
+            fixture.beside(),
+            ["Book.pdf", "Copy (original).pdf", "Copy.pdf"]
+        );
+    }
+}
+
+/// A journal whose destination became a file of another program, on a volume without file ids: the backup is
+/// the only copy of the replaced version.
+#[test]
+fn a_replacement_journal_keeps_its_backup_while_nothing_proves_the_destination() {
+    let fixture = Fixture::new("journal-no-ids");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let backup = fixture.file("Book.pdf.bak-0123456789abcdef", ORIGINAL);
+    let source = fixture.file("source", EDIT_A);
+    let snapshot = |path: &Path| replace::snapshot_json(&replace::capture(path).unwrap());
+    let journal = json!({
+        "version": 1, "sourcePath": source, "destinationPath": book, "backupPath": backup,
+        "destinationSnapshot": snapshot(&backup), "sourceSnapshot": snapshot(&source),
+    });
+    fs::write(replace::journal_path(&book), journal.to_string()).unwrap();
+    fs::write(&book, EXTERNAL).unwrap();
+    hooks::no_file_ids();
+    let recovered = replace::recover(&book);
+    hooks::clear();
+    assert!(recovered.is_err());
+    assert_eq!(fs::read(&backup).unwrap(), ORIGINAL);
+    assert_eq!(fs::read(&book).unwrap(), EXTERNAL);
 }
 
 /// A21: Save As to the protected signed original, by any spelling, is refused before any effect; a plain

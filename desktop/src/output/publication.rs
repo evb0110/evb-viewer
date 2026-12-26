@@ -105,7 +105,8 @@ impl Destination {
         let path = fsio::resolve_destination(path)?;
         check_target(&path, store)?;
         if inputs.iter().any(|input| {
-            lease::lookup_key(input) == lease::lookup_key(&path) || fsio::same_file(input, &path)
+            lease::lookup_key(input) == lease::lookup_key(&path)
+                || fsio::may_be_same_file(input, &path)
         }) {
             return Err(fsio::invalid("The output cannot replace its source"));
         }
@@ -516,7 +517,7 @@ impl Entry {
             } else {
                 self.owns(&stat)
             };
-            if is_staged || fsio::same_file(&self.temp, &self.backup) {
+            if is_staged || fsio::is_proved_same_file(&self.temp, &self.backup)? {
                 fs::remove_file(&self.temp)?;
             } else if self.staged.is_none() {
                 // Nothing was replaced yet. The file is not proven to be the export's, so it stays.
@@ -564,7 +565,7 @@ impl Entry {
 }
 
 fn restore(path: &Path, target: &Path, exported: bool, kept: &mut Vec<Kept>) -> io::Result<()> {
-    if fsio::same_file(path, target) {
+    if fsio::is_proved_same_file(path, target).unwrap_or(false) {
         fs::remove_file(path)?;
     } else if let Err(error) = fsio::move_to_missing(path, target, false) {
         if error.kind() != io::ErrorKind::AlreadyExists {

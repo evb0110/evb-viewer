@@ -2372,7 +2372,7 @@ fn a_file_in_one_folder_under_two_paths_gets_a_copy_of_its_own() {
     assert!(left.is_empty());
     for (old, new) in pairs {
         let (old, new) = (boards.join(old), boards.join(new));
-        assert!(!fsio::same_file(&old, &new));
+        assert!(!fsio::may_be_same_file(&old, &new));
         assert_eq!(fs::read(old).unwrap(), fs::read(new).unwrap());
     }
 }

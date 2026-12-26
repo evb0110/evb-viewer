@@ -362,7 +362,8 @@ pub fn recover(destination: &Path) -> io::Result<bool> {
                 }
                 assert_matches(&journal.backup, &journal.destination, content_only)?;
             }
-            let linked = require_backup && fsio::same_file(destination, &journal.backup);
+            let linked = require_backup
+                && fsio::is_proved_same_file(destination, &journal.backup).unwrap_or(false);
             if !linked {
                 let relaxed = Match {
                     allow_backup_metadata_change: true,

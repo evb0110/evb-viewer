@@ -267,34 +267,37 @@ fn own(target: &Path) -> io::Result<()> {
     owned
 }
 
-/// Whether both names are entries of one file, by the ids the volume tells. A link is not the file it leads to.
-/// An error while either cannot be read.
+/// Whether both names hold one file, so that one of them can go: by its id, or by the bytes where the volume
+/// gives no ids. A link is not the file it leads to. An error while either cannot be read.
 pub fn is_proved_same_file(left: &Path, right: &Path) -> io::Result<bool> {
-    for path in [left, right] {
+    let read = |path| -> io::Result<_> {
         match entry(path) {
-            Ok(found) if found.is_file() => {}
-            Ok(_) => return Ok(false),
-            Err(error) if is_missing(&error) => return Ok(false),
-            Err(error) => return Err(error),
+            Ok(found) if found.is_file() => super::witness::path_stat(path),
+            Ok(_) => Ok(None),
+            Err(error) if is_missing(&error) => Ok(None),
+            Err(error) => Err(error),
         }
-    }
-    let id = |path| -> io::Result<_> {
-        let fact = super::witness::path_fact(path)?;
-        Ok(fact.as_deref().and_then(super::witness::file_id))
     };
-    let left = id(left)?;
-    Ok(left.is_some() && left == id(right)?)
+    let (Some(one), Some(two)) = (read(left)?, read(right)?) else {
+        return Ok(false);
+    };
+    if one.told_ino() != 0 || two.told_ino() != 0 {
+        return Ok((one.dev, one.told_ino()) == (two.dev, two.told_ino()));
+    }
+    let same = super::witness::read_unchanged(left, |file, length| {
+        Ok(length == two.size && super::witness::same_as_file(right, file, length)?)
+    });
+    Ok(same? == Some(true))
 }
 
-/// Whether two paths name one file (`isSameFile`), as a hard link or a move a crash cut short leaves them.
-pub fn same_file(left: &Path, right: &Path) -> bool {
-    match (
-        super::witness::path_stat(left),
-        super::witness::path_stat(right),
-    ) {
-        (Ok(Some(left)), Ok(Some(right))) => left.dev == right.dev && left.ino == right.ino,
-        _ => false,
-    }
+/// Whether two paths can name one file (`isSameFile`), a link followed. On a volume without file ids any two
+/// files can. Good for a refusal, never for a removal: that asks `is_proved_same_file`.
+pub fn may_be_same_file(left: &Path, right: &Path) -> bool {
+    let id = |path| {
+        let stat = super::witness::path_stat(path).ok()??;
+        Some((stat.dev, stat.told_ino()))
+    };
+    id(left).is_some_and(|left| id(right) == Some(left))
 }
 
 /// `path` for a Windows call, NUL-terminated and free of the old length limit.

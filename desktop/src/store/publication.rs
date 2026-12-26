@@ -418,7 +418,7 @@ fn settle_displaced(
                 return Ok(None);
             }
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
-            Err(_) if fsio::same_file(destination, &displaced) => {
+            Err(_) if fsio::is_proved_same_file(destination, &displaced).unwrap_or(false) => {
                 fsio::remove(&displaced)?;
                 fsio::sync_parent(destination);
                 return Ok(None);
@@ -427,7 +427,8 @@ fn settle_displaced(
             Err(_) => return keep_original_beside(&displaced, destination).map(Some),
         }
     }
-    if fsio::same_file(destination, &displaced) {
+    // In doubt it is another file: its bytes decide below, or it is kept.
+    if fsio::is_proved_same_file(destination, &displaced).unwrap_or(false) {
         fsio::remove(&displaced)?;
         fsio::sync_parent(destination);
         return Ok(None);
@@ -540,7 +541,10 @@ pub fn settle(
                     Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
                         return Err(error);
                     }
-                    Err(_) if fsio::same_file(&displaced_path(destination), temp) => {
+                    Err(_)
+                        if fsio::is_proved_same_file(&displaced_path(destination), temp)
+                            .unwrap_or(false) =>
+                    {
                         fsio::remove(temp)?;
                     }
                     Err(_) => {

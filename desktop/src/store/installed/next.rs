@@ -591,7 +591,7 @@ pub(super) fn run_in(
         .filter(|receipt| !receipt.placed)
         .collect();
     let absent = || -> io::Result<Option<Notice>> {
-        let linked = next.is_dir() && !fsio::same_file(next, profile);
+        let linked = next.is_dir() && !fsio::may_be_same_file(next, profile);
         Ok(untold(next, profile)?.or_else(|| linked.then(|| Notice::Linked(next.to_owned()))))
     };
     if pending.is_empty() && !is_folder(next)? {
@@ -701,7 +701,7 @@ fn shared(next: &Path, profile: &Path, namespace: &Path) -> io::Result<Option<Pa
         }
     }
     let [theirs, ours] = boards;
-    Ok(fsio::same_file(&theirs, &ours).then_some(ours))
+    Ok(fsio::may_be_same_file(&theirs, &ours).then_some(ours))
 }
 
 /// `dir`, or the link at its top, that leads into `other`.
@@ -1609,7 +1609,7 @@ fn fits(from: &Path, to: &Path, names: &Names) -> io::Result<bool> {
         Err(error) => Err(error),
         Ok(meta) if !meta.is_file() => Ok(false),
         // Two names of one file are not two copies.
-        Ok(_) if fsio::same_file(from, to) => Ok(false),
+        Ok(_) if fsio::may_be_same_file(from, to) => Ok(false),
         Ok(_) if is_journal(from) => {
             let journal = fs::read(from)?;
             Ok(replace::is_same_journal(

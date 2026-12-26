@@ -385,36 +385,59 @@ fn a_change_after_chooser_acceptance_or_an_alias_of_the_source_is_never_overwrit
 
 #[test]
 fn external_writer_gets_the_name_and_original_gets_a_visible_copy() {
+    for has_ids in [true, false] {
+        let b = Batch::new();
+        if !has_ids {
+            testing::no_file_ids();
+        }
+        let (journal, files) = b.prepare();
+        fail_second();
+        let target = files[0].target.clone();
+        testing::on("export-installed", move || {
+            let replacement = target.with_extension("other");
+            fs::write(&replacement, b"third party")?;
+            fs::rename(replacement, &target)
+        });
+        let result = promote(
+            &files,
+            journal.path(),
+            CancelUntil::CommitRecord,
+            &|| Ok(()),
+        );
+        let Err(Failure::Kept(error, kept)) = finish(&files, journal.path(), result) else {
+            panic!("expected kept original")
+        };
+        assert_eq!(error.to_string(), "second promotion");
+        assert_eq!(
+            kept,
+            [Kept {
+                target: b.path("one.png"),
+                copy: b.path("one (original).png"),
+                exported: false,
+            }]
+        );
+        assert_eq!(fs::read(&kept[0].copy).unwrap(), b"old one.png");
+        assert_eq!(fs::read(b.path("one.png")).unwrap(), b"third party");
+        assert_eq!(fs::read(b.path("two.png")).unwrap(), b"old two.png");
+    }
+}
+
+#[test]
+fn an_export_on_a_volume_without_file_ids_leaves_only_its_files() {
     let b = Batch::new();
+    testing::no_file_ids();
     let (journal, files) = b.prepare();
-    fail_second();
-    let target = files[0].target.clone();
-    testing::on("export-installed", move || {
-        let replacement = target.with_extension("other");
-        fs::write(&replacement, b"third party")?;
-        fs::rename(replacement, &target)
-    });
     let result = promote(
         &files,
         journal.path(),
         CancelUntil::CommitRecord,
         &|| Ok(()),
     );
-    let Err(Failure::Kept(error, kept)) = finish(&files, journal.path(), result) else {
-        panic!("expected kept original")
-    };
-    assert_eq!(error.to_string(), "second promotion");
-    assert_eq!(
-        kept,
-        [Kept {
-            target: b.path("one.png"),
-            copy: b.path("one (original).png"),
-            exported: false,
-        }]
-    );
-    assert_eq!(fs::read(&kept[0].copy).unwrap(), b"old one.png");
-    assert_eq!(fs::read(b.path("one.png")).unwrap(), b"third party");
-    assert_eq!(fs::read(b.path("two.png")).unwrap(), b"old two.png");
+    assert!(finish(&files, journal.path(), result).is_ok());
+    let mut names = fsio::list(b.dir.path()).unwrap();
+    names.sort();
+    assert_eq!(names, ["one.png", "spool", "store", "two.png"]);
+    assert_eq!(fs::read(b.path("one.png")).unwrap(), b"first");
 }
 
 #[test]
