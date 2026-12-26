@@ -4122,11 +4122,16 @@ impl Viewer {
         if document.tiles.needs_plan() || document.text.reading() {
             return;
         }
-        if self.planned.iter().any(|key| {
-            key.appearance != document.appearance_on(key.page)
-                || (!document.tiles.is_thumbnail(key)
-                    && key.crop != document.display_crop_of(key.page, self.hide_margins))
-        }) {
+        if self
+            .planned
+            .iter()
+            .any(|key| key.appearance != document.appearance_on(key.page))
+            || document
+                .tiles
+                .viewport_plan()
+                .iter()
+                .any(|key| key.crop != document.display_crop_of(key.page, self.hide_margins))
+        {
             // A reply for the old plan raced an edit or margin settle. Prepare the next frame first.
             return;
         }

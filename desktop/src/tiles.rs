@@ -1920,15 +1920,21 @@ impl<I> Tiles<I> {
         count > 0
     }
 
+    /// Only the page view follows the reading crop. A rail demand may be
+    /// satisfied by a larger cached thumbnail with no entry at the requested size.
+    pub fn viewport_plan(&self) -> &[TileKey] {
+        &self.plan[..self.viewport_plan_len]
+    }
+
     pub fn visible_work_done(&self) -> bool {
-        self.plan[..self.viewport_plan_len]
+        self.viewport_plan()
             .iter()
             .all(|key| self.image(key).is_some())
     }
 
     /// Whether the whole view can be painted sharp, whatever the page list still lacks.
     pub fn viewport_ready(&self) -> bool {
-        self.all_ready(&self.plan[..self.viewport_plan_len])
+        self.all_ready(self.viewport_plan())
     }
 
     /// Whether every wanted tile of `probe`'s exact page raster in the current
@@ -6190,6 +6196,21 @@ mod tests {
         tiles.uploaded(&thumb, 30, &mut ledger);
         tiles.painted(&thumb, &mut ledger);
         assert_eq!(tiles.thumbnail_image(&thumb).map(|(_, v)| *v), Some(30));
+        let smaller = TileKey {
+            scale: 0.2f64.to_bits(),
+            raster: (120, 160),
+            rect: [0, 0, 120, 160],
+            ..thumb.clone()
+        };
+        tiles.plan_with_rail(
+            vec![cropped_p2.clone()],
+            vec![smaller.clone()],
+            Vec::new(),
+            Vec::new(),
+            &mut ledger,
+        );
+        assert_eq!(tiles.thumbnail_image(&smaller).map(|(_, v)| *v), Some(30));
+        assert_eq!(tiles.viewport_plan(), &[cropped_p2]);
         let cropped_thumb_probe = TileKey {
             crop: 0xfeed_face,
             ..thumb
