@@ -5,6 +5,11 @@ bracket from letters. `src/arabic_digits.rs` runs it and
 `../evb-ocr/src/arabic_numbers` uses it. It was trained from random weights for
 this project. No other model went into it.
 
+`arabic_digits_v1.data.json` lists the fonts (version, license, SHA-256) and
+every page used: archive.org identifier or library name, page and SHA-256 of the
+picture 1700 pixels wide. For the judging sets it also holds the numbers read by
+eye.
+
 ## Drawn pages
 
 Random numbers, dates, section numbers, tables and notes between random words
@@ -76,6 +81,20 @@ identifier is the last part of `https://archive.org/details/...`.
 - vol2grammairedel0000sagr (1898)
 - yamanitsearlymed00umar (1892)
 - zad-us-sabeel-ilaal-jannat-e-wsalsabeel-by-ghulam-yahya-naqvi (1887)
+
+## Judging
+
+Numbers in the text of the whole Arabic reader, without and with this network:
+
+| Pages | Numbers | Without | Only wrong digits replaced | Missing digits filled in too |
+| --- | --- | --- | --- | --- |
+| Tuning, shares books with the training | 674 | 95 | 219 | 264 |
+| Set C, 54 pages, seen during the work | 520 | 89 | 128 | 150 |
+| Set D, 49 pages of 13 books, judged once | 317 | 66 | 98 | 108 |
+
+Sets C and D share no book with the training. On set D no wrong number was put in
+and no letter changed. The French, English, Hebrew and Persian pages without
+Arabic-Indic digits (13 in set C, 17 in set D) stayed as they were.
 
 ## Test picture
 
