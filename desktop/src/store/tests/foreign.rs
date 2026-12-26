@@ -1545,6 +1545,14 @@ fn a_damaged_or_doubtful_record_of_a_save_ends_no_other() {
         doc.set_drafts(None, Some(draft("before")), DraftGuard::default())
             .unwrap();
         fs::write(doc.path("drafts-meanwhile-1.json"), combined).unwrap();
+        // The app also died in an append.
+        if !opens {
+            append(&mut doc, EDIT_A);
+            let file = doc.path(&doc.state().current.unwrap().file);
+            let mut bytes = fs::read(&file).unwrap();
+            bytes.extend_from_slice(b"not committed");
+            fs::write(&file, bytes).unwrap();
+        }
         if let Some(text) = single {
             let name = doc.path("drafts-meanwhile-1-r1.json");
             fs::write(name, draft(text).to_string()).unwrap();

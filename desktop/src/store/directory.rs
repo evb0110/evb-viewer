@@ -336,10 +336,24 @@ impl DocumentDirectory {
         }
     }
 
+    /// The drafts a start would take now, those written during a Save included, and the file they are in.
+    pub fn next_drafts(&self) -> io::Result<Option<(String, serde_json::Value)>> {
+        let found = meanwhile::adopted(&self.dir, &fsio::list(&self.dir)?, &self.manifest)?;
+        let (name, drafts) = found.map_or((self.manifest.drafts.clone(), None), |found| {
+            (found.manifest.drafts, found.drafts)
+        });
+        let Some(name) = name else { return Ok(None) };
+        let drafts = match drafts {
+            Some(drafts) => drafts,
+            None => crate::bounded_json::from_slice(&fs::read(self.dir.join(&name))?)?,
+        };
+        Ok(Some((name, drafts)))
+    }
+
     /// Takes what was written during a Save the last session did not finish as the drafts, if it is of the
     /// revision that is current now.
-    fn adopt_meanwhile(&mut self, names: &[String]) -> Result<(), StoreError> {
-        let Some(found) = meanwhile::adopted(&self.dir, names, &self.manifest)? else {
+    fn adopt_meanwhile(&mut self, found: Option<meanwhile::Adopted>) -> Result<(), StoreError> {
+        let Some(found) = found else {
             return Ok(());
         };
         let mut next = found.manifest;
@@ -564,6 +578,8 @@ impl DocumentDirectory {
     }
 
     fn recover(&mut self, names: &[String]) -> Result<(), StoreError> {
+        // A record that is refused leaves every file as it is.
+        let found = meanwhile::adopted(&self.dir, names, &self.manifest)?;
         // 1. Cut an unfinished append. A redo revision can name the same file further than `current`.
         if let Some(current) = &self.manifest.current {
             let named = std::iter::once(current)
@@ -587,7 +603,7 @@ impl DocumentDirectory {
         self.see_new_files();
         // 2. Delete what the manifest does not name, including drafts and temporary files of unfinished commits.
         // The copy of a takeover that was under way stays: it can be the only one.
-        self.adopt_meanwhile(names)?;
+        self.adopt_meanwhile(found)?;
         let mut keep = self.manifest.named_files();
         keep.extend(self.manifest.taken_file());
         for name in names {

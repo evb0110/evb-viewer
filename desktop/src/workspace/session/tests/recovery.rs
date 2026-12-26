@@ -992,9 +992,19 @@ fn a_refused_write_is_told_while_the_save_still_runs(cx: &mut TestAppContext) {
 
     assert!(cx.read(|cx| shared.read(cx).saving));
 
+    // The reader discards the note: nothing is open when the Save ends, so its record is over too.
+    cx.update(|cx| shared.update(cx, |document, cx| document.set_note(&tab, None, cx)));
+    cx.run_until_parked();
     cx.update(|cx| shared.update(cx, |document, cx| document.finish_save(done, cx).unwrap()));
     cx.run_until_parked();
     assert!(!is_refused(cx));
+    let records: Vec<_> = std::fs::read_dir(root.join("store/documents"))
+        .unwrap()
+        .flat_map(|folder| std::fs::read_dir(folder.unwrap().path()).unwrap())
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("drafts-"))
+        .collect();
+    assert!(records.is_empty(), "{records:?}");
     let _ = std::fs::remove_dir_all(root);
 }
 

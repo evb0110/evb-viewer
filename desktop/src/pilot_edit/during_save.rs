@@ -177,13 +177,14 @@ impl DuringSave {
         self.write()
     }
 
-    /// The Save is about to commit `revision`: the drafts for that commit, with the latest open notes.
+    /// The Save is about to commit `revision`: the drafts for that commit, with the latest open notes, and the
+    /// ids of the notes too long for them.
     pub(super) fn settle(
         &self,
         save: PendingSave,
         bindings: Vec<Binding>,
         revision: u64,
-    ) -> Result<Value, Error> {
+    ) -> Result<(Value, Vec<String>), Error> {
         let settling = Arc::new(Settling {
             revision,
             save,
@@ -199,9 +200,17 @@ impl DuringSave {
                 document.unwrap_or_default(),
             )
         };
-        // Such a note had no draft before either, and must not stop the Save.
-        notes.retain(|_, note| !recovery::is_too_long(note));
-        record(edits, &notes, Some(&settling), &document, revision)
+        // Such a note must not stop the Save.
+        let mut outgrown = Vec::new();
+        notes.retain(|_, note| {
+            let is_too_long = recovery::is_too_long(note);
+            if is_too_long {
+                outgrown.push(note.id().to_owned());
+            }
+            !is_too_long
+        });
+        let drafts = record(edits, &notes, Some(&settling), &document, revision)?;
+        Ok((drafts, outgrown))
     }
 
     /// The Save is over: no further write starts here. One that runs has nothing the next drafts lack.
