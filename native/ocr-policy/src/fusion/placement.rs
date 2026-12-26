@@ -168,34 +168,234 @@ fn split(w: &Word, pass: usize, axis: Axis, passes: &[Reading], order: &mut usiz
         .collect()
 }
 
-fn target<'a, 'p>(blocks: &'a mut [WorkBlock<'p>], bbox: Rect) -> Option<&'a mut WorkLine<'p>> {
-    let mut best = None;
-    let mut gap = f64::INFINITY;
-    let mut overlap = 0.;
-    for b in blocks {
-        for line in b.paragraphs.iter_mut().flat_map(|p| &mut p.lines) {
-            let w = line.axis.measure(bbox);
-            let l = line.axis.measure(line.bbox);
+#[derive(Clone, Copy)]
+struct TargetEntry {
+    lo: f64,
+    hi: f64,
+    ord: usize,
+    loc: (usize, usize, usize),
+    axis: Axis,
+    l_extent: Extent,
+    col_extent: Extent,
+}
+
+struct IntervalBand {
+    entries: Vec<TargetEntry>,
+    prefix_max_hi: Vec<f64>,
+}
+
+impl IntervalBand {
+    fn new(mut entries: Vec<TargetEntry>) -> Self {
+        entries.sort_by(|a, b| a.lo.total_cmp(&b.lo));
+        let mut prefix_max_hi = Vec::with_capacity(entries.len());
+        let mut running = f64::NEG_INFINITY;
+        for entry in &entries {
+            running = running.max(entry.hi);
+            prefix_max_hi.push(running);
+        }
+        Self {
+            entries,
+            prefix_max_hi,
+        }
+    }
+
+    fn query(&self, q_lo: f64, q_hi: f64, mut visit: impl FnMut(&TargetEntry)) {
+        if self.entries.is_empty() {
+            return;
+        }
+        if !q_lo.is_finite() || !q_hi.is_finite() {
+            for entry in &self.entries {
+                visit(entry);
+            }
+            return;
+        }
+        let end = self.entries.partition_point(|entry| entry.lo <= q_hi);
+        let mut i = end;
+        while i > 0 {
+            i -= 1;
+            if self.prefix_max_hi[i] < q_lo {
+                break;
+            }
+            let entry = &self.entries[i];
+            if entry.hi >= q_lo {
+                visit(entry);
+            }
+        }
+    }
+}
+
+/// Spatial index over all lines in `blocks` for one secondary fusion pass.
+///
+/// Each line is projected onto its conservative cross-axis coordinate interval
+/// over the secondary pass's bounding box `[px_min, px_max] x [py_min, py_max]`.
+/// Because `blocks` structure is invariant during word placement within a pass,
+/// building this once reduces target lookup from `O(W * L)` to `O(W log L)`
+/// while preserving exact `target()` matching and tie-breaking.
+struct TargetIndex {
+    horiz: IntervalBand,
+    vert: IntervalBand,
+    fallback: Vec<TargetEntry>,
+}
+
+impl TargetIndex {
+    fn build(blocks: &[WorkBlock<'_>], page: &Page) -> Self {
+        let mut px_min = f64::INFINITY;
+        let mut px_max = f64::NEG_INFINITY;
+        let mut py_min = f64::INFINITY;
+        let mut py_max = f64::NEG_INFINITY;
+        for b in &page.blocks {
+            for p in &b.paragraphs {
+                for l in &p.lines {
+                    for w in &l.words {
+                        let [wl, wt, wr, wb] = w.bbox;
+                        px_min = px_min.min(wl).min(wr);
+                        px_max = px_max.max(wl).max(wr);
+                        py_min = py_min.min(wt).min(wb);
+                        py_max = py_max.max(wt).max(wb);
+                    }
+                }
+            }
+        }
+        let page_x_finite = px_min.is_finite() && px_max.is_finite();
+        let page_y_finite = py_min.is_finite() && py_max.is_finite();
+
+        let mut horiz = Vec::new();
+        let mut vert = Vec::new();
+        let mut fallback = Vec::new();
+        let mut ord = 0usize;
+
+        for (bi, b) in blocks.iter().enumerate() {
+            for (pi, p) in b.paragraphs.iter().enumerate() {
+                for (li, line) in p.lines.iter().enumerate() {
+                    let axis = line.axis;
+                    let l_extent = axis.measure(line.bbox);
+                    let col_extent = axis.measure(b.bbox);
+                    let loc = (bi, pi, li);
+                    let cur_ord = ord;
+                    ord += 1;
+
+                    let Axis(ax, ay) = axis;
+                    let (band_is_vert, bounds) = if axis.vertical() {
+                        let d = -ay;
+                        let bounds = if page_y_finite && d != 0.0 {
+                            let c_min = (py_min * ax).min(py_max * ax);
+                            let c_max = (py_min * ax).max(py_max * ax);
+                            let a = (l_extent.near - c_max) / d;
+                            let b = (l_extent.far - c_min) / d;
+                            let lo = a.min(b);
+                            let hi = a.max(b);
+                            if lo.is_finite() && hi.is_finite() {
+                                let eps = (lo.abs().max(hi.abs()) + 1.0) * 1e-9;
+                                Some((lo - eps, hi + eps))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        (true, bounds)
+                    } else {
+                        let d = ax;
+                        let bounds = if page_x_finite && d != 0.0 {
+                            let c_min = (-px_min * ay).min(-px_max * ay);
+                            let c_max = (-px_min * ay).max(-px_max * ay);
+                            let a = (l_extent.near - c_max) / d;
+                            let b = (l_extent.far - c_min) / d;
+                            let lo = a.min(b);
+                            let hi = a.max(b);
+                            if lo.is_finite() && hi.is_finite() {
+                                let eps = (lo.abs().max(hi.abs()) + 1.0) * 1e-9;
+                                Some((lo - eps, hi + eps))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        (false, bounds)
+                    };
+
+                    match bounds {
+                        Some((lo, hi)) => {
+                            let entry = TargetEntry {
+                                lo,
+                                hi,
+                                ord: cur_ord,
+                                loc,
+                                axis,
+                                l_extent,
+                                col_extent,
+                            };
+                            if band_is_vert {
+                                vert.push(entry);
+                            } else {
+                                horiz.push(entry);
+                            }
+                        }
+                        None => fallback.push(TargetEntry {
+                            lo: f64::NEG_INFINITY,
+                            hi: f64::INFINITY,
+                            ord: cur_ord,
+                            loc,
+                            axis,
+                            l_extent,
+                            col_extent,
+                        }),
+                    }
+                }
+            }
+        }
+
+        Self {
+            horiz: IntervalBand::new(horiz),
+            vert: IntervalBand::new(vert),
+            fallback,
+        }
+    }
+
+    fn find(&self, bbox: Rect) -> Option<(usize, usize, usize)> {
+        let mut best: Option<(usize, usize, usize)> = None;
+        let mut best_ord = usize::MAX;
+        let mut gap = f64::INFINITY;
+        let mut overlap = 0.;
+
+        let mut consider = |entry: &TargetEntry| {
+            let w = entry.axis.measure(bbox);
+            let l = entry.l_extent;
             if !shares(w.near, w.far, l.near, l.far) {
-                continue;
+                return;
             }
             let cx = (w.start + w.end) * 0.5;
             let dist = (l.start - cx).max(cx - l.end).max(0.);
             if dist > 0. {
-                let col = line.axis.measure(b.bbox);
+                let col = entry.col_extent;
                 if cx < col.start || cx > col.end {
-                    continue;
+                    return;
                 }
             }
             let cover = l.far.min(w.far) - l.near.max(w.near);
-            if dist < gap || dist == gap && cover > overlap {
+            let better = dist < gap
+                || (dist == gap && (cover > overlap || (cover == overlap && entry.ord < best_ord)));
+            if better {
                 gap = dist;
                 overlap = cover;
-                best = Some(line)
+                best_ord = entry.ord;
+                best = Some(entry.loc);
             }
+        };
+
+        let [wl, wt, wr, wb] = bbox;
+        if !self.horiz.entries.is_empty() {
+            self.horiz.query(wt.min(wb), wt.max(wb), &mut consider);
         }
+        if !self.vert.entries.is_empty() {
+            self.vert.query(wl.min(wr), wl.max(wr), &mut consider);
+        }
+        for entry in &self.fallback {
+            consider(entry);
+        }
+        best
     }
-    best
 }
 
 fn columns(mut pieces: Vec<Piece>, axis: Axis, blocks: &[WorkBlock]) -> Vec<Vec<Piece>> {
@@ -326,6 +526,7 @@ pub(super) fn place<'a>(active: &[(usize, &'a Page)], passes: &[Reading]) -> Vec
     for &(pass, page) in active {
         let mut order = 0;
         let mut missed = vec![];
+        let index = (pass != 0).then(|| TargetIndex::build(&blocks, page));
         for b in &page.blocks {
             let mut lines = vec![];
             let mut paragraphs = vec![];
@@ -337,11 +538,10 @@ pub(super) fn place<'a>(active: &[(usize, &'a Page)], passes: &[Reading]) -> Vec
 
                     for w in &l.words {
                         let pieces = split(w, pass, axis, passes, &mut order);
-                        if pass != 0 {
-                            if let Some(dest) = target(&mut blocks, w.bbox) {
-                                dest.pieces.extend(pieces);
-                                continue;
-                            }
+                        if let Some((bi, pi, li)) = index.as_ref().and_then(|idx| idx.find(w.bbox))
+                        {
+                            blocks[bi].paragraphs[pi].lines[li].pieces.extend(pieces);
+                            continue;
                         }
                         left.extend(pieces)
                     }
@@ -386,4 +586,154 @@ pub(super) fn place<'a>(active: &[(usize, &'a Page)], passes: &[Reading]) -> Vec
         }
     }
     blocks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target_linear(blocks: &[WorkBlock<'_>], bbox: Rect) -> Option<(usize, usize, usize)> {
+        let mut best = None;
+        let mut gap = f64::INFINITY;
+        let mut overlap = 0.;
+        for (bi, b) in blocks.iter().enumerate() {
+            for (pi, p) in b.paragraphs.iter().enumerate() {
+                for (li, line) in p.lines.iter().enumerate() {
+                    let w = line.axis.measure(bbox);
+                    let l = line.axis.measure(line.bbox);
+                    if !shares(w.near, w.far, l.near, l.far) {
+                        continue;
+                    }
+                    let cx = (w.start + w.end) * 0.5;
+                    let dist = (l.start - cx).max(cx - l.end).max(0.);
+                    if dist > 0. {
+                        let col = line.axis.measure(b.bbox);
+                        if cx < col.start || cx > col.end {
+                            continue;
+                        }
+                    }
+                    let cover = l.far.min(w.far) - l.near.max(w.near);
+                    if dist < gap || dist == gap && cover > overlap {
+                        gap = dist;
+                        overlap = cover;
+                        best = Some((bi, pi, li));
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    fn make_word(bbox: Rect) -> Word {
+        Word {
+            text: "w".into(),
+            bbox,
+            confidence: 90.0,
+            direction: Direction::Ltr,
+            lang: Some("eng".into()),
+        }
+    }
+
+    fn make_line(
+        bbox: Rect,
+        slope: Option<f64>,
+        text_angle: Option<f64>,
+        words: Vec<Word>,
+    ) -> Line {
+        Line {
+            kind: "text".into(),
+            bbox,
+            direction: Direction::Ltr,
+            lang: Some("eng".into()),
+            baseline: slope.map(|slope| Baseline {
+                slope,
+                intercept: 0.0,
+            }),
+            text_angle,
+            letter_height: Some(14.0),
+            words,
+        }
+    }
+
+    #[test]
+    fn target_index_matches_linear_scan_across_orientations_and_ties() {
+        let primary_lines = vec![
+            // Horizontal
+            make_line([100., 100., 800., 124.], Some(0.0), None, vec![]),
+            // Exact tie with line 0 (same bbox) to verify earliest-ordinal tie-breaking
+            make_line([100., 100., 800., 124.], Some(0.0), None, vec![]),
+            // Skewed positive & negative
+            make_line([100., 200., 900., 224.], Some(0.03), None, vec![]),
+            make_line([100., 300., 900., 324.], Some(-0.025), None, vec![]),
+            // Upside-down 180 deg
+            make_line([100., 400., 800., 424.], None, Some(180.0), vec![]),
+            // Vertical +90 and -90 deg
+            make_line([1000., 100., 1024., 700.], None, Some(90.0), vec![]),
+            make_line([1100., 100., 1124., 700.], None, Some(-90.0), vec![]),
+            // Tilted vertical 75 deg
+            make_line([1200., 100., 1240., 700.], None, Some(75.0), vec![]),
+        ];
+        let primary_para = Paragraph {
+            bbox: [100., 100., 1300., 700.],
+            direction: Direction::Ltr,
+            lang: Some("eng".into()),
+            lines: primary_lines,
+        };
+        let work_lines: Vec<WorkLine<'_>> = primary_para
+            .lines
+            .iter()
+            .map(|l| WorkLine::new(l, 0, l.bbox, vec![]))
+            .collect();
+        let blocks = vec![WorkBlock {
+            bbox: primary_para.bbox,
+            paragraphs: vec![WorkParagraph {
+                source: &primary_para,
+                anchor: 0,
+                bbox: primary_para.bbox,
+                lines: work_lines,
+            }],
+        }];
+
+        let query_boxes = vec![
+            [120., 102., 200., 122.],
+            [820., 102., 880., 122.], // dist > 0 inside block
+            [200., 206., 280., 226.],
+            [700., 218., 780., 238.],
+            [700., 284., 780., 304.],
+            [300., 402., 400., 422.],
+            [1002., 200., 1022., 280.],
+            [1102., 350., 1122., 450.],
+            [1210., 300., 1230., 380.],
+            [50., 50., 90., 70.],       // miss
+            [1400., 800., 1450., 820.], // miss
+        ];
+        let sec_page = Page {
+            bbox: [0., 0., 1600., 1000.],
+            width: 1600.,
+            height: 1000.,
+            blocks: vec![Block {
+                bbox: [0., 0., 1600., 1000.],
+                paragraphs: vec![Paragraph {
+                    bbox: [0., 0., 1600., 1000.],
+                    direction: Direction::Ltr,
+                    lang: Some("eng".into()),
+                    lines: vec![make_line(
+                        [0., 0., 1600., 1000.],
+                        None,
+                        None,
+                        query_boxes.iter().copied().map(make_word).collect(),
+                    )],
+                }],
+            }],
+        };
+
+        let index = TargetIndex::build(&blocks, &sec_page);
+        for bbox in query_boxes {
+            assert_eq!(
+                index.find(bbox),
+                target_linear(&blocks, bbox),
+                "bbox={bbox:?}"
+            );
+        }
+    }
 }
