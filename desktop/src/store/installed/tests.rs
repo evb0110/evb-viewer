@@ -14,8 +14,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod way_back;
+
 const VERSION: &str = "0.0.1-nightly.20261220.2";
 const CHILD_ENV: &str = "EVB_TEST_ACTIVATION_ROOT";
+
+/// Abundant free space for ordinary fixtures that are not testing disk exhaustion.
+fn plenty(_: &Path) -> io::Result<u64> {
+    Ok(1 << 40)
+}
 
 struct Copy {
     base: PathBuf,
@@ -74,7 +81,7 @@ impl Copy {
             &self.profile,
             Chosen::find_in(&self.profile, spelled, &self.state)?,
             &ReleaseTag::parse_version(VERSION).unwrap(),
-            space::available,
+            plenty,
         )
     }
 
@@ -481,8 +488,10 @@ fn an_interrupted_create_or_a_changed_source_does_not_stop_the_start() {
     let created = copy.root.join("documents/created");
     fs::create_dir(&created).unwrap();
     fs::write(created.join("r1.pdf"), b"new bytes").unwrap();
-    copy.open().unwrap();
-    assert!(created.join("r1.pdf").exists());
+    // Nothing tells it from work whose manifest is not there yet, so it stays.
+    copy.refuses_only("created");
+    let copy = Copy::new();
+    copy.document("book");
     // Drafts on a PDF another program has rewritten since.
     let source = copy.base.join("source.pdf");
     fs::write(&source, b"%PDF-1.4\n").unwrap();
@@ -1013,6 +1022,114 @@ fn unresolved_references_and_unknown_drafts_are_never_consumed() {
     assert_eq!(fs::read(&witness).unwrap(), b"owner bytes");
 }
 
+/// Settling would remove the staging file and rename what lies hidden beside it.
+#[test]
+fn an_interrupted_save_to_a_name_with_half_a_character_touches_nothing_beside_it() {
+    let copy = Copy::new();
+    let dir = copy.document("book");
+    let files = copy.base.join("files");
+    fs::create_dir(&files).unwrap();
+    let neighbour = files.join("half \u{fffd}.pdf");
+    let temp = files.join(".0123456789abcdef.tmp");
+    let displaced = crate::store::publication::displaced_path(&neighbour);
+    for path in [&neighbour, &temp, &displaced] {
+        fs::write(path, path.to_str().unwrap()).unwrap();
+    }
+    let original = dir.join("manifest.json");
+    let sound = fs::read(&original).unwrap();
+    let publish = manifest::PendingPublish {
+        destination: neighbour.to_string_lossy().into_owned(),
+        temp: Some(temp.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    // Of a Save, of a Save As, and of one that an earlier start could not settle.
+    for (own, late) in [(true, false), (false, false), (false, true)] {
+        let mut manifest = manifest::decode_bytes(&sound).unwrap();
+        if own {
+            manifest.destination = Some(publish.destination.clone());
+        }
+        if late {
+            manifest.unsettled = Some(vec![publish.clone()]);
+        } else {
+            manifest.pending_publish = Some(publish.clone());
+        }
+        let text = String::from_utf8(manifest::encode_bytes(&manifest)).unwrap();
+        fs::write(&original, text.replace('\u{fffd}', r"\ud83d")).unwrap();
+        assert!(copy.start().unwrap().0.is_empty(), "{own} {late}");
+        let store = Store {
+            root: copy.root.clone(),
+            refused: Default::default(),
+            owner: None,
+        };
+        let document = DocumentDirectory::open(&store, "book").unwrap();
+        for path in [&neighbour, &temp, &displaced] {
+            let bytes = fs::read(path).ok();
+            assert_eq!(bytes.as_deref(), Some(path.to_str().unwrap().as_bytes()));
+        }
+        assert_eq!(document.state().destination.is_none(), own);
+        assert!(document.state().dirty);
+        document.remove().unwrap();
+        copy.document("book");
+    }
+    assert_eq!(fsio::list(&files).unwrap().len(), 3);
+}
+
+/// A crash between the exchange and its cleanup leaves the version before the Save only in a hidden file.
+#[test]
+fn a_hidden_file_of_an_interrupted_save_to_an_unknown_place_is_named_once() {
+    for (folder, hidden, named) in [
+        ("files", Some(".half \u{fffd}.pdf.evb-replaced"), true),
+        ("files", Some(".0123456789abcdef.tmp"), true),
+        ("files", None, false),
+        // Nothing can tell what is in this one.
+        ("half \u{fffd}", None, true),
+    ] {
+        let copy = Copy::new();
+        let dir = copy.document("book");
+        let files = copy.base.join(folder);
+        fs::create_dir(&files).unwrap();
+        if let Some(hidden) = hidden {
+            fs::write(files.join(hidden), b"the version before the Save").unwrap();
+        }
+        let path = |name: &str| files.join(name).to_string_lossy().into_owned();
+        let original = dir.join("manifest.json");
+        let mut manifest = manifest::decode_bytes(&fs::read(&original).unwrap()).unwrap();
+        manifest.pending_publish = Some(manifest::PendingPublish {
+            destination: path("half \u{fffd}.pdf"),
+            temp: Some(path(".0123456789abcdef.tmp")),
+            ..Default::default()
+        });
+        let text = String::from_utf8(manifest::encode_bytes(&manifest)).unwrap();
+        fs::write(&original, text.replace('\u{fffd}', r"\ud83d")).unwrap();
+        assert!(copy.start().unwrap().0.is_empty());
+        // Nothing of the document is left when the reader is told.
+        let store = Store {
+            root: copy.root.clone(),
+            refused: Default::default(),
+            owner: None,
+        };
+        let document = DocumentDirectory::open(&store, "book").unwrap();
+        document.remove().unwrap();
+        let untold = left_out::untold(&copy.root);
+        let strings = crate::shell::catalog::Strings::new(0);
+        let notices = untold.notices(&copy.root, &strings);
+        assert_eq!(notices.len(), usize::from(named), "{folder} {hidden:?}");
+        for notice in &notices {
+            assert!(notice.contains(files.to_str().unwrap()), "{notice}");
+        }
+        untold.told(&copy.root).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("r2.pdf"), b"first bytes").unwrap();
+        fs::write(&original, text.replace('\u{fffd}', r"\ud83d")).unwrap();
+        copy.start().unwrap();
+        assert!(left_out::untold(&copy.root).is_empty(), "{folder}");
+        if let Some(hidden) = hidden {
+            let bytes = fs::read(files.join(hidden)).unwrap();
+            assert_eq!(bytes, b"the version before the Save");
+        }
+    }
+}
+
 #[test]
 fn a_damaged_signed_record_is_kept_and_its_document_stays_protected() {
     let copy = Copy::new();
@@ -1062,7 +1179,7 @@ fn checkpoints(copy: &Copy, refused: BTreeSet<String>) -> Checkpoints {
 }
 
 #[test]
-fn a_named_directory_without_a_manifest_is_told_once_and_never_removed() {
+fn a_directory_without_a_manifest_is_named_at_every_start_and_never_removed() {
     let copy = Copy::new();
     copy.document("book");
     for id in ["work", "bare"] {
@@ -1073,15 +1190,12 @@ fn a_named_directory_without_a_manifest_is_told_once_and_never_removed() {
     let before = copy.files();
     let kept = BTreeSet::from(["bare".to_owned(), "work".to_owned()]);
     assert_eq!(copy.start().unwrap().0, kept);
-    assert_eq!(copy.files(), before);
-    let strings = crate::shell::catalog::Strings::new(0);
-    let untold = left_out::untold(&copy.root);
-    let notices = untold.notices(&copy.root, &strings);
-    assert_eq!(notices.len(), 1, "{notices:?}");
     let place = copy.root.join("documents").join("work");
-    assert!(notices[0].contains(place.to_str().unwrap()), "{notices:?}");
-    untold.told(&copy.root).unwrap();
-    assert!(left_out::untold(&copy.root).is_empty());
+    // Only the empty manifest that keeps Electron from it is new.
+    let mut marked = before;
+    marked.insert(place.join("manifest.json"), Vec::new());
+    assert_eq!(copy.files(), marked);
+    assert_eq!(start_notices(&copy), [&*place]);
     // The next checkpoint no longer names them, and a later start still leaves them alone.
     copy.window("one", &["book"]);
     let (refused, _) = copy.start().unwrap();
@@ -1089,10 +1203,82 @@ fn a_named_directory_without_a_manifest_is_told_once_and_never_removed() {
     checkpoints(&copy, refused).remove_leftovers();
     assert!(place.join("r2.pdf").exists());
     assert!(copy.root.join("documents/bare").is_dir());
-    assert!(left_out::untold(&copy.root).is_empty());
+    assert_eq!(start_notices(&copy), [&*place]);
     // A damaged list protects every directory that it could have named.
     fs::write(copy.root.join("left-out/left-out.json"), b"{").unwrap();
     assert_eq!(copy.start().unwrap().0, kept);
+    let mut untold = left_out::untold(&copy.root);
+    assert_eq!(untold.take_unproved(&copy.root), [&*place]);
+    // The damaged list itself is named once.
+    assert!(!untold.is_empty());
+    untold.told(&copy.root).unwrap();
+    // One that was moved away is not named, and one that came back is.
+    let elsewhere = copy.base.join("elsewhere");
+    fs::rename(&place, &elsewhere).unwrap();
+    copy.start().unwrap();
+    assert!(
+        left_out::untold(&copy.root)
+            .take_unproved(&copy.root)
+            .is_empty()
+    );
+    fs::rename(&elsewhere, &place).unwrap();
+    assert_eq!(copy.start().unwrap().0, kept);
+    assert_eq!(start_notices(&copy), [&*place]);
+    // The reader can end the notice. The folder stays all the same.
+    left_out::settle(&place).unwrap();
+    for _ in 0..2 {
+        let (refused, _) = copy.start().unwrap();
+        assert_eq!(refused, kept);
+        assert!(left_out::untold(&copy.root).is_empty());
+        checkpoints(&copy, refused).remove_leftovers();
+        assert!(place.join("r2.pdf").exists());
+    }
+}
+
+/// The documents whose notice asks the reader, of a start that then showed all of its notices.
+fn start_notices(copy: &Copy) -> Vec<PathBuf> {
+    let mut untold = left_out::untold(&copy.root);
+    let unproved = untold.take_unproved(&copy.root);
+    assert!(untold.is_empty(), "{untold:?}");
+    untold.told(&copy.root).unwrap();
+    unproved
+}
+
+/// A network or synced folder can show the files of a document before their manifest, after the reader
+/// closed its window. No start takes the work for clean or removes it, and the first one that finds the
+/// manifest again offers it.
+#[test]
+fn work_whose_manifest_comes_back_later_is_named_until_then_and_offered_after() {
+    let copy = Copy::new();
+    let dir = copy.document("book");
+    let before = copy.files();
+    let manifest = dir.join("manifest.json");
+    let away = copy.base.join("not-there-yet.json");
+    fs::rename(&manifest, &away).unwrap();
+    let none = BTreeSet::new();
+    let only = BTreeSet::from(["book".to_owned()]);
+    for _ in 0..2 {
+        let (refused, _) = copy.start().unwrap();
+        assert_eq!(refused, only);
+        let checkpoints = checkpoints(&copy, refused);
+        checkpoints.remove_leftovers();
+        assert_eq!(checkpoints.unshown(&none), []);
+        let there: BTreeSet<_> = fsio::list(&dir).unwrap().into_iter().collect();
+        assert_eq!(there, ["manifest.json", "r2.pdf"].map(str::to_owned).into());
+        assert_eq!(start_notices(&copy), [&*dir]);
+    }
+    // Also after the reader wanted to hear no more of it.
+    left_out::settle(&dir).unwrap();
+    fs::rename(&away, &manifest).unwrap();
+    let (refused, _) = copy.start().unwrap();
+    assert_eq!(refused, none);
+    assert!(left_out::untold(&copy.root).is_empty());
+    let checkpoints = checkpoints(&copy, refused);
+    checkpoints.remove_leftovers();
+    let offered = checkpoints.unshown(&none);
+    assert_eq!(offered.len(), 1);
+    assert_eq!(offered[0].directory, "book");
+    assert_eq!(copy.files(), before);
 }
 
 #[test]
@@ -1313,7 +1499,8 @@ fn an_unreadable_folder_of_the_store_is_kept_beside_it_and_returns() {
         fs::create_dir(&place).unwrap();
         fs::write(place.join(".DS_Store"), b"new").unwrap();
         copy.start().unwrap();
-        assert!(left_out::untold(&copy.root).is_empty());
+        // It is told at every start until it can be read.
+        assert_eq!(told_folders(&copy), notices);
         mode(&copy.root.join(&aside), 0o755);
         let (refused, _) = copy.start().unwrap();
         assert!(!copy.root.join(&aside).exists());
@@ -1399,7 +1586,7 @@ fn activation_child() {
         &profile,
         chosen,
         &ReleaseTag::parse_version(VERSION).unwrap(),
-        space::available,
+        plenty,
     )
     .unwrap();
     prepared.activation.unwrap().ready(2).unwrap();
@@ -1430,6 +1617,17 @@ pub(super) fn kill_child_at(test: &str, env: &str, base: &Path, stage: &str) {
     fs::remove_file(marker).unwrap();
 }
 
+/// The start of a child process on `copy`, killed when it reaches `stage`.
+fn kill_at(copy: &Copy, stage: &str) {
+    kill_child_at(
+        "store::installed::tests::activation_child",
+        CHILD_ENV,
+        &copy.base,
+        stage,
+    );
+    eprintln!("activation: killed child at {stage}");
+}
+
 #[test]
 fn activation_resumes_after_a_real_kill_at_each_durable_boundary() {
     for stage in [
@@ -1443,13 +1641,7 @@ fn activation_resumes_after_a_real_kill_at_each_durable_boundary() {
         let copy = Copy::new();
         let file = copy.document("book").join("r2.pdf");
         let before = fs::read(&file).unwrap();
-        kill_child_at(
-            "store::installed::tests::activation_child",
-            CHILD_ENV,
-            &copy.base,
-            stage,
-        );
-        eprintln!("activation: killed child at {stage}");
+        kill_at(&copy, stage);
         let pending = copy.open().unwrap();
         assert_eq!(pending.is_none(), stage == "profile-ready");
         if let Some(pending) = pending {
@@ -1626,6 +1818,32 @@ fn a_store_set_aside_returns_when_the_new_one_only_shows_unchanged_files() {
     copy.start().unwrap();
     assert_eq!(copy.files(), now);
     assert_eq!(replaced(&copy), kept);
+}
+
+/// A version left at an unknown place and a damaged list in the profile lie outside of both stores.
+#[test]
+fn a_store_that_returns_takes_over_what_lies_outside_of_the_new_one() {
+    let (copy, _) = set_aside_store();
+    copy.window("two", &[]);
+    left_out::untold(&copy.root).told(&copy.root).unwrap();
+    let list = copy.base.join("kept-original-notices.json.5.corrupt");
+    fs::write(&list, b"{ damaged").unwrap();
+    let lists = || left_out::Untold::default().with_lists(&copy.root, &copy.base);
+    assert!(!lists().is_empty());
+    lists().told(&copy.root).unwrap();
+    let record = copy.root.join("left-out/left-out.json");
+    let mut left: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    let publish = left_out::publish("/files/half.pdf", None);
+    left["publishes"] = json!({ publish: "due" });
+    fs::write(&record, left.to_string()).unwrap();
+    assert!(copy.start().unwrap().0.is_empty());
+    assert!(stores_beside(&copy).is_empty(), "the old store is back");
+    let strings = crate::shell::catalog::Strings::new(0);
+    let untold = left_out::untold(&copy.root);
+    let notices = untold.notices(&copy.root, &strings);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("/files"), "{notices:?}");
+    assert!(lists().is_empty(), "the reader knows of this one");
 }
 
 /// A window that cannot be carried over is told with the place of its record.

@@ -11,10 +11,14 @@ use std::time::Duration;
 use super::bundle::{self, BundleInfo};
 use super::process::run_tool;
 use super::{Error, HELPER_EXECUTABLE, Reason};
-use crate::{Arch, Identity, Os, PublisherPolicy, PublisherVerifier, ReleaseTag, Target};
+use crate::selector::disk_image_of;
+use crate::{Arch, Channel, Identity, Os, PublisherPolicy, PublisherVerifier, ReleaseTag, Target};
 
 const CODESIGN: &str = "/usr/bin/codesign";
 const SPCTL: &str = "/usr/sbin/spctl";
+const HDIUTIL: &str = "/usr/bin/hdiutil";
+/// It reads the whole image to check it.
+const HDIUTIL_TIMEOUT: Duration = Duration::from_secs(120);
 const CODESIGN_TIMEOUT: Duration = Duration::from_secs(120);
 /// `spctl` may ask Apple's notarization service; it never prompts.
 const SPCTL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -242,7 +246,7 @@ impl MacVerifier {
             })?;
         }
         if trust.assesses() {
-            assess(candidate)?;
+            assess(candidate, &["--type", "execute"])?;
         }
         Ok(info)
     }
@@ -297,6 +301,43 @@ impl MacVerifier {
         self.verify_archive(artifact, scratch, policy, None)
     }
 
+    /// The disk image of a release at `image`, and the app in it, opened at
+    /// `mount` for as long as this looks at it.
+    pub(super) fn verify_image(
+        &self,
+        image: &Path,
+        mount: &Path,
+        policy: &PublisherPolicy,
+        installed: Option<&str>,
+    ) -> Result<String, Error> {
+        let trust = self.trust(policy)?;
+        verify_code(image, trust.nested_requirement().as_deref(), false).map_err(|detail| {
+            Error::new(
+                Reason::Untrusted,
+                format!("disk image signature refused: {detail}"),
+            )
+        })?;
+        if trust.assesses() {
+            assess(
+                image,
+                &["--type", "open", "--context", "context:primary-signature"],
+            )?;
+        }
+        let attached = Attached::at(image, mount)?;
+        let app = bundle::app_in_image(mount)?;
+        let pinned = trust.app_requirement();
+        let info = self.verify_bundle(&app, trust, installed.unwrap_or(&pinned))?;
+        drop(attached);
+        let expected = archive_name(&info.version, trust).and_then(|name| disk_image_of(&name));
+        if image.file_name() != expected.as_deref().map(OsStr::new) {
+            return Err(Error::new(
+                Reason::Version,
+                "bundle version does not match the authenticated disk image name",
+            ));
+        }
+        Ok(trust.subject())
+    }
+
     fn verify_archive(
         &self,
         artifact: &Path,
@@ -310,7 +351,8 @@ impl MacVerifier {
         let info = self
             .verify_bundle(&staged, trust, installed.unwrap_or(&pinned))
             .map_err(|error| error.to_string())?;
-        let expected = archive_name(&info.version).ok_or("the bundle version is not a release")?;
+        let expected =
+            archive_name(&info.version, trust).ok_or("the bundle version is not a release")?;
         if artifact.file_name() != Some(OsStr::new(&expected)) {
             return Err("bundle version does not match the authenticated ZIP name".into());
         }
@@ -319,13 +361,18 @@ impl MacVerifier {
 }
 
 /// The update ZIP that carries `version`. Each product line names its own.
-pub(super) fn archive_name(version: &str) -> Option<String> {
+pub(super) fn archive_name(version: &str, trust: Trust) -> Option<String> {
     let target = Target {
         os: Os::MacOs,
         arch: Arch::Arm64,
     };
     let tag = ReleaseTag::parse_version(version)?;
-    Some(target.feed(&tag).ok()?.artifact)
+    let product = if trust.has_electron_edition() {
+        Channel::Stable
+    } else {
+        Channel::Nightly
+    };
+    Some(target.feed(&tag, product).ok()?.artifact)
 }
 
 /// `codesign --verify --strict [--deep] [-R=requirement]`. Returns codesign's
@@ -439,14 +486,10 @@ fn hardened_arm64(path: &Path) -> Result<bool, Error> {
 }
 
 /// Gatekeeper's own decision, which includes notarization.
-fn assess(path: &Path) -> Result<(), Error> {
-    let args = [
-        OsStr::new("--assess"),
-        OsStr::new("--type"),
-        OsStr::new("execute"),
-        OsStr::new("--verbose=2"),
-        path.as_os_str(),
-    ];
+fn assess(path: &Path, kind: &[&str]) -> Result<(), Error> {
+    let mut args = vec![OsStr::new("--assess"), OsStr::new("--verbose=2")];
+    args.extend(kind.iter().map(OsStr::new));
+    args.push(path.as_os_str());
     let output =
         run_tool(SPCTL, &args, SPCTL_TIMEOUT).map_err(|error| Error::io("spctl", error))?;
     if output.status.success() {
@@ -455,10 +498,54 @@ fn assess(path: &Path) -> Result<(), Error> {
         Err(Error::new(
             Reason::Untrusted,
             format!(
-                "Gatekeeper refused the bundle: {}",
+                "Gatekeeper refused {}: {}",
+                path.display(),
                 last_line(&output.stderr)
             ),
         ))
+    }
+}
+
+/// A disk image that is open for reading and shown nowhere.
+struct Attached<'a>(&'a Path);
+
+impl<'a> Attached<'a> {
+    fn at(image: &Path, mount: &'a Path) -> Result<Self, Error> {
+        let args = [
+            OsStr::new("attach"),
+            OsStr::new("-readonly"),
+            OsStr::new("-nobrowse"),
+            OsStr::new("-noautoopen"),
+            OsStr::new("-mountpoint"),
+            mount.as_os_str(),
+            image.as_os_str(),
+        ];
+        // From here on, because an attach that takes too long can still finish.
+        let attached = Self(mount);
+        let output = run_tool(HDIUTIL, &args, HDIUTIL_TIMEOUT)
+            .map_err(|error| Error::io("opening the disk image", error))?;
+        if output.status.success() {
+            Ok(attached)
+        } else {
+            Err(Error::new(
+                Reason::Invalid,
+                format!(
+                    "the disk image does not open: {}",
+                    last_line(&output.stderr)
+                ),
+            ))
+        }
+    }
+}
+
+impl Drop for Attached<'_> {
+    fn drop(&mut self) {
+        let args = [
+            OsStr::new("detach"),
+            OsStr::new("-force"),
+            self.0.as_os_str(),
+        ];
+        let _ = run_tool(HDIUTIL, &args, HDIUTIL_TIMEOUT);
     }
 }
 
@@ -513,12 +600,15 @@ mod tests {
         assert_eq!(parse_code_hash("CDHash=\n"), None);
     }
 
-    #[test]
-    fn only_evb_viewer_itself_has_an_electron_edition() {
-        let trust = |bundle_id| Trust::DeveloperId {
+    fn trust(bundle_id: &'static str) -> Trust {
+        Trust::DeveloperId {
             team: "ABCDE12345",
             bundle_id,
-        };
+        }
+    }
+
+    #[test]
+    fn only_evb_viewer_itself_has_an_electron_edition() {
         assert!(trust("com.evb.viewer").has_electron_edition());
         assert!(!trust("com.evb.viewer.next").has_electron_edition());
     }
@@ -526,14 +616,18 @@ mod tests {
     #[test]
     fn each_product_line_names_its_own_archive() {
         assert_eq!(
-            archive_name("0.1.638").as_deref(),
+            archive_name("0.1.638", trust("com.evb.viewer")).as_deref(),
             Some("EVB-Viewer-0.1.638-arm64.zip")
         );
         assert_eq!(
-            archive_name("0.1.638-nightly.20261225.1").as_deref(),
+            archive_name("0.1.638-nightly.20261225.1", trust("com.evb.viewer.next")).as_deref(),
             Some("EVB-Viewer-Next-0.1.638-nightly.20261225.1-arm64.zip")
         );
-        assert_eq!(archive_name("0.1"), None);
+        assert_eq!(
+            archive_name("0.1.638-nightly.20261225.1", trust("com.evb.viewer")).as_deref(),
+            Some("EVB-Viewer-0.1.638-nightly.20261225.1-arm64.zip")
+        );
+        assert_eq!(archive_name("0.1", trust("com.evb.viewer")), None);
     }
 
     #[test]

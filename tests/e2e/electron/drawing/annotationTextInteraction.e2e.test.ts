@@ -34,8 +34,17 @@ interface ISelectionRect {
     height: number;
 }
 
-async function markupSelectionPoints(page: Page) {
+// The page picture is painted before its text layer is attached, so a painted
+// page alone does not mean that its text can be measured or selected.
+async function waitForSelectableText(page: Page) {
     await waitForViewerInteractive(page);
+    await page.waitForSelector(
+        '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .text-layer[data-pdf-text-layer-ready="true"] span',
+    );
+}
+
+async function markupSelectionPoints(page: Page) {
+    await waitForSelectableText(page);
     await page.evaluate(async () => {
         await document.fonts.ready;
         await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
@@ -547,7 +556,7 @@ describe('Electron E2E - text interaction contract', () => {
         }
         writeFileSync(cardFixture, await pdf.save());
         const { page } = await openFixture(true, 2.58, cardFixture);
-        await waitForViewerInteractive(page);
+        await waitForSelectableText(page);
         const lines = await page.evaluate(() =>
             Object.fromEntries(
                 ['Card heading', 'issue model 2'].map((text) => {

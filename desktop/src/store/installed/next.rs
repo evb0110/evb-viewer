@@ -4,18 +4,18 @@
 //! profile aside is the one commit point: before it Next still owns its work and the import
 //! starts over, after it the staged copies only have to be put in place. This app never
 //! deletes the renamed profile: a backup can bring that folder and this record back without the
-//! store that took the work in.
+//! store that took the work in. Only its page previews go, which can show protected PDFs.
 use super::{Chosen, inspection, left_out, space};
 use crate::{
     assistant::secrets,
     jobs::scratch,
     ocr::registry,
     output::{Recovered, recover},
-    stable_import,
+    preview_cache, stable_import,
     store::{
         drill, fsio, kept_notices, lease,
         manifest::{self, DOCUMENTS_DIR},
-        replace, signed, witness,
+        meanwhile, replace, signed, witness,
     },
     whiteboard::WHITEBOARD_DIRECTORY_NAME,
     workspace::{checkpoint::WORKSPACES_DIR, recent},
@@ -52,6 +52,7 @@ const EXPORTS: &str = "export-recovery";
 const RESERVE: u64 = 64 << 20;
 const JOURNAL: &str = ".evb-atomic-replace.json";
 const DISPLACED: &str = ".evb-replaced";
+const PREVIEWS: &str = "preview-cache";
 /// What Next keeps for itself: locks, marks of one run and caches. Whatever is at the top of its
 /// profile and neither here nor carried over may be the user's, so it is left and named.
 pub(super) const OWN: [&str; 17] = [
@@ -68,7 +69,7 @@ pub(super) const OWN: [&str; 17] = [
     // How many files a Combine from the file manager missed.
     "native-combine-missed",
     "native-combine-missed.lock",
-    "preview-cache",
+    PREVIEWS,
     crate::crash_report::DIR,
     // EVB Viewer has its own address and token, and writes its own extension for Pi.
     "agent-mcp/bearer-token",
@@ -321,8 +322,7 @@ fn file_of(root: &Path, id: &str) -> Option<String> {
 fn is_present(root: &Path, dir: &str, name: &str) -> bool {
     let path = root.join(dir).join(name);
     if dir == DOCUMENTS_DIR {
-        is_file(&path.join(manifest::MANIFEST_NAME))
-            && matches!(inspection::document(&path), Ok(true))
+        manifest::is_in(&path).unwrap_or(false) && matches!(inspection::document(&path), Ok(true))
     } else {
         inspection::window(&path).is_ok()
     }
@@ -590,7 +590,7 @@ pub(super) fn run_in(
         .filter(|receipt| !receipt.placed)
         .collect();
     let absent = || -> io::Result<Option<Notice>> {
-        let linked = next.is_dir() && !fsio::same_file(next, profile);
+        let linked = next.is_dir() && !fsio::leads_to_one_file(next, profile);
         Ok(untold(next, profile)?.or_else(|| linked.then(|| Notice::Linked(next.to_owned()))))
     };
     if pending.is_empty() && !is_folder(next)? {
@@ -700,7 +700,7 @@ fn shared(next: &Path, profile: &Path, namespace: &Path) -> io::Result<Option<Pa
         }
     }
     let [theirs, ours] = boards;
-    Ok(fsio::same_file(&theirs, &ours).then_some(ours))
+    Ok(fsio::leads_to_one_file(&theirs, &ours).then_some(ours))
 }
 
 /// `dir`, or the link at its top, that leads into `other`.
@@ -1165,6 +1165,28 @@ fn place(staged: &Path, root: &Path, placed: &mut Vec<(PathBuf, PathBuf)>) -> io
     Ok(())
 }
 
+/// After the start, because it can take long: removes the page previews from the profiles that were
+/// set aside, also by an earlier version. Older versions of Next stored those of protected PDFs.
+pub(crate) fn remove_previews(profile: &Path) {
+    let removed = next_profile().and_then(|next| remove_previews_beside(&next, profile));
+    if let Err(error) = removed {
+        log::warn!("page previews of EVB Viewer Next stay until the next start: {error}");
+    }
+}
+
+pub(super) fn remove_previews_beside(next: &Path, profile: &Path) -> io::Result<()> {
+    let mut removed = Ok(());
+    for receipt in receipts(profile)? {
+        let folder = aside(next, &receipt.id);
+        let previews = folder.join(PREVIEWS);
+        // What a link leads to is not ours.
+        if is_folder(&folder)? && is_folder(&previews)? {
+            removed = removed.and(preview_cache::remove_all(&previews));
+        }
+    }
+    removed
+}
+
 /// After the start, because it can take long: moves the OCR models that are missing here.
 pub(crate) fn take_models(profile: &Path) {
     let moved = next_profile().and_then(|next| take_models_from(&next, profile));
@@ -1438,6 +1460,10 @@ fn spellings(from: &Path, to: &Path, names: &mut Names) -> io::Result<()> {
             kept_notices::normalize_key(from),
             kept_notices::normalize_key(to),
         ),
+        (
+            kept_notices::earlier_key(from),
+            kept_notices::normalize_key(to),
+        ),
     ] {
         names.entry(quoted(&from)).or_insert_with(|| quoted(&to));
     }
@@ -1468,6 +1494,8 @@ pub(super) const DRAFTS: Fields = &[
     "annotationRecovery.documentInstanceId",
     "annotationRecovery.workingCopyRef",
 ];
+// Only native drafts are combined. Their document id is under each revision key.
+const COMBINED_DRAFTS: Fields = &["*.annotationRecovery.documentInstanceId"];
 const WINDOW: Fields = &[
     "tabs.*.directory",
     "layout.checkpoint.tabs.*.sourceRef",
@@ -1582,7 +1610,7 @@ fn fits(from: &Path, to: &Path, names: &Names) -> io::Result<bool> {
         Err(error) => Err(error),
         Ok(meta) if !meta.is_file() => Ok(false),
         // Two names of one file are not two copies.
-        Ok(_) if fsio::same_file(from, to) => Ok(false),
+        Ok(_) if fsio::leads_to_one_file(from, to) => Ok(false),
         Ok(_) if is_journal(from) => {
             let journal = fs::read(from)?;
             Ok(replace::is_same_journal(
@@ -1910,7 +1938,7 @@ fn copy_store(
     for (id, target) in &documents {
         let source = from.join(DOCUMENTS_DIR).join(id);
         // No app opens it like this, so the user has to know where it is.
-        if !is_file(&source.join(manifest::MANIFEST_NAME)) && inspection::holds_work(&source)? {
+        if !manifest::is_in(&source)? && inspection::holds_work(&source)? {
             left.push(format!("{DOCUMENTS_DIR}/{id}"));
         }
         let target = staged.join(DOCUMENTS_DIR).join(target);
@@ -1919,6 +1947,7 @@ fn copy_store(
             let (source, target) = (source.join(&name), target.join(&name));
             let fields = match name.as_str() {
                 manifest::MANIFEST_NAME => Some(MANIFEST),
+                name if meanwhile::is_combined(name) => Some(COMBINED_DRAFTS),
                 name if manifest::is_drafts_file(name) => Some(DRAFTS),
                 _ => None,
             };

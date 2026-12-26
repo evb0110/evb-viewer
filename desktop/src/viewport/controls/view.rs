@@ -2,6 +2,7 @@
 //! keyboard. Labels and enabled states are projected on every render.
 use super::{Action, Command, Origin, Panel, Settings, Status, Viewer, application};
 use crate::application::update;
+use crate::bounded_json::shown;
 use crate::engine::XfaForm;
 use crate::shell::status::{Message as _, Voice};
 use crate::shell::{
@@ -713,12 +714,8 @@ impl Viewer {
     ) -> (gpui::Pixels, gpui::Pixels, gpui::Pixels) {
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let count = self.pages().len();
-        let page = if self.entry.is_empty() {
-            self.page_text()
-        } else {
-            format!("{}▏", self.entry)
-        };
-        let ordinal = if self.entry.is_empty() && page != self.page.to_string() {
+        let page = self.page_text();
+        let ordinal = if page != self.page.to_string() {
             format!(" ({})", self.page)
         } else {
             String::new()
@@ -983,12 +980,8 @@ impl Viewer {
         let page_action = Action::Reader(Command::PageNavigation);
         let page_state = page_action.state(focus);
         let count = self.pages().len();
-        let page = if self.entry.is_empty() {
-            self.page_text()
-        } else {
-            format!("{}▏", self.entry)
-        };
-        let ordinal = if self.entry.is_empty() && page != self.page.to_string() {
+        let page = self.page_text();
+        let ordinal = if page != self.page.to_string() {
             format!(" ({})", self.page)
         } else {
             String::new()
@@ -2455,21 +2448,7 @@ impl Viewer {
             // W08: recovery protection failures stay until explicitly dismissed.
             let title = text(cx, "errors.workspace.recoveryProtectionTitle");
             let strings = &cx.global::<Settings>().active.strings;
-            let mut description = crate::shell::catalog::NoticeText::FileName(
-                "errors.workspace.recoveryProtectionHint",
-                self.title(cx).to_string(),
-            )
-            .render(strings);
-            if error.user_reason.is_some() {
-                description.push(' ');
-                description.push_str(
-                    &crate::shell::catalog::NoticeText::from_error(
-                        error,
-                        "errors.save.notCompleted",
-                    )
-                    .render(strings),
-                );
-            }
+            let description = strings.unprotected_edits(error, self.title(cx).to_string());
             items.push(
                 ToastItem::error(
                     format!("viewer-recovery-{}", doc.entity_id()),
@@ -2565,7 +2544,10 @@ impl Viewer {
                     .dismissible(false),
             );
         }
-        let mut item = if notice_key == Some("noteWindow.writeNote") {
+        let mut item = if matches!(
+            notice_key,
+            Some("noteWindow.writeNote" | "pageOps.canceled")
+        ) {
             ToastItem::new(id, ToastTone::Info, title)
         } else {
             let kept_original = self.editor.feedback_persistent_warning();
@@ -2594,9 +2576,12 @@ impl Viewer {
             && matches!(
                 key,
                 "errors.save.originalChanged"
+                    | "errors.save.fileChanged"
                     | "errors.save.fileReadOnly"
                     | "errors.save.permissionDenied"
                     | "errors.save.fileBusy"
+                    | "errors.save.writeFailed"
+                    | "errors.save.otherFailure"
             )
             && !self.editor.busy()
             && self.shared().is_some()
@@ -2683,25 +2668,36 @@ impl Viewer {
                     .primary(),
                 )
             }
-            update::UpdateToastKind::ReadyToInstall { version } => ToastItem::new(
-                id,
-                ToastTone::Info,
-                strings.text("updates.readyTitle").to_owned(),
-            )
-            .description(update::offer_text(
-                "updates.readyDescription",
-                &version,
-                strings,
-            ))
-            .lifetime(ToastLifetime::Default)
-            .action(
-                ToastAction::new(
-                    "install-update",
-                    strings.text("updates.installAction").to_owned(),
-                    |_, cx| update::perform(update::Command::Install, cx),
+            update::UpdateToastKind::ReadyToInstall { version } => {
+                let other = update::second_offer(cx);
+                let item = ToastItem::new(
+                    id,
+                    ToastTone::Info,
+                    strings.text(update::ready_title(cx)).to_owned(),
                 )
-                .primary(),
-            ),
+                .description(update::ready_description(&version, cx))
+                .lifetime(if other.is_some() {
+                    ToastLifetime::Persistent
+                } else {
+                    ToastLifetime::Default
+                })
+                .action(
+                    ToastAction::new(
+                        "install-update",
+                        strings.text(update::Command::Install.label(cx)).to_owned(),
+                        |_, cx| update::perform(update::Command::Install, cx),
+                    )
+                    .primary(),
+                );
+                match other {
+                    Some(other) => item.action(ToastAction::new(
+                        "other-update",
+                        strings.text(other.label(cx)).to_owned(),
+                        move |_, cx| update::perform(other, cx),
+                    )),
+                    None => item,
+                }
+            }
             update::UpdateToastKind::UpToDate(status) => {
                 let tone = match status {
                     update::UpToDateStatus::Current { .. } => ToastTone::Success,
@@ -2721,12 +2717,12 @@ impl Viewer {
             )
             .description(strings.text("updates.appliedDescription").to_owned())
             .lifetime(ToastLifetime::Default),
-            update::UpdateToastKind::RestartHeld { .. } => ToastItem::new(
+            update::UpdateToastKind::RestartHeld { refusal, .. } => ToastItem::new(
                 id,
                 ToastTone::Warning,
                 strings.text("updates.restartHeldTitle").to_owned(),
             )
-            .description(strings.text("updates.restartHeldDescription").to_owned())
+            .description(strings.text(update::held_description(refusal)).to_owned())
             .lifetime(ToastLifetime::Persistent),
             update::UpdateToastKind::Error {
                 key,
@@ -2756,6 +2752,10 @@ impl Viewer {
                         strings.text(label).to_owned(),
                         move |_, cx| update::perform(command, cx),
                     ));
+                }
+                // The app may have been away for minutes, so the reader need not be there.
+                if step == update::UpdateStep::Install {
+                    err = err.lifetime(ToastLifetime::Persistent);
                 }
                 err
             }
@@ -3081,6 +3081,7 @@ impl Viewer {
                     strings,
                 );
                 let tip = entry.original_path.clone();
+                let shown_path = shown(&tip).into_owned();
                 let open_path = std::path::PathBuf::from(&tip);
                 let remove_path = open_path.clone();
                 let reveal_target = recent_reveal_target(&tip, entry.unavailable());
@@ -3190,8 +3191,8 @@ impl Viewer {
                     .role(Role::Button)
                     .keyboard_control(theme)
                     .aria_label(format!("{name}  ·  {location}  ·  {opened}"))
-                    .aria_description(tip.clone())
-                    .app_tooltip(tip.clone(), "")
+                    .aria_description(shown_path.clone())
+                    .app_tooltip(shown_path.clone(), "")
                     .flex()
                     .flex_none()
                     .items_center()
@@ -3748,11 +3749,15 @@ impl Viewer {
                     );
                 Some(modal.into_any_element())
             }
-            Panel::ConfirmClose { .. } | Panel::ClearRecent | Panel::StopOcr(_) => {
-                let clear = matches!(dialog.panel, Panel::ClearRecent);
-                let stops_job = match &dialog.panel {
+            Panel::ConfirmClose { .. }
+            | Panel::ClearRecent
+            | Panel::AgentSave(_)
+            | Panel::StopOcr(_) => {
+                // Cancel and one answer that cannot be taken back.
+                let clear = matches!(dialog.panel, Panel::ClearRecent | Panel::AgentSave(_));
+                let without_save = match &dialog.panel {
                     Panel::StopOcr(_) => true,
-                    Panel::ConfirmClose { changes, .. } => changes.only_jobs(),
+                    Panel::ConfirmClose { changes, .. } => changes.without_save(),
                     _ => false,
                 };
                 let (title, description, rows) = match &dialog.panel {
@@ -3767,31 +3772,51 @@ impl Viewer {
                             ],
                         )
                     }
-                    Panel::ConfirmClose { changes, .. } if stops_job => {
-                        let (t, d) = self.confirm_stop_copy(changes, cx);
-                        (
-                            t,
-                            d,
-                            vec![
-                                text(cx, "tabs.keepJobRunning"),
-                                text(cx, "tabs.closeAndStopJob"),
-                            ],
-                        )
-                    }
                     Panel::ConfirmClose { scope, changes, .. } => {
-                        let (t, mut d) = self.confirm_close_copy(*scope, cx);
-                        if !changes.jobs.is_empty() {
-                            d = format!("{d} {}", self.confirm_stop_copy(changes, cx).1);
+                        let (title, mut description, rows) = if !without_save {
+                            let (title, description) = self.confirm_close_copy(*scope, cx);
+                            (
+                                title,
+                                description,
+                                vec![
+                                    text(cx, "common.cancel"),
+                                    text(cx, "status.saveChanges"),
+                                    text(cx, "tabs.discardChanges"),
+                                ],
+                            )
+                        } else if !changes.jobs.is_empty() {
+                            let (title, description) = self.confirm_stop_copy(changes, cx);
+                            (
+                                title,
+                                description,
+                                vec![
+                                    text(cx, "tabs.keepJobRunning"),
+                                    text(cx, "tabs.closeAndStopJob"),
+                                ],
+                            )
+                        } else {
+                            (
+                                text(cx, "scanCleanup.choicesNotStored.title"),
+                                String::new(),
+                                vec![text(cx, "common.cancel"), text(cx, "common.close")],
+                            )
+                        };
+                        if !without_save && !changes.jobs.is_empty() {
+                            description =
+                                format!("{description} {}", self.confirm_stop_copy(changes, cx).1);
                         }
-                        (
-                            t,
-                            d,
-                            vec![
-                                text(cx, "common.cancel"),
-                                text(cx, "status.saveChanges"),
-                                text(cx, "tabs.discardChanges"),
-                            ],
-                        )
+                        if changes.scan.is_some() {
+                            if !description.is_empty() {
+                                description.push(' ');
+                            }
+                            description.push_str(
+                                &text(cx, "scanCleanup.choicesNotStored.close").replace(
+                                    "{name}",
+                                    &format!("\u{2068}{}\u{2069}", self.title(cx)),
+                                ),
+                            );
+                        }
+                        (title, description, rows)
                     }
                     Panel::ClearRecent => (
                         text(cx, "emptyState.clearHistoryConfirmTitle"),
@@ -3801,6 +3826,7 @@ impl Viewer {
                             text(cx, "emptyState.clearHistoryConfirmAction"),
                         ],
                     ),
+                    Panel::AgentSave(question) => question.copy(cx),
                     _ => unreachable!(),
                 };
                 let row = |index: usize| {
@@ -3822,7 +3848,7 @@ impl Viewer {
                     modal.body_description(description).close_ring(false)
                 };
                 for (index, label) in rows.into_iter().enumerate() {
-                    let button = match (clear || stops_job, index) {
+                    let button = match (clear || without_save, index) {
                         (true, 0) => crate::ui::DialogButton::secondary(label, row(index)),
                         (true, _) => crate::ui::DialogButton::danger(label, row(index)),
                         (false, 0) => crate::ui::DialogButton::ghost(label, row(index)),
@@ -3993,16 +4019,17 @@ fn recent_reveal_presentation(
     reveal_label: &str,
     unavailable_label: &str,
 ) -> (String, String, String) {
+    let path = shown(original_path);
     if recent_reveal_target(original_path, unavailable).is_some() {
         (
-            format!("{reveal_label}: {original_path}"),
-            original_path.to_owned(),
+            format!("{reveal_label}: {path}"),
+            path.clone().into_owned(),
             String::new(),
         )
     } else {
         (
-            format!("{unavailable_label}: {original_path}"),
-            original_path.to_owned(),
+            format!("{unavailable_label}: {path}"),
+            path.clone().into_owned(),
             unavailable_label.to_owned(),
         )
     }
@@ -5148,6 +5175,58 @@ mod tests {
     }
 
     #[gpui::test]
+    fn only_the_last_view_asks_once_about_unstored_cleanup_choices(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::close::{Confirmations, Decision, Scope};
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-close", cx);
+        let answers = std::rc::Rc::new(std::cell::RefCell::new(Confirmations::default()));
+        let _subscription = cx.update(|_, cx| {
+            let answers = answers.clone();
+            cx.subscribe(&view, move |_, event: &crate::viewport::TabEvent, _| {
+                if let crate::viewport::TabEvent::Discarded { changes, .. } = event {
+                    answers.borrow_mut().record(changes);
+                }
+            })
+        });
+        let close = |survives, cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |viewer, window, cx| {
+                viewer.may_close(Scope::Tab, survives, &answers.borrow(), window, cx)
+            })
+        };
+        let shared = cx.read(|cx| view.read(cx).shared().unwrap().clone());
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, _| {
+                doc.scan
+                    .edit(|o| o.edit_page(1, |page| page.excluded = true));
+                doc.scan.not_stored = Some(crate::scan::preferences::NotStored::Failed);
+            })
+        });
+        assert_eq!(close(true, cx), Decision::Ready);
+        assert_eq!(close(false, cx), Decision::Prompted);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("dialog-button-2").is_none());
+        cx.simulate_keystrokes("enter");
+        assert!(answers.borrow().is_empty());
+        assert_eq!(close(false, cx), Decision::Prompted);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let button = cx.debug_bounds("dialog-button-1").unwrap();
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(!answers.borrow().is_empty());
+        assert_eq!(close(false, cx), Decision::Ready);
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, _| {
+                doc.scan
+                    .edit(|o| o.edit_page(2, |page| page.excluded = true));
+            })
+        });
+        assert_eq!(close(false, cx), Decision::Prompted);
+        cx.simulate_keystrokes("escape");
+        cx.update(|_, cx| shared.update(cx, |doc, _| doc.scan.not_stored = None));
+        assert_eq!(close(false, cx), Decision::Ready);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn confirm_close_places_discard_first_visually_but_cancel_has_initial_focus(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -5398,12 +5477,14 @@ mod tests {
             test_support::set_state(
                 StateSummary::Held {
                     version: "0.1.638".into(),
+                    refusal: false,
                 },
                 cx,
             );
             test_support::emit_toast(
                 UpdateToastKind::RestartHeld {
                     version: "0.1.638".into(),
+                    refusal: false,
                 },
                 cx,
             );
@@ -5448,6 +5529,22 @@ mod tests {
             let check_copy = check_err.copy_text.as_deref().expect("check error copy");
             assert!(check_copy.contains("release metadata refused: bad checksum"));
             assert_eq!(check_err.actions.len(), 1);
+
+            // An update that was not installed says so until the reader closes it.
+            test_support::emit_toast(
+                UpdateToastKind::Error {
+                    key: "updates.installStillRunning",
+                    version: Some("0.1.639".into()),
+                    reason: "worker.dll is still in use".into(),
+                    step: crate::application::update::UpdateStep::Install,
+                    occurred_at: "2026-12-23 11:05:00".into(),
+                    retry: Some(crate::application::update::Command::Check),
+                },
+                cx,
+            );
+            let blocked = Viewer::update_toast(false, cx).expect("blocked update toast");
+            assert_eq!(blocked.lifetime, ToastLifetime::Persistent);
+            assert_eq!(blocked.actions.len(), 1);
 
             test_support::set_state(
                 StateSummary::Available {
@@ -5886,7 +5983,7 @@ mod tests {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("markup-errors", cx);
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                // 1. Real two-page selection -> selectionSpansPages, no redundant details/copy_text.
+                // 1. A selection over a page break marks each page, as one Undo step.
                 {
                     let doc = viewer.document.as_mut().unwrap();
                     let p0 = doc.pages[0];
@@ -5933,27 +6030,22 @@ mod tests {
                     assert!(doc.text.select_all());
                     assert_eq!(doc.text.selected().len(), 2);
                 }
-                assert!(viewer.mark_selection(Action::Underline, cx).is_none());
-                let toasts = viewer.notice_toasts("tab-1", &cx.entity(), cx);
-                let span_toast = toasts
-                    .iter()
-                    .find(|t| t.id.as_ref() == "viewer-editor-tab-1")
-                    .expect("two-page selection error toast");
-                assert_eq!(
-                    span_toast.title.as_ref(),
-                    text(cx, "errors.annotation.selectionSpansPages")
-                );
-                assert!(
-                    span_toast.details.is_none(),
-                    "Technical details must be hidden when it only repeats the title"
-                );
-                assert!(
-                    span_toast.copy_text.is_none(),
-                    "Copy details must be hidden when it only repeats the title"
-                );
+                assert!(viewer.mark_selection(Action::Underline, cx).is_some());
+                let underlined = |viewer: &Viewer| -> Vec<u32> {
+                    let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+                    let mut pages: Vec<_> = edits.live().map(|entry| entry.page_index).collect();
+                    pages.sort_unstable();
+                    pages
+                };
+                assert_eq!(underlined(viewer), [0, 1], "one mark on each page");
+                viewer.history(false, cx);
+                assert!(underlined(viewer).is_empty(), "one Undo takes both");
+                viewer.history(true, cx);
+                assert_eq!(underlined(viewer), [0, 1]);
+                viewer.history(false, cx);
 
                 // 2. Single-page selection whose only glyph sits fully outside the crop box ->
-                //    separate errors.annotation.create message (NOT selectionSpansPages) and no
+                //    errors.annotation.create message and no
                 //    redundant Technical details / Copy details.
                 {
                     let doc = viewer.document.as_mut().unwrap();

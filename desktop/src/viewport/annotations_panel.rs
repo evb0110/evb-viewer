@@ -773,8 +773,7 @@ impl Viewer {
             let custom_active = current
                 .as_deref()
                 .filter(|c| !SWATCHES.iter().any(|s| s.eq_ignore_ascii_case(c)));
-            let custom_rgb =
-                custom_active.and_then(|c| u32::from_str_radix(c.strip_prefix('#')?, 16).ok());
+            let custom_rgb = custom_active.and_then(crate::shell::settings::parse_hex_rrggbb);
             let initial_custom = current.clone().unwrap_or_default();
             let custom_label = format!("{color_prefix} {}", custom_active.unwrap_or("#rrggbb"));
             let custom_el = match custom_rgb {
@@ -1067,7 +1066,7 @@ impl Viewer {
                 selected.unwrap_or("").to_owned()
             };
             let initial_fill = selected.unwrap_or("").to_owned();
-            let rgb = selected.and_then(|c| u32::from_str_radix(c.strip_prefix('#')?, 16).ok());
+            let rgb = selected.and_then(crate::shell::settings::parse_hex_rrggbb);
             let bg_muted: Hsla = rgba(palette.bg_muted).into();
             let bg_accented: Hsla = rgba(palette.bg_accented).into();
             let fill_well = div()
@@ -2751,7 +2750,11 @@ mod tests {
         press(gpui::point(px(40.), px(700.)), cx);
         assert_eq!(field("strokeWidth", cx), 6.5);
         type_color("#22c55e", cx);
-        press(gpui::point(px(40.), px(700.)), cx);
+        // Beside the open picker: a press on the picker itself chooses nothing yet.
+        let picker = cx.debug_bounds("style-color-popover-content").unwrap();
+        let beside = gpui::point(px(8.), px(700.));
+        assert!(!picker.contains(&beside));
+        press(beside, cx);
         assert_eq!(field("strokeColor", cx), "#22c55e");
         cx.read(|cx| assert!(view.read(cx).editor.style_entry.is_none()));
 

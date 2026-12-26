@@ -701,6 +701,151 @@ fn revision_id(check: &Check) -> Option<u64> {
         .and_then(|directory| directory.state().current.map(|current| current.id))
 }
 
+/// Cancel at each stage of an insertion: while a file is read, and after the last file, before the
+/// document takes the pages.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_cancelled_insertion_changes_nothing_and_the_next_one_is_one_undo_step() {
+    use super::pages::PageProgress;
+
+    let mut check = check("insert-cancel", 4);
+    run(&mut check, PageOp::Delete { pages: vec![3] }).unwrap();
+    let folder = check.source.with_file_name("insert-cancel-files");
+    fs::create_dir_all(&folder).unwrap();
+    let (scan, more) = (folder.join("scan.tif"), folder.join("more.pdf"));
+    super::combine_process_tests::long_tiff(&scan, 12);
+    numbered(&more, 2);
+    let insert = || PageOp::Insert {
+        after: 1,
+        sources: vec![more.clone(), scan.clone()],
+    };
+    let strings = crate::shell::catalog::Strings::default();
+    let before = (current(&check), revision_id(&check));
+    let bytes = fs::read(&before.0).unwrap();
+    for at in [
+        "Page 5 of 12 · File 2 of 2",
+        "Writing the PDF…",
+        "Finishing…",
+    ] {
+        let ticket = check
+            .edits
+            .begin_pages(insert(), &check.revision, boxes(&check))
+            .unwrap();
+        let stop = crate::jobs::Stop::default();
+        let mut lines = Vec::new();
+        let mut asked = None;
+        let done = ticket.run_cancellable(&stop, |progress| {
+            if let PageProgress::Files(progress) = progress {
+                let line = progress.line(&strings);
+                if line.starts_with(at) {
+                    asked.get_or_insert_with(std::time::Instant::now);
+                    stop.stop();
+                }
+                lines.push(line);
+            }
+        });
+        let waited = asked.unwrap_or_else(|| panic!("{at} is never told: {lines:?}"));
+        println!("{at}: stopped in {:?}", waited.elapsed());
+        let ended = check.edits.finish_pages(done).unwrap_err();
+        assert_eq!(ended.code, "cancelled", "{at}");
+        assert_eq!((current(&check), revision_id(&check)), before, "{at}");
+        assert_eq!(fs::read(&before.0).unwrap(), bytes, "{at}");
+    }
+
+    assert!(matches!(
+        run(&mut check, insert()).unwrap(),
+        Paged::Done { .. }
+    ));
+    assert_eq!(
+        engine::read_page_sizes(&current(&check))
+            .unwrap()
+            .page_count,
+        17
+    );
+    undo(&mut check);
+    assert_eq!(numbers(&current(&check)), ["1", "2", "3"]);
+}
+
+/// Cancel ends the job that runs at that moment, whichever it is: the unsaved edits, the page counts, the
+/// insertion itself, and the reads of the result.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn cancel_ends_every_job_of_an_insertion() {
+    use engine::watch::{self, Seen};
+    use std::{cell::RefCell, rc::Rc};
+
+    let mut check = check("insert-cancel-jobs", 3);
+    let more = check.source.with_file_name("insert-cancel-jobs-more.pdf");
+    numbered(&more, 2);
+    let pages = boxes(&check);
+    let mut note = super::NoteDraft::sticky(0, pages[0], [45., 155.], "#ffc400").unwrap();
+    note.text = "Not saved yet".into();
+    check.edits.accept_sticky(note).unwrap();
+    // A first operation leaves a working copy, so every run below begins alike.
+    let rotate = PageOp::Rotate {
+        pages: vec![2],
+        angle: 90,
+    };
+    run(&mut check, rotate).unwrap();
+    let mut note = super::NoteDraft::sticky(1, pages[1], [45., 155.], "#ffc400").unwrap();
+    note.text = "Not saved either".into();
+    check.edits.accept_sticky(note).unwrap();
+    let before = (current(&check), revision_id(&check));
+    let bytes = fs::read(&before.0).unwrap();
+
+    let mut stopped = Vec::new();
+    loop {
+        let op = PageOp::Insert {
+            after: 1,
+            sources: vec![more.clone()],
+        };
+        let ticket = check
+            .edits
+            .begin_pages(op, &check.revision, boxes(&check))
+            .unwrap();
+        let stop = crate::jobs::Stop::default();
+        let seen: Rc<RefCell<Vec<Seen>>> = Rc::default();
+        let (log, button, at) = (seen.clone(), stop.clone(), stopped.len() + 1);
+        watch::set(Some(Box::new(move |now| {
+            let mut log = log.borrow_mut();
+            log.push(now);
+            let started = log.iter().filter(|seen| matches!(seen, Seen::Started(_)));
+            if started.count() == at {
+                button.stop();
+            }
+        })));
+        let done = ticket.run_cancellable(&stop, |_| {});
+        watch::set(None);
+        let seen = seen.take();
+        if !stop.stopped() {
+            check.edits.finish_pages(done).unwrap();
+            break;
+        }
+        let Some(Seen::Started(job)) = seen.last().cloned() else {
+            panic!("this job did not end at Cancel: {seen:?}");
+        };
+        let ended = check.edits.finish_pages(done).unwrap_err();
+        assert_eq!(ended.code, "cancelled", "{job}: {ended}");
+        assert_eq!((current(&check), revision_id(&check)), before, "{job}");
+        assert_eq!(fs::read(&before.0).unwrap(), bytes, "{job}");
+        stopped.push(job);
+    }
+    println!("{stopped:?}");
+    let jobs = |operation: &str| {
+        let job = format!("pdf-operation {operation}");
+        stopped.iter().filter(|stopped| **stopped == job).count()
+    };
+    assert!(jobs("saveMutations") > 0, "the edits: {stopped:?}");
+    assert_eq!(jobs("readPageSizes"), 3, "{stopped:?}");
+    assert_eq!(jobs("insertPages"), 1, "{stopped:?}");
+    assert_eq!(jobs("parseAnnotationsToSink"), 1, "{stopped:?}");
+    assert_eq!(jobs("readCatalog"), 1, "{stopped:?}");
+    let count = engine::read_page_sizes(&current(&check))
+        .unwrap()
+        .page_count;
+    assert_eq!(count, 5);
+}
+
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn page_operation_reports_the_new_order_when_pruning_old_revisions_fails() {
@@ -769,6 +914,47 @@ fn page_operation_keeps_view_and_store_in_step_after_directory_sync_fails() {
     drop(check);
     let reopened = DocumentDirectory::open(&store, &id).unwrap();
     assert_eq!(numbers(&reopened.lease_current().unwrap().path), ["2", "3"]);
+}
+
+/// The disk stops answering while the new manifest gets its name: the reader must not hear that nothing
+/// changed. Closing then keeps the changed pages if they are there, and only then.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_page_operation_the_disk_no_longer_shows_is_uncertain() {
+    use crate::store::{directory::DocumentDirectory, drill::testing};
+
+    for landed in [true, false] {
+        let mut check = check(&format!("page-manifest-lost-{landed}"), 4);
+        // The first operation gives the document its directory; undone, nothing is unsaved.
+        run(&mut check, PageOp::Delete { pages: vec![0] }).unwrap();
+        assert!(check.edits.undo());
+        let clean = {
+            let slot = check.edits.document.directory.lock().unwrap();
+            !slot.as_ref().unwrap().state().dirty
+        };
+        assert!(clean);
+        let store = check.edits.document.store.clone().unwrap();
+        let id = check.edits.directory_id().unwrap();
+        let folder = store.root().join("documents").join(&id);
+        let access = testing::lose_change(folder.join("manifest.json"), landed);
+        let lost = run(&mut check, PageOp::Delete { pages: vec![0] });
+        testing::clear();
+        assert_eq!(
+            lost.unwrap_err().user_reason,
+            Some(engine::UserReason::ChangeUncertain)
+        );
+        access();
+        check.edits.retire(false).unwrap();
+        assert_eq!(folder.exists(), landed);
+        if landed {
+            let reopened = DocumentDirectory::open(&store, &id).unwrap();
+            assert!(reopened.state().dirty);
+            assert_eq!(
+                numbers(&reopened.lease_current().unwrap().path),
+                ["2", "3", "4"]
+            );
+        }
+    }
 }
 
 /// As above for Undo and Redo of a page change, which restore a kept revision.
@@ -844,7 +1030,8 @@ fn page_one_is_index_zero_and_page_three_index_two() {
         let source = output_source(&check);
         let strings = Default::default();
         let copy = source.choose_copy(path, &strings)?;
-        source.extract(pages, copy, &strings, &stop)
+        let written = source.extract(pages, copy, &strings, &stop);
+        written.map(|written| written.path)
     };
     fs::write(root.join("occupied.pdf"), b"not approved").unwrap();
     assert!(extract(vec![0], root.join("occupied")).is_err());
@@ -3482,7 +3669,7 @@ fn save_batches_mixed_families_with_page_edit_bookmarks_and_labels() {
     doc.edits.import_metadata(initial_meta.clone());
 
     // Page edit first: rotate page 0 by 90 degrees (must end at 90, never applied twice).
-    assert_eq!(
+    assert!(matches!(
         run(
             &mut doc,
             PageOp::Rotate {
@@ -3491,10 +3678,8 @@ fn save_batches_mixed_families_with_page_edit_bookmarks_and_labels() {
             },
         )
         .unwrap(),
-        Paged::Done {
-            text_lost: Vec::new(),
-        }
-    );
+        Paged::Done { text_lost, .. } if text_lost.is_empty()
+    ));
     let pages = boxes(&doc);
 
     // Bookmarks, page labels, and opening page in the same save.
@@ -4880,6 +5065,420 @@ fn changed_bookmarks_labels_and_opening_page_survive_a_cut_save_and_an_undo_past
     assert_eq!(opened.len(), 4, "a start with and without each");
 }
 
+/// The notes open in the document's editors, as the shared document hands them to a Save and goes on typing.
+fn carry_notes(during: &super::DuringSave, edits: &PilotEdit, notes: &super::NoteDrafts) {
+    let _ = during.update(edits.clone(), notes.clone());
+    during.write();
+}
+
+/// The Save has settled which revision it makes, and the reader types on. The app dies when the disk has the
+/// first write of these words and the new revision, and nothing after that.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn later_words_on_the_disk_outlive_a_cut_right_after_the_new_revision() {
+    use crate::store::{
+        directory::DocumentDirectory,
+        drill::{Forced, testing},
+    };
+    let mut check = check_pdf("later-words", |path| numbered(path, 2));
+    let pages = boxes(&check);
+    let mut written = super::NoteDraft::sticky(0, pages[0], [80., 700.], "#ffd400").unwrap();
+    written.text = "Saved".into();
+    check.edits.accept_sticky(written).unwrap();
+    let mut note = super::NoteDraft::sticky(1, pages[1], [80., 600.], "#ffd400").unwrap();
+    note.text = "First words".into();
+    let mut notes = super::NoteDrafts::from([("tab".to_owned(), note)]);
+    let ticket = check
+        .edits
+        .begin_save(None, &check.revision, pages.clone(), false)
+        .unwrap();
+    let during = ticket.during();
+    carry_notes(&during, &check.edits, &notes);
+
+    let writes = std::rc::Rc::new(std::cell::Cell::new(None));
+    let counted = writes.clone();
+    testing::on("manifest-temp-written", move || match counted.get() {
+        None => Ok(()),
+        Some(count) => {
+            counted.set(Some(count + 1));
+            if count == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::other(Forced))
+            }
+        }
+    });
+    notes.get_mut("tab").unwrap().text = "Later words".into();
+    let (edits, counted) = (check.edits.clone(), writes.clone());
+    testing::on("s2-revision-written", move || {
+        counted.set(Some(0));
+        carry_notes(&during, &edits, &notes);
+        assert!(counted.take().is_some_and(|count| count > 0));
+        Ok(())
+    });
+    testing::on("s2a-committed", || {
+        std::panic::resume_unwind(Box::new(Forced))
+    });
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
+    testing::clear();
+    assert!(ended.is_err(), "the Save never came there");
+
+    let store = check.edits.document.store.clone().unwrap();
+    let id = {
+        let slot = check.edits.document.directory.lock();
+        let slot = slot.unwrap_or_else(std::sync::PoisonError::into_inner);
+        slot.as_ref().unwrap().id().to_owned()
+    };
+    let source = check.source.clone();
+    drop(check);
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    assert!(directory.snapshot().current.is_some(), "the new revision");
+    let (_, open) = PilotEdit::recover(source, &store, directory, "tab", |page| {
+        pages.get(page as usize).copied()
+    })
+    .unwrap();
+    assert_eq!(open["tab"].text, "Later words");
+}
+
+/// A note is open in an editor while a Save runs, begun in that view or in another one, and the reader types
+/// on and draws a mark. The Save is cut at each of its points, or fails there, or ends. The next start has the
+/// last words and the mark.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
+    use crate::store::{
+        directory::DocumentDirectory,
+        drill::{Forced, testing},
+    };
+    use crate::workspace::checkpoint::Checkpoints;
+    let points = [
+        "none",
+        "s2-drafts-written",
+        "s2-revision-written",
+        "s2a-committed",
+        "s3-reserved",
+        "s3-staged",
+        "s4-checked",
+        "s4-replaced",
+        "s5-before-acknowledge",
+    ];
+    let mut lost = Vec::new();
+    let mut runs = 0;
+    // The editor of a note no Save has seen, and one of a note this very Save writes.
+    for editor in ["new", "written"] {
+        for (nth, point) in points.into_iter().enumerate() {
+            // Typed before the Save alone, and once more at the point before the cut.
+            for typed in [None, (nth > 1).then(|| nth - 1)] {
+                for end in ["cut", "failed"] {
+                    if typed.is_none() && nth == 0 && end == "failed" {
+                        continue;
+                    }
+                    let case = format!("open-note-{editor}-{point}-{typed:?}-{end}");
+                    let mut check = check_pdf(&case, |path| numbered(path, 2));
+                    let pages = boxes(&check);
+                    // What the Save writes: the mark of the other view, or the note itself.
+                    let mut written =
+                        super::NoteDraft::sticky(0, pages[0], [80., 700.], "#ffd400").unwrap();
+                    written.text = "Saved".into();
+                    let id = written.id().to_owned();
+                    check.edits.accept_sticky(written).unwrap();
+                    let mut note = if editor == "new" {
+                        super::NoteDraft::sticky(1, pages[1], [80., 600.], "#ffd400").unwrap()
+                    } else {
+                        super::NoteDraft::editing(check.edits.get(&id).unwrap()).unwrap()
+                    };
+                    note.text = "A sentence".into();
+                    let mut notes = super::NoteDrafts::from([("tab".to_owned(), note)]);
+                    let permit = Arc::new(());
+                    let store = |edits: &PilotEdit, notes: &super::NoteDrafts| {
+                        let permit = Arc::downgrade(&permit);
+                        let edits = edits.clone();
+                        edits.store_drafts(&check.revision, notes, &permit).unwrap();
+                    };
+                    store(&check.edits, &notes);
+                    // One document that a window names, and one that none does.
+                    let folder = check.edits.document.store.clone().unwrap();
+                    let checkpoints = Checkpoints::new(folder.clone());
+                    if editor == "new" {
+                        let claimed = checkpoints.plan_claim().unwrap();
+                        checkpoints.write("w-1", &claimed.windows[0]).unwrap();
+                    }
+
+                    let ticket = check
+                        .edits
+                        .begin_save(None, &check.revision, pages.clone(), false)
+                        .unwrap();
+                    let during = ticket.during();
+                    carry_notes(&during, &check.edits, &notes);
+                    if let Some(at) = typed {
+                        notes.get_mut("tab").unwrap().text = "A sentence, typed on".into();
+                        check.edits.highlight(1, pages[1], &[INK_QUAD]).unwrap();
+                        let (edits, notes) = (check.edits.clone(), notes.clone());
+                        testing::on(points[at], move || {
+                            carry_notes(&during, &edits, &notes);
+                            Ok(())
+                        });
+                    }
+                    if end == "cut" {
+                        // Nothing after the point runs, as after a kill.
+                        testing::on(point, || std::panic::resume_unwind(Box::new(Forced)));
+                        let _ =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
+                    } else {
+                        testing::on(point, || Err(std::io::Error::other(Forced)));
+                        let done = ticket.run();
+                        let _ = check.edits.finish_save(done);
+                        // The reader types once more, and the drafts are written as always.
+                        notes.get_mut("tab").unwrap().text = "The end".into();
+                        store(&check.edits, &notes);
+                    }
+                    testing::clear();
+
+                    let wanted = notes["tab"].text.clone();
+                    let directory = {
+                        let slot = check.edits.document.directory.lock();
+                        let slot = slot.unwrap_or_else(std::sync::PoisonError::into_inner);
+                        slot.as_ref().unwrap().id().to_owned()
+                    };
+                    let source = check.source.clone();
+                    drop(check);
+                    // The start decides what comes back and what goes before it opens the document.
+                    let claimed = checkpoints.plan_claim().unwrap();
+                    checkpoints.remove_leftovers();
+                    if !(claimed.windows.iter())
+                        .any(|window| window.directories.values().any(|id| *id == directory))
+                    {
+                        lost.push(format!("{case}: does not come back"));
+                        continue;
+                    }
+                    let directory = DocumentDirectory::open(&folder, &directory).unwrap();
+                    let path = directory.path("");
+                    let (mut edits, open) =
+                        PilotEdit::recover(source.clone(), &folder, directory, "tab", |page| {
+                            pages.get(page as usize).copied()
+                        })
+                        .unwrap();
+                    // Only a successful replay can retire the previous drafts and the Save record.
+                    let left: Vec<_> = fs::read_dir(path)
+                        .unwrap()
+                        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                        .filter(|name| name.starts_with("drafts-"))
+                        .collect();
+                    runs += 1;
+                    let found = open.get("tab").map(|note| note.text.clone());
+                    if found.as_deref() != Some(&wanted) || left.len() != 1 {
+                        lost.push(format!("{case}: {found:?}, wanted {wanted:?}, {left:?}"));
+                        continue;
+                    }
+                    let drawn = |edits: &PilotEdit| {
+                        let marks = edits.live().filter(|mark| mark.page_index == 1);
+                        marks.count()
+                    };
+                    if drawn(&edits) != usize::from(typed.is_some()) {
+                        lost.push(format!("{case}: {} marks drawn meanwhile", drawn(&edits)));
+                    }
+                    // The mark of the Save is there once, in the bytes or in the drafts.
+                    let bytes = edits
+                        .working()
+                        .map_or_else(|| source.clone(), |lease| lease.path.clone());
+                    let revision = engine::file_revision(&source).unwrap();
+                    edits
+                        .import(PilotEdit::read_annotations(&bytes).unwrap(), &revision)
+                        .unwrap();
+                    let marks = edits.live().filter(|mark| mark.page_index == 0).count();
+                    if marks != 1 {
+                        lost.push(format!("{case}: {marks} saved notes"));
+                    }
+                }
+            }
+        }
+    }
+    println!("OPEN NOTE {runs} runs, {} lost", lost.len());
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+/// A note grows past what a draft can hold, and the Save goes on without it. Cut right after its revision, or
+/// not, it leaves the earlier text on the disk, and the reader is told where.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_save_keeps_the_earlier_text_of_a_note_too_long_for_a_draft() {
+    use crate::store::{
+        directory::DocumentDirectory,
+        drill::{Forced, testing},
+        installed::left_out,
+    };
+    /// Where the disk has the earlier text.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Earlier {
+        Drafts,
+        FailedSave,
+        Nowhere,
+    }
+    const EARLIER: &str = "The earlier text";
+    let mut lost = Vec::new();
+    for earlier in [Earlier::Drafts, Earlier::FailedSave, Earlier::Nowhere] {
+        for is_cut in [true, false] {
+            let case = format!("outgrown-{earlier:?}-{is_cut}");
+            let mut check = check_pdf(&case, |path| numbered(path, 2));
+            let pages = boxes(&check);
+            check.edits.highlight(0, pages[0], &[INK_QUAD]).unwrap();
+            let note = super::NoteDraft::sticky(1, pages[1], [80., 600.], "#ffd400").unwrap();
+            let mut notes = super::NoteDrafts::from([("tab".to_owned(), note)]);
+            let mut type_text = |text: &str| {
+                notes.get_mut("tab").unwrap().text = text.to_owned();
+                notes.clone()
+            };
+            let permit = Arc::new(());
+            let store = |edits: &PilotEdit, notes: &super::NoteDrafts| {
+                let permit = Arc::downgrade(&permit);
+                let edits = edits.clone();
+                edits.store_drafts(&check.revision, notes, &permit).unwrap();
+            };
+            let begin = |edits: &mut PilotEdit, notes: &super::NoteDrafts| {
+                let ticket = edits
+                    .begin_save(None, &check.revision, pages.clone(), false)
+                    .unwrap();
+                carry_notes(&ticket.during(), edits, notes);
+                ticket
+            };
+            let folder = check.edits.document.store.clone().unwrap();
+            let is_told = || !left_out::untold(folder.root()).is_empty();
+            let first = match earlier {
+                Earlier::Drafts => type_text(EARLIER),
+                Earlier::FailedSave => type_text("Older still"),
+                Earlier::Nowhere => super::NoteDrafts::new(),
+            };
+            store(&check.edits, &first);
+            if earlier == Earlier::FailedSave {
+                let ticket = begin(&mut check.edits, &type_text(EARLIER));
+                testing::on("commit", || Err(std::io::Error::other(Forced)));
+                let done = ticket.run();
+                testing::clear();
+                check.edits.finish_save(done).unwrap_err();
+            }
+            let long = type_text(&"x".repeat(1_000_001));
+            let ticket = begin(&mut check.edits, &long);
+            if is_cut {
+                testing::on("s2a-committed", || {
+                    std::panic::resume_unwind(Box::new(Forced))
+                });
+            }
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
+            testing::clear();
+            assert_eq!(done.is_err(), is_cut, "{case}");
+            let named = done.ok().and_then(|mut done| {
+                let named = done.left_out.take();
+                check.edits.finish_save(done).unwrap();
+                named
+            });
+
+            let directory = {
+                let slot = check.edits.document.directory.lock();
+                let slot = slot.unwrap_or_else(std::sync::PoisonError::into_inner);
+                slot.as_ref().unwrap().id().to_owned()
+            };
+            drop(check);
+            DocumentDirectory::open(&folder, &directory).unwrap();
+            let kept: Vec<_> = fs::read_dir(folder.root().join("left-out"))
+                .into_iter()
+                .flatten()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| fs::read_to_string(path).unwrap().contains(EARLIER))
+                .collect();
+            let wanted = usize::from(earlier != Earlier::Nowhere);
+            if kept.len() != wanted || is_told() != (wanted == 1) {
+                lost.push(format!("{case}: {kept:?}, told: {}", is_told()));
+            }
+            if !is_cut && named.as_ref() != kept.first() {
+                lost.push(format!("{case}: the Save names {named:?}"));
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+/// The file's own annotations cannot be read, as one page lists more than the reader takes. What the reader
+/// adds is saved all the same, after every byte the file had.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn new_annotations_are_saved_into_a_file_whose_own_cannot_be_read() {
+    let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
+    let source = root.join("unreadable.pdf");
+    let list = "6 0 R ".repeat(100_001);
+    let sheet = |rest: &str| {
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >>{rest} >>")
+    };
+    write_pdf(
+        &source,
+        vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".into(),
+            sheet(""),
+            sheet(""),
+            sheet(&format!(" /Annots [{list}]")),
+            "<< /Type /Annot /Subtype /Text /Rect [40 130 60 150] /Contents (Own) >>".into(),
+        ],
+    );
+    let original = fs::read(&source).unwrap();
+    assert!(PilotEdit::read_annotations(&source).is_err());
+
+    let revision = engine::file_revision(&source).unwrap();
+    let store = PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join("unreadable");
+    let store = Store::open(&store).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+    let page = PageBox {
+        view_box: [0., 0., 300., 200.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    // What a reader finds once the list is empty.
+    let marks = |path: &Path| {
+        let mut bytes = fs::read(path).unwrap();
+        assert!(bytes.starts_with(&original), "the file's own bytes stay");
+        let mut parts = bytes.windows(list.len());
+        let at = parts.position(|part| part == list.as_bytes()).unwrap();
+        bytes[at..at + list.len()].fill(b' ');
+        let readable = root.join("unreadable-checked.pdf");
+        fs::write(&readable, bytes).unwrap();
+        let read = PilotEdit::read_annotations(&readable).unwrap();
+        read.iter().map(|mark| mark.page_index).collect::<Vec<_>>()
+    };
+
+    edits.highlight(0, page, &[INK_QUAD]).unwrap();
+    assert!(!edits.needs_import_for_save());
+    // A crash before the Save: the recovered mark waits for the read until that has failed.
+    let permit = Arc::new(());
+    let directory = edits
+        .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
+        .unwrap()
+        .unwrap();
+    let directory = crate::store::directory::DocumentDirectory::open(&store, &directory).unwrap();
+    let (mut edits, _) =
+        PilotEdit::recover(source.clone(), &store, directory, "tab", |_| Some(page)).unwrap();
+    assert!(edits.needs_import_for_save());
+    edits.go_on_without_read();
+    assert!(!edits.needs_import_for_save());
+    edits.save(None, &revision, &[page; 3]).unwrap();
+    assert!(!edits.dirty());
+    assert_eq!(marks(&source), [0]);
+    edits.highlight(1, page, &[INK_QUAD]).unwrap();
+    assert!(!edits.needs_import_for_save());
+    let copy = root.join("unreadable copy.pdf");
+    edits.save(Some(&copy), &revision, &[page; 3]).unwrap();
+    assert_eq!(marks(&copy), [0, 1]);
+    assert_eq!(marks(&source), [0]);
+
+    // A change of what a file holds waits for the read.
+    let saved = edits.live().next().unwrap().identity.id.clone();
+    edits
+        .update(
+            &saved,
+            [("contents".into(), "Later".into())].into_iter().collect(),
+        )
+        .unwrap();
+    assert!(edits.needs_import_for_save());
+}
+
 /// One session edits, saves, undoes, saves as a copy and saves again. Each Save must reach the file, on every
 /// kind of volume the documents' folder can be on, and leave nothing beside it. Someone else holds each
 /// version of the file open, as a second window or another program does.
@@ -5151,5 +5750,202 @@ fn a_save_never_keeps_another_programs_version_as_the_opened_one() {
                 assert_eq!(fs::read(current(&check)).unwrap(), check.original, "{case}");
             }
         }
+    }
+}
+
+/// Without a private copy of the opened version, another program revises the file while the app is away.
+/// The sizes of the pages stay, so only what a page paints tells whether it is the one with the note.
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn recovered_edits_show_only_on_the_page_they_were_made_on() {
+    use super::{NoteDraft, Unrecovered, recovery};
+    use crate::store::directory::DocumentDirectory;
+    /// The pages another program left, and whether the edits still show.
+    type Revision<'a> = (&'a [usize], bool);
+    // Pages begin alike, as scans do. `own` gives each place a size of its own.
+    let book = |order: &[usize], own: bool| {
+        let mut objects = vec![
+            "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+            format!(
+                "<</Type/Pages/Kids[{}]/Count {}>>",
+                (0..order.len())
+                    .map(|index| format!("{} 0 R ", index * 2 + 3))
+                    .collect::<String>(),
+                order.len()
+            ),
+        ];
+        for (index, page) in order.iter().enumerate() {
+            let height = 792 + if own { index } else { 0 };
+            objects.push(format!(
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 {height}]/Contents {} 0 R>>",
+                index * 2 + 4
+            ));
+            let paint = format!("{}{page} 0 0 rg 10 10 50 50 re f", " ".repeat(4096));
+            objects.push(format!(
+                "<</Length {}>>\nstream\n{paint}\nendstream",
+                paint.len()
+            ));
+        }
+        let mut bytes = b"%PDF-1.4\n".to_vec();
+        let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+        for (index, body) in objects.iter().enumerate() {
+            table += &format!("{:010} 00000 n \n", bytes.len());
+            bytes.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", index + 1).as_bytes());
+        }
+        let start = bytes.len();
+        table += &format!(
+            "trailer\n<</Size {}/Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n",
+            objects.len() + 1
+        );
+        bytes.extend_from_slice(table.as_bytes());
+        bytes
+    };
+    let cases: [(&[usize], bool, u32, &[Revision]); 3] = [
+        // The only page of a file has a size no other page has.
+        (&[0], false, 0, &[(&[1], false)]),
+        (
+            &[0, 1, 2],
+            true,
+            1,
+            &[(&[0, 7, 2], false), (&[0, 1, 7], true)],
+        ),
+        (
+            &[0, 1, 2],
+            false,
+            1,
+            &[
+                (&[0, 7, 2], false),
+                (&[1, 0, 2], false),
+                // Two pages look alike now: which of them has the note's place is not known.
+                (&[0, 1, 1], false),
+                (&[0, 1, 7], true),
+            ],
+        ),
+    ];
+    // With an ordinary draft alone, and with one more note drawn during a Save that is cut.
+    for ((opened, own, note_on, revisions), is_cut) in cases
+        .into_iter()
+        .flat_map(|case| [(case, false), (case, true)])
+    {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("book.pdf");
+        fs::write(&source, book(opened, own)).unwrap();
+        let store = Store::open(&root.path().join("store")).unwrap();
+        let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+        let revision = engine::file_revision(&source).unwrap();
+        edits.import(vec![], &revision).unwrap();
+        let page = recovery::pages(&source)(note_on).unwrap();
+        let mut note = NoteDraft::sticky(note_on, page, [80., 700.], "#ffd400").unwrap();
+        note.text = "On its page".into();
+        edits.accept_sticky(note).unwrap();
+        let permit = Arc::new(());
+        crate::store::fsio::NO_CLONE.set(true);
+        edits
+            .clone()
+            .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
+            .unwrap();
+        edits.keep_copy_with(|_, _| false, recovery::pages(&source));
+        crate::store::fsio::NO_CLONE.set(false);
+        if is_cut {
+            super::tests::draw_during_a_save(&edits, note_on, page);
+        }
+        let count = if is_cut { 2 } else { 1 };
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        let later = |seconds| {
+            let time = std::time::SystemTime::now() + std::time::Duration::from_secs(seconds);
+            let file = fs::File::options().write(true).open(&source).unwrap();
+            file.set_modified(time).unwrap();
+        };
+        let recover = || {
+            let directory = DocumentDirectory::open(&store, &id).unwrap();
+            let snapshot = directory.snapshot();
+            assert!(snapshot.current.is_none() && snapshot.opened_marks().is_some());
+            PilotEdit::recover(
+                source.clone(),
+                &store,
+                directory,
+                "tab",
+                recovery::pages(&source),
+            )
+            .map(|(edits, _)| {
+                assert!(edits.pending().all(|note| note.page_index == note_on));
+                (edits.pending().count(), edits.changed_since_crash())
+            })
+        };
+        for (revised, shown) in revisions {
+            fs::write(&source, book(revised, own)).unwrap();
+            later(60);
+            let expected = if *shown {
+                Ok((count, true))
+            } else {
+                Err(Unrecovered::OtherPages)
+            };
+            // The second start says the same.
+            for _ in 0..2 {
+                assert_eq!(
+                    recover(),
+                    expected,
+                    "{opened:?} -> {revised:?}, own size {own}, cut {is_cut}"
+                );
+            }
+        }
+        // The kept draft returns with the opened bytes, whatever their time.
+        fs::write(&source, book(opened, own)).unwrap();
+        later(120);
+        assert_eq!(
+            recover(),
+            Ok((count, false)),
+            "{opened:?}, own size {own}, cut {is_cut}"
+        );
+    }
+}
+
+/// A06.03: the engine of an extraction is one of the supervisor's jobs, so Quit and Cancel reach it.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn an_extraction_waits_its_turn_and_a_stop_leaves_no_file() {
+    use crate::jobs::{self, Stop};
+    let check = check("extract-supervised", 3);
+    let chosen = check.source.with_file_name("extract-supervised-out.pdf");
+    let supervisor = jobs::app().unwrap();
+    // A quitting supervisor admits nothing: an extraction outside it would still write.
+    assert!(supervisor.stop_all(false, std::time::Instant::now()));
+    let extract = || {
+        let source = output_source(&check);
+        let copy = source.choose_copy(chosen.clone(), &Default::default())?;
+        source.extract(vec![0], copy, &Default::default(), &Stop::default())
+    };
+    assert_eq!(extract().unwrap_err().code, "shutting-down");
+    assert!(!chosen.exists());
+    supervisor.reopen();
+    extract().unwrap();
+    assert_eq!(engine::read_page_sizes(&chosen).unwrap().page_count, 1);
+    assert_eq!(supervisor.running(), 0);
+}
+
+/// An extraction over a file that another program changed meanwhile keeps that file, and says so to the end.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn an_extraction_that_left_another_file_behind_is_uncertain() {
+    let check = check("extract-uncertain", 3);
+    let folder = check.source.parent().unwrap().join("extract-uncertain-out");
+    fs::create_dir_all(&folder).unwrap();
+    for (is_kept, named) in [(true, "kept (original).pdf"), (false, "hidden.pdf")] {
+        let chosen = folder.join(if is_kept { "kept.pdf" } else { "hidden.pdf" });
+        fs::write(&chosen, b"old-bytes").unwrap();
+        let source = output_source(&check);
+        let copy = source.choose_copy(chosen, &Default::default()).unwrap();
+        crate::output::pdf_copy::disturb_next_write(&folder, is_kept);
+        let error = source
+            .extract(vec![0], copy, &Default::default(), &Default::default())
+            .unwrap_err();
+        crate::store::drill::testing::clear();
+        let uncertain = engine::UserReason::PublicationUncertain;
+        assert_eq!(
+            (&*error.code, error.user_reason),
+            ("extract", Some(uncertain))
+        );
+        assert!(error.message.contains(named), "{}", error.message);
     }
 }

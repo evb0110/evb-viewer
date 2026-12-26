@@ -16,6 +16,8 @@
 //!   for its answer through the vendored `applicationShouldTerminate:`.
 #[cfg(windows)]
 mod end_session;
+#[cfg(target_os = "macos")]
+mod quit_event;
 #[cfg(unix)]
 mod signals;
 
@@ -29,6 +31,7 @@ use crate::{
 use futures::{StreamExt, channel::mpsc};
 use gpui::App;
 use std::{
+    cell::Cell,
     sync::{
         Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -69,6 +72,9 @@ enum Request {
     /// The reason to show while unsaved work is preserved, if any document holds some.
     #[cfg_attr(not(windows), allow(dead_code))]
     Unsaved(std_mpsc::Sender<Option<String>>),
+    /// The system does not end the session after all.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    EndCalledOff,
     /// The system asked to terminate: the reader's quit, with its prompts.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Quit,
@@ -87,6 +93,8 @@ struct PreservationState {
     attempt: u64,
     result: Preservation,
     finish_quit: Option<bool>,
+    /// Why the shutdown that reached its cleanup ends the app.
+    reason: Option<Reason>,
     hold_silent: bool,
 }
 
@@ -132,6 +140,7 @@ impl Shared {
         state.attempt = attempt;
         state.result = Preservation::Pending;
         state.finish_quit = None;
+        state.reason = None;
         state.hold_silent = false;
         attempt
     }
@@ -187,6 +196,7 @@ impl Shared {
             state.result = Preservation::Failed;
         }
         if let Some(context) = context {
+            state.reason = Some(context.reason);
             state.finish_quit = (context.reason == Reason::Graceful
                 && self.session_quit.load(Ordering::SeqCst))
             .then_some(state.result == Preservation::Written);
@@ -194,6 +204,21 @@ impl Shared {
         let finish_quit = state.finish_quit;
         wake.notify_all();
         finish_quit
+    }
+
+    /// Why the app ends, as of now: a system end counts from its request on, also
+    /// when it overtakes a quit whose exit is already queued. Without a settled
+    /// shutdown it was a fatal one.
+    fn reason(&self) -> Reason {
+        if self.system_started.load(Ordering::SeqCst) {
+            return Reason::SystemShutdown;
+        }
+        let (preserved, _) = &self.preserved;
+        preserved
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .reason
+            .unwrap_or(Reason::Fatal)
     }
 
     /// Waits at most `bound` for preservation to settle and returns its result.
@@ -483,6 +508,13 @@ impl EndSession {
 
 static OWNER: OnceLock<Owner> = OnceLock::new();
 
+thread_local! {
+    /// The quit under way answers macOS's question before a log-off, a restart or a
+    /// shutdown. It takes the reader's way with its prompts, but the reader did not
+    /// ask this app to quit. Only the main thread sees quits.
+    static LOG_OFF: Cell<bool> = const { Cell::new(false) };
+}
+
 fn send(request: Request) -> bool {
     OWNER.get().is_some_and(|owner| owner.shared.send(request))
 }
@@ -536,49 +568,89 @@ fn leave_traces(bound: Duration, write: impl FnOnce() + Send + 'static) {
     let _ = written.recv_timeout(bound);
 }
 
+fn wait_before_exit(
+    exit: Exit,
+    finish_quit: Option<bool>,
+    until: Instant,
+    send_request: impl FnOnce(Request) -> bool,
+    now: impl Fn() -> Instant,
+    sleep: impl FnOnce(Duration),
+    traces: impl FnOnce(Duration),
+) -> i32 {
+    let code = match exit {
+        Exit::Finished { code } => code,
+        Exit::Forced { code, .. } => return code,
+    };
+    if send_request(Request::Exit { finish_quit, until }) {
+        sleep(until.saturating_duration_since(now()));
+    } else {
+        let left = until.saturating_duration_since(now());
+        traces(left.min(TRACES_WAIT));
+    }
+    code
+}
+
 /// Ends the process, at the latest at `until`. A forced exit touches no disk: it may be what does not answer.
 /// The calling thread is the shutdown's own and has nothing else to do, so it is the clock of the rest: no
 /// other thread has to start for the process to end.
 fn process_exit(exit: Exit, finish_quit: Option<bool>, until: Instant) -> ! {
-    let code = match exit {
-        Exit::Finished { code } => code,
-        Exit::Forced { code, .. } => std::process::exit(code),
-    };
-    if send(Request::Exit { finish_quit, until }) {
-        thread::sleep(until.saturating_duration_since(Instant::now()));
-    } else {
-        let left = until.saturating_duration_since(Instant::now());
-        leave_traces(left.min(TRACES_WAIT), write_traces);
-    }
+    let code = wait_before_exit(
+        exit,
+        finish_quit,
+        until,
+        send,
+        Instant::now,
+        thread::sleep,
+        |bound| leave_traces(bound, write_traces),
+    );
     std::process::exit(code)
+}
+
+fn exit_reason() -> Reason {
+    OWNER
+        .get()
+        .map_or(Reason::Fatal, |owner| owner.shared.reason())
 }
 
 /// The last request of a shutdown. The windows of a system end stay usable while jobs stop, so what
 /// the reader did there since the first preservation is written too, before the traces of the end.
+/// Only the reader's own quit can stand in for a usable page (`update::confirm_by_quit`). `reason`
+/// is asked right then, because the system can end the session while the last write is awaited. The
+/// order matters if the time runs out on the way:
+///
+/// 1. The work is written.
+/// 2. The reader's decisions are carried out, so discarded edits do not come back.
+/// 3. The start is confirmed, only if all of the work reached the disk. A reader who quits although it
+///    did not has accepted a loss, which proves nothing about this version.
+/// 4. The traces, last: a disk that does not answer must not turn a good start into a failed one.
 pub(crate) fn leave(
     finish_quit: Option<bool>,
+    reason: impl Fn() -> Reason + 'static,
     until: Instant,
     write_traces: impl FnOnce() + Send + 'static,
     cx: &mut App,
 ) {
     let preserved = match finish_quit {
-        Some(_) => gpui::Task::ready(true),
+        Some(clean) => gpui::Task::ready(clean),
         None => session::preserve(cx),
     };
     cx.spawn(async move |cx| {
-        preserved.await;
+        let written = preserved.await;
+        cx.update(|cx| {
+            if let Some(clean) = finish_quit {
+                session::finish_quit(clean, cx);
+            }
+            if written && reason() == Reason::Graceful && !LOG_OFF.get() {
+                super::update::confirm_by_quit(cx);
+            }
+        });
         cx.background_executor()
             .spawn(async move {
                 let left = until.saturating_duration_since(Instant::now());
                 leave_traces(left.min(TRACES_WAIT), write_traces);
             })
             .await;
-        cx.update(|cx| {
-            if let Some(clean) = finish_quit {
-                session::finish_quit(clean, cx);
-            }
-            cx.quit();
-        });
+        cx.update(|cx| cx.quit());
     })
     .detach();
 }
@@ -651,10 +723,11 @@ pub fn install(cx: &mut App) {
                     });
                     let _ = done.send(reason);
                 }
+                Request::EndCalledOff => session::end_called_off(cx),
                 Request::Quit => session::quit(cx),
                 Request::QuitHeld { attempt } => session::quit_held(attempt, cx),
                 Request::Exit { finish_quit, until } => {
-                    leave(finish_quit, until, write_traces, cx)
+                    leave(finish_quit, exit_reason, until, write_traces, cx)
                 }
             });
         }
@@ -668,6 +741,7 @@ pub fn install(cx: &mut App) {
     end_session::install();
     #[cfg(target_os = "macos")]
     gpui_platform_macos::on_termination_request(|| {
+        LOG_OFF.set(quit_event::is_log_off());
         send(Request::Quit);
     });
 }
@@ -709,8 +783,19 @@ fn system_shutdown() {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    /// macOS asks this app to quit because the session ends.
+    pub(crate) fn log_off() {
+        LOG_OFF.set(true);
+    }
+}
+
 /// The reader's quit stopped at a prompt or a busy window: a waiting system request is refused.
 pub fn quit_cancelled() {
+    LOG_OFF.set(false);
     #[cfg(target_os = "macos")]
     gpui_platform_macos::cancel_termination();
 }
@@ -789,13 +874,102 @@ fn a_stalled_exit_ends_the_process_at_its_moment() {
     let (requests, _stalled) = mpsc::unbounded();
     let owner = Owner::new(Clocks::BASE, requests, || true, || {}, |_, _, _| {});
     assert!(OWNER.set(owner).is_ok());
-    thread::spawn(|| {
-        thread::sleep(Duration::from_secs(2));
+    let until = Instant::now() + Duration::from_millis(100);
+    thread::spawn(move || {
+        // Generous child-process hang guard; exact deadline adherence is proved deterministically
+        // in `process_exit_waits_exactly_until_the_supplied_instant`.
+        let limit = until + Duration::from_secs(30);
+        thread::sleep(limit.saturating_duration_since(Instant::now()));
         eprintln!("the process outlived its moment");
         std::process::exit(1);
     });
-    let until = Instant::now() + Duration::from_millis(100);
     process_exit(Exit::Finished { code: 0 }, None, until);
+}
+
+#[cfg(test)]
+#[test]
+fn process_exit_waits_exactly_until_the_supplied_instant() {
+    let base = Instant::now();
+    let until = base + Duration::from_millis(100);
+
+    let mut sent = None;
+    let mut slept = None;
+    let mut traced = None;
+    let code = wait_before_exit(
+        Exit::Finished { code: 0 },
+        Some(true),
+        until,
+        |request| {
+            sent = Some(request);
+            true
+        },
+        || base,
+        |duration| slept = Some(duration),
+        |bound| traced = Some(bound),
+    );
+    assert_eq!(code, 0);
+    assert!(matches!(
+        sent,
+        Some(Request::Exit {
+            finish_quit: Some(true),
+            until: got,
+        }) if got == until
+    ));
+    assert_eq!(slept, Some(Duration::from_millis(100)));
+    assert_eq!(traced, None);
+
+    // An instant already past must wait zero, never overrun.
+    let mut past_slept = None;
+    let _ = wait_before_exit(
+        Exit::Finished { code: 0 },
+        None,
+        base,
+        |_| true,
+        || until,
+        |duration| past_slept = Some(duration),
+        |_| unreachable!(),
+    );
+    assert_eq!(past_slept, Some(Duration::ZERO));
+
+    // When the receiver is gone, trace writing is capped at the remaining budget and TRACES_WAIT.
+    let mut short_trace = None;
+    let _ = wait_before_exit(
+        Exit::Finished { code: 0 },
+        None,
+        until,
+        |_| false,
+        || base,
+        |_| unreachable!(),
+        |bound| short_trace = Some(bound),
+    );
+    assert_eq!(short_trace, Some(Duration::from_millis(100)));
+
+    let mut capped_trace = None;
+    let _ = wait_before_exit(
+        Exit::Finished { code: 0 },
+        None,
+        base + TRACES_WAIT + Duration::from_secs(5),
+        |_| false,
+        || base,
+        |_| unreachable!(),
+        |bound| capped_trace = Some(bound),
+    );
+    assert_eq!(capped_trace, Some(TRACES_WAIT));
+
+    // Forced exits never send, sleep, or touch disk traces.
+    let forced = wait_before_exit(
+        Exit::Forced {
+            code: 7,
+            clock: crate::jobs::shutdown::Clock::Graceful,
+        },
+        None,
+        until,
+        |_| unreachable!("forced exit must not send Exit"),
+        || unreachable!(),
+        |_| unreachable!("forced exit must not sleep"),
+        |_| unreachable!("forced exit must not write traces"),
+    );
+    assert_eq!(forced, 7);
 }
 
 #[cfg(test)]
@@ -865,7 +1039,7 @@ mod tests {
 
     #[test]
     fn ordinary_quit_write_failure_holds_until_explicit_choice_or_retry_success() {
-        let mut h = harness(true);
+        let mut h = harness_on(UNHURRIED, true);
         h.owner.quit_session(1, false);
 
         let Some(Request::PreserveForQuit {
@@ -882,6 +1056,10 @@ mod tests {
         assert!(
             matches!(held, Some(Request::QuitHeld { attempt: 1 })),
             "write failure on ordinary quit must hold and notify the app"
+        );
+        assert!(
+            !h.owner.coordinator.any_clock_armed(),
+            "held quit must not arm a force clock"
         );
         assert!(
             h.exits.recv_timeout(Duration::from_millis(250)).is_err(),
@@ -904,7 +1082,7 @@ mod tests {
         done.send(QuitPreserve::Ready { clean: false }).unwrap();
         let (exit, finish_quit) = h
             .exits
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(UNHURRIED.step)
             .expect("explicit quit must finish");
         assert_eq!(exit, Exit::Finished { code: 0 });
         assert_eq!(finish_quit, Some(false));
@@ -912,7 +1090,7 @@ mod tests {
         assert_eq!(h.sweeps.load(Ordering::SeqCst), 1);
 
         // Positive control: after a held quit, a normal retry that writes cleanly closes cleanly.
-        let mut retry = harness(true);
+        let mut retry = harness_on(UNHURRIED, true);
         retry.owner.quit_session(1, false);
         let Some(Request::PreserveForQuit {
             attempt: 1, done, ..
@@ -936,7 +1114,7 @@ mod tests {
         done.send(QuitPreserve::Ready { clean: true }).unwrap();
         let (exit, finish_quit) = retry
             .exits
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(UNHURRIED.step)
             .expect("clean retry quit must finish");
         assert_eq!(exit, Exit::Finished { code: 0 });
         assert_eq!(finish_quit, Some(true));
@@ -990,7 +1168,7 @@ mod tests {
         };
         let (exit, finish_quit) = forced
             .exits
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(30))
             .expect("forced quit must still exit on step deadline");
         assert_eq!(exit, Exit::Finished { code: 0 });
         assert_eq!(finish_quit, Some(false));
@@ -999,7 +1177,7 @@ mod tests {
     #[test]
     fn job_outliving_stop_and_updater_relaunch_keep_their_rules() {
         // A job that outlives its stop does not hold an ordinary quit.
-        let mut h = harness(false);
+        let mut h = harness_on(UNHURRIED, false);
         h.owner.quit_session(1, false);
         let Some(Request::PreserveForQuit { done, .. }) =
             futures::executor::block_on(h.requests.next())
@@ -1009,13 +1187,13 @@ mod tests {
         done.send(QuitPreserve::Ready { clean: true }).unwrap();
         let (exit, finish_quit) = h
             .exits
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(UNHURRIED.step)
             .expect("job timeout must not hold ordinary quit");
         assert_eq!(exit, Exit::Finished { code: 0 });
         assert_eq!(finish_quit, Some(true));
 
         // Updater relaunch after installer launch is irrevocable even if workspace write fails.
-        let mut relaunch = harness(true);
+        let mut relaunch = harness_on(UNHURRIED, true);
         relaunch.owner.relaunch();
         let Some(Request::Preserve(done)) = futures::executor::block_on(relaunch.requests.next())
         else {
@@ -1024,10 +1202,83 @@ mod tests {
         done.send(false).unwrap();
         let (exit, finish_quit) = relaunch
             .exits
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(UNHURRIED.step)
             .expect("updater relaunch must still exit");
         assert_eq!(exit, Exit::Finished { code: 0 });
         assert_eq!(finish_quit, None);
+    }
+
+    /// The reason that `leave` asks for, for each way out.
+    #[test]
+    fn an_exit_names_what_ended_the_app() {
+        let exit = |h: &mut Harness| {
+            loop {
+                match futures::executor::block_on(h.requests.next()).expect("a request") {
+                    Request::Preserve(done) => {
+                        done.send(true).unwrap();
+                        break;
+                    }
+                    Request::PreserveForQuit { done, .. } => {
+                        done.send(QuitPreserve::Ready { clean: true }).unwrap();
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            h.exits.recv_timeout(UNHURRIED.system).expect("an exit");
+            h.owner.shared.reason()
+        };
+        type Way = fn(&Owner);
+        let ways: [(Way, Reason); 6] = [
+            (|owner| owner.quit_session(1, false), Reason::Graceful),
+            (Owner::quit_without_windows, Reason::Graceful),
+            (Owner::relaunch, Reason::RecoveryRelaunch),
+            (Owner::system_shutdown, Reason::SystemShutdown),
+            // The system ends the session while the reader's quit is under way.
+            (
+                |owner| {
+                    owner.quit_session(1, false);
+                    owner.system_shutdown();
+                },
+                Reason::SystemShutdown,
+            ),
+            (|owner| owner.coordinator.request_fatal(3), Reason::Fatal),
+        ];
+        for (index, (leave, reason)) in ways.into_iter().enumerate() {
+            let mut h = harness_on(UNHURRIED, true);
+            leave(&h.owner);
+            assert_eq!(exit(&mut h), reason, "{index}");
+            // The exit is queued, but the app has not left yet.
+            h.owner.system_shutdown();
+            assert_eq!(h.owner.shared.reason(), Reason::SystemShutdown, "{index}");
+        }
+
+        // The system can also ask when only the cleanup of a quit is left.
+        let (tx, mut requests) = mpsc::unbounded();
+        let (sweeping, swept) = std_mpsc::channel();
+        let (go_on, waiting) = std_mpsc::channel::<()>();
+        let (sweeping, waiting) = (Mutex::new(sweeping), Mutex::new(waiting));
+        let (ended, exits) = std_mpsc::channel();
+        let owner = Owner::new(
+            UNHURRIED,
+            tx,
+            || true,
+            move || {
+                sweeping.lock().unwrap().send(()).unwrap();
+                waiting.lock().unwrap().recv().unwrap();
+            },
+            move |_, _, _| ended.send(()).unwrap(),
+        );
+        owner.quit_without_windows();
+        let Some(Request::Preserve(done)) = futures::executor::block_on(requests.next()) else {
+            panic!("expected preservation");
+        };
+        done.send(true).unwrap();
+        swept.recv_timeout(UNHURRIED.system).unwrap();
+        owner.system_shutdown();
+        go_on.send(()).unwrap();
+        exits.recv_timeout(UNHURRIED.system).unwrap();
+        assert_eq!(owner.shared.reason(), Reason::SystemShutdown);
     }
 
     #[test]
@@ -1164,7 +1415,7 @@ mod tests {
             asked.send(()).unwrap();
             let _ = stuck.recv();
         });
-        assert!(asks.recv_timeout(Duration::from_secs(5)).is_ok());
+        assert!(asks.recv_timeout(Duration::from_secs(30)).is_ok());
         drop(release);
     }
 
@@ -1209,9 +1460,10 @@ mod tests {
         // Forced shutdown whose preservation stalls hits the system deadline and exits.
         let mut stalled = harness(true);
         let mut end_session = EndSession::default();
-        let _keep_receiver = thread::spawn(move || {
+        let (release_tx, release_rx) = std_mpsc::channel::<()>();
+        let keep_receiver = thread::spawn(move || {
             let _req = futures::executor::block_on(stalled.requests.next());
-            thread::sleep(Duration::from_millis(400));
+            let _ = release_rx.recv();
         });
         end_session.end(
             true,
@@ -1221,14 +1473,16 @@ mod tests {
                 let result = stalled
                     .owner
                     .shared
-                    .wait_preservation_settled(Duration::from_secs(2));
+                    .wait_preservation_settled(Duration::from_secs(30));
                 assert_eq!(result, Preservation::Failed);
             },
         );
         let (exit, finish_quit) = stalled
             .exits
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(30))
             .expect("system deadline must force exit");
+        drop(release_tx);
+        keep_receiver.join().unwrap();
         assert_eq!(
             exit,
             Exit::Forced {

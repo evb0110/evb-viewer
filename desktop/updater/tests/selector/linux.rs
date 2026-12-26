@@ -223,6 +223,22 @@ fn bytes_other_than_the_published_ones_never_reach_dpkg() {
 }
 
 #[test]
+fn a_native_nightly_updates_the_installed_viewer_package() {
+    let release = Release::for_product(LINUX, "v0.2.1-nightly.20261226.10", true);
+    let mut dpkg = Dpkg::new();
+    dpkg.installed
+        .replace(Some(complete("0.2.1~nightly.20261226.9")));
+    dpkg.fields.package = "evb-viewer".into();
+    dpkg.fields.version = "0.2.1~nightly.20261226.10".into();
+    let input = sent("v0.2.1-nightly.20261226.10", BYTES, COMMIT);
+    assert_eq!(
+        serve_with(&release, &dpkg, &input),
+        [Reply::Ready, Reply::Committed, Reply::Installed]
+    );
+    assert_eq!(dpkg.installs.get(), 1);
+}
+
+#[test]
 fn only_the_selected_release_is_accepted() {
     let release = Release::new(LINUX, TAG);
     for (wanted, problem) in [
@@ -471,6 +487,8 @@ fn the_waiter_confirms_the_commit_and_keeps_only_a_committed_result() {
             .arg("--relaunch")
             .arg(staging.path())
             .args(tag)
+            // There is no app to open, and nobody to tell.
+            .env("PATH", alone.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -491,5 +509,102 @@ fn the_waiter_confirms_the_commit_and_keeps_only_a_committed_result() {
             take_result(staging.path()).unwrap(),
             committed.then(|| (Reply::Installed, tag.and_then(ReleaseTag::parse_tag)))
         );
+    }
+}
+
+/// A maintainer script can hang. The user then gets a message, and no app that
+/// is still being replaced.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_waiter_gives_up_on_an_installation_that_does_not_end() {
+    use evb_updater::linux::{read_line, take_result, traces};
+    use std::io::Write as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let built = Path::new(env!("CARGO_BIN_EXE_evb-update-helper"));
+    let place = tempfile::tempdir_in(built.parent().unwrap()).unwrap();
+    let helper = place.path().join("evb-update-helper");
+    fs::hard_link(built, &helper).unwrap();
+    let script = |name: &str, text: &str| {
+        let path = place.path().join(name);
+        fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let (opened, told) = (place.path().join("opened"), place.path().join("told"));
+    script(
+        evb_updater::Identity::THIS_BUILD.package_name(),
+        &format!(": > '{}'", opened.display()),
+    );
+    script(
+        "notify-send",
+        &format!("printf '%s\\n' \"$@\" > '{}'", told.display()),
+    );
+    let run = |patience: &str, ends: bool| {
+        let staging = tempfile::tempdir().unwrap();
+        let mut waiter = Command::new(&helper)
+            .arg("--relaunch")
+            .arg(staging.path())
+            .args([
+                "v0.2.0",
+                "It is still being installed.",
+                "It is incomplete.",
+            ])
+            .env("PATH", format!("{}:/usr/bin:/bin", place.path().display()))
+            .env("EVB_UPDATE_HELPER_PATIENCE_MS", patience)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = waiter.stdin.take().unwrap();
+        let mut output = waiter.stdout.take().unwrap();
+        read_line(&mut output).unwrap();
+        input.write_all(b"{\"state\":\"committed\"}\n").unwrap();
+        read_line(&mut output).unwrap();
+        let input = if ends {
+            input.write_all(b"{\"state\":\"installed\"}\n").unwrap();
+            drop(input);
+            None
+        } else {
+            Some(input)
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while waiter.try_wait().unwrap().is_none() {
+            if Instant::now() > deadline {
+                waiter.kill().unwrap();
+                waiter.wait().unwrap();
+                panic!("the waiter still waits");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(input);
+        assert!(traces(staging.path()).is_some());
+        take_result(staging.path()).unwrap().unwrap()
+    };
+
+    let (reply, tag) = run("300", false);
+    assert_eq!(refusal(&[reply]).0, Problem::Other);
+    assert_eq!(tag, ReleaseTag::parse_tag("v0.2.0"));
+    assert!(!opened.exists());
+    let said = fs::read_to_string(&told).unwrap();
+    assert!(said.ends_with("\nIt is still being installed.\n"), "{said}");
+
+    fs::remove_file(&told).unwrap();
+    assert_eq!(run("15000", true).0, Reply::Installed);
+    assert!(opened.exists());
+    assert!(!told.exists());
+
+    // An app that the package left broken, then none at all.
+    let app = place
+        .path()
+        .join(evb_updater::Identity::THIS_BUILD.package_name());
+    fs::write(&app, "").unwrap();
+    fs::set_permissions(&app, fs::Permissions::from_mode(0o644)).unwrap();
+    for _ in 0..2 {
+        assert_eq!(run("15000", true).0, Reply::Installed);
+        let said = fs::read_to_string(&told).unwrap();
+        assert!(said.ends_with("\nIt is incomplete.\n"), "{said}");
+        fs::remove_file(&told).unwrap();
+        let _ = fs::remove_file(&app);
     }
 }
