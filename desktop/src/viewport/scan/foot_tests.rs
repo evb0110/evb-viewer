@@ -206,6 +206,9 @@ fn the_button_says_what_it_cleans(cx: &mut TestAppContext) {
 fn clean_up_page_label_matches_selected_pages_after_toggling_page_twice(cx: &mut TestAppContext) {
     use crate::scan::review::LoadState;
     let (dir, view, cx) = open("scan-cleanup-label", PAGES, cx);
+    // The disclosure lays out the button below its animated clip from the
+    // first frame. Exercise all three clicks with Advanced fully expanded.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
     cx.simulate_accessibility_activation();
     cx.simulate_resize(size(px(1280.), px(3200.)));
     cx.update(|_, cx| {
@@ -226,6 +229,17 @@ fn clean_up_page_label_matches_selected_pages_after_toggling_page_twice(cx: &mut
     });
     check(&view, cx, 2);
     editable(&view, cx);
+    let click_page = |cx: &mut VisualTestContext| {
+        let button = cx.debug_bounds("scan-cleanuppage").unwrap();
+        if let Some(section) = cx.debug_bounds("unfolding") {
+            assert!(
+                section.contains(&button.center()),
+                "{button:?} clipped by {section:?}"
+            );
+        }
+        click(cx, "scan-cleanuppage");
+        assert_eq!(cx.read(|cx| view.read(cx).scan.refused), None);
+    };
     let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
     assert!(tree.contains("Clean up page 1"));
     assert!(!tree.contains("Clean up page 2"));
@@ -233,15 +247,14 @@ fn clean_up_page_label_matches_selected_pages_after_toggling_page_twice(cx: &mut
     scan(&view, cx, |review, _| {
         review.load_state = LoadState::Loading
     });
-    click(cx, "scan-cleanuppage");
-    assert!(cx.read(|cx| view.read(cx).scan.refused.is_none()));
+    click_page(cx);
     assert!(!review(&view, cx, Review::has_queued_run));
 
     scan(&view, cx, |review, _| {
         review.load_state = LoadState::Loaded;
         review.edit(|options| options.edit_page(1, |page| page.excluded = true));
     });
-    click(cx, "scan-cleanuppage");
+    click_page(cx);
     assert!(!review(&view, cx, Review::has_queued_run));
 
     scan(&view, cx, |review, _| {
@@ -250,9 +263,14 @@ fn clean_up_page_label_matches_selected_pages_after_toggling_page_twice(cx: &mut
             options.edit_page(2, |page| page.excluded = true);
         });
     });
-    click(cx, "scan-cleanuppage");
+    click_page(cx);
     let pages = review(&view, cx, |review| {
-        review.queued_run.as_ref().unwrap().pages.clone()
+        review
+            .queued_run
+            .as_ref()
+            .expect("the click should queue page 1 while checking")
+            .pages
+            .clone()
     });
     assert_eq!(pages, Some(vec![1]));
     let _ = std::fs::remove_dir_all(dir);
