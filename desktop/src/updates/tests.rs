@@ -489,7 +489,7 @@ fn stable_never_substitutes_a_personal_nightly_for_an_offered_update() {
         }
         let download = app.download(|_| {}).unwrap();
         assert_eq!(app.finish(download.run()), Event::Ready);
-        assert!(probe.dir.join("EVB-Viewer-0.2.1-x64-setup.exe").exists());
+        assert!(probe.dir.join(staged()).exists());
         *probe.newer_copy.lock().unwrap() = copy;
         // A withdrawn Stable must leave the app open, even if the copy appeared meanwhile.
         server.set(latest, none_eligible());
