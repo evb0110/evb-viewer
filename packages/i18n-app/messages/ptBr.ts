@@ -1158,6 +1158,9 @@ export default {
         inventoryIncompleteTitle: 'Lista de anotações incompleta',
         inventoryIncompleteDocumentParseFailure: 'Não foi possível ler as anotações existentes deste PDF.',
         inventoryIncompleteUnreadablePages: 'Algumas páginas não puderam ser lidas, portanto suas anotações não aparecem nesta lista.',
+        incompleteThread: 'Não é possível excluir este comentário porque podem faltar respostas.',
+        inventoryIncompleteUnreadablePageAt: 'Não foi possível ler algumas anotações da página {pages}.',
+        inventoryIncompleteUnreadablePagesAt: 'Não foi possível ler algumas anotações das páginas {pages}.',
         inventoryIncompleteScanLimit:
             'Este documento é grande demais para ser verificado por completo, portanto faltam algumas anotações nesta lista.',
         noAnnotationsFound: 'Nenhuma anotação encontrada.',
@@ -2271,6 +2274,17 @@ export default {
         canceled: 'Operação de páginas cancelada. O documento não foi alterado.',
         elapsed: '{time} decorridos',
         exportPages: 'Exportar páginas',
+        extractUnknown: 'Não foi possível verificar os anexos ou os metadados. Escolha o que omitir.',
+        extractPageItems: 'Os itens exclusivos de cada página são mantidos.',
+        extractShared: 'Uma página ou outro item usa os dados a omitir. Nenhum PDF foi criado.',
+        extractIncludesBoth:
+            'Os anexos de todo o documento e os metadados do documento permanecem no novo PDF, a menos que você escolha deixá-los de fora.',
+        extractIncludesAttachments: 'Os anexos de todo o documento permanecem no novo PDF, a menos que você escolha deixá-los de fora.',
+        extractIncludesMetadata:
+            'Os metadados do documento (como título, autor e datas) permanecem no novo PDF, a menos que você escolha deixá-los de fora.',
+        extractOmitAttachments: 'Deixar de fora os anexos de todo o documento',
+        extractOmitMetadata: 'Deixar de fora os metadados do documento',
+        extractAction: 'Extrair…',
     },
     activity: {
         regionLabel: 'Tarefas em andamento',
@@ -2303,6 +2317,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Avisos de terceiros',
         privacyPolicyLinkLabel: 'Política de privacidade',
         backToViewer: 'Voltar ao visualizador',
+        backTo: 'Voltar para “{name}”',
     },
     settings: {
         search: 'Pesquisar nas configurações',

@@ -1166,6 +1166,9 @@ export default {
         inventoryIncompleteTitle: 'Unvollständige Anmerkungsliste',
         inventoryIncompleteDocumentParseFailure: 'Vorhandene Anmerkungen konnten nicht aus dieser PDF-Datei gelesen werden.',
         inventoryIncompleteUnreadablePages: 'Einige Seiten konnten nicht gelesen werden, daher fehlen ihre Anmerkungen in dieser Liste.',
+        incompleteThread: 'Dieser Kommentar kann nicht gelöscht werden, da möglicherweise Antworten fehlen.',
+        inventoryIncompleteUnreadablePageAt: 'Einige Anmerkungen auf Seite {pages} konnten nicht gelesen werden.',
+        inventoryIncompleteUnreadablePagesAt: 'Einige Anmerkungen auf den Seiten {pages} konnten nicht gelesen werden.',
         inventoryIncompleteScanLimit:
             'Dieses Dokument ist zu groß, um vollständig analysiert zu werden, daher fehlen einige Anmerkungen in dieser Liste.',
         noAnnotationsFound: 'Keine Anmerkungen gefunden.',
@@ -2293,6 +2296,16 @@ export default {
         canceled: 'Seitenvorgang abgebrochen. Das Dokument ist unverändert.',
         elapsed: '{time} vergangen',
         exportPages: 'Seiten exportieren',
+        extractUnknown: 'Anhänge und Metadaten konnten nicht geprüft werden. Wählen Sie, was entfallen soll.',
+        extractPageItems: 'Nur einzelnen Seiten zugeordnete Daten bleiben erhalten.',
+        extractShared: 'Die ausgewählten Daten werden noch verwendet. Es wurde keine PDF erstellt.',
+        extractIncludesBoth: 'Dokumentweite Anhänge und Dokument-Metadaten bleiben in der neuen PDF-Datei, wenn Sie sie nicht weglassen.',
+        extractIncludesAttachments: 'Dokumentweite Anhänge bleiben in der neuen PDF-Datei, wenn Sie sie nicht weglassen.',
+        extractIncludesMetadata:
+            'Dokument-Metadaten (wie Titel, Autor und Datumsangaben) bleiben in der neuen PDF-Datei, wenn Sie sie nicht weglassen.',
+        extractOmitAttachments: 'Dokumentweite Anhänge weglassen',
+        extractOmitMetadata: 'Dokument-Metadaten weglassen',
+        extractAction: 'Extrahieren…',
     },
     activity: {
         regionLabel: 'Laufende Aufgaben',
@@ -2325,6 +2338,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Hinweise zu Drittanbieterkomponenten',
         privacyPolicyLinkLabel: 'Datenschutzrichtlinie',
         backToViewer: 'Zurück zum Viewer',
+        backTo: 'Zurück zu „{name}“',
     },
     settings: {
         search: 'Einstellungen durchsuchen',
