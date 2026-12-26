@@ -126,7 +126,7 @@ export default {
             mixedNote: 'As zonas de imagem funcionam no modo de saída “Texto + imagens”.',
             useMixedOutput: 'Usar saída mista',
             delete: 'Excluir a zona selecionada',
-            resizeHandle: 'Redimensionar a zona a partir do {direction}',
+            resizeHandle: 'Redimensionar a zona ({direction})',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'canto superior esquerdo',
