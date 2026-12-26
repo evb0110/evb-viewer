@@ -17,7 +17,8 @@ use windows_sys::Wdk::System::Threading::{
 };
 use windows_sys::Win32::Foundation::{
     ERROR_INVALID_PARAMETER, ERROR_LOCK_VIOLATION, ERROR_NO_MORE_FILES, ERROR_SHARING_VIOLATION,
-    HANDLE, INVALID_HANDLE_VALUE, LocalFree, UNICODE_STRING, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, LocalFree, UNICODE_STRING, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Cryptography::{
     CERT_NAME_ATTR_TYPE, CertGetNameStringW, szOID_COMMON_NAME,
@@ -44,6 +45,11 @@ use windows_sys::Win32::System::Threading::{
     QueryFullProcessImageNameW, ResumeThread, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
+    SetForegroundWindow, WM_CLOSE,
+};
+use windows_sys::core::BOOL;
 
 use super::{AppExit, InstallerExit, Platform, Scope, Timeouts, installation_image, open_image};
 use crate::Blocked;
@@ -123,11 +129,57 @@ fn processes() -> io::Result<Vec<(u32, String)>> {
 
 /// Whether an app of this name runs, in any folder. Its MCP proxies do not count.
 pub(super) fn is_running(executable: &str) -> io::Result<bool> {
-    Ok(processes()?.iter().any(|(pid, name)| {
+    Ok(!apps(executable)?.is_empty())
+}
+
+/// The processes that [`is_running`] counts.
+fn apps(executable: &str) -> io::Result<Vec<u32>> {
+    let mut found = processes()?;
+    found.retain(|(pid, name)| {
         name.eq_ignore_ascii_case(executable)
             && !open_process(*pid, PROCESS_QUERY_LIMITED_INFORMATION)
                 .is_some_and(|process| runs_proxy(&process))
-    }))
+    });
+    Ok(found.into_iter().map(|(pid, _)| pid).collect())
+}
+
+/// The visible windows of an app of this name, without the dialogs they own.
+pub(super) fn windows_of(executable: &str) -> io::Result<Vec<HWND>> {
+    unsafe extern "system" fn collect(window: HWND, found: LPARAM) -> BOOL {
+        // SAFETY: `found` is the vector below, which outlives the enumeration.
+        unsafe { (*(found as *mut Vec<HWND>)).push(window) };
+        1
+    }
+    let apps = apps(executable)?;
+    let mut windows: Vec<HWND> = Vec::new();
+    // SAFETY: the callback gets a valid pointer to `windows`.
+    if unsafe { EnumWindows(Some(collect), &raw mut windows as LPARAM) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    windows.retain(|&window| {
+        let mut pid = 0;
+        // SAFETY: plain queries. A window that is gone by now gives zeros.
+        unsafe {
+            GetWindowThreadProcessId(window, &mut pid);
+            apps.contains(&pid)
+                && IsWindowVisible(window) != 0
+                && GetWindow(window, GW_OWNER).is_null()
+        }
+    });
+    Ok(windows)
+}
+
+/// Brings the window to the front, where its questions are seen, and closes it as its
+/// close button does.
+pub(super) fn close_window(window: HWND) -> io::Result<()> {
+    // SAFETY: plain requests. The first can be refused without harm.
+    unsafe {
+        SetForegroundWindow(window);
+        if PostMessageW(window, WM_CLOSE, 0, 0) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
 }
 
 fn open_process(pid: u32, access: u32) -> Option<OwnedHandle> {
@@ -251,7 +303,7 @@ fn is_ours(process: &OwnedHandle) -> bool {
     }
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(super) fn same_file(a: &Path, b: &Path) -> bool {
     matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 

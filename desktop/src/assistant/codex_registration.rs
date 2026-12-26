@@ -178,6 +178,45 @@ impl Codex {
         })
     }
 
+    /// The CLI reports the transport but omits custom settings. Check the same
+    /// entry on disk, including nested tables regardless of how keys are quoted.
+    fn is_untouched(&self, name: &str, launch: &Launch, token: &str) -> bool {
+        use toml_edit::{DocumentMut, Item};
+        let Some(config) = std::fs::read_to_string(self.config_path())
+            .ok()
+            .and_then(|text| text.parse::<DocumentMut>().ok())
+        else {
+            return false;
+        };
+        let Some(server) = config
+            .get("mcp_servers")
+            .and_then(|s| s.get(name))
+            .and_then(Item::as_table)
+        else {
+            return false;
+        };
+        let Some(env) = server.get("env").and_then(Item::as_table) else {
+            return false;
+        };
+        let mut entry = DocumentMut::new();
+        entry[name] = Item::Table(server.clone());
+        server.len() == 3
+            && env.len() == 2
+            && server.get("command").and_then(Item::as_str)
+                == Some(&*launch.command.to_string_lossy())
+            && server
+                .get("args")
+                .and_then(Item::as_array)
+                .is_some_and(|args| {
+                    args.iter()
+                        .map(|arg| arg.as_str())
+                        .eq(launch.args.iter().map(|arg| Some(arg.as_str())))
+                })
+            && env.get("EVB_MCP_URL").and_then(Item::as_str) == Some(launch.url.as_str())
+            && env.get("EVB_MCP_TOKEN").and_then(Item::as_str) == Some(token)
+            && !entry.to_string().contains('#')
+    }
+
     fn remove(&self, name: &str, token: &str) -> Result<(), String> {
         let output = self.run(&["mcp", "remove", name])?;
         if output.ok {
@@ -262,6 +301,7 @@ impl Codex {
     /// Removes EVB's entry only while it is exactly EVB's; returns the state left.
     pub fn unregister(&self, name: &str, launch: &Launch, token: &str) -> Result<State, String> {
         match self.state(name, launch, token)? {
+            State::Configured if !self.is_untouched(name, launch, token) => Ok(State::Mismatched),
             State::Configured => {
                 self.remove(name, token)?;
                 Ok(State::Missing)
@@ -409,6 +449,46 @@ mod tests {
                 .trim(),
             other.trim()
         );
+    }
+
+    /// The Codex command shows none of these the way `state` reads it.
+    #[test]
+    fn an_entry_with_anything_of_the_user_in_it_stays() {
+        let launch = launch(
+            Path::new("/opt/EVB Viewer Next/evb-viewer-next"),
+            "http://127.0.0.1:38673",
+        );
+        let (name, token) = ("evb_viewer_next", "a".repeat(64));
+        for (line, with) in [
+            (
+                "[mcp_servers.evb_viewer_next.env]",
+                "[mcp_servers.\"evb_viewer_next\".tools.read]\napproval_mode = \"approve\"\n[mcp_servers.evb_viewer_next.env]",
+            ),
+            ("args = ", "startup_timeout_sec = 30\nargs = "),
+            ("args = ", "# needed for my books\nargs = "),
+            ("[\"--mcp-proxy\"]", "[\"--mcp-proxy\"] # mine"),
+            ("EVB_MCP_URL", "MY_OWN = \"1\"\nEVB_MCP_URL"),
+            (
+                "[mcp_servers.evb_viewer_next.env]",
+                "[mcp_servers.evb_viewer_next.tools.evb_render]\napproval_mode = \"approve\"\n\n[mcp_servers.evb_viewer_next.env]",
+            ),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let config = home.path().join("config.toml");
+            let codex = codex(home.path());
+            codex.register(name, &launch, &token).unwrap();
+            let changed = std::fs::read_to_string(&config)
+                .unwrap()
+                .replacen(line, with, 1);
+            assert!(changed.contains(with));
+            std::fs::write(&config, &changed).unwrap();
+            assert_eq!(
+                codex.unregister(name, &launch, &token).unwrap(),
+                State::Mismatched,
+                "{with}"
+            );
+            assert_eq!(std::fs::read_to_string(&config).unwrap(), changed);
+        }
     }
 
     #[test]

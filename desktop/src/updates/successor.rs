@@ -215,4 +215,37 @@ impl Installer for Successor {
     fn occupied(&self) -> Result<bool, String> {
         Ok(self.place.occupied()? || (self.claimant().is_some() && self.holds_its_profile()))
     }
+
+    #[cfg(windows)]
+    fn has_several_windows(&self) -> bool {
+        evb_updater::successor::has_several_windows().unwrap_or(false)
+    }
+
+    #[cfg(windows)]
+    fn ask_to_close(&self) -> Result<(), String> {
+        evb_updater::successor::ask_to_close()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn ask_to_close(&self) -> Result<(), String> {
+        use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+        use objc2_foundation::NSString;
+
+        let id = NSString::from_str(Identity::Stable.bundle_id());
+        let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(&id);
+        if apps.count() != 1 {
+            return Err("no single EVB Viewer to close".into());
+        }
+        let app = apps.firstObject().ok_or("EVB Viewer has closed")?;
+        // Bring any questions to the front. The normal quit request can be refused.
+        app.activateWithOptions(NSApplicationActivationOptions::empty());
+        if !app.terminate() {
+            return Err("macOS did not pass the request to quit on".into());
+        }
+        Ok(())
+    }
+
+    fn took_over(&self) -> bool {
+        has_receipt(&self.target)
+    }
 }

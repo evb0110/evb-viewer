@@ -598,3 +598,47 @@ fn only_the_installed_package_updates_itself() {
     fs::write(&list, "/opt/EVB Viewer/other\n").unwrap();
     assert!(!packaged(identity, &exe, root));
 }
+
+#[test]
+fn next_offers_a_separate_package_without_staging_in_the_other_profile() {
+    let (probe, server) = (Probe::new(), feed());
+    publish_evb_viewer(&server, true);
+    let mut app = probe.start(&server, VERSION);
+    let target = probe.root.path().join("EVB Viewer");
+    app.follow(
+        updater_of(&server, Channel::Stable),
+        Ok(Arc::new(crate::updates::linux::AnotherPackage {
+            target: target.clone(),
+        })),
+    );
+    let check = app.check().unwrap();
+    assert_eq!(app.finish(check.run()), Event::Available);
+    assert_eq!(app.obstacle().unwrap().problem, Problem::AnotherPackage);
+    assert!(app.release_page().unwrap().ends_with("/tag/v0.2.0"));
+    assert!(app.download(|_| {}).is_none());
+    assert!(!target.exists());
+    assert!(!app.has_moved());
+    let records = target.join("native-migration");
+    fs::create_dir_all(&records).unwrap();
+    fs::write(records.join("next-5304ee7c9ed6d7aa.json"), "{}").unwrap();
+    assert!(app.has_moved());
+}
+
+#[test]
+fn next_only_names_the_removal_command_for_the_installed_copy() {
+    use crate::updates::linux::{installed_app, recorded};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = installed_app(Identity::Next);
+    let exe = root.join(path.strip_prefix("/").unwrap());
+    let list = root.join("var/lib/dpkg/info/evb-viewer-next.list");
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::create_dir_all(list.parent().unwrap()).unwrap();
+    fs::write(&exe, []).unwrap();
+    assert!(!recorded(Identity::Next, &exe, root));
+    fs::write(&list, format!("{}\n", path.display())).unwrap();
+    assert!(recorded(Identity::Next, &exe, root));
+    let copy = root.join("evb-viewer-next");
+    fs::copy(&exe, &copy).unwrap();
+    assert!(!recorded(Identity::Next, &copy, root));
+}

@@ -1957,6 +1957,76 @@ fn retire(pair: &Pair) -> (io::Result<Option<Notice>>, u32) {
 }
 
 #[test]
+fn farewell_requires_a_completed_move_and_no_new_work_in_next() {
+    let pair = Pair::filled();
+    let moved = || moved_in(&pair.next, &pair.profile, Some(&pair.state));
+    assert_eq!(moved(), None);
+    assert!(pair.run().unwrap());
+    assert_eq!(moved(), Some(Moved::Confirmed));
+    assert!(!pair.next.exists());
+    let second = pair.next.join("Whiteboards").join(BOARD_2);
+    write(&second, b"%PDF-1.7 new sketch");
+    assert_eq!(moved(), None);
+    assert_eq!(retire(&pair).1, 0);
+    assert!(pair.run().unwrap());
+    assert_eq!(moved(), Some(Moved::Confirmed));
+    assert_eq!(
+        fs::read(pair.profile.join("Whiteboards").join(BOARD_2)).unwrap(),
+        b"%PDF-1.7 new sketch"
+    );
+    fs::remove_file(pair.board()).unwrap();
+    assert_eq!(moved(), Some(Moved::Recorded));
+}
+
+#[test]
+fn farewell_recovers_after_the_profile_has_been_set_aside() {
+    for stage in ["next-committed", "next-placed"] {
+        let pair = Pair::filled();
+        let before = files(&pair.next);
+        kill_child_at(
+            "store::installed::next_tests::next_child",
+            CHILD_ENV,
+            &pair.base,
+            stage,
+        );
+        assert!(!pair.next.exists());
+        assert_eq!(
+            moved_in(&pair.next, &pair.profile, Some(&pair.state)),
+            Some(Moved::Interrupted),
+            "{stage}"
+        );
+        assert!(!pair.next.exists());
+        pair.run().unwrap();
+        pair.assert_moved(&before);
+    }
+}
+
+#[test]
+fn farewell_never_confirms_a_move_with_missing_or_unreadable_evidence() {
+    let pair = Pair::filled();
+    assert!(pair.run().unwrap());
+    let mut receipt = pair.records().pop().unwrap();
+    let path = pair
+        .profile
+        .join("native-migration")
+        .join(format!("next-{}.json", receipt["id"].as_str().unwrap()));
+    receipt["placed"] = false.into();
+    fs::write(&path, receipt.to_string()).unwrap();
+    fs::write(pair.asides()[0].join("moved-to-evb-viewer"), b"other").unwrap();
+    let moved = || moved_in(&pair.next, &pair.profile, Some(&pair.state));
+    assert_eq!(moved(), Some(Moved::Uncertain));
+    fs::write(&path, b"{").unwrap();
+    assert_eq!(moved(), Some(Moved::Uncertain));
+    fs::remove_file(&path).unwrap();
+    assert_eq!(moved(), Some(Moved::Uncertain));
+    assert!(!pair.next.exists());
+    fs::remove_dir_all(&pair.asides()[0]).unwrap();
+    assert_eq!(moved(), None);
+    fs::write(&path, b"{").unwrap();
+    assert_eq!(moved(), Some(Moved::Uncertain));
+}
+
+#[test]
 fn the_next_app_goes_once_at_a_later_start() {
     let pair = Pair::filled();
     assert!(pair.run().unwrap());

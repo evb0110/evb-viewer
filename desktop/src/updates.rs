@@ -409,6 +409,43 @@ trait Installer: Send + Sync {
     fn occupied(&self) -> Result<bool, String> {
         Ok(false)
     }
+    /// Whether that app has more windows than it would keep if they closed one by one.
+    fn has_several_windows(&self) -> bool {
+        false
+    }
+    /// Closes that app as the reader would. It asks its own questions and may stay.
+    fn ask_to_close(&self) -> Result<(), String> {
+        Err("there is no app to close".into())
+    }
+    /// Whether EVB Viewer has taken over work of this app before.
+    fn took_over(&self) -> bool {
+        false
+    }
+}
+
+/// An EVB Viewer that runs and has to close before the move to it. Its answers can
+/// take a moment.
+pub trait InTheWay: Send + Sync {
+    fn is_open(&self) -> bool;
+    fn has_several_windows(&self) -> bool;
+    fn ask_to_close(&self) -> Result<(), String>;
+}
+
+struct Other(Arc<dyn Installer>);
+
+impl InTheWay for Other {
+    /// An app nobody can ask about counts as open.
+    fn is_open(&self) -> bool {
+        self.0.occupied().unwrap_or(true)
+    }
+
+    fn has_several_windows(&self) -> bool {
+        self.0.has_several_windows()
+    }
+
+    fn ask_to_close(&self) -> Result<(), String> {
+        self.0.ask_to_close()
+    }
 }
 
 #[derive(Clone)]
@@ -669,10 +706,8 @@ impl Updates {
             Updater::for_this_build,
             || platform_installer(profile.clone(), notices),
         );
-        // On Linux the package manager replaces Next.
         if let Launch::Run(updates) = &mut launch
             && Identity::THIS_BUILD == Identity::Next
-            && !cfg!(target_os = "linux")
         {
             updates.follow(
                 Updater::for_successor(),
@@ -769,6 +804,17 @@ impl Updates {
             health.store.suppressed_version(running).ok().flatten()
         });
         self.skipped.iter().cloned().chain(held_back).collect()
+    }
+
+    /// Whether the reader opened this app again after its work had moved to EVB Viewer.
+    pub fn has_moved(&self) -> bool {
+        (self.successor.as_ref()).is_some_and(|successor| successor.installer.took_over())
+    }
+
+    /// The app that [`Event::Occupied`] is about.
+    pub fn in_the_way(&self) -> Option<Arc<dyn InTheWay>> {
+        let successor = self.successor.as_ref()?;
+        Some(Arc::new(Other(successor.installer.clone())))
     }
 
     fn successor(&self) -> Option<Engine> {
@@ -1768,26 +1814,68 @@ fn platform_installer(profile: PathBuf, notices: Notices) -> Result<Arc<dyn Inst
     }
 }
 
+/// EVB Viewer keeps a receipt of every profile of Next that it has taken over.
+fn has_receipt(target: &Path) -> bool {
+    std::fs::read_dir(target.join("native-migration")).is_ok_and(|mut entries| {
+        entries.any(|entry| {
+            entry.is_ok_and(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with("next-") && name.ends_with(".json")
+            })
+        })
+    })
+}
+
 fn successor_installer(profile: PathBuf) -> Result<Arc<dyn Installer>, String> {
+    // Not beside `profile`: Next's own folder can be a link that leads elsewhere.
+    let target = dirs::config_dir()
+        .ok_or("missing configuration folder")?
+        .join(Identity::Stable.product_name());
     #[cfg(any(windows, target_os = "macos"))]
     {
-        let place = evb_updater::successor::beside_next()?;
-        // Not beside `profile`: Next's own folder can be a link that leads elsewhere.
-        let target = dirs::config_dir()
-            .ok_or("missing configuration folder")?
-            .join(Identity::Stable.product_name());
         Ok(Arc::new(successor::Successor {
-            place,
+            place: evb_updater::successor::beside_next()?,
             target,
             profile,
             patience: successor::PATIENCE,
         }))
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
     {
         let _ = profile;
+        Ok(Arc::new(linux::AnotherPackage { target }))
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (profile, target);
         Err("no direct installer for this system".into())
     }
+}
+
+/// The native EVB Viewer that is installed beside EVB Viewer Next.
+pub fn successor_app() -> Option<PathBuf> {
+    #[cfg(any(windows, target_os = "macos"))]
+    return evb_updater::successor::beside_next()
+        .ok()?
+        .native()
+        .map(|native| native.app);
+    #[cfg(target_os = "linux")]
+    {
+        let app = linux::installed_app(Identity::Stable);
+        linux::recorded(Identity::Stable, &app, Path::new("/")).then_some(app)
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    None
+}
+
+/// Whether the package manager put this running app where it is.
+pub fn is_from_package() -> bool {
+    #[cfg(not(target_os = "linux"))]
+    return false;
+    #[cfg(target_os = "linux")]
+    std::env::current_exe()
+        .is_ok_and(|exe| linux::recorded(Identity::THIS_BUILD, &exe, Path::new("/")))
 }
 
 /// The updater's directory in the user's cache.

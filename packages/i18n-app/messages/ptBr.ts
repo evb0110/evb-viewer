@@ -2431,9 +2431,42 @@ export default {
         readyTitle: 'Atualização pronta para instalar',
         readyDescription: 'A versão {version} foi baixada. Reinicie agora para instalar.',
         successorDescription:
-            'Baixe o EVB Viewer. Ele recebe seus documentos abertos, alterações não salvas, quadros brancos e configurações.',
+            'O EVB Viewer e o EVB Viewer Next passam a ser um só aplicativo: o EVB Viewer. Seus documentos abertos, alterações não salvas, quadros brancos e configurações vão para lá, e você não precisa mais do EVB Viewer Next.',
         successorReadyDescription: 'O EVB Viewer abre com todo o seu trabalho e substitui o EVB Viewer Next.',
-        successorOccupied: 'O EVB Viewer está aberto. Feche-o e tente novamente.',
+        successorByHand:
+            'Instale o pacote baixado, feche o EVB Viewer Next e depois abra o EVB Viewer. A remoção do pacote afeta todos os usuários. Consulte-os primeiro. Só quando o EVB Viewer mostrar seus documentos, remova o aplicativo antigo com este comando em um terminal: sudo apt remove evb-viewer-next',
+        successorByHandOnly:
+            'Instale o pacote baixado, feche o EVB Viewer Next e depois abra o EVB Viewer. Só quando o EVB Viewer mostrar seus documentos, remova o EVB Viewer Next.',
+        successorConnections:
+            'Outros aplicativos de IA, como o Codex, perdem a conexão com o EVB Viewer Next. Depois da mudança, conecte-os de novo nas configurações do EVB Viewer, em “{setting}”.',
+        successorOccupiedTitle: 'O EVB Viewer ainda está aberto',
+        successorOccupied:
+            'Você tem dois aplicativos: o EVB Viewer, com este ícone, e o EVB Viewer Next, que você está usando agora. O EVB Viewer precisa fechar antes que seu trabalho possa ir para lá. Se ele perguntar sobre alterações não salvas, responda lá. Depois ele abre de novo com o trabalho dos dois aplicativos.',
+        successorCloseAll:
+            'O EVB Viewer tem várias janelas abertas. Para fechar todas e mantê-las para a próxima inicialização, escolha “{command}” no menu “{menu}” dele. A mudança continua depois sozinha.',
+        successorCloseAction: 'Fechar o EVB Viewer e continuar',
+        successorClosing: 'Aguardando o EVB Viewer fechar. Se ele perguntar algo, responda lá.',
+        successorStillOpen: 'O EVB Viewer não fechou, por isso nada foi transferido. Seu trabalho continua no EVB Viewer Next.',
+        movedCheckTitle: 'Confira seu trabalho no EVB Viewer',
+        movedInterrupted:
+            'A transferência foi interrompida. Abra o EVB Viewer para retomá-la. Mantenha os dois aplicativos até ver seu trabalho.',
+        movedUncertain:
+            'Não foi possível confirmar a transferência. Confira os documentos no EVB Viewer. Se faltar algo, mantenha os dois aplicativos e entre em contato com o suporte.',
+        movedOpenFailed: 'O EVB Viewer não confirmou a solicitação. Confira a janela antes de tentar novamente.',
+        movedSharedMac:
+            'Remover esta cópia de /Applications afeta todos os usuários. Mova-a para o Lixo apenas quando todos tiverem concluído a transferência.',
+        movedTitle: 'Seu trabalho agora está no EVB Viewer',
+        movedDescription: 'Você não precisa mais do EVB Viewer Next.',
+        movedRemoveSafe: 'Removê-lo não altera seus documentos nem nada no EVB Viewer.',
+        movedAwayTitle: 'Seu trabalho foi para o EVB Viewer',
+        movedMissing: 'Não foi possível encontrar o EVB Viewer neste computador. Baixe e instale para voltar ao seu trabalho.',
+        movedOpenAction: 'Abrir o EVB Viewer',
+        movedDownloadAction: 'Baixar o EVB Viewer',
+        movedRemoveAction: 'Remover o EVB Viewer Next',
+        movedRemoveCommand:
+            'A remoção do pacote afeta todos os usuários. Consulte-os primeiro. Para remover o EVB Viewer Next, digite este comando em um terminal:',
+        movedCopyAction: 'Copiar comando',
+        movedRemoveFailed: 'Não foi possível remover o EVB Viewer Next. Nada mudou no EVB Viewer.',
         upToDateTitle: 'Você está atualizado',
         upToDateDescription: 'Você já tem a versão mais recente ({version}).',
         noNewerVersionTitle: 'Sem versão mais recente',

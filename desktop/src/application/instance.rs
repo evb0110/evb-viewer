@@ -116,7 +116,15 @@ fn receive(mut stream: UnixStream, sender: &UnboundedSender<Activation>) -> io::
     stream.write_all(b"ok")
 }
 
-fn forward(ready: &Path, paths: &[PathBuf], combine: bool) -> io::Result<()> {
+/// The farewell can start Stable, but only its activation endpoint can
+/// acknowledge a batch. Never claim or create the destination profile here.
+pub(super) fn forward(
+    profile: &Path,
+    paths: &[PathBuf],
+    combine: bool,
+    mut launch: Option<&dyn Fn() -> io::Result<()>>,
+) -> io::Result<()> {
+    let ready = profile.join("native-instance");
     let activation = if paths.len() > MAX_FILES {
         Activation::OverLimit {
             attempted: u32::try_from(paths.len()).map_err(io::Error::other)?,
@@ -142,12 +150,16 @@ fn forward(ready: &Path, paths: &[PathBuf], combine: bool) -> io::Result<()> {
     if bytes.len() > LIMIT {
         return Err(io::Error::other("activation too large"));
     }
-    let timeout = if combine { COMBINE_TIMEOUT } else { TIMEOUT };
+    let timeout = if combine || launch.is_some() {
+        COMBINE_TIMEOUT
+    } else {
+        TIMEOUT
+    };
     let start = Instant::now();
     let mut stream = loop {
         // The first process can still be creating its socket. Once connected,
         // never retry a submission, even if the acknowledgement is lost.
-        let opened = fs::read_to_string(ready).and_then(|id| {
+        let opened = fs::read_to_string(&ready).and_then(|id| {
             if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(io::Error::other("invalid instance identity"));
             }
@@ -159,7 +171,13 @@ fn forward(ready: &Path, paths: &[PathBuf], combine: bool) -> io::Result<()> {
         match opened {
             Ok(stream) => break stream,
             Err(error) if start.elapsed() >= timeout => return Err(error),
-            Err(_) => thread::sleep(Duration::from_millis(25)),
+            Err(_) => {
+                if let Some(start) = launch.take() {
+                    start()?;
+                } else {
+                    thread::sleep(Duration::from_millis(25));
+                }
+            }
         }
     };
     deadline(&stream, timeout)?;
@@ -223,7 +241,7 @@ impl Instance {
         match lock.try_lock() {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => {
-                return forward(&ready, paths, combine)
+                return forward(profile, paths, combine, None)
                     .map(|()| None)
                     .map_err(|error| {
                         stderr_line!("evb-viewer-next: the open app does not answer: {error}");

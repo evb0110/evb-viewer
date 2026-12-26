@@ -145,6 +145,7 @@ pub(crate) struct PanelStatus {
 /// Footer action offered by `Panel::Updates`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DialogAction {
+    CloseViewer,
     Command(Command),
     /// Opens or closes the technical details of a failure.
     Details,
@@ -345,6 +346,169 @@ impl Source {
     }
 }
 
+/// The installer remains Ready. Dropping the dialog cancels its observation and
+/// with it permission to resume the install.
+struct Occupied {
+    phase: Closing,
+    _watch: gpui::Task<()>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Closing {
+    Inspecting,
+    Offer,
+    Several,
+    Waiting,
+    Refused,
+}
+
+impl Closing {
+    fn dialog(self, strings: &Strings) -> DialogPresentation {
+        let key = match self {
+            Self::Inspecting | Self::Offer => "updates.successorOccupied",
+            Self::Several => "updates.successorCloseAll",
+            Self::Waiting => "updates.successorClosing",
+            Self::Refused => "updates.successorStillOpen",
+        };
+        let mut actions = vec![DialogActionItem {
+            action: DialogAction::Command(Command::Defer),
+            role: DialogButtonRole::Secondary,
+            label: strings.text("updates.deferAction").into(),
+            disabled: false,
+        }];
+        if self == Self::Offer {
+            actions.push(DialogActionItem {
+                action: DialogAction::CloseViewer,
+                role: DialogButtonRole::Primary,
+                label: strings.text("updates.successorCloseAction").into(),
+                disabled: false,
+            });
+        }
+        if self == Self::Refused {
+            actions.push(DialogActionItem {
+                action: DialogAction::Command(Command::Install),
+                role: DialogButtonRole::Primary,
+                label: strings.text("common.retry").into(),
+                disabled: false,
+            });
+        }
+        DialogPresentation {
+            title: strings.text("updates.successorOccupiedTitle").into(),
+            description: strings
+                .text(key)
+                .replace("{command}", strings.text("menu.quit"))
+                .replace("{menu}", strings.text("menu.file")),
+            detail: None,
+            error: self == Self::Refused,
+            progress: (self == Self::Waiting).then_some(None),
+            actions,
+        }
+    }
+}
+
+pub(crate) fn waiting_for_viewer(cx: &App) -> bool {
+    cx.try_global::<Owner>()
+        .is_some_and(|owner| owner.occupied.is_some())
+}
+
+pub(crate) fn stop_waiting(cx: &mut App) {
+    if waiting_for_viewer(cx) {
+        cx.global_mut::<Owner>().occupied = None;
+    }
+}
+
+pub(crate) fn close_viewer(cx: &mut App) {
+    if cx
+        .global::<Owner>()
+        .occupied
+        .as_ref()
+        .is_some_and(|wait| wait.phase == Closing::Offer)
+    {
+        watch_viewer(true, cx);
+    }
+}
+
+fn watch_viewer(ask: bool, cx: &mut App) {
+    let Some(app) = cx
+        .global::<Owner>()
+        .source
+        .live()
+        .and_then(Updates::in_the_way)
+    else {
+        return;
+    };
+    observe_viewer(app, ask, cx);
+}
+
+fn observe_viewer(app: std::sync::Arc<dyn updates::InTheWay>, ask: bool, cx: &mut App) {
+    use futures::FutureExt as _;
+    let mut deadline = cx
+        .background_executor()
+        .timer(Duration::from_secs(120))
+        .fuse();
+    let watch = cx.spawn(async move |cx| {
+        // Race the whole observation, including the first read of a linked
+        // profile. A late answer cannot request Quit or resume the install.
+        let closed = futures::select_biased! {
+            _ = deadline => false,
+            closed = async {
+                let mut request = ask;
+                loop {
+                    let other = app.clone();
+                    let phase = cx.background_executor().spawn(async move {
+                        if !other.is_open() {
+                            None
+                        } else if ask {
+                            Some(Closing::Waiting)
+                        } else if other.has_several_windows() {
+                            Some(Closing::Several)
+                        } else {
+                            Some(Closing::Offer)
+                        }
+                    }).await;
+                    let Some(phase) = phase else { return true };
+                    if request {
+                        request = false;
+                        let other = app.clone();
+                        if cx.background_executor().spawn(async move { other.ask_to_close() }).await.is_err() {
+                            return false;
+                        }
+                    }
+                    cx.update(|cx| show_closing(phase, cx));
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                }
+            }.fuse() => closed,
+        };
+        cx.update(|cx| {
+            if closed {
+                // Re-enter preservation and the installer's own check. EVB Viewer
+                // may have started again while the workspace was being saved.
+                perform(Command::Install, cx);
+            } else {
+                show_closing(Closing::Refused, cx);
+            }
+        });
+    });
+    cx.global_mut::<Owner>().occupied = Some(Occupied {
+        phase: if ask {
+            Closing::Waiting
+        } else {
+            Closing::Inspecting
+        },
+        _watch: watch,
+    });
+    cx.refresh_windows();
+}
+
+fn show_closing(phase: Closing, cx: &mut App) {
+    if let Some(wait) = &mut cx.global_mut::<Owner>().occupied
+        && wait.phase != phase
+    {
+        wait.phase = phase;
+        cx.refresh_windows();
+    }
+}
+
 struct Owner {
     source: Source,
     check_origin: Origin,
@@ -371,6 +535,8 @@ struct Owner {
     /// That the user's own copy did not start is told once per start, and then
     /// only to a user who asks.
     copy_told: bool,
+    from_package: bool,
+    occupied: Option<Occupied>,
 }
 
 impl Owner {
@@ -517,6 +683,7 @@ fn blocked_install(problem: Problem) -> (&'static str, Command) {
         ),
         Problem::NeedsAdministrator => ("updates.installNeedsAdministrator", Command::DownloadPage),
         Problem::ByHand => ("updates.byHandDescription", Command::DownloadPage),
+        Problem::AnotherPackage => ("updates.successorByHand", Command::DownloadPage),
         Problem::Misplaced => ("updates.installMisplaced", Command::DownloadPage),
         Problem::UpdateFolder => ("updates.installUpdateFolder", Command::DownloadPage),
         Problem::StillRunning => ("updates.installStillRunning", Command::Install),
@@ -684,7 +851,9 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
     }
     let initial = startup_toast(&updates);
     let look = updates.look_again();
-    let check_now = updates.startup_report().is_some_and(wants_check) || updates.has_own_copy();
+    let check_now = updates.startup_report().is_some_and(wants_check)
+        || updates.has_own_copy()
+        || updates.has_moved();
     let mut owner = Owner {
         source: Source::Live(updates),
         check_origin: Origin::Auto,
@@ -702,6 +871,8 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         engine_failed: false,
         painted: false,
         copy_told: false,
+        from_package: updates::is_from_package(),
+        occupied: None,
     };
     if let Some(kind) = initial {
         owner.set_toast(kind);
@@ -1115,7 +1286,28 @@ pub(crate) fn ready_title(cx: &App) -> &'static str {
 
 pub(crate) fn ready_description(version: &str, cx: &App) -> String {
     let strings = &cx.global::<Settings>().active.strings;
-    ready_text(way(cx), version, strings)
+    with_connections(ready_text(way(cx), version, strings), version, cx)
+}
+
+/// Whether `version` is the EVB Viewer that ends this EVB Viewer Next.
+fn is_successor(version: &str) -> bool {
+    crate::assistant::consent::is_next()
+        && ReleaseTag::parse_version(version).is_some_and(|tag| tag.channel() == Channel::Stable)
+}
+
+/// Other AI apps start this EVB Viewer Next by its path, and EVB Viewer has a
+/// server of its own. Only the reader can connect them again, so the offer and
+/// the last step before the move say it.
+fn with_connections(text: String, version: &str, cx: &App) -> String {
+    let settings = &cx.global::<Settings>().active;
+    if !settings.agent_mcp || !is_successor(version) {
+        return text;
+    }
+    let notice = settings
+        .strings
+        .text("updates.successorConnections")
+        .replace("{setting}", settings.strings.text("settings.agentMcp"));
+    format!("{text} {notice}")
 }
 
 /// What an offer says that this installation cannot take by itself.
@@ -1137,6 +1329,8 @@ fn blocked_offer(owner: &Owner, state: &StateSummary, strings: &Strings) -> Opti
             "{} {everyone}",
             strings.text("updates.installForMeDescription")
         )
+    } else if problem == Problem::AnotherPackage && !owner.from_package {
+        strings.text("updates.successorByHandOnly").to_owned()
     } else {
         strings
             .text(blocked_install(problem).0)
@@ -1145,9 +1339,13 @@ fn blocked_offer(owner: &Owner, state: &StateSummary, strings: &Strings) -> Opti
     if problem == Problem::ByHand {
         return Some(text);
     }
-    let offer = strings
-        .text("updates.offerDescription")
-        .replace("{version}", version);
+    let offer = if problem == Problem::AnotherPackage {
+        strings.text("updates.successorDescription").to_owned()
+    } else {
+        strings
+            .text("updates.offerDescription")
+            .replace("{version}", version)
+    };
     Some(format!("{offer} {text}"))
 }
 
@@ -1194,9 +1392,11 @@ pub(crate) fn offer_description(version: &str, cx: &App) -> String {
     let state = StateSummary::Available {
         version: version.to_owned(),
     };
-    cx.try_global::<Owner>()
+    let text = cx
+        .try_global::<Owner>()
         .and_then(|owner| blocked_offer(owner, &state, strings))
-        .unwrap_or_else(|| offer_text("updates.offerDescription", version, strings))
+        .unwrap_or_else(|| offer_text("updates.offerDescription", version, strings));
+    with_connections(text, version, cx)
 }
 
 pub(crate) fn panel_status(cx: &App) -> Option<PanelStatus> {
@@ -1217,6 +1417,11 @@ pub(crate) fn panel_status(cx: &App) -> Option<PanelStatus> {
     }
     if let Some((_, version)) = other_ready(owner, &summary) {
         status.text = ready_text(owner.way(), version, strings);
+    }
+    if let StateSummary::Available { version } | StateSummary::Ready { version } = &summary
+        && !status.error
+    {
+        status.text = with_connections(status.text, version, cx);
     }
     Some(status)
 }
@@ -1245,6 +1450,9 @@ pub(crate) fn dialog_presentation(cx: &App) -> DialogPresentation {
         );
     };
     let summary = owner.summary();
+    if let Some(occupied) = &owner.occupied {
+        return occupied.phase.dialog(strings);
+    }
     let mut dialog = project_dialog(
         &summary,
         owner.changing,
@@ -1289,6 +1497,11 @@ pub(crate) fn dialog_presentation(cx: &App) -> DialogPresentation {
                 .actions
                 .insert(last, second_item(other, owner, strings));
         }
+    }
+    if let StateSummary::Available { version } | StateSummary::Ready { version } = &summary
+        && !dialog.error
+    {
+        dialog.description = with_connections(dialog.description, version, cx);
     }
     dialog
 }
@@ -1924,6 +2137,7 @@ enum EventResolution {
     /// Restart found a newer release. The user asked for the update, so fetch it.
     Download,
     DismissSkippedOffer,
+    Occupied,
     OpenModalOrToast(UpdateToastKind),
     ShowToast {
         toast: UpdateToastKind,
@@ -2074,6 +2288,7 @@ fn resolve_event(
             mark_download_failed: false,
             mark_up_to_date: None,
         },
+        Event::Occupied => EventResolution::Occupied,
         _ if origin == Origin::Auto => EventResolution::Ignore,
         Event::UpToDate(latest) => {
             let status = UpToDateStatus::from_latest(latest.as_ref(), APP_VERSION);
@@ -2134,19 +2349,6 @@ fn resolve_event(
                 step: UpdateStep::Install,
                 occurred_at,
                 retry: Some(Command::Check),
-            },
-            close_modal: true,
-            mark_download_failed: false,
-            mark_up_to_date: None,
-        },
-        Event::Occupied => EventResolution::ShowToast {
-            toast: UpdateToastKind::Error {
-                key: "updates.successorOccupied",
-                version: offered_version.map(str::to_owned),
-                reason: OCCUPIED.to_owned(),
-                step: UpdateStep::Install,
-                occurred_at,
-                retry: Some(Command::Install),
             },
             close_modal: true,
             mark_download_failed: false,
@@ -2362,6 +2564,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
     if !command.enabled(cx) {
         return;
     }
+    stop_waiting(cx);
     #[cfg(test)]
     if let Source::Mock(mock) = &mut cx.global_mut::<Owner>().source {
         mock.performed.push(command);
@@ -2721,6 +2924,14 @@ fn apply_resolution(resolution: EventResolution, cx: &mut App) {
         // A quiet outcome may still have ended an ongoing status. Let it
         // reach the common refresh without showing a notification.
         EventResolution::Ignore => {}
+        EventResolution::Occupied => {
+            if session::open_updates_dialog(cx) {
+                watch_viewer(false, cx);
+            } else if let StateSummary::Ready { version } = cx.global::<Owner>().summary() {
+                cx.global_mut::<Owner>()
+                    .set_toast(UpdateToastKind::ReadyToInstall { version });
+            }
+        }
         EventResolution::Download => perform(Command::Download, cx),
         EventResolution::DismissSkippedOffer => {
             let owner = cx.global_mut::<Owner>();
@@ -2834,8 +3045,23 @@ fn run(job: Job, cx: &mut App) {
                 crate::app_log::warn(&format!("update cannot be installed here: {blocked}"));
             }
             if event == Event::Exit {
-                session::finish_update_restart(cx);
-                super::shutdown::relaunch(cx);
+                // Whoever gets a disk image may still not install it.
+                let ends = *way(cx) != Way::Administrator
+                    && offered_version.as_deref().is_some_and(is_successor);
+                let leave = |cx: &mut App| {
+                    session::finish_update_restart(cx);
+                    super::shutdown::relaunch(cx);
+                };
+                if !ends {
+                    return leave(cx);
+                }
+                // EVB Viewer has its profile and waits for this app to quit.
+                let removed = crate::assistant::runtime::leave_codex(cx);
+                cx.spawn(async move |cx| {
+                    removed.await;
+                    cx.update(leave);
+                })
+                .detach();
                 return;
             }
             if installing {
@@ -2909,6 +3135,8 @@ pub(crate) mod test_support {
             engine_failed: false,
             painted: false,
             copy_told: false,
+            from_package: false,
+            occupied: None,
         });
     }
 
@@ -3106,6 +3334,7 @@ mod tests {
             Problem::NoPasswordDialog,
             Problem::NeedsAdministrator,
             Problem::ByHand,
+            Problem::AnotherPackage,
             Problem::Misplaced,
             Problem::UpdateFolder,
             Problem::Busy,
@@ -3208,6 +3437,96 @@ mod tests {
             );
             assert_eq!(offer_description("0.1.631", cx), dialog.description);
             assert!(!Command::Download.enabled(cx) && Command::DownloadPage.enabled(cx));
+        });
+    }
+
+    /// Next cannot install another package, so on Linux the offer is the instruction.
+    #[gpui::test]
+    fn next_says_step_by_step_how_another_package_takes_its_place(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            for code in 0..crate::shell::catalog::LANGUAGES.len() {
+                cx.global_mut::<Settings>().active.strings = Strings::new(code);
+                let state = StateSummary::Available {
+                    version: "0.2.0".into(),
+                };
+                test_support::install_mock(state, cx);
+                test_support::set_obstacle(Blocked::new(Problem::AnotherPackage, "deb"), cx);
+                let unpacked = dialog_presentation(cx);
+                assert!(
+                    !unpacked.description.contains("apt remove"),
+                    "{}",
+                    unpacked.description
+                );
+                cx.global_mut::<Owner>().from_package = true;
+                let dialog = dialog_presentation(cx);
+                let text = &dialog.description;
+                assert!(!text.contains("purge") && !text.contains('{'), "{text}");
+                let command = ": sudo apt remove evb-viewer-next";
+                let (steps, after) = text.split_once(command).expect(text);
+                assert_eq!(after, "");
+                // Close the old app, open the new one, look at the documents, only then remove.
+                let close = steps.rfind("EVB Viewer Next").expect(text);
+                assert_eq!(
+                    steps[close + 15..].matches("EVB Viewer").count(),
+                    2,
+                    "{text}"
+                );
+                assert_eq!(&offer_description("0.2.0", cx), text);
+                assert_eq!(panel_status(cx).unwrap().text, *text);
+                assert_eq!(offer(cx), Command::DownloadPage);
+                assert!(!Command::Download.enabled(cx) && Command::DownloadPage.enabled(cx));
+            }
+        });
+    }
+
+    /// The entry of another AI app names the program of Next, and nothing moves that.
+    #[gpui::test]
+    fn next_says_that_other_ai_apps_have_to_be_connected_again(cx: &mut gpui::TestAppContext) {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                crate::assistant::consent::IS_NEXT.set(false);
+            }
+        }
+        let _reset = Reset;
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            let texts = |version: &str, cx: &mut App| {
+                let mut texts = vec![
+                    offer_description(version, cx),
+                    ready_description(version, cx),
+                ];
+                let version = version.to_owned();
+                for state in [
+                    StateSummary::Available {
+                        version: version.clone(),
+                    },
+                    StateSummary::Ready { version },
+                ] {
+                    test_support::install_mock(state, cx);
+                    texts.push(dialog_presentation(cx).description);
+                    texts.push(panel_status(cx).unwrap().text);
+                }
+                texts
+            };
+            for code in 0..crate::shell::catalog::LANGUAGES.len() {
+                cx.global_mut::<Settings>().active.strings = Strings::new(code);
+                let setting = Strings::new(code).text("settings.agentMcp").to_owned();
+                for (next, external, version, says) in [
+                    (true, true, "0.2.0", true),
+                    (true, false, "0.2.0", false),
+                    (true, true, "0.2.0-nightly.20270101.1", false),
+                    (false, true, "0.2.0", false),
+                ] {
+                    crate::assistant::consent::IS_NEXT.set(next);
+                    cx.global_mut::<Settings>().active.agent_mcp = external;
+                    for text in texts(version, cx) {
+                        assert_eq!(text.matches(&setting).count(), usize::from(says), "{text}");
+                        assert_eq!(text.contains("Codex"), says, "{text}");
+                    }
+                }
+            }
         });
     }
 
@@ -3650,6 +3969,30 @@ mod tests {
                 "updates.successorDescription",
                 "updates.successorReadyDescription",
                 "updates.successorOccupied",
+                "updates.successorByHand",
+                "updates.successorByHandOnly",
+                "updates.successorConnections",
+                "updates.successorOccupiedTitle",
+                "updates.successorCloseAll",
+                "updates.successorCloseAction",
+                "updates.successorClosing",
+                "updates.successorStillOpen",
+                "updates.movedCheckTitle",
+                "updates.movedInterrupted",
+                "updates.movedUncertain",
+                "updates.movedOpenFailed",
+                "updates.movedSharedMac",
+                "updates.movedTitle",
+                "updates.movedDescription",
+                "updates.movedRemoveSafe",
+                "updates.movedAwayTitle",
+                "updates.movedMissing",
+                "updates.movedOpenAction",
+                "updates.movedDownloadAction",
+                "updates.movedRemoveAction",
+                "updates.movedRemoveCommand",
+                "updates.movedCopyAction",
+                "updates.movedRemoveFailed",
                 "updates.upToDateDescription",
                 "updates.noNewerVersionDescription",
                 "updates.noNewerVersionWithLatestDescription",
@@ -3701,6 +4044,9 @@ mod tests {
                         .replace("{version}", APP_VERSION)
                         .replace("{percent}", "50")
                         .replace("{folder}", "/Applications/Utilities")
+                        .replace("{setting}", strings.text("settings.agentMcp"))
+                        .replace("{command}", strings.text("menu.quit"))
+                        .replace("{menu}", strings.text("menu.file"))
                         .contains('{'),
                     "{code} {key}"
                 );
@@ -3792,31 +4138,139 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn a_manual_close_has_a_deadline_too(cx: &mut gpui::TestAppContext) {
+        struct Several;
+        impl updates::InTheWay for Several {
+            fn is_open(&self) -> bool {
+                true
+            }
+            fn has_several_windows(&self) -> bool {
+                true
+            }
+            fn ask_to_close(&self) -> Result<(), String> {
+                panic!("use File > Quit")
+            }
+        }
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            test_support::install_mock(
+                StateSummary::Ready {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+            observe_viewer(std::sync::Arc::new(Several), false, cx);
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(121));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(dialog_presentation(cx).error);
+            assert!(matches!(
+                test_support::summary(cx),
+                StateSummary::Ready { .. }
+            ));
+        });
+    }
+
+    #[gpui::test]
+    fn a_refused_close_or_dismissal_ends_permission_to_move(cx: &mut gpui::TestAppContext) {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        struct Viewer(AtomicBool);
+        impl updates::InTheWay for Viewer {
+            fn is_open(&self) -> bool {
+                self.0.load(Ordering::SeqCst)
+            }
+            fn has_several_windows(&self) -> bool {
+                false
+            }
+            fn ask_to_close(&self) -> Result<(), String> {
+                Err("declined".into())
+            }
+        }
+
+        for ask in [true, false] {
+            let app = Arc::new(Viewer(AtomicBool::new(true)));
+            cx.update(|cx| {
+                cx.set_global(Settings::load(None));
+                test_support::install_mock(
+                    StateSummary::Ready {
+                        version: "0.2.0".into(),
+                    },
+                    cx,
+                );
+                observe_viewer(app.clone(), ask, cx);
+            });
+            cx.run_until_parked();
+            cx.update(|cx| {
+                if ask {
+                    let dialog = dialog_presentation(cx);
+                    assert_eq!(
+                        dialog.description,
+                        Strings::default().text("updates.successorStillOpen")
+                    );
+                    assert!(dialog.error);
+                } else {
+                    stop_waiting(cx);
+                }
+            });
+            app.0.store(false, Ordering::SeqCst);
+            cx.executor().advance_clock(Duration::from_secs(2));
+            cx.run_until_parked();
+            cx.update(|cx| {
+                assert!(matches!(
+                    test_support::summary(cx),
+                    StateSummary::Ready { .. }
+                ))
+            });
+        }
+    }
+
     #[test]
     fn an_evb_viewer_that_runs_leaves_the_move_one_click_away() {
         let ready = StateSummary::Ready {
             version: "0.1.700".into(),
         };
-        let EventResolution::ShowToast { toast, .. } = resolve_event(
-            &Event::Occupied,
-            &ready,
-            Origin::Manual,
-            false,
-            true,
-            false,
-            Some("0.1.700"),
-            String::new(),
-        ) else {
-            panic!("the user is not told")
-        };
-        assert!(matches!(
-            toast,
-            UpdateToastKind::Error {
-                key: "updates.successorOccupied",
-                retry: Some(Command::Install),
-                ..
-            }
-        ));
+        assert_eq!(
+            resolve_event(
+                &Event::Occupied,
+                &ready,
+                Origin::Manual,
+                false,
+                true,
+                false,
+                Some("0.1.700"),
+                String::new()
+            ),
+            EventResolution::Occupied
+        );
+        let strings = Strings::default();
+        for phase in [
+            Closing::Offer,
+            Closing::Several,
+            Closing::Waiting,
+            Closing::Refused,
+        ] {
+            let dialog = phase.dialog(&strings);
+            assert!(!dialog.description.contains('{'));
+            assert_eq!(
+                dialog
+                    .actions
+                    .iter()
+                    .any(|item| item.action == DialogAction::CloseViewer),
+                phase == Closing::Offer
+            );
+            assert!(
+                dialog
+                    .actions
+                    .iter()
+                    .any(|item| item.action == DialogAction::Command(Command::Defer))
+            );
+        }
     }
 
     #[test]

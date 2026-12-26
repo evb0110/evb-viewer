@@ -255,6 +255,42 @@ fn external_mcp_starts_after_the_yes_and_registers_with_codex(cx: &mut gpui::Tes
     cx.update(shutdown);
 }
 
+/// EVB Viewer has taken over from Next: only an entry that is still Next's own goes. The setting
+/// stays, because EVB Viewer takes it from Next's profile.
+#[cfg(unix)]
+#[gpui::test]
+fn the_move_to_evb_viewer_takes_only_our_own_codex_entry(cx: &mut gpui::TestAppContext) {
+    for (behavior, change, goes) in [
+        ("", None, true),
+        (
+            "",
+            Some(("args = ", "startup_timeout_sec = 30\nargs = ")),
+            false,
+        ),
+        ("", Some(("--mcp-proxy", "--my-proxy")), false),
+        ("keep-entry", None, false),
+    ] {
+        let rig = Rig::new(behavior, cx);
+        rig.ask(cx);
+        cx.update(|cx| answer(true, cx));
+        cx.run_until_parked();
+        let mut before = rig.codex_config();
+        if let Some((from, to)) = change {
+            before = before.replacen(from, to, 1);
+            std::fs::write(rig.codex_home.path().join("config.toml"), &before).unwrap();
+        }
+        let left = cx.update(leave_codex);
+        cx.run_until_parked();
+        assert!(left.is_ready(), "Next can quit");
+        let after = rig.codex_config();
+        assert!(after.contains("[mcp_servers.github]"), "{after}");
+        assert_eq!(after == before, !goes, "{after}");
+        assert_eq!(after.contains("evb_viewer_dev"), !goes, "{after}");
+        assert!(rig.stored());
+        cx.update(shutdown);
+    }
+}
+
 /// Codex keeps the entry: External MCP is off all the same, and the guide says what stayed.
 #[cfg(unix)]
 #[gpui::test]

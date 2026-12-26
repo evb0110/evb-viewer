@@ -28,6 +28,7 @@ use crate::{field::Field, shell::settings::Settings};
 use futures::{
     StreamExt,
     channel::{mpsc, oneshot},
+    future::{self, Either},
 };
 use gpui::{AnyWindowHandle, App, Entity, FocusHandle, Global, ScrollHandle, Window};
 use std::{
@@ -256,6 +257,9 @@ impl Assistant {
 type TokenRead = Box<dyn FnOnce() -> std::io::Result<String> + Send>;
 /// `None`: External MCP was switched off before the server served.
 type Started = Box<dyn FnOnce(Option<Result<(), String>>, &mut App)>;
+
+/// See [`leave_codex`]. EVB Viewer waits 30 seconds for the whole quit.
+const LEAVE_WAIT: Duration = Duration::from_secs(5);
 
 /// How long `start_servers` remembers a port it closed so an immediate reopen can retry
 /// `AddrInUse` while a starting child process still releases the old listening socket.
@@ -895,6 +899,32 @@ fn unregister_external(cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// EVB Viewer has taken the place of this EVB Viewer Next, so the Codex entry that starts Next goes.
+/// One that the user changed stays. EVB Viewer waits for Next to quit, so this must not take long.
+pub fn leave_codex(cx: &mut App) -> gpui::Task<()> {
+    if !cx.global::<Settings>().active.agent_mcp
+        || !cx.has_global::<Assistant>()
+        || cx.global::<Assistant>().profile.is_none()
+    {
+        return gpui::Task::ready(());
+    }
+    let change = change_codex(false, cx);
+    let late = cx.background_executor().timer(LEAVE_WAIT);
+    cx.spawn(async move |_| match future::select(change, late).await {
+        Either::Left((Ok(Some(Registration::Mismatched)), _)) => {
+            log::info!("the Codex entry of EVB Viewer Next was changed, so it stays");
+        }
+        Either::Left((Ok(_), _)) => {}
+        Either::Left((Err(error), _)) => {
+            log::warn!(
+                "the Codex entry of EVB Viewer Next stays: {}",
+                super::sanitize(&error)
+            );
+        }
+        Either::Right(_) => log::warn!("Codex did not remove the entry of EVB Viewer Next in time"),
+    })
 }
 
 /// Adds or removes EVB's entry in Codex's settings. `None`: there is no Codex.

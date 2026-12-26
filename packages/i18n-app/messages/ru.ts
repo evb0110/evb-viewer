@@ -2506,9 +2506,43 @@ export default {
         downloadingDescription: 'Загружается {version}: {percent} %',
         readyTitle: 'Обновление готово к установке',
         readyDescription: 'Версия {version} загружена. Перезапустите приложение для установки.',
-        successorDescription: 'Скачайте EVB Viewer. В него перейдут открытые документы, несохранённые изменения, доски и настройки.',
+        successorDescription:
+            'EVB Viewer и EVB Viewer Next становятся одним приложением: EVB Viewer. Туда перейдут открытые документы, несохранённые изменения, доски и настройки, а EVB Viewer Next вам больше не понадобится.',
         successorReadyDescription: 'EVB Viewer откроется со всей вашей работой и заменит EVB Viewer Next.',
-        successorOccupied: 'EVB Viewer открыт. Закройте его и повторите попытку.',
+        successorByHand:
+            'Установите скачанный пакет, закройте EVB Viewer Next, затем откройте EVB Viewer. Удаление пакета затронет всех пользователей. Сначала согласуйте это с ними. Только когда EVB Viewer покажет ваши документы, удалите старое приложение этой командой в терминале: sudo apt remove evb-viewer-next',
+        successorByHandOnly:
+            'Установите скачанный пакет, закройте EVB Viewer Next, затем откройте EVB Viewer. Только когда EVB Viewer покажет ваши документы, удалите EVB Viewer Next.',
+        successorConnections:
+            'Другие ИИ-приложения, например Codex, потеряют связь с EVB Viewer Next. После перехода подключите их заново в настройках EVB Viewer, пункт «{setting}».',
+        successorOccupiedTitle: 'EVB Viewer ещё открыт',
+        successorOccupied:
+            'У вас два приложения: EVB Viewer с этим значком и EVB Viewer Next, в котором вы сейчас работаете. EVB Viewer должен закрыться, прежде чем ваша работа сможет туда перейти. Если он спросит о несохранённых изменениях, ответьте там. Затем он откроется снова с работой из обоих приложений.',
+        successorCloseAll:
+            'В EVB Viewer открыто несколько окон. Чтобы закрыть их все и сохранить до следующего запуска, выберите в нём «{command}» в меню «{menu}». После этого перенос продолжится сам.',
+        successorCloseAction: 'Закрыть EVB Viewer и продолжить',
+        successorClosing: 'Ожидание закрытия EVB Viewer. Если он о чём-то спросит, ответьте там.',
+        successorStillOpen: 'EVB Viewer не закрылся, поэтому ничего не перенесено. Ваша работа по-прежнему в EVB Viewer Next.',
+        movedCheckTitle: 'Проверьте свою работу в EVB Viewer',
+        movedInterrupted:
+            'Перенос прервался. Откройте EVB Viewer, чтобы продолжить. Сохраните оба приложения, пока не увидите там свою работу.',
+        movedUncertain:
+            'Не удалось подтвердить перенос. Проверьте документы в EVB Viewer. Если чего-то не хватает, сохраните оба приложения и обратитесь в поддержку.',
+        movedOpenFailed: 'EVB Viewer не подтвердил запрос. Проверьте окно приложения, прежде чем повторить попытку.',
+        movedSharedMac:
+            'Удаление этой копии из /Applications затронет всех пользователей. Переместите её в Корзину, только когда все закончат перенос.',
+        movedTitle: 'Ваша работа теперь в EVB Viewer',
+        movedDescription: 'EVB Viewer Next вам больше не нужен.',
+        movedRemoveSafe: 'Удаление не затронет ваши документы и ничего не изменит в EVB Viewer.',
+        movedAwayTitle: 'Ваша работа перенесена в EVB Viewer',
+        movedMissing: 'EVB Viewer не найден на этом компьютере. Скачайте и установите его, чтобы вернуться к своей работе.',
+        movedOpenAction: 'Открыть EVB Viewer',
+        movedDownloadAction: 'Скачать EVB Viewer',
+        movedRemoveAction: 'Удалить EVB Viewer Next',
+        movedRemoveCommand:
+            'Удаление пакета затронет всех пользователей. Сначала согласуйте это с ними. Чтобы удалить EVB Viewer Next, введите эту команду в терминале:',
+        movedCopyAction: 'Скопировать команду',
+        movedRemoveFailed: 'Не удалось удалить EVB Viewer Next. В EVB Viewer ничего не изменилось.',
         upToDateTitle: 'Установлена последняя версия',
         upToDateDescription: 'У вас уже актуальная версия ({version}).',
         noNewerVersionTitle: 'Нет более новой версии',

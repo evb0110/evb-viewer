@@ -1236,6 +1236,7 @@ impl Viewer {
     ) {
         match action {
             update::DialogAction::Close => self.dismiss(window, cx),
+            update::DialogAction::CloseViewer => update::close_viewer(cx),
             update::DialogAction::Details => update::toggle_details(cx),
             update::DialogAction::Command(update::Command::Cancel) if update::held(cx) => {
                 // Cancel a held restart just like Escape, returning focus to
@@ -1734,6 +1735,7 @@ impl Viewer {
                 Panel::Updates { .. } if update::held(cx) => {
                     update::perform(update::Command::Cancel, cx)
                 }
+                Panel::Updates { .. } => update::stop_waiting(cx),
                 Panel::Ocr(_) => self.acknowledge_ocr(cx),
                 Panel::Password(_) => self.password_cancelled(cx),
                 Panel::Unprotected(_) => self.unprotected_cancelled(cx),

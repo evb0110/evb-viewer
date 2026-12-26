@@ -766,6 +766,92 @@ fn aside(next: &Path, id: &str) -> PathBuf {
     next.with_file_name(format!("{} moved {id}", crate::version::NEXT_NAME))
 }
 
+/// Whether Next can say goodbye before it creates a new profile. An import
+/// receipt proves the move. Only the store itself can prove that removal is safe.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Moved {
+    Interrupted,
+    Uncertain,
+    Recorded,
+    Confirmed,
+}
+
+pub(crate) fn moved(next: &Path, stable: &Path) -> Option<Moved> {
+    let state = super::guard::installed_state(&super::guard::Environment::current());
+    moved_in(next, stable, state.as_deref())
+}
+
+pub(super) fn moved_in(next: &Path, stable: &Path, state: Option<&Path>) -> Option<Moved> {
+    if next.symlink_metadata().err()?.kind() != io::ErrorKind::NotFound {
+        return None;
+    }
+    let Ok(profile) = fsio::resolve_linked_directory(stable.to_owned()) else {
+        return Some(Moved::Uncertain);
+    };
+    let Ok(records) = receipts(&profile) else {
+        return Some(Moved::Uncertain);
+    };
+    // The rename commits a move before Stable has placed the staged documents.
+    // A missing record can also belong to a second, interrupted move.
+    let prefix = format!("{} moved ", crate::version::NEXT_NAME);
+    let Ok(siblings) = fsio::list(next.parent()?) else {
+        return Some(Moved::Uncertain);
+    };
+    if siblings
+        .iter()
+        .filter_map(|name| name.strip_prefix(&prefix))
+        .any(|id| manifest::is_store_id(id) && !records.iter().any(|r| r.id == id))
+    {
+        return Some(Moved::Uncertain);
+    }
+    if let Some(pending) = records.iter().find(|r| !r.placed) {
+        let folder = aside(next, &pending.id);
+        return Some(
+            if is_folder(&folder).unwrap_or(false)
+                && token(&folder).ok().flatten().as_deref() == Some(pending.id.as_str())
+            {
+                Moved::Interrupted
+            } else {
+                Moved::Uncertain
+            },
+        );
+    }
+    if records.is_empty() {
+        return None;
+    }
+    let safe = state
+        .and_then(|state| super::choose(&profile, Some(stable.to_owned()), state).ok())
+        .is_some_and(|(root, _)| confirmed(&records, next, &profile, &root).unwrap_or(false));
+    Some(if safe {
+        Moved::Confirmed
+    } else {
+        Moved::Recorded
+    })
+}
+
+fn confirmed(records: &[Receipt], next: &Path, profile: &Path, root: &Path) -> io::Result<bool> {
+    for receipt in records {
+        if !holds_all(root, profile, &receipt.work)? {
+            log::warn!(
+                "not all of import {} is here, so the EVB Viewer Next app stays",
+                receipt.id
+            );
+            return Ok(false);
+        }
+        // The notice named the folder with the rest, and that folder is still there.
+        let is_named = receipt.left.is_empty()
+            || is_file(&receipt.told(profile)) && is_folder(&aside(next, &receipt.id))?;
+        if !is_named {
+            log::warn!(
+                "the user was not told where the rest of import {} is, so the EVB Viewer Next app stays",
+                receipt.id
+            );
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The lock of Next's profile, held while its work is copied.
 struct ProfileLock(File);
 
@@ -1270,24 +1356,8 @@ pub(super) fn retire_app_at(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    for receipt in &open {
-        if !holds_all(root, profile, &receipt.work)? {
-            log::warn!(
-                "not all of import {} is here, so the EVB Viewer Next app stays",
-                receipt.id
-            );
-            return Ok(None);
-        }
-        // The notice named the folder with the rest, and that folder is still there.
-        let is_named = receipt.left.is_empty()
-            || is_file(&receipt.told(profile)) && is_folder(&aside(next, &receipt.id))?;
-        if !is_named {
-            log::warn!(
-                "the user was not told where the rest of import {} is, so the EVB Viewer Next app stays",
-                receipt.id
-            );
-            return Ok(None);
-        }
+    if !confirmed(&open, next, profile, root)? {
+        return Ok(None);
     }
     let told = kept_app(profile);
     match remove_app()? {

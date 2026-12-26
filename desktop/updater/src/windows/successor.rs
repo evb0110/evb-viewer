@@ -17,7 +17,7 @@ use windows_sys::Win32::System::Registry::{
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use super::shipped;
-use super::sys::{WindowsPlatform, is_running};
+use super::sys::{WindowsPlatform, close_window, is_running, same_file, windows_of};
 use super::{
     AuthenticodeVerifier, InstallerExit, LAUNCHER_EXECUTABLE, Platform, Scope, Timeouts, rights,
     setup_problem,
@@ -110,15 +110,15 @@ fn root(scope: Scope) -> HKEY {
     }
 }
 
-fn setup_record() -> String {
-    format!(r"Software\{STABLE_KEY}-setup")
+fn setup_record(key: &str) -> String {
+    format!(r"Software\{key}-setup")
 }
 
 /// The setup was cut off before the new version was proven in its place, or a
 /// version it moved aside still has to return. `build/installer.nsh` describes
 /// the record, which the next setup settles.
-fn interrupted(scope: Scope) -> io::Result<bool> {
-    let record = setup_record();
+fn interrupted(key: &str, scope: Scope) -> io::Result<bool> {
+    let record = setup_record(key);
     let under_way = registry_value(root(scope), &record, "Folder")?;
     Ok(under_way.is_some_and(|folder| !folder.is_empty())
         || registry_values(root(scope), &format!(r"{record}\Back"))? > 0)
@@ -129,18 +129,22 @@ fn interrupted(scope: Scope) -> io::Result<bool> {
 /// again from where it was started, at sign-in or by hand, so its file has to
 /// stay.
 pub fn setup_unfinished() -> bool {
+    unfinished(STABLE_KEY)
+}
+
+fn unfinished(key: &str) -> bool {
     [Scope::ThisUser, Scope::AllUsers]
         .into_iter()
-        .any(|scope| match interrupted(scope) {
-            Ok(false) => repair_remains(scope).unwrap_or(true),
+        .any(|scope| match interrupted(key, scope) {
+            Ok(false) => repair_remains(key, scope).unwrap_or(true),
             _ => true,
         })
 }
 
 /// Whether anything is left of the repair of a cut setup: a part of its record,
 /// or its entry for the next sign-in.
-fn repair_remains(scope: Scope) -> io::Result<bool> {
-    let (root, record) = (root(scope), setup_record());
+fn repair_remains(key: &str, scope: Scope) -> io::Result<bool> {
+    let (root, record) = (root(scope), setup_record(key));
     // A setup that succeeded can leave these. Two name an old version that the next
     // one removes. The others are its proof, if the record of the other scope was
     // not its to delete.
@@ -152,7 +156,7 @@ fn repair_remains(scope: Scope) -> io::Result<bool> {
         return Ok(true);
     }
     for entry in ["setup", "setup-again"] {
-        let entry = format!("!{STABLE_KEY}-{entry}");
+        let entry = format!("!{key}-{entry}");
         if registry_value(root, RUN_ONCE, &entry)?.is_some() {
             return Ok(true);
         }
@@ -176,7 +180,7 @@ fn installed(scope: Scope) -> io::Result<Option<PathBuf>> {
     }
     // An uninstaller that the setup runs deletes the folder's entry before the
     // setup deletes its record.
-    if interrupted(scope)? {
+    if interrupted(STABLE_KEY, scope)? {
         return Err(io::Error::other("a setup was interrupted"));
     }
     match dir {
@@ -389,6 +393,51 @@ pub(crate) fn remove_next() -> io::Result<NextApp> {
     Ok(NextApp::Later)
 }
 
+/// The uninstaller of the EVB Viewer Next that runs from `exe`. `None` unless this
+/// user has installed it for themself, nothing of theirs is in its folder and no
+/// setup of either app still has to finish.
+pub(crate) fn own_uninstaller(exe: &Path) -> io::Result<Option<PathBuf>> {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return Ok(None);
+    };
+    own_uninstaller_at(exe, &PathBuf::from(local).join("Programs"))
+}
+
+fn own_uninstaller_at(exe: &Path, programs: &Path) -> io::Result<Option<PathBuf>> {
+    let key = format!(r"Software\{NEXT_KEY}");
+    let Some(dir) = registry_value(HKEY_CURRENT_USER, &key, "InstallLocation")? else {
+        return Ok(None);
+    };
+    let dir = PathBuf::from(dir);
+    let uninstaller = dir.join(shipped::uninstaller(Identity::Next));
+    let is_removable = dir.is_absolute()
+        && dir == programs.join(Identity::Next.package_name())
+        && dir.symlink_metadata()?.is_dir()
+        && same_file(&dir.join(Identity::Next.windows_executable()), exe)
+        && uninstaller.try_exists()?
+        && !unfinished(NEXT_KEY)
+        && !setup_unfinished()
+        && shipped::foreign(&dir, Identity::Next)?.is_none();
+    Ok(is_removable.then_some(uninstaller))
+}
+
+/// Whether more than one window of an EVB Viewer is open.
+pub(crate) fn has_several_windows() -> io::Result<bool> {
+    Ok(windows_of(Identity::Stable.windows_executable())?.len() > 1)
+}
+
+/// Closes the only window of EVB Viewer as its close button does, so the app may ask
+/// and stay. Closing several one by one would lose all but the last.
+pub(crate) fn ask_to_close() -> io::Result<()> {
+    match windows_of(Identity::Stable.windows_executable())?.as_slice() {
+        [window] => close_window(*window),
+        windows => Err(io::Error::other(format!(
+            "EVB Viewer has {} windows",
+            windows.len()
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,6 +564,39 @@ mod tests {
         let registry = Registry::new();
         assert_eq!((scope().unwrap(), found()), (Scope::ThisUser, None));
         assert!(!setup_unfinished());
+        let programs = folder.path().join("Programs");
+        let next = programs.join(Identity::Next.package_name());
+        let exe = next.join(Identity::Next.windows_executable());
+        let uninstall = next.join(shipped::uninstaller(Identity::Next));
+        fs::create_dir_all(&next).unwrap();
+        fs::write(&exe, "next").unwrap();
+        fs::write(&uninstall, "remove").unwrap();
+        let location = format!(r"Software\{NEXT_KEY}");
+        let removable = || own_uninstaller_at(&exe, &programs).unwrap();
+        assert_eq!(removable(), None);
+        set(
+            HKEY_CURRENT_USER,
+            &location,
+            "InstallLocation",
+            next.to_str().unwrap(),
+        );
+        assert_eq!(removable().as_ref(), Some(&uninstall));
+        assert_eq!(own_uninstaller_at(&exe, &ours).unwrap(), None);
+        assert_eq!(own_uninstaller_at(&uninstall, &programs).unwrap(), None);
+        for key in [STABLE_KEY, NEXT_KEY] {
+            let setup = setup_record(key);
+            set_number(HKEY_CURRENT_USER, &setup, "Folder");
+            assert_eq!(removable(), None);
+            delete(HKEY_CURRENT_USER, &setup);
+            let entry = format!("!{key}-setup-again");
+            set(HKEY_CURRENT_USER, RUN_ONCE, &entry, "run");
+            assert_eq!(removable(), None);
+            delete(HKEY_CURRENT_USER, RUN_ONCE);
+        }
+        fs::write(next.join("notes.txt"), "keep").unwrap();
+        assert_eq!(removable(), None);
+        delete(HKEY_CURRENT_USER, &location);
+
         let for_all = copy(HKEY_LOCAL_MACHINE, &shared, "0.2.0", true);
         assert_eq!(scope().unwrap(), Scope::AllUsers);
         assert_eq!(found().as_ref(), Some(&for_all));

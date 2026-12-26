@@ -2622,8 +2622,12 @@ fn an_evb_viewer_that_runs_has_to_quit_first() {
     assert_eq!(moving.app.state(), &State::Ready(release(SUCCESSOR)));
     moving.stays();
     moving.computer.running.store(false, Ordering::SeqCst);
-    // The same, seen by its hold on its profile.
+    let app = moving.app.in_the_way().unwrap();
+    assert!(!app.is_open());
+    // The reader restarted the app after the watch saw it close. Preservation
+    // and installation must check again, including the hold on the profile.
     moving.computer.claim();
+    assert!(app.is_open());
     assert_eq!(moving.install(), Event::Occupied);
     moving.stays();
     assert_eq!(moving.starts(), 0);

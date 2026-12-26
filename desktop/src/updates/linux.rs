@@ -44,6 +44,59 @@ pub(super) struct Handoff {
     pub(super) notices: Notices,
 }
 
+/// EVB Viewer beside EVB Viewer Next. It is a package of its own, and Next has no
+/// rights to install or remove one, so the offer only says what the reader does.
+pub(super) struct AnotherPackage {
+    /// EVB Viewer's profile.
+    pub(super) target: PathBuf,
+}
+
+impl AnotherPackage {
+    fn blocked() -> Blocked {
+        Blocked::new(
+            Problem::AnotherPackage,
+            "EVB Viewer is another package than EVB Viewer Next",
+        )
+    }
+}
+
+impl Installer for AnotherPackage {
+    /// Nothing is ever staged.
+    fn dir(&self) -> &Path {
+        &self.target
+    }
+
+    fn verifier(&self) -> &dyn PublisherVerifier {
+        &NoPublisher
+    }
+
+    fn obstacle(&self, _: &ReleaseTag) -> Option<Blocked> {
+        Some(Self::blocked())
+    }
+
+    fn running(&self) -> bool {
+        false
+    }
+
+    fn recover(&self, _: &ReleaseTag) -> Result<Option<Receipt>, String> {
+        Ok(None)
+    }
+
+    fn prepare(
+        &self,
+        _: VerifiedStage,
+        _: CheckRequest<'_>,
+        _: &PublisherPolicy,
+        _: &Attempt,
+    ) -> Result<Release, Blocked> {
+        Err(Self::blocked())
+    }
+
+    fn took_over(&self) -> bool {
+        has_receipt(&self.target)
+    }
+}
+
 pub(super) fn for_this_process(notices: Notices) -> Result<Arc<dyn Installer>, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = dirs::cache_dir()
@@ -72,16 +125,30 @@ pub(super) fn for_this_process(notices: Notices) -> Result<Arc<dyn Installer>, S
     }))
 }
 
+/// Where our package puts the app.
+pub(super) fn installed_app(identity: Identity) -> PathBuf {
+    Path::new("/opt")
+        .join(identity.product_name())
+        .join(identity.package_name())
+}
+
+/// Whether dpkg has put `exe` there from our package.
+pub(super) fn recorded(identity: Identity, exe: &Path, root: &Path) -> bool {
+    let path = installed_app(identity);
+    let at = |path: &Path| root.join(path.strip_prefix("/").unwrap_or(path));
+    let list = format!("/var/lib/dpkg/info/{}.list", identity.package_name());
+    exe == at(&path)
+        && exe.is_file()
+        && fs::read_to_string(at(Path::new(&list)))
+            .is_ok_and(|files| files.lines().any(|file| Path::new(file) == path))
+}
+
 /// Whether `exe` is the file our package installed, with all it needs to ask
 /// for the password and to know when apt is done. An unpacked or copied app is
 /// not: root would replace another installation than the one that runs.
 pub(super) fn packaged(identity: Identity, exe: &Path, root: &Path) -> bool {
-    let package = identity.package_name();
-    let path = format!("/opt/{}/{package}", identity.product_name());
     let at = |path: &str| root.join(path.trim_start_matches('/'));
-    exe == at(&path)
-        && fs::read_to_string(at(&format!("/var/lib/dpkg/info/{package}.list")))
-            .is_ok_and(|files| files.lines().any(|file| file == path))
+    recorded(identity, exe, root)
         && exe.with_file_name(HELPER_EXECUTABLE).is_file()
         && at(&format!(
             "/usr/share/polkit-1/actions/{}.update.policy",
