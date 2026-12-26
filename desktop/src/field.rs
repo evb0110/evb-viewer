@@ -344,8 +344,14 @@ impl Field {
         field
     }
 
-    /// Replaces the field's text without pushing an undo step (for external
-    /// page/zoom resyncs or resetting an invalid custom zoom value).
+    /// Compare linked edits against the committed paragraph, ignoring live preedit text.
+    pub(crate) fn paragraph_text(&self) -> &str {
+        self.composition
+            .as_ref()
+            .map_or(&self.text, |c| &c.before.text)
+    }
+
+    /// Replaces the field's text without pushing an undo step.
     pub(crate) fn sync_text(
         &mut self,
         text: &str,
@@ -353,6 +359,11 @@ impl Field {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        // A linked paragraph now has a different base. Its shared draft owns Undo.
+        if self.mode == Mode::Paragraph {
+            self.undo.clear();
+            self.redo.clear();
+        }
         self.drag = DragMode::None;
         self.text = text.to_owned();
         self.composition = None;
@@ -889,7 +900,6 @@ impl Field {
         );
     }
 
-    #[cfg(test)]
     pub(crate) fn is_read_only(&self) -> bool {
         self.read_only
     }
@@ -3345,6 +3355,26 @@ mod tests {
         assert!(arabic[first_line.range.clone()].starts_with("هذا نص"));
         assert_eq!(rightmost.range.start, 0);
         assert!((rightmost.right - 200.0).abs() < 0.01);
+    }
+
+    #[gpui::test]
+    fn local_undo_and_redo_cannot_revert_a_linked_paragraph(cx: &mut TestAppContext) {
+        let (field, cx) =
+            cx.add_window_view(|_, cx| Field::paragraph("Helo Wold", "Paragraph".into(), 300., cx));
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.set_text("Help Wold", window, cx);
+                field.set_text("Help Words", window, cx);
+                field.undo(&Undo, window, cx);
+                assert_eq!(field.text(), "Help Wold");
+
+                field.sync_text("Help Word", false, None, cx);
+                field.redo(&Redo, window, cx);
+                assert_eq!(field.text(), "Help Word");
+                field.undo(&Undo, window, cx);
+                assert_eq!(field.text(), "Help Word");
+            });
+        });
     }
 
     #[gpui::test]

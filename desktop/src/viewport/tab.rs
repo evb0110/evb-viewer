@@ -737,6 +737,7 @@ impl Viewer {
             || self.shared().is_some_and(|shared| {
                 let doc = shared.read(cx);
                 doc.saving
+                    || doc.review.pending().is_some()
                     || doc.paging
                     || doc.correcting
                     || doc.ocr.active()
@@ -916,8 +917,12 @@ impl Viewer {
     pub fn shows_unsaved(&self, cx: &gpui::App) -> bool {
         self.unsaved(cx)
             || self.shared().is_some_and(|shared| {
-                let edits = shared.read(cx).edits.as_ref();
-                edits.is_some_and(crate::pilot_edit::PilotEdit::uncertain)
+                let doc = shared.read(cx);
+                doc.review.pending().is_some()
+                    || doc
+                        .edits
+                        .as_ref()
+                        .is_some_and(crate::pilot_edit::PilotEdit::uncertain)
             })
     }
 
@@ -1718,7 +1723,11 @@ impl Viewer {
     pub fn close_confirmed(&mut self, cx: &mut Context<Self>) {
         self.tab.cold = None;
         self.remember(cx);
-        let discard = self.unsaved(cx);
+        // The last view also confirmed discarding the current review draft. PDF Save cannot write it.
+        let discard = self.unsaved(cx)
+            || self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).review.pending().is_some());
         self.discard_open_note(cx);
         self.close_document(discard, cx);
     }
