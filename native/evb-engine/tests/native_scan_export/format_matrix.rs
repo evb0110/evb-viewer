@@ -428,3 +428,41 @@ fn damaged_scan_export_names_the_source_page_in_a_selection() {
         "{result}"
     );
 }
+
+#[test]
+fn transparent_tiff_is_one_painted_picture_and_exports_against_white() {
+    use tiff::{encoder::colortype::RGBA8, tags::ResolutionUnit};
+    let dir = Scratch::new();
+    let mut bytes = Cursor::new(Vec::new());
+    let mut encoder = TiffEncoder::new(&mut bytes).unwrap();
+    let mut image = encoder.new_image::<RGBA8>(100, 100).unwrap();
+    image
+        .encoder()
+        .write_tag(Tag::ExtraSamples, &[2u16][..])
+        .unwrap();
+    image.resolution(ResolutionUnit::Inch, Rational { n: 300, d: 1 });
+    let row = [[255, 0, 0, 255].repeat(50), [0, 0, 255, 0].repeat(50)].concat();
+    image.write_data(&row.repeat(100)).unwrap();
+    let input = save(&dir.0, "alpha.tif", bytes.get_ref());
+    let (pdf, report) = job(
+        &dir.0,
+        "mask",
+        &[input],
+        "images-to-pdf",
+        json!({"names":["alpha.tif"]}),
+    );
+    assert_eq!(report["pageCount"], 1);
+    let objects = String::from_utf8_lossy(&pdf);
+    assert_eq!(objects.matches("/Im1 Do").count(), 1);
+    assert!(objects.contains("/SMask "));
+    let file = save(&dir.0, "alpha.pdf", &pdf);
+    let output = export(&dir.0, "paper", &file, "tiff");
+    let pages = frames(&output);
+    assert_eq!(pages.len(), 1);
+    let expected = [[255, 0, 0].repeat(50), [255, 255, 255].repeat(50)].concat();
+    assert_frame(&output, &pages[0], 100, 100, 8, 3, 300., |_, row| {
+        assert_eq!(row, expected.as_slice())
+    });
+    let flat = save(&dir.0, "paper.tif", &output);
+    combine(&dir.0, "opaque", &[flat], 1);
+}
