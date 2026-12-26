@@ -1690,6 +1690,9 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "toml 0.8.23",
+ "toml 1.2.3+spec-1.1.0",
+ "toml_edit 0.25.22+spec-1.1.0",
  "uds_windows",
  "unicode-bidi",
  "unicode-linebreak",
@@ -6506,6 +6509,7 @@ dependencies = [
  "indexmap",
  "toml_datetime 1.1.3+spec-1.1.0",
  "toml_parser",
+ "toml_writer",
  "winnow 1.0.5",
 ]
 

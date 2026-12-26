@@ -209,6 +209,11 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
             theme.dimmed,
             t("settings.agentMcpStatusStarting"),
         ),
+        _ if g.error().is_some() => (
+            "ph:warning-circle",
+            theme.error,
+            t("settings.agentMcpStatusError"),
+        ),
         (None, ..) => (
             "ph:warning-circle",
             warning_color,
@@ -278,13 +283,13 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
         .when(!running, |d| {
             d.child(note(t("settings.agentMcpStatusServerStopped")))
         })
-        .when_some(g.error.clone(), |d, error| {
+        .when_some(g.error().cloned(), |d, error| {
             d.child(
                 div()
                     .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                     .text_color(theme.error)
                     .whitespace_normal()
-                    .child(format!("{}: {error}", t("settings.agentMcpStatusError"))),
+                    .child(error),
             )
         })
         .when(
@@ -298,6 +303,16 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
                 )))
             },
         );
+
+    #[cfg(windows)]
+    let automatic_setup = automatic_setup.when_some(g.recovery_query(), |d, query| {
+        d.child(button(
+            "mcp-guide-restore",
+            t("settings.agentMcpRestore"),
+            theme,
+            move |_, cx| runtime::restore_codex(query, cx),
+        ))
+    });
 
     let owned_fallback;
     let snippets: &[(&'static str, String)] = if g.snippets.is_empty() {
@@ -527,6 +542,18 @@ mod tests {
             "settings.agentMcpStatusServerStopped",
             "settings.agentMcpStatusStarting",
             "settings.agentMcpStatusError",
+            "settings.agentMcpHome",
+            "settings.agentMcpInvalid",
+            "settings.agentMcpConflict",
+            "settings.agentMcpRecovery",
+            "settings.agentMcpRestore",
+            "settings.agentMcpManual",
+            "settings.agentMcpDisabled",
+            "settings.agentMcpReadOnly",
+            "settings.agentMcpLinked",
+            "settings.agentMcpChanged",
+            "settings.agentMcpUnsafe",
+            "settings.agentMcpUnconfirmed",
             "settings.agentMcpEntryLeft",
             "settings.agentMcpEntryKept",
             "settings.agentMcpSetupCodexTitle",

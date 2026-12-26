@@ -2427,7 +2427,21 @@ export default {
         agentMcpStatusServerStopped: 'Le serveur MCP local ne fonctionne pas.',
         agentMcpStatusStarting: 'Vérification de l’état',
         agentMcpStatusError: 'État indisponible',
-        agentMcpEntryLeft: 'Le MCP externe est désactivé, mais son entrée figure toujours dans les réglages de Codex : {error}',
+        agentMcpHome: 'Vérifiez le dossier CODEX_HOME.',
+        agentMcpInvalid: 'Corrigez les erreurs dans config.toml et réessayez.',
+        agentMcpReadOnly: 'config.toml est en lecture seule.',
+        agentMcpLinked: 'Des liens physiques pointent vers config.toml. Modifiez ce fichier à la main.',
+        agentMcpConflict:
+            'EVB a conservé {file} dans le dossier des réglages. Vérifiez ce fichier et déplacez-le avant de modifier config.toml.',
+        agentMcpRecovery:
+            'Le fichier config.toml est introuvable. Restaurez {file} uniquement si vous n’avez pas supprimé config.toml volontairement.',
+        agentMcpRestore: 'Restaurer config.toml',
+        agentMcpManual: 'EVB ne peut pas remplacer config.toml en toute sécurité. Modifiez le fichier à la main.',
+        agentMcpDisabled: 'Ce serveur est désactivé dans config.toml. Activez-le d’abord dans ce fichier.',
+        agentMcpChanged: 'config.toml a changé. Réessayez.',
+        agentMcpUnsafe: 'EVB ne peut pas accéder à config.toml en toute sécurité. Vérifiez ses autorisations.',
+        agentMcpUnconfirmed: 'EVB a écrit config.toml sans pouvoir confirmer l’enregistrement.',
+        agentMcpEntryLeft: 'Le MCP externe est désactivé. {error}',
         agentMcpEntryKept:
             'Le MCP externe est désactivé, mais l’entrée « {name} » des réglages de Codex n’est plus telle qu’EVB Viewer l’a créée ; elle y figure donc toujours.',
         agentMcpServerName: 'Serveur',

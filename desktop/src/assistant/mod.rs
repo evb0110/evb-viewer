@@ -4,6 +4,7 @@ pub mod bridge;
 pub mod chat;
 pub mod codex_registration;
 pub(crate) mod consent;
+pub mod foreign_config;
 pub mod http;
 pub mod limits;
 pub mod mcp;

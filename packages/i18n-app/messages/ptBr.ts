@@ -2407,7 +2407,21 @@ export default {
         agentMcpStatusServerStopped: 'O servidor MCP local não está em execução.',
         agentMcpStatusStarting: 'Verificando status',
         agentMcpStatusError: 'Status indisponível',
-        agentMcpEntryLeft: 'O MCP externo está desativado, mas a entrada dele continua nas configurações do Codex: {error}',
+        agentMcpHome: 'Verifique a pasta CODEX_HOME.',
+        agentMcpInvalid: 'Corrija os erros em config.toml e tente novamente.',
+        agentMcpReadOnly: 'O arquivo config.toml é somente leitura.',
+        agentMcpLinked: 'O arquivo config.toml tem links físicos. Edite-o manualmente.',
+        agentMcpConflict:
+            'O EVB manteve {file} na pasta de configurações. Confira o arquivo e mova-o para outra pasta antes de editar config.toml.',
+        agentMcpRecovery:
+            'O arquivo config.toml não foi encontrado. Restaure {file} apenas se não tiver excluído config.toml de propósito.',
+        agentMcpRestore: 'Restaurar config.toml',
+        agentMcpManual: 'O EVB não pode substituir config.toml com segurança. Edite o arquivo manualmente.',
+        agentMcpDisabled: 'Este servidor está desativado em config.toml. Ative-o primeiro nesse arquivo.',
+        agentMcpChanged: 'O arquivo config.toml mudou. Tente novamente.',
+        agentMcpUnsafe: 'O EVB não pode acessar config.toml com segurança. Verifique as permissões.',
+        agentMcpUnconfirmed: 'O EVB gravou config.toml, mas não conseguiu confirmar que o arquivo foi salvo.',
+        agentMcpEntryLeft: 'O MCP externo está desativado. {error}',
         agentMcpEntryKept:
             'O MCP externo está desativado, mas a entrada “{name}” nas configurações do Codex não está mais como o EVB Viewer a criou, por isso continua lá.',
         agentMcpServerName: 'Servidor',
