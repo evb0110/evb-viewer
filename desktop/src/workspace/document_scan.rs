@@ -344,22 +344,22 @@ impl SharedDocument {
         progress: &crate::engine::Progress,
         had_progress: &mut bool,
     ) -> (bool, bool) {
-        let prev_converting = self
+        let prev_phase = self
             .scan
             .run
             .as_ref()
             .filter(|run| run.serial == serial)
-            .map(|run| run.converts());
+            .map(|run| (run.copying(), run.converts()));
         if !self.scan.run_progress(serial, progress) {
             return (false, false);
         }
-        let now_converting = self
+        let now_phase = self
             .scan
             .run
             .as_ref()
             .filter(|run| run.serial == serial)
-            .map(|run| run.converts());
-        let phase_changed = prev_converting != now_converting;
+            .map(|run| (run.copying(), run.converts()));
+        let phase_changed = prev_phase != now_phase;
         let reached_end = progress.total > 0 && progress.completed >= progress.total;
         let urgent = !*had_progress || phase_changed || reached_end;
         *had_progress = true;
