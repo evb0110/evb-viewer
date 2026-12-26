@@ -123,7 +123,19 @@ fn expand_indirect<T>(
         let (pdf, holder) = convert(files, job)?;
         // The engine tells a PDF input by its name.
         let named = pdf.with_extension("pdf");
-        std::fs::rename(&pdf, &named).map_err(|error| Some(Error::from(error)))?;
+        std::fs::rename(&pdf, &named).map_err(|error| {
+            let mapped = if matches!(
+                error.kind(),
+                std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+            ) {
+                Error::new("temporary-disk-full", error).with_reason(
+                    crate::engine::UserReason::TemporaryDiskFull(crate::jobs::root()),
+                )
+            } else {
+                Error::from(error)
+            };
+            Some(mapped)
+        })?;
         effective.push(named);
         kept.push(holder);
     }
@@ -134,11 +146,52 @@ fn no_pdf() -> Error {
     Error::new("protocol", "No PDF was produced")
 }
 
+fn classify_temp_full(error: Error) -> Error {
+    if error.code == "temporary-disk-full" {
+        return error;
+    }
+    if super::is_full_disk(&error.message) {
+        return Error::new("temporary-disk-full", error.message).with_reason(
+            crate::engine::UserReason::TemporaryDiskFull(crate::jobs::root()),
+        );
+    }
+    error
+}
+
 /// The input a failed run stopped at, named in its error (`progress` counts the inputs done).
 /// A size refusal follows the name on a second line, so the reader learns the size and the limit.
+/// System and temporary-disk failures never blame an innocent input file.
 fn named(error: Error, inputs: &[PathBuf], done: u32) -> Error {
-    match inputs.get(done as usize) {
-        Some(input) if done > 0 || inputs.len() > 1 => {
+    let error = classify_temp_full(error);
+    if matches!(
+        error.code.as_str(),
+        "temporary-disk-full"
+            | "app-disk-full"
+            | "disk-full"
+            | "spawn"
+            | "exited"
+            | "panic"
+            | "protocol"
+            | "timeout"
+            | "cancelled"
+    ) {
+        return error;
+    }
+    if let Some(input) = inputs.get(done as usize) {
+        if matches!(
+            error.code.as_str(),
+            "io" | "permission-denied" | "not-found" | "native-failure" | "open"
+        ) && (crate::application::online::is_cloud_error_message(&error.message)
+            || crate::application::online::is_online_only(input))
+        {
+            let name = input
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            return Error::new("online-only", name);
+        }
+        if done > 0 || inputs.len() > 1 {
             let mut message = input
                 .file_name()
                 .unwrap_or_default()
@@ -147,10 +200,10 @@ fn named(error: Error, inputs: &[PathBuf], done: u32) -> Error {
             if error.code == "too-large" {
                 message = format!("{message}\n{}", error.message);
             }
-            Error::new("input", message)
+            return Error::new("input", message);
         }
-        _ => error,
     }
+    error
 }
 
 pub struct Combined {
@@ -233,7 +286,9 @@ pub fn combine(
                 inputs: files,
                 resumable: false,
             };
-            let (output, report) = supervisor.run(spec, stop, &mut |_, _| {})?;
+            let (output, report) = supervisor
+                .run(spec, stop, &mut |_, _| {})
+                .map_err(|error| error.map(classify_temp_full))?;
             converted_lost.push((source, lost_pages(&report["sourceTextLostPages"])));
             let output = output.ok_or_else(no_pdf)?;
             Ok((output.path.clone(), output))
@@ -258,7 +313,7 @@ pub fn combine(
     let output = output.ok_or_else(no_pdf)?;
     progress(place.opening());
     let pages = checked(&output.path, &report, &|| stop.stopped())
-        .map_err(|error| (!stop.stopped()).then_some(error))?;
+        .map_err(|error| (!stop.stopped()).then(|| classify_temp_full(error)))?;
     Ok(Combined {
         output,
         pages,
@@ -280,7 +335,7 @@ pub fn one_pdf_reporting(
     progress: &mut dyn FnMut(Progress),
 ) -> Result<(Option<Scratch>, PathBuf, Vec<LostText>), Option<Error>> {
     let stopped = || stop.stopped();
-    let ended = |error: Error| (!stop.stopped()).then_some(error);
+    let ended = |error: Error| (!stop.stopped()).then(|| classify_temp_full(error));
     match sources {
         [] => Err(Some(Error::new("invalid-request", "Nothing to insert"))),
         [only] if extension(only) == "pdf" => Ok((None, only.clone(), Vec::new())),
@@ -373,5 +428,50 @@ mod tests {
         );
         let kept = vec![(inputs[0].clone(), Vec::new())];
         assert!(text_lost(&inputs, kept, &json!({"pageCount": 4})).is_empty());
+    }
+
+    #[test]
+    fn temp_disk_full_and_engine_failures_do_not_blame_an_innocent_combine_input() {
+        let inputs = [
+            PathBuf::from("a/first.pdf"),
+            PathBuf::from("b/innocent.pdf"),
+        ];
+        #[cfg(unix)]
+        let enospc = std::io::Error::from_raw_os_error(28);
+        #[cfg(windows)]
+        let enospc = std::io::Error::from_raw_os_error(112);
+        let full = Error::new("io", format!("write failed: {enospc}"));
+        let mapped = named(full, &inputs, 1);
+        assert_eq!(mapped.code, "temporary-disk-full");
+        assert!(
+            matches!(
+                mapped.user_reason,
+                Some(crate::engine::UserReason::TemporaryDiskFull(_))
+            ),
+            "expected TemporaryDiskFull reason, got {mapped:?}"
+        );
+        assert!(
+            !mapped.message.contains("innocent.pdf"),
+            "full temporary disk must not blame the next good input: {}",
+            mapped.message
+        );
+
+        let crash = named(Error::new("exited", "engine exited"), &inputs, 1);
+        assert_eq!(crash.code, "exited");
+
+        // Genuine damaged input still names that input.
+        let damaged = named(Error::new("corrupt-xref", "bad xref"), &inputs, 1);
+        assert_eq!(damaged.code, "input");
+        assert_eq!(damaged.message, "innocent.pdf");
+
+        // Online-only input reports online-only instead of a generic damaged input.
+        let dir = tempfile::tempdir().unwrap();
+        let cloud = dir.path().join("remote.pdf");
+        std::fs::write(&cloud, b"%PDF-1.4\n").unwrap();
+        let _online = crate::application::online::FakeOnline::mark(&cloud);
+        let cloud_inputs = [inputs[0].clone(), cloud];
+        let cloud_err = named(Error::new("io", "could not read"), &cloud_inputs, 1);
+        assert_eq!(cloud_err.code, "online-only");
+        assert_eq!(cloud_err.message, "remote.pdf");
     }
 }

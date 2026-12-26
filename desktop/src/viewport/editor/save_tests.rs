@@ -3053,3 +3053,46 @@ fn an_unrecognized_picture_uses_localized_format_help(cx: &mut gpui::TestAppCont
     });
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[gpui::test]
+fn save_refused_for_online_only_file_uses_shared_message_and_offers_retry(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("save-online-only-toast", cx);
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.save_refused(
+                crate::engine::Error::new("online-only", "cloud file unavailable"),
+                cx,
+            );
+            let toast = viewer
+                .collect_toasts("t", &cx.entity(), cx)
+                .into_iter()
+                .find(|t| t.id.as_ref() == "viewer-editor-t")
+                .expect("online-only save refusal must show editor toast");
+            let strings = &cx
+                .global::<crate::shell::settings::Settings>()
+                .active
+                .strings;
+            assert!(
+                toast
+                    .title
+                    .as_ref()
+                    .starts_with(strings.text("errors.file.onlineOnly")),
+                "unexpected toast title: {}",
+                toast.title
+            );
+            let action_ids: Vec<&str> = toast.actions.iter().map(|a| a.id.as_ref()).collect();
+            assert_eq!(action_ids, vec!["save-retry", "save-refusal-as"]);
+            assert_eq!(
+                toast.actions[0].label.as_ref(),
+                strings.text("common.retry")
+            );
+            assert_eq!(
+                toast.actions[1].label.as_ref(),
+                strings.text("toolbar.saveAs")
+            );
+        });
+    });
+    fs::remove_dir_all(dir).unwrap();
+}

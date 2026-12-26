@@ -1756,6 +1756,19 @@ impl Viewer {
         self.publish(FailedSave::Repair, cx);
     }
 
+    /// Repeats the last failed Save, Save As or Repair directly.
+    pub(super) fn retry_failed_save(&mut self, cx: &mut Context<Self>) {
+        let intent = self
+            .shared()
+            .and_then(|shared| shared.read(cx).failed_save.clone());
+        match intent {
+            Some(intent @ (FailedSave::SaveAs { .. } | FailedSave::Repair)) => {
+                self.publish(intent, cx)
+            }
+            _ => self.save(cx),
+        }
+    }
+
     #[cfg(test)]
     fn save_refused(&mut self, error: Error, cx: &mut Context<Self>) {
         self.save_refused_intent(error, FailedSave::Save, cx);
@@ -1775,6 +1788,7 @@ impl Viewer {
         let detail = format!("[{}] {}", error.code, error.message);
         crate::app_log::error(&format!("save refused: {detail}"));
         let key = match error.code.as_str() {
+            "online-only" => "errors.file.onlineOnly",
             "file-read-only" => "errors.save.fileReadOnly",
             "permission-denied" => "errors.save.permissionDenied",
             "file-busy" => "errors.save.fileBusy",

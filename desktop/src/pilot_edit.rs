@@ -3900,7 +3900,7 @@ fn write(
 
 /// Only the system's own refusal proves a full disk. Less room than the `needed` bytes is a hint beside
 /// the real error.
-fn name_full_disk(mut error: Error, folder: &Path, needed: u64) -> Error {
+pub(crate) fn name_full_disk(mut error: Error, folder: &Path, needed: u64) -> Error {
     if is_full_disk(&error.message) {
         return Error::new(
             "temporary-disk-full",
@@ -3925,7 +3925,7 @@ fn name_full_disk(mut error: Error, folder: &Path, needed: u64) -> Error {
 
 /// The engine is another process: of its I/O error only the text comes back, which ends with the number
 /// the system gave.
-fn is_full_disk(message: &str) -> bool {
+pub(crate) fn is_full_disk(message: &str) -> bool {
     use std::io::{Error, ErrorKind::*};
     message
         .rsplit_once("(os error ")
@@ -4171,6 +4171,9 @@ fn bindings(report: &Value, written: &[Entity]) -> Result<Vec<Binding>, Error> {
 
 fn write_error_code(error: &std::io::Error) -> &'static str {
     use std::io::ErrorKind::*;
+    if crate::application::online::is_cloud_io_error(error) {
+        return "online-only";
+    }
     match error.kind() {
         _ if cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)) => "file-busy",
         ResourceBusy | ExecutableFileBusy | WouldBlock => "file-busy",
@@ -4195,6 +4198,17 @@ fn save_error(error: StoreError, target: Option<&Path>, baseline: Option<&str>) 
         return Error::new("file-busy", cause);
     }
     let mut error = store_error(error);
+    if error.user_reason != Some(crate::engine::UserReason::PublicationUncertain)
+        && matches!(
+            error.code.as_str(),
+            "io" | "publication" | "permission-denied" | "file-read-only" | "not-found" | "store"
+        )
+        && (crate::application::online::is_cloud_error_message(&error.message)
+            || target.is_some_and(crate::application::online::is_online_only))
+    {
+        error.code = "online-only".into();
+        return error;
+    }
     // As in Stable, distinguish an unwritable file from its folder only
     // after a denial. The store's probe never creates or truncates.
     if error.code == "permission-denied"
@@ -4714,6 +4728,48 @@ mod save_as_optimize_tests {
             err.message.contains("too complex"),
             "expected complexity error, got: {}",
             err.message
+        );
+    }
+
+    #[test]
+    fn save_error_reports_online_only_instead_of_permissions_or_space() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("cloud.pdf");
+        std::fs::write(&target, b"%PDF-1.4\n").unwrap();
+        let failure = || {
+            StoreError::publication(
+                StoreError::Io(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "access denied",
+                )),
+                Some(false),
+                None,
+            )
+        };
+        // Normal local denial keeps permission-denied.
+        assert_eq!(
+            save_error(failure(), Some(&target), None).code,
+            "permission-denied"
+        );
+        // Online-only placeholder denial reports online-only instead of permissions/space.
+        let _online = crate::application::online::FakeOnline::mark(&target);
+        assert_eq!(
+            save_error(failure(), Some(&target), None).code,
+            "online-only"
+        );
+        // Uncertain publication outcome stays uncertain even for an online-only target.
+        let uncertain = StoreError::publication(
+            StoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                "interrupted",
+            )),
+            None,
+            None,
+        );
+        let mapped = save_error(uncertain, Some(&target), None);
+        assert_eq!(
+            mapped.user_reason,
+            Some(crate::engine::UserReason::PublicationUncertain)
         );
     }
 }

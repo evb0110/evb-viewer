@@ -9,6 +9,7 @@ pub mod grant;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod graphics;
 mod instance;
+pub(crate) mod online;
 pub(crate) mod shutdown;
 pub(crate) mod startup;
 pub(crate) mod update;
@@ -460,9 +461,22 @@ fn open_granted(
     readers: Readers,
     recent: Option<std::sync::Arc<[crate::workspace::recent::Entry]>>,
 ) -> Result<Opened, Error> {
-    let opened = Opened::from_grant(grant, None, readers, None)?;
+    let path = grant.path.clone();
+    let opened = Opened::from_grant(grant, None, readers, None)
+        .map_err(|error| classify_open_error(&path, error))?;
     opened.prepare_first_page(recent.as_deref().unwrap_or_default());
     Ok(opened)
+}
+
+fn classify_open_error(path: &Path, mut error: Error) -> Error {
+    if matches!(
+        error.code.as_str(),
+        "io" | "permission-denied" | "not-found" | "native-failure" | "open"
+    ) && (online::is_cloud_error_message(&error.message) || online::is_online_only(path))
+    {
+        error.code = "online-only".into();
+    }
+    error
 }
 
 /// The file name and Retry travel with the key. Never translate engine prose.
@@ -470,6 +484,9 @@ pub(crate) fn open_error_key(code: &str, path: Option<&Path>) -> &'static str {
     match code {
         "not-found" => "errors.file.openNotFound",
         "permission-denied" => "errors.file.openPermissionDenied",
+        "online-only" => "errors.file.onlineOnly",
+        "app-disk-full" => "errors.disk.appFull",
+        "temporary-disk-full" => "errors.disk.temporaryFull",
         "file-type" | "invalid-source" => "errors.file.unsupportedFileType",
         "revision" | "stale-revision" => "errors.file.changedWhileOpening",
         "empty-pdf" => "errors.file.emptyPdf",
@@ -1298,5 +1315,36 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn open_error_classifies_online_only_and_disk_full_without_blaming_local_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cloud.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+
+        let local = classify_open_error(&path, Error::new("permission-denied", "denied"));
+        assert_eq!(local.code, "permission-denied");
+        assert_eq!(
+            open_error_key(&local.code, Some(&path)),
+            "errors.file.openPermissionDenied"
+        );
+
+        let _fake = online::FakeOnline::mark(&path);
+        let online_err = classify_open_error(&path, Error::new("native-failure", "read failed"));
+        assert_eq!(online_err.code, "online-only");
+        assert_eq!(
+            open_error_key(&online_err.code, Some(&path)),
+            "errors.file.onlineOnly"
+        );
+        // Format/password errors on an online-only file stay format/password errors.
+        let password = classify_open_error(&path, Error::new("needs-password", "encrypted"));
+        assert_eq!(password.code, "needs-password");
+
+        assert_eq!(open_error_key("app-disk-full", None), "errors.disk.appFull");
+        assert_eq!(
+            open_error_key("temporary-disk-full", None),
+            "errors.disk.temporaryFull"
+        );
     }
 }

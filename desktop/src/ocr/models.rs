@@ -599,6 +599,7 @@ impl Shared {
         if matches!(self.verify(code, &Cancel::default()), Ok(true)) {
             return Ok(());
         }
+        self.check_space(code, pin.bytes)?;
         self.precheck(code, pin, abort)?;
         let publish = |progress: Progress| {
             let mut task = lock(task);
@@ -652,6 +653,22 @@ impl Shared {
             }
         }
         unreachable!("the last attempt returns")
+    }
+
+    /// Checks free space on the model folder's volume before starting any network request.
+    fn check_space(&self, code: &'static str, needed: u64) -> Result<(), ModelError> {
+        let Some(probe) = existing_ancestor(&self.dir) else {
+            return Ok(());
+        };
+        let free = available_space_for(probe);
+        if free.is_ok_and(|bytes| bytes < needed) {
+            crate::app_log::error(&format!(
+                "OCR model {code} needs {needed} bytes but {} does not have enough free space",
+                probe.display()
+            ));
+            return Err(ModelError::new(code, "DISK_FULL", false));
+        }
+        Ok(())
     }
 
     /// A HEAD request: a final refusal ends the download before any body; anything else is ignored.
@@ -743,7 +760,7 @@ impl Shared {
                         crate::app_log::error(&format!(
                             "OCR model {code} install replace failed: {error}"
                         ));
-                        ModelError::new(code, "DOWNLOAD_FAILED", true)
+                        disk_error(code, &error)
                     })?;
                 self.lock().verified.remove(&target);
                 if self.verify(code, &Cancel::default())? {
@@ -841,7 +858,7 @@ impl Shared {
                 "OCR model {code} directory {} unavailable: {error}",
                 self.dir.display()
             ));
-            ModelError::new(code, "DOWNLOAD_FAILED", true)
+            disk_error(code, &error)
         })?;
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
@@ -855,7 +872,7 @@ impl Shared {
                 "OCR model {code} temp file {} create failed: {error}",
                 temp.display()
             ));
-            ModelError::new(code, "DOWNLOAD_FAILED", true)
+            disk_error(code, &error)
         })?;
         let mut hasher = Sha256::new();
         let mut total = 0u64;
@@ -877,7 +894,7 @@ impl Shared {
                     // A disk that is full fails the attempt; the installed model, if any, stays.
                     file.write_all(&bytes).map_err(|error| {
                         crate::app_log::error(&format!("OCR model {code} write failed: {error}"));
-                        ModelError::new(code, "DOWNLOAD_FAILED", true)
+                        disk_error(code, &error)
                     })?;
                     hasher.update(&bytes);
                     total += bytes.len() as u64;
@@ -903,13 +920,84 @@ impl Shared {
         }
         file.flush().map_err(|error| {
             crate::app_log::error(&format!("OCR model {code} flush failed: {error}"));
-            ModelError::new(code, "DOWNLOAD_FAILED", true)
+            disk_error(code, &error)
         })?;
         drop(file);
         if crate::store::witness::hex(&hasher.finalize()) != pin.sha256 {
             return Err(ModelError::new(code, "CHECKSUM_MISMATCH", false));
         }
         Ok(())
+    }
+}
+
+fn existing_ancestor(path: &Path) -> Option<&Path> {
+    let mut current = Some(path);
+    while let Some(dir) = current {
+        if dir.exists() {
+            return Some(dir);
+        }
+        current = dir.parent();
+    }
+    None
+}
+
+fn disk_error(code: &'static str, error: &io::Error) -> ModelError {
+    if matches!(
+        error.kind(),
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+    ) {
+        ModelError::new(code, "DISK_FULL", false)
+    } else {
+        ModelError::new(code, "DOWNLOAD_FAILED", true)
+    }
+}
+
+fn available_space_for(path: &Path) -> io::Result<u64> {
+    #[cfg(test)]
+    if let Some(free) = test_available_space(path) {
+        return Ok(free);
+    }
+    crate::store::installed::available_space(path)
+}
+
+#[cfg(test)]
+static TEST_AVAILABLE_SPACE: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn test_available_space(path: &Path) -> Option<u64> {
+    TEST_AVAILABLE_SPACE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .rev()
+        .find(|(prefix, _)| path.starts_with(prefix))
+        .map(|(_, free)| *free)
+}
+
+#[cfg(test)]
+struct FakeAvailableSpace(PathBuf);
+
+#[cfg(test)]
+impl FakeAvailableSpace {
+    fn set(dir: &Path, free: u64) -> Self {
+        let dir = dir.to_path_buf();
+        TEST_AVAILABLE_SPACE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((dir.clone(), free));
+        Self(dir)
+    }
+}
+
+#[cfg(test)]
+impl Drop for FakeAvailableSpace {
+    fn drop(&mut self) {
+        let mut entries = TEST_AVAILABLE_SPACE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = entries.iter().rposition(|(p, _)| p == &self.0) {
+            entries.remove(pos);
+        }
     }
 }
 

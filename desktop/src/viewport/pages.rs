@@ -424,6 +424,25 @@ impl Viewer {
             _ if error.user_reason == Some(crate::engine::UserReason::ChangeUncertain) => self
                 .editor
                 .feedback_error("errors.pageOps.uncertain", error),
+            _ if error.code == "app-disk-full"
+                || matches!(
+                    error.user_reason,
+                    Some(crate::engine::UserReason::AppDiskFull(_))
+                ) =>
+            {
+                self.editor
+                    .feedback_unchanged("errors.disk.appFull", Some(detail))
+            }
+            _ if error.code == "temporary-disk-full"
+                || matches!(
+                    error.user_reason,
+                    Some(crate::engine::UserReason::TemporaryDiskFull(_))
+                )
+                || crate::pilot_edit::is_full_disk(&error.message) =>
+            {
+                self.editor
+                    .feedback_unchanged("errors.disk.temporaryFull", Some(detail))
+            }
             // Every other refusal comes before the store took the new pages.
             _ => self.editor.feedback_unchanged(
                 match name {
@@ -1469,6 +1488,41 @@ mod tests {
                     viewer.rail_opening_page(),
                     Some(3),
                     "stale generation must reject captured ResetOpeningPage"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn page_op_failed_reports_app_and_temporary_disk_full(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("page-op-disk-full", cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.page_op_failed(
+                    "rotate",
+                    &Error::new("app-disk-full", "store full").with_reason(
+                        crate::engine::UserReason::AppDiskFull(std::path::PathBuf::from("/data")),
+                    ),
+                    cx,
+                );
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.disk.appFull")
+                );
+
+                #[cfg(unix)]
+                let enospc = std::io::Error::from_raw_os_error(28);
+                #[cfg(windows)]
+                let enospc = std::io::Error::from_raw_os_error(112);
+                viewer.page_op_failed(
+                    "rotate",
+                    &Error::new("io", format!("write failed: {enospc}")),
+                    cx,
+                );
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.disk.temporaryFull")
                 );
             });
         });

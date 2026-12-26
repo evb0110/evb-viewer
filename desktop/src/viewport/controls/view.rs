@@ -2578,6 +2578,36 @@ impl Viewer {
             }
         };
         if let Some(key) = notice_key
+            && key == "errors.file.onlineOnly"
+            && !self.editor.busy()
+            && self.shared().is_some()
+        {
+            let retry_viewer = weak.clone();
+            let save_viewer = weak.clone();
+            let target = self.document.as_ref().map(|doc| doc.id);
+            item = item
+                .action(
+                    ToastAction::new("save-retry", text(cx, "common.retry"), move |_, cx| {
+                        let _ = retry_viewer.update(cx, |viewer, cx| viewer.retry_failed_save(cx));
+                    })
+                    .primary(),
+                )
+                .action(ToastAction::new(
+                    "save-refusal-as",
+                    text(cx, "toolbar.saveAs"),
+                    move |window, cx| {
+                        let _ = save_viewer.update(cx, |viewer, cx| {
+                            viewer.dispatch(
+                                Action::Reader(Command::SaveAs),
+                                Origin::Toolbar,
+                                target,
+                                window,
+                                cx,
+                            );
+                        });
+                    },
+                ));
+        } else if let Some(key) = notice_key
             && matches!(
                 key,
                 "errors.save.originalChanged"

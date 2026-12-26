@@ -127,7 +127,8 @@ impl NoticeText {
         };
         if unsaved {
             return match key {
-                "errors.save.publicationUncertain"
+                "errors.file.onlineOnly"
+                | "errors.save.publicationUncertain"
                 | "errors.save.publicationNotWritten"
                 | "errors.save.signedOriginal"
                 | "errors.save.incompleteOriginal"
@@ -738,6 +739,9 @@ mod tests {
                 NoticeText::Key("errors.annotation.pageLabels"),
                 NoticeText::Key("errors.annotation.notePageUnavailable"),
                 NoticeText::Key("errors.annotation.previewFailed"),
+                NoticeText::Key("errors.file.onlineOnly"),
+                NoticeText::Key("errors.disk.appFull"),
+                NoticeText::Key("errors.disk.temporaryFull"),
                 NoticeText::Key("errors.save.signedOriginal"),
                 NoticeText::Key("errors.save.incompleteOriginal"),
                 NoticeText::Key("errors.save.nameTaken"),

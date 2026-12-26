@@ -694,6 +694,8 @@ impl PageTicket {
                 .map_err(|error| {
                     if error.code == "cancelled" {
                         error
+                    } else if super::is_full_disk(&error.message) {
+                        super::name_full_disk(error, &std::env::temp_dir(), 0)
                     } else {
                         failed(&op, error)
                     }

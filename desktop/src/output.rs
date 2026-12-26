@@ -400,6 +400,10 @@ impl Export {
         let line = match error.code.as_str() {
             "pages" => strings.text("export.invalidRange"),
             "revision" => strings.text("errors.export.documentChanged"),
+            "temporary-disk-full" => strings.text("errors.disk.temporaryFull"),
+            _ if crate::pilot_edit::is_full_disk(&error.message) => {
+                strings.text("errors.disk.temporaryFull")
+            }
             _ => title,
         };
         let receipt = format!("{title} · {}", error.message);
@@ -544,20 +548,99 @@ impl publication::Failure {
                 ),
             ),
         };
-        let key = match reason.kind() {
-            _ if crate::store::guard::is_whiteboard_refusal(&reason) => {
-                "errors.export.whiteboardName"
-            }
-            io::ErrorKind::PermissionDenied => "errors.export.permissionDenied",
-            io::ErrorKind::StorageFull => "errors.export.diskFull",
-            io::ErrorKind::ResourceBusy => "errors.export.fileBusy",
-            _ => "errors.export.writeFailed",
-        };
+        let key = failure_key(&reason);
         OutputNotice::diagnostic(
             format!("{} {detail}", strings.text(key))
                 .trim_end()
                 .to_owned(),
             reason,
         )
+    }
+}
+
+fn is_busy_error(reason: &io::Error, windows: bool) -> bool {
+    (windows && matches!(reason.raw_os_error(), Some(32 | 33)))
+        || matches!(
+            reason.kind(),
+            io::ErrorKind::ResourceBusy
+                | io::ErrorKind::ExecutableFileBusy
+                | io::ErrorKind::WouldBlock
+        )
+}
+
+fn failure_key(reason: &io::Error) -> &'static str {
+    if crate::store::guard::is_whiteboard_refusal(reason) {
+        return "errors.export.whiteboardName";
+    }
+    if crate::application::online::is_cloud_io_error(reason) {
+        return "errors.file.onlineOnly";
+    }
+    if is_busy_error(reason, cfg!(windows)) {
+        return "errors.export.fileBusy";
+    }
+    match reason.kind() {
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+            "errors.export.permissionDenied"
+        }
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => "errors.export.diskFull",
+        _ => "errors.export.writeFailed",
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+
+    #[test]
+    fn export_failure_classification_matches_save_for_busy_quota_readonly_and_temp_full() {
+        assert_eq!(
+            failure_key(&io::Error::from(io::ErrorKind::ResourceBusy)),
+            "errors.export.fileBusy"
+        );
+        assert_eq!(
+            failure_key(&io::Error::from(io::ErrorKind::ExecutableFileBusy)),
+            "errors.export.fileBusy"
+        );
+        assert_eq!(
+            failure_key(&io::Error::from(io::ErrorKind::WouldBlock)),
+            "errors.export.fileBusy"
+        );
+        assert_eq!(
+            failure_key(&io::Error::from(io::ErrorKind::QuotaExceeded)),
+            "errors.export.diskFull"
+        );
+        assert_eq!(
+            failure_key(&io::Error::from(io::ErrorKind::StorageFull)),
+            "errors.export.diskFull"
+        );
+        assert_eq!(
+            failure_key(&io::Error::from(io::ErrorKind::ReadOnlyFilesystem)),
+            "errors.export.permissionDenied"
+        );
+        // Windows ERROR_SHARING_VIOLATION (32) and ERROR_LOCK_VIOLATION (33).
+        assert!(is_busy_error(&io::Error::from_raw_os_error(32), true));
+        assert!(is_busy_error(&io::Error::from_raw_os_error(33), true));
+        #[cfg(unix)]
+        assert!(
+            !is_busy_error(&io::Error::from_raw_os_error(32), false),
+            "Unix errno 32 (EPIPE) must not be treated as a Windows sharing lock"
+        );
+
+        let strings = Strings::default();
+        let export = Export {
+            format: Format::Png,
+            pages: vec![1],
+            conversion: Conversion::Original,
+            bookmarks: false,
+        };
+        #[cfg(unix)]
+        let enospc = io::Error::from_raw_os_error(28);
+        #[cfg(windows)]
+        let enospc = io::Error::from_raw_os_error(112);
+        let notice = export.failed(
+            Error::new("io", format!("write failed: {enospc}")),
+            &strings,
+        );
+        assert_eq!(notice.line, strings.text("errors.disk.temporaryFull"));
     }
 }

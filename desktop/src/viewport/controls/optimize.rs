@@ -1432,10 +1432,17 @@ impl Viewer {
             Err(Some(error)) => {
                 dialog.notice_detail = Some(error.to_string());
                 crate::app_log::error(&format!("optimization failed: {error}"));
+                let message_key = if error.code == "temporary-disk-full"
+                    || crate::pilot_edit::is_full_disk(&error.message)
+                {
+                    "errors.disk.temporaryFull"
+                } else {
+                    "optimizePdf.notice.failed"
+                };
                 (
                     State::Notice(
                         "optimizePdf.notice.failedTitle",
-                        strings.text("optimizePdf.notice.failed").to_owned(),
+                        strings.text(message_key).to_owned(),
                         None,
                     ),
                     json!({"event": "optimize-failed", "code": error.code}),
@@ -5124,6 +5131,24 @@ fn optimize_failure_uses_the_active_language(cx: &mut gpui::TestAppContext) {
         let state = &viewer.optimize_dialog().unwrap().1.state;
         assert!(
             matches!(state,State::Notice("optimizePdf.notice.failedTitle",message,None) if message==strings.text("optimizePdf.notice.failed"))
+        );
+
+        #[cfg(unix)]
+        let enospc = std::io::Error::from_raw_os_error(28);
+        #[cfg(windows)]
+        let enospc = std::io::Error::from_raw_os_error(112);
+        viewer.optimize_ran(
+            Err(Some(crate::engine::Error::new(
+                "io",
+                format!("write failed: {enospc}"),
+            ))),
+            Choice::Preset(0),
+            generation,
+            cx,
+        );
+        let full_state = &viewer.optimize_dialog().unwrap().1.state;
+        assert!(
+            matches!(full_state, State::Notice("optimizePdf.notice.failedTitle", message, None) if message == strings.text("errors.disk.temporaryFull"))
         );
     });
 }

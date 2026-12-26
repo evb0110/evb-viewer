@@ -2545,6 +2545,10 @@ export default {
         },
     },
     errors: {
+        disk: {
+            appFull: 'O disco onde o EVB Viewer armazena seus dados está cheio. Libere espaço e tente novamente.',
+            temporaryFull: 'O disco para arquivos temporários está cheio. Libere espaço e tente novamente.',
+        },
         capture: {
             smallerPixels: 'Selecione uma área menor (no máximo {limit} pixels de cada lado).',
             smallerFile: 'Selecione uma área menor (no máximo {limit} MiB em PNG).',
@@ -2592,6 +2596,7 @@ export default {
                 other: 'Você selecionou {count} arquivos, o que excede o limite de {limit}. Nenhum arquivo foi aberto.',
             }),
             openNotFound: 'Não foi possível abrir “{name}”. O arquivo pode ter sido movido ou excluído.',
+            onlineOnly: 'Este arquivo está armazenado apenas online e não pôde ser baixado. Verifique sua conexão e tente novamente.',
             passwordPromptTitle: 'Senha necessária',
             passwordPromptDescription: 'Digite a senha de “{name}” para abrir este PDF.',
             passwordPromptLabel: 'Senha',
