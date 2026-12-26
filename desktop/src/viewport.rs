@@ -2412,6 +2412,48 @@ impl Viewer {
         self.rested = false;
     }
 
+    /// An explicit jump to `fraction` down `page`, placed at the top edge of the view without
+    /// changing zoom; Back returns from it.
+    fn jump_to_page_fraction(&mut self, page: usize, fraction: f64, cx: &gpui::App) {
+        self.wheel.fence();
+        let count = self.pages().len();
+        if count == 0 {
+            return;
+        }
+        if let Some(key) = self.history_key(cx) {
+            let live = self.live_anchor();
+            self.tab
+                .history
+                .explicit_jump(key, live, self.navigation_rows());
+        }
+        let target = page.clamp(1, count);
+        if let Some(sidebar) = &mut self.tab.sidebar {
+            sidebar.selected = target;
+        }
+        self.hold_for_jump(target);
+        self.page = target;
+        let fraction = fraction.clamp(0., 1.);
+        let anchor = if fraction > 0.0 {
+            Anchor {
+                page: self.geometry_page(self.page),
+                page_x_fraction: 0.5,
+                page_y_fraction: fraction,
+                viewport_x_fraction: 0.5,
+                viewport_y_fraction: 0.0,
+                affinity: layout::Affinity::Center,
+                row_gap_fraction: None,
+                pointer_y: None,
+            }
+        } else {
+            Anchor::page_start(self.geometry_page(self.page))
+        };
+        let geometry = self.layout(self.viewport, self.scale_factor);
+        self.scroll = geometry.scroll_for_anchor(&anchor, None);
+        self.geometry = Some(geometry);
+        self.resize_anchor = None;
+        self.rested = false;
+    }
+
     fn rotate(&mut self, quarter_turns: u16) {
         let centre = self.centre();
         self.relayout_around(centre, |viewer| {
@@ -5857,6 +5899,9 @@ impl Viewer {
         }
         if let Some(review) = self.review_toast(tab_id, viewer, cx) {
             items.push(review);
+        }
+        if let Some(bookmark) = self.bookmark_toast(tab_id, viewer, cx) {
+            items.push(bookmark);
         }
         items
     }

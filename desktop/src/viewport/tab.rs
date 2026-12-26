@@ -1441,6 +1441,15 @@ impl Viewer {
             }
             document.project(edits);
         }
+        if let Some(super::controls::Choice::Bookmark(target, _)) =
+            self.controls.menu_choice_matching(
+                |choice| matches!(choice, super::controls::Choice::Bookmark(..)),
+                cx,
+            )
+            && self.bookmark_target_path(&target, cx).is_none()
+        {
+            self.controls.mark_menu_stale();
+        }
         if matches!(moved, Ok(None)) {
             self.follow_note_draft(None, cx);
         } else {
