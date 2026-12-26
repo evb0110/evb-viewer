@@ -1975,7 +1975,11 @@ pub fn add_unsaved_copy_notices(copies: Vec<PathBuf>, cx: &mut App) {
     if let Some(handle) = front(cx) {
         let _ = handle.update(cx, |workspace, _, cx| {
             for copy in copies {
-                workspace.add_copy_notice("errors.save.savedWithoutLeftOut", copy, cx);
+                workspace.add_copy_notice(
+                    "errors.save.savedWithoutLeftOut",
+                    window::CopyNotice::Checked(copy),
+                    cx,
+                );
             }
         });
     }
@@ -2975,9 +2979,11 @@ pub async fn start(
         None => None,
     };
     let mut copies = Vec::new();
+    let mut unchecked_copies = Vec::new();
     let mut unproved = Vec::new();
     if let Some((root, untold)) = &mut untold {
         copies = untold.take_copies(root);
+        unchecked_copies = untold.take_unchecked_copies(root);
         unproved = untold.take_unproved(root);
         cx.update(|cx| {
             let strings = &cx
@@ -3039,6 +3045,7 @@ pub async fn start(
     if !startup_notices.is_empty()
         || !kept_originals.is_empty()
         || !copies.is_empty()
+        || !unchecked_copies.is_empty()
         || !unproved.is_empty()
     {
         let shown = cx.update(|cx| {
@@ -3063,7 +3070,18 @@ pub async fn start(
                             workspace.add_kept_notice(notice, cx);
                         }
                         for copy in copies {
-                            workspace.add_copy_notice("errors.workspace.changesLeftOut", copy, cx);
+                            workspace.add_copy_notice(
+                                "errors.workspace.changesLeftOut",
+                                window::CopyNotice::Checked(copy),
+                                cx,
+                            );
+                        }
+                        for copy in &unchecked_copies {
+                            workspace.add_copy_notice(
+                                "errors.workspace.changesLeftOutUnchecked",
+                                window::CopyNotice::Unchecked(copy.clone()),
+                                cx,
+                            );
                         }
                         for folder in unproved {
                             workspace.add_unproved_notice(folder, cx);
@@ -3092,9 +3110,66 @@ pub async fn start(
         }
     }
     protect_left_out(cx).detach();
+    if !unchecked_copies.is_empty() {
+        verify_left_out_copies(unchecked_copies, cx).detach();
+    }
     finish_stable_import(cx);
     cx.update(finish_next_import);
     empty_start
+}
+
+/// Recovery copies that existed at start but could not be checked yet are checked again
+/// while the session runs, because permissions or a full disk can clear in a minute.
+fn verify_left_out_copies(mut pending: Vec<PathBuf>, cx: &mut AsyncApp) -> gpui::Task<()> {
+    cx.spawn(async move |cx| {
+        let mut pause = Duration::from_secs(60);
+        while !pending.is_empty() {
+            cx.background_executor().timer(pause).await;
+            let Some(store) = cx.update(|cx| {
+                cx.try_global::<Session>()
+                    .and_then(|session| session.store.clone())
+            }) else {
+                return;
+            };
+            let to_check = std::mem::take(&mut pending);
+            let (checked, still_unchecked) = cx
+                .background_executor()
+                .spawn(async move { left_out::verify_copies(store.root(), &to_check) })
+                .await;
+            pending = still_unchecked;
+            if !checked.is_empty() {
+                let not_shown = cx.update(|cx| {
+                    let open = workspaces(cx);
+                    let active = front(cx);
+                    let mut retry = Vec::new();
+                    for copy in checked {
+                        let target = open
+                            .iter()
+                            .find(|handle| {
+                                handle
+                                    .read(cx)
+                                    .is_ok_and(|workspace| workspace.has_copy_notice(&copy))
+                            })
+                            .copied()
+                            .or(active);
+                        let shown = target.is_some_and(|handle| {
+                            handle
+                                .update(cx, |workspace, _, cx| {
+                                    workspace.promote_unchecked_copy_notice(copy.clone(), cx);
+                                })
+                                .is_ok()
+                        });
+                        if !shown {
+                            retry.push(copy);
+                        }
+                    }
+                    retry
+                });
+                pending.extend(not_shown);
+            }
+            pause = (pause * 2).min(Duration::from_secs(60 * 60));
+        }
+    })
 }
 
 /// Work without a manifest that the start could not keep from Electron is tried again while the session runs,

@@ -2794,6 +2794,7 @@ export default {
             originalKept: '{file} changed during the export, so it was kept. Its earlier version is next to it as {kept}.',
             restoredOnNextStart:
                 'EVB Viewer could not finish checking the files of an unfinished export. Make sure their folder can be reached, then restart EVB Viewer. Until then, keep any copies it left beside your files.',
+            unfinishedFile: 'An interrupted export left a hidden file at {path}. It may be incomplete. Check it before deleting it.',
             nameTaken: 'A file with this name already exists and was not replaced. Choose another name, or select that file to replace it.',
             stillHidden:
                 'An interrupted export left earlier versions of your files under hidden names in {folder}: {files}. EVB Viewer tries again at each start. You can also rename them back yourself.',
@@ -2942,6 +2943,8 @@ export default {
                 'One document from an earlier session could not be brought over. Its files are in {path}. Do not start an older version of EVB Viewer until these files are moved to another folder, because it would delete them.',
             earlierDraftMissing: 'The earlier draft is missing from {path}. Only the readable changes could be recovered.',
             changesLeftOut: 'Some unsaved changes could not be read. The others are open, and a full copy is kept in {path}.',
+            changesLeftOutUnchecked:
+                'A copy of unsaved changes is in {path}, but it could not be checked right now. Its contents may not be readable or complete. The app will check it again.',
             windowLeftOut: 'The tabs of one earlier window could not be reopened. Their record is kept in {path}.',
             storeLeftOut: 'Some work from an earlier session is in another folder. The app did not open it. It is kept in {path}.',
             folderLeftOut: 'Some recovery data from earlier sessions could not be read. It is kept in {path}.',

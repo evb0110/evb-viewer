@@ -2833,6 +2833,8 @@ export default {
             originalKept: '{file} cambió durante la exportación, así que se conservó. Su versión anterior está a su lado como {kept}.',
             restoredOnNextStart:
                 'EVB Viewer no pudo terminar de comprobar los archivos de una exportación incompleta. Asegúrate de que se puede acceder a su carpeta y reinicia EVB Viewer. Hasta entonces, conserva las copias que haya dejado junto a tus archivos.',
+            unfinishedFile:
+                'Una exportación interrumpida dejó un archivo oculto en {path}. Puede estar incompleto. Revísalo antes de eliminarlo.',
             nameTaken:
                 'Ya existe un archivo con este nombre y no se reemplazó. Elige otro nombre o selecciona ese archivo para reemplazarlo.',
             stillHidden:
@@ -2987,6 +2989,8 @@ export default {
             earlierDraftMissing: 'Falta el borrador anterior en {path}. Solo se pudieron recuperar los cambios legibles.',
             changesLeftOut:
                 'No se pudieron leer algunos cambios sin guardar. Los demás están abiertos y se conserva una copia completa en {path}.',
+            changesLeftOutUnchecked:
+                'Hay una copia de cambios sin guardar en {path}, pero no se pudo comprobar ahora. Es posible que su contenido no sea legible o esté incompleto. La aplicación volverá a comprobarla.',
             windowLeftOut: 'No se pudieron volver a abrir las pestañas de una ventana anterior. Sus datos se conservan en {path}.',
             storeLeftOut:
                 'Parte del trabajo de una sesión anterior está en otra carpeta. La aplicación no lo ha abierto. Se conserva en {path}.',

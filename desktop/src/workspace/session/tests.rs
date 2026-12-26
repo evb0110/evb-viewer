@@ -1821,6 +1821,126 @@ fn work_the_start_could_not_keep_from_electron_is_kept_during_the_session(
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A recovery copy that exists on disk but cannot be checked at start is named without claiming
+/// it is usable, dismissing that warning does not silence it, and a background retry upgrades
+/// it once the file can be checked.
+#[gpui::test]
+fn an_unreadable_recovery_copy_is_named_at_start_and_verified_later(cx: &mut gpui::TestAppContext) {
+    use crate::store::drill::testing as hooks;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = crate::store::testing::scratch("left-out-unchecked-copy");
+    let store_dir = root.join("document-store");
+    let book = store_dir.join("documents").join("book");
+    std::fs::create_dir_all(&book).unwrap();
+    let drafts = book.join("drafts-1.json");
+    std::fs::write(&drafts, b"unsaved text").unwrap();
+    let kept = left_out::keep_changes(&store_dir, "book", "drafts-1.json", &drafts).unwrap();
+    let drafts_open = book.join("drafts-2.json");
+    std::fs::write(&drafts_open, b"more unsaved text").unwrap();
+    let kept_open =
+        left_out::keep_changes(&store_dir, "book", "drafts-2.json", &drafts_open).unwrap();
+
+    #[cfg(unix)]
+    let using_chmod = {
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&kept).is_ok() {
+            std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).unwrap();
+            false
+        } else {
+            std::fs::set_permissions(&kept_open, std::fs::Permissions::from_mode(0o000)).unwrap();
+            true
+        }
+    };
+    #[cfg(not(unix))]
+    let using_chmod = false;
+    if !using_chmod {
+        hooks::on("full-sync", || Err(std::io::ErrorKind::StorageFull.into()));
+    }
+
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().store = Some(Store::open(&store_dir).unwrap());
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+
+    let (unchecked_kept, checked_kept, unchecked_open, checked_open) = cx.read(|cx| {
+        let strings = &cx.global::<Settings>().active.strings;
+        (
+            left_out::notice(strings, "errors.workspace.changesLeftOutUnchecked", &kept),
+            left_out::notice(strings, "errors.workspace.changesLeftOut", &kept),
+            left_out::notice(
+                strings,
+                "errors.workspace.changesLeftOutUnchecked",
+                &kept_open,
+            ),
+            left_out::notice(strings, "errors.workspace.changesLeftOut", &kept_open),
+        )
+    });
+    let notices = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert!(notices.contains(&unchecked_kept), "{notices:?}");
+    assert!(notices.contains(&unchecked_open), "{notices:?}");
+
+    // Dismissing one unchecked notice does not mark its copy as seen; the other stays open.
+    let dismissed_index = notices.iter().position(|n| n == &unchecked_kept).unwrap();
+    cx.update(|cx| {
+        workspaces(cx)[0]
+            .update(cx, |workspace, _, cx| {
+                workspace.dismiss_notice(dismissed_index, cx)
+            })
+            .unwrap();
+    });
+    assert_eq!(
+        left_out::untold(&store_dir)
+            .take_unchecked_copies(&store_dir)
+            .len(),
+        2
+    );
+
+    // Retry while still blocked keeps both unchecked; once readable/flushable, retry replaces
+    // the open unchecked notice in place and re-shows the dismissed one as checked.
+    let wait = |cx: &mut gpui::TestAppContext, seconds| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(seconds));
+        cx.run_until_parked();
+    };
+    wait(cx, 61);
+    assert_eq!(
+        cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts()),
+        [unchecked_open]
+    );
+
+    if using_chmod {
+        #[cfg(unix)]
+        {
+            std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).unwrap();
+            std::fs::set_permissions(&kept_open, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    } else {
+        hooks::clear();
+    }
+    wait(cx, 121);
+    let notices = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert!(notices.contains(&checked_kept), "{notices:?}");
+    assert!(notices.contains(&checked_open), "{notices:?}");
+
+    for _ in 0..2 {
+        cx.update(|cx| {
+            workspaces(cx)[0]
+                .update(cx, |workspace, _, cx| workspace.dismiss_notice(0, cx))
+                .unwrap();
+        });
+    }
+    assert!(left_out::untold(&store_dir).is_empty());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// A draft that is there but cannot be read is not lost, and the reader learns where it is.
 #[gpui::test]
 fn an_unreadable_draft_is_reported_as_kept_with_its_folder(cx: &mut gpui::TestAppContext) {

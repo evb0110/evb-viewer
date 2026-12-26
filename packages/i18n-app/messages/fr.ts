@@ -2860,6 +2860,8 @@ export default {
                 '{file} a été modifié pendant l’export, il a donc été conservé. Sa version précédente se trouve à côté sous le nom {kept}.',
             restoredOnNextStart:
                 'EVB Viewer n’a pas pu finir de vérifier les fichiers d’un export inachevé. Assurez-vous que leur dossier est accessible, puis redémarrez EVB Viewer. D’ici là, conservez les copies laissées à côté de vos fichiers.',
+            unfinishedFile:
+                'Un export interrompu a laissé un fichier masqué à cet emplacement : {path}. Il est peut-être incomplet. Vérifiez-le avant de le supprimer.',
             nameTaken:
                 'Un fichier portant ce nom existe déjà et n’a pas été remplacé. Choisissez un autre nom ou sélectionnez ce fichier pour le remplacer.',
             stillHidden:
@@ -3017,6 +3019,8 @@ export default {
                 'Le brouillon précédent est introuvable dans {path}. Seules les modifications lisibles ont pu être récupérées.',
             changesLeftOut:
                 'Certaines modifications non enregistrées n’ont pas pu être lues. Les autres sont ouvertes et une copie complète est conservée dans {path}.',
+            changesLeftOutUnchecked:
+                'Une copie de modifications non enregistrées se trouve dans {path}, mais n’a pas pu être vérifiée pour le moment. Son contenu peut être illisible ou incomplet. L’application la vérifiera de nouveau.',
             windowLeftOut: 'Les onglets d’une ancienne fenêtre n’ont pas pu être rouverts. Leurs informations sont conservées dans {path}.',
             storeLeftOut:
                 'Une partie du travail d’une session précédente se trouve dans un autre dossier. L’application ne l’a pas ouverte. Elle est conservée dans {path}.',

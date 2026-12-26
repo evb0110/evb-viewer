@@ -57,6 +57,12 @@ pub fn format_args(
 #[cfg(windows)]
 pub type Control = File;
 
+/// Prevents a console subsystem child from flashing a console window.
+#[cfg(windows)]
+pub fn hide_console(command: &mut Command) {
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
 #[cfg(windows)]
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn command(
@@ -101,8 +107,7 @@ pub fn command_with_options(
     // SAFETY: a fresh handle that nothing else owns.
     let control = unsafe { File::from_raw_handle(pipe) };
     let mut command = Command::new(launcher);
-    command
-        .args(format_args(&name, program, args, options))
-        .creation_flags(CREATE_NO_WINDOW);
+    command.args(format_args(&name, program, args, options));
+    hide_console(&mut command);
     Ok((command, control))
 }

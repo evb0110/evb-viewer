@@ -2847,6 +2847,8 @@ export default {
             originalKept: '{file} is tijdens de export gewijzigd en daarom bewaard. De eerdere versie staat ernaast als {kept}.',
             restoredOnNextStart:
                 'EVB Viewer kon de bestanden van een onvoltooide export niet volledig controleren. Zorg dat hun map bereikbaar is en start EVB Viewer opnieuw. Bewaar tot die tijd de kopieën die naast uw bestanden staan.',
+            unfinishedFile:
+                'Na een onderbroken export is er een verborgen bestand achtergebleven op {path}. Het is mogelijk onvolledig. Controleer het voordat u het verwijdert.',
             nameTaken:
                 'Er bestaat al een bestand met deze naam en dat is niet vervangen. Kies een andere naam of selecteer dat bestand om het te vervangen.',
             stillHidden:
@@ -3002,6 +3004,8 @@ export default {
             earlierDraftMissing: 'Het eerdere concept ontbreekt op {path}. Alleen de leesbare wijzigingen konden worden hersteld.',
             changesLeftOut:
                 'Sommige niet-opgeslagen wijzigingen konden niet worden gelezen. De andere zijn geopend en een volledige kopie is bewaard in {path}.',
+            changesLeftOutUnchecked:
+                'Er staat een kopie van niet-opgeslagen wijzigingen in {path}, maar deze kon nu niet worden gecontroleerd. De inhoud is mogelijk niet leesbaar of onvolledig. De app controleert deze opnieuw.',
             windowLeftOut: 'De tabbladen van een eerder venster konden niet opnieuw worden geopend. De gegevens zijn bewaard in {path}.',
             storeLeftOut:
                 'Een deel van het werk uit een eerdere sessie staat in een andere map. De app heeft het niet geopend. Het is bewaard in {path}.',

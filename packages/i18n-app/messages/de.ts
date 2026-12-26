@@ -2880,6 +2880,8 @@ export default {
                 '{file} wurde während des Exports geändert und deshalb beibehalten. Die frühere Version liegt daneben als {kept}.',
             restoredOnNextStart:
                 'EVB Viewer konnte die Dateien eines nicht abgeschlossenen Exports nicht zu Ende prüfen. Stellen Sie sicher, dass ihr Ordner erreichbar ist, und starten Sie EVB Viewer dann neu. Behalten Sie bis dahin alle Kopien, die neben Ihren Dateien liegen.',
+            unfinishedFile:
+                'Nach einem unterbrochenen Export ist eine versteckte Datei unter {path} geblieben. Sie ist möglicherweise unvollständig. Prüfen Sie sie, bevor Sie sie löschen.',
             nameTaken:
                 'Eine Datei mit diesem Namen ist bereits vorhanden und wurde nicht ersetzt. Wählen Sie einen anderen Namen oder wählen Sie diese Datei aus, um sie zu ersetzen.',
             stillHidden:
@@ -3043,6 +3045,8 @@ export default {
             earlierDraftMissing: 'Der frühere Entwurf fehlt unter {path}. Nur lesbare Änderungen konnten wiederhergestellt werden.',
             changesLeftOut:
                 'Einige nicht gespeicherte Änderungen konnten nicht gelesen werden. Die übrigen sind geöffnet, eine vollständige Kopie liegt in {path}.',
+            changesLeftOutUnchecked:
+                'Eine Kopie nicht gespeicherter Änderungen liegt in {path}, konnte aber gerade nicht geprüft werden. Ihr Inhalt ist möglicherweise nicht lesbar oder unvollständig. Die App prüft sie erneut.',
             windowLeftOut: 'Die Tabs eines früheren Fensters konnten nicht erneut geöffnet werden. Die Angaben dazu liegen in {path}.',
             storeLeftOut:
                 'Ein Teil der Arbeit aus einer früheren Sitzung liegt in einem anderen Ordner. Die App hat ihn nicht geöffnet. Er bleibt erhalten in {path}.',
