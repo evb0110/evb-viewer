@@ -757,17 +757,17 @@ export default {
         complete: 'OCR complete - PDF is now searchable',
         partialComplete: 'OCR complete with warnings',
         stopped: 'OCR stopped',
+        existingTextKept: 'Pages that kept their existing text: {count}',
         result: {
             withText: plural({
-                one: '{count} page got text.',
-                other: '{count} pages got text.',
+                one: 'Text recognized on {count} page.',
+                other: 'Text recognized on {count} pages.',
             }),
             withoutText: plural({
-                one: '{count} page got none.',
-                other: '{count} pages got none.',
+                one: 'No text recognized on {count} page.',
+                other: 'No text recognized on {count} pages.',
             }),
         },
-        existingTextKept: 'Pages that kept their existing text: {count}',
         noPagesToProcess: 'No pages needed OCR',
         exportDocx: 'Export Word document',
         start: 'Start OCR',

@@ -775,6 +775,7 @@ export default {
         complete: 'Распознавание завершено. Теперь по PDF можно искать.',
         partialComplete: 'OCR завершён с предупреждениями',
         stopped: 'OCR остановлен',
+        existingTextKept: 'Страниц, сохранивших прежний текст: {count}',
         result: {
             withText: plural({
                 one: 'Текст получила {count} страница.',
@@ -789,7 +790,6 @@ export default {
                 other: 'Без текста осталось {count} страницы.',
             }),
         },
-        existingTextKept: 'Страниц, сохранивших прежний текст: {count}',
         noPagesToProcess: 'OCR не требуется ни для одной страницы',
         exportDocx: 'Экспортировать документ Word',
         start: 'Запустить OCR',

@@ -1369,6 +1369,7 @@ export default {
         complete: 'OCR voltooid. De PDF is nu doorzoekbaar.',
         partialComplete: 'OCR voltooid met waarschuwingen',
         stopped: 'OCR gestopt',
+        existingTextKept: 'Pagina’s die hun bestaande tekst hebben behouden: {count}',
         result: {
             withText: plural({
                 one: '{count} pagina heeft tekst gekregen.',
@@ -1379,7 +1380,6 @@ export default {
                 other: '{count} pagina’s hebben geen tekst gekregen.',
             }),
         },
-        existingTextKept: 'Pagina’s die hun bestaande tekst hebben behouden: {count}',
         noPagesToProcess: 'Geen pagina’s hadden OCR nodig',
         exportDocx: 'Word-document exporteren',
         start: 'OCR starten',

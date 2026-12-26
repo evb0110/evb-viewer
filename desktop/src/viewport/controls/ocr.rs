@@ -2615,7 +2615,7 @@ mod tests {
             assert_eq!(ended.lifetime, ui::ToastLifetime::Persistent);
             assert_eq!(
                 ended.description.as_deref(),
-                Some("1,400 pages got text. 1 page got none."),
+                Some("Text recognized on 1,400 pages. No text recognized on 1 page."),
                 "this document has nothing to save"
             );
             let strings = &cx.global::<Settings>().active.strings;
@@ -2627,7 +2627,7 @@ mod tests {
             assert!(!warn);
             assert_eq!(
                 lines,
-                ["1,400 pages got text. 1 page got none. Not saved yet."]
+                ["Text recognized on 1,400 pages. No text recognized on 1 page. Not saved yet."]
             );
         });
         let _ = std::fs::remove_dir_all(dir);

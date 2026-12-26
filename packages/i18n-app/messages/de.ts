@@ -1375,6 +1375,7 @@ export default {
         complete: 'OCR abgeschlossen. Das PDF ist jetzt durchsuchbar.',
         partialComplete: 'OCR mit Warnungen abgeschlossen',
         stopped: 'OCR beendet',
+        existingTextKept: 'Seiten, die ihren vorhandenen Text behalten haben: {count}',
         result: {
             withText: plural({
                 one: '{count} Seite hat Text erhalten.',
@@ -1385,7 +1386,6 @@ export default {
                 other: '{count} Seiten haben keinen erhalten.',
             }),
         },
-        existingTextKept: 'Seiten, die ihren vorhandenen Text behalten haben: {count}',
         noPagesToProcess: 'Für keine Seite war OCR erforderlich',
         exportDocx: 'Word-Dokument exportieren',
         start: 'OCR starten',

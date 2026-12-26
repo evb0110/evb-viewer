@@ -1369,6 +1369,7 @@ export default {
         complete: 'OCR completato. Il PDF è ora ricercabile.',
         partialComplete: 'OCR completato con avvisi',
         stopped: 'OCR interrotto',
+        existingTextKept: 'Pagine che hanno mantenuto il testo esistente: {count}',
         result: {
             withText: plural({
                 one: '{count} pagina ora ha il testo.',
@@ -1379,7 +1380,6 @@ export default {
                 other: '{count} pagine sono rimaste senza.',
             }),
         },
-        existingTextKept: 'Pagine che hanno mantenuto il testo esistente: {count}',
         noPagesToProcess: 'Nessuna pagina richiedeva l’OCR',
         exportDocx: 'Esporta documento Word',
         start: 'Avvia OCR',
