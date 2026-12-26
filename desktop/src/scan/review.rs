@@ -609,6 +609,8 @@ pub struct Review {
     pub carried_from: Option<OnDisk>,
     /// This document's own choices changed since they were last written.
     pub document_dirty: bool,
+    /// The last ordered write whose result has yet to reach this review.
+    pub writing_choices: Option<u64>,
     /// The general preferences a flush read before the first load brought this document's own
     /// choices: that load still has to add them, below what was edited since.
     pub choices_due: Option<Options>,

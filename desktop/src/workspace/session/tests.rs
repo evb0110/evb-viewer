@@ -6592,6 +6592,105 @@ fn closing_a_window_puts_its_idle_dialog_away_and_still_asks(cx: &mut gpui::Test
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A predecessor holds the real worker before it checks the file. Closing must keep
+/// the tab until that check answers, including an edit still inside the debounce.
+fn close_with_pending_choices(replaced: bool, cx: &mut gpui::TestAppContext) {
+    use crate::scan::{preferences, review::LoadState};
+    let (root, handle, mut view) = window_of(
+        if replaced {
+            "close-changed-scan"
+        } else {
+            "close-stored-scan"
+        },
+        &["other.pdf", "scan.pdf"],
+        cx,
+    );
+    let path = root.join("scan.pdf");
+    let (tab, viewer) = handle
+        .update(&mut view, |w, _, _| {
+            let (_, tabs) = w.agent_tabs();
+            (tabs[1].0.clone(), tabs[1].3.clone())
+        })
+        .unwrap();
+    let shared = view.read(|cx| viewer.read(cx).shared().unwrap().clone());
+    let (release, held) = futures::channel::oneshot::channel();
+    let holding = view.update(|_, cx| {
+        use_profile(Some(root.clone()), cx);
+        let holding = scan_write_started(path.clone(), held, cx);
+        shared.update(cx, |doc, cx| {
+            doc.scan.load_state = LoadState::Loaded;
+            doc.edit_scan(
+                1,
+                |options| options.edit_page(1, |page| page.excluded = true),
+                cx,
+            );
+            if replaced {
+                // This one is already in flight when Close arrives.
+                drop(doc.flush_scan_preferences(cx));
+            }
+        });
+        holding
+    });
+    let close = |view: &mut gpui::VisualTestContext| {
+        handle
+            .update(view, |w, window, cx| w.close_tab(&tab, window, cx))
+            .unwrap();
+        view.run_until_parked();
+    };
+    let tabs = |view: &mut gpui::VisualTestContext| {
+        handle
+            .update(view, |w, _, _| w.agent_tabs().1.len())
+            .unwrap()
+    };
+    close(&mut view);
+    assert_eq!(tabs(&mut view), 2, "the pending write keeps the last view");
+    assert_eq!(view.read(|cx| viewer.read(cx).dialog_kind()), None);
+    if replaced {
+        std::fs::write(&path, b"%PDF-1.4\nreplacement\n").unwrap();
+    }
+    view.update(|_, cx| {
+        scan_write_ended(holding, cx);
+        release.send(()).unwrap();
+    });
+    view.run_until_parked();
+    if replaced {
+        assert_eq!(tabs(&mut view), 2);
+        assert_eq!(
+            view.read(|cx| shared.read(cx).scan.not_stored),
+            Some(preferences::NotStored::FileChanged)
+        );
+        assert_eq!(
+            view.read(|cx| viewer.read(cx).dialog_kind()),
+            Some("confirm-close")
+        );
+        view.simulate_keystrokes("escape");
+        view.run_until_parked();
+        assert_eq!(tabs(&mut view), 2);
+        assert!(view.read(|cx| shared.read(cx).scan.options.page(1).excluded));
+        close(&mut view);
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let discard = view.debug_bounds("dialog-button-1").unwrap();
+        view.simulate_click(discard.center(), gpui::Modifiers::none());
+        view.run_until_parked();
+    } else {
+        let hash = crate::preview_cache::hash_file(&path).unwrap();
+        let saved = preferences::load(&root, preferences::now_ms()).unwrap();
+        assert!(saved.document_options(&hash).unwrap().page(1).excluded);
+    }
+    assert_eq!(tabs(&mut view), 1, "no extra confirmation");
+    delete_profile(&root, &mut view);
+}
+
+#[gpui::test]
+fn closing_scan_waits_for_a_debounced_write_and_closes_quietly(cx: &mut gpui::TestAppContext) {
+    close_with_pending_choices(false, cx);
+}
+
+#[gpui::test]
+fn closing_scan_waits_for_a_failed_write_and_cancel_keeps_the_edit(cx: &mut gpui::TestAppContext) {
+    close_with_pending_choices(true, cx);
+}
+
 /// An empty untouched note popup on a clean document is no change to save, so
 /// the tab closes without a question.
 #[gpui::test]
