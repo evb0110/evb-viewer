@@ -737,6 +737,14 @@ impl Viewer {
             "name": pending.name.file_name().unwrap_or_default().to_string_lossy(),
         }));
         let made = document::recovered(pending.name, pending.edits, Default::default(), cx);
+        let made_key = made.read(cx).key;
+        let made_name = crate::workspace::job_notice::file_name(&made.read(cx).destination());
+        let strings = &cx.global::<Settings>().active.strings;
+        let title = strings.text("combinePdf.title").to_owned();
+        let body = crate::workspace::job_notice::document_body(
+            made_name.as_deref(),
+            Some(strings.text("scanCleanup.notSavedYet")),
+        );
         if let Some(page) = self.controls.combine_page.as_mut() {
             page.files.clear();
             page.selected = None;
@@ -746,6 +754,13 @@ impl Viewer {
             document: made,
             text_lost: pending.text_lost,
         });
+        crate::workspace::job_notice::notify(
+            format!("job-combine-{}", cx.entity_id().as_u64()),
+            title,
+            body,
+            crate::workspace::job_notice::Target::document(made_key),
+            cx,
+        );
         cx.notify();
     }
 
@@ -785,16 +800,30 @@ impl Viewer {
                                 strings.size_refusal(size, "combinePdf.combineFailed")
                             })
                             .filter(|reason| *reason != failed);
-                        let line = match (&file, reason) {
+                        let line = match (&file, reason.as_deref()) {
                             (Some(file), Some(reason)) => format!("{failed} {file}: {reason}"),
                             (Some(file), None) => format!("{failed} {file}"),
                             (None, Some(reason)) => format!("{failed} {reason}"),
-                            (None, None) => failed,
+                            (None, None) => failed.clone(),
                         };
+                        let notice_file = file.as_deref().and_then(|file| {
+                            crate::workspace::job_notice::file_name(std::path::Path::new(file))
+                        });
+                        let detail_body = crate::workspace::job_notice::document_body(
+                            notice_file.as_deref(),
+                            reason.as_deref(),
+                        );
                         let error_id = self.controls.combine_page.as_mut().and_then(|page| {
                             page.set_notice_with_detail(line, toast_detail, true);
                             page.notice.as_ref()?.error_id.clone()
                         });
+                        crate::workspace::job_notice::notify(
+                            format!("job-combine-{}", cx.entity_id().as_u64()),
+                            failed,
+                            detail_body,
+                            self.job_target(cx),
+                            cx,
+                        );
                         self.record(json!({
                             "event": "combine-failed",
                             "code": error.code,
@@ -1885,6 +1914,73 @@ mod tests {
                 }
             });
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn combine_failure_system_notification_avoids_repeating_title_and_paths(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-notice", cx);
+        let input = dir.join("broken.pdf");
+        std::fs::write(&input, b"%PDF-1.4\n").unwrap();
+        cx.update(|_, cx| {
+            cx.set_app_identity("com.evb.viewer.test", "EVB Viewer");
+            crate::workspace::job_notice::install(true, cx);
+        });
+        cx.deactivate_window();
+        cx.run_until_parked();
+
+        let huge = "PNG dimensions are too large: 24000x24000 exceeds the 512000000 px limit";
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.document = None;
+                viewer.status = crate::viewport::Status::Empty;
+                viewer.open_combine_page(window, cx);
+                viewer.combine_event(
+                    Ran::Done(Box::new(Err(Some(Error::new("input", input.display()))))),
+                    cx,
+                );
+                viewer.combine_event(
+                    Ran::Done(Box::new(Err(Some(Error::new(
+                        "input",
+                        format!("huge.png\n{huge}"),
+                    ))))),
+                    cx,
+                );
+                viewer.combine_event(
+                    Ran::Done(Box::new(Err(Some(Error::new("too-large", huge))))),
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+
+        let shown = cx.shown_system_notifications();
+        assert_eq!(shown.len(), 3);
+        let dir_str = dir.to_string_lossy();
+        for notice in &shown {
+            assert_eq!(notice.title.as_ref(), "The files could not be combined.");
+            assert!(
+                !notice.body.contains("The files could not be combined."),
+                "notification body must not repeat its title: {:?}",
+                notice.body
+            );
+            assert!(
+                !notice.body.contains(dir_str.as_ref()),
+                "notification body must not leak full filesystem path: {:?}",
+                notice.body
+            );
+        }
+        assert_eq!(shown[0].body.as_ref(), "broken.pdf");
+        assert_eq!(
+            shown[1].body.as_ref(),
+            "huge.png · The image is 24000×24000 pixels (576 MP). The limit is 512 MP."
+        );
+        assert_eq!(
+            shown[2].body.as_ref(),
+            "The image is 24000×24000 pixels (576 MP). The limit is 512 MP."
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

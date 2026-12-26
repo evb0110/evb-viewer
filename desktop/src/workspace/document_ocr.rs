@@ -254,8 +254,9 @@ impl SharedDocument {
             before,
             after: content(self),
         });
+        let revision = self.edits.as_ref().map(PilotEdit::file_revision);
         if let Some(offer) = &mut self.scan.ocr_offer {
-            let revision = self.edits.as_ref().map_or(1, PilotEdit::file_revision);
+            let revision = revision.unwrap_or(1);
             offer.cover(revision, outline.pages_with_text());
             // The errors name no page that a later run could be asked for: such a run covers none.
             if outline.errors.is_empty() {
@@ -263,6 +264,16 @@ impl SharedDocument {
             }
         }
         self.finish_ocr(run, Outcome::Applied { outline }, cx);
+        self.ocr.applied_command = self.edits.as_ref().and_then(PilotEdit::last_command_key);
+    }
+
+    /// Low-confidence pages from the last applied OCR run, mapped onto the document's current
+    /// page numbers so page deletes or reorders never jump to the wrong page.
+    pub fn ocr_low_confidence_pages(&self) -> Vec<run::LowConfidencePage> {
+        match &self.ocr.status {
+            Status::Finished(outcome) => outcome.low_confidence_pages().to_vec(),
+            _ => Vec::new(),
+        }
     }
 
     /// Admits a run without an engine behind it.
@@ -318,9 +329,40 @@ impl SharedDocument {
                 format!("failed:{code}")
             }
         };
+        let notice = (self.views > 0 && outcome != Outcome::Cancelled)
+            .then(|| {
+                let strings = &cx
+                    .try_global::<crate::shell::settings::Settings>()?
+                    .active
+                    .strings;
+                let (title, _, lines) = ocr_session::outcome(
+                    &outcome,
+                    outcome.low_confidence_pages().len(),
+                    self.dirty(),
+                    strings,
+                );
+                let first_line = lines
+                    .iter()
+                    .flat_map(|line| line.lines())
+                    .map(str::trim)
+                    .find(|line| !line.is_empty());
+                let name = crate::workspace::job_notice::file_name(&self.destination());
+                let body = crate::workspace::job_notice::document_body(name.as_deref(), first_line);
+                Some((title, body))
+            })
+            .flatten();
         session::log(json!({"event": "ocr-finished", "outcome": event}), cx);
         self.ocr.end(run, outcome);
         ocr_session::models_changed(cx);
+        if let Some((title, body)) = notice {
+            crate::workspace::job_notice::notify(
+                format!("job-ocr-{}", self.key),
+                title,
+                body,
+                crate::workspace::job_notice::Target::document(self.key),
+                cx,
+            );
+        }
         cx.notify();
     }
 }

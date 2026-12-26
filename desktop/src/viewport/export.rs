@@ -434,9 +434,35 @@ impl Viewer {
                     retry,
                     reveal,
                 });
+                if event != "cancelled"
+                    && let Some(finished) = viewer.export.outcome.as_ref()
+                {
+                    let doc_name = viewer.shared().and_then(|doc| {
+                        crate::workspace::job_notice::file_name(&doc.read(cx).destination())
+                    });
+                    let body = finished
+                        .description
+                        .clone()
+                        .or(doc_name)
+                        .unwrap_or_default();
+                    viewer.notify_export(owner, body, cx);
+                }
                 cx.notify();
             });
         }));
+    }
+
+    pub(crate) fn notify_export(&self, owner: u64, body: String, cx: &mut Context<Self>) {
+        let Some(finished) = &self.export.outcome else {
+            return;
+        };
+        crate::workspace::job_notice::notify(
+            format!("job-export-{owner}-{}", finished.seq),
+            finished.line.clone(),
+            body,
+            self.job_target(cx),
+            cx,
+        );
     }
 
     pub(super) fn cancel_export(&mut self, cx: &mut Context<Self>) {
@@ -1293,6 +1319,21 @@ impl Viewer {
                     retry,
                     reveal,
                 });
+                if outcome != "cancelled"
+                    && let Some(finished) = viewer.export.outcome.as_ref()
+                {
+                    let doc_name = viewer.shared().and_then(|doc| {
+                        crate::workspace::job_notice::file_name(&doc.read(cx).destination())
+                    });
+                    let name = doc_name
+                        .as_deref()
+                        .filter(|name| !finished.line.contains(name));
+                    let body = crate::workspace::job_notice::document_body(
+                        name,
+                        finished.description.as_deref(),
+                    );
+                    viewer.notify_export(owner, body, cx);
+                }
                 viewer.record(serde_json::json!({"event":"output-finished","outcome":outcome}));
                 cx.notify();
             });

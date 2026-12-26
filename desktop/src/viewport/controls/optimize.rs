@@ -1332,10 +1332,29 @@ impl Viewer {
         *selected = 0;
         dialog.notice_detail = None;
         dialog.notice_details_open = false;
+        let viewer_id = cx.entity_id().as_u64();
+        let optimize_notice = |title_key: &'static str, cx: &App| {
+            let doc_name = shared.as_ref().and_then(|doc| {
+                crate::workspace::job_notice::file_name(&doc.read(cx).destination())
+            });
+            let title = strings.text("optimizePdf.title").to_owned();
+            let detail = strings.text(title_key);
+            let body =
+                crate::workspace::job_notice::document_body(doc_name.as_deref(), Some(detail));
+            let tag = format!(
+                "job-optimize-{}",
+                shared.as_ref().map_or(viewer_id, |doc| doc.read(cx).key)
+            );
+            (tag, title, body)
+        };
         if result.is_ok()
-            && shared.is_some_and(|shared| !dialog.current(generation, shared.read(cx)))
+            && shared
+                .as_ref()
+                .is_some_and(|shared| !dialog.current(generation, shared.read(cx)))
         {
             dialog.state = OptimizeDialog::changed_notice(cx);
+            let (tag, title, body) = optimize_notice("optimizePdf.notice.documentChangedTitle", cx);
+            crate::workspace::job_notice::notify(tag, title, body, self.job_target(cx), cx);
             cx.notify();
             return;
         }
@@ -1443,6 +1462,11 @@ impl Viewer {
             }
         };
         let retain = matches!(state, State::Ready(..) | State::Notice(..));
+        let finished_notice = match &state {
+            State::Ready(..) => Some(optimize_notice("optimizePdf.ready.title", cx)),
+            State::Notice(title_key, ..) => Some(optimize_notice(title_key, cx)),
+            State::Choosing | State::Running(_) | State::Saving => None,
+        };
         dialog.reveal_notice.set(matches!(state, State::Notice(..)));
         dialog.state = state;
         dialog.save_error = None;
@@ -1454,6 +1478,9 @@ impl Viewer {
         }
         if !retain {
             self.controls.hidden_optimize = None;
+        }
+        if let Some((tag, title, body)) = finished_notice {
+            crate::workspace::job_notice::notify(tag, title, body, self.job_target(cx), cx);
         }
         self.record(event);
         cx.notify();

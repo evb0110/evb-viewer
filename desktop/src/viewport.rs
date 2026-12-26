@@ -129,6 +129,17 @@ pub struct Options {
     pub memory: Option<u64>,
 }
 
+impl Options {
+    /// Whether this launch is an automated or diagnostic run rather than an interactive session.
+    pub fn is_diagnostic(&self) -> bool {
+        self.pilot
+            || self.log.is_some()
+            || self.cycles.is_some()
+            || self.edits.is_some()
+            || !self.script.is_empty()
+    }
+}
+
 /// The process's one reservation pool: every window joins it.
 struct MemoryPool(Pool);
 

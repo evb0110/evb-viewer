@@ -163,6 +163,14 @@ impl<C> Ledger<C> {
         self.applied < self.entries.len()
     }
 
+    /// None once the entry has been pruned or a new edit has discarded the redo tail.
+    pub(crate) fn command_applied(&self, key: u64) -> Option<bool> {
+        self.entries
+            .binary_search_by_key(&key, |entry| entry.key)
+            .ok()
+            .map(|index| index < self.applied)
+    }
+
     pub fn last_applied_key(&self) -> Option<u64> {
         self.applied
             .checked_sub(1)

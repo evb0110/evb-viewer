@@ -755,10 +755,7 @@ pub fn run(
     // Explorer can start as many processes as there are selected pictures while this one starts.
     let (tx, mut rx) = mpsc::unbounded();
     // The M07 pilot is a measurement child too: it never claims the user's profile.
-    let diagnostic = options.pilot
-        || options.log.is_some()
-        || options.edits.is_some()
-        || !options.script.is_empty();
+    let diagnostic = options.is_diagnostic();
     let mut profile = None;
     let mut owner = None;
     if !diagnostic {

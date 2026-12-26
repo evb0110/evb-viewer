@@ -13,6 +13,7 @@ pub mod actions;
 pub mod checkpoint;
 pub mod close;
 pub mod document;
+pub mod job_notice;
 pub mod layout;
 pub mod model;
 pub mod navigation;
