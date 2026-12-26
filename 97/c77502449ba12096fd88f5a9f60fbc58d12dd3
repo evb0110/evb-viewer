@@ -1,0 +1,15 @@
+desktop/src/updates/macos.rs
+  ai_agent 115-116,149-155
+desktop/src/application/update.rs
+  ai_agent 856-863
+desktop/src/updates/tests.rs
+  ai_agent 1478,1480,1498-1501,1505-1511
+desktop/updater/src/macos/own_copy.rs
+  ai_agent 173-186,191,194-199,292,294,301
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "97c77502449ba12096fd88f5a9f60fbc58d12dd3",
+  "prompts": {}
+}
