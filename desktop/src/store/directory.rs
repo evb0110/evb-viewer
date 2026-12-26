@@ -736,10 +736,22 @@ impl DocumentDirectory {
                 (None, Some(destination)) => {
                     let file = PathBuf::from(destination);
                     let answers = move || fs::symlink_metadata(file).is_ok();
-                    reach::within(Path::new(destination), reach::BRIEF, answers) == Some(true)
-                        && fsio::retry_windows(|| self.judge_destination())
-                            .is_ok_and(|found| matches!(found, publication::Destination::Same(_)))
-                        && fsio::retry_windows(|| File::open(destination)).is_ok()
+                    let (file, baseline) = (PathBuf::from(destination), manifest.baseline.clone());
+                    let original = self.original();
+                    // Its drive can stop to answer at every step.
+                    let is_same = move || {
+                        let judged = |baseline: &String| {
+                            fsio::retry_windows(|| {
+                                publication::judge(&file, baseline, original.as_ref())
+                            })
+                        };
+                        baseline.as_ref().is_some_and(|baseline| {
+                            matches!(judged(baseline), Ok(publication::Destination::Same(_)))
+                        }) && fsio::retry_windows(|| File::open(&file)).is_ok()
+                    };
+                    let path = Path::new(destination);
+                    reach::within(path, reach::BRIEF, answers) == Some(true)
+                        && reach::while_it_delivers(path, reach::BRIEF, is_same) == Some(true)
                 }
                 (None, None) => false,
             }
@@ -1415,7 +1427,7 @@ impl DocumentDirectory {
         let (Some(path), Some(baseline)) = (&manifest.destination, &manifest.baseline) else {
             return Ok(publication::Destination::Missing);
         };
-        publication::judge(Path::new(path), baseline, self.original())
+        publication::judge(Path::new(path), baseline, self.original().as_ref())
     }
 
     /// As `judge_destination`, to show the document after a crash. Where the system tells that nothing has
@@ -1440,7 +1452,7 @@ impl DocumentDirectory {
         {
             return Ok((publication::Destination::Same(fact.into()), None));
         }
-        publication::judge_to_show(path, baseline, self.original())
+        publication::judge_to_show(path, baseline, self.original().as_ref())
     }
 
     /// Whether the drive of the document's file does not answer.

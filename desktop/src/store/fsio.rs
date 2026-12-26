@@ -81,15 +81,20 @@ pub fn sync_file(file: &File) -> io::Result<()> {
 
 /// Makes `dir`'s entries durable. Windows cannot open a directory for flushing; NTFS journals entries.
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    sync_dir_for(dir, dir)
+}
+
+fn sync_dir_for(dir: &Path, owner: &Path) -> io::Result<()> {
     if cfg!(windows) {
         return Ok(());
     }
+    let _step = super::reach::step(owner);
     sync_file(&File::open(dir)?)
 }
 
 pub fn sync_parent(path: &Path) {
     if let Some(parent) = path.parent() {
-        let _ = sync_dir(parent);
+        let _ = sync_dir_for(parent, path);
     }
 }
 
@@ -226,7 +231,7 @@ fn replace_file(
     }
     #[cfg(test)]
     super::drill::point("atomic-directory-sync").map_err(AtomicWriteError::AfterReplace)?;
-    sync_dir(parent).map_err(AtomicWriteError::AfterReplace)
+    sync_dir_for(parent, target).map_err(AtomicWriteError::AfterReplace)
 }
 
 /// Lets `copy` make `target`, an absent file of our own. It can wait for a drive before it even creates its
@@ -508,6 +513,7 @@ pub fn wide(path: &Path) -> io::Result<Vec<u16>> {
 /// `MOVEFILE_COPY_ALLOWED` it never copies.
 pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
     super::reach::still_wanted()?;
+    let _step = super::reach::step(source);
     #[cfg(unix)]
     let moved = {
         use std::ffi::CString;
@@ -553,6 +559,7 @@ pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
 /// could take the new name back although the old version is already removed.
 pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool) -> io::Result<()> {
     move_by(source, target, keep_source_on_error, |source, target| {
+        super::reach::still_wanted()?;
         fs::rename(source, target)
     })
 }
@@ -566,6 +573,7 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
 /// The recovery of an unfinished export must not come to the last way: it leaves the files in place.
 pub fn move_to_new(source: &Path, target: &Path) -> io::Result<()> {
     move_by(source, target, false, |source, target| {
+        super::reach::still_wanted()?;
         let made = witness::stat(
             &OpenOptions::new()
                 .write(true)
@@ -579,10 +587,15 @@ pub fn move_to_new(source: &Path, target: &Path) -> io::Result<()> {
         if !is_ours {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
+        // Each look above and below can have waited for the drive. The empty file stays then, as after a crash.
+        super::reach::still_wanted()?;
         fs::rename(source, target).inspect_err(|_| {
             // A share can answer with an error after it moved the file.
             let is_empty = fs::symlink_metadata(target).is_ok_and(|meta| meta.len() == 0);
-            if is_empty && fs::symlink_metadata(source).is_ok() {
+            if is_empty
+                && fs::symlink_metadata(source).is_ok()
+                && super::reach::still_wanted().is_ok()
+            {
                 let _ = fs::remove_file(target);
             }
         })
@@ -597,6 +610,7 @@ fn move_by(
 ) -> io::Result<()> {
     #[cfg(test)]
     super::drill::testing::takes_name(target)?;
+    let _step = super::reach::step(source);
     // The inner result is final: a share can answer with an error after it moved the file.
     #[cfg(windows)]
     if let Ok(settled) = retry_windows(|| {
@@ -651,6 +665,7 @@ fn move_by(
 /// Moves `source` to `target` in one step of the volume that never replaces a file. Unlike
 /// `move_to_missing` it fails on a volume without such a step.
 pub fn create_from(source: &Path, target: &Path) -> io::Result<()> {
+    let _step = super::reach::step(source);
     let linked = super::drill::point("move-hard-link")
         .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
     match linked {
@@ -676,8 +691,15 @@ pub fn remove(path: &Path) -> io::Result<()> {
 pub fn remove_on_drive(path: &Path) -> io::Result<()> {
     super::reach::still_wanted()?;
     let result = match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
-        Ok(_) => retry_windows(|| fs::remove_file(path)),
+        Ok(meta) if meta.is_dir() => {
+            super::reach::still_wanted()?;
+            let _step = super::reach::step(path);
+            fs::remove_dir_all(path)
+        }
+        Ok(_) => {
+            let _step = super::reach::step(path);
+            retry_windows(|| fs::remove_file(path))
+        }
         Err(error) => Err(error),
     };
     match result {

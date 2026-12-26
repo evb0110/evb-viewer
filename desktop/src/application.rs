@@ -20,7 +20,7 @@ pub(crate) use instance::Instance;
 use crate::{
     engine::Error,
     field,
-    jobs::files,
+    jobs::files::{self, volume},
     output::pdf_copy::Written,
     shell::settings::Settings,
     store::witness,
@@ -149,6 +149,8 @@ struct Request<G, T> {
     /// The `content-v2` fact of a file this app just wrote. Another file under its name is not opened.
     written: Option<String>,
     grant: Option<G>,
+    /// The probe found it on a disk of this computer (`volume::is_local`).
+    is_local: bool,
     result: Option<T>,
 }
 
@@ -162,6 +164,8 @@ struct Queue<G, T> {
     active: usize,
     /// Those of `active` that take long.
     long: Vec<u64>,
+    /// Those of `active` on a disk of this computer.
+    local: Vec<u64>,
     items: VecDeque<Request<G, T>>,
 }
 
@@ -173,6 +177,7 @@ impl<G, T> Default for Queue<G, T> {
             long_probes: Vec::new(),
             active: 0,
             long: Vec::new(),
+            local: Vec::new(),
             items: VecDeque::new(),
         }
     }
@@ -244,6 +249,7 @@ impl<G, T> Queue<G, T> {
                 external,
                 written: written.clone(),
                 grant: None,
+                is_local: false,
                 result: None,
             });
         }
@@ -283,17 +289,39 @@ impl<G, T> Queue<G, T> {
         }
     }
 
+    /// The probe `id` found its file on a disk of this computer.
+    fn found_local(&mut self, id: u64) {
+        if let Some(request) = self.items.iter_mut().find(|r| r.id == id) {
+            request.is_local = true;
+        }
+    }
+
+    /// Whether a file on this computer gets a reader although every place is taken: drives that do not answer can
+    /// have them all, and they never have this one. No more than `PARALLEL` local ones run then.
+    fn spares_one(&self) -> bool {
+        self.local.len() < PARALLEL && self.local.iter().all(|id| self.long.contains(id))
+    }
+
     fn start(&mut self) -> Vec<(u64, G)> {
         // An opened document awaiting ordered delivery still owns a reader.
         let held = self.items.iter().filter(|r| r.result.is_some()).count();
         let occupied = self.active - self.long.len().min(MAX_LONG) + held;
-        let jobs: Vec<_> = self
-            .items
-            .iter_mut()
-            .filter(|item| item.pictures.is_none())
-            .filter_map(|item| item.grant.take().map(|grant| (item.id, grant)))
-            .take(PARALLEL.saturating_sub(occupied))
-            .collect();
+        let (mut free, mut spared) = (PARALLEL.saturating_sub(occupied), self.spares_one());
+        let mut jobs = Vec::new();
+        for item in &mut self.items {
+            if item.pictures.is_some()
+                || item.grant.is_none()
+                || (free == 0 && !(spared && item.is_local))
+            {
+                continue;
+            }
+            free = free.saturating_sub(1);
+            if item.is_local {
+                spared = false;
+                self.local.push(item.id);
+            }
+            jobs.extend(item.grant.take().map(|grant| (item.id, grant)));
+        }
         self.active += jobs.len();
         jobs
     }
@@ -332,6 +360,7 @@ impl<G, T> Queue<G, T> {
     fn complete(&mut self, id: u64, result: T) {
         self.active -= 1;
         self.long.retain(|long| *long != id);
+        self.local.retain(|local| *local != id);
         if let Some(request) = self.items.iter_mut().find(|r| r.id == id) {
             request.result = Some(result);
         }
@@ -879,10 +908,12 @@ fn pump(cx: &mut App) {
         let task = files::run(path.clone(), cx.background_executor(), move || {
             #[cfg(test)]
             let _probe_guard = probe_guard;
-            match written {
+            let grant = match written {
                 Some(written) => probe_written(path, &written),
                 None => probe(path),
-            }
+            };
+            let is_local = (grant.as_ref()).is_ok_and(|grant| volume::is_local(&grant.path));
+            (grant, is_local)
         });
         cx.spawn(async move |cx| {
             let mut task = task.fuse();
@@ -897,7 +928,12 @@ fn pump(cx: &mut App) {
                 }
             };
             cx.update(|cx| {
-                cx.global_mut::<Workspace>().queue.identified(id, result);
+                let (grant, is_local) = result;
+                let queue = &mut cx.global_mut::<Workspace>().queue;
+                if is_local {
+                    queue.found_local(id);
+                }
+                queue.identified(id, grant);
                 pump(cx);
             });
         })
@@ -1772,6 +1808,52 @@ mod tests {
             assert_eq!(
                 (queue.probing, queue.long_probes.len()),
                 (0, MAX_PROBES - 1)
+            );
+        }
+    }
+
+    /// Every reader waits for a drive that never answers, also after Cancel: a file on this computer still opens.
+    #[test]
+    fn silent_readers_never_have_the_place_of_a_local_file() {
+        for cancelled in [false, true] {
+            let mut queue = Queue::<_, &str>::default();
+            let add = |queue: &mut Queue<_, _>, name: &str, is_local| {
+                let id = queue.enqueue(vec![name.into()]).unwrap();
+                queue.start_probes();
+                if is_local {
+                    queue.found_local(id);
+                }
+                queue.probed(id, "grant");
+                id
+            };
+            for i in 0..MAX_LONG + PARALLEL {
+                let far = add(&mut queue, &format!("far-{i}.pdf"), false);
+                assert_eq!(queue.start().len(), 1);
+                queue.takes_long(far);
+            }
+            if cancelled {
+                queue.items.clear();
+            }
+            let more = add(&mut queue, "far.pdf", false);
+            let first = add(&mut queue, "first.pdf", true);
+            let second = add(&mut queue, "second.pdf", true);
+            assert_eq!(queue.start(), [(first, "grant")], "{cancelled}");
+            assert!(queue.start().is_empty(), "one at a time");
+            queue.complete(first, "opened");
+            assert_eq!(queue.start(), [(second, "grant")], "{cancelled}");
+            // A disk of this computer can fail as well, and has no more readers than anyone.
+            queue.takes_long(second);
+            for i in 0..PARALLEL {
+                let near = add(&mut queue, &format!("near-{i}.pdf"), true);
+                let started = queue.start();
+                assert_eq!(started.len(), usize::from(i + 1 < PARALLEL), "{i}");
+                queue.long.extend((!started.is_empty()).then_some(near));
+            }
+            assert!(
+                queue
+                    .items
+                    .iter()
+                    .any(|item| item.id == more && item.grant.is_some())
             );
         }
     }

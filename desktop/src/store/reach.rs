@@ -13,7 +13,8 @@
 //! it needs, also when the engine or this computer is what is slow. A file that is still on its way from the
 //! cloud gives an error for a piece instead. The start does not wait for it, but it is not given up
 //! (`is_arriving`): its tab opens when it has come. A thread that stayed behind changes
-//! nothing any more: `still_wanted` stops it at every change of a file (`fsio`), so it leaves a document as
+//! nothing any more. A drive can also go on to deliver while one change of a name never ends, so such a `step`
+//! has the same limit for itself: `still_wanted` stops the thread at every change of a file (`fsio`), so it leaves a document as
 //! a crash at that point would.
 use super::{fsio, gate};
 use std::{
@@ -33,7 +34,7 @@ use std::{
 
 /// Ends when no file at all has made progress for this long, so many slow drives have time and many
 /// dead ones cost this once.
-const SILENCE: Duration = Duration::from_secs(10);
+pub(crate) const SILENCE: Duration = Duration::from_secs(10);
 /// The same once a drive was found silent: the start has waited long enough for the first one.
 const LATER: Duration = Duration::from_secs(2);
 /// Between two pieces that show whether a drive still delivers.
@@ -60,9 +61,58 @@ impl Left {
     }
 }
 
+/// The work of one thread that somebody waits for.
+struct Work {
+    /// Whether anyone still does.
+    is_wanted: AtomicBool,
+    /// The change of a name that the drive makes now, and since when.
+    step: Mutex<Option<(PathBuf, Instant)>>,
+}
+
+impl Work {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            is_wanted: AtomicBool::new(true),
+            step: Mutex::new(None),
+        })
+    }
+
+    fn step(&self) -> std::sync::MutexGuard<'_, Option<(PathBuf, Instant)>> {
+        self.step.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The file whose name the drive has been changing for longer than `limit`.
+    fn stuck(&self, limit: Duration) -> Option<PathBuf> {
+        let step = self.step();
+        let (file, since) = step.as_ref()?;
+        (since.elapsed() >= limit).then(|| file.clone())
+    }
+}
+
 thread_local! {
-    /// Whether anyone still waits for the work of this thread. None on every other thread.
-    static WANTED: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+    /// The work of this thread, if anyone waits for it. None on every other thread.
+    static WANTED: RefCell<Option<Arc<Work>>> = const { RefCell::new(None) };
+}
+
+/// Stands for one short call that changes a name on the drive of `file`: a rename, a link, a removal, the flush of
+/// a folder. None of them says how far it is, so each has the time of a silent drive. A copy or the flush of a
+/// file can take long and is none.
+/// One inside another shows that the outer one moves on.
+pub(super) struct Step(Option<(Arc<Work>, Option<PathBuf>)>);
+
+pub(super) fn step(file: &Path) -> Step {
+    Step(WANTED.with_borrow(Clone::clone).map(|work| {
+        let outer = work.step().replace((file.to_owned(), Instant::now()));
+        (work, outer.map(|(file, _)| file))
+    }))
+}
+
+impl Drop for Step {
+    fn drop(&mut self) {
+        if let Some((work, outer)) = &mut self.0 {
+            *work.step() = outer.take().map(|file| (file, Instant::now()));
+        }
+    }
 }
 
 /// The threads here that can be in a call to a drive, until they end. Whoever waits for one gives it up after its
@@ -97,7 +147,7 @@ pub(crate) fn let_all_go() {
 }
 
 /// Who waits for the work of a thread.
-pub(crate) struct Waiter(Option<Arc<AtomicBool>>);
+pub(crate) struct Waiter(Option<Arc<Work>>);
 
 pub(crate) fn waiter() -> Waiter {
     Waiter(WANTED.with_borrow(Clone::clone))
@@ -107,7 +157,7 @@ impl Waiter {
     /// The start has gone on without the thread.
     pub(crate) fn is_left(&self) -> bool {
         let wanted = self.0.as_ref();
-        wanted.is_some_and(|wanted| !wanted.load(Ordering::SeqCst))
+        wanted.is_some_and(|wanted| !wanted.is_wanted.load(Ordering::SeqCst))
     }
 }
 
@@ -237,7 +287,7 @@ pub(crate) fn within<T: Send + 'static>(
         return Some(work());
     }
     let (tx, rx) = mpsc::channel();
-    let wanted = Arc::new(AtomicBool::new(true));
+    let wanted = Work::new();
     let asked = wanted.clone();
     #[cfg(test)]
     let file = file.to_owned();
@@ -257,7 +307,7 @@ pub(crate) fn within<T: Send + 'static>(
     )
     .ok()?;
     let done = rx.recv_timeout(limit);
-    wanted.store(false, Ordering::SeqCst);
+    wanted.is_wanted.store(false, Ordering::SeqCst);
     match done {
         Ok(done) => Some(done.unwrap_or_else(|panic| panic::resume_unwind(panic))),
         Err(_) => {
@@ -265,6 +315,20 @@ pub(crate) fn within<T: Send + 'static>(
             None
         }
     }
+}
+
+/// What `work` finds, which reads `file`. None once its drive has delivered nothing for `silence`: it is
+/// given up then. A slow drive that delivers has as long as it needs.
+pub(crate) fn while_it_delivers<T: Send + 'static>(
+    file: &Path,
+    silence: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    #[cfg(test)]
+    if drills::limit().is_none() {
+        return Some(work());
+    }
+    watched(&[file.to_owned()], silence.min(limit()), work).ok()
 }
 
 /// Nothing in this start asks for `file` again.
@@ -302,7 +366,7 @@ fn watched<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, (PathBuf, Weak<()>, bool)> {
     let (tx, rx) = mpsc::channel();
-    let wanted = Arc::new(AtomicBool::new(true));
+    let wanted = Work::new();
     let alive = Arc::new(());
     let still = Arc::downgrade(&alive);
     let worker = {
@@ -337,9 +401,11 @@ fn watched<T: Send + 'static>(
         };
         match rx.recv_timeout(wait) {
             Ok(News::Done(done)) => {
-                wanted.store(false, Ordering::SeqCst);
+                wanted.is_wanted.store(false, Ordering::SeqCst);
                 return Ok(done.unwrap_or_else(|panic| panic::resume_unwind(panic)));
             }
+            // The rest of its drive can still answer.
+            Ok(News::Moved) if wanted.stuck(silence).is_some() => break,
             Ok(News::Moved) => heard = Instant::now(),
             Err(_) if pulse.is_none() => {
                 let (tx, files) = (tx.clone(), files.to_vec());
@@ -355,27 +421,52 @@ fn watched<T: Send + 'static>(
             Err(_) => break,
         }
     }
-    wanted.store(false, Ordering::SeqCst);
+    let stuck = wanted.stuck(silence);
+    wanted.is_wanted.store(false, Ordering::SeqCst);
     let_go(&worker);
     if let Some(Ok(pulse)) = &pulse {
         let_go(pulse);
     }
-    let file = files[asking.load(Ordering::SeqCst)].clone();
-    Err((file, still, unclear.load(Ordering::SeqCst)))
+    // A step can be on the file itself, on a sibling temp/journal made from its name, or on its folder.
+    let stuck = stuck.and_then(|step| {
+        let name = |path: &Path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        };
+        let step_name = name(&step).unwrap_or_default();
+        let in_dir = files
+            .iter()
+            .find(|file| file.parent() == Some(step.as_path()));
+        let same_dir = files
+            .iter()
+            .filter(|file| file.parent() == step.parent())
+            .max_by_key(|file| {
+                let exact = file.as_path() == step.as_path();
+                // The longest name wins: `a.pdf` is also in `data.pdf`.
+                let contained = name(file)
+                    .filter(|name| step_name.contains(name))
+                    .map(|name| name.len());
+                (exact, contained)
+            });
+        in_dir.or(same_dir).cloned()
+    });
+    let is_arriving = stuck.is_none() && unclear.load(Ordering::SeqCst);
+    let file = stuck.unwrap_or_else(|| files[asking.load(Ordering::SeqCst)].clone());
+    Err((file, still, is_arriving))
 }
 
 /// Calls `moved` each time every one of `files` has delivered a piece, until nobody waits any more.
 /// `asking` is the place of the one it waits for, and `unclear` says that its drive has refused a piece.
 fn feel(
     files: &[PathBuf],
-    wanted: &AtomicBool,
+    wanted: &Work,
     (asking, unclear): (&AtomicUsize, &AtomicBool),
     moved: &dyn Fn(),
 ) {
     #[cfg(target_os = "macos")]
     leave_in_the_cloud();
     let mut turn = 0_u64;
-    while wanted.load(Ordering::SeqCst) {
+    while wanted.is_wanted.load(Ordering::SeqCst) {
         let delivered = files.iter().enumerate().all(|(place, file)| {
             asking.store(place, Ordering::SeqCst);
             let delivered = delivers(file, turn);
@@ -838,6 +929,166 @@ mod tests {
         // A file that is not there is an answer as well.
         std::fs::remove_file(&file).unwrap();
         assert_eq!(watched(&[file], SHORT, slow).ok(), Some(true));
+    }
+
+    /// The file can be read all the time, and one change of its name never ends.
+    #[test]
+    fn a_step_that_never_ends_is_left_behind_though_its_drive_delivers() {
+        use crate::store::drill::testing as hooks;
+        let dir = tempfile::tempdir().unwrap();
+        let [other, file, aside] =
+            ["other.pdf", "book.pdf", "aside"].map(|name| dir.path().join(name));
+        for file in [&other, &file] {
+            std::fs::write(file, vec![0; 100_000]).unwrap();
+        }
+        let (ends, never) = mpsc::channel::<()>();
+        let (tx, answers) = mpsc::channel();
+        let (from, to) = (file.clone(), aside.clone());
+        let (left, work, arrives) = watched(&[other, file.clone()], SHORT, move || {
+            hooks::on("move-write-through", || {
+                Err(io::Error::other("no such way"))
+            });
+            hooks::on("move-linked", move || {
+                let _ = never.recv();
+                Ok(())
+            });
+            let moved = fsio::move_to_missing(&from, &to, false);
+            hooks::clear();
+            let _ = tx.send((moved.is_err(), still_wanted().is_err()));
+        })
+        .unwrap_err();
+        assert_eq!((left, arrives), (file.clone(), false));
+        assert!(work.upgrade().is_some(), "it still holds what it has");
+        // The late step changes nothing more: both names stay, as after a crash.
+        drop(ends);
+        let answer = answers.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(answer, (true, true));
+        assert!(file.exists() && aside.exists());
+    }
+
+    /// A folder flush belongs to the destination in that folder, not an unrelated file beside or inside it.
+    #[test]
+    fn a_stuck_folder_flush_names_the_file_it_belongs_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other.pdf");
+        let book_dir = dir.path().join("book-directory");
+        std::fs::create_dir_all(&book_dir).unwrap();
+        let sibling = book_dir.join("a-sibling.pdf");
+        let file = book_dir.join("book.pdf");
+        for path in [&other, &sibling, &file] {
+            std::fs::write(path, vec![0; 100_000]).unwrap();
+        }
+        #[cfg(not(windows))]
+        {
+            use crate::store::drill::testing as hooks;
+            let (ends, never) = mpsc::channel::<()>();
+            let target = file.clone();
+            let (left, _work, arrives) =
+                watched(&[other.clone(), sibling, file.clone()], SHORT, move || {
+                    hooks::on("full-sync", move || {
+                        let _ = never.recv();
+                        Ok(())
+                    });
+                    fsio::sync_parent(&target);
+                    hooks::clear();
+                })
+                .unwrap_err();
+            drop(ends);
+            assert_eq!((left, arrives), (file.clone(), false));
+        }
+        let (ends, never) = mpsc::channel::<()>();
+        let folder = book_dir.clone();
+        let (left, _work, arrives) = watched(&[other, file.clone()], SHORT, move || {
+            let _step = step(&folder);
+            let _ = never.recv();
+        })
+        .unwrap_err();
+        drop(ends);
+        assert_eq!((left, arrives), (file, false));
+    }
+
+    /// A look before the last way to move a file, or before a removal, can wait for the drive. The answer comes when
+    /// nobody waits any more, and then nothing is changed.
+    #[test]
+    fn a_late_answer_starts_no_further_change() {
+        use crate::store::{drill::testing as hooks, replace};
+        for (case, point) in [
+            ("missing", "move-plain-rename"),
+            ("new", "move-plain-rename"),
+            ("new", "move-reserved"),
+            ("recover", "journal-backup-checked"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let [file, target, backup] =
+                ["book.pdf", "target.pdf", "book.pdf.bak-0123456789abcdef"]
+                    .map(|name| dir.path().join(name));
+            std::fs::write(&file, vec![0; 1000]).unwrap();
+            if case == "recover" {
+                std::fs::write(&backup, vec![1; 1000]).unwrap();
+                let seen = |path| replace::snapshot_json(&replace::capture(path).unwrap());
+                let journal = serde_json::json!({
+                    "version": 1, "sourcePath": target, "destinationPath": file,
+                    "backupPath": backup, "destinationSnapshot": seen(&backup),
+                    "sourceSnapshot": seen(&file),
+                });
+                std::fs::write(replace::journal_path(&file), journal.to_string()).unwrap();
+            }
+            let (ends, never) = mpsc::channel::<()>();
+            let (tx, answers) = mpsc::channel();
+            let (from, to) = (file.clone(), target.clone());
+            let stalled = file.clone();
+            watched(std::slice::from_ref(&file), SHORT, move || {
+                for way in [
+                    "move-write-through",
+                    "move-hard-link",
+                    "move-exclusive-rename",
+                ] {
+                    hooks::on(way, || Err(io::Error::other("no such way")));
+                }
+                hooks::on(point, move || {
+                    // During recovery validation no rename step is active, so the drive stops delivering reads.
+                    let _dead = (case == "recover").then(|| drills::Dead::in_reads(&stalled));
+                    let _ = never.recv();
+                    Ok(())
+                });
+                let done = match case {
+                    "missing" => fsio::move_to_missing(&from, &to, false),
+                    "new" => fsio::move_to_new(&from, &to),
+                    _ => replace::recover(&from).map(drop),
+                };
+                hooks::clear();
+                let _ = tx.send(done.is_err());
+            })
+            .unwrap_err();
+            drop(ends);
+            let is_refused = answers.recv_timeout(Duration::from_secs(30)).unwrap();
+            assert!(is_refused, "{case}, {point}");
+            assert_eq!(std::fs::read(&file).unwrap(), vec![0; 1000]);
+            // The empty file stays where it was made before the drive stopped, as after a crash.
+            let made = std::fs::read(&target).ok();
+            assert_eq!(
+                made,
+                (point == "move-reserved").then(Vec::new),
+                "{case}, {point}"
+            );
+            assert_eq!(backup.exists(), case == "recover");
+        }
+    }
+
+    /// The first question was answered, and then the drive stops in the middle of a read.
+    #[test]
+    fn a_look_at_a_file_ends_soon_after_its_drive_stops() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("own.pdf");
+        std::fs::write(&file, vec![0; 100_000]).unwrap();
+        assert_eq!(while_it_delivers(&file, BRIEF, || 7), Some(7));
+        let drive = drills::Dead::in_reads(&file);
+        assert_eq!(while_it_delivers(&file, BRIEF, || 7), None);
+        assert!(
+            !is_known_silent(&file),
+            "a later start or a click asks it again"
+        );
+        drive.answer();
     }
 
     /// A file of the cloud refuses each piece while it is on its way.

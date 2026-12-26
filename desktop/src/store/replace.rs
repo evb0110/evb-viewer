@@ -7,7 +7,7 @@
 //! naming the backup and witnesses of both files; recovery reads it before anything treats a missing
 //! destination as new (section 10.2, power loss row).
 
-use super::{access, drill, fsio, witness};
+use super::{access, drill, fsio, reach, witness};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fmt;
@@ -202,6 +202,15 @@ pub fn journal_path(destination: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+fn remove_journal_file(path: &Path) -> io::Result<()> {
+    let _step = reach::step(path);
+    fsio::retry_windows(|| fs::remove_file(path))
+}
+
+fn remove_journal(destination: &Path) -> io::Result<()> {
+    remove_journal_file(&journal_path(destination))
+}
+
 struct Journal {
     backup: PathBuf,
     destination: Snapshot,
@@ -312,12 +321,15 @@ fn write_journal(destination: &Path, value: &Value) -> io::Result<()> {
         bytes.push(b'\n');
         fs::write(&temp, bytes)?;
         fsync_path(&temp);
-        fsio::retry_windows(|| fs::rename(&temp, &path))?;
+        {
+            let _step = reach::step(&path);
+            fsio::retry_windows(|| fs::rename(&temp, &path))?;
+        }
         fsio::sync_parent(&path);
         Ok(())
     })();
     if written.is_err() {
-        let _ = fs::remove_file(&temp);
+        let _ = remove_journal_file(&temp);
     }
     written
 }
@@ -394,10 +406,14 @@ pub fn recover(destination: &Path) -> io::Result<bool> {
                     return Ok(());
                 }
                 attempt += 1;
+                drill::point("journal-backup-checked")?;
+                // The looks above can have waited for the drive.
+                reach::still_wanted()?;
+                let _step = reach::step(&journal.backup);
                 fs::remove_file(&journal.backup)
             })?;
         }
-        fsio::retry_windows(|| fs::remove_file(journal_path(destination)))?;
+        remove_journal(destination)?;
         return Ok(true);
     }
     if backup_state != PathState::File {
@@ -409,7 +425,7 @@ pub fn recover(destination: &Path) -> io::Result<bool> {
     assert_matches(&journal.backup, &journal.destination, content_only)?;
     fsio::move_to_missing(&journal.backup, destination, false)?;
     assert_matches(destination, &journal.destination, content_only)?;
-    fsio::retry_windows(|| fs::remove_file(journal_path(destination)))?;
+    remove_journal(destination)?;
     Ok(true)
 }
 
@@ -741,7 +757,7 @@ fn journaled_replace(
     if let Err(promotion) = promoted {
         match (inspect(&backup), inspect(destination)) {
             (PathState::Missing, PathState::File) => {
-                let _ = fsio::retry_windows(|| fs::remove_file(journal_path(destination)));
+                let _ = remove_journal(destination);
             }
             (PathState::Unsafe, _) | (_, PathState::Unsafe) => {}
             _ => {
@@ -766,7 +782,7 @@ fn journaled_replace(
     fsio::sync_parent(destination);
     if fsio::remove_on_drive(&backup).is_ok() {
         // Never a folder that took the name.
-        let _ = fsio::retry_windows(|| fs::remove_file(journal_path(destination)));
+        let _ = remove_journal(destination);
     }
     Ok(())
 }

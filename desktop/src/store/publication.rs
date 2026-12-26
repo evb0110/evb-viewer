@@ -194,7 +194,7 @@ pub enum Destination {
 /// Judges the file at `path` by what was known of the baseline's bytes before: the content its witness
 /// carries, or `original`. Only `Same` allows naming the baseline anew. Bytes that are known always decide,
 /// by a read of the whole file: equal metadata counts only where nothing is known of them.
-pub fn judge(path: &Path, baseline: &str, original: Option<Original>) -> io::Result<Destination> {
+pub fn judge(path: &Path, baseline: &str, original: Option<&Original>) -> io::Result<Destination> {
     judge_by(path, baseline, original, |known| known.compare(path))
 }
 
@@ -203,7 +203,7 @@ pub fn judge(path: &Path, baseline: &str, original: Option<Original>) -> io::Res
 pub fn judge_to_show(
     path: &Path,
     baseline: &str,
-    original: Option<Original>,
+    original: Option<&Original>,
 ) -> io::Result<(Destination, Option<String>)> {
     let mut lasting = None;
     let found = judge_by(path, baseline, original, |known| {
@@ -215,15 +215,16 @@ pub fn judge_to_show(
 fn judge_by(
     path: &Path,
     baseline: &str,
-    original: Option<Original>,
+    original: Option<&Original>,
     mut compare: impl FnMut(&Original) -> io::Result<bool>,
 ) -> io::Result<Destination> {
-    let known = Original::of_version(Some(baseline)).or(original);
+    let version = Original::of_version(Some(baseline));
+    let known = version.as_ref().or(original);
     for _ in 0..2 {
         let Some(fact) = witness::path_fact(path)? else {
             return Ok(Destination::Missing);
         };
-        let Some(known) = &known else {
+        let Some(known) = known else {
             return Ok(if witness::same(Some(&fact), Some(baseline)) {
                 Destination::Same(fact)
             } else if witness::same_version(Some(&fact), Some(baseline)) {
