@@ -3526,7 +3526,7 @@ fn bookmark_continuation_stops_updating_ancestors_above_a_closed_branch() {
 }
 
 #[test]
-fn bookmark_save_preserves_byte_identity_when_no_branch_is_collapsed_or_extended() {
+fn bookmark_save_preserves_root_metadata_and_otherwise_matches_plain_replacement() {
     let (mut document, page_id) = create_test_document();
     let fit = Object::Array(vec![Object::Reference(page_id), "Fit".into()]);
     let outlines_id = document.new_object_id();
@@ -3558,6 +3558,7 @@ fn bookmark_save_preserves_byte_identity_when_no_branch_is_collapsed_or_extended
             "First" => parent_id,
             "Last" => parent_id,
             "Count" => 2,
+            "CustomRoot" => 42,
         },
     );
     let root_id = document.root_id().unwrap();
@@ -3577,9 +3578,7 @@ fn bookmark_save_preserves_byte_identity_when_no_branch_is_collapsed_or_extended
         ..NativeMutationsFile::default()
     };
 
-    // Saving through the full preservation path vs removing /Outlines first
-    // (pure replacement) must emit byte-for-byte identical outline objects when
-    // nothing is collapsed and no extra fields exist.
+    // Apart from the preserved root extension, the open tree must match a plain replacement.
     let mut with_existing = document.clone();
     set_bookmarks(
         &mut with_existing,
@@ -3599,6 +3598,20 @@ fn bookmark_save_preserves_byte_identity_when_no_branch_is_collapsed_or_extended
     )
     .unwrap();
 
+    let saved_root = with_existing
+        .catalog()
+        .unwrap()
+        .get(b"Outlines")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    assert_eq!(
+        with_existing
+            .get_dictionary_mut(saved_root)
+            .unwrap()
+            .remove(b"CustomRoot"),
+        Some(Object::Integer(42))
+    );
     let mut bytes_with = Vec::new();
     with_existing.save_to(&mut bytes_with).unwrap();
     let mut bytes_without = Vec::new();
