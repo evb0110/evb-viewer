@@ -4058,6 +4058,51 @@ fn work_opens_and_saves_elsewhere_while_the_drive_of_its_file_is_silent() {
     }
 }
 
+/// The drive goes silent while the document is open. Nobody has asked it since.
+#[test]
+fn a_save_elsewhere_does_without_a_drive_that_went_silent_meanwhile() {
+    use crate::store::reach::{self, drills};
+    for has_copy in [true, false] {
+        let root = store::testing::scratch(&format!("went-silent-{has_copy}"));
+        let store = Store::open(&root.join("store")).unwrap();
+        let source = root.join("far.pdf");
+        std::fs::write(&source, b"%PDF-1.4\n").unwrap();
+        let mut directory = DocumentDirectory::create(
+            &store,
+            Name::File("far.pdf"),
+            None,
+            Init::Destination(&source),
+        )
+        .unwrap();
+        if has_copy {
+            directory
+                .mutate(None, Mutation::new(Change::Append(b"an edit\n")))
+                .unwrap();
+        }
+        let source = PathBuf::from(directory.snapshot().destination.clone().unwrap());
+        let (edits, _) =
+            PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None).unwrap();
+        assert!(!edits.is_away());
+
+        let drive = drills::Dead::new(&source);
+        let near = root.join("near.pdf");
+        let saved = save_as_it_is(&edits, Some(&near));
+        assert!(reach::is_known_silent(&source));
+        if has_copy {
+            assert_eq!(saved, Ok(()));
+            assert_eq!(std::fs::read(&near).unwrap(), b"%PDF-1.4\nan edit\n");
+        } else {
+            // Only the drive has the bytes. The refusal comes at once and writes nothing.
+            assert_eq!(saved.unwrap_err(), "drive-silent");
+            assert!(!near.exists());
+        }
+        drive.answer();
+        drills::next_start(&source);
+        drop(edits);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
 /// A Save of `edits` that adds nothing to the working copy.
 fn save_as_it_is(edits: &PilotEdit, save_as: Option<&Path>) -> Result<(), String> {
     let mut history = edits.history.clone();

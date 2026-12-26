@@ -2067,6 +2067,7 @@ impl DocumentDirectory {
             return Ok(());
         };
         if manifest.destination.is_none()
+            || self.is_away()
             || !witness::same(kept.witness(), manifest.baseline.as_deref())
         {
             return Ok(());

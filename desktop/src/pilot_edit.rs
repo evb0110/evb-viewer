@@ -589,6 +589,12 @@ impl Slot {
                 kept: Kept::Destination(fact),
             });
         }
+        if directory.is_away() {
+            return Err(Error::new(
+                "drive-silent",
+                "The drive of this file does not answer.",
+            ));
+        }
         let mut opened = self.opened_bytes()?;
         let scratch = Scratch::create()?;
         let path = scratch.path().join("opened.pdf");
@@ -3774,6 +3780,12 @@ fn publish(
     {
         let error = Error::new("drive-silent", "The drive of this file does not answer.");
         return (Outcome::Unwritten, Err(error), Vec::new());
+    }
+    // A Save As away from a drive that went silent does without the old file. `document.is_away` knows then.
+    if let (Some(target), Some(own)) = (save_as, document.state().destination)
+        && target != Path::new(&own)
+    {
+        reach::is_silent(Path::new(&own));
     }
     let base = match slot.base(document) {
         Ok(base) => base,

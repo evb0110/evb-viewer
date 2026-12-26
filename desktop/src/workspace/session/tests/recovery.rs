@@ -687,6 +687,7 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
         let shared = cx.update(|cx| {
             let seed = disk.seed("Book.pdf", Some(written("Before the Save")), cx);
             let shared = seed.tab.shared.clone().unwrap();
+            register(&shared, cx);
             window::open(disk.options.clone(), vec![seed], None, cx);
             shared
         });
@@ -717,16 +718,19 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
         let handle = cx.read(|cx| workspaces(cx)[0]);
         cx.update(|cx| {
             let tab = handle.read(cx).unwrap().agent_tabs().1[0];
-            let (id, viewer) = (tab.0.clone(), tab.3.clone());
-            viewer.update(cx, |viewer, _| viewer.wait_for_save_for_test(closing));
-            shared.update(cx, |shared, cx| {
-                shared.set_note(&id, Some(written("During the Save")), cx)
-            });
+            tab.3
+                .update(cx, |viewer, _| viewer.wait_for_save_for_test(closing));
         });
         // A Save that has only begun is waited for.
         cx.update(quit);
         disk.settle(cx);
         assert_eq!(cx.read(|cx| workspaces(cx).len()), 1, "{case}");
+        cx.update(|cx| {
+            let id = handle.read(cx).unwrap().agent_tabs().1[0].0.clone();
+            shared.update(cx, |shared, cx| {
+                shared.set_note(&id, Some(written("During the Save")), cx)
+            });
+        });
         // From then on the tab names the way out.
         let says = |cx: &mut TestAppContext| {
             let tab = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
@@ -772,6 +776,7 @@ fn a_quit_beside_a_hanging_save_takes_the_last_words_along(cx: &mut TestAppConte
         let shared = cx.update(|cx| {
             let seed = disk.seed("Book.pdf", Some(written("Before the Save")), cx);
             let shared = seed.tab.shared.clone().unwrap();
+            register(&shared, cx);
             window::open(disk.options.clone(), vec![seed], None, cx);
             shared
         });
