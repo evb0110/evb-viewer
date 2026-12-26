@@ -372,9 +372,7 @@ fn main() {
         combine,
         reader_teardown,
     ) {
-        failure.report(log.as_deref());
-        app_log::flush();
-        std::process::exit(1);
+        failure.exit(log.as_deref());
     }
     app_log::flush();
 }

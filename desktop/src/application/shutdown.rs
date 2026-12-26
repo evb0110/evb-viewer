@@ -762,7 +762,11 @@ pub fn quit_session(attempt: u64, allow_unpreserved: bool, _cx: &mut App) -> boo
 pub fn quit(cx: &mut App) {
     match OWNER.get() {
         Some(owner) => owner.quit_without_windows(),
-        None => cx.quit(),
+        None => {
+            #[cfg(windows)]
+            super::graphics::settled();
+            cx.quit();
+        }
     }
 }
 

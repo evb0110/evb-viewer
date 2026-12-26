@@ -1388,3 +1388,59 @@ fn a_held_quit_warns_about_a_picture_left_out_during_a_save(cx: &mut TestAppCont
     assert_eq!(title, PROTECT, "after the Save");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// During a long comparison, the window must not admit Save, create another
+/// checkpoint or take the only copy of a tab away from the next start.
+#[gpui::test]
+fn a_slow_start_shows_one_window_before_admitting_the_recovered_work(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let disk = Disk::open(&root, cx);
+    cx.update(|cx| {
+        let seed = disk.seed("Book.pdf", Some(written("Keep this")), cx);
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    end(cx);
+    let checkpoints = &disk.ledger.checkpoints;
+    let before = checkpoints.read_all().unwrap();
+    assert_eq!(before.len(), 1);
+
+    // The first start dies before the answer. The next takes the same work.
+    for killed in [true, false] {
+        let mut app = cx.new_app();
+        let disk = Disk::open(&root, &mut app);
+        let size = app.read(|cx| cx.global::<Session>().size);
+        let (ready, check) = oneshot::channel::<()>();
+        let waiting = app.spawn(async move |mut cx| {
+            window::while_checking(check, size, &mut cx).await.unwrap();
+        });
+        app.run_until_parked();
+        app.executor()
+            .advance_clock(ui::motion::LOADING_REVEAL_DELAY);
+        app.run_until_parked();
+        let opening = app.read(|cx| {
+            assert!(front(cx).is_none());
+            assert!(workspaces(cx).is_empty());
+            assert_eq!(cx.windows().len(), 1);
+            cx.windows()[0]
+        });
+        app.update(write_checkpoints);
+        assert!(disk.jobs.try_recv().is_err());
+        assert_eq!(checkpoints.read_all().unwrap(), before);
+        if killed {
+            drop(waiting);
+            continue;
+        }
+
+        ready.send(()).unwrap();
+        app.run_until_parked();
+        disk.restore(&mut app);
+        assert_eq!(app.read(|cx| cx.windows()), [opening]);
+        assert_eq!(
+            disk.shown(&app),
+            vec![vec![("Book.pdf".into(), Some("Keep this".into()))]]
+        );
+        end(&mut app);
+    }
+}

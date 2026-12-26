@@ -13,8 +13,10 @@
 mod first_frame;
 #[cfg(test)]
 mod focus_redraw;
+mod opening;
 #[cfg(test)]
 mod same_place;
+pub(crate) use opening::{end_opening, while_checking};
 pub(crate) mod teardown;
 
 use super::{
@@ -227,11 +229,15 @@ struct OpenTabMenu {
 pub struct WorkspaceHandle(WindowHandle<ui::Root>);
 
 impl WorkspaceHandle {
-    /// `window` when it is a workspace window. Only `open_window` below
-    /// gives a window the library root, so the root's type is enough, and
-    /// a window being updated (whose root cannot be read) still qualifies.
+    /// A library window, including one being updated, whose root cannot be read.
     pub fn of(window: AnyWindowHandle) -> Option<Self> {
         window.downcast::<ui::Root>().map(Self)
+    }
+
+    /// A window still waiting for its first workspace cannot receive commands or Save.
+    pub(super) fn available(&self, cx: &App) -> bool {
+        cx.try_global::<opening::Opening>()
+            .is_none_or(|opening| opening.handle != self.0)
     }
 
     pub fn window_id(&self) -> WindowId {
@@ -258,7 +264,7 @@ impl WorkspaceHandle {
     }
 }
 
-/// A root's view is fixed when its window opens.
+/// Once admitted to the session a window keeps the same workspace.
 fn workspace(root: &ui::Root) -> Entity<WorkspaceWindow> {
     ui::content(root).expect("a workspace window's root wraps its workspace")
 }
@@ -268,7 +274,10 @@ pub fn drop_page_entry(window: &Window, cx: &mut App) -> bool {
     let Some(root) = window.root::<ui::Root>().flatten() else {
         return false;
     };
-    let Some(viewer) = workspace(root.read(cx)).read(cx).active_viewer().cloned() else {
+    let Some(workspace) = ui::content::<WorkspaceWindow>(root.read(cx)) else {
+        return false;
+    };
+    let Some(viewer) = workspace.read(cx).active_viewer().cloned() else {
         return false;
     };
     viewer.update(cx, |viewer, cx| viewer.drop_page_entry(cx))
@@ -284,9 +293,29 @@ fn open_window(
     session::window_opens(cx);
     // The `systemTitleBar` setting chooses how a window is built when it opens.
     let frame = Frame::chosen(cx);
+    let build = move |initial, window: &mut Window, cx: &mut App| {
+        cx.new(|cx| WorkspaceWindow {
+            frame,
+            ..build(initial, window, cx)
+        })
+    };
     let (display_id, bounds) =
         Placement::opening(placement, cx.global::<session::Session>().size, cx);
     let initial = Placement::initial(bounds, display_id, cx);
+    // Another restored window may belong on a different screen.
+    if cx
+        .try_global::<opening::Opening>()
+        .is_some_and(|opening| opening.initial == initial)
+    {
+        let opening::Opening { handle, initial } = cx.remove_global();
+        let window: AnyWindowHandle = handle.into();
+        return gpui::Task::ready(window.update(cx, |_, window, cx| {
+            let initial = Placement::capture(window, &initial, cx).unwrap_or(initial);
+            let workspace = build(initial, window, cx);
+            window.replace_root(cx, |window, cx| ui::root(workspace, window, cx));
+            handle
+        }));
+    }
     let options = window_options(frame, display_id, bounds);
     let activate = !options.show;
     cx.open_window(options, move |window, cx| {
@@ -295,10 +324,7 @@ fn open_window(
         if activate {
             window.activate_window();
         }
-        let workspace = cx.new(|cx| WorkspaceWindow {
-            frame,
-            ..build(initial, window, cx)
-        });
+        let workspace = build(initial, window, cx);
         cx.new(|cx| ui::root(workspace, window, cx))
     })
 }
@@ -415,6 +441,17 @@ fn split_direction_label(direction: Direction) -> &'static str {
 }
 
 pub(super) const RECENT_RESTORE_TOAST_ID: &str = "recent-restore";
+
+fn caption_labels(cx: &App) -> chrome::Labels {
+    let strings = &cx.global::<Settings>().active.strings;
+    chrome::Labels {
+        minimize: strings.text("menu.minimizeWindow").to_owned(),
+        maximize: strings.text("menu.maximizeWindow").to_owned(),
+        restore: strings.text("menu.restoreWindow").to_owned(),
+        close: strings.text("common.close").to_owned(),
+        menu: strings.text("toolbar.appMenu").to_owned(),
+    }
+}
 
 fn toast_labels(cx: &App) -> ui::ToastLabels {
     let strings = &cx.global::<Settings>().active.strings;
@@ -1553,14 +1590,7 @@ impl WorkspaceWindow {
         if !self.frame.drawn(window) {
             return Vec::new();
         }
-        let strings = &cx.global::<Settings>().active.strings;
-        let labels = chrome::Labels {
-            minimize: strings.text("menu.minimizeWindow").to_owned(),
-            maximize: strings.text("menu.maximizeWindow").to_owned(),
-            restore: strings.text("menu.restoreWindow").to_owned(),
-            close: strings.text("common.close").to_owned(),
-            menu: strings.text("toolbar.appMenu").to_owned(),
-        };
+        let labels = caption_labels(cx);
         let workspace = cx.weak_entity();
         let menu = chrome::window_menu_button(
             theme,
