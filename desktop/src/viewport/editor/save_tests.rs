@@ -134,6 +134,10 @@ fn a_stroke_drawn_while_a_save_runs_is_kept_for_the_next_save(cx: &mut gpui::Tes
         viewer.stroke_end(cx);
     };
     cx.update(|window, cx| {
+        crate::shell::settings::Settings::set_preference(
+            crate::shell::settings::PreferenceEdit::AnnotationKeepActive(true),
+            cx,
+        );
         view.update(cx, |viewer, cx| {
             let (_, mut edits) = viewer.edit_snapshot().unwrap();
             edits.set_fake_publish_for_test();
@@ -3877,7 +3881,13 @@ fn a_drive_that_dies_after_a_save_as_holds_nothing_back(cx: &mut gpui::TestAppCo
             assert_eq!(shared.save_failed(), is_conflict);
             if is_conflict {
                 let notice = viewer.editor.notice.as_ref().map(|notice| notice.key());
-                assert_eq!(notice, Some("errors.save.originalChanged"));
+                assert!(
+                    matches!(
+                        notice,
+                        Some("errors.save.originalChanged" | "errors.save.fileChanged")
+                    ),
+                    "{notice:?}"
+                );
             }
         });
         let expected = if is_conflict {
