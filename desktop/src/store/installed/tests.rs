@@ -17,6 +17,11 @@ use std::{
 const VERSION: &str = "0.0.1-nightly.20261220.2";
 const CHILD_ENV: &str = "EVB_TEST_ACTIVATION_ROOT";
 
+/// Abundant free space for ordinary fixtures that are not testing disk exhaustion.
+fn plenty(_: &Path) -> io::Result<u64> {
+    Ok(1 << 40)
+}
+
 struct Copy {
     base: PathBuf,
     profile: PathBuf,
@@ -74,7 +79,7 @@ impl Copy {
             &self.profile,
             Chosen::find_in(&self.profile, spelled, &self.state)?,
             &ReleaseTag::parse_version(VERSION).unwrap(),
-            space::available,
+            plenty,
         )
     }
 
@@ -1660,7 +1665,7 @@ fn activation_child() {
         &profile,
         chosen,
         &ReleaseTag::parse_version(VERSION).unwrap(),
-        space::available,
+        plenty,
     )
     .unwrap();
     prepared.activation.unwrap().ready(2).unwrap();

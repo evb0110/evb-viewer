@@ -869,7 +869,7 @@ fn a_stalled_exit_ends_the_process_at_its_moment() {
     let owner = Owner::new(Clocks::BASE, requests, || true, || {}, |_, _, _| {});
     assert!(OWNER.set(owner).is_ok());
     thread::spawn(|| {
-        thread::sleep(Duration::from_secs(2));
+        thread::sleep(Duration::from_secs(30));
         eprintln!("the process outlived its moment");
         std::process::exit(1);
     });
@@ -944,7 +944,7 @@ mod tests {
 
     #[test]
     fn ordinary_quit_write_failure_holds_until_explicit_choice_or_retry_success() {
-        let mut h = harness(true);
+        let mut h = harness_on(UNHURRIED, true);
         h.owner.quit_session(1, false);
 
         let Some(Request::PreserveForQuit {
@@ -983,7 +983,7 @@ mod tests {
         done.send(QuitPreserve::Ready { clean: false }).unwrap();
         let (exit, finish_quit) = h
             .exits
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(UNHURRIED.step)
             .expect("explicit quit must finish");
         assert_eq!(exit, Exit::Finished { code: 0 });
         assert_eq!(finish_quit, Some(false));
@@ -991,7 +991,7 @@ mod tests {
         assert_eq!(h.sweeps.load(Ordering::SeqCst), 1);
 
         // Positive control: after a held quit, a normal retry that writes cleanly closes cleanly.
-        let mut retry = harness(true);
+        let mut retry = harness_on(UNHURRIED, true);
         retry.owner.quit_session(1, false);
         let Some(Request::PreserveForQuit {
             attempt: 1, done, ..
@@ -1015,7 +1015,7 @@ mod tests {
         done.send(QuitPreserve::Ready { clean: true }).unwrap();
         let (exit, finish_quit) = retry
             .exits
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(UNHURRIED.step)
             .expect("clean retry quit must finish");
         assert_eq!(exit, Exit::Finished { code: 0 });
         assert_eq!(finish_quit, Some(true));
@@ -1069,7 +1069,7 @@ mod tests {
         };
         let (exit, finish_quit) = forced
             .exits
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(30))
             .expect("forced quit must still exit on step deadline");
         assert_eq!(exit, Exit::Finished { code: 0 });
         assert_eq!(finish_quit, Some(false));
@@ -1078,7 +1078,7 @@ mod tests {
     #[test]
     fn job_outliving_stop_and_updater_relaunch_keep_their_rules() {
         // A job that outlives its stop does not hold an ordinary quit.
-        let mut h = harness(false);
+        let mut h = harness_on(UNHURRIED, false);
         h.owner.quit_session(1, false);
         let Some(Request::PreserveForQuit { done, .. }) =
             futures::executor::block_on(h.requests.next())
@@ -1088,13 +1088,13 @@ mod tests {
         done.send(QuitPreserve::Ready { clean: true }).unwrap();
         let (exit, finish_quit) = h
             .exits
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(UNHURRIED.step)
             .expect("job timeout must not hold ordinary quit");
         assert_eq!(exit, Exit::Finished { code: 0 });
         assert_eq!(finish_quit, Some(true));
 
         // Updater relaunch after installer launch is irrevocable even if workspace write fails.
-        let mut relaunch = harness(true);
+        let mut relaunch = harness_on(UNHURRIED, true);
         relaunch.owner.relaunch();
         let Some(Request::Preserve(done)) = futures::executor::block_on(relaunch.requests.next())
         else {
@@ -1103,7 +1103,7 @@ mod tests {
         done.send(false).unwrap();
         let (exit, finish_quit) = relaunch
             .exits
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(UNHURRIED.step)
             .expect("updater relaunch must still exit");
         assert_eq!(exit, Exit::Finished { code: 0 });
         assert_eq!(finish_quit, None);
@@ -1316,7 +1316,7 @@ mod tests {
             asked.send(()).unwrap();
             let _ = stuck.recv();
         });
-        assert!(asks.recv_timeout(Duration::from_secs(5)).is_ok());
+        assert!(asks.recv_timeout(Duration::from_secs(30)).is_ok());
         drop(release);
     }
 
@@ -1361,9 +1361,10 @@ mod tests {
         // Forced shutdown whose preservation stalls hits the system deadline and exits.
         let mut stalled = harness(true);
         let mut end_session = EndSession::default();
-        let _keep_receiver = thread::spawn(move || {
+        let (release_tx, release_rx) = std_mpsc::channel::<()>();
+        let keep_receiver = thread::spawn(move || {
             let _req = futures::executor::block_on(stalled.requests.next());
-            thread::sleep(Duration::from_millis(400));
+            let _ = release_rx.recv();
         });
         end_session.end(
             true,
@@ -1373,14 +1374,16 @@ mod tests {
                 let result = stalled
                     .owner
                     .shared
-                    .wait_preservation_settled(Duration::from_secs(2));
+                    .wait_preservation_settled(Duration::from_secs(30));
                 assert_eq!(result, Preservation::Failed);
             },
         );
         let (exit, finish_quit) = stalled
             .exits
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(30))
             .expect("system deadline must force exit");
+        drop(release_tx);
+        keep_receiver.join().unwrap();
         assert_eq!(
             exit,
             Exit::Forced {

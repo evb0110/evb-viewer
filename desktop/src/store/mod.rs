@@ -62,6 +62,8 @@ pub enum StoreError {
     SignedOriginal,
     /// Save As would replace a damaged original that may hold pages the working copy lacks.
     IncompleteOriginal,
+    /// Save As to a name where a file stands that must not be replaced.
+    NameTaken,
     /// Save As to a path the store reserves or cannot publish to.
     ReservedTarget(String),
     /// The store root lies in a live profile of an installed EVB Viewer.
@@ -110,6 +112,7 @@ impl fmt::Display for StoreError {
             Self::IncompleteOriginal => f.write_str(
                 "Cannot overwrite the damaged original PDF, which may hold more pages; choose a different file location.",
             ),
+            Self::NameTaken => f.write_str("A file with this name is already there."),
             Self::ReservedTarget(reason) => write!(f, "Invalid file path: {reason}"),
             Self::LiveProfile(root) => write!(
                 f,

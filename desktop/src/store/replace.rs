@@ -363,7 +363,8 @@ pub fn recover(destination: &Path) -> io::Result<bool> {
                 }
                 assert_matches(&journal.backup, &journal.destination, content_only)?;
             }
-            let linked = require_backup && fsio::same_file(destination, &journal.backup);
+            let linked = require_backup
+                && fsio::is_proved_same_file(destination, &journal.backup).unwrap_or(false);
             if !linked {
                 let relaxed = Match {
                     allow_backup_metadata_change: true,
@@ -549,6 +550,8 @@ pub enum Target<'a> {
     /// A replaceable model cache keeps the staged file's usable permissions.
     Cache,
     Missing,
+    /// As `Missing`, and only on a volume that itself refuses to replace a file.
+    New,
     BackUp(&'a Path),
 }
 
@@ -624,6 +627,13 @@ pub fn atomic_replace(
         match fsio::move_to_missing(temp, destination, false) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(changed()),
             result => result?,
+        }
+        return installed(lost_rights);
+    }
+    if matches!(target, Target::New) {
+        if let Err(error) = fsio::create_from(temp, destination) {
+            log::warn!("The volume did not create the file: {error}");
+            return Err(changed());
         }
         return installed(lost_rights);
     }
