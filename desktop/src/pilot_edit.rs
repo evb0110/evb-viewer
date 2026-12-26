@@ -67,7 +67,7 @@ pub use step::{Place, Step, StepDone, StepTicket};
 #[cfg(test)]
 mod combine_process_tests;
 #[cfg(test)]
-mod page_process_tests;
+pub(crate) mod page_process_tests;
 #[cfg(test)]
 mod protected_process_tests;
 #[cfg(test)]
@@ -135,6 +135,13 @@ pub struct Appearance {
     pub document: String,
 }
 
+impl Appearance {
+    /// What a slice calls it, once the engine holds it.
+    fn name(&self) -> String {
+        format!("sha256:{}", self.digest)
+    }
+}
+
 /// A FreeText note as the accessible page reads it: one-based page, PDF rectangle.
 #[derive(Clone)]
 pub struct Note {
@@ -160,6 +167,20 @@ fn compact_reference(pdf_ref: &str) -> Option<String> {
         "0" => format!("{object}R"),
         _ => format!("{object}R{generation}"),
     })
+}
+
+/// Puts the preview at `index` of a slice's documents in place of its saved label, or adds a new one.
+fn preview_entry(label: &Entity, index: usize) -> Value {
+    let saved = label
+        .identity
+        .pdf_ref
+        .as_deref()
+        .and_then(compact_reference);
+    let (action, id) = match saved {
+        Some(reference) => ("replace", reference),
+        None => ("append", label.identity.id.clone()),
+    };
+    json!({"action":action, "id":id, "appearanceDocument":index, "appearanceIndex":0})
 }
 
 /// What one Save did, for the user.
@@ -2804,6 +2825,20 @@ impl PilotEdit {
         !ids.is_empty()
     }
 
+    /// The page with nothing on it but `label` as it is now, and the preview that slice names.
+    /// None while the label waits for its preview.
+    pub(crate) fn label_slice(&self, label: &Entity) -> Option<(Value, Option<Arc<Appearance>>)> {
+        if !label.is_dirty() {
+            let id = compact_reference(label.identity.pdf_ref.as_deref()?)?;
+            return Some((json!({"intent":"display", "annotationId":id}), None));
+        }
+        let pdf = self.preview(label)?;
+        let entry = preview_entry(label, 0);
+        let slice = json!({"intent":"display", "annotationId":entry["id"],
+            "edits":{"documents":[pdf.name()], "entries":[entry]}});
+        Some((slice, Some(pdf.clone())))
+    }
+
     /// One page's edits for the view engine, from its `removed` references and its `changed` or hidden
     /// annotations in history order: a saved annotation removed or painted over by the view is
     /// deleted from the slice, a FreeText preview replaces its saved note or appends a new one.
@@ -2838,7 +2873,7 @@ impl PilotEdit {
                 }
                 continue;
             };
-            let name = format!("sha256:{}", pdf.digest);
+            let name = pdf.name();
             let index = documents
                 .iter()
                 .position(|known| *known == name)
@@ -2846,12 +2881,7 @@ impl PilotEdit {
                     documents.push(name);
                     documents.len() - 1
                 });
-            let (action, id) = match saved {
-                Some(reference) => ("replace", reference),
-                None => ("append", entity.identity.id.clone()),
-            };
-            entries.push(json!({"action":action, "id":id,
-                "appearanceDocument":index, "appearanceIndex":0}));
+            entries.push(preview_entry(entity, index));
         }
         (!entries.is_empty()).then(|| {
             json!({"intent":"display",
@@ -3172,10 +3202,14 @@ pub(crate) fn label_height(lines: usize) -> f64 {
 // The history fingerprint intentionally rounds geometry and excludes imported
 // appearance data. Neither is interchangeable when adopting a display PDF.
 fn same_label_paint(current: &Entity, prepared: &Entity) -> bool {
-    current.page_index == prepared.page_index
+    same_label_fields(current, prepared)
         && current.author == prepared.author
+        && current.fields.get("rect") == prepared.fields.get("rect")
+}
+
+fn same_label_fields(current: &Entity, prepared: &Entity) -> bool {
+    current.page_index == prepared.page_index
         && [
-            "rect",
             "rotation",
             "text",
             "fontSize",
@@ -3185,6 +3219,16 @@ fn same_label_paint(current: &Entity, prepared: &Entity) -> bool {
         ]
         .iter()
         .all(|&key| current.fields.get(key) == prepared.fields.get(key))
+}
+
+/// Whether two states of a label differ at most in where on the page it stands.
+pub(crate) fn same_label(a: &Entity, b: &Entity) -> bool {
+    same_label_fields(a, b)
+        && kinds::bounds(a)
+            .zip(kinds::bounds(b))
+            .is_some_and(|(a, b)| {
+                (a.width - b.width).abs() < 1e-6 && (a.height - b.height).abs() < 1e-6
+            })
 }
 
 /// The same portable shaper that writes the PDF supplies the line count and
@@ -3920,7 +3964,7 @@ fn write(
             Err(lost_picture(input, written, pages, &error, stop).unwrap_or(error))
         })
         .map_err(|error| match slot {
-            // The engine writes a whole new copy there first.
+            // A copy needs scratch space, but the engine also reads the original.
             Some(_) if error.user_reason.is_none() && !stopped() => {
                 let needed = std::fs::metadata(input).map_or(0, |file| file.len());
                 name_full_disk(error, &std::env::temp_dir(), needed)
@@ -3933,16 +3977,8 @@ fn write(
 /// the real error.
 fn name_full_disk(mut error: Error, folder: &Path, needed: u64) -> Error {
     if is_full_disk(&error.message) {
-        return Error::new(
-            "temporary-disk-full",
-            format!(
-                "Nothing was written. Your edits are still open. {}",
-                error.message
-            ),
-        )
-        .with_reason(crate::engine::UserReason::TemporaryDiskFull(
-            folder.to_owned(),
-        ));
+        // The child process did not say which file failed.
+        return Error::new("disk-full", error.message);
     }
     if store::installed::available_space(folder).is_ok_and(|free| free < needed) {
         error.message = format!(
@@ -3954,9 +3990,24 @@ fn name_full_disk(mut error: Error, folder: &Path, needed: u64) -> Error {
     error
 }
 
+/// A failure creating a scratch directory under `crate::jobs::root()` positively
+/// identifies the temporary volume when the OS reports full disk or quota.
+pub(crate) fn scratch_error(error: std::io::Error) -> Error {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+    ) {
+        Error::new("temporary-disk-full", error).with_reason(
+            crate::engine::UserReason::TemporaryDiskFull(crate::jobs::root()),
+        )
+    } else {
+        error.into()
+    }
+}
+
 /// The engine is another process: of its I/O error only the text comes back, which ends with the number
 /// the system gave.
-fn is_full_disk(message: &str) -> bool {
+pub(crate) fn is_full_disk(message: &str) -> bool {
     use std::io::{Error, ErrorKind::*};
     message
         .rsplit_once("(os error ")
@@ -4200,8 +4251,12 @@ fn bindings(report: &Value, written: &[Entity]) -> Result<Vec<Binding>, Error> {
     Ok(bindings)
 }
 
-fn write_error_code(error: &std::io::Error) -> &'static str {
+pub(crate) fn write_error_code(error: &std::io::Error) -> &'static str {
+    use crate::application::online;
     use std::io::ErrorKind::*;
+    if let Some(code) = online::cloud_io_code(error) {
+        return code;
+    }
     match error.kind() {
         _ if cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)) => "file-busy",
         ResourceBusy | ExecutableFileBusy | WouldBlock => "file-busy",
@@ -4225,16 +4280,47 @@ fn save_error(error: StoreError, target: Option<&Path>, baseline: Option<&str>) 
     {
         return Error::new("file-busy", cause);
     }
+    let target_rofs = matches!(
+        &error,
+        StoreError::Publication(failure)
+            if failure.external_write_committed == Some(false)
+            && matches!(
+                &failure.cause,
+                StoreError::Io(cause) if cause.kind() == std::io::ErrorKind::ReadOnlyFilesystem
+            )
+    );
+    let target_online_only = full_store(&error).is_none()
+        && matches!(
+            &error,
+            StoreError::Publication(failure)
+                if failure.external_write_committed == Some(false)
+                && matches!(
+                    &failure.cause,
+                    StoreError::Io(cause)
+                        if write_error_code(cause) == "publication"
+                        && target.is_some_and(|path| {
+                            crate::application::online::is_online_only_failure(path, cause)
+                        })
+                )
+        );
     let mut error = store_error(error);
     // As in Stable, distinguish an unwritable file from its folder only
     // after a denial. The store's probe never creates or truncates.
     if error.code == "permission-denied"
+        && !target_rofs
         && target.is_some_and(|path| {
-            store::publication::assert_writable(path)
-                .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+            if crate::application::online::is_online_only(path) {
+                std::fs::symlink_metadata(path).is_ok_and(|meta| meta.permissions().readonly())
+            } else {
+                store::publication::assert_writable(path)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+            }
         })
     {
         error.code = "file-read-only".into();
+    }
+    if target_online_only && error.code == "publication" {
+        error.code = "online-only".into();
     }
     error
 }
@@ -4746,5 +4832,83 @@ mod save_as_optimize_tests {
             "expected complexity error, got: {}",
             err.message
         );
+    }
+
+    #[test]
+    fn save_error_reports_online_only_for_recall_failure_without_hiding_local_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("cloud.pdf");
+        std::fs::write(&target, b"%PDF-1.4\n").unwrap();
+        let recall_timeout = || {
+            StoreError::publication(
+                StoreError::Io(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "cloud recall timed out",
+                )),
+                Some(false),
+                None,
+            )
+        };
+        // Normal local timeout stays publication.
+        assert_eq!(
+            save_error(recall_timeout(), Some(&target), None).code,
+            "publication"
+        );
+        // Online-only placeholder recall failure reports online-only.
+        let _online = crate::application::online::FakeOnline::mark(&target);
+        assert_eq!(
+            save_error(recall_timeout(), Some(&target), None).code,
+            "online-only"
+        );
+        // Uncertain publication outcome stays uncertain even for an online-only target.
+        let uncertain = StoreError::publication(
+            StoreError::Io(std::io::Error::other("interrupted")),
+            None,
+            None,
+        );
+        let mapped = save_error(uncertain, Some(&target), None);
+        assert_eq!(
+            mapped.user_reason,
+            Some(crate::engine::UserReason::PublicationUncertain)
+        );
+    }
+
+    #[test]
+    fn save_error_does_not_rewrite_store_readonly_or_permission_errors_to_online_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("cloud.pdf");
+        std::fs::write(&target, b"%PDF-1.4\n").unwrap();
+        let _online = crate::application::online::FakeOnline::mark(&target);
+
+        assert_eq!(
+            save_error(
+                StoreError::Invalid("bad manifest".into()),
+                Some(&target),
+                None
+            )
+            .code,
+            "store"
+        );
+        let rofs = StoreError::publication(
+            StoreError::Io(std::io::Error::from(std::io::ErrorKind::ReadOnlyFilesystem)),
+            Some(false),
+            None,
+        );
+        assert_eq!(
+            save_error(rofs, Some(&target), None).code,
+            "permission-denied"
+        );
+        let denied = StoreError::publication(
+            StoreError::Io(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+            Some(false),
+            None,
+        );
+        assert_ne!(save_error(denied, Some(&target), None).code, "online-only");
+        let full = StoreError::publication(
+            StoreError::Io(std::io::Error::from(std::io::ErrorKind::StorageFull)),
+            Some(false),
+            None,
+        );
+        assert_eq!(save_error(full, Some(&target), None).code, "disk-full");
     }
 }

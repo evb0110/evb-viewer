@@ -5877,6 +5877,17 @@ fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui:
     assert!(view.read(|cx| shared.read(cx).dirty()));
     read_text(Status::Idle, &mut view);
 
+    // Merely opening and cancelling a picker is not a failed copy.
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-shift-s"
+    } else {
+        "ctrl-shift-s"
+    });
+    view.run_until_parked();
+    assert!(view.did_prompt_for_new_path());
+    view.simulate_new_path_selection(|_| None);
+    view.run_until_parked();
+
     // Start Quit while the whiteboard has unsaved edits: must auto-save without
     // showing ConfirmClose and keep Session.quitting armed until save settles.
     cx.update(quit);
@@ -14394,4 +14405,71 @@ fn a_closed_window_ends_the_wait_for_its_opening_tabs(cx: &mut gpui::TestAppCont
         assert!(session.inspection.is_none(), "nothing is waited for");
         assert!(session.inspected.is_none(), "and nothing was proved");
     });
+}
+
+#[gpui::test]
+fn failed_copy_on_a_managed_board_blocks_automatic_save(cx: &mut gpui::TestAppContext) {
+    use crate::shell::{
+        catalog::Command,
+        commands::{Action, Origin},
+    };
+    let root = crate::store::testing::scratch("board-copy-quit");
+    let (shared, viewer) = open_unsaved_board(&root, cx);
+    cx.update(|cx| use_profile(Some(root.clone()), cx));
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let view = &mut gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.update(|window, cx| {
+        viewer.update(cx, |viewer, cx| {
+            viewer.run_action(Action::Reader(Command::SaveAs), Origin::Menu, window, cx);
+        })
+    });
+    view.run_until_parked();
+    assert!(view.did_prompt_for_new_path());
+    view.simulate_new_path_selection(|_| Some(root.join("invalid\0name.pdf")));
+    view.run_until_parked();
+    assert!(view.read(|cx| shared.read(cx).save_failed()));
+    view.update(|_, cx| quit(cx));
+    view.run_until_parked();
+    assert_eq!(
+        view.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close")
+    );
+    assert!(view.read(|cx| shared.read(cx).dirty()));
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    delete_profile(&root, cx);
+}
+
+#[gpui::test]
+fn save_failure_reaches_window_and_assistant_after_detach(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("save-detach");
+    let (shared, viewer) = open_unsaved_board(&root, cx);
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut wait = handle
+        .update(cx, |_, window, cx| {
+            viewer.update(cx, |viewer, cx| {
+                let wait = viewer.agent_save(window, cx);
+                assert!(shared.read(cx).saving);
+                viewer.release(cx);
+                wait
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let answer = cx.update(|cx| (wait.poll)(cx)).unwrap().unwrap_err();
+    let notices = cx.read(|cx| handle.read(cx).unwrap().notice_texts_for_test());
+    let name = cx.read(|cx| {
+        shared
+            .read(cx)
+            .destination()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    });
+    assert!(
+        answer.contains("No document store") && notices.iter().any(|notice| notice.contains(&name)),
+        "{answer}, {notices:?}"
+    );
+    delete_profile(&root, cx);
 }

@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     engine::UserReason,
-    history::{document::FileCheckpoint, ledger::Direction},
+    history::{document::FileCheckpoint, ledger::Direction, pages::Slot},
     store::{
         StoreError,
         directory::{DraftsAfter, RestoreResult},
@@ -32,6 +32,7 @@ pub struct StepTicket {
     edits: PilotEdit,
     direction: Direction,
     checkpoint: FileCheckpoint,
+    removed_by_assistant: Option<u32>,
 }
 
 /// A step the store has settled, waiting for the UI thread to record it.
@@ -120,6 +121,7 @@ impl PilotEdit {
             edits: self.clone(),
             direction,
             checkpoint,
+            removed_by_assistant: None,
         })))
     }
 
@@ -169,6 +171,26 @@ impl StepTicket {
         self.edits.shares_store(edits) && self.edits.generation == edits.generation
     }
 
+    /// A step back over an insertion removes its inserted pages.
+    pub fn page_removals(&self) -> Option<(u64, u32)> {
+        let map = self.checkpoint.pages.as_ref()?;
+        let removed = match self.direction {
+            Direction::Undo => map
+                .slots()
+                .iter()
+                .filter(|slot| matches!(slot, Slot::Inserted))
+                .count() as u32,
+            Direction::Redo => map.removed_count(),
+        };
+        Some((self.checkpoint.key(), removed))
+    }
+
+    /// Commits the updated assistant page-removal count in the same manifest write as the restore.
+    pub fn with_removed_by_assistant(mut self, pages: u32) -> Self {
+        self.removed_by_assistant = Some(pages);
+        self
+    }
+
     pub fn run(self) -> StepDone {
         StepDone {
             direction: self.direction,
@@ -184,6 +206,7 @@ impl StepTicket {
             mut edits,
             direction,
             checkpoint,
+            removed_by_assistant,
         } = self;
         let shared = edits.document.clone();
         let mut slot = shared.directory.lock().unwrap();
@@ -224,7 +247,7 @@ impl StepTicket {
             .map_or(DraftsAfter::Clear, DraftsAfter::Replace);
         let current = document.state().current.map(|current| current.id);
         match document
-            .restore(current, revision, drafts)
+            .restore(current, revision, drafts, removed_by_assistant)
             .map_err(|error| match error {
                 StoreError::Damaged(_) => unavailable(),
                 error => store_error(error),
