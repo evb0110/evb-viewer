@@ -2678,6 +2678,9 @@ export default {
             recoveryKeptOriginalTitle: 'È stata conservata una versione accanto a questo PDF',
             recoveryKeptOriginal:
                 'Un altro programma potrebbe aver modificato o bloccato questo PDF. La versione precedente è stata conservata come {path}. Confronta i due file e tieni quello che ti serve: se questo PDF è corretto, elimina {path}. Questo avviso ricompare a ogni apertura di questo PDF finché non lo chiudi.',
+            unidentifiedSaveFile: 'EVB Viewer non sa di che file si tratti e lo ha lasciato in {path}.',
+            unknownSaveFolder:
+                'L’unità non può identificare la cartella originale {path}. EVB Viewer non ha modificato i file. Controlla se nella cartella ci sono file del salvataggio interrotto.',
             saveLocationUnavailable:
                 'La posizione originale di {path} non è disponibile. Ricollega l’unità o la cartella condivisa per continuare il recupero.',
             saveFileLeftBehind:

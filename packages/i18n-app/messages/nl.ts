@@ -2683,6 +2683,9 @@ export default {
             recoveryKeptOriginalTitle: 'Er is een versie naast deze PDF bewaard',
             recoveryKeptOriginal:
                 'Een ander programma heeft deze PDF mogelijk gewijzigd of vergrendeld. De vorige versie is bewaard als {path}. Vergelijk de twee bestanden en houd het bestand dat u wilt: is deze PDF juist, verwijder dan {path}. Deze melding komt bij elke opening van deze PDF terug totdat u die sluit.',
+            unidentifiedSaveFile: 'EVB Viewer weet niet wat dit voor bestand is en heeft het laten staan op {path}.',
+            unknownSaveFolder:
+                'Het station kan de oorspronkelijke map {path} niet identificeren. EVB Viewer heeft de bestanden ongemoeid gelaten. Controleer de map op bestanden van de onderbroken opslag.',
             saveLocationUnavailable:
                 'De oorspronkelijke opslaglocatie van {path} is niet beschikbaar. Maak opnieuw verbinding met het station of de gedeelde map om het herstel te hervatten.',
             saveFileLeftBehind:

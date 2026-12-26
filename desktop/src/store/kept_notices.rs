@@ -28,6 +28,10 @@ pub const FILE_NAME: &str = "kept-original-notices.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeptCause {
+    /// The drive never supplied a folder id. Report once and leave the folder alone.
+    UnknownFolder,
+    /// No evidence that this file is an earlier version of the document.
+    Unidentified,
     /// The pending record itself will retry and report this on the next start.
     Unavailable,
     OtherProgram,
@@ -49,6 +53,17 @@ pub struct KeptOriginal {
 
 impl KeptOriginal {
     pub fn new(original: &Path, kept: PathBuf, cause: KeptCause) -> Self {
+        let cause = if !matches!(cause, KeptCause::UnknownFolder | KeptCause::Unavailable)
+            && kept.file_name().is_some_and(|name| {
+                let name = name.to_string_lossy();
+                name.ends_with(".evb-replaced")
+                    || (cause == KeptCause::OtherProgram
+                        && super::replace::is_sibling_temp_name(&name))
+            }) {
+            KeptCause::Unidentified
+        } else {
+            cause
+        };
         Self {
             original: original.to_owned(),
             kept,
@@ -58,13 +73,15 @@ impl KeptOriginal {
 }
 
 /// The names in the keys of copies beside the plain one.
-const CAUSES: [(&str, KeptCause); 2] = [
+const CAUSES: [(&str, KeptCause); 3] = [
     ("other-program", KeptCause::OtherProgram),
+    ("unidentified", KeptCause::Unidentified),
     ("failed-save", KeptCause::FailedSave),
 ];
 /// The names in the keys that record the copy under the plain key.
-const RECORDS: [(&str, KeptCause); 2] = [
+const RECORDS: [(&str, KeptCause); 3] = [
     ("plain-other-program", KeptCause::OtherProgram),
+    ("plain-unidentified", KeptCause::Unidentified),
     ("plain-failed-save", KeptCause::FailedSave),
 ];
 
@@ -500,7 +517,10 @@ fn tell(notices: &mut Notices, wanted: &Wanted, mut told: Vec<Copy>) {
 
 /// Remembers a copy a save kept, beside those remembered before.
 pub fn remember(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
-    if notice.cause == KeptCause::Unavailable {
+    if matches!(
+        notice.cause,
+        KeptCause::Unavailable | KeptCause::UnknownFolder
+    ) {
         return Ok(());
     }
     let _held = WRITE_LOCK
@@ -599,7 +619,10 @@ pub fn find(profile: &Path, original: &Path) -> Vec<KeptOriginal> {
 
 /// Forgets one kept copy once the user dismisses its notice.
 pub fn forget(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
-    if notice.cause == KeptCause::Unavailable {
+    if matches!(
+        notice.cause,
+        KeptCause::Unavailable | KeptCause::UnknownFolder
+    ) {
         return Ok(());
     }
     let _held = WRITE_LOCK
@@ -631,6 +654,8 @@ pub fn format_notice(notice: &KeptOriginal, strings: &Strings) -> String {
         .is_some_and(super::replace::is_sibling_temp_name);
     strings
         .text(match notice.cause {
+            KeptCause::Unidentified => "errors.file.unidentifiedSaveFile",
+            KeptCause::UnknownFolder => "errors.file.unknownSaveFolder",
             KeptCause::Unavailable => "errors.file.saveLocationUnavailable",
             _ if staged => "errors.file.saveFileLeftBehind",
             KeptCause::OtherProgram => "errors.file.recoveryKeptOriginal",

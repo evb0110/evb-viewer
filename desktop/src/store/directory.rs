@@ -1932,10 +1932,16 @@ impl DocumentDirectory {
             staged,
         } = progress.into_inner();
         // The staging name is hidden, and only this record can find what is left there.
+        let folder_changed = matches!(&published, Err(StoreError::Io(error)) if error.kind() == io::ErrorKind::NotConnected);
         let left_staged = own.clone().filter(|own| {
-            own.temp
-                .as_deref()
-                .is_some_and(publication::staging_may_remain)
+            folder_changed
+                || own
+                    .temp
+                    .as_deref()
+                    .is_some_and(publication::staging_may_remain)
+                || destination
+                    .parent()
+                    .is_none_or(|folder| publication::check_folder(own, folder).is_err())
         });
         let published = match published {
             Ok(published) => published,
@@ -2410,6 +2416,15 @@ impl DocumentDirectory {
                     _ => None,
                 };
             let destination = Path::new(&record.destination);
+            if publication::unknown_folder(record) {
+                let folder = destination.parent().unwrap_or(destination);
+                let notice =
+                    KeptOriginal::new(destination, folder.to_owned(), KeptCause::UnknownFolder);
+                if !kept_originals.contains(&notice) {
+                    kept_originals.push(notice);
+                }
+                return Some(None);
+            }
             let settled = match publication::settle(record, expected) {
                 Ok(settled) => settled,
                 Err(error) => {

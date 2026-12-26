@@ -2703,6 +2703,9 @@ export default {
             recoveryKeptOriginalTitle: 'Eine Fassung wurde neben diesem PDF aufbewahrt',
             recoveryKeptOriginal:
                 'Ein anderes Programm hat dieses PDF möglicherweise geändert oder gesperrt. Die vorherige Fassung wurde als {path} aufbewahrt. Dieser Hinweis erscheint bei jedem Öffnen dieses PDFs erneut, bis Sie ihn schließen.',
+            unidentifiedSaveFile: 'EVB Viewer weiß nicht, um welche Datei es sich handelt, und hat sie unter {path} belassen.',
+            unknownSaveFolder:
+                'Das Laufwerk kann den ursprünglichen Ordner {path} nicht identifizieren. EVB Viewer hat die Dateien darin unverändert gelassen. Prüfen Sie den Ordner auf Dateien aus dem unterbrochenen Speichervorgang.',
             saveLocationUnavailable:
                 'Der ursprüngliche Speicherort für {path} ist nicht erreichbar. Verbinden Sie das Laufwerk oder die Freigabe erneut, um die Wiederherstellung fortzusetzen.',
             saveFileLeftBehind:

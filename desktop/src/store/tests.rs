@@ -2297,6 +2297,134 @@ fn a_locked_original_is_kept_after_the_installed_bytes_are_proved() {
 }
 
 #[test]
+fn an_unidentified_displaced_file_is_never_described_as_a_backup() {
+    use super::kept_notices::{self, KeptOriginal};
+    let (fixture, book) = drill("unknown-displaced", "save", "s3-staged");
+    let displaced = publication::displaced_path(&book);
+    fs::write(&displaced, EXTERNAL).unwrap();
+    let mut doc = fixture.reopen();
+    let notices = doc.take_kept_originals();
+    assert_eq!(notices.len(), 1);
+    let saved = KeptOriginal::new(&book, displaced.clone(), KeptCause::OtherProgram);
+    assert_eq!(notices[0], saved);
+    assert_eq!(saved.cause, KeptCause::Unidentified);
+    kept_notices::remember(&fixture.base, &saved).unwrap();
+    let restored = kept_notices::find(&fixture.base, &book);
+    assert_eq!(restored, notices);
+    let strings = crate::shell::catalog::Strings::new(crate::shell::catalog::language("en"));
+    let words = kept_notices::format_notice(&restored[0], &strings);
+    assert!(words.contains("does not know") && words.contains(displaced.to_str().unwrap()));
+    assert!(!words.contains("delete"));
+    assert_eq!(fs::read(displaced).unwrap(), EXTERNAL);
+}
+
+#[cfg(unix)]
+#[test]
+fn save_as_can_create_a_pdf_in_a_folder_that_cannot_be_listed() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new("drop-folder");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    let folder = fixture.files.join("drop");
+    fs::create_dir(&folder).unwrap();
+    let target = folder.join("Copy.pdf");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o300)).unwrap();
+    let result = save_as(&mut doc, &target);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_saved(&result.unwrap());
+    assert_eq!(fs::read(target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+}
+
+#[test]
+fn a_folder_without_an_id_is_named_once_and_its_files_are_left_alone() {
+    let (fixture, book) = drill("unknown-folder", "save", "s3-staged");
+    let path = fixture.doc_dir().join(manifest::MANIFEST_NAME);
+    let mut raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let folder = raw["pendingPublish"]["evbSaveFolder"].as_str().unwrap();
+    let (device, _) = folder.split_once(':').unwrap();
+    raw["pendingPublish"]["evbSaveFolder"] = json!(format!("{device}:0"));
+    fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+    let temp = recorded_temp(&fixture.doc_dir());
+    let mut doc = fixture.reopen();
+    assert!(doc.snapshot().pending_publish.is_none());
+    let notices = doc.take_kept_originals();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].cause, KeptCause::UnknownFolder);
+    assert_eq!(notices[0].kept, book.parent().unwrap());
+    drop(doc);
+    assert!(fixture.reopen().take_kept_originals().is_empty());
+    assert_eq!(fs::read(temp).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    assert_eq!(fs::read(book).unwrap(), ORIGINAL);
+}
+
+#[test]
+fn a_verified_link_is_saved_and_its_unproved_source_is_named() {
+    for replaces in [false, true] {
+        let fixture = Fixture::new("linked-leftover");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        let target = if replaces {
+            book.clone()
+        } else {
+            fixture.files.join("Copy.pdf")
+        };
+        for point in ["s4-exchange", "move-write-through", "before-link-unlink"] {
+            hooks::on(point, || Err(io::Error::other(drill::Forced)));
+        }
+        let state = doc.state();
+        let result = doc.save(SaveOptions {
+            expected: state.current.map(|r| r.id),
+            byte_revision: Some(state.byte_revision),
+            save_as: (!replaces).then_some(target.as_path()),
+            save_as_expected: Expected::Missing,
+            ..SaveOptions::default()
+        });
+        hooks::clear();
+        assert!(matches!(result, Ok(SaveResult::Saved { .. })), "{result:?}");
+        let notices = doc.take_kept_originals();
+        assert_eq!(notices.len(), 1);
+        let bytes = concat(&[ORIGINAL, EDIT_A]);
+        assert_eq!(fs::read(&notices[0].kept).unwrap(), bytes);
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+        assert!(doc.snapshot().unsettled.is_some());
+    }
+}
+
+#[test]
+fn a_folder_swap_during_save_keeps_the_live_record() {
+    for point in ["s3-reserved", "s3-staged"] {
+        let fixture = Fixture::new("live-drive-swap");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        let folder = fixture.files.clone();
+        let away = fixture.base.join("away");
+        let moved = away.clone();
+        hooks::on(point, move || {
+            fs::rename(&folder, &moved)?;
+            fs::create_dir(&folder)?;
+            if point == "s3-reserved" {
+                return Err(io::Error::other(drill::Forced));
+            }
+            Ok(())
+        });
+        let result = save_as(&mut doc, &fixture.files.join("Copy.pdf"));
+        hooks::clear();
+        assert!(result.is_err());
+        assert!(doc.snapshot().pending_publish.is_some());
+        assert!(away.is_dir());
+        drop(doc);
+        assert!(fixture.reopen().snapshot().pending_publish.is_some());
+        fs::rename(&fixture.files, fixture.base.join("foreign")).unwrap();
+        fs::rename(away, &fixture.files).unwrap();
+        assert!(fixture.reopen().snapshot().pending_publish.is_none());
+        assert_eq!(fixture.beside(), ["Book.pdf"]);
+    }
+}
+
+#[test]
 fn recovery_keeps_a_different_file_even_with_identical_bytes_and_time() {
     let (fixture, book) = drill("same-staged", "save", "s3-staged");
     let temp = recorded_temp(&fixture.doc_dir());
@@ -3028,7 +3156,7 @@ fn a_file_held_without_delete_sharing_is_never_replaced() {
 
 /// A scanner opens the new staging file without delete sharing and outlasts the retries. On a volume with hard
 /// links the new file takes the name and only its staging name cannot go; without them the promotion itself
-/// fails. Either way the Save fails, and after Discard the original can be read while the file is still held.
+/// fails. Only a verified installation counts as saved. The original survives in either case.
 #[cfg(windows)]
 #[test]
 fn a_held_staging_file_never_costs_the_original() {
@@ -3059,13 +3187,20 @@ fn a_held_staging_file_never_costs_the_original() {
             ..SaveOptions::default()
         });
         hooks::clear();
-        assert!(
-            matches!(saved, Err(StoreError::Publication(_))),
-            "hard links: {hard_links}, {saved:?}"
-        );
         let (kept, at_book) = if hard_links {
+            assert!(matches!(saved, Ok(SaveResult::Saved { .. })), "{saved:?}");
+            let notices = doc.take_kept_originals();
+            assert_eq!(notices.len(), 1);
+            assert_eq!(
+                fs::read(&notices[0].kept).unwrap(),
+                concat(&[ORIGINAL, EDIT_A])
+            );
             ("Book (original).pdf", concat(&[ORIGINAL, EDIT_A]))
         } else {
+            assert!(
+                matches!(saved, Err(StoreError::Publication(_))),
+                "{saved:?}"
+            );
             ("Book.pdf", ORIGINAL.to_vec())
         };
         assert_eq!(

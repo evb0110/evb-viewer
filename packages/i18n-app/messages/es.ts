@@ -2673,6 +2673,9 @@ export default {
             recoveryKeptOriginalTitle: 'Se conservó una versión junto a este PDF',
             recoveryKeptOriginal:
                 'Puede que otro programa haya modificado o bloqueado este PDF. La versión anterior se conservó como {path}. Compara los dos archivos y quédate con el que quieras: si este PDF es el correcto, elimina {path}. Este aviso vuelve cada vez que abres este PDF hasta que lo cierres.',
+            unidentifiedSaveFile: 'EVB Viewer no sabe qué es este archivo y lo ha dejado en {path}.',
+            unknownSaveFolder:
+                'La unidad no puede identificar la carpeta original {path}. EVB Viewer no ha tocado sus archivos. Comprueba si hay archivos del guardado interrumpido en esa carpeta.',
             saveLocationUnavailable:
                 'La ubicación original de {path} no está disponible. Vuelve a conectar la unidad o el recurso compartido para continuar la recuperación.',
             saveFileLeftBehind: 'Al guardar quedó un archivo en {path}. Puede estar incompleto. Revísalo antes de eliminarlo.',

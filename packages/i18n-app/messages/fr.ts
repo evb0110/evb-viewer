@@ -2695,6 +2695,9 @@ export default {
             recoveryKeptOriginalTitle: 'Une version a été conservée à côté de ce PDF',
             recoveryKeptOriginal:
                 'Un autre programme a peut-être modifié ou verrouillé ce PDF. La version précédente a été conservée sous le nom {path}. Comparez les deux fichiers et gardez celui que vous voulez : si ce PDF est le bon, supprimez {path}. Cet avis revient à chaque ouverture de ce PDF jusqu’à ce que vous le fermiez.',
+            unidentifiedSaveFile: 'EVB Viewer ne sait pas de quel fichier il s’agit et l’a laissé à son emplacement {path}.',
+            unknownSaveFolder:
+                'Le lecteur ne peut pas identifier le dossier d’origine {path}. EVB Viewer a laissé les fichiers intacts. Vérifiez si le dossier contient des fichiers de l’enregistrement interrompu.',
             saveLocationUnavailable:
                 'L’emplacement d’origine de {path} est inaccessible. Reconnectez le lecteur ou le partage pour reprendre la récupération.',
             saveFileLeftBehind:

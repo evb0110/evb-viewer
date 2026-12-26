@@ -2641,6 +2641,9 @@ export default {
             recoveryKeptOriginalTitle: 'A version was kept beside this PDF',
             recoveryKeptOriginal:
                 'Another program may have changed or locked this PDF. The previous version was kept as {path}. Compare the two files and keep the one you want: if this PDF is right, delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
+            unidentifiedSaveFile: 'EVB Viewer does not know what this file is and left it in place at {path}.',
+            unknownSaveFolder:
+                'The drive cannot identify the original folder {path}. EVB Viewer left its files untouched. Check the folder for files from the interrupted save.',
             saveLocationUnavailable:
                 'The original save location for {path} is unavailable. Reconnect the drive or share to resume recovery.',
             saveFileLeftBehind: 'A save left a file at {path}. It may be incomplete. Check it before deleting it.',

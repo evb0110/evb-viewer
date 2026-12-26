@@ -288,18 +288,40 @@ const BEFORE: &str = "evbReplacedFile";
 /// Folder identity is independent of the directory's changing size and modification time.
 fn folder_id(folder: &Path) -> io::Result<String> {
     fsio::assert_no_symlink(folder)?;
-    let file = witness::open_for_metadata(folder)?;
-    if !file.metadata()?.is_dir() {
-        return Err(fsio::invalid("expected the Save folder"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // A drop folder may allow creation and traversal but forbid listing.
+        let meta = fs::symlink_metadata(folder)?;
+        if !meta.is_dir() {
+            return Err(fsio::invalid("expected the Save folder"));
+        }
+        Ok(format!("{}:{}", meta.dev(), meta.ino()))
     }
-    let stat = witness::stat(&file)?;
-    Ok(format!("{}:{}", stat.dev, stat.ino))
+    #[cfg(not(unix))]
+    {
+        let file = witness::open_for_metadata(folder)?;
+        if !file.metadata()?.is_dir() {
+            return Err(fsio::invalid("expected the Save folder"));
+        }
+        let stat = witness::stat(&file)?;
+        Ok(format!("{}:{}", stat.dev, stat.ino))
+    }
 }
 
-fn check_folder(record: &PendingPublish, folder: &Path) -> io::Result<()> {
+/// No future probe can prove that a folder with no recorded id is the same one.
+pub(super) fn unknown_folder(record: &PendingPublish) -> bool {
+    record
+        .extra
+        .get(FOLDER)
+        .and_then(|value| value.as_str())
+        .is_some_and(|id| id.ends_with(":0"))
+}
+
+pub(super) fn check_folder(record: &PendingPublish, folder: &Path) -> io::Result<()> {
     if let Some(saved) = record.extra.get(FOLDER) {
         let found = folder_id(folder)?;
-        if found.ends_with(":0") || saved.as_str() != Some(&found) {
+        if saved.as_str() != Some(&found) {
             return Err(io::ErrorKind::NotConnected.into());
         }
     } else if !fs::metadata(folder)?.is_dir() {
@@ -873,15 +895,33 @@ pub fn publish(
             stamp,
             compared: None,
         };
-        let kept_original = settle_displaced(
-            destination,
-            expected.version(),
-            Some(&mut installed),
-            original,
-            kept.as_ref(),
-            Some(&temp),
-        )?;
+        // A successful hard link can leave its source behind. Compare the
+        // installed bytes independently before settling the displaced version.
+        let linked = fsio::regular_file(&temp).unwrap_or(true);
+        if linked && installed.compare()?.is_none() {
+            return Err(replace::changed().into());
+        }
+        let kept_original = if linked {
+            // The same refusal can leave the displaced version under its old name too.
+            match keep_displaced(destination) {
+                Ok(kept) => kept,
+                Err(_) if fsio::regular_file(&displaced)? => Some(displaced.clone()),
+                Err(error) => return Err(error.into()),
+            }
+        } else {
+            settle_displaced(
+                destination,
+                expected.version(),
+                Some(&mut installed),
+                original,
+                kept.as_ref(),
+                Some(&temp),
+            )?
+        };
         Ok(if installed.witness().is_some() {
+            if linked {
+                kept_originals.push(temp.clone());
+            }
             Outcome::Published {
                 installed,
                 sha256,
@@ -895,7 +935,7 @@ pub fn publish(
     // The caller hears that this Save failed, so the version it moved aside gets a name of its own now. What
     // cannot be moved stays for `settle`.
     if !folder_id(parent).is_ok_and(|now| now == folder) {
-        return result;
+        return Err(io::Error::from(io::ErrorKind::NotConnected).into());
     }
     if result.is_err() {
         match keep_displaced(destination) {
@@ -922,8 +962,10 @@ pub fn publish(
             },
         )
     };
-    let retained = matches!(&result, Ok(Outcome::Published { kept_original: Some(path), .. }
-        | Outcome::Conflict { kept_original: Some(path) }) if path == &temp);
+    // A successful promotion already attempted its unlink. Only recovery may
+    // reconsider the leftover, with the installed record and its proof.
+    let retained = matches!(&result, Ok(Outcome::Published { .. }))
+        || matches!(&result, Ok(Outcome::Conflict { kept_original: Some(path) }) if path == &temp);
     if !retained
         && fsio::regular_file(&temp).unwrap_or(false)
         && fsio::regular_file(destination).is_ok()
