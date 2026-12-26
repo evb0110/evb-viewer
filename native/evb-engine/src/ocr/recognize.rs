@@ -19,6 +19,7 @@ use evb_ocr_policy::{
     Edits, Page, Script,
 };
 use evb_pdf_page_ops::ocr_job::{validate_layer_json, PreparedOcrPageRaster};
+use evb_scan_cleanup::deskew::DeskewResult;
 use std::{
     collections::{HashMap, HashSet},
     sync::{
@@ -308,11 +309,234 @@ pub(crate) struct EarlyPrintResume {
     pub(crate) ordered_models: Vec<String>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct InheritedGeometry {
+    pub(crate) turn: Option<u16>,
+    /// Total clockwise non-quarter-turn skew already applied (including any
+    /// `Clean` preprocessing skew) so upsample retries subtract whatever skew
+    /// `Clean` applies at the higher DPI instead of double-rotating.
+    pub(crate) skew_degrees: Option<f64>,
+}
+
+struct PassesReading {
+    pages: Vec<Page>,
+    syriac_page: Option<Page>,
+}
+
+struct ResolvedGeometry {
+    active_raster: OcrRaster,
+    active_dpi: f64,
+    reading: PassesReading,
+    detected_turn: Option<u16>,
+    detected_skew_degrees: Option<f64>,
+}
+
+fn affine_skew_degrees(inverse: Option<evb_ocr_policy::Affine>) -> f64 {
+    inverse.map_or(0.0, |[a, b, ..]| b.atan2(a).to_degrees())
+}
+
+fn remaining_inherited_skew(
+    inherited_total_skew: Option<f64>,
+    prior_clean_skew: f64,
+) -> Option<f64> {
+    let total_skew = inherited_total_skew?;
+    let remaining = total_skew - prior_clean_skew;
+    (remaining.abs() >= 0.25).then_some(remaining)
+}
+
+fn read_all_passes(
+    raster: &OcrRaster,
+    plan: &recognition::Plan,
+    dpi: f64,
+    config: &PageRecognizeConfig,
+    models: &ModelStore,
+    page_threads: usize,
+) -> Result<PassesReading, String> {
+    let is_syriac_latin =
+        plan.passes.len() == 2 && plan.passes.iter().any(|p| p.script == Script::Latin);
+    let mut pass_pages: Vec<Vec<Page>> = Vec::with_capacity(plan.passes.len());
+    for pass in &plan.passes {
+        if models.is_cancelled() {
+            return Err("the job was cancelled".into());
+        }
+        let recognizer = models.recognizer_for(
+            &pass.languages,
+            &pass.models,
+            dpi,
+            &config.policy_options,
+            config.quality,
+            false,
+        )?;
+        let reading =
+            recognizer.recognize_page_borrowed_with_threads(raster.as_ocr_image(), page_threads)?;
+        pass_pages.push(vec![reading.page]);
+    }
+    if plan.passes.len() == 1 {
+        Ok(PassesReading {
+            pages: pass_pages.into_iter().next().unwrap_or_default(),
+            syriac_page: None,
+        })
+    } else {
+        let syriac_page = is_syriac_latin
+            .then(|| {
+                plan.passes
+                    .iter()
+                    .zip(&pass_pages)
+                    .find(|(pass, _)| pass.script == Script::Syriac)
+                    .and_then(|(_, pages)| pages.first().cloned())
+            })
+            .flatten();
+        let readings: Vec<Reading> = plan
+            .passes
+            .iter()
+            .zip(pass_pages)
+            .map(|(pass, pages)| Reading {
+                script: pass.script,
+                languages: pass.languages.clone(),
+                pages,
+                lexicon: models.pass_lexicon(&pass.models),
+            })
+            .collect();
+        Ok(PassesReading {
+            pages: fusion::fuse(&readings),
+            syriac_page,
+        })
+    }
+}
+
+/// Resolves page turn and tilt with at most two full-page readings total.
+/// Checks tilt before upright/180° fallback so turned+tilted pages keep their
+/// quarter-turn and straight upside-down or falsely-turned pages still fall
+/// back when no tilt is found.
+#[allow(clippy::too_many_arguments)]
+fn resolve_page_geometry(
+    rendered_raster: OcrRaster,
+    initial_turn: Option<u16>,
+    mut rotated_raster: Option<OcrRaster>,
+    initial_dpi: f64,
+    allow_orientation_retry: bool,
+    allow_upside_down_retry: bool,
+    allow_skew_retry: bool,
+    is_cancelled: &impl Fn() -> bool,
+    detect_skew: &mut impl FnMut(&OcrRaster, f64) -> DeskewResult,
+    read: &mut impl FnMut(&OcrRaster, f64) -> Result<PassesReading, String>,
+) -> Result<ResolvedGeometry, String> {
+    if is_cancelled() {
+        return Err("the job was cancelled".into());
+    }
+    let mut current_dpi = initial_dpi;
+    let mut detected_turn = initial_turn;
+    let mut detected_skew_degrees: Option<f64> = None;
+    let mut current_reading = {
+        let base = rotated_raster.as_ref().unwrap_or(&rendered_raster);
+        read(base, current_dpi)?
+    };
+
+    let first_deskew = raster::horizontal_deskew_readability(&current_reading.pages);
+    let baseline_tilt = raster::tilted_baseline_degrees(&current_reading.pages);
+    let mut retried = false;
+
+    // Only measure page tilt when layout collapsed or recognized lines show a
+    // consistent slant, keeping straight pages bit-identical with no extra work.
+    if allow_skew_retry && (!first_deskew.clearly_readable() || baseline_tilt.is_some()) {
+        if is_cancelled() {
+            return Err("the job was cancelled".into());
+        }
+        let base_raster = rotated_raster.as_ref().unwrap_or(&rendered_raster);
+        let skew = detect_skew(base_raster, current_dpi);
+        if skew.accepted && skew.angle_degrees.abs() >= raster::MIN_TILT_DEGREES {
+            let baseline_agreed = baseline_tilt.is_some_and(|b| {
+                b.signum() == skew.angle_degrees.signum() && (b - skew.angle_degrees).abs() <= 2.5
+            });
+            if !first_deskew.clearly_readable() || baseline_agreed {
+                if is_cancelled() {
+                    return Err("the job was cancelled".into());
+                }
+                if let Some((straight, scale)) = base_raster.deskewed(skew.angle_degrees) {
+                    let straight_dpi = (current_dpi * scale).max(1.0);
+                    retried = true;
+                    match read(&straight, straight_dpi) {
+                        Ok(other) => {
+                            let score = raster::horizontal_deskew_readability(&other.pages);
+                            if raster::prefers_deskewed_reading(
+                                &first_deskew,
+                                &score,
+                                baseline_agreed,
+                            ) {
+                                detected_skew_degrees = Some(skew.angle_degrees);
+                                rotated_raster = Some(straight);
+                                current_dpi = straight_dpi;
+                                current_reading = other;
+                            }
+                        }
+                        Err(error) if is_cancelled() => return Err(error),
+                        Err(_) => {}
+                    }
+                }
+            }
+        }
+    }
+
+    if !retried && allow_orientation_retry {
+        if rotated_raster.is_some() {
+            if !first_deskew.clearly_readable() {
+                if is_cancelled() {
+                    return Err("the job was cancelled".into());
+                }
+                match read(&rendered_raster, initial_dpi) {
+                    Ok(upright) => {
+                        let upright_score = raster::horizontal_deskew_readability(&upright.pages);
+                        if !first_deskew.beats_upright(&upright_score) {
+                            detected_turn = None;
+                            rotated_raster = None;
+                            current_dpi = initial_dpi;
+                            current_reading = upright;
+                        }
+                    }
+                    Err(error) if is_cancelled() => return Err(error),
+                    Err(_) => {}
+                }
+            }
+        } else if allow_upside_down_retry && first_deskew.letters.may_be_upside_down() {
+            // Sparse print can fall outside both orientation crops. Only
+            // retry a single script, as the first may be a minority here,
+            // and score only horizontal lines so sideways blocks go to
+            // `sideways::doubtful` without turning the whole page.
+            if is_cancelled() {
+                return Err("the job was cancelled".into());
+            }
+            if let Some(turned) = rendered_raster.turned(180) {
+                match read(&turned, initial_dpi) {
+                    Ok(other) => {
+                        let score = raster::horizontal_readability(&other.pages);
+                        if score.clearly_readable() && score.beats(&first_deskew.letters) {
+                            detected_turn = Some(180);
+                            rotated_raster = Some(turned);
+                            current_dpi = initial_dpi;
+                            current_reading = other;
+                        }
+                    }
+                    Err(error) if is_cancelled() => return Err(error),
+                    Err(_) => {}
+                }
+            }
+        }
+    }
+
+    Ok(ResolvedGeometry {
+        active_raster: rotated_raster.unwrap_or(rendered_raster),
+        active_dpi: current_dpi,
+        reading: current_reading,
+        detected_turn,
+        detected_skew_degrees,
+    })
+}
+
 pub(crate) enum PageCpuOutcome {
     Done(Box<OcrCheckpoint>),
     NeedsUpsample {
         lifted_dpi: f64,
-        detected_turn: Option<u16>,
+        inherited: InheritedGeometry,
     },
     NeedsEarlyPrint(Box<EarlyPrintResume>),
 }
@@ -323,12 +547,15 @@ pub(crate) fn recognize_page_cpu(
     prepared: PreparedOcrPageRaster,
     dpi: f64,
     attempt: u8,
-    inherited_turn: Option<u16>,
+    inherited: InheritedGeometry,
     initial_diagnostics: Vec<OcrDiagnostic>,
     config: &PageRecognizeConfig,
     models: &ModelStore,
     page_threads: usize,
 ) -> Result<PageCpuOutcome, String> {
+    if models.is_cancelled() {
+        return Err("the job was cancelled".into());
+    }
     let page_number = request.page_number;
     let plan = recognition::plan(&request.languages)?;
     let (raw_w, raw_h, raw_rgb) = prepared.into_rgb().map_err(|e| e.to_string())?;
@@ -339,109 +566,91 @@ pub(crate) fn recognize_page_cpu(
         None => raw,
     };
     rendered_raster.compact_grayscale();
+    let prior_clean_skew = affine_skew_degrees(rendered_raster.preprocess_inverse);
 
     let mut page_diagnostics = initial_diagnostics;
-    let turn = if attempt == 0 {
-        raster::detected_turn(&rendered_raster.detect_orientation())
+    let mut initial_turn: Option<u16> = None;
+    let mut initial_rotated: Option<OcrRaster> = None;
+    let mut initial_dpi = dpi;
+    let mut already_deskewed = prior_clean_skew.abs() >= 0.25;
+
+    if attempt == 0 {
+        let prediction = rendered_raster.detect_orientation();
+        if let Some(turn) = raster::detected_turn(&prediction) {
+            if let Some(rotated) = rendered_raster.turned(turn) {
+                initial_turn = Some(turn);
+                initial_rotated = Some(rotated);
+            }
+        }
     } else {
-        inherited_turn
-    };
-    let mut rotated = turn.and_then(|turn| rendered_raster.turned(turn).map(|image| (turn, image)));
-
-    let is_syriac_latin =
-        plan.passes.len() == 2 && plan.passes.iter().any(|p| p.script == Script::Latin);
-    let mut pass_pages: Vec<Vec<Page>> = Vec::with_capacity(plan.passes.len());
-    let mut syriac_reread: Option<(Page, Option<syriac::Region>)> = None;
-
-    for (pass_idx, pass) in plan.passes.iter().enumerate() {
-        let recognizer = models.recognizer_for(
-            &pass.languages,
-            &pass.models,
-            dpi,
-            &config.policy_options,
-            config.quality,
-            false,
-        )?;
-        let read = |image: &OcrRaster| {
-            recognizer
-                .recognize_page_borrowed_with_threads(image.as_ocr_image(), page_threads)
-                .map(|reading| vec![reading.page])
-        };
-        let mut recognized = read(
-            rotated
-                .as_ref()
-                .map_or(&rendered_raster, |(_, image)| image),
-        )?;
-
-        if attempt == 0 && pass_idx == 0 {
-            if rotated.is_some() {
-                let first = raster::readability(&recognized);
-                if !first.clearly_readable() {
-                    let upright = read(&rendered_raster)?;
-                    if !first.beats(&raster::readability(&upright)) {
-                        rotated = None;
-                        recognized = upright;
-                    }
-                }
-            } else if plan.passes.len() == 1 {
-                let first = raster::horizontal_readability(&recognized);
-                if first.may_be_upside_down() {
-                    // Sparse print can fall outside both orientation crops. Only
-                    // retry a single script, as the first may be a minority here,
-                    // and score only horizontal lines so sideways blocks go to
-                    // `sideways::doubtful` without turning the whole page.
-                    if models.is_cancelled() {
-                        return Err("the job was cancelled".into());
-                    }
-                    if let Some(turned) = rendered_raster.turned(180) {
-                        match read(&turned) {
-                            Ok(other) => {
-                                let score = raster::horizontal_readability(&other);
-                                if score.clearly_readable() && score.beats(&first) {
-                                    rotated = Some((180, turned));
-                                    recognized = other;
-                                }
-                            }
-                            Err(error) if models.is_cancelled() => return Err(error),
-                            Err(_) => {}
-                        }
-                    }
-                }
+        if let Some(turn) = inherited.turn {
+            if models.is_cancelled() {
+                return Err("the job was cancelled".into());
+            }
+            if let Some(rotated) = rendered_raster.turned(turn) {
+                initial_turn = Some(turn);
+                initial_rotated = Some(rotated);
             }
         }
-
-        let active_raster = rotated
-            .as_ref()
-            .map_or(&rendered_raster, |(_, image)| image);
-        if attempt == 0 && pass_idx == 0 {
-            if let Some(lifted_dpi) =
-                raster::upsample_dpi(dpi, &active_raster.policy_raster(), &recognized)
-            {
-                return Ok(PageCpuOutcome::NeedsUpsample {
-                    lifted_dpi,
-                    detected_turn: rotated.as_ref().map(|(degrees, _)| *degrees),
-                });
+        if let Some(remaining_skew) =
+            remaining_inherited_skew(inherited.skew_degrees, prior_clean_skew)
+        {
+            if models.is_cancelled() {
+                return Err("the job was cancelled".into());
             }
-        }
-
-        if pass.script == Script::Syriac && is_syriac_latin {
-            if let Some(page) = recognized.first() {
-                if syriac::needs_reread(page) {
-                    syriac_reread =
-                        run_syriac_reread(page, active_raster, &recognizer, page_threads);
-                }
+            let base = initial_rotated.as_ref().unwrap_or(&rendered_raster);
+            if let Some((straight, scale)) = base.deskewed(remaining_skew) {
+                initial_dpi = (dpi * scale).max(1.0);
+                initial_rotated = Some(straight);
+                already_deskewed = true;
             }
+        } else if inherited.skew_degrees.is_some() {
+            already_deskewed = true;
         }
-
-        pass_pages.push(recognized);
     }
 
-    let active_raster = rotated.map_or(rendered_raster, |(_, image)| image);
-    let mut pages: Vec<Page>;
+    let is_cancelled = || models.is_cancelled();
+    let mut detect_skew = |raster: &OcrRaster, raster_dpi: f64| raster.detect_skew(raster_dpi);
+    let mut read = |raster: &OcrRaster, raster_dpi: f64| {
+        read_all_passes(raster, &plan, raster_dpi, config, models, page_threads)
+    };
+    let resolved = resolve_page_geometry(
+        rendered_raster,
+        initial_turn,
+        initial_rotated,
+        initial_dpi,
+        attempt == 0,
+        attempt == 0 && plan.passes.len() == 1,
+        attempt == 0 || !already_deskewed,
+        &is_cancelled,
+        &mut detect_skew,
+        &mut read,
+    )?;
+
+    if attempt == 0 {
+        if let Some(lifted_dpi) = raster::upsample_dpi(
+            dpi,
+            &resolved.active_raster.policy_raster(),
+            &resolved.reading.pages,
+        ) {
+            return Ok(PageCpuOutcome::NeedsUpsample {
+                lifted_dpi,
+                inherited: InheritedGeometry {
+                    turn: resolved.detected_turn,
+                    skew_degrees: resolved
+                        .detected_skew_degrees
+                        .map(|skew| prior_clean_skew + skew),
+                },
+            });
+        }
+    }
+
+    let active_raster = resolved.active_raster;
+    let active_dpi = resolved.active_dpi;
+    let mut pages = resolved.reading.pages;
     let mut edits = Edits::new();
 
     if plan.passes.len() == 1 {
-        pages = pass_pages.remove(0);
         let pass = &plan.passes[0];
         if recognition::can_read_early_print(&request.languages)
             && early::signature(pages.iter().flat_map(Page::words).map(|w| w.text.as_str()))
@@ -451,7 +660,7 @@ pub(crate) fn recognize_page_cpu(
                     EarlyPrintResume {
                         active_raster,
                         pages,
-                        dpi,
+                        dpi: active_dpi,
                         page_diagnostics,
                         languages: pass.languages.clone(),
                         ordered_models: pass.models.clone(),
@@ -460,7 +669,7 @@ pub(crate) fn recognize_page_cpu(
             }
             match read_early_print(
                 &active_raster,
-                dpi,
+                active_dpi,
                 &pass.languages,
                 &pass.models,
                 &pages,
@@ -485,22 +694,30 @@ pub(crate) fn recognize_page_cpu(
                 }
             }
         }
-    } else {
-        let readings: Vec<Reading> = plan
-            .passes
-            .iter()
-            .zip(pass_pages)
-            .map(|(pass, pages)| Reading {
-                script: pass.script,
-                languages: pass.languages.clone(),
-                pages,
-                lexicon: models.pass_lexicon(&pass.models),
-            })
-            .collect();
-        pages = fusion::fuse(&readings);
-        if let Some((alternate, region)) = syriac_reread {
-            if let Some(first_page) = pages.first_mut() {
-                syriac::apply(first_page, &alternate, region);
+    } else if let Some(syriac_page) = resolved.reading.syriac_page {
+        if syriac::needs_reread(&syriac_page) {
+            if models.is_cancelled() {
+                return Err("the job was cancelled".into());
+            }
+            if let Some(syriac_pass) = plan.passes.iter().find(|p| p.script == Script::Syriac) {
+                if let Ok(recognizer) = models.recognizer_for(
+                    &syriac_pass.languages,
+                    &syriac_pass.models,
+                    active_dpi,
+                    &config.policy_options,
+                    config.quality,
+                    false,
+                ) {
+                    if let Some((alternate, region)) =
+                        run_syriac_reread(&syriac_page, &active_raster, &recognizer, page_threads)
+                    {
+                        if let Some(first_page) = pages.first_mut() {
+                            syriac::apply(first_page, &alternate, region);
+                        }
+                    } else if models.is_cancelled() {
+                        return Err("the job was cancelled".into());
+                    }
+                }
             }
         }
     }
@@ -509,7 +726,7 @@ pub(crate) fn recognize_page_cpu(
         request,
         &active_raster,
         &plan,
-        dpi,
+        active_dpi,
         pages,
         edits,
         page_diagnostics,
@@ -1085,4 +1302,213 @@ fn extract_checkpoint_words(pages: &[Page], edits: &Edits) -> Vec<OcrCheckpointW
         }
     }
     out
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::*;
+
+    fn test_raster() -> OcrRaster {
+        OcrRaster::from_rgb(64, 48, vec![255u8; 64 * 48 * 3])
+    }
+
+    fn reading_with_text(text: &str, conf: f64) -> PassesReading {
+        let words = text
+            .split_whitespace()
+            .map(|w| evb_ocr_policy::Word {
+                text: w.into(),
+                confidence: conf,
+                ..Default::default()
+            })
+            .collect();
+        PassesReading {
+            pages: vec![Page {
+                blocks: vec![evb_ocr_policy::Block {
+                    paragraphs: vec![evb_ocr_policy::Paragraph {
+                        lines: vec![evb_ocr_policy::Line {
+                            words,
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            syriac_page: None,
+        }
+    }
+
+    #[test]
+    fn resolve_page_geometry_never_exceeds_two_readings_even_on_failed_skew_and_upside_down() {
+        let mut calls = 0usize;
+        let cancelled = AtomicBool::new(false);
+        let resolved = resolve_page_geometry(
+            test_raster(),
+            None,
+            None,
+            300.0,
+            true,
+            true,
+            true,
+            &|| cancelled.load(Ordering::Relaxed),
+            &mut |_, _| DeskewResult {
+                angle_degrees: 6.0,
+                confidence: 5.0,
+                accepted: true,
+            },
+            &mut |_, _| {
+                calls += 1;
+                // Looks upside down (low-conf letters) on both Reading 1 and Reading 2.
+                Ok(reading_with_text("gnidaer latnoziroh deppilf", 20.0))
+            },
+        )
+        .unwrap();
+        assert_eq!(calls, 2, "must never run a third reading of the same page");
+        assert_eq!(resolved.detected_turn, None);
+        assert_eq!(resolved.detected_skew_degrees, None);
+    }
+
+    #[test]
+    fn resolve_page_geometry_preserves_turn_on_turned_and_tilted_page_in_two_reads() {
+        let raw = test_raster();
+        let turned = raw.turned(90).unwrap();
+        let mut calls = 0usize;
+        let resolved = resolve_page_geometry(
+            raw,
+            Some(90),
+            Some(turned),
+            300.0,
+            true,
+            true,
+            true,
+            &|| false,
+            &mut |_, _| DeskewResult {
+                angle_degrees: 10.0,
+                confidence: 6.0,
+                accepted: true,
+            },
+            &mut |_, _| {
+                calls += 1;
+                if calls == 1 {
+                    Ok(reading_with_text("", 0.0))
+                } else {
+                    Ok(reading_with_text(
+                        "the quiet archive records measurements",
+                        95.0,
+                    ))
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(calls, 2);
+        assert_eq!(resolved.detected_turn, Some(90));
+        assert_eq!(resolved.detected_skew_degrees, Some(10.0));
+        let inv = resolved
+            .active_raster
+            .preprocess_inverse
+            .expect("composed turn+tilt inverse");
+        let total = inv[1].atan2(inv[0]).to_degrees();
+        assert!((total - 100.0).abs() < 1e-6, "got {total}");
+    }
+
+    #[test]
+    fn resolve_page_geometry_keeps_first_reading_on_second_error_unless_cancelled() {
+        let cancelled = AtomicBool::new(false);
+        let mut calls = 0usize;
+        let kept = resolve_page_geometry(
+            test_raster(),
+            None,
+            None,
+            300.0,
+            true,
+            true,
+            true,
+            &|| cancelled.load(Ordering::Relaxed),
+            &mut |_, _| DeskewResult {
+                angle_degrees: 7.0,
+                confidence: 5.0,
+                accepted: true,
+            },
+            &mut |_, _| {
+                calls += 1;
+                if calls == 1 {
+                    Ok(reading_with_text("partial text", 40.0))
+                } else {
+                    Err("transient inference error".into())
+                }
+            },
+        )
+        .expect("non-cancel error in Reading 2 must keep Reading 1");
+        assert_eq!(calls, 2);
+        assert_eq!(kept.detected_skew_degrees, None);
+        assert_eq!(kept.reading.pages[0].words().count(), 2);
+
+        // Now cancel during Reading 2 and verify cancellation propagates.
+        let cancelled = AtomicBool::new(false);
+        let mut calls = 0usize;
+        let err = resolve_page_geometry(
+            test_raster(),
+            None,
+            None,
+            300.0,
+            true,
+            true,
+            true,
+            &|| cancelled.load(Ordering::Relaxed),
+            &mut |_, _| DeskewResult {
+                angle_degrees: 7.0,
+                confidence: 5.0,
+                accepted: true,
+            },
+            &mut |_, _| {
+                calls += 1;
+                if calls == 1 {
+                    Ok(reading_with_text("partial text", 40.0))
+                } else {
+                    cancelled.store(true, Ordering::Relaxed);
+                    Err("the job was cancelled".into())
+                }
+            },
+        )
+        .err()
+        .expect("cancellation during Reading 2 must fail");
+        assert_eq!(err, "the job was cancelled");
+    }
+
+    #[test]
+    fn resolve_page_geometry_falls_back_to_180_when_straight_upside_down() {
+        let mut calls = 0usize;
+        let resolved = resolve_page_geometry(
+            test_raster(),
+            None,
+            None,
+            300.0,
+            true,
+            true,
+            true,
+            &|| false,
+            &mut |_, _| DeskewResult::default(),
+            &mut |_, _| {
+                calls += 1;
+                if calls == 1 {
+                    Ok(reading_with_text("gnidaer latnoziroh deppilf", 20.0))
+                } else {
+                    Ok(reading_with_text("horizontal reading recovered", 95.0))
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(calls, 2);
+        assert_eq!(resolved.detected_turn, Some(180));
+        assert_eq!(resolved.detected_skew_degrees, None);
+    }
+
+    #[test]
+    fn remaining_inherited_skew_avoids_double_rotation_after_clean_deskew() {
+        assert_eq!(remaining_inherited_skew(Some(7.0), 6.9), None);
+        assert_eq!(remaining_inherited_skew(Some(7.0), 0.0), Some(7.0));
+        let rem = remaining_inherited_skew(Some(9.0), 5.0).unwrap();
+        assert!((rem - 4.0).abs() < 1e-9);
+    }
 }

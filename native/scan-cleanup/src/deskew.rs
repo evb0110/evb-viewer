@@ -1,13 +1,14 @@
-use crate::engine::prepare::build_analysis_image_cow;
+use crate::engine::prepare::{analysis_target_bounds_for_size, build_analysis_image_cow};
 use scan_primitives::parallel::{self, prelude::*};
 use scan_primitives::{
     morphology::{open, reconstruct_binary},
-    threshold::{otsu_from_histogram, otsu_threshold, threshold_global},
+    threshold::{otsu_from_histogram, threshold_global},
     BinaryImage, GrayImage,
 };
 
 const LOW_SCORE_FLOOR: f64 = 1_000.0;
 const ACCEPTANCE_CONFIDENCE: f64 = 2.0;
+const MAX_SKEW_DEGREES: i32 = 45;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DeskewResult {
@@ -17,28 +18,170 @@ pub struct DeskewResult {
 }
 
 pub fn detect_skew(source: &GrayImage, dpi: f64) -> DeskewResult {
-    detect_skew_excluding(source, dpi, None)
+    detect_skew_excluding_in_range(source, dpi, None, 7)
 }
 
-/// Otsu threshold computed strictly over unmasked pixels (`!excluded`).
-/// Returns `0` (forcing abstention) when the unmasked region has fewer than 64
-/// pixels or lacks ink-level contrast (`p95 - dark_level < 32`), so empty or
-/// lightly streaked paper margins around a masked photograph are never split
-/// into hallucinated ink.
-fn deskew_threshold_excluding(working: &GrayImage, excluded: &BinaryImage) -> u8 {
-    let mut histogram = [0u64; 256];
-    let mut total = 0u64;
-    for y in 0..working.height() {
-        let row = working.row(y);
-        for (x, &v) in row.iter().enumerate() {
-            if !excluded.get(x, y) {
-                histogram[usize::from(v)] += 1;
-                total += 1;
-            }
-        }
+pub fn detect_skew_in_range(source: &GrayImage, dpi: f64, max_degrees: i32) -> DeskewResult {
+    detect_skew_excluding_in_range(source, dpi, None, max_degrees)
+}
+
+fn analysis_dimensions(width: usize, height: usize, dpi: f64) -> (usize, usize) {
+    let (max_width, max_height) = analysis_target_bounds_for_size(width, height, dpi, 150.0);
+    if width <= max_width && height <= max_height {
+        return (width, height);
     }
+    let scale =
+        (width as f64 / max_width.max(1) as f64).max(height as f64 / max_height.max(1) as f64);
+    let out_w = ((width as f64 / scale).round() as usize).clamp(1, width.max(1));
+    let out_h = ((height as f64 / scale).round() as usize).clamp(1, height.max(1));
+    (out_w, out_h)
+}
+
+fn build_analysis_from_gray_slice(
+    width: usize,
+    height: usize,
+    gray: &[u8],
+    dpi: f64,
+) -> Option<GrayImage> {
+    if width == 0 || height == 0 || width.checked_mul(height) != Some(gray.len()) {
+        return None;
+    }
+    let (out_w, out_h) = analysis_dimensions(width, height, dpi);
+    if out_w == width && out_h == height {
+        return GrayImage::from_vec(width, height, width, gray.to_vec());
+    }
+    let x_ranges: Vec<(usize, usize)> = (0..out_w)
+        .map(|ox| {
+            let x0 = ((ox as u64 * width as u64) / out_w as u64) as usize;
+            let x1 = (((ox as u64 + 1) * width as u64) / out_w as u64)
+                .clamp(x0 as u64 + 1, width as u64) as usize;
+            (x0, x1)
+        })
+        .collect();
+    let mut out = GrayImage::new(out_w, out_h, 0);
+    out.data_mut()
+        .par_chunks_mut(out_w)
+        .enumerate()
+        .for_each(|(oy, out_row)| {
+            let y0 = ((oy as u64 * height as u64) / out_h as u64) as usize;
+            let y1 = (((oy as u64 + 1) * height as u64) / out_h as u64)
+                .clamp(y0 as u64 + 1, height as u64) as usize;
+            let rows = (y1 - y0) as u64;
+            for (ox, target) in out_row.iter_mut().enumerate() {
+                let (x0, x1) = x_ranges[ox];
+                let count = rows * (x1 - x0) as u64;
+                let mut sum = 0u64;
+                for y in y0..y1 {
+                    let row = &gray[y * width + x0..y * width + x1];
+                    for &v in row {
+                        sum += u64::from(v);
+                    }
+                }
+                *target = ((sum + count / 2) / count) as u8;
+            }
+        });
+    Some(out)
+}
+
+#[inline]
+fn rgb_luma(r: u8, g: u8, b: u8) -> u8 {
+    ((77 * u32::from(r) + 150 * u32::from(g) + 29 * u32::from(b) + 128) >> 8) as u8
+}
+
+fn build_analysis_from_rgb_slice(
+    width: usize,
+    height: usize,
+    rgb: &[u8],
+    dpi: f64,
+) -> Option<GrayImage> {
+    if width == 0
+        || height == 0
+        || width.checked_mul(height).and_then(|n| n.checked_mul(3)) != Some(rgb.len())
+    {
+        return None;
+    }
+    let (out_w, out_h) = analysis_dimensions(width, height, dpi);
+    let mut out = GrayImage::new(out_w, out_h, 0);
+    if out_w == width && out_h == height {
+        out.data_mut()
+            .par_chunks_mut(out_w)
+            .enumerate()
+            .for_each(|(y, out_row)| {
+                let src_row = &rgb[y * width * 3..(y + 1) * width * 3];
+                for (target, px) in out_row.iter_mut().zip(src_row.chunks_exact(3)) {
+                    *target = rgb_luma(px[0], px[1], px[2]);
+                }
+            });
+        return Some(out);
+    }
+    let x_ranges: Vec<(usize, usize)> = (0..out_w)
+        .map(|ox| {
+            let x0 = ((ox as u64 * width as u64) / out_w as u64) as usize;
+            let x1 = (((ox as u64 + 1) * width as u64) / out_w as u64)
+                .clamp(x0 as u64 + 1, width as u64) as usize;
+            (x0, x1)
+        })
+        .collect();
+    let stride = width * 3;
+    out.data_mut()
+        .par_chunks_mut(out_w)
+        .enumerate()
+        .for_each(|(oy, out_row)| {
+            let y0 = ((oy as u64 * height as u64) / out_h as u64) as usize;
+            let y1 = (((oy as u64 + 1) * height as u64) / out_h as u64)
+                .clamp(y0 as u64 + 1, height as u64) as usize;
+            let rows = (y1 - y0) as u64;
+            for (ox, target) in out_row.iter_mut().enumerate() {
+                let (x0, x1) = x_ranges[ox];
+                let count = rows * (x1 - x0) as u64;
+                let mut sum = 0u64;
+                for y in y0..y1 {
+                    let row = &rgb[y * stride + x0 * 3..y * stride + x1 * 3];
+                    for px in row.chunks_exact(3) {
+                        sum += u64::from(rgb_luma(px[0], px[1], px[2]));
+                    }
+                }
+                *target = ((sum + count / 2) / count) as u8;
+            }
+        });
+    Some(out)
+}
+
+pub fn detect_skew_gray_slice(
+    width: usize,
+    height: usize,
+    gray: &[u8],
+    dpi: f64,
+    max_degrees: i32,
+) -> DeskewResult {
+    if !(1..=MAX_SKEW_DEGREES).contains(&max_degrees) {
+        return DeskewResult::default();
+    }
+    let Some(working) = build_analysis_from_gray_slice(width, height, gray, dpi) else {
+        return DeskewResult::default();
+    };
+    detect_skew_working(&working, None, max_degrees)
+}
+
+pub fn detect_skew_rgb_slice(
+    width: usize,
+    height: usize,
+    rgb: &[u8],
+    dpi: f64,
+    max_degrees: i32,
+) -> DeskewResult {
+    if !(1..=MAX_SKEW_DEGREES).contains(&max_degrees) {
+        return DeskewResult::default();
+    }
+    let Some(working) = build_analysis_from_rgb_slice(width, height, rgb, dpi) else {
+        return DeskewResult::default();
+    };
+    detect_skew_working(&working, None, max_degrees)
+}
+
+fn threshold_from_histogram(histogram: &[u64; 256], total: u64, cap_margin: bool) -> Option<u8> {
     if total < 64 {
-        return 0;
+        return None;
     }
     let percentile = |target: u64| -> u8 {
         let mut seen = 0u64;
@@ -56,9 +199,46 @@ fn deskew_threshold_excluding(working: &GrayImage, excluded: &BinaryImage) -> u8
     let dark_level = percentile(32);
     let p95 = percentile((total * 19).div_ceil(20));
     if p95.saturating_sub(dark_level) < 32 {
-        return 0;
+        return None;
     }
-    otsu_from_histogram(&histogram).min(p95.saturating_sub(18))
+    let otsu = otsu_from_histogram(histogram);
+    Some(if cap_margin {
+        otsu.min(p95.saturating_sub(18))
+    } else {
+        otsu
+    })
+}
+
+/// Otsu threshold computed strictly over unmasked pixels (`!excluded`).
+/// Returns `None` (forcing abstention) when the unmasked region has fewer than 64
+/// pixels or lacks ink-level contrast (`p95 - dark_level < 32`), so empty or
+/// lightly streaked paper margins around a masked photograph are never split
+/// into hallucinated ink.
+fn deskew_threshold_excluding(working: &GrayImage, excluded: &BinaryImage) -> Option<u8> {
+    let mut histogram = [0u64; 256];
+    let mut total = 0u64;
+    for y in 0..working.height() {
+        let row = working.row(y);
+        for (x, &v) in row.iter().enumerate() {
+            if !excluded.get(x, y) {
+                histogram[usize::from(v)] += 1;
+                total += 1;
+            }
+        }
+    }
+    threshold_from_histogram(&histogram, total, true)
+}
+
+fn deskew_threshold_unmasked(working: &GrayImage) -> Option<u8> {
+    let mut histogram = [0u64; 256];
+    let mut total = 0u64;
+    for y in 0..working.height() {
+        for &v in working.row(y) {
+            histogram[usize::from(v)] += 1;
+            total += 1;
+        }
+    }
+    threshold_from_histogram(&histogram, total, false)
 }
 
 /// Detects page skew while ignoring pixels inside `exclude` (such as detected
@@ -69,7 +249,30 @@ pub(crate) fn detect_skew_excluding(
     dpi: f64,
     exclude: Option<&BinaryImage>,
 ) -> DeskewResult {
+    detect_skew_excluding_in_range(source, dpi, exclude, 7)
+}
+
+fn detect_skew_excluding_in_range(
+    source: &GrayImage,
+    dpi: f64,
+    exclude: Option<&BinaryImage>,
+    max_degrees: i32,
+) -> DeskewResult {
+    if !(1..=MAX_SKEW_DEGREES).contains(&max_degrees) {
+        return DeskewResult::default();
+    }
     let working = build_analysis_image_cow(source, dpi, 150.0);
+    detect_skew_working(&working, exclude, max_degrees)
+}
+
+fn detect_skew_working(
+    working: &GrayImage,
+    exclude: Option<&BinaryImage>,
+    max_degrees: i32,
+) -> DeskewResult {
+    if !(1..=MAX_SKEW_DEGREES).contains(&max_degrees) {
+        return DeskewResult::default();
+    }
     let excluded = exclude.map(|mask| {
         if mask.width() == working.width() && mask.height() == working.height() {
             scan_primitives::morphology::dilate(mask, 2, 2)
@@ -84,11 +287,13 @@ pub(crate) fn detect_skew_excluding(
             scan_primitives::morphology::dilate(&scaled, 2, 2)
         }
     });
-    let threshold = excluded.as_ref().map_or_else(
-        || otsu_threshold(&working),
-        |mask| deskew_threshold_excluding(&working, mask),
-    );
-    let mut binary = threshold_global(&working, threshold);
+    let Some(threshold) = excluded.as_ref().map_or_else(
+        || deskew_threshold_unmasked(working),
+        |mask| deskew_threshold_excluding(working, mask),
+    ) else {
+        return DeskewResult::default();
+    };
+    let mut binary = threshold_global(working, threshold);
     if let Some(excluded) = excluded {
         let excluded_area = excluded.count_black();
         let total_area = binary.width().saturating_mul(binary.height()).max(1);
@@ -100,19 +305,35 @@ pub(crate) fn detect_skew_excluding(
             return DeskewResult::default();
         }
     }
+    if binary.count_black() < 32 {
+        return DeskewResult::default();
+    }
     let shadow_seed = open(&binary, 75, 5);
     let without_shadows = binary.subtract(&reconstruct_binary(&shadow_seed, &binary));
-    score_skew(&without_shadows)
+    score_skew_in_range(&without_shadows, max_degrees)
 }
 
 pub fn score_skew(binary: &BinaryImage) -> DeskewResult {
+    score_skew_in_range(binary, 7)
+}
+
+pub fn score_skew_in_range(binary: &BinaryImage, max_degrees: i32) -> DeskewResult {
+    if !(1..=MAX_SKEW_DEGREES).contains(&max_degrees) {
+        return DeskewResult::default();
+    }
     let runs = ColumnRuns::from_binary(binary);
     if runs.total_black < 32 {
         return DeskewResult::default();
     }
-    let coarse: Vec<(f64, f64)> = (-7..=7)
+    let limit = f64::from(max_degrees);
+    let coarse: Vec<(f64, f64)> = (-max_degrees..=max_degrees)
         .into_par_iter()
-        .map(|angle| (f64::from(angle), runs.projection_score(f64::from(angle))))
+        .map(|angle| {
+            (
+                f64::from(angle),
+                runs.projection_score(f64::from(angle), max_degrees),
+            )
+        })
         .collect();
     let average = coarse.iter().map(|entry| entry.1).sum::<f64>() / coarse.len() as f64;
     let &(mut best_angle, mut best_score) = coarse
@@ -124,9 +345,9 @@ pub fn score_skew(binary: &BinaryImage) -> DeskewResult {
         let minus = best_angle - step;
         let plus = best_angle + step;
         let score_candidate = |candidate: f64| {
-            (-7.0..=7.0)
+            (-limit..=limit)
                 .contains(&candidate)
-                .then(|| runs.projection_score(candidate))
+                .then(|| runs.projection_score(candidate, max_degrees))
         };
         let (minus_score, plus_score) =
             parallel::join(|| score_candidate(minus), || score_candidate(plus));
@@ -270,17 +491,18 @@ impl ColumnRuns {
         }
     }
 
-    fn projection_score(&self, correction_degrees: f64) -> f64 {
+    fn projection_score(&self, correction_degrees: f64, max_degrees: i32) -> f64 {
         let tangent = correction_degrees.to_radians().tan();
+        let max_tan = f64::from(max_degrees).to_radians().tan();
         let center_x = self.width as f64 * 0.5;
-        let padding = (self.width as f64 * 7.0f64.to_radians().tan()).ceil() as isize + 2;
+        let padding = (self.width as f64 * max_tan).ceil() as isize + 2;
         let profile_len = self.height + (padding * 2) as usize;
         let profile_len_i = profile_len as isize;
         let mut diff = vec![0i32; profile_len + 1];
         // Adding an integer `y < height` to `dx` cannot perturb the rounding
         // direction (even across zero) whenever `dx`'s fractional part stays
         // further from 0.5 than the maximum ULP at `height + |dx|`.
-        let max_magnitude = (self.height as f64 + self.width as f64 * 0.15).max(1.0);
+        let max_magnitude = (self.height as f64 + self.width as f64 * (max_tan + 0.03)).max(1.0);
         let half_guard = (max_magnitude * f64::EPSILON * 4.0).max(1e-9);
         for x in 0..self.width {
             let start = self.col_offsets[x];
@@ -328,7 +550,7 @@ impl ColumnRuns {
 
 #[cfg(test)]
 fn projection_score(binary: &BinaryImage, correction_degrees: f64) -> f64 {
-    ColumnRuns::from_binary(binary).projection_score(correction_degrees)
+    ColumnRuns::from_binary(binary).projection_score(correction_degrees, 7)
 }
 
 #[cfg(test)]
@@ -436,6 +658,18 @@ mod tests {
         assert!(result.accepted, "confidence={}", result.confidence);
         assert!(
             (result.angle_degrees - 3.25).abs() <= 0.15,
+            "angle={}",
+            result.angle_degrees
+        );
+    }
+
+    #[test]
+    fn recovers_twelve_degree_rotation_in_extended_range() {
+        let page = rotate(&text_page(260, 260), 12.0);
+        let result = score_skew_in_range(&page, 15);
+        assert!(result.accepted, "confidence={}", result.confidence);
+        assert!(
+            (result.angle_degrees - 12.0).abs() <= 0.25,
             "angle={}",
             result.angle_degrees
         );
@@ -578,7 +812,7 @@ mod tests {
             7.0,
         ];
         for angle in angles {
-            let fast = runs.projection_score(angle);
+            let fast = runs.projection_score(angle, 7);
             let reference = projection_score_points(page.width(), page.height(), &points, angle);
             assert_eq!(
                 fast.to_bits(),
@@ -586,5 +820,63 @@ mod tests {
                 "projection score diverged at angle {angle}: fast={fast} vs ref={reference}"
             );
         }
+    }
+
+    #[test]
+    fn score_skew_in_range_rejects_extreme_max_degrees() {
+        let page = rotate(&text_page(220, 220), 4.0);
+        for invalid in [0, -5, 46, 90, 180] {
+            let result = score_skew_in_range(&page, invalid);
+            assert!(!result.accepted, "max_degrees={invalid}");
+            assert_eq!(result.angle_degrees, 0.0);
+        }
+    }
+
+    #[test]
+    fn detect_skew_gray_slice_abstains_on_low_contrast_noisy_blank_page() {
+        let tilted_streaks = rotate(&text_page(220, 220), 4.0);
+        let mut gray = vec![235u8; 220 * 220];
+        for y in 0..220 {
+            for x in 0..220 {
+                if tilted_streaks.get(x, y) {
+                    gray[y * 220 + x] = 226;
+                }
+            }
+        }
+        let result = detect_skew_gray_slice(220, 220, &gray, 150.0, 15);
+        assert!(
+            !result.accepted,
+            "shallow low-contrast streaks must abstain, got {result:?}"
+        );
+    }
+
+    #[test]
+    fn detect_skew_rgb_slice_recovers_tilted_600_dpi_downscaled_scan() {
+        // Replicate a 260x260 tilted 150-DPI page 4x in each axis (1040x1040 @ 600 DPI)
+        // to prove streaming box-downscale matches 150-DPI accuracy without a full-res copy.
+        let base = rotate(&text_page(260, 260), -8.5);
+        let scale = 4usize;
+        let (w, h) = (base.width() * scale, base.height() * scale);
+        let mut rgb = vec![240u8; w * h * 3];
+        for y in 0..base.height() {
+            for x in 0..base.width() {
+                if base.get(x, y) {
+                    for dy in 0..scale {
+                        for dx in 0..scale {
+                            let idx = ((y * scale + dy) * w + (x * scale + dx)) * 3;
+                            rgb[idx] = 20;
+                            rgb[idx + 1] = 25;
+                            rgb[idx + 2] = 35;
+                        }
+                    }
+                }
+            }
+        }
+        let result = detect_skew_rgb_slice(w, h, &rgb, 600.0, 15);
+        assert!(result.accepted, "expected accepted skew, got {result:?}");
+        assert!(
+            (result.angle_degrees - (-8.5)).abs() <= 0.35,
+            "expected ~-8.5 deg, got {result:?}"
+        );
     }
 }

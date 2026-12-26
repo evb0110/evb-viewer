@@ -7,6 +7,10 @@ use evb_native_support::job::Host;
 use evb_ocr_policy::layer::{Layer, LayerBlock, LayerLine, LayerWord};
 use evb_ocr_policy::Direction;
 use evb_pdf_page_ops::ocr_job::OcrPdfSession;
+use evb_pdf_reader::{
+    pdf_source::viewer::{ReaderQuery, ViewerSourceSession},
+    viewer_text::{TextBox, TextOptions},
+};
 use sha2::{Digest, Sha256};
 use std::{
     cell::{Cell, RefCell},
@@ -573,6 +577,12 @@ fn ocr_checkpoint_of_another_reader_is_not_reused() {
         saved["recognizer"] = 8.into();
     };
     assert_eq!(run_with(pre_arabic_row_fix), OcrOutcome::Failed);
+    // Saved checkpoints from revision 9 (already shipped on main before tilted
+    // page deskew) must never be reused by this reader.
+    let pre_tilted_pages = |saved: &mut serde_json::Value| {
+        saved["recognizer"] = 9.into();
+    };
+    assert_eq!(run_with(pre_tilted_pages), OcrOutcome::Failed);
     let first = |saved: &mut serde_json::Value| {
         saved.as_object_mut().unwrap().remove("recognizer");
     };
@@ -1250,6 +1260,18 @@ fn letters_without_unicode(content: &[u8]) -> Vec<u8> {
     )
 }
 
+/// All printable ASCII characters of `/F2` have no known meaning (including
+/// uppercase letters, digits, and punctuation so tables are not treated as
+/// partly readable existing text).
+fn ascii_without_unicode(content: &[u8]) -> Vec<u8> {
+    let map = to_unicode("1 beginbfrange <21> <7E> <D800> endbfrange");
+    page_with_two_fonts(
+        content,
+        "/Encoding /WinAnsiEncoding /ToUnicode 7 0 R",
+        &[map],
+    )
+}
+
 fn incomplete_text_options(policy: OcrSupersessionPolicy, select_only: bool) -> OcrOptions {
     OcrOptions {
         pages: OcrPageSelection::All {
@@ -1275,6 +1297,76 @@ const PARTLY_READABLE: &[u8] = b"BT /F1 24 Tf 72 700 Td (Readable harvest notes)
     /F2 24 Tf 0 -60 Td (forgotten mountain village) Tj ET";
 
 #[test]
+fn ocr_reads_tilted_print_and_maps_word_boxes_back() {
+    let Some(eng) = read_model("eng") else {
+        eprintln!("skipping: resources/tesseract/tessdata/eng.traineddata missing");
+        return;
+    };
+    let lines = [
+        "the quiet archive records each measurement",
+        "a reader can follow the numbered route",
+        "clear pages keep every line in order",
+        "tilted scans need accurate word boxes",
+    ];
+    // Rotate clockwise by 7 degrees in PDF space (y up => -7 degrees rotation).
+    let (s, c) = (-7.0_f64).to_radians().sin_cos();
+    let mut content = format!("BT /F2 16 Tf {c:.6} {s:.6} {:.6} {c:.6} 72 520 Tm ", -s);
+    for (idx, line) in lines.iter().enumerate() {
+        if idx > 0 {
+            content.push_str("0 -28 Td ");
+        }
+        content.push_str(&format!("({line}) Tj "));
+    }
+    content.push_str("ET");
+    let pdf = letters_without_unicode(content.as_bytes());
+    let host = MemoryHost::new(vec![pdf, eng], 1);
+    let options = incomplete_text_options(OcrSupersessionPolicy::ReplaceAll, false);
+    let report = run(&host, &options).unwrap();
+    assert_eq!(report.outcome, OcrOutcome::Written, "{report:?}");
+
+    let written = MemoryHost::new(vec![host.output().unwrap()], 1);
+    let mut session = OcrPdfSession::open(&written).unwrap();
+    let pages = session.probe_page_texts(&[1]).unwrap();
+    let words = pages[&1].text.split_whitespace().collect::<Vec<_>>();
+    assert_eq!(words.join(" "), lines.join(" "));
+
+    // Verify the checkpoint carries the ~7-degree inverse rotation and that
+    // mapped word boxes descend along the 7-degree slope on the original page.
+    let ckpt: OcrCheckpoint =
+        serde_json::from_slice(&host.scratch_bytes("page-1.json").unwrap()).unwrap();
+    let layer = ckpt
+        .layer
+        .as_ref()
+        .expect("tilted page should emit a layer");
+    let inv = layer
+        .preprocess_inverse
+        .expect("tilted page should record preprocessInverse");
+    let angle = inv[1].atan2(inv[0]).to_degrees();
+    assert!(
+        (angle - 7.0).abs() <= 0.6,
+        "expected ~7 deg inverse transform, got {angle:.2} deg"
+    );
+    let first_line = &layer.blocks[0].lines[0];
+    let first_word = first_line.words.first().unwrap().bbox;
+    let last_word = first_line.words.last().unwrap().bbox;
+    let map_center = |b: [f64; 4]| {
+        let cx = (b[0] + b[2]) * 0.5;
+        let cy = (b[1] + b[3]) * 0.5;
+        (
+            inv[0] * cx + inv[2] * cy + inv[4],
+            inv[1] * cx + inv[3] * cy + inv[5],
+        )
+    };
+    let (x0, y0) = map_center(first_word);
+    let (x1, y1) = map_center(last_word);
+    let mapped_angle = (y1 - y0).atan2(x1 - x0).to_degrees();
+    assert!(
+        (mapped_angle - 7.0).abs() <= 1.0,
+        "expected mapped line slope ~7 deg, got {mapped_angle:.2} deg"
+    );
+}
+
+#[test]
 fn ocr_reads_upside_down_print_outside_the_orientation_crops() {
     let Some(eng) = read_model("eng") else {
         eprintln!("skipping: resources/tesseract/tessdata/eng.traineddata missing");
@@ -1296,6 +1388,453 @@ fn ocr_reads_upside_down_print_outside_the_orientation_crops() {
     let pages = session.probe_page_texts(&[1]).unwrap();
     let words = pages[&1].text.split_whitespace().collect::<Vec<_>>();
     assert_eq!(words.join(" "), format!("{first} {second}"));
+}
+
+#[test]
+fn ocr_reads_turned_and_tilted_page_and_preserves_quarter_turn() {
+    let Some(eng) = read_model("eng") else {
+        eprintln!("skipping: resources/tesseract/tessdata/eng.traineddata missing");
+        return;
+    };
+    let lines = [
+        "the quiet archive records each measurement",
+        "a reader can follow the numbered route",
+        "clear pages keep every line in order",
+        "tilted scans need accurate word boxes",
+        "every rotated line stays readable now",
+        "accurate coordinates survive turn and tilt",
+    ];
+    // Turn 90 deg clockwise AND tilt an extra 10 deg clockwise (100 deg total clockwise,
+    // i.e. -100 deg in PDF y-up space).
+    let (s, c) = (-100.0_f64).to_radians().sin_cos();
+    let mut content = format!("BT /F2 16 Tf {c:.6} {s:.6} {:.6} {c:.6} 500 720 Tm ", -s);
+    for (idx, line) in lines.iter().enumerate() {
+        if idx > 0 {
+            content.push_str("0 -32 Td ");
+        }
+        content.push_str(&format!("({line}) Tj "));
+    }
+    content.push_str("ET");
+    let pdf = letters_without_unicode(content.as_bytes());
+    let host = MemoryHost::new(vec![pdf, eng], 1);
+    let options = incomplete_text_options(OcrSupersessionPolicy::ReplaceAll, false);
+    let report = run(&host, &options).unwrap();
+    assert_eq!(report.outcome, OcrOutcome::Written, "{report:?}");
+
+    let written = MemoryHost::new(vec![host.output().unwrap()], 1);
+    let mut session = OcrPdfSession::open(&written).unwrap();
+    let pages = session.probe_page_texts(&[1]).unwrap();
+    let words = pages[&1].text.split_whitespace().collect::<Vec<_>>();
+    assert_eq!(words.join(" "), lines.join(" "));
+
+    let ckpt: OcrCheckpoint =
+        serde_json::from_slice(&host.scratch_bytes("page-1.json").unwrap()).unwrap();
+    let inv = ckpt
+        .layer
+        .as_ref()
+        .and_then(|l| l.preprocess_inverse)
+        .expect("turned+tilted page must record preprocessInverse");
+    let total_angle = inv[1].atan2(inv[0]).to_degrees();
+    assert!(
+        (total_angle - 100.0).abs() <= 1.2,
+        "expected ~100 deg total inverse rotation, got {total_angle:.2} deg"
+    );
+}
+
+#[test]
+fn ocr_reads_tilted_non_primary_script_with_multiple_passes() {
+    let (Some(ara), Some(eng)) = (read_model("ara"), read_model("eng")) else {
+        eprintln!("skipping: resources/tesseract/tessdata/ara+eng missing");
+        return;
+    };
+    let lines = [
+        "the quiet archive records each measurement",
+        "a reader can follow the numbered route",
+        "clear pages keep every line in order",
+        "tilted scans need accurate word boxes",
+    ];
+    let (s, c) = (-9.0_f64).to_radians().sin_cos();
+    let mut content = format!("BT /F2 16 Tf {c:.6} {s:.6} {:.6} {c:.6} 72 560 Tm ", -s);
+    for (idx, line) in lines.iter().enumerate() {
+        if idx > 0 {
+            content.push_str("0 -30 Td ");
+        }
+        content.push_str(&format!("({line}) Tj "));
+    }
+    content.push_str("ET");
+    let pdf = letters_without_unicode(content.as_bytes());
+    // Pass 0 = ara (Arabic), Pass 1 = eng (Latin): tilted English is on the secondary pass.
+    let host = MemoryHost::new(vec![pdf, ara, eng], 1);
+    let options = OcrOptions {
+        pages: OcrPageSelection::All {
+            page_count: Some(1),
+            languages: vec!["ara".into(), "eng".into()],
+        },
+        models: vec!["ara".into(), "eng".into()],
+        render_dpi: None,
+        quality_profile: None,
+        preprocessing_mode: None,
+        page_segmentation_mode: None,
+        supersession_policy: Some(OcrSupersessionPolicy::ReplaceAll),
+        replace_all_acknowledged: Some(true),
+        select_only: None,
+    };
+    let report = run(&host, &options).unwrap();
+    assert_eq!(report.outcome, OcrOutcome::Written, "{report:?}");
+
+    let written = MemoryHost::new(vec![host.output().unwrap()], 1);
+    let mut session = OcrPdfSession::open(&written).unwrap();
+    let pages = session.probe_page_texts(&[1]).unwrap();
+    let words = pages[&1].text.split_whitespace().collect::<Vec<_>>();
+    assert_eq!(words.join(" "), lines.join(" "));
+
+    let ckpt: OcrCheckpoint =
+        serde_json::from_slice(&host.scratch_bytes("page-1.json").unwrap()).unwrap();
+    let inv = ckpt
+        .layer
+        .as_ref()
+        .and_then(|l| l.preprocess_inverse)
+        .expect("multi-pass tilted page must record preprocessInverse");
+    let angle = inv[1].atan2(inv[0]).to_degrees();
+    assert!(
+        (angle - 9.0).abs() <= 1.0,
+        "expected ~9 deg inverse rotation, got {angle:.2} deg"
+    );
+
+    // Straight English page with ["ara", "eng"] must stay untouched (no preprocessInverse).
+    let mut straight_content = String::from("BT /F2 16 Tf 72 680 Td ");
+    for (idx, line) in lines.iter().enumerate() {
+        if idx > 0 {
+            straight_content.push_str("0 -30 Td ");
+        }
+        straight_content.push_str(&format!("({line}) Tj "));
+    }
+    straight_content.push_str("ET");
+    let straight_pdf = letters_without_unicode(straight_content.as_bytes());
+    let straight_host = MemoryHost::new(
+        vec![
+            straight_pdf,
+            read_model("ara").unwrap(),
+            read_model("eng").unwrap(),
+        ],
+        1,
+    );
+    let straight_report = run(&straight_host, &options).unwrap();
+    assert_eq!(
+        straight_report.outcome,
+        OcrOutcome::Written,
+        "{straight_report:?}"
+    );
+    let straight_ckpt: OcrCheckpoint =
+        serde_json::from_slice(&straight_host.scratch_bytes("page-1.json").unwrap()).unwrap();
+    assert_eq!(
+        straight_ckpt
+            .layer
+            .as_ref()
+            .and_then(|l| l.preprocess_inverse),
+        None,
+        "straight secondary-script page must not be deskewed"
+    );
+}
+
+#[derive(serde::Deserialize)]
+struct PdfTextEnvelope {
+    content: Option<PdfTextContent>,
+}
+
+#[derive(serde::Deserialize)]
+struct PdfTextContent {
+    items: Vec<serde_json::Value>,
+}
+
+#[derive(serde::Deserialize)]
+struct PdfTextItem {
+    str: String,
+    #[serde(default)]
+    transform: Option<[f64; 6]>,
+}
+
+fn read_pdf_text_items(pdf: &[u8], page_number: u32) -> Vec<(String, [f64; 6])> {
+    let mut reader = ViewerSourceSession::persistent_decrypting(pdf, pdf.len() as u64).unwrap();
+    let bytes = reader
+        .execute_reader_query(
+            ReaderQuery::Text {
+                page_number,
+                options: TextOptions {
+                    text_box: TextBox::Media,
+                    include_annotation_text: false,
+                    apply_actual_text: true,
+                    disable_normalization: true,
+                    include_marked_content: false,
+                    omit_unmapped_text: true,
+                    count_unmapped_glyphs: false,
+                    include_char_metrics: false,
+                },
+            },
+            Some(""),
+        )
+        .unwrap();
+    let env: PdfTextEnvelope = serde_json::from_slice(&bytes).unwrap();
+    let mut out = Vec::new();
+    for entry in env.content.map(|c| c.items).unwrap_or_default() {
+        if let Ok(item) = serde_json::from_value::<PdfTextItem>(entry) {
+            if let Some(transform) = item.transform {
+                let text = item.str.trim().to_owned();
+                if !text.is_empty() {
+                    out.push((text, transform));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn ocr_turn_tilt_and_upsample_align_checkpoint_and_pdf_boxes() {
+    let Some(eng) = read_model("eng") else {
+        eprintln!("skipping: resources/tesseract/tessdata/eng.traineddata missing");
+        return;
+    };
+    let lines = [
+        "the quiet archive records each measurement",
+        "a reader can follow the numbered route",
+        "clear pages keep every line in order",
+        "tilted scans need accurate word boxes",
+        "every rotated line stays readable now",
+        "accurate coordinates survive turn tilt",
+        "small print enlarges cleanly after turn",
+        "written boxes stay over printed ink",
+    ];
+    // Turn 90 deg clockwise + tilt 7 deg clockwise (97 deg total clockwise = -97 deg PDF y-up)
+    // using 12pt text rendered at 96 DPI (816x1056 px, can_upsample(96) == true, word height
+    // ~12-15 px <= 18 px) so `upsample_dpi` lifts the page to ~200 DPI (~1700x2200 px).
+    let angle_pdf = -97.0_f64;
+    let (s, c) = angle_pdf.to_radians().sin_cos();
+    let (origin_x, origin_y) = (500.0_f64, 680.0_f64);
+    let mut content = format!(
+        "BT /F2 12 Tf {c:.6} {s:.6} {:.6} {c:.6} {origin_x:.2} {origin_y:.2} Tm ",
+        -s
+    );
+    for (idx, line) in lines.iter().enumerate() {
+        if idx > 0 {
+            content.push_str("0 -28 Td ");
+        }
+        content.push_str(&format!("({line}) Tj "));
+    }
+    content.push_str("ET");
+    let pdf = ascii_without_unicode(content.as_bytes());
+    let host = MemoryHost::new(vec![pdf, eng], 1);
+    let mut options = incomplete_text_options(OcrSupersessionPolicy::ReplaceAll, false);
+    options.render_dpi = Some(96);
+    let report = run(&host, &options).unwrap();
+    assert_eq!(report.outcome, OcrOutcome::Written, "{report:?}");
+
+    let written_bytes = host.output().unwrap();
+    let written = MemoryHost::new(vec![written_bytes.clone()], 1);
+    let mut session = OcrPdfSession::open(&written).unwrap();
+    let pages = session.probe_page_texts(&[1]).unwrap();
+    let words = pages[&1].text.split_whitespace().collect::<Vec<_>>();
+    assert_eq!(words.join(" "), lines.join(" "));
+
+    // 1. Verify checkpoint recorded upsampled rendered size (> 1400x1800 px vs 816x1056 at 96 DPI),
+    //    ~97 deg composed inverse, and accurately mapped word coordinates in PDF space.
+    let ckpt: OcrCheckpoint =
+        serde_json::from_slice(&host.scratch_bytes("page-1.json").unwrap()).unwrap();
+    let layer = ckpt.layer.as_ref().expect("checkpoint layer");
+    let rendered_w = layer
+        .rendered_width_px
+        .expect("upsampled turn+tilt must set renderedWidthPx");
+    let rendered_h = layer
+        .rendered_height_px
+        .expect("upsampled turn+tilt must set renderedHeightPx");
+    assert!(
+        rendered_w > 1400.0 && rendered_h > 1800.0,
+        "expected upsample from 96 DPI (~816x1056) to ~200 DPI, got {rendered_w}x{rendered_h}"
+    );
+    let inv = layer
+        .preprocess_inverse
+        .expect("turn+tilt+upsample must record preprocessInverse");
+    let inv_angle = inv[1].atan2(inv[0]).to_degrees();
+    assert!(
+        (inv_angle - 97.0).abs() <= 1.5,
+        "expected ~97 deg checkpoint inverse angle, got {inv_angle:.2} deg"
+    );
+    let to_pdf_pt = |b: [f64; 4]| {
+        let cx = (b[0] + b[2]) * 0.5;
+        let cy = (b[1] + b[3]) * 0.5;
+        let rx = inv[0] * cx + inv[2] * cy + inv[4];
+        let ry = inv[1] * cx + inv[3] * cy + inv[5];
+        (rx * (612.0 / rendered_w), 792.0 - ry * (792.0 / rendered_h))
+    };
+    let ckpt_first_line = &layer.blocks[0].lines[0];
+    let (ck_x0, ck_y0) = to_pdf_pt(ckpt_first_line.words.first().unwrap().bbox);
+    let (ck_x1, ck_y1) = to_pdf_pt(ckpt_first_line.words.last().unwrap().bbox);
+    let ck_line_angle = (ck_y1 - ck_y0).atan2(ck_x1 - ck_x0).to_degrees();
+    assert!(
+        (ck_line_angle - angle_pdf).abs() <= 2.0,
+        "expected checkpoint line 0 angle ~{angle_pdf} deg, got {ck_line_angle:.2} deg"
+    );
+    // Line 0 starts at (origin_x, origin_y) = (500, 680) in PDF points.
+    assert!(
+        (ck_x0 - origin_x).abs() <= 18.0 && (ck_y0 - origin_y).abs() <= 22.0,
+        "checkpoint first word ({ck_x0:.1}, {ck_y0:.1}) drifted from ({origin_x}, {origin_y})"
+    );
+
+    // 2. Verify the written PDF's actual text-layer transforms match both angle and position!
+    let items = read_pdf_text_items(&written_bytes, 1);
+    let find_word = |needle: &str| {
+        items
+            .iter()
+            .find(|(text, _)| text.split_whitespace().any(|w| w == needle))
+            .map(|(_, tr)| *tr)
+            .unwrap_or_else(|| panic!("missing word '{needle}' in written PDF items"))
+    };
+    let first_tr = find_word("archive");
+    let first_angle = first_tr[1].atan2(first_tr[0]).to_degrees();
+    assert!(
+        (first_angle - angle_pdf).abs() <= 2.0,
+        "expected written PDF text angle ~{angle_pdf} deg, got {first_angle:.2} deg"
+    );
+    // Perpendicular distance from every word on line 0 to the ground-truth line 0 vector
+    // passing through (origin_x, origin_y) with unit direction (c, s):
+    for word in ["the", "quiet", "archive", "records", "each", "measurement"] {
+        let tr = find_word(word);
+        let dx = tr[4] - origin_x;
+        let dy = tr[5] - origin_y;
+        let perp = (-s * dx + c * dy).abs();
+        let along = c * dx + s * dy;
+        assert!(
+            perp <= 12.0 && (-15.0..=260.0).contains(&along),
+            "written PDF word '{word}' at ({:.1}, {:.1}) off line 0 (perp={perp:.1}, along={along:.1})",
+            tr[4],
+            tr[5]
+        );
+    }
+    // Line 7 starts at (origin_x + 7 * 28 * s, origin_y - 7 * 28 * c) in PDF points.
+    let line7_x = origin_x + 7.0 * 28.0 * s;
+    let line7_y = origin_y - 7.0 * 28.0 * c;
+    let written_tr = find_word("written");
+    let dx7 = written_tr[4] - line7_x;
+    let dy7 = written_tr[5] - line7_y;
+    assert!(
+        dx7.hypot(dy7) <= 22.0,
+        "written PDF line 7 word 'written' at ({:.1}, {:.1}) drifted from ({line7_x:.1}, {line7_y:.1})",
+        written_tr[4],
+        written_tr[5]
+    );
+}
+
+#[test]
+fn ocr_leaves_slanted_heading_and_opposing_spread_unrotated_and_reads_tilted_table() {
+    let Some(eng) = read_model("eng") else {
+        eprintln!("skipping: resources/tesseract/tessdata/eng.traineddata missing");
+        return;
+    };
+    let options = incomplete_text_options(OcrSupersessionPolicy::ReplaceAll, false);
+
+    // (A) Straight body + one slanted heading must not rotate the straight body.
+    let (sh, ch) = (10.0_f64).to_radians().sin_cos();
+    let heading_body = format!(
+        "BT /F2 18 Tf {ch:.6} {sh:.6} {:.6} {ch:.6} 120 700 Tm (Slanted Archive Heading) Tj \
+         /F2 16 Tf 1 0 0 1 72 600 Tm \
+         (the quiet archive records each measurement) Tj \
+         0 -28 Td (a reader can follow the numbered route) Tj \
+         0 -28 Td (clear pages keep every line in order) Tj \
+         0 -28 Td (straight body text stays untouched here) Tj ET",
+        -sh
+    );
+    let host_a = MemoryHost::new(
+        vec![
+            letters_without_unicode(heading_body.as_bytes()),
+            eng.clone(),
+        ],
+        1,
+    );
+    let report_a = run(&host_a, &options).unwrap();
+    assert_eq!(report_a.outcome, OcrOutcome::Written, "{report_a:?}");
+    let ckpt_a: OcrCheckpoint =
+        serde_json::from_slice(&host_a.scratch_bytes("page-1.json").unwrap()).unwrap();
+    assert_eq!(
+        ckpt_a.layer.as_ref().and_then(|l| l.preprocess_inverse),
+        None,
+        "a slanted heading over straight body text must not trigger whole-page deskew"
+    );
+    assert!(ckpt_a.text.contains("straight body text stays untouched"));
+
+    // (B) Opposing two-page spread (-4.5 deg left, +4.5 deg right) must not deskew onto one half.
+    let (sl, cl) = (-4.5_f64).to_radians().sin_cos();
+    let (sr, cr) = (4.5_f64).to_radians().sin_cos();
+    let spread = format!(
+        "BT /F2 14 Tf {cl:.6} {sl:.6} {:.6} {cl:.6} 40 620 Tm \
+         (left page keeps steady lines) Tj \
+         0 -26 Td (first column holds clear words) Tj \
+         0 -26 Td (every entry reads cleanly here) Tj \
+         0 -26 Td (notes remain in reading order) Tj \
+         {cr:.6} {sr:.6} {:.6} {cr:.6} 330 600 Tm \
+         (right page leans the other way) Tj \
+         0 -26 Td (second column holds clear words) Tj \
+         0 -26 Td (both halves stay intact today) Tj \
+         0 -26 Td (opposing spreads stay unrotated) Tj ET",
+        -sl, -sr
+    );
+    let host_b = MemoryHost::new(
+        vec![letters_without_unicode(spread.as_bytes()), eng.clone()],
+        1,
+    );
+    let report_b = run(&host_b, &options).unwrap();
+    assert_eq!(report_b.outcome, OcrOutcome::Written, "{report_b:?}");
+    let ckpt_b: OcrCheckpoint =
+        serde_json::from_slice(&host_b.scratch_bytes("page-1.json").unwrap()).unwrap();
+    assert_eq!(
+        ckpt_b.layer.as_ref().and_then(|l| l.preprocess_inverse),
+        None,
+        "opposing two-page spread must not trigger single-angle whole-page deskew"
+    );
+
+    // (C) Tilted mixed/numeric table (8 deg clockwise) must deskew and recover rows & figures.
+    let (st, ct) = (-8.0_f64).to_radians().sin_cos();
+    let table_rows = [
+        "Item      Qty    Price    Total",
+        "Book      12     14.50    174.00",
+        "Paper     25     18.20    455.00",
+        "Index     19     21.00    399.00",
+        "Stamp     30     11.40    342.00",
+    ];
+    let mut table_content = format!("BT /F2 16 Tf {ct:.6} {st:.6} {:.6} {ct:.6} 72 560 Tm ", -st);
+    for (idx, row) in table_rows.iter().enumerate() {
+        if idx > 0 {
+            table_content.push_str("0 -30 Td ");
+        }
+        table_content.push_str(&format!("({row}) Tj "));
+    }
+    table_content.push_str("ET");
+    let host_c = MemoryHost::new(
+        vec![ascii_without_unicode(table_content.as_bytes()), eng],
+        1,
+    );
+    let report_c = run(&host_c, &options).unwrap();
+    assert_eq!(report_c.outcome, OcrOutcome::Written, "{report_c:?}");
+    let ckpt_c: OcrCheckpoint =
+        serde_json::from_slice(&host_c.scratch_bytes("page-1.json").unwrap()).unwrap();
+    let inv_c = ckpt_c
+        .layer
+        .as_ref()
+        .and_then(|l| l.preprocess_inverse)
+        .expect("tilted table should record preprocessInverse");
+    let table_angle = inv_c[1].atan2(inv_c[0]).to_degrees();
+    assert!(
+        (table_angle - 8.0).abs() <= 1.2,
+        "expected ~8 deg inverse rotation on tilted table, got {table_angle:.2} deg"
+    );
+    for expected in [
+        "Book", "174.00", "Paper", "455.00", "Index", "399.00", "Stamp", "342.00",
+    ] {
+        assert!(
+            ckpt_c.text.contains(expected),
+            "tilted table missing '{expected}' in:\n{}",
+            ckpt_c.text
+        );
+    }
 }
 
 #[test]

@@ -8,6 +8,15 @@ use evb_ml::{
 };
 use evb_ocr::{Image, ImageRef as OcrImageRef};
 use evb_ocr_policy::{raster::Raster as PolicyRaster, Affine, Rect};
+use evb_scan_cleanup::deskew::{detect_skew_gray_slice, detect_skew_rgb_slice, DeskewResult};
+
+/// Tesseract rejects images whose width or height exceeds `i16::MAX`.
+const MAX_DESKEW_DIMENSION_PX: usize = i16::MAX as usize;
+/// Cap deskewed rasters to the engine's pixel budget (tighter on 32-bit WASM).
+#[cfg(target_family = "wasm")]
+const MAX_DESKEW_PIXELS: usize = 20_000_000;
+#[cfg(not(target_family = "wasm"))]
+const MAX_DESKEW_PIXELS: usize = 45_000_000;
 
 /// Packed top-down pixel buffer without stride padding.
 #[derive(Clone)]
@@ -208,6 +217,74 @@ impl OcrRaster {
             preprocess_inverse: turned_policy.preprocess_inverse,
             diagnostic: self.diagnostic.clone(),
         })
+    }
+
+    pub(crate) fn detect_skew(&self, dpi: f64) -> DeskewResult {
+        if self.width == 0 || self.height == 0 {
+            return DeskewResult::default();
+        }
+        match &self.pixels {
+            Pixels::Gray(data) => detect_skew_gray_slice(self.width, self.height, data, dpi, 15),
+            Pixels::Rgb(rgb) => detect_skew_rgb_slice(self.width, self.height, rgb, dpi, 15),
+        }
+    }
+
+    /// Straightens a page tilted clockwise by `angle_degrees` using bilinear
+    /// resampling on an expanded (and dimension/pixel-bounded) canvas, composing
+    /// the exact inverse affine and returning `(raster, effective_scale)`.
+    pub(crate) fn deskewed(&self, angle_degrees: f64) -> Option<(Self, f64)> {
+        self.deskewed_with_limits(angle_degrees, MAX_DESKEW_DIMENSION_PX, MAX_DESKEW_PIXELS)
+    }
+
+    pub(crate) fn deskewed_with_limits(
+        &self,
+        angle_degrees: f64,
+        max_dim: usize,
+        max_pixels: usize,
+    ) -> Option<(Self, f64)> {
+        if self.width == 0
+            || self.height == 0
+            || !angle_degrees.is_finite()
+            || !(0.05..=20.0).contains(&angle_degrees.abs())
+        {
+            return None;
+        }
+        let (dst_w_f, dst_h_f, inverse, scale) = evb_ocr_policy::raster::inverse_deskew_bounded(
+            self.width as f64,
+            self.height as f64,
+            angle_degrees,
+            max_dim as f64,
+            max_pixels as f64,
+        )?;
+        let dst_w = dst_w_f as usize;
+        let dst_h = dst_h_f as usize;
+        if dst_w == 0
+            || dst_h == 0
+            || dst_w > max_dim
+            || dst_h > max_dim
+            || dst_w.saturating_mul(dst_h) > max_pixels
+        {
+            return None;
+        }
+        let pixels =
+            rotate_pixels_bilinear(self.width, self.height, &self.pixels, dst_w, dst_h, inverse);
+        let (policy, _) = self.policy_raster().deskewed_bounded(
+            angle_degrees,
+            max_dim as f64,
+            max_pixels as f64,
+        )?;
+        Some((
+            Self {
+                width: dst_w,
+                height: dst_h,
+                pixels,
+                rendered_width_px: policy.rendered_width_px,
+                rendered_height_px: policy.rendered_height_px,
+                preprocess_inverse: policy.preprocess_inverse,
+                diagnostic: self.diagnostic.clone(),
+            },
+            scale,
+        ))
     }
 
     /// Crops `[left, top, right, bottom]` in pixel coordinates (minimum 4x4).
@@ -478,6 +555,90 @@ fn rotate_pixels(
     Some((dst_w, dst_h, out_pixels))
 }
 
+fn border_fill(src_w: usize, src_h: usize, pixels: &Pixels) -> [u8; 3] {
+    let channels = pixels.channels();
+    let src = pixels.as_slice();
+    let step_x = (src_w / 32).max(1);
+    let step_y = (src_h / 32).max(1);
+    let mut fill = [255u8; 3];
+    for c in 0..channels {
+        let mut samples = Vec::new();
+        for x in (0..src_w).step_by(step_x) {
+            samples.push(src[x * channels + c]);
+            samples.push(src[((src_h - 1) * src_w + x) * channels + c]);
+        }
+        for y in (0..src_h).step_by(step_y) {
+            samples.push(src[(y * src_w) * channels + c]);
+            samples.push(src[(y * src_w + src_w - 1) * channels + c]);
+        }
+        samples.sort_unstable();
+        if !samples.is_empty() {
+            fill[c] = samples[samples.len() / 2];
+        }
+    }
+    fill
+}
+
+fn rotate_pixels_bilinear(
+    src_w: usize,
+    src_h: usize,
+    pixels: &Pixels,
+    dst_w: usize,
+    dst_h: usize,
+    [a, b, c, d, e, f]: Affine,
+) -> Pixels {
+    let channels = pixels.channels();
+    let src = pixels.as_slice();
+    let src_stride = src_w * channels;
+    let fill = border_fill(src_w, src_h, pixels);
+    let mut dst = vec![0u8; dst_w * dst_h * channels];
+    let w_f = src_w as f64;
+    let h_f = src_h as f64;
+    let max_x = src_w - 1;
+    let max_y = src_h - 1;
+
+    for dy in 0..dst_h {
+        let py = dy as f64 + 0.5;
+        let row_sx0 = c * py + e;
+        let row_sy0 = d * py + f;
+        let dst_row = dy * dst_w * channels;
+        for dx in 0..dst_w {
+            let px = dx as f64 + 0.5;
+            let sx = a * px + row_sx0;
+            let sy = b * px + row_sy0;
+            let out_idx = dst_row + dx * channels;
+            if sx < 0.0 || sy < 0.0 || sx >= w_f || sy >= h_f {
+                dst[out_idx..out_idx + channels].copy_from_slice(&fill[..channels]);
+                continue;
+            }
+            let u = (sx - 0.5).clamp(0.0, max_x as f64);
+            let v = (sy - 0.5).clamp(0.0, max_y as f64);
+            let x0 = u.floor() as usize;
+            let y0 = v.floor() as usize;
+            let x1 = (x0 + 1).min(max_x);
+            let y1 = (y0 + 1).min(max_y);
+            let fx = u - x0 as f64;
+            let fy = v - y0 as f64;
+            let r0 = y0 * src_stride;
+            let r1 = y1 * src_stride;
+            for ch in 0..channels {
+                let i00 = f64::from(src[r0 + x0 * channels + ch]);
+                let i10 = f64::from(src[r0 + x1 * channels + ch]);
+                let i01 = f64::from(src[r1 + x0 * channels + ch]);
+                let i11 = f64::from(src[r1 + x1 * channels + ch]);
+                let top = i00 + (i10 - i00) * fx;
+                let bot = i01 + (i11 - i01) * fx;
+                dst[out_idx + ch] = (top + (bot - top) * fy).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+
+    match pixels {
+        Pixels::Gray(_) => Pixels::Gray(dst),
+        Pixels::Rgb(_) => Pixels::Rgb(dst),
+    }
+}
+
 #[test]
 fn rules_are_erased_and_characters_stay() {
     let (width, height) = (400, 300);
@@ -502,4 +663,50 @@ fn rules_are_erased_and_characters_stay() {
 
     raster.pixels = Pixels::Gray(vec![240; width * height]);
     assert!(raster.without_rules(150.).is_none());
+}
+
+#[test]
+fn deskewed_respects_tesseract_dimension_and_pixel_caps() {
+    let mut wide = OcrRaster::from_rgb(32_767, 1_300, vec![]);
+    wide.pixels = Pixels::Gray(vec![255u8; 32_767 * 1_300]);
+    let (straight_wide, wide_scale) = wide.deskewed(2.5).expect("bounded wide deskew");
+    assert!(
+        straight_wide.width <= 32_767 && straight_wide.height <= 32_767,
+        "exceeded i16::MAX: {}x{}",
+        straight_wide.width,
+        straight_wide.height
+    );
+    assert!(
+        straight_wide.width * straight_wide.height <= 45_000_000,
+        "exceeded 45M pixels: {}",
+        straight_wide.width * straight_wide.height
+    );
+    assert!(wide_scale < 1.0);
+
+    let mut dpi600 = OcrRaster::from_rgb(5_100, 6_600, vec![]);
+    dpi600.pixels = Pixels::Gray(vec![255u8; 5_100 * 6_600]);
+    let (straight_600, scale_600) = dpi600.deskewed(12.0).expect("bounded 600 DPI deskew");
+    assert!(
+        straight_600.width * straight_600.height <= 45_000_000,
+        "600 DPI 12-deg deskew exceeded 45M pixels: {}x{} = {}",
+        straight_600.width,
+        straight_600.height,
+        straight_600.width * straight_600.height
+    );
+    assert!(scale_600 < 1.0);
+    let inv = straight_600.preprocess_inverse.expect("preprocess_inverse");
+    let cx = inv[0] * (straight_600.width as f64 * 0.5)
+        + inv[2] * (straight_600.height as f64 * 0.5)
+        + inv[4];
+    let cy = inv[1] * (straight_600.width as f64 * 0.5)
+        + inv[3] * (straight_600.height as f64 * 0.5)
+        + inv[5];
+    assert!((cx - 2_550.0).abs() < 1e-6 && (cy - 3_300.0).abs() < 1e-6);
+
+    // Verify WASM 20M pixel cap through `deskewed_with_limits`.
+    let (straight_wasm, wasm_scale) = dpi600
+        .deskewed_with_limits(12.0, MAX_DESKEW_DIMENSION_PX, 20_000_000)
+        .expect("bounded WASM 20M deskew");
+    assert!(straight_wasm.width * straight_wasm.height <= 20_000_000);
+    assert!(wasm_scale < scale_600);
 }
