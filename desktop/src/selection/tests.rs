@@ -492,6 +492,40 @@ fn page_of(page: Inventory, annotations: Value) -> layer::Layer {
 }
 
 #[test]
+fn an_unplaced_widget_does_not_hide_links_or_invite_visible_passwords() {
+    let page = linked_page(json!([
+        {"subtype":"Widget","fieldType":"Tx"},
+        {"subtype":"Link","id":"a","rect":[100,680,150,720],"dest":[1]},
+        {"subtype":"Widget","fieldType":"Tx","rect":[200,680,250,720],"password":true},
+        {"subtype":"Widget","fieldType":"Tx","rect":[300,680,350,720]}
+    ]));
+    assert!(page.target_at(pointer(110., 92.)).is_some());
+    assert!(!page.form_field_at(pointer(210., 92.)));
+    assert!(page.form_field_at(pointer(310., 92.)));
+}
+
+#[test]
+fn form_fields_follow_the_placed_page_after_a_quarter_turn() {
+    let mut page = linked_page(json!([
+        {"subtype":"Widget", "fieldType":"Ch", "rect":[140,230,100,200]},
+        {"subtype":"Widget", "fieldType":"Btn", "rect":[320,400,350,450]},
+        {"subtype":"Widget", "fieldType":"Sig", "rect":[10,20,40,50]}
+    ]));
+    assert!(page.form_field_at(pointer(110., 582.)));
+    page.place(
+        [layer::Placement {
+            matrix: TURNS[1],
+            ..placed(1)
+        }]
+        .into_iter(),
+    );
+    assert!(!page.form_field_at(pointer(110., 582.)));
+    assert!(page.form_field_at(pointer(210., 110.)));
+    assert!(page.form_field_at(pointer(420., 330.)));
+    assert!(!page.form_field_at(pointer(30., 20.)));
+}
+
+#[test]
 fn a_link_follows_a_click_on_release_but_a_drag_and_shift_click_select() {
     let mut text = linked_page(json!([
         {"subtype":"Link","id":"a","rect":[100,680,150,720],"dest":[1]}
@@ -1247,13 +1281,21 @@ impl gpui::Render for A11yProbeView {
         use gpui::{InteractiveElement, Role, StatefulInteractiveElement, Styled, div};
         let layer = self.layer.clone();
         let actions = self.actions.clone();
+        let strings = crate::shell::catalog::Strings::default();
         div()
             .id("probe-pages")
             .role(Role::Document)
             .aria_label("Pages")
             .size_full()
             .a11y_synthetic_children(move |builder| {
-                let emitted = layer.accessible(1, 1.0, Default::default(), "Text", builder);
+                let emitted = layer.accessible(
+                    1,
+                    1.0,
+                    Default::default(),
+                    &strings,
+                    &Default::default(),
+                    builder,
+                );
                 *actions.borrow_mut() = emitted;
             })
     }
@@ -1498,7 +1540,7 @@ fn tagged_pdf_preserves_nested_tables_lists_and_containers_in_a11y_tree(
         layer::PageData::decode(json!({
             "kind": "annotations",
             "annotations": [
-                {"subtype": "Link", "id": "19R", "rect": [72, 395, 160, 415], "url": "https://example.invalid"}
+                {"subtype": "Link", "id": "19R", "rect": [72, 395, 160, 415], "url": "https://user:secret@example.invalid"}
             ]
         })),
     );
@@ -1630,6 +1672,11 @@ fn tagged_pdf_preserves_nested_tables_lists_and_containers_in_a11y_tree(
     assert_eq!(figure["aria"]["label"].as_str(), Some("Sales chart"));
     let (_, link) = find_role("Link")[0];
     assert_eq!(link["aria"]["label"].as_str(), Some("Visit site"));
+    assert_eq!(
+        link["aria"]["description"],
+        "https://\u{2026}@example.invalid/"
+    );
+    assert!(!json_text.contains("user:secret"));
     assert!(
         link["aria"]["on_action"]
             .as_array()

@@ -13,8 +13,8 @@ mod link;
 mod reading;
 pub(in crate::selection) mod structure;
 
-pub(crate) use link::LinkTarget;
 use link::Target;
+pub(crate) use link::{LinkTarget, address as link_address};
 
 use super::{Inventory, Selection, Stop, copy::CopyRequest, geometry::Run};
 use crate::pilot_edit::{Note, NoteEdits};
@@ -128,6 +128,17 @@ enum Annotation {
         dest: Option<Value>,
         url: Option<String>,
         action: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Widget {
+        rect: Option<[f64; 4]>,
+        #[serde(default)]
+        password: bool,
+        field_type: Option<String>,
+        #[serde(default)]
+        read_only: bool,
+        #[serde(default)]
+        push_button: bool,
     },
     #[serde(other)]
     Other,
@@ -257,6 +268,8 @@ struct Page {
     /// Precompiled nested accessibility plan when this page is tagged.
     tagged_plan: Option<Arc<structure::TaggedPlan>>,
     links: Arc<Vec<Link>>,
+    /// Where the page shows form fields that a reader would fill in, read along with the links.
+    fields: Arc<Vec<[f64; 4]>>,
 }
 
 impl Page {
@@ -353,6 +366,10 @@ pub(crate) struct Layer {
     range: Option<(End, End)>,
     drag: Option<Drag>,
     focused_link: Option<LinkKey>,
+    // GPUI's debug tree omits the AccessKit node's active descendant. Share
+    // the emitted id with tests across the prepaint snapshot.
+    #[cfg(test)]
+    pub(crate) active_descendant: std::rc::Rc<std::cell::Cell<Option<accesskit::NodeId>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -403,6 +420,7 @@ impl Layer {
                     structure: None,
                     tagged_plan: None,
                     links: Arc::default(),
+                    fields: Arc::default(),
                 }
             });
             page.placement = placement;
@@ -630,6 +648,7 @@ impl Layer {
                 }
                 let notes = Arc::make_mut(&mut page.notes);
                 let links = Arc::make_mut(&mut page.links);
+                let fields = Arc::make_mut(&mut page.fields);
                 for entry in batch.annotations {
                     match entry {
                         Annotation::FreeText {
@@ -662,6 +681,18 @@ impl Layer {
                             if let Some(remaining) = link_left.checked_sub(cost) {
                                 link_left = remaining;
                                 links.push(link);
+                            }
+                        }
+                        Annotation::Widget {
+                            rect: Some(rect),
+                            password: false,
+                            field_type: Some(kind),
+                            read_only: false,
+                            push_button: false,
+                        } if for_links && matches!(kind.as_str(), "Tx" | "Ch" | "Btn") => {
+                            if let Some(remaining) = link_left.checked_sub(size_of_val(&rect)) {
+                                link_left = remaining;
+                                fields.push(rect);
                             }
                         }
                         _ => {}
@@ -769,7 +800,10 @@ impl Layer {
     pub fn link_bytes(&self) -> usize {
         self.pages
             .values()
-            .map(|page| page.links.iter().map(link_bytes).sum::<usize>())
+            .map(|page| {
+                page.links.iter().map(link_bytes).sum::<usize>()
+                    + size_of_val(page.fields.as_slice())
+            })
             .sum()
     }
 
@@ -828,20 +862,28 @@ impl Layer {
         Some(self.pages.get(&number)?.placement.pdf_point(position))
     }
 
-    fn link_key(&self, position: Point<Pixels>) -> Option<LinkKey> {
-        let (number, [x, y]) = self.pdf_point(position)?;
+    pub fn link_key(&self, position: Point<Pixels>) -> Option<LinkKey> {
+        let (number, point) = self.pdf_point(position)?;
         self.pages[&number]
             .links
             .iter()
             .enumerate()
             .find_map(|(index, link)| {
-                let [l, b, r, t] = link.rect;
-                let inside = x >= l.min(r) && x <= l.max(r) && y >= b.min(t) && y <= b.max(t);
-                (inside && matches!(link.target, Target::Ready(_))).then_some(LinkKey {
-                    page: number,
-                    index,
-                })
+                (contains(link.rect, point) && matches!(link.target, Target::Ready(_))).then_some(
+                    LinkKey {
+                        page: number,
+                        index,
+                    },
+                )
             })
+    }
+
+    /// Whether `position` is on a form field that a reader would fill in.
+    pub fn form_field_at(&self, position: Point<Pixels>) -> bool {
+        self.pdf_point(position).is_some_and(|(number, point)| {
+            let fields = &self.pages[&number].fields;
+            fields.iter().any(|&rect| contains(rect, point))
+        })
     }
 
     pub fn target_at(&self, position: Point<Pixels>) -> Option<LinkTarget> {
@@ -877,7 +919,7 @@ impl Layer {
             .any(|(number, range)| *number == page && range.bytes.contains(&byte))
     }
 
-    fn link_bounds(&self, key: LinkKey) -> Option<Bounds<Pixels>> {
+    pub fn link_bounds(&self, key: LinkKey) -> Option<Bounds<Pixels>> {
         let page = self.pages.get(&key.page)?;
         let [l, b, r, t] = page.links.get(key.index)?.rect;
         let rect = bounds_of(&[[l, t, r, t, l, b, r, b]], page.placement.matrix, 1.)?;
@@ -893,6 +935,10 @@ impl Layer {
             Target::Ready(target) => Some(target.clone()),
             _ => None,
         }
+    }
+
+    pub fn focused_link(&self) -> Option<LinkKey> {
+        self.focused_link
     }
 
     pub fn focus_link(&mut self, key: LinkKey) {
@@ -1493,7 +1539,8 @@ impl Layer {
         document: u64,
         scale: f32,
         edits: NoteEdits,
-        note_label: &str,
+        strings: &crate::shell::catalog::Strings,
+        labels: &crate::page_labels::PageLabels,
         builder: &mut A11ySubtreeBuilder,
     ) -> Vec<PageAction> {
         let mut actions = Vec::new();
@@ -1525,6 +1572,13 @@ impl Layer {
                             &mut selection,
                             &mut actions,
                             top,
+                            |key| {
+                                let Target::Ready(target) = &page.links.get(key.index)?.target
+                                else {
+                                    return None;
+                                };
+                                Some(target.label(strings, labels))
+                            },
                         );
                     }
                     // Tags that name no text on this page, as after OCR of a tagged scan, leave
@@ -1586,7 +1640,7 @@ impl Layer {
                     }
                     let id = builder.synthetic_node_id((document, number, "link", index));
                     let mut node = accesskit::Node::new(Role::Link);
-                    node.set_label(target.label());
+                    node.set_label(target.label(strings, labels));
                     node.add_action(accesskit::Action::Click);
                     node.add_action(accesskit::Action::Focus);
                     let [l, bt, r, t] = link.rect;
@@ -1613,7 +1667,7 @@ impl Layer {
                 let id =
                     builder.synthetic_node_id((document, "note", note.page, note.name.clone()));
                 let mut node = accesskit::Node::new(Role::Note);
-                node.set_label(note_label);
+                node.set_label(strings.text("annotations.text"));
                 // AT-SPI exposes a Note as a comment without the Text interface.
                 // Its description is readable independently of the page text.
                 node.set_description(note.text.clone());
@@ -1672,6 +1726,9 @@ impl Layer {
         if let Some(top) = top_children {
             builder.parent_node().set_children(top);
         }
+        #[cfg(test)]
+        self.active_descendant
+            .set(builder.parent_node().active_descendant());
         actions
     }
 }
@@ -1773,6 +1830,10 @@ fn quads_fraction(placement: Placement, quads: &[[f64; 8]]) -> Option<(f64, [f64
 
 fn note_bytes(note: &Note) -> usize {
     size_of::<Note>() + note.name.capacity() + note.text.capacity()
+}
+
+fn contains([l, b, r, t]: [f64; 4], [x, y]: [f64; 2]) -> bool {
+    x >= l.min(r) && x <= l.max(r) && y >= b.min(t) && y <= b.max(t)
 }
 
 fn link_bytes(link: &Link) -> usize {

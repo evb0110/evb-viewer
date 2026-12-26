@@ -13,7 +13,7 @@ use crate::{
     field::{self, Field},
     layout::{Anchor, ViewMode},
     ledger::Tier,
-    pilot_edit::{NoteDraft, combine::LostText},
+    pilot_edit::{NoteDraft, combine::FileLoss},
     shell::{
         commands::{Action, Origin},
         settings::{PreferenceEdit, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Settings},
@@ -200,7 +200,7 @@ pub struct ViewState {
     view_mode: ViewMode,
     anchor: Option<Anchor>,
     history: History,
-    sidebar: Option<(bool, String, usize, Panel)>,
+    sidebar: Option<(bool, String, usize, Panel, super::search_all::SearchScope)>,
     /// A split or transfer keeps the submitted search separate from unsubmitted field edits.
     search: Option<super::find::Repeat>,
     /// The scan cleanup workspace stands in for the pages (`surfaceMode: 'scan-cleanup'`).
@@ -359,10 +359,10 @@ pub enum TabEvent {
     /// An explicit command such as Combine opens its result in front.
     OpenDocument {
         document: Entity<SharedDocument>,
-        text_lost: Vec<LostText>,
+        losses: Vec<FileLoss>,
     },
     /// A committed Insert converted a DjVu whose text was not kept in full.
-    DjvuTextLost(Vec<LostText>),
+    InsertLost(Vec<FileLoss>),
     /// Another view of this tab's document opens beside it, at `view`'s place.
     OpenView {
         document: Option<Entity<SharedDocument>>,
@@ -418,6 +418,12 @@ pub(super) struct Sidebar {
     pub selected: usize,
     /// The search the query last ran, and its results (M16).
     pub found: Option<super::find::Found>,
+    /// Whether Search runs on this document or across all open documents.
+    pub search_scope: super::search_all::SearchScope,
+    /// Keeps this viewer notified while viewing the shared all-documents search.
+    pub all_search_obs: Option<Subscription>,
+    /// Current all-documents hit still has to be scrolled into view on this page.
+    pub all_reveal: bool,
     pub focuses: super::find::Focuses,
     /// The Bookmarks tab's selection, collapsed entries and rename (M18).
     pub outline: super::bookmarks::Outline,
@@ -430,7 +436,7 @@ pub(super) struct Sidebar {
 }
 
 impl Sidebar {
-    fn new(open: bool, text: String, selected: usize, cx: &mut gpui::App) -> Self {
+    pub(super) fn new(open: bool, text: String, selected: usize, cx: &mut gpui::App) -> Self {
         Self {
             open,
             panel: Panel::Pages,
@@ -442,6 +448,9 @@ impl Sidebar {
             text,
             selected,
             found: None,
+            search_scope: super::search_all::SearchScope::Current,
+            all_search_obs: None,
+            all_reveal: false,
             focuses: super::find::Focuses::new(cx),
             outline: Default::default(),
             numbering_open: false,
@@ -462,6 +471,7 @@ struct ColdTab {
     title: String,
     is_djvu: bool,
     zoom_scale: f64,
+    search_source: Option<crate::search::Source>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -478,11 +488,14 @@ impl Default for SashKey {
 #[derive(Default)]
 pub(super) struct Tab {
     pub id: String,
+    pub(super) viewer_id: Option<gpui::EntityId>,
+    pub(super) pending_all_jump: Option<super::search_all::PendingAllJump>,
     pub(super) sash_key: SashKey,
     shared: Option<Entity<SharedDocument>>,
     from_disk: bool,
     attached: bool,
     _observe: Option<Subscription>,
+    _scan_progress: Option<Subscription>,
     generation: u64,
     reopening: bool,
     /// An explicit open that Recent Files has not recorded yet: `commit_open` does.
@@ -598,6 +611,7 @@ impl Viewer {
             tool,
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
+        viewer.tab.viewer_id = Some(cx.entity_id());
         viewer.export.outcome = export_outcome;
         viewer.tab.holders = holders;
         viewer.tab.lost_work = lost_work;
@@ -620,6 +634,7 @@ impl Viewer {
                 }),
                 is_djvu: checkpoint.is_djvu,
                 zoom_scale: checkpoint.zoom.unwrap_or(1.0),
+                search_source: None,
             });
             viewer.tab.restoring = Some(checkpoint);
             viewer.tab.from_disk = from_disk;
@@ -768,6 +783,17 @@ impl Viewer {
             .document
             .as_ref()
             .is_some_and(|doc| matches!(doc.source, super::Source::Djvu(_)));
+        let search_source = self.document.as_ref().map(|doc| match &doc.source {
+            super::Source::Pdf(_) => crate::search::Source::Pdf {
+                grant: doc.grant.clone(),
+                pages: doc.pages.len() as u32,
+            },
+            super::Source::Djvu(djvu) => crate::search::Source::Djvu {
+                grant: doc.grant.clone(),
+                components: djvu.components.clone(),
+                revision: doc.revision.to_string(),
+            },
+        });
         let zoom_scale = self.scale(self.viewport);
         let title = self.title(cx);
         let selection = std::mem::take(&mut self.rail.selection);
@@ -780,9 +806,16 @@ impl Viewer {
             title,
             is_djvu,
             zoom_scale,
+            search_source,
         });
         let page = self.page;
+        if let Some(found) = self.found_mut() {
+            found.visuals = Default::default();
+        }
         self.close_session_cold(cx);
+        if let Some(shared) = self.shared().cloned() {
+            super::search_all::AllSearch::on_evicted(shared, cx);
+        }
         self.record(json!({"event": "tab-released-cold", "page": page, "zoom": zoom_scale}));
         true
     }
@@ -805,6 +838,24 @@ impl Viewer {
         self.record(json!({"event": "tab-resumed-cold", "page": page, "zoom": zoom}));
         self.start_open(cold.path, cx);
         true
+    }
+
+    pub(super) fn cold_search_info(&self) -> Option<super::search_all::ColdSearchInfo> {
+        if self.has_password_dialog() {
+            return None;
+        }
+        let cold = self.tab.cold.as_ref()?;
+        let source = cold.search_source.as_ref()?.clone();
+        let revision = cold
+            .revision
+            .as_deref()
+            .filter(|rev| !rev.is_empty())?
+            .to_owned();
+        Some(super::search_all::ColdSearchInfo {
+            title: cold.title.clone(),
+            source,
+            revision,
+        })
     }
 
     /// The document this tab shows or is opening: a checkpoint names it before the view has opened.
@@ -1003,7 +1054,7 @@ impl Viewer {
                 .tab
                 .sidebar
                 .as_ref()
-                .map(|s| (s.open, s.text.clone(), s.selected, s.panel)),
+                .map(|s| (s.open, s.text.clone(), s.selected, s.panel, s.search_scope)),
             search: None,
             scan: self.scan_open(),
         }
@@ -1252,8 +1303,13 @@ impl Viewer {
             });
         }
         self.tab._observe = Some(cx.observe(&shared, |viewer, _, cx| viewer.shared_changed(cx)));
+        self.tab._scan_progress = Some(cx.subscribe(
+            &shared,
+            |viewer, _, _: &document::ScanProgressChanged, cx| viewer.scan_progress_changed(cx),
+        ));
         self.tab.shared = Some(shared);
         self.tab.attached = true;
+        crate::assistant::runtime::schedule_retire_documents(cx);
     }
 
     /// Joins the opened document to its shared owner and applies the view it starts at: the seed's (a
@@ -1266,9 +1322,27 @@ impl Viewer {
         // Another program changed the file while this tab was cold. The annotations and the undo
         // history of the old version do not fit the new pages, so the file opens as a new document.
         let replaced = slept_at.is_some_and(|revision| revision != document.revision);
+        let mut replaced_all_key = None;
         if replaced {
+            let old_key = self.doc_key(cx);
+            let old_shared = self.owner().cloned();
             let history = std::mem::take(&mut self.tab.history);
             self.detach(false, cx);
+            if let Some(old_key) = old_key {
+                let last_view = old_shared
+                    .as_ref()
+                    .is_none_or(|shared| shared.read(cx).views() == 0);
+                if last_view {
+                    replaced_all_key = Some(old_key);
+                } else {
+                    super::search_all::AllSearch::on_viewer_closed(
+                        old_key,
+                        cx.entity_id(),
+                        false,
+                        cx,
+                    );
+                }
+            }
             self.tab.history = history;
             self.reset_editor(cx);
             self.rail.selection = Default::default();
@@ -1356,7 +1430,7 @@ impl Viewer {
             if view.scan {
                 self.scan_restore(cx);
             }
-            if let Some((open, text, selected, panel)) = view.sidebar {
+            if let Some((open, text, selected, panel, scope)) = view.sidebar {
                 match &mut self.tab.sidebar {
                     // A reopen keeps the sidebar as it is now, with its focus handles, so the page
                     // list or the results list keeps the keyboard (M18). Results named the old
@@ -1368,16 +1442,21 @@ impl Viewer {
                         sidebar.text = text;
                         sidebar.selected = selected;
                         sidebar.panel = panel;
+                        sidebar.search_scope = scope;
                         self.resume_search(cx);
                     }
                     None => {
                         let mut sidebar = Sidebar::new(open, text, selected, cx);
                         sidebar.panel = panel;
+                        sidebar.search_scope = scope;
                         self.tab.sidebar = Some(sidebar);
                         if let Some(search) = view.search {
                             self.repeat_search(search, cx);
                         }
                     }
+                }
+                if self.in_all_search() {
+                    self.ensure_all_search_observed(cx);
                 }
             }
         } else if self.is_whiteboard(cx) {
@@ -1385,6 +1464,12 @@ impl Viewer {
             // a fresh portrait A4 whiteboard opens showing the whole page (`FitHeight`
             // on desktop viewports) instead of zooming in to Fit Width (~307%).
             self.zoom = whiteboard_initial_zoom(self.zoom, self.viewport);
+        }
+        let all_search_changed = self.notify_all_search_document_ready(replaced_all_key, cx);
+        if all_search_changed {
+            self.tab.pending_all_jump = None;
+        } else if let Some(pending) = self.tab.pending_all_jump.take() {
+            self.apply_pending_all_jump(pending, cx);
         }
         if let Some(note) = self.tab.pending_note.take() {
             self.editor.restore_note(note, cx);
@@ -1419,6 +1504,7 @@ impl Viewer {
 
     /// The view's open failed. A tab that was moving or restoring answers its window.
     pub(super) fn open_failed(&mut self, cx: &mut Context<Self>) {
+        self.tab.pending_all_jump = None;
         self.tab.pending_view = None;
         let was_reopening = std::mem::replace(&mut self.tab.reopening, false);
         if !self.tab.settled {
@@ -1432,6 +1518,9 @@ impl Viewer {
     }
 
     fn shared_changed(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        self.shared_changed_count
+            .set(self.shared_changed_count.get() + 1);
         self.sync_whiteboard_flow(cx);
         let Some(shared) = self.shared().cloned() else {
             return;
@@ -1502,6 +1591,7 @@ impl Viewer {
                 self.tab.generation = generation;
                 cold.path = path;
                 cold.revision = None;
+                cold.search_source = None;
                 let append = Self::whiteboard_append_anchor(
                     self.tab.whiteboard_append.take(),
                     generation,
@@ -1520,11 +1610,14 @@ impl Viewer {
                 if let Some(anchor) = append {
                     cold.view.go_to(anchor);
                 }
+                self.invalidate_all_search_entry(cx);
             } else if self.retained_output() {
                 self.tab.generation = generation;
                 self.tab.reopening = true;
+                self.invalidate_all_search_entry(cx);
                 self.start_open(path, cx);
             } else {
+                self.invalidate_all_search_entry(cx);
                 self.reopen(path, generation, moved, cx);
             }
             self.refresh_review(cx);
@@ -1532,6 +1625,21 @@ impl Viewer {
         self.sync_loading_delays(cx);
         self.scan_take_output(cx);
         cx.notify();
+    }
+
+    /// Repaints only when this view is visible and actually displaying scan progress (either in
+    /// the Scan Cleanup workspace or in a close-confirmation prompt naming the running job).
+    fn scan_progress_changed(&mut self, cx: &mut Context<Self>) {
+        if self.pane_visible
+            && (self.scan_open()
+                || self.controls.closing.is_some()
+                || self.controls.confirming_close())
+        {
+            #[cfg(test)]
+            self.scan_progress_notify_count
+                .set(self.scan_progress_notify_count.get() + 1);
+            cx.notify();
+        }
     }
 
     /// The generation of the document's bytes this view shows. It moves when the view has read new bytes,
@@ -1724,7 +1832,6 @@ impl Viewer {
 
     /// The tab closes for good: the view lets its document go, remembering where the reader left it.
     pub fn release(&mut self, cx: &mut Context<Self>) {
-        self.tab.cold = None;
         self.remember(cx);
         self.close(cx);
     }
@@ -1732,7 +1839,6 @@ impl Viewer {
     /// Release after confirming every discard in the close request. A
     /// transfer uses release() instead and retains this tab's draft.
     pub fn close_confirmed(&mut self, cx: &mut Context<Self>) {
-        self.tab.cold = None;
         self.remember(cx);
         // The last view also confirmed discarding the current review draft. PDF Save cannot write it.
         let discard = self.unsaved(cx)
@@ -1753,6 +1859,7 @@ impl Viewer {
 
     /// Lets the view's share of its document go. A seed's document, not yet attached, stays for the open.
     pub(super) fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
+        self.tab.cold = None;
         self.tab.whiteboard_append = None;
         self.tab.changed_places = None;
         self.controls.mark_menu_stale();
@@ -1760,6 +1867,7 @@ impl Viewer {
             return;
         }
         self.tab._observe = None;
+        self.tab._scan_progress = None;
         if let Some(shared) = self.tab.shared.take() {
             let view = cx.weak_entity();
             shared.update(cx, |shared, cx| {
@@ -1771,6 +1879,7 @@ impl Viewer {
         self.tab.sidebar = None;
         self.tab.settle_mark = None;
         self.tab.settle_task = None;
+        crate::assistant::runtime::schedule_retire_documents(cx);
     }
 
     pub(super) fn remember(&self, cx: &gpui::App) {
@@ -2062,8 +2171,30 @@ impl Viewer {
     }
 
     pub(super) fn cancel_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self
+            .tab
+            .sidebar
+            .as_ref()
+            .is_some_and(|s| s.open && s.panel == Panel::Search)
+        {
+            return;
+        }
         if self.cancel_search_run(cx) {
             return;
+        }
+        if self.in_all_search() {
+            self.leave_all_search(cx);
+        }
+        let closed = self.tab.sidebar.as_mut().map(|sidebar| {
+            sidebar.open = false;
+            (sidebar.panel, sidebar.text.clone(), sidebar.selected)
+        });
+        self.run_search("", cx);
+        if let Some((panel, query, selected)) = closed {
+            let line = json!({"event": "sidebar", "open": false, "panel": format!("{panel:?}"),
+                "query": query, "selected": selected, "page": self.page});
+            self.record(line);
+            self.search_visibility_changed(cx);
         }
         window.focus(&self.focus, cx);
         cx.notify();
@@ -2766,6 +2897,10 @@ pub(super) mod tests {
         let (client, _rx) = reader.subscribe();
         let mut viewer = Viewer::new(test_options(), id.into(), window, cx);
         viewer.tab._observe = Some(cx.observe(&shared, |viewer, _, cx| viewer.shared_changed(cx)));
+        viewer.tab._scan_progress = Some(cx.subscribe(
+            &shared,
+            |viewer, _, _: &document::ScanProgressChanged, cx| viewer.scan_progress_changed(cx),
+        ));
         let edits = shared.read(cx).edits.clone();
         shared.update(cx, |shared, _| {
             shared.attach();
@@ -2804,6 +2939,7 @@ pub(super) mod tests {
             preview_cached_jpegs: std::collections::HashMap::new(),
             preview_cached_jpeg_bytes: 0,
             preview_loading_pages: std::collections::HashSet::new(),
+            preview_refused_bytes: std::collections::HashMap::new(),
             preview_writing_pages: std::collections::HashSet::new(),
             preview_warm_failed_pages: std::collections::HashSet::new(),
             idle_preview_in_flight: None,
@@ -3934,6 +4070,7 @@ pub(super) mod tests {
                     preview_cached_jpegs: std::collections::HashMap::new(),
                     preview_cached_jpeg_bytes: 0,
                     preview_loading_pages: std::collections::HashSet::new(),
+                    preview_refused_bytes: std::collections::HashMap::new(),
                     preview_writing_pages: std::collections::HashSet::new(),
                     preview_warm_failed_pages: std::collections::HashSet::new(),
                     idle_preview_in_flight: None,

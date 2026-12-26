@@ -155,6 +155,21 @@ impl Progress {
         }
     }
 
+    /// Image runs between PDFs are converted separately during insertion.
+    pub(super) fn in_batch(mut self, offset: usize, total: usize) -> Option<Self> {
+        if self.files == total {
+            return Some(self);
+        }
+        let Step::Pages { file, .. } = &mut self.step else {
+            return None;
+        };
+        *file += offset;
+        self.share = (offset as f32 + self.share * self.files as f32) / total as f32;
+        self.files = total;
+        self.left = None;
+        Some(self)
+    }
+
     /// The files are read, and their pages go into the document.
     pub fn writing(files: usize) -> Self {
         Self {

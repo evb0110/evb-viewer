@@ -696,7 +696,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             MergePages => PageStructureEdit::Merge,
             _ => return Err("Operation takes no page structure edit".into()),
         };
-        let sources = open_page_structure_sources(
+        let mut sources = open_page_structure_sources(
             (0..source_count).map(|index| Ok((self.source(index), self.source_len(index)?))),
         )?;
         let subset = edit_page_structure(edit, &sources)?;
@@ -705,8 +705,14 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             .write(&sources, io::BufWriter::with_capacity(1 << 20, self.sink()))?
             .into_inner()
             .map_err(|error| io_domain_error(error.into_error()))?;
-        subset.verify(&sources, &self.sink(), self.sink_len.get())?;
-        Ok(written_response(subset.page_count))
+        subset.verify_releasing_sources(&mut sources, &self.sink(), self.sink_len.get())?;
+        let mut report = written_response(subset.page_count);
+        if !subset.damaged_attachments.is_empty() || !subset.disabled_actions.is_empty() {
+            report.data = serde_json::to_vec(
+                &serde_json::json!({ "damagedAttachments": subset.damaged_attachments, "disabledActions": subset.disabled_actions }),
+            )?;
+        }
+        Ok(report)
     }
 
     /// Reads source 0, the one source a read takes.
@@ -925,14 +931,20 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         let len = self.source_len(0)?;
         self.sink_len.set(0);
         let page_slice = if pages.is_empty() { None } else { Some(pages) };
-        let page_count = write_annotation_parse_from_source(
+        let (page_count, locked_reply_parents) = write_annotation_parse_from_source(
             self.source(0),
             len,
             modified_at,
             page_slice,
             |bytes| self.sink().write_all(bytes).map_err(io_domain_error),
         )?;
-        Ok(written_response(page_count))
+        let mut response = written_response(page_count);
+        if !locked_reply_parents.is_empty() {
+            response.data.extend(serde_json::to_vec(&serde_json::json!({
+                "lockedReplyParents": locked_reply_parents,
+            }))?);
+        }
+        Ok(response)
     }
 
     fn annotation_name_index_to_sink(
@@ -1078,10 +1090,13 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         let len = self.source_len(0)?;
         self.sink_len.set(0);
         let mut writer = io::BufWriter::with_capacity(1 << 20, self.sink());
-        let (page_count, report) =
-            split_pages_to_sink(self.source(0), len, tail, &mut writer, |revision| {
-                self.append_to_source_file(len, revision)
-            })?;
+        let (page_count, report) = split_pages_to_sink(
+            self.source(0),
+            len,
+            &parse_split_pages(tail)?,
+            &mut writer,
+            |revision| self.append_to_source_file(len, revision),
+        )?;
         writer
             .into_inner()
             .map_err(|error| io_domain_error(error.into_error()))?;

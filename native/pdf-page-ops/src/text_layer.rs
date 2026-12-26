@@ -226,14 +226,8 @@ pub(crate) fn page_fonts(
     if let Ok(resources) = page_resources(document, page_id) {
         collect_fonts_from_resources(document, &resources, &mut fonts);
     }
-    let (direct_resources, inherited_resource_ids) = document.get_page_resources(page_id)?;
-    // A nearer resource dictionary shadows the inherited one with the same name.
-    for resource_id in inherited_resource_ids.into_iter().rev() {
-        if let Ok(resources) = document.get_dictionary(resource_id) {
-            collect_fonts_from_resources(document, resources, &mut fonts);
-        }
-    }
-    if let Some(resources) = direct_resources {
+    // A nearer resource dictionary shadows an inherited one with the same name.
+    for resources in collect_page_resources(document, page_id)?.into_iter().rev() {
         collect_fonts_from_resources(document, resources, &mut fonts);
     }
     Ok(fonts)
@@ -241,13 +235,7 @@ pub(crate) fn page_fonts(
 
 /// The page's effective /XObject resource dictionary, nearest first.
 pub(crate) fn page_xobjects(document: &Document, page_id: ObjectId) -> Result<Option<Dictionary>> {
-    let (direct, inherited) = document.get_page_resources(page_id)?;
-    let candidates = direct.into_iter().chain(
-        inherited
-            .into_iter()
-            .filter_map(|id| document.get_dictionary(id).ok()),
-    );
-    for resources in candidates {
+    for resources in collect_page_resources(document, page_id)? {
         if let Ok(xobjects) = resources.get(b"XObject") {
             if let Ok((_, Object::Dictionary(xobjects))) = document.dereference(xobjects) {
                 return Ok(Some(xobjects.clone()));
@@ -1849,6 +1837,7 @@ pub(crate) fn append_source_annotations<F: Fn(&Object) -> Result<Option<Object>>
     let view = resolve_page_view(target, target_page_id)?;
     let output_view = instruction.filter_to_output_page.then_some(view);
     let filter = match (instruction.source_region, output_view) {
+        (Some(region), Some(_)) if region.sole_output => None,
         (Some(region), Some(_)) => Some((region.matrix, validate_crop_rect(region.rect)?)),
         (_, view) => view.map(|view| (instruction.matrix, view)),
     };

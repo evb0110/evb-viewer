@@ -245,6 +245,66 @@ fn image_actions_follow_the_picture_flip_above_it_and_commit_only_on_apply(
 }
 
 #[gpui::test]
+fn image_apply_pill_uses_on_hover_while_cancel_uses_off_hover(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("image-apply-hover", cx);
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(160, 80, image::Rgba([4, 56, 78, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            window.focus(&viewer.focus, cx);
+            viewer.zoom_to(crate::viewport::Zoom::FitHeight, viewer.centre());
+            viewer.jump(1);
+            viewer.place_image(png, cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let apply = image_control(&view, cx, "image-apply");
+    let cancel = image_control(&view, cx, "image-cancel");
+    let fill_for = |cx: &mut VisualTestContext, bounds: gpui::Bounds<Pixels>| {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let scaled = bounds.scale(window.scale_factor());
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|q| q.bounds == scaled)
+                .find_map(|q| q.background.as_solid())
+        })
+    };
+
+    let theme = cx.read(|cx| {
+        crate::shell::theme::Theme::new(cx.global::<crate::shell::settings::Settings>().active.dark)
+    });
+
+    cx.simulate_mouse_move(apply.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        fill_for(cx, apply),
+        Some(theme.raised.on_hover),
+        "hovering image-apply must paint theme.raised.on_hover"
+    );
+
+    cx.simulate_mouse_move(cancel.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        fill_for(cx, cancel),
+        Some(theme.raised.hover),
+        "hovering image-cancel must paint theme.raised.hover"
+    );
+    assert_eq!(
+        fill_for(cx, apply),
+        Some(theme.raised.on),
+        "unhovered image-apply must rest at theme.raised.on"
+    );
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn shift_on_an_image_grip_resizes_in_its_turned_axes(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("stamp-grip", cx);
     cx.update(|_,cx|view.update(cx,|viewer,cx|{
@@ -399,14 +459,14 @@ fn scrollbar_strip_takes_cursor_precedence_over_a_resize_handle(cx: &mut gpui::T
     let (dir, view, cx) = editable_tab("resize-under-scrollbar", cx);
     let handle = saved_square(&view, cx);
     cx.simulate_click(handle, Modifiers::none());
-    view.update_in(cx, |viewer, _, _| {
+    view.update_in(cx, |viewer, _, cx| {
         assert_eq!(
             viewer.frame_cursor(handle),
             Some(gpui::CursorStyle::ResizeLeftRight)
         );
         // Put the right edge of the viewport just past the painted handle.
         viewer.viewport.0 = f64::from(f32::from(handle.x) - viewer.origin.0) + 2.;
-        assert_eq!(viewer.page_cursor_at(handle), gpui::CursorStyle::Arrow);
+        assert_eq!(viewer.page_cursor_at(handle, cx), gpui::CursorStyle::Arrow);
         assert!(viewer.scrollbar_down(handle));
     });
     let _ = fs::remove_dir_all(dir);
@@ -827,6 +887,333 @@ fn tablet_hover_shows_the_brush_or_eraser_until_that_pen_leaves(cx: &mut gpui::T
     let _ = fs::remove_dir_all(dir);
 }
 
+/// The eraser end of a pen touches an empty place: a real pen, and nothing changes on the page.
+fn pen_touch(position: Point<Pixels>, cx: &mut VisualTestContext) {
+    evb_pointer::PointerSample::new(evb_pointer::Source::Eraser)
+        .dispatch(|| cx.simulate_click(position, Modifiers::none()));
+}
+
+const MOUSE_TOOLS: [Tool; 4] = [
+    Tool::Note,
+    Tool::Text,
+    Tool::Draw,
+    Tool::Shape(Figure::Rectangle),
+];
+
+/// Moves the mouse to an empty place, drags from there and says whether that placed or drew
+/// something, after checking that the cursor promised the same.
+fn mouse_uses(tool: Tool, view: &Entity<Viewer>, cx: &mut VisualTestContext) -> bool {
+    let from = at(view, cx, 0.45, 0.2);
+    let to = from + point(px(50.), px(20.));
+    cx.simulate_mouse_move(from, None, Modifiers::none());
+    let promised = cx.read(|cx| {
+        let viewer = view.read(cx);
+        let cursor = viewer.page_cursor_at(from, cx);
+        let used = viewer.tool_in_hand(cx) == Some(tool);
+        assert_eq!(cursor == tool.cursor(), used, "{tool:?}: {cursor:?}");
+        used
+    });
+    let before = cx.read(|cx| view.read(cx).edit_snapshot().unwrap().1.live().count());
+    cx.simulate_mouse_down(from, Left, Modifiers::none());
+    cx.simulate_mouse_move(to, Left, Modifiers::none());
+    cx.simulate_mouse_up(to, Left, Modifiers::none());
+    cx.run_until_parked();
+    let used = cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert_eq!(viewer.editor.tool, Some(tool), "tools stay on in this mode");
+        viewer.editor.composing() || viewer.edit_snapshot().unwrap().1.live().count() > before
+    });
+    assert_eq!(
+        used, promised,
+        "{tool:?}: the cursor promised something else"
+    );
+    used
+}
+
+#[gpui::test]
+fn tablet_mode_without_a_pen_leaves_every_tool_to_the_mouse(cx: &mut gpui::TestAppContext) {
+    for tool in MOUSE_TOOLS {
+        let (dir, view, cx) = editable_tab("tablet-no-pen", cx);
+        tablet_mode(&view, cx, tool);
+        assert!(mouse_uses(tool, &view, cx), "{tool:?}");
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[gpui::test]
+fn the_mouse_gives_way_to_a_pen_until_it_chooses_a_tool(cx: &mut gpui::TestAppContext) {
+    use evb_pointer::{PointerSample, Source};
+    for tool in MOUSE_TOOLS {
+        let (dir, view, cx) = editable_tab("tablet-gives-way", cx);
+        tablet_mode(&view, cx, tool);
+        let blank = at(&view, cx, 0.45, 0.2);
+        pen_touch(blank, cx);
+        assert!(!mouse_uses(tool, &view, cx), "{tool:?}: the pen has it");
+        // The pen still has the tool: its button lights up again with the pen over the page.
+        PointerSample::new(Source::Pen)
+            .dispatch(|| cx.simulate_mouse_move(blank, None, Modifiers::none()));
+        cx.read(|cx| assert_eq!(view.read(cx).tool_in_hand(cx), Some(tool)));
+        // One press on the button, which the mouse sees as off, gives the tool to the mouse.
+        cx.simulate_mouse_move(blank, None, Modifiers::none());
+        cx.read(|cx| assert_eq!(view.read(cx).tool_in_hand(cx), None));
+        view.update_in(cx, |viewer, _, cx| viewer.arm(tool, cx));
+        cx.run_until_parked();
+        assert!(mouse_uses(tool, &view, cx), "{tool:?}: chosen again");
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[gpui::test]
+fn choosing_the_same_tool_without_moving_the_mouse_after_a_pen_touch(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("tablet-shortcut", cx);
+    tablet_mode(&view, cx, Tool::Note);
+    pen_touch(at(&view, cx, 0.45, 0.2), cx);
+    view.update_in(cx, |viewer, _, cx| viewer.arm(Tool::Note, cx));
+    cx.run_until_parked();
+    assert!(mouse_uses(Tool::Note, &view, cx));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn a_pen_changes_nothing_for_the_mouse_without_tablet_mode(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("tablet-off", cx);
+    view.update_in(cx, |viewer, _, cx| viewer.arm(Tool::Draw, cx));
+    cx.run_until_parked();
+    let blank = at(&view, cx, 0.45, 0.2);
+    evb_pointer::PointerSample::new(evb_pointer::Source::Pen)
+        .dispatch(|| cx.simulate_click(blank, Modifiers::none()));
+    assert!(mouse_uses(Tool::Draw, &view, cx));
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// The one of Hand, Text selection and Note that the toolbar marks.
+fn marked(view: &Entity<Viewer>, cx: &mut VisualTestContext) -> &'static str {
+    use crate::shell::{catalog::Command, commands::Action};
+    cx.update(|window, cx| {
+        let focus = view.read(cx).visual_focus_state(window, cx);
+        let on: Vec<_> = [Command::DragMode, Command::TextSelect, Command::QuickNote]
+            .map(Action::Reader)
+            .into_iter()
+            .filter(|action| action.state(focus).selected)
+            .map(|action| action.descriptor().0)
+            .collect();
+        assert_eq!(on.len(), 1, "exactly one is marked: {on:?}");
+        on[0]
+    })
+}
+
+fn toolbar(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
+    let viewer = view.clone();
+    cx.update(|window, cx| {
+        window.replace_root(cx, |window, cx| {
+            crate::viewport::chrome::ChromeViewerHost::new(viewer, window, cx)
+        });
+    });
+    cx.simulate_resize(gpui::size(px(1600.), px(900.)));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+fn button_named(id: &'static str, cx: &mut VisualTestContext) -> gpui::Bounds<Pixels> {
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.debug_bounds(id).expect(id)
+}
+
+#[gpui::test]
+fn a_tool_that_ends_gives_back_the_pointer_the_reader_chose(cx: &mut gpui::TestAppContext) {
+    use crate::shell::{catalog::Command, commands::Action};
+    let [hand, text, note] = [Command::DragMode, Command::TextSelect, Command::QuickNote]
+        .map(|command| Action::Reader(command).descriptor().0);
+    let (dir, view, cx) = editable_tab("pointer-back", cx);
+    toolbar(&view, cx);
+    for resting in [hand, text] {
+        let click = |id, cx: &mut VisualTestContext| {
+            let at = button_named(id, cx).center();
+            cx.simulate_click(at, Modifiers::none());
+            cx.run_until_parked();
+        };
+        click(resting, cx);
+        assert_eq!(marked(&view, cx), resting);
+        // The same button five times.
+        for expected in [note, resting, note, resting, note] {
+            click(note, cx);
+            assert_eq!(marked(&view, cx), expected);
+        }
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(marked(&view, cx), resting, "Escape");
+        // From one tool to another, then off.
+        for tool in [Tool::Highlight, Tool::Draw, Tool::Draw] {
+            view.update_in(cx, |viewer, _, cx| viewer.arm(tool, cx));
+        }
+        assert_eq!(marked(&view, cx), resting, "off after a change of tool");
+        // A note is placed.
+        click(note, cx);
+        let blank = at(&view, cx, 0.45, 0.2);
+        cx.simulate_click(blank, Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.read(|cx| view.read(cx).editor.composing()));
+        assert_eq!(marked(&view, cx), resting, "placed");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(marked(&view, cx), resting, "closed");
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// One use of the page at a time: what the reader chooses ends what was on.
+#[gpui::test]
+fn only_one_mode_takes_the_presses_on_a_page(cx: &mut gpui::TestAppContext) {
+    use crate::shell::{catalog::Command, commands::Action};
+    const NOTHING: (bool, bool, bool) = (false, false, false);
+    let hand = Action::Reader(Command::DragMode).descriptor().0;
+    let (dir, view, cx) = editable_tab("one-mode", cx);
+    toolbar(&view, cx);
+    let choose = |action: Action, cx: &mut VisualTestContext| {
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.platform(action, window, cx);
+        });
+        cx.run_until_parked();
+    };
+    // A tool, Zoom to Area, Capture.
+    let on = |cx: &mut VisualTestContext| {
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            (
+                viewer.editor.tool.is_some(),
+                viewer.area_armed,
+                viewer.capture.active(),
+            )
+        })
+    };
+    let capture = Action::Reader(Command::CaptureRegion);
+    choose(Action::Reader(Command::DragMode), cx);
+    for tool in MOUSE_TOOLS.map(Tool::action) {
+        for (action, expected) in [
+            (tool, (true, false, false)),
+            (Action::ZoomToArea, (false, true, false)),
+            (tool, (true, false, false)),
+            (capture, (false, false, true)),
+            (tool, (true, false, false)),
+            (capture, (false, false, true)),
+            (Action::ZoomToArea, (false, true, false)),
+            (capture, (false, false, true)),
+        ] {
+            choose(action, cx);
+            assert_eq!(on(cx), expected, "{tool:?}, then {action:?}");
+        }
+        choose(Action::Reader(Command::DragMode), cx);
+        assert_eq!(on(cx), NOTHING);
+
+        // With the tool on, Zoom to Area zooms once. Nothing is placed or drawn.
+        choose(tool, cx);
+        choose(Action::ZoomToArea, cx);
+        let count = |cx: &mut VisualTestContext| {
+            cx.read(|cx| view.read(cx).edit_snapshot().unwrap().1.live().count())
+        };
+        let (before, zoom) = (count(cx), cx.read(|cx| view.read(cx).zoom));
+        let from = at(&view, cx, 0.3, 0.1);
+        let to = from + point(px(120.), px(90.));
+        cx.simulate_mouse_down(from, Left, Modifiers::none());
+        cx.simulate_mouse_move(to, Left, Modifiers::none());
+        cx.simulate_mouse_up(to, Left, Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_ne!(view.read(cx).zoom, zoom, "{tool:?}");
+            assert!(!view.read(cx).editor.composing());
+        });
+        assert_eq!(count(cx), before);
+        assert_eq!(on(cx), NOTHING, "one use");
+        assert_eq!(marked(&view, cx), hand);
+        choose(Action::Reader(Command::FitWidth), cx);
+    }
+    // Crop draws its own area, and scan cleanup has its own tools.
+    for other in [Command::Crop, Command::ScanCleanup] {
+        for mode in [Action::Reader(Command::QuickNote), Action::ZoomToArea] {
+            choose(mode, cx);
+            assert_ne!(on(cx), NOTHING);
+            choose(Action::Reader(other), cx);
+            assert_eq!(on(cx), NOTHING, "{mode:?}, then {other:?}");
+            view.update_in(cx, |viewer, window, cx| {
+                if viewer.scan_open() {
+                    viewer.toggle_scan(window, cx);
+                }
+                viewer.dismiss(window, cx);
+            });
+            cx.run_until_parked();
+        }
+    }
+    // So does a picture, and the Hand is there again when it is given up.
+    choose(Action::ZoomToArea, cx);
+    let mut png = Vec::new();
+    image::RgbaImage::new(40, 20)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    view.update_in(cx, |viewer, _, cx| viewer.arm(Tool::Note, cx));
+    view.update_in(cx, |viewer, _, cx| {
+        viewer.place_image(png, cx);
+        assert!(viewer.editor.image.is_some());
+    });
+    assert_eq!(on(cx), NOTHING);
+    assert_ne!(
+        marked(&view, cx),
+        hand,
+        "a press beside the picture accepts it"
+    );
+    view.update_in(cx, |viewer, _, cx| viewer.finish_image(false, cx));
+    assert_eq!(marked(&view, cx), hand);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn the_whole_toolbar_height_presses_a_button_and_only_there(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("toolbar-height", cx);
+    toolbar(&view, cx);
+    let bar = button_named("reader-toolbar", cx);
+    let note = button_named("quick-note", cx);
+    let text = button_named("text-select", cx);
+    assert_eq!(note.size.height, px(36.), "the button looks as before");
+    assert!(note.top() - bar.top() > px(3.));
+    let armed = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.read(|cx| view.read(cx).editor.tool.is_some())
+    };
+    let x = note.center().x;
+    let check_fill = |cx: &mut VisualTestContext, y, on| {
+        use crate::shell::{settings::Settings, theme::Theme};
+        cx.simulate_mouse_move(point(x, y), None, Modifiers::none());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let colors = Theme::new(cx.global::<Settings>().active.dark).bar;
+            let fill = if on { colors.on_hover } else { colors.hover };
+            let center = note.scale(window.scale_factor()).center();
+            assert!(
+                window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| quad.bounds.contains(&center)
+                        && quad.background == gpui::solid_background(fill)),
+                "toolbar fill at {y:?}, on={on}"
+            );
+        });
+    };
+    for y in [bar.top() + px(0.5), bar.bottom() - px(2.)] {
+        check_fill(cx, y, false);
+        cx.simulate_click(point(x, y), Modifiers::none());
+        assert!(armed(cx), "a press at {y:?} is on the button");
+        check_fill(cx, y, true);
+        cx.simulate_click(point(x, y), Modifiers::none());
+        assert!(!armed(cx), "and is one press, not two");
+    }
+    // Between the buttons the bar stays free.
+    let gap = (text.right() + note.left()) / 2.;
+    cx.simulate_click(point(gap, bar.top() + px(0.5)), Modifiers::none());
+    assert!(!armed(cx));
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[gpui::test]
 fn tablet_mouse_moves_a_shape_without_using_or_disarming_the_pen_tool(
     cx: &mut gpui::TestAppContext,
@@ -842,6 +1229,7 @@ fn tablet_mouse_moves_a_shape_without_using_or_disarming_the_pen_tool(
         tablet_mode(&view, cx, tool);
         let delta = point(px(50.), px(20.));
         let blank = at(&view, cx, 0.45, 0.2);
+        pen_touch(blank, cx);
         cx.simulate_mouse_down(blank, Left, Modifiers::none());
         cx.simulate_mouse_move(blank + delta, Left, Modifiers::none());
         cx.simulate_mouse_up(blank + delta, Left, Modifiers::none());
@@ -983,6 +1371,138 @@ fn carrying_an_annotation_at_the_edge_scrolls_only_its_page_until_release(
             settled,
             "release stops autoscroll"
         )
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn only_the_mouse_and_button_that_started_the_stroke_can_draw_it(cx: &mut gpui::TestAppContext) {
+    use evb_pointer::{PointerSample, Source};
+    use gpui::MouseButton::Right;
+    let (dir, view, cx) = editable_tab("tablet-mouse-stroke", cx);
+    tablet_mode(&view, cx, Tool::Draw);
+    let p = at(&view, cx, 0.2, 0.2);
+    let q = at(&view, cx, 0.4, 0.2);
+    let other = at(&view, cx, 0.6, 0.3);
+    cx.simulate_mouse_down(p, Left, Modifiers::none());
+    for source in [Source::Pen, Source::Touch] {
+        PointerSample::new(source).dispatch(|| {
+            cx.simulate_mouse_move(other, None, Modifiers::none());
+            cx.simulate_mouse_down(other, Left, Modifiers::none());
+            cx.simulate_mouse_move(other, Left, Modifiers::none());
+            cx.simulate_mouse_up(other, Left, Modifiers::none());
+        });
+    }
+    cx.simulate_mouse_down(other, Right, Modifiers::none());
+    cx.simulate_mouse_move(other, Right, Modifiers::none());
+    cx.simulate_mouse_up(other, Right, Modifiers::none());
+    clean(&view, cx);
+    cx.simulate_mouse_move(q, Left, Modifiers::none());
+    cx.simulate_mouse_up(q, Left, Modifiers::none());
+    cx.read(|cx| {
+        let (_, mut edits) = view.read(cx).edit_snapshot().unwrap();
+        let ink = edits.live().next().unwrap();
+        let path = ink.fields["strokes"][0].as_array().unwrap();
+        assert_eq!(path.len(), 2);
+        for (point, x) in path.iter().zip([0.2, 0.4]) {
+            assert!((point["x"].as_f64().unwrap() - x).abs() < 0.001);
+            assert!((point["y"].as_f64().unwrap() - 0.2).abs() < 0.001);
+        }
+        assert!(edits.undo() && !edits.dirty());
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn scrolling_and_pinching_under_a_stationary_press_leave_a_dot(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("tablet-wheel-dot", cx);
+    tablet_mode(&view, cx, Tool::Draw);
+    let p = at(&view, cx, 0.2, 0.2);
+    view.update_in(cx, |viewer, _, cx| {
+        viewer.zoom_to(
+            crate::viewport::Zoom::Manual(4.),
+            (
+                f64::from(f32::from(p.x) - viewer.origin.0),
+                f64::from(f32::from(p.y) - viewer.origin.1),
+            ),
+        );
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let p = at(&view, cx, 0.2, 0.2);
+    let wheel = || ScrollEvent {
+        position: p,
+        delta: ScrollDelta::Pixels(point(px(0.), px(-30.))),
+        touch_phase: gpui::TouchPhase::Started,
+        ..Default::default()
+    };
+    cx.simulate_mouse_down(p, Left, Modifiers::none());
+    cx.simulate_event(wheel());
+    cx.simulate_event(ScrollEvent {
+        source: gpui::ScrollSource::Touch,
+        touch_phase: gpui::TouchPhase::Moved,
+        ..wheel()
+    });
+    cx.simulate_event(gpui::PinchEvent {
+        position: p,
+        delta: 0.25,
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(at(&view, cx, 0.2, 0.2), p);
+    cx.simulate_mouse_up(p, Left, Modifiers::none());
+    cx.read(|cx| {
+        let (_, mut edits) = view.read(cx).edit_snapshot().unwrap();
+        let ink = edits.live().next().unwrap();
+        let path = ink.fields["strokes"][0].as_array().unwrap();
+        assert_eq!(path.len(), 2);
+        for axis in ["x", "y"] {
+            assert!(
+                (path[0][axis].as_f64().unwrap() - path[1][axis].as_f64().unwrap()).abs() < 0.001
+            );
+        }
+        assert!(edits.undo() && !edits.dirty());
+    });
+    cx.simulate_event(wheel());
+    cx.run_until_parked();
+    assert_ne!(at(&view, cx, 0.2, 0.2), p, "scrolling resumes after lift");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn mouse_swatch_recolors_the_shape_and_keeps_the_pens_ink(cx: &mut gpui::TestAppContext) {
+    use crate::shell::settings::Settings;
+    let (dir, view, cx) = editable_tab("tablet-mouse-swatch", cx);
+    let p = saved_square(&view, cx);
+    tablet_mode(&view, cx, Tool::Draw);
+    pen_touch(at(&view, cx, 0.45, 0.2), cx);
+    let ink = cx.read(|cx| {
+        cx.global::<Settings>()
+            .active
+            .annotation_styles
+            .ink_color
+            .clone()
+    });
+    cx.simulate_click(p, Modifiers::none());
+    cx.simulate_mouse_down(p, gpui::MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(p, gpui::MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    let swatch = cx
+        .debug_bounds("menu-swatch-4")
+        .expect("annotation colours");
+    cx.simulate_click(swatch.center(), Modifiers::none());
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let (_, edits) = viewer.edit_snapshot().unwrap();
+        assert_eq!(edits.get(ID).unwrap().fields["strokeColor"], "#22c55e");
+        assert_eq!(viewer.current_color(cx), Some("#22c55e"));
+        assert_eq!(viewer.editor.tool, Some(Tool::Draw));
+        assert_eq!(
+            cx.global::<Settings>().active.annotation_styles.ink_color,
+            ink
+        );
     });
     let _ = fs::remove_dir_all(dir);
 }
@@ -2066,6 +2586,26 @@ fn blur_cancels_a_held_drag(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn blur_cancels_a_held_page_reorder(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("reorder-blur", cx);
+    cx.update(|window, cx| {
+        window.activate_window();
+        view.update(cx, |viewer, cx| viewer.toggle_sidebar(window, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let label = |cx: &mut VisualTestContext, id| cx.debug_bounds(id).expect(id).center();
+    let first = label(cx, "thumb-label-1");
+    let second = label(cx, "thumb-label-2") + point(px(0.), px(20.));
+    cx.simulate_mouse_down(first, Left, Modifiers::none());
+    cx.simulate_mouse_move(second, Left, Modifiers::none());
+    cx.read(|cx| assert!(view.read(cx).rail.dropping_slot().is_some()));
+    cx.deactivate_window();
+    cx.read(|cx| assert_eq!(view.read(cx).rail.dropping_slot(), None));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn a_released_pointer_completes_the_drag_once_even_if_mouse_up_was_lost(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -2083,6 +2623,33 @@ fn a_released_pointer_completes_the_drag_once_even_if_mouse_up_was_lost(
         assert!(!edits.can_undo());
         assert!(!edits.dirty());
     });
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// A mouse holds the figure or the text box while the other hand pinches on a trackpad.
+#[gpui::test]
+fn a_pinch_zooms_while_a_figure_or_a_text_box_is_drawn(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("sketch-pinch", cx);
+    for tool in [Tool::Shape(Figure::Rectangle), Tool::Text] {
+        view.update_in(cx, |viewer, _, cx| viewer.arm(tool, cx));
+        cx.run_until_parked();
+        let p = at(&view, cx, 0.15, 0.12);
+        let q = at(&view, cx, 0.3, 0.2);
+        cx.simulate_mouse_down(p, Left, Modifiers::none());
+        cx.simulate_mouse_move(q, Left, Modifiers::none());
+        assert!(cx.read(|cx| view.read(cx).editor.drawing()), "{tool:?}");
+        cx.simulate_event(gpui::PinchEvent {
+            position: q,
+            delta: 0.25,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_ne!(at(&view, cx, 0.15, 0.12), p, "{tool:?}");
+        cx.simulate_keystrokes("escape");
+        cx.simulate_mouse_up(q, Left, Modifiers::none());
+        cx.run_until_parked();
+    }
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -2252,7 +2819,7 @@ fn unselected_unfilled_shapes_and_diagonal_lines_hit_and_hover_only_on_stroke_wh
     cx.read(|cx| {
         let v = view.read(cx);
         assert_ne!(
-            v.page_cursor_at(hr_center),
+            v.page_cursor_at(hr_center, cx),
             CursorStyle::PointingHand,
             "hover inside unselected unfilled rectangle must not show shape pointer"
         );
@@ -2261,7 +2828,7 @@ fn unselected_unfilled_shapes_and_diagonal_lines_hit_and_hover_only_on_stroke_wh
             "hit inside unselected unfilled rectangle must pass through"
         );
         assert_eq!(
-            v.page_cursor_at(hr_edge),
+            v.page_cursor_at(hr_edge, cx),
             CursorStyle::PointingHand,
             "hover on unfilled rectangle stroke must show shape pointer"
         );
@@ -2296,7 +2863,7 @@ fn unselected_unfilled_shapes_and_diagonal_lines_hit_and_hover_only_on_stroke_wh
         let v = view.read(cx);
         assert_eq!(v.editor.selected, vec![hollow_rect.clone()]);
         assert_eq!(
-            v.page_cursor_at(hr_center),
+            v.page_cursor_at(hr_center, cx),
             CursorStyle::OpenHand,
             "a selected rectangle can be carried by its interior"
         );
@@ -2328,8 +2895,8 @@ fn unselected_unfilled_shapes_and_diagonal_lines_hit_and_hover_only_on_stroke_wh
     let hc_edge = at(&view, cx, 0.51, 0.08);
     cx.read(|cx| {
         let v = view.read(cx);
-        assert_ne!(v.page_cursor_at(hc_center), CursorStyle::PointingHand);
-        assert_eq!(v.page_cursor_at(hc_edge), CursorStyle::PointingHand);
+        assert_ne!(v.page_cursor_at(hc_center, cx), CursorStyle::PointingHand);
+        assert_eq!(v.page_cursor_at(hc_edge, cx), CursorStyle::PointingHand);
     });
     cx.simulate_click(hc_center, Modifiers::none());
     cx.read(|cx| assert!(view.read(cx).editor.selected.is_empty()));
@@ -2342,8 +2909,8 @@ fn unselected_unfilled_shapes_and_diagonal_lines_hit_and_hover_only_on_stroke_wh
     let dl_mid = at(&view, cx, 0.79, 0.15);
     cx.read(|cx| {
         let v = view.read(cx);
-        assert_ne!(v.page_cursor_at(dl_off), CursorStyle::PointingHand);
-        assert_eq!(v.page_cursor_at(dl_mid), CursorStyle::PointingHand);
+        assert_ne!(v.page_cursor_at(dl_off, cx), CursorStyle::PointingHand);
+        assert_eq!(v.page_cursor_at(dl_mid, cx), CursorStyle::PointingHand);
     });
     cx.simulate_click(dl_off, Modifiers::none());
     cx.read(|cx| assert!(view.read(cx).editor.selected.is_empty()));
@@ -2352,7 +2919,7 @@ fn unselected_unfilled_shapes_and_diagonal_lines_hit_and_hover_only_on_stroke_wh
         let v = view.read(cx);
         assert_eq!(v.editor.selected, vec![diag_line.clone()]);
         assert_ne!(
-            v.page_cursor_at(dl_off),
+            v.page_cursor_at(dl_off, cx),
             CursorStyle::PointingHand,
             "off-line corner of diagonal line stays pass-through even when selected"
         );
@@ -2364,8 +2931,8 @@ fn unselected_unfilled_shapes_and_diagonal_lines_hit_and_hover_only_on_stroke_wh
     let fc_center = at(&view, cx, 0.51, 0.35);
     cx.read(|cx| {
         let v = view.read(cx);
-        assert_eq!(v.page_cursor_at(fr_center), CursorStyle::PointingHand);
-        assert_eq!(v.page_cursor_at(fc_center), CursorStyle::PointingHand);
+        assert_eq!(v.page_cursor_at(fr_center, cx), CursorStyle::PointingHand);
+        assert_eq!(v.page_cursor_at(fc_center, cx), CursorStyle::PointingHand);
     });
     cx.simulate_click(fr_center, Modifiers::none());
     cx.read(|cx| assert_eq!(view.read(cx).editor.selected, vec![filled_rect.clone()]));

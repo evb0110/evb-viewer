@@ -14,6 +14,7 @@ import { parseMacUpdaterFileEntries } from '../../scripts/release/notarize-macos
 import { macBundleInfo, macDmgOptions, selectDeveloperId, stageLegacyLauncher } from './package-macos.mjs';
 import { nativeInstallerNames } from '../../scripts/release/nativeArtifacts.ts';
 import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
+import { reviewEmbeddedAssets } from './notices.mjs';
 import { polkitPolicy } from './deb/polkit-policy.mjs';
 import { preinst } from './deb/preinst.mjs';
 import { linuxFloor, linuxMimeTypes, packagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
@@ -51,6 +52,11 @@ const scratch = (t) => {
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     return dir;
 };
+
+// The packages stop on an unknown file, and only the breakpoint and the release build them.
+test('the package notices know every file the desktop sources embed', () => {
+    reviewEmbeddedAssets();
+});
 
 test('native Nightly installs as EVB Viewer and only signs on its own protected dispatch', () => {
     const release = '0.2.1-nightly.20261226.10';

@@ -510,26 +510,36 @@ pub(crate) fn plan_lossless_page(
     canvas: Option<DocumentCanvas>,
     preview: bool,
 ) {
-    let crops = outputs
-        .iter()
-        .map(|output| {
-            analysis_rect_to_pdf(
-                output.crop_rect,
-                output.input_width as f64,
-                output.input_height as f64,
-                cleanup_rotation,
-                page,
-            )
-        })
-        .collect::<Vec<_>>();
+    let to_pdf = |output: &AnalysisOutputMetadata, rect| {
+        analysis_rect_to_pdf(
+            rect,
+            output.input_width as f64,
+            output.input_height as f64,
+            cleanup_rotation,
+            page,
+        )
+    };
     let Some(canvas) = canvas else {
-        for (output, crop) in outputs.iter_mut().zip(crops) {
-            let width_px = output.crop_rect.width.round().max(1.0) as usize;
-            let height_px = output.crop_rect.height.round().max(1.0) as usize;
+        // The PDF writer also uses the clips to assign a note and its replies.
+        // If either margin spills, give it both physical leaves. Comparing one
+        // leaf with the opposite crop can duplicate a note or move it across
+        // the divider. Clipping a contained crop leaves its paint unchanged.
+        let padded = outputs.iter().any(|output| {
+            let crop = output.crop_rect;
+            let source = output.source_region;
+            crop.x < source.x
+                || crop.y < source.y
+                || crop.right() > source.right()
+                || crop.bottom() > source.bottom()
+        });
+        for output in outputs {
+            let crop = output.crop_rect;
+            let width_px = crop.width.round().max(1.0) as usize;
+            let height_px = crop.height.round().max(1.0) as usize;
             output.pdf_placement = Some(LosslessPlacement {
-                crop_rect: crop,
+                crop_rect: to_pdf(output, crop),
                 content_transform: None,
-                source_clip_rect: None,
+                source_clip_rect: padded.then(|| to_pdf(output, output.source_region)),
                 content_scaled: false,
                 warning_events: Vec::new(),
                 preview: preview.then_some(PreviewPlacement {
@@ -546,6 +556,10 @@ pub(crate) fn plan_lossless_page(
         }
         return;
     };
+    let crops = outputs
+        .iter()
+        .map(|output| to_pdf(output, output.crop_rect))
+        .collect::<Vec<_>>();
     let unit = page.effective_user_unit();
     let display_degrees = page.rotation as f64 + f64::from(options.rotation.degrees());
     let turns = quarter_turns(display_degrees);
@@ -1409,7 +1423,7 @@ mod tests {
     }
 
     #[test]
-    fn an_output_without_a_canvas_has_no_clip() {
+    fn a_crop_inside_its_source_without_a_canvas_needs_no_clip() {
         let mut outputs = [output(
             PageHalf::Left,
             Rect::new(20.0, 0.0, 75.0, 100.0),
@@ -1431,6 +1445,68 @@ mod tests {
             .unwrap()
             .get("sourceClipRect")
             .is_none());
+    }
+
+    #[test]
+    fn a_margin_crossing_the_divider_keeps_the_facing_page_out() {
+        let mut outputs = [
+            output(
+                PageHalf::Left,
+                Rect::new(60.0, 0.0, 60.0, 100.0),
+                (200, 100),
+            ),
+            output(
+                PageHalf::Right,
+                Rect::new(80.0, 0.0, 60.0, 100.0),
+                (200, 100),
+            ),
+        ];
+        outputs[0].source_region = Rect::new(0.0, 0.0, 100.0, 100.0);
+        outputs[1].source_region = Rect::new(100.0, 0.0, 100.0, 100.0);
+        plan_lossless_page(
+            &mut outputs,
+            &page(200.0, 100.0, 0),
+            OrthogonalRotation::None,
+            &options([0.0; 4], PageAlignment::Center),
+            None,
+            false,
+        );
+        let [left, right] = outputs.map(|output| output.pdf_placement.unwrap());
+        assert_eq!(left.crop_rect, rect(60.0, 0.0, 60.0, 100.0));
+        assert_eq!(right.crop_rect, rect(80.0, 0.0, 60.0, 100.0));
+        assert_eq!(left.source_clip_rect, Some(rect(0.0, 0.0, 100.0, 100.0)));
+        assert_eq!(right.source_clip_rect, Some(rect(100.0, 0.0, 100.0, 100.0)));
+    }
+
+    #[test]
+    fn padding_an_unmatched_page_keeps_paint_outside_its_original_view_hidden() {
+        // A 90-degree page displays 80 x 140. Its new top margin reaches
+        // 30 points beyond the original left edge in PDF coordinates.
+        let geometry = PdfPageGeometry {
+            x_points: 100.0,
+            y_points: 40.0,
+            ..page(140.0, 80.0, 90)
+        };
+        let mut outputs = [output(
+            PageHalf::Full,
+            Rect::new(10.0, -30.0, 60.0, 120.0),
+            (80, 140),
+        )];
+        outputs[0].source_region = Rect::new(0.0, 0.0, 80.0, 140.0);
+        plan_lossless_page(
+            &mut outputs,
+            &geometry,
+            OrthogonalRotation::None,
+            &options([12.0; 4], PageAlignment::Center),
+            None,
+            false,
+        );
+        let placement = outputs[0].pdf_placement.as_ref().unwrap();
+        assert_eq!(placement.crop_rect, rect(70.0, 50.0, 120.0, 60.0));
+        assert_eq!(
+            placement.source_clip_rect,
+            Some(rect(100.0, 40.0, 140.0, 80.0))
+        );
     }
 
     #[test]

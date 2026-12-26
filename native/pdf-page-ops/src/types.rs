@@ -291,6 +291,10 @@ impl PageCropMutation {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct SplitPagesFile {
+    /// Scan inspection reports page coordinates without the PDF's original
+    /// decimal spellings. Direct split requests always give explicit boxes.
+    #[serde(skip)]
+    pub(crate) from_scan_inspection: bool,
     #[serde(deserialize_with = "deserialize_collection")]
     pub(crate) pages: Vec<SplitPageInstruction>,
     #[serde(default)]
@@ -304,11 +308,15 @@ pub(crate) struct SplitPagesFile {
 pub(crate) struct SplitPageInstruction {
     pub(crate) source_page_index: usize,
     pub(crate) rotation_quarter_turns: i64,
-    /// The one output stands for the whole source page, cropped or not. A note in
-    /// a margin the crop took off then stays with it; without this the caller may
-    /// have left a part of the page out on purpose, together with its notes.
+    /// A scan of the unsplit source can recover the exact original page box.
+    /// Only kept_region decides whether to omit annotations.
     #[serde(default)]
     pub(crate) whole_page: bool,
+    /// The part of the source page its outputs stand for, when somebody chose to
+    /// leave the rest out. An annotation outside it stays out of the file; one that
+    /// only a crop took off stays with the nearest output.
+    #[serde(default)]
+    pub(crate) kept_region: Option<TextLayerSourceRegion>,
     #[serde(deserialize_with = "deserialize_collection")]
     pub(crate) outputs: Vec<SplitPageOutput>,
 }

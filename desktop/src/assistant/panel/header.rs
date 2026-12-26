@@ -9,13 +9,16 @@ use crate::{
         runtime::{self, Assistant, Catalog},
         secrets::Secret,
     },
-    shell::theme::{KeyboardControl, Theme},
+    shell::{
+        status::{Message as _, Voice},
+        theme::{KeyboardControl, Theme},
+    },
     ui::{IconButton, TooltipExt as _, tokens},
     viewport::Viewer,
 };
 use gpui::{
     AnyElement, App, ClickEvent, Entity, FocusHandle, FontWeight, KeyDownEvent, Role as A11y,
-    SharedString, div, prelude::*, px, svg,
+    SharedString, Window, div, prelude::*, px, svg,
 };
 use std::rc::Rc;
 
@@ -28,6 +31,7 @@ pub(super) fn new_chat(target: &Target, cx: &mut App) {
     if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner) {
         panel.copied = None;
         panel.error = None;
+        panel.pending_send = None;
     }
     runtime::trace(cx);
     cx.refresh_windows();
@@ -68,14 +72,41 @@ pub(super) fn dismiss_banner(owner: &DocumentTab, status_key: String, cx: &mut A
 
 pub(super) fn refresh_status(owner: &DocumentTab, cx: &mut App) {
     runtime::load_instances(cx);
+    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) {
+        panel.dismissed_banner = None;
+    }
     if let Some(instance) = selected_instance(owner, cx) {
-        // Clear any failed/ready catalog entry so Refresh re-probes cleanly.
-        cx.global_mut::<Assistant>().catalogs.remove(&instance.id);
+        // Clear any stale auth/catalog entry so Try again re-probes cleanly.
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.catalogs.remove(&instance.id);
+        assistant.statuses.remove(&instance.id);
+        if let Some(panel) = assistant.panels.get_mut(owner) {
+            panel.checking_requested = true;
+        }
         runtime::probe(&instance, cx);
+        let checking = matches!(
+            cx.global::<Assistant>().catalogs.get(&instance.id),
+            Some(Catalog::Checking)
+        );
+        if !checking && let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) {
+            panel.checking_requested = false;
+        }
     } else {
         runtime::probe_enabled(cx);
     }
     cx.refresh_windows();
+}
+
+pub(super) fn open_assistant_settings(window: &mut Window, cx: &mut App) {
+    let Some(handle) = crate::workspace::window::WorkspaceHandle::of(window.window_handle()) else {
+        return;
+    };
+    // Defer out of `Window::update` so the window is no longer borrowed when updated.
+    cx.defer(move |cx| {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            workspace.show_assistant_settings(window, cx);
+        });
+    });
 }
 
 /// One secret field of the selected instance. A value comes from the
@@ -222,7 +253,8 @@ pub(super) fn render_header(
         .into_any_element()
 }
 
-/// Dismissible provider status strip/banner matching Stable's `AssistantProviderBanner.vue`.
+/// Provider status notice shown just above the composer only when something is
+/// wrong or when the user is actively waiting on a check.
 pub(super) fn render_provider_banner(
     owner: &DocumentTab,
     dismissed: Option<&str>,
@@ -233,9 +265,7 @@ pub(super) fn render_provider_banner(
     let instance = selected_instance(owner, cx);
 
     enum BannerKind {
-        Checking {
-            label: String,
-        },
+        Checking,
         Alert {
             title: String,
             body: String,
@@ -283,9 +313,16 @@ pub(super) fn render_provider_banner(
             }
         }
         Some(ref inst) => match assistant.catalogs.get(&inst.id) {
-            Some(Catalog::Checking) => BannerKind::Checking {
-                label: inst.label(),
-            },
+            Some(Catalog::Checking) => {
+                let waiting = assistant
+                    .panels
+                    .get(owner)
+                    .is_some_and(|panel| panel.pending_send.is_some() || panel.checking_requested);
+                if !waiting {
+                    return None;
+                }
+                BannerKind::Checking
+            }
             Some(Catalog::Failed(why)) => {
                 let status_key = format!("{}:failed:{why}", inst.id);
                 if dismissed == Some(status_key.as_str()) {
@@ -303,22 +340,18 @@ pub(super) fn render_provider_banner(
 
     let refresh_owner = owner.clone();
     match kind {
-        BannerKind::Checking { label } => {
-            if !runtime::checking_indicator_shown(cx) {
-                return None;
-            }
-            let checking_text = text(cx, "assistant.checkingInstance").replace("{label}", &label);
+        BannerKind::Checking => {
+            let checking_text = text(cx, "assistant.checking");
             Some(
                 div()
                     .id("assistant-provider-banner")
-                    .role(A11y::Status)
+                    .debug_selector(|| "assistant-provider-banner".to_owned())
                     .flex_none()
                     .flex()
-                    .flex_wrap()
                     .items_center()
                     .gap(px(tokens::SPACE_LG))
                     .mx(px(tokens::SPACE_9XL))
-                    .mt(px(tokens::SPACE_9XL))
+                    .mt(px(tokens::SPACE_3XL))
                     .py(px(tokens::SPACE_SM))
                     .text_size(px(tokens::TEXT_SIZE_BODY_SM))
                     .text_color(theme.muted)
@@ -327,18 +360,11 @@ pub(super) fn render_provider_banner(
                         px(tokens::ICON_SIZE_XS),
                         theme.muted,
                     ))
-                    .child(checking_text)
                     .child(
-                        IconButton::new(
-                            "assistant-banner-refresh",
-                            "ph:arrows-clockwise",
-                            text(cx, "assistant.refresh"),
-                        )
-                        .size(px(tokens::CONTROL_HEIGHT_XS))
-                        .icon_size(px(tokens::ICON_SIZE_XS))
-                        .icon_color(theme.muted)
-                        .states(theme.bar)
-                        .on_click(move |_, _, cx| refresh_status(&refresh_owner, cx)),
+                        div()
+                            .id("assistant-provider-checking-message")
+                            .message(Voice::Status, checking_text.clone())
+                            .child(checking_text),
                     )
                     .into_any_element(),
             )
@@ -349,16 +375,22 @@ pub(super) fn render_provider_banner(
             status_key,
         } => {
             let dismiss_owner = owner.clone();
-            let refresh_label = text(cx, "assistant.refresh");
+            let retry_label = text(cx, "assistant.tryAgain");
+            let settings_label = text(cx, "assistant.openSettings");
             let refresh_key_owner = owner.clone();
+            let spoken = if body.contains(&title) || title == text(cx, "assistant.title") {
+                body.clone()
+            } else {
+                format!("{title}: {body}")
+            };
             Some(
                 div()
                     .id("assistant-provider-banner")
-                    .role(A11y::Alert)
+                    .debug_selector(|| "assistant-provider-banner".to_owned())
                     .flex_none()
                     .min_w_0()
                     .mx(px(tokens::SPACE_9XL))
-                    .mt(px(tokens::SPACE_9XL))
+                    .mt(px(tokens::SPACE_3XL))
                     .p(px(tokens::SPACE_9XL))
                     .rounded(px(tokens::RADIUS_3XL))
                     .border_1()
@@ -392,48 +424,96 @@ pub(super) fn render_provider_banner(
                                 .size(px(tokens::CONTROL_HEIGHT_XS))
                                 .icon_size(px(tokens::ICON_SIZE_XS))
                                 .icon_color(theme.muted)
-                                .states(theme.bar)
+                                .states(theme.raised)
                                 .on_click(move |_, _, cx| {
                                     dismiss_banner(&dismiss_owner, status_key.clone(), cx);
                                 }),
                             ),
                     )
-                    .child(div().whitespace_normal().text_color(theme.text).child(body))
                     .child(
-                        div().flex().items_center().child(
-                            div()
-                                .id("assistant-banner-refresh-btn")
-                                .role(A11y::Button)
-                                .aria_label(SharedString::from(refresh_label.clone()))
-                                .keyboard_control(theme)
-                                .flex()
-                                .items_center()
-                                .gap(px(tokens::SPACE_SM))
-                                .px(px(tokens::SPACE_3XL))
-                                .py(px(tokens::SPACE_SM))
-                                .rounded(px(tokens::RADIUS_SM))
-                                .text_size(px(tokens::TEXT_SIZE_KICKER))
-                                .text_color(theme.text)
-                                .control_states(theme.bar, false)
-                                .on_click(move |_: &ClickEvent, _, cx| {
-                                    refresh_status(&refresh_owner, cx);
-                                })
-                                .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                                    if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                                        && !event.keystroke.modifiers.modified()
-                                    {
-                                        refresh_status(&refresh_key_owner, cx);
-                                        cx.stop_propagation();
-                                    }
-                                })
-                                .child(
-                                    svg()
-                                        .path("ph:arrows-clockwise")
-                                        .size(px(tokens::ICON_SIZE_XS))
-                                        .text_color(theme.muted),
-                                )
-                                .child(refresh_label),
-                        ),
+                        div()
+                            .id("assistant-provider-alert-message")
+                            .whitespace_normal()
+                            .text_color(theme.text)
+                            .message(Voice::Alert, spoken)
+                            .child(body),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(tokens::SPACE_SM))
+                            .child(
+                                div()
+                                    .id("assistant-banner-refresh-btn")
+                                    .debug_selector(|| "assistant-banner-refresh-btn".to_owned())
+                                    .role(A11y::Button)
+                                    .aria_label(SharedString::from(retry_label.clone()))
+                                    .keyboard_control(theme)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(tokens::SPACE_SM))
+                                    .px(px(tokens::SPACE_3XL))
+                                    .py(px(tokens::SPACE_SM))
+                                    .rounded(px(tokens::RADIUS_SM))
+                                    .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                    .text_color(theme.text)
+                                    .control_states(theme.raised, false)
+                                    .on_click(move |_: &ClickEvent, _, cx| {
+                                        refresh_status(&refresh_owner, cx);
+                                    })
+                                    .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                                        if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                            && !event.keystroke.modifiers.modified()
+                                        {
+                                            refresh_status(&refresh_key_owner, cx);
+                                            cx.stop_propagation();
+                                        }
+                                    })
+                                    .child(
+                                        svg()
+                                            .path("ph:arrows-clockwise")
+                                            .size(px(tokens::ICON_SIZE_XS))
+                                            .text_color(theme.muted),
+                                    )
+                                    .child(retry_label),
+                            )
+                            .child(
+                                div()
+                                    .id("assistant-banner-settings-btn")
+                                    .debug_selector(|| "assistant-banner-settings-btn".to_owned())
+                                    .role(A11y::Button)
+                                    .aria_label(SharedString::from(settings_label.clone()))
+                                    .keyboard_control(theme)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(tokens::SPACE_SM))
+                                    .px(px(tokens::SPACE_3XL))
+                                    .py(px(tokens::SPACE_SM))
+                                    .rounded(px(tokens::RADIUS_SM))
+                                    .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                    .text_color(theme.text)
+                                    .control_states(theme.raised, false)
+                                    .on_click(move |_: &ClickEvent, window, cx| {
+                                        open_assistant_settings(window, cx);
+                                    })
+                                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                                        if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                            && !event.keystroke.modifiers.modified()
+                                        {
+                                            open_assistant_settings(window, cx);
+                                            cx.stop_propagation();
+                                        }
+                                    })
+                                    .child(
+                                        svg()
+                                            .path("ph:gear")
+                                            .size(px(tokens::ICON_SIZE_XS))
+                                            .text_color(theme.muted),
+                                    )
+                                    .child(settings_label),
+                            ),
                     )
                     .into_any_element(),
             )

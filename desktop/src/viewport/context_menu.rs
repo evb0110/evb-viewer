@@ -224,7 +224,7 @@ fn link_label(target: &LinkTarget, strings: &Strings) -> String {
     match target {
         LinkTarget::External(url) => strings
             .text("annotations.externalLink")
-            .replace("{url}", url.as_str()),
+            .replace("{url}", &crate::selection::layer::link_address(url)),
         _ => strings.text("annotations.internalLink").to_owned(),
     }
 }

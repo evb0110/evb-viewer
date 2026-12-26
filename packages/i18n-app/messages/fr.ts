@@ -117,7 +117,8 @@ export default {
             toggle: 'Modifier les zones d’image et de remplissage',
             toggleHint: 'Dessinez et modifiez des zones d’image ou de remplissage d’arrière-plan propres à chaque page.',
             controlsLabel: 'Outils des zones manuelles',
-            editorLabel: 'Éditeur de zones manuelles. Faites glisser sur la page pour dessiner une zone.',
+            editorLabel:
+                'Éditeur de zones manuelles. Faites glisser sur la page pour dessiner une zone, ou appuyez sur Entrée pour en ajouter une au centre.',
             kindLabel: 'Type de nouvelle zone',
             picture: 'Image',
             fill: 'Remplissage',
@@ -463,6 +464,8 @@ export default {
             panic: 'Le moteur natif de nettoyage du scan a échoué de manière inattendue.',
             nativeFailure: 'Le moteur natif de nettoyage du scan n’a pas pu terminer l’opération.',
             toolsUnavailable: 'Les outils nécessaires au nettoyage du scan ne sont pas disponibles sur ce système.',
+            temporaryFolderUnavailable:
+                'Le dossier des fichiers temporaires ne peut pas être utilisé. Vérifiez l’espace libre et votre accès à ce dossier, puis réessayez.',
             sourceMissing: 'Le PDF source n’est plus disponible. Il a peut-être été déplacé ou supprimé.',
             canceled: 'Le nettoyage du scan a été annulé.',
             detectionResultsUnavailable: 'Les résultats de la vérification des pages ne sont plus disponibles. Relancez la vérification.',
@@ -495,6 +498,7 @@ export default {
         },
         completedTitle: 'Nettoyage des scans terminé',
         completedPartialTitle: 'Pages sélectionnées nettoyées',
+        settingsReset: 'Impossible de lire les réglages de nettoyage enregistrés. Les réglages par défaut ont été utilisés.',
         choicesNotStored: {
             close: 'Si vous fermez « {name} », les réglages de nettoyage non enregistrés seront perdus.',
             title: 'Ces réglages de nettoyage ne sont pas enregistrés',
@@ -626,6 +630,10 @@ export default {
         saveInterruptedDescription:
             'Android a fermé EVB Viewer avant l’écriture de « {name} ». Ce fichier est peut-être vide. Votre document n’a pas changé.',
         retryFailed: 'Impossible de rouvrir le document. Ouvrez-le depuis Fichiers récents et choisissez de nouveau Enregistrer sous.',
+        resultUnsavedTitle: 'Le résultat terminé n’a pas pu être enregistré',
+        resultUnsavedDescription:
+            'Libérez de l’espace sur cet appareil, puis réessayez. EVB conserve le résultat jusqu’à ce que vous l’enregistriez ou l’abandonniez.',
+        discardResult: 'Abandonner le résultat',
     },
     localPdf: {
         saveCopy: 'Enregistrer une copie',
@@ -677,6 +685,11 @@ export default {
         engineVisibility: 'Traitement suspendu. Gardez EVB Viewer visible ou activez les notifications de traitement.',
         engineTimeout: 'Android a suspendu le traitement à la limite de temps en arrière-plan.',
         engineResume: 'Reprendre',
+        savedPhotos: 'Photos enregistrées',
+        choosePhoto: 'Prendre ou choisir une photo',
+        keepPhoto: 'Cette photo reste dans EVB Viewer jusqu’à sa suppression.',
+        usePhoto: 'Utiliser la photo',
+        deletePhoto: 'Supprimer la photo',
         engineDiscard: 'Abandonner',
         updateReady: 'Mise à jour prête. Touchez pour installer.',
         updateFailed: 'Échec du téléchargement de la mise à jour',
@@ -708,6 +721,9 @@ export default {
         dismissStatus: 'Masquer cet état',
         documentPending: 'Préparation du document…',
         checkingInstance: 'Vérification de {label}…',
+        checking: 'Vérification…',
+        tryAgain: 'Réessayer',
+        openSettings: 'Paramètres de l’assistant',
         instanceDisabled: 'Cette instance est désactivée dans les paramètres.',
         instanceMissing: 'Sélectionnez ou configurez une instance de fournisseur dans les paramètres.',
         signInRequired: 'Connectez-vous à cette instance pour envoyer un message.',
@@ -913,6 +929,8 @@ export default {
         presetAddBookmarks: 'Ajouter des signets',
         presetNumberPages: 'Numéroter les pages',
         presetCheckOcr: 'Vérifier l’état de l’OCR',
+        presetDoBoth: 'Faire les deux',
+        presetDoBothDescription: 'Numéroter les pages et ajouter des signets',
     },
     seo: {
         title: 'EVB Viewer Web',
@@ -1104,6 +1122,8 @@ export default {
         penTabletMode: 'Mode tablette graphique',
         penTabletModeDescription:
             'Les outils restent actifs après chaque tracé. Le stylet utilise l’outil choisi, la souris sélectionne et déplace les annotations, et le bouton latéral ou la gomme du stylet efface les traits.',
+        penTabletModeHelp:
+            'Les outils restent actifs après chaque marque. Dès que vous utilisez un stylet, il dessine et la souris sélectionne et déplace. Choisissez un outil avec la souris pour l’utiliser avec la souris. Le bouton latéral ou la gomme du stylet efface les traits.',
         draw: 'Dessin',
         text: 'Texte',
         highlight: 'Surlignage',
@@ -1133,6 +1153,10 @@ export default {
         createNotes: 'Ajouter une note',
         stickyDescription: 'Placez une note sur la page.',
         placeHint: 'Cliquez dans le document pour placer une note.',
+        pressAgainToStop: 'Cliquez de nouveau pour arrêter.',
+        formFieldTitle: 'Ce formulaire ne peut pas encore être rempli ici.',
+        formFieldDescription: 'Vous pouvez placer une zone de texte à la place.',
+        formFieldAction: 'Placer une zone de texte',
         page: 'Page',
         annotations: 'Annotations',
         select: 'Sélectionner',
@@ -1207,6 +1231,68 @@ export default {
         color: 'Couleur',
         fill: 'Remplissage',
         opacity: 'Opacité',
+        picker: {
+            noteColorTitle: 'Couleur de la note',
+            highlightColorTitle: 'Couleur du surlignage',
+            underlineColorTitle: 'Couleur du soulignement',
+            strikethroughColorTitle: 'Couleur du barré',
+            squigglyColorTitle: 'Couleur de l’ondulation',
+            textColorTitle: 'Couleur du texte',
+            drawingColorTitle: 'Couleur du dessin',
+            shapeColorTitle: 'Couleur de la forme',
+            appliesToThisNote: 'S’applique à cette note',
+            appliesToSelectedOne: 'S’applique à l’annotation sélectionnée',
+            appliesToSelectedMany: plural({
+                one: 'S’applique à {count} annotation sélectionnée',
+                other: 'S’applique aux {count} annotations sélectionnées',
+            }),
+            appliesToNewNotes: 'S’applique aux nouvelles notes',
+            appliesToNewHighlights: 'S’applique aux nouveaux surlignages',
+            appliesToNewUnderlines: 'S’applique aux nouveaux soulignements',
+            appliesToNewStrikethroughs: 'S’applique aux nouveaux textes barrés',
+            appliesToNewSquigglies: 'S’applique aux nouvelles lignes ondulées',
+            appliesToNewTextBoxes: 'S’applique aux nouvelles zones de texte',
+            appliesToNewDrawings: 'S’applique aux nouveaux dessins',
+            appliesToNewShapes: 'S’applique aux nouvelles formes',
+            appliesToNewAnnotations: 'S’applique aux nouvelles annotations',
+            usedLately: 'Utilisées récemment',
+            fineTuning: 'Réglage fin',
+            hue: 'Teinte',
+            saturation: 'Saturation',
+            lightness: 'Luminosité',
+            colors: {
+                black: 'Noir',
+                white: 'Blanc',
+                gray: 'Gris',
+                mediumGray: 'Gris moyen',
+                red: 'Rouge',
+                orange: 'Orange',
+                yellow: 'Jaune',
+                green: 'Vert',
+                cyan: 'Cyan',
+                blue: 'Bleu',
+                purple: 'Violet',
+                pink: 'Rose',
+            },
+            shadeColors: {
+                gray: 'Gris',
+                red: 'Rouge',
+                orange: 'Orange',
+                yellow: 'Jaune',
+                green: 'Vert',
+                cyan: 'Cyan',
+                blue: 'Bleu',
+                purple: 'Violet',
+                pink: 'Rose',
+            },
+            shades: {
+                veryDark: '{color} très foncé',
+                dark: '{color} foncé',
+                bright: '{color} vif',
+                light: '{color} clair',
+                pale: '{color} pâle',
+            },
+        },
     },
     ocr: {
         recognitionOptions: 'Options de reconnaissance',
@@ -2018,6 +2104,9 @@ export default {
         regex: 'Utiliser une expression régulière',
         runSearch: 'Rechercher',
         runSearchHint: 'Rechercher (Enter)',
+        scopeLabel: 'Rechercher dans',
+        scopeCurrent: 'Ce document',
+        scopeAll: 'Tous ouverts',
     },
     searchResults: {
         searching: 'Recherche…',
@@ -2025,6 +2114,13 @@ export default {
         enterSearchTerm: 'Saisissez un terme de recherche',
         enterSearchHint:
             'La recherche s’effectue page par page : les expressions ne peuvent donc pas s’étendre sur plusieurs pages. Utilisez des guillemets doubles ("...") pour conserver les espaces au début ou à la fin.',
+        enterSearchAllHint: 'Recherche dans tous les documents ouverts à la fois.',
+        documentsProgress: '{processed} sur {total} documents',
+        inDocuments: plural({
+            one: 'dans {count} document',
+            other: 'dans {count} documents',
+        }),
+        documentTruncatedNotice: 'Jusqu’à {limit} correspondances affichées par document.',
         typeMinChars: plural({
             one: 'Saisissez au moins {count} caractère',
             other: 'Saisissez au moins {count} caractères',
@@ -2264,6 +2360,19 @@ export default {
         justNow: 'À l’instant',
     },
     pageOps: {
+        attachmentsDamaged: 'La liste des fichiers joints est endommagée. Les fichiers illisibles n’ont pas été conservés.',
+        calculationDisabled: 'Certains calculs du formulaire ont été désactivés. Vérifiez les valeurs enregistrées.',
+        formattingDisabled: 'La mise en forme de certains champs a été désactivée.',
+        validationDisabled: 'La validation de certains champs a été désactivée. Vérifiez les données saisies.',
+        submitDisabled: 'Certaines actions d’envoi du formulaire ont été désactivées.',
+        resetDisabled: 'Certaines actions de réinitialisation du formulaire ont été désactivées.',
+        buttonDisabled: 'Certaines actions des boutons du formulaire ont été désactivées.',
+        signatureRemoved: 'Les signatures numériques ont été supprimées. Vérifiez les originaux.',
+        xfaRemoved: 'XFA a été retiré. Vérifiez les champs restants du formulaire.',
+        scriptDisabled: 'Certains scripts du document ont été désactivés.',
+        visibilityDisabled: 'Certaines actions de visibilité des champs ont été désactivées.',
+        keystrokeDisabled: 'Certains filtres de saisie ont été désactivés.',
+        importDisabled: 'L’importation de données de formulaire a été désactivée.',
         deletePages: 'Supprimer les pages',
         extractPages: 'Extraire vers un nouveau PDF',
         rotateCw: 'Pivoter dans le sens horaire',
@@ -2338,6 +2447,25 @@ export default {
         privacyPolicyLinkLabel: 'Politique de confidentialité',
         backToViewer: 'Retour au lecteur',
         backTo: 'Retour à « {name} »',
+        copyright: 'Copyright © 2026 Eugene Barsky',
+    },
+    saveLog: {
+        title: 'Enregistrer le journal',
+        periodLabel: 'Période',
+        sinceStart: 'Depuis le démarrage de l’application',
+        last24Hours: 'Dernières 24 heures',
+        last7Days: '7 derniers jours',
+        everythingKept: 'Tout ce qui est conservé',
+        everythingKeptHint: 'Tous les fichiers journaux enregistrés',
+        newest20Mb: 'Les 20 Mo les plus récents',
+        sinceDate: 'Depuis le {date}',
+        fromDate: 'À partir du {date}',
+        limitNote: 'Seuls les 20 Mo les plus récents seront enregistrés.',
+        limitNoteFrom: 'Seuls les 20 Mo les plus récents seront enregistrés, à partir du {date}.',
+        privacyNotice:
+            'Le journal peut contenir des chemins de fichiers, des noms de comptes et des informations sur l’application et le système. Vérifiez-le avant de le partager. Pour un plantage antérieur à cette session, choisissez une période plus longue.',
+        calculatingSize: 'Calcul…',
+        saveAction: 'Enregistrer le journal',
     },
     settings: {
         search: 'Rechercher dans les paramètres',
@@ -2808,7 +2936,11 @@ export default {
             originalKept:
                 '{file} a été modifié pendant l’export, il a donc été conservé. Sa version précédente se trouve à côté sous le nom {kept}.',
             restoredOnNextStart:
-                'Certains fichiers remplacés par l’export n’ont pas encore pu être restaurés. EVB Viewer les restaurera au prochain démarrage.',
+                'EVB Viewer n’a pas pu finir de vérifier les fichiers d’un export inachevé. Assurez-vous que leur dossier est accessible, puis redémarrez EVB Viewer. D’ici là, conservez les copies laissées à côté de vos fichiers.',
+            unfinishedFile:
+                'Un export interrompu a laissé un fichier masqué à cet emplacement : {path}. Il est peut-être incomplet. Vérifiez-le avant de le supprimer.',
+            nameTaken:
+                'Un fichier portant ce nom existe déjà et n’a pas été remplacé. Choisissez un autre nom ou sélectionnez ce fichier pour le remplacer.',
             stillHidden:
                 'Un export interrompu a laissé des versions précédentes de vos fichiers sous des noms cachés dans {folder} : {files}. EVB Viewer réessaie à chaque démarrage. Vous pouvez aussi leur rendre leur nom vous-même.',
             settledOnStart: 'Un export interrompu a maintenant été traité. Vous n’avez rien à faire.',
@@ -2844,7 +2976,9 @@ export default {
             start: 'Impossible de démarrer l’OCR',
             noPdfData: 'Aucune donnée PDF ou chemin dans la réponse',
             createSearchablePdf: 'Impossible de créer le PDF interrogeable',
-            changedReload: 'Les résultats OCR n’ont pas été appliqués, car le document a changé. Rechargez le fichier et relancez l’OCR.',
+            documentChanged: 'Le document a changé pendant l’OCR ; les résultats n’ont donc pas été appliqués. Relancez l’OCR.',
+            fileChanged:
+                'EVB Viewer n’a pas pu vérifier que le fichier sur le disque est toujours le même. Les résultats de l’OCR n’ont donc pas été appliqués. Si vous avez des modifications non enregistrées, conservez-les avec « Enregistrer sous ». Rechargez ensuite le fichier et relancez l’OCR.',
             noText: 'Aucun texte OCR trouvé. Lancez d’abord l’OCR.',
             exportDocx: 'Impossible d’exporter le DOCX',
             cancel: 'Impossible d’annuler l’OCR',
@@ -2888,6 +3022,7 @@ export default {
         annotation: {
             gone: 'Cette annotation n’est plus disponible.',
             lockedNote: 'Ce commentaire est verrouillé dans le fichier. Il peut être lu ici, mais pas modifié.',
+            lockedReply: 'Ce commentaire a une réponse verrouillée dans le fichier et ne peut donc pas être supprimé.',
             readOnlyLabel:
                 'Le style de bordure de cette zone de texte ne peut pas être modifié ici. Son apparence d’origine est conservée.',
             enterText: 'Saisissez du texte dans cette zone de texte.',
@@ -2962,6 +3097,8 @@ export default {
                 'Le brouillon précédent est introuvable dans {path}. Seules les modifications lisibles ont pu être récupérées.',
             changesLeftOut:
                 'Certaines modifications non enregistrées n’ont pas pu être lues. Les autres sont ouvertes et une copie complète est conservée dans {path}.',
+            changesLeftOutUnchecked:
+                'Une copie de modifications non enregistrées se trouve dans {path}, mais n’a pas pu être vérifiée pour le moment. Son contenu peut être illisible ou incomplet. L’application la vérifiera de nouveau.',
             windowLeftOut: 'Les onglets d’une ancienne fenêtre n’ont pas pu être rouverts. Leurs informations sont conservées dans {path}.',
             storeLeftOut:
                 'Une partie du travail d’une session précédente se trouve dans un autre dossier. L’application ne l’a pas ouverte. Elle est conservée dans {path}.',
@@ -2977,6 +3114,8 @@ export default {
                 'Les secrets de l’assistant enregistrés par la version précédente ne peuvent pas être lus. Saisissez-les de nouveau dans les paramètres pour : {accounts}.',
             graphicsDriverFailed:
                 'Le pilote graphique a cessé de fonctionner et l’application s’en passe désormais. Vos documents ne sont pas affectés, mais le défilement peut être plus lent. Mettre à jour le pilote graphique aide souvent.',
+            graphicsStartUnfinished:
+                'Le démarrage précédent ne s’est pas terminé ; l’application se passe donc du pilote graphique pour l’instant. Vos documents ne sont pas affectés, mais le défilement peut être plus lent.',
             documentNotReopenedTitle: 'Document non rouvert',
             pagesMissingDescription:
                 '{fileName} est endommagé ou incomplet. Une copie réparée est ouverte et des pages peuvent y manquer. Enregistrez-la sous un nouveau nom. Le fichier d’origine reste inchangé.',
@@ -3004,6 +3143,8 @@ export default {
             quitAnyway: 'Quitter quand même',
             storageFull: 'Le stockage est plein. Libérez de l’espace et réessayez.',
             storageUnavailable: 'L’accès au stockage est bloqué. Autorisez l’accès et réessayez.',
+            fileUnusable:
+                'Le fichier de paramètres n’a pas pu être utilisé. Il n’a pas été modifié et les paramètres par défaut s’appliquent pour l’instant. Vérifiez le fichier, puis redémarrez EVB Viewer.',
             recovered:
                 'Les paramètres enregistrés n’ont pas pu être utilisés. Les valeurs par défaut ont été restaurées. Le fichier précédent a été conservé comme copie de récupération lorsque cela était possible.',
             recoveredWithPath:
@@ -3254,9 +3395,18 @@ export default {
             '{path} mène à un dossier utilisé par les deux applications. Rien n’a été transféré et votre travail est toujours dans EVB Viewer Next. Donnez à chaque application son propre dossier, puis redémarrez EVB Viewer.',
         linkedDescription:
             'Le dossier de données d’EVB Viewer Next, {path}, est un lien. Rien n’a été transféré. Mettez le vrai dossier à la place du lien, puis redémarrez EVB Viewer.',
-        appKeptTitle: 'EVB Viewer Next est toujours installé',
-        appKeptDescription:
-            'Son dossier {path} contient aussi des fichiers qui ne font pas partie de l’application, donc rien n’y a été supprimé. Déplacez vos fichiers ailleurs, et EVB Viewer supprimera l’ancienne application lors d’un prochain démarrage.',
+        completeTitle: 'Votre travail dans EVB Viewer Next se trouve maintenant dans EVB Viewer.',
+        completeDescription: 'Vous pouvez supprimer EVB Viewer Next.',
+        checkPersonalFiles: 'Avant de la supprimer, vérifiez si l’application contient des fichiers personnels.',
+        checkFolder:
+            'Le dossier {path} contient des éléments étrangers à l’application. Déplacez vos fichiers ailleurs avant de désinstaller EVB Viewer Next.',
+        unreadable:
+            'Impossible de vérifier tout le contenu du dossier {path}. Déplacez vos fichiers ailleurs avant de désinstaller EVB Viewer Next.',
+        hiddenCopy: 'Une mise à jour précédente a laissé une copie masquée d’EVB Viewer Next à cet emplacement : {path}.',
+        openFolder: 'Ouvrir le dossier',
+        showOldFolder: 'Afficher l’ancien dossier',
+        showInFinder: 'Afficher dans le Finder',
+        installedApps: 'Applications installées',
         unfinishedDescription:
             'Une partie de votre travail dans EVB Viewer Next n’est pas arrivée. Le dossier {path} contient tout. S’il manque, restaurez-le depuis une sauvegarde. Redémarrez ensuite EVB Viewer.',
     },

@@ -72,7 +72,8 @@ interface IScanPort<T> {
         };
     }>;
     read(input: T, start: number, end: number): Promise<Uint8Array>;
-    release(input: T): Promise<void>;
+    /** Ends a file. `failed`: a finished one could not be handed on, and a host that kept its own copy delivers that. */
+    release(input: T, failed?: boolean): Promise<void>;
     reserve(request: IScanCleanupStartRequest): Promise<string>;
     publish(output: T, path: string): Promise<void>;
 }
@@ -237,7 +238,7 @@ export function createScanSession<T>(port: IScanPort<T>) {
             return result;
         } catch (error) {
             if (artifact !== null) {
-                await port.release(artifact);
+                await port.release(artifact, !signal.aborted);
             }
             throw error;
         }
@@ -679,6 +680,7 @@ export function createScanSession<T>(port: IScanPort<T>) {
                     (done, total) =>
                         emit({ jobId, status: 'running', progress: progress('rendering', done, total), updatedAtMs: createEpochMs() }),
                 );
+                let published = false;
                 try {
                     signal.throwIfAborted();
                     const summary = v.parse(SCAN_CLEANUP_SUMMARY_SCHEMA, report.summary);
@@ -686,6 +688,7 @@ export function createScanSession<T>(port: IScanPort<T>) {
                     signal.throwIfAborted();
                     emit({ jobId, status: 'committing', progress: finished, updatedAtMs: createEpochMs() });
                     await port.publish(file, outputPdfPath);
+                    published = true;
                     emit({
                         jobId,
                         status: 'completed',
@@ -696,7 +699,7 @@ export function createScanSession<T>(port: IScanPort<T>) {
                         updatedAtMs: createEpochMs(),
                     });
                 } finally {
-                    await port.release(file);
+                    await port.release(file, !published && !signal.aborted);
                 }
             })().catch((error: unknown) =>
                 emit({

@@ -1,6 +1,9 @@
 //! The profile owns one local activation endpoint. The second process sends
 //! file URLs, for opening or for the Combine list, or the count of a refused batch, never command-line options.
 //! No network listener, periodic timer or stored document list is needed.
+pub(crate) mod handoff;
+#[cfg(test)]
+mod paired;
 mod predecessor;
 use crate::store::fsio;
 use futures::channel::mpsc::UnboundedSender;
@@ -37,6 +40,7 @@ pub struct Instance {
     stopping: Arc<AtomicBool>,
     endpoint: PathBuf,
     ready: PathBuf,
+    server: Option<Arc<handoff::Server>>,
 }
 
 fn activation_path(id: &str) -> PathBuf {
@@ -89,13 +93,22 @@ fn connect(endpoint: &Path, timeout: Duration) -> io::Result<UnixStream> {
         .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
 }
 
-fn receive(mut stream: UnixStream, sender: &UnboundedSender<Activation>) -> io::Result<()> {
+fn receive(
+    mut stream: UnixStream,
+    sender: &UnboundedSender<Activation>,
+    server: Option<&Arc<handoff::Server>>,
+) -> io::Result<()> {
     deadline(&stream, TIMEOUT)?;
     let mut len = [0; 4];
     stream.read_exact(&mut len)?;
     #[cfg(unix)]
     if &len == b"STAR" {
         return predecessor::receive(stream, sender);
+    }
+    if &len == b"EVB1" {
+        return server
+            .ok_or_else(|| fsio::invalid("not Stable"))?
+            .receive(stream, sender);
     }
     let len = u32::from_le_bytes(len) as usize;
     if len > LIMIT {
@@ -173,7 +186,29 @@ fn forward(ready: &Path, paths: &[PathBuf], combine: bool) -> io::Result<()> {
     Ok(())
 }
 
+pub(super) struct Startup {
+    phase: Arc<std::sync::OnceLock<handoff::Phase>>,
+    imported: bool,
+}
+
+impl Startup {
+    pub(super) fn confirm(self) {
+        let _ = self.phase.set(if self.imported {
+            handoff::Phase::Ready
+        } else {
+            handoff::Phase::Postponed
+        });
+    }
+}
+
 impl Instance {
+    pub(super) fn startup(&self, imported: bool) -> Option<Startup> {
+        Some(Startup {
+            phase: self.server.as_ref()?.phase.clone(),
+            imported,
+        })
+    }
+
     /// Only an installed owner also holds the predecessor's claim. Use its
     /// own profile path as the sole input to installed store selection.
     pub(crate) fn installed_profile(&self) -> Option<&Path> {
@@ -240,6 +275,7 @@ impl Instance {
             lock,
             endpoint,
             ready,
+            server: None,
             stopping: stopping.clone(),
         };
         let listener = listen(&owner.endpoint);
@@ -270,6 +306,18 @@ impl Instance {
             return Ok(Some(owner));
         };
         fsio::write_atomic(&owner.ready, id.as_bytes())?;
+        if cfg!(test) || crate::version::Identity::THIS_BUILD == crate::version::Identity::Stable {
+            owner.server = Some(Arc::new(handoff::Server {
+                owner: handoff::Peer {
+                    id,
+                    version: crate::version::APP_VERSION.to_owned(),
+                },
+                claim: owner.ready.clone(),
+                phase: Arc::default(),
+                admitted: Default::default(),
+            }));
+        }
+        let server = owner.server.clone();
         thread::Builder::new()
             .name("evb-activation".into())
             .spawn(move || {
@@ -282,7 +330,7 @@ impl Instance {
                         thread::sleep(Duration::from_millis(25));
                         continue;
                     };
-                    let _ = receive(stream, &sender);
+                    let _ = receive(stream, &sender, server.as_ref());
                 }
             })?;
         Ok(Some(owner))
@@ -467,6 +515,7 @@ mod tests {
             lock: File::create(profile.join("native-instance.lock")).unwrap(),
             stopping: Arc::default(),
             ready: profile.join("native-instance"),
+            server: None,
             endpoint: endpoint.clone(),
         };
         soon(move || drop(owner));
@@ -491,7 +540,8 @@ mod tests {
         assert!(listen(&activation_path(&fsio::random_hex(16))).is_err());
         let (tx, _rx) = mpsc::unbounded();
         let owner = Instance::claim_as(&profile, &[], false, tx, true, &|_| false).unwrap();
-        assert!(owner.is_some());
+        assert!(owner.as_ref().unwrap().startup(true).is_none());
+        assert!(!profile.join("native-usable").exists());
         let (tx, _rx) = mpsc::unbounded();
         let second = Instance::claim_as(&profile, &[], false, tx, true, &|_| false)
             .err()

@@ -567,6 +567,12 @@ fn ocr_checkpoint_of_another_reader_is_not_reused() {
         saved["recognizer"] = (evb_ocr::REVISION - 1).into();
     };
     assert_eq!(run_with(older), OcrOutcome::Failed);
+    // Saved checkpoints from revision 8 (already shipped on main before the
+    // Arabic row-drop fix) must never be reused by this reader.
+    let pre_arabic_row_fix = |saved: &mut serde_json::Value| {
+        saved["recognizer"] = 8.into();
+    };
+    assert_eq!(run_with(pre_arabic_row_fix), OcrOutcome::Failed);
     let first = |saved: &mut serde_json::Value| {
         saved.as_object_mut().unwrap().remove("recognizer");
     };
@@ -930,6 +936,185 @@ fn ocr_real_smoke_and_multilingual_scan_samples() {
     }
 }
 
+/// One Letter page with `images` (name, width, height, all grey), page content
+/// and an optional FreeText note with its own appearance.
+fn image_page_pdf(images: &[(&str, u32, u32)], content: &str, note: Option<&str>) -> Vec<u8> {
+    let stream = |dict: &str, data: &[u8]| {
+        let mut out = format!("<<{dict}/Length {}>>stream\n", data.len()).into_bytes();
+        out.extend_from_slice(data);
+        out.extend_from_slice(b"\nendstream");
+        out
+    };
+    let mut objects = vec![
+        b"<</Type/Catalog/Pages 2 0 R>>".to_vec(),
+        b"<</Type/Pages/Count 1/Kids[3 0 R]>>".to_vec(),
+        Vec::new(),
+        b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>".to_vec(),
+        stream("", content.as_bytes()),
+    ];
+    let mut names = String::new();
+    for (name, width, height) in images {
+        objects.push(stream(
+            &format!("/Type/XObject/Subtype/Image/Width {width}/Height {height}/ColorSpace/DeviceGray/BitsPerComponent 8"),
+            &vec![200; (width * height) as usize],
+        ));
+        write!(names, "/{name} {} 0 R", objects.len()).unwrap();
+    }
+    let mut annots = String::new();
+    if let Some(text) = note {
+        objects.push(stream(
+            "/Type/XObject/Subtype/Form/BBox[0 0 200 20]/Resources<</Font<</F 4 0 R>>>>",
+            format!("BT /F 12 Tf 2 5 Td ({text}) Tj ET").as_bytes(),
+        ));
+        let form = objects.len();
+        objects.push(
+            format!("<</Type/Annot/Subtype/FreeText/Rect[72 740 272 760]/DA(/F 12 Tf 0 g)/Contents({text})/F 4/AP<</N {form} 0 R>>>>")
+                .into_bytes(),
+        );
+        annots = format!("/Annots[{} 0 R]", objects.len());
+    }
+    objects[2] = format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 5 0 R{annots}/Resources<</Font<</F 4 0 R>>/XObject<<{names}>>>>>>")
+        .into_bytes();
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = vec![];
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        pdf.extend_from_slice(object);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    let size = objects.len() + 1;
+    let mut table = format!("xref\n0 {size}\n0000000000 65535 f \n");
+    for offset in offsets {
+        writeln!(table, "{offset:010} 00000 n ").unwrap();
+    }
+    write!(
+        table,
+        "trailer<</Size {size}/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF"
+    )
+    .unwrap();
+    pdf.extend_from_slice(table.as_bytes());
+    pdf
+}
+
+const FULL_PAGE_SCAN: &str = "q 612 0 0 792 0 0 cm /I Do Q\n";
+
+#[test]
+fn a_text_note_does_not_hide_the_scan_under_it() {
+    let select = |pdf| {
+        run(
+            &MemoryHost::new(vec![pdf], 1),
+            &OcrOptions {
+                pages: OcrPageSelection::All {
+                    page_count: None,
+                    languages: vec!["eng".into()],
+                },
+                models: vec![],
+                render_dpi: None,
+                quality_profile: None,
+                preprocessing_mode: None,
+                page_segmentation_mode: None,
+                supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
+                replace_all_acknowledged: None,
+                select_only: Some(true),
+            },
+        )
+        .unwrap()
+        .outcome
+    };
+    let scan = [("I", 1275, 1650)];
+    let note = Some("Check this page again");
+    assert_eq!(
+        select(image_page_pdf(&scan, FULL_PAGE_SCAN, note)),
+        OcrOutcome::Selected
+    );
+    // The page's own text still counts, with or without a note.
+    let own = "BT /F 12 Tf 72 600 Td (The committee met on the first Monday) Tj ET";
+    assert_eq!(
+        select(image_page_pdf(&[], own, note)),
+        OcrOutcome::NoPagesToProcess
+    );
+
+    // The raster shows the note, so its text box is known to the layer writer.
+    let host = MemoryHost::new(vec![image_page_pdf(&scan, FULL_PAGE_SCAN, note)], 1);
+    let mut session = OcrPdfSession::open(&host).unwrap();
+    let boxes = session.probe_annotation_text_boxes(&[1]);
+    assert_eq!(boxes.len(), 1);
+    // Boxes are shares of the page from its top left corner.
+    for [left, top, right, bottom] in &boxes[&1] {
+        assert!(*left > 0.1 && *right < 0.45, "{boxes:?}");
+        assert!(*top > 0.03 && *bottom < 0.08, "{boxes:?}");
+    }
+}
+
+#[test]
+fn a_small_picture_does_not_lower_the_resolution_of_the_page() {
+    let dpi = |images: &[_], content| {
+        let host = MemoryHost::new(vec![image_page_pdf(images, content, None)], 1);
+        let mut session = OcrPdfSession::open(&host).unwrap();
+        session.page_source_dpi(1, 300.0).unwrap()
+    };
+    let logo = "q 110 0 0 110 72 70 cm /I Do Q\n";
+    assert_eq!(dpi(&[("I", 110, 110)], logo), Some(300.0));
+    // A fine picture still asks for more, and a scan sets the resolution.
+    assert_eq!(dpi(&[("I", 917, 917)], logo), Some(600.0));
+    assert_eq!(dpi(&[("I", 1275, 1650)], FULL_PAGE_SCAN), Some(150.0));
+    assert_eq!(dpi(&[], ""), None);
+}
+
+#[test]
+fn a_table_of_single_digits_is_read() {
+    let Some(eng) = read_model("eng") else {
+        eprintln!("skipping real-model OCR test: eng.traineddata missing");
+        return;
+    };
+    // The same 6 by 10 digits twice: without and with table rules.
+    let pdf =
+        fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/digit-table-scan.pdf"))
+            .unwrap();
+    let host = MemoryHost::new(vec![pdf, eng], 1);
+    let report = run(
+        &host,
+        &OcrOptions {
+            pages: OcrPageSelection::All {
+                page_count: None,
+                languages: vec!["eng".into()],
+            },
+            models: vec!["eng".into()],
+            render_dpi: None,
+            quality_profile: Some(OcrQualityProfile::Balanced),
+            preprocessing_mode: Some(OcrPreprocessingMode::Off),
+            page_segmentation_mode: None,
+            supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
+            replace_all_acknowledged: None,
+            select_only: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(report.recognized_pages, 2, "report: {report:?}");
+    let written = MemoryHost::new(vec![host.output().unwrap()], 1);
+    let extracted = OcrPdfSession::open(&written)
+        .unwrap()
+        .probe_page_texts(&[1, 2])
+        .unwrap();
+    for page in 1..=2 {
+        let bytes = host.scratch_bytes(&format!("page-{page}.json")).unwrap();
+        let checkpoint: OcrCheckpoint = serde_json::from_slice(&bytes).unwrap();
+        let digits: String = checkpoint.words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(
+            digits, "526018159083016613186091390996030824628194821993518190937865",
+            "page {page}"
+        );
+        // A guessed spanning cell can move the first digits past their neighbours.
+        assert_eq!(
+            extracted[&page].text.split_whitespace().collect::<String>(),
+            digits,
+            "saved page {page}"
+        );
+    }
+}
+
 #[test]
 fn ocr_admits_new_pages_under_a_lowered_worker_limit() {
     let Some(eng) = read_model("eng") else {
@@ -1088,6 +1273,30 @@ fn incomplete_text_options(policy: OcrSupersessionPolicy, select_only: bool) -> 
 
 const PARTLY_READABLE: &[u8] = b"BT /F1 24 Tf 72 700 Td (Readable harvest notes) Tj \
     /F2 24 Tf 0 -60 Td (forgotten mountain village) Tj ET";
+
+#[test]
+fn ocr_reads_upside_down_print_outside_the_orientation_crops() {
+    let Some(eng) = read_model("eng") else {
+        eprintln!("skipping: resources/tesseract/tessdata/eng.traineddata missing");
+        return;
+    };
+    // Two lines at the bottom of an otherwise empty sheet. The broken
+    // character map makes the printed words available only through OCR.
+    let first = "the quiet archive records each measurement";
+    let second = "a reader can follow the numbered route";
+    let content =
+        format!("BT /F2 16 Tf -1 0 0 -1 550 40 Tm ({first}) Tj 0 -24 Td ({second}) Tj ET");
+    let pdf = letters_without_unicode(content.as_bytes());
+    let host = MemoryHost::new(vec![pdf, eng], 1);
+    let options = incomplete_text_options(OcrSupersessionPolicy::ReplaceAll, false);
+    let report = run(&host, &options).unwrap();
+    assert_eq!(report.outcome, OcrOutcome::Written, "{report:?}");
+    let written = MemoryHost::new(vec![host.output().unwrap()], 1);
+    let mut session = OcrPdfSession::open(&written).unwrap();
+    let pages = session.probe_page_texts(&[1]).unwrap();
+    let words = pages[&1].text.split_whitespace().collect::<Vec<_>>();
+    assert_eq!(words.join(" "), format!("{first} {second}"));
+}
 
 #[test]
 fn replace_all_recognizes_partly_readable_text_and_repeats_no_word() {

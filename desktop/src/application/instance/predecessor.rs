@@ -599,7 +599,7 @@ mod posix {
             let (tx, mut rx) = futures::channel::mpsc::unbounded();
             client.write_all("START\0/book shelf\x004\0EVB Viewer\0--no-sandbox\0a #1.pdf\0ܫܠܡܐ.djvu\x004\0x\0yz".as_bytes()).unwrap();
             client.shutdown(Shutdown::Write).unwrap();
-            instance::receive(stream, &tx).unwrap();
+            instance::receive(stream, &tx, None).unwrap();
             let mut reply = Vec::new();
             client.read_to_end(&mut reply).unwrap();
             assert_eq!(reply, b"ACK");

@@ -136,13 +136,8 @@ impl Viewer {
                         .rounded_full()
                         .border_1()
                         .border_color(if apply { theme.primary } else { theme.border })
-                        .bg(if apply {
-                            theme.raised.on
-                        } else {
-                            theme.elevated
-                        })
-                        .text_color(theme.strong)
-                        .control_states(theme.raised, false)
+                        .when(!apply, |el| el.bg(theme.elevated).text_color(theme.strong))
+                        .control_states(theme.raised, apply)
                         .py_1()
                         .px_3()
                         .child(label)

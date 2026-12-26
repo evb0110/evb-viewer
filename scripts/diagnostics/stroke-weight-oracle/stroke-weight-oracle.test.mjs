@@ -57,6 +57,23 @@ test('Python and Rust use the same half-away rounding at 312.5 DPI', async () =>
     });
 });
 
+test('a page without ink does not pass the gate', async () => {
+    const python = process.env.EVB_PYTHON ?? 'python3';
+    const root = await mkdtemp(resolve(tmpdir(), 'evb-stroke-white-'));
+    const image = resolve(root, 'white.pgm');
+    const report = resolve(root, 'report.json');
+    try {
+        await writeFile(image, Buffer.concat([Buffer.from('P5\n600 400\n255\n'), Buffer.alloc(600 * 400, 255)]));
+        await assert.rejects(execFileAsync(python, [pythonPath, '--image', image, '--dpi', '300', '--out', report]), { code: 1 });
+        const { pages, summary } = JSON.parse(await readFile(report, 'utf8'));
+        assert.equal(pages[0].status, 'measured');
+        assert.equal(summary.offenderCount, 0);
+        assert.equal(summary.gatePass, false);
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
+});
+
 test('calibration cannot pass when the measured ink vanishes', async () => {
     const reference = resolve(scriptDirectory, 'calibration/s5-line-stroke-budget-green.json');
     const report = JSON.parse(await readFile(reference, 'utf8'));

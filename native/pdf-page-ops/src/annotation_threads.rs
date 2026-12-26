@@ -106,6 +106,20 @@ impl SplitOwner<'_> {
             && meets(matrix, placed, output.crop)
     }
 
+    /// Whether the owner belongs to the part of the source page that was kept on
+    /// purpose. A note goes by its marker centre, as on an output; so does a mark
+    /// without area, such as a level line.
+    fn in_kept_region(&self, output: &crate::split_output::SplitOutputPage) -> bool {
+        let (Some((matrix, kept)), Some(rect)) = (output.kept_region, self.rect) else {
+            return true;
+        };
+        let placed = PdfMatrix::from_values(matrix).bounds(rect);
+        if self.note || rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return holds_centre(kept, placed);
+        }
+        annotation_meets_view(self.source, self.owner, matrix, placed, kept)
+    }
+
     /// How far the owner's centre lies, in source units, from what `output` shows.
     /// Endless for a note whose marker is larger than the page: it cannot stay there.
     fn distance_to(&self, output: &crate::split_output::SplitOutputPage) -> f64 {
@@ -130,8 +144,8 @@ impl SplitOwner<'_> {
 /// Whether output `index` keeps `annotation`: when it shows the owner of its
 /// thread, or when no output cut from the same source page does and this one is
 /// the nearest, so cropping a margin or the space between two halves loses no
-/// comment. A note stays out when the source page did not show it either, or
-/// when a part of the page was left out on purpose.
+/// comment. A note stays out when the source page did not show it either, and
+/// every annotation does when its part of the page was left out on purpose.
 pub(crate) fn keep_split_annotation(
     source: &Document,
     outputs: &[crate::split_output::SplitOutputPage],
@@ -160,14 +174,16 @@ pub(crate) fn keep_split_annotation(
             annotation_bounds(source, owner)
         },
     };
+    if !owner.in_kept_region(output) {
+        return Ok(false);
+    }
     if owner.shown_on(output) {
         return Ok(true);
     }
     if note
-        && !(output.whole_page
-            && owner
-                .rect
-                .is_some_and(|rect| holds_centre(source_view, rect)))
+        && !owner
+            .rect
+            .is_some_and(|rect| holds_centre(source_view, rect))
     {
         return Ok(false);
     }
@@ -403,7 +419,7 @@ mod tests {
                 source_clip: None,
                 facing_clip: None,
                 source_output_index: 0,
-                whole_page: true,
+                kept_region: None,
                 transform: None,
             },
             crate::split_output::SplitOutputPage {
@@ -423,7 +439,7 @@ mod tests {
                 source_clip: None,
                 facing_clip: None,
                 source_output_index: 1,
-                whole_page: true,
+                kept_region: None,
                 transform: None,
             },
         ];
@@ -648,15 +664,40 @@ mod tests {
 
         let one = r#""outputs":[{"cropRect":{"x":20,"y":20,"width":80,"height":120}}]"#;
         assert_eq!(
-            names(&split(&format!(r#""wholePage":true,{one}"#))),
-            [vec!["gutter box", "margin note"]]
+            names(&split(one)),
+            [vec!["gutter box", "margin note"]],
+            "one page that nobody cut on purpose keeps every comment"
         );
         // A page smaller than the marker cannot take the note; the split still succeeds.
         let narrow = split(
             r#""outputs":[{"cropRect":{"x":20,"y":20,"width":80,"height":120}},{"cropRect":{"x":214,"y":20,"width":8,"height":120}}]"#,
         );
         assert_eq!(names(&narrow), [vec!["gutter box", "margin note"], vec![]]);
-        // Without `wholePage` the rest of the page may have been left out on purpose.
-        assert_eq!(names(&split(one)), [vec!["gutter box"]]);
+        // The left half was kept on purpose, in the space of a raster twice as fine.
+        // Marks of the other half leave the file, also where a wide page box shows them.
+        let kept = |x: i32, width: i32| {
+            format!(
+                r#""keptRegion":{{"matrix":[2,0,0,-2,0,320],"rect":{{"x":{x},"y":0,"width":{width},"height":320}}}}"#
+            )
+        };
+        assert_eq!(
+            names(&split(&format!("{},{one}", kept(0, 200)))),
+            [Vec::<String>::new()]
+        );
+        let wide = r#""outputs":[{"cropRect":{"x":0,"y":0,"width":240,"height":160}}]"#;
+        assert_eq!(
+            names(&split(&format!("{},{wide}", kept(0, 200)))),
+            [Vec::<String>::new()]
+        );
+        // What the crop of the kept half took off stays with it.
+        assert_eq!(
+            names(&split(&format!("{},{one}", kept(0, 240)))),
+            [vec!["gutter box"]]
+        );
+        let right = r#""outputs":[{"cropRect":{"x":130,"y":20,"width":80,"height":120}}]"#;
+        assert_eq!(
+            names(&split(&format!("{},{right}", kept(260, 220)))),
+            [vec!["margin note"]]
+        );
     }
 }

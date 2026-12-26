@@ -1281,12 +1281,13 @@ fn score_identity(lines: &[TracedLine], geometry: &ContentGeometry) -> f64 {
 
 fn score_model(model: &DewarpModel, lines: &[TracedLine]) -> Option<f64> {
     let mut total = 0.0;
+    let mut mapped = Vec::new();
     for line in lines {
-        let mapped = line
-            .points
-            .iter()
-            .map(|&point| model.map_source_to_unit_approx(point))
-            .collect::<Option<Vec<_>>>()?;
+        mapped.clear();
+        mapped.reserve(line.points.len());
+        for &point in &line.points {
+            mapped.push(model.map_source_to_unit_approx(point)?);
+        }
         total += line_fit_score(&mapped);
     }
     Some(total / lines.len() as f64)

@@ -18,10 +18,59 @@ use crate::{
 use futures::{StreamExt, channel::oneshot};
 use gpui::Context;
 use serde_json::json;
+use std::time::Duration;
 
 const PREFS_DEBOUNCE_MS: u64 = 300;
 const PREFS_RETRY_MAX: u32 = 3;
 const PREFS_RETRY_BASE_MS: u64 = 500;
+/// Minimum interval between scan progress UI repaints (5 Hz max). Start, phase changes,
+/// completion, and stop still notify immediately with zero added delay.
+pub(super) const SCAN_PROGRESS_NOTIFY_INTERVAL: Duration = Duration::from_millis(200);
+
+/// Coalesces rapid per-page scan progress updates into bounded `ScanProgressChanged` notifications
+/// while keeping `SharedDocument::scan` synchronously up to date on every event.
+#[derive(Default)]
+pub(super) struct ProgressThrottle {
+    pending: bool,
+    cooldown: Option<gpui::Task<()>>,
+}
+
+impl ProgressThrottle {
+    /// Emits `ScanProgressChanged` immediately when `urgent` or outside a cooldown window;
+    /// otherwise queues one flush for when the active cooldown expires.
+    pub(super) fn notify(&mut self, urgent: bool, cx: &mut Context<SharedDocument>) {
+        if urgent || self.cooldown.is_none() {
+            self.pending = false;
+            cx.emit(super::ScanProgressChanged);
+            self.arm(cx);
+        } else {
+            self.pending = true;
+        }
+    }
+
+    /// Cancels any scheduled progress flush when a job stops or settles.
+    pub(super) fn clear(&mut self) {
+        self.pending = false;
+        self.cooldown = None;
+    }
+
+    fn arm(&mut self, cx: &mut Context<SharedDocument>) {
+        self.cooldown = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(SCAN_PROGRESS_NOTIFY_INTERVAL)
+                .await;
+            let _ = this.update(cx, |document, cx| {
+                document.scan_progress.cooldown = None;
+                if std::mem::take(&mut document.scan_progress.pending)
+                    && (document.scan.run.is_some() || document.scan.detecting.is_some())
+                {
+                    cx.emit(super::ScanProgressChanged);
+                    document.scan_progress.arm(cx);
+                }
+            });
+        }));
+    }
+}
 
 enum Event {
     Progress(u32, u32),
@@ -31,6 +80,15 @@ enum Event {
 enum Ran {
     Progress(crate::engine::Progress),
     Done(Box<Result<(PilotEdit, job::Summary, std::path::PathBuf), RunEnd>>),
+}
+
+/// The interface key for why no engine could be started.
+fn start_error(error: &std::io::Error) -> &'static str {
+    if jobs::is_root_unavailable(error) {
+        "scanCleanup.errors.temporaryFolderUnavailable"
+    } else {
+        "scanCleanup.errors.toolsUnavailable"
+    }
 }
 
 /// The interface key for why a cleanup failed (`formatScanCleanupErrorByCode`, as far as the engine says).
@@ -99,7 +157,7 @@ impl SharedDocument {
             crate::app_log::error(&format!(
                 "cannot start scan cleanup (job supervisor): {error}"
             ));
-            "scanCleanup.errors.toolsUnavailable"
+            start_error(&error)
         })?;
         let options = self.scan.options.clone();
         let serial = self.scan.admit_run();
@@ -235,30 +293,115 @@ impl SharedDocument {
             })
             .detach();
         cx.spawn(async move |this, cx| {
-            while let Some(event) = rx.next().await {
-                let ended = matches!(event, Ran::Done(_));
-                let _ = this.update(cx, |document, cx| match event {
-                    Ran::Progress(progress) => {
-                        if document.scan.run_progress(serial, &progress) {
-                            cx.notify();
+            let mut had_progress = false;
+            while let Some(first) = rx.next().await {
+                let mut events = vec![first];
+                while let Ok(next) = rx.try_recv() {
+                    events.push(next);
+                }
+                let mut ended = false;
+                let updated = this.update(cx, |document, cx| {
+                    let mut changed = false;
+                    let mut urgent = false;
+                    let mut done_result = None;
+                    for event in events {
+                        match event {
+                            Ran::Progress(progress) => {
+                                let (step_changed, step_urgent) = document.apply_scan_run_progress(
+                                    serial,
+                                    &progress,
+                                    &mut had_progress,
+                                );
+                                changed |= step_changed;
+                                urgent |= step_urgent;
+                            }
+                            Ran::Done(result) => {
+                                done_result = Some(result);
+                                break;
+                            }
                         }
                     }
-                    Ran::Done(result) => document.end_scan_run(
-                        serial,
-                        generation,
-                        *result,
-                        partial,
-                        source.clone(),
-                        cx,
-                    ),
+                    if let Some(result) = done_result {
+                        ended = true;
+                        document.end_scan_run(
+                            serial,
+                            generation,
+                            *result,
+                            partial,
+                            source.clone(),
+                            cx,
+                        );
+                    } else if changed {
+                        document.scan_progress.notify(urgent, cx);
+                    }
                 });
-                if ended {
+                if updated.is_err() || ended {
                     return;
                 }
             }
         })
         .detach();
         cx.notify();
+    }
+
+    /// Applies one cleanup progress update to `self.scan` and reports `(changed, urgent)`.
+    /// First progress, phase changes, and reaching the final page are urgent so the bar never lags
+    /// on transitions.
+    pub(crate) fn apply_scan_run_progress(
+        &mut self,
+        serial: u64,
+        progress: &crate::engine::Progress,
+        had_progress: &mut bool,
+    ) -> (bool, bool) {
+        let prev_phase = self
+            .scan
+            .run
+            .as_ref()
+            .filter(|run| run.serial == serial)
+            .map(|run| (run.copying(), run.converts()));
+        if !self.scan.run_progress(serial, progress) {
+            return (false, false);
+        }
+        let now_phase = self
+            .scan
+            .run
+            .as_ref()
+            .filter(|run| run.serial == serial)
+            .map(|run| (run.copying(), run.converts()));
+        let phase_changed = prev_phase != now_phase;
+        let reached_end = progress.total > 0 && progress.completed >= progress.total;
+        let urgent = !*had_progress || phase_changed || reached_end;
+        *had_progress = true;
+        (true, urgent)
+    }
+
+    /// Applies one detection progress update to `self.scan` and reports `(changed, urgent)`.
+    pub(crate) fn apply_scan_detect_progress(
+        &mut self,
+        serial: u64,
+        done: u32,
+        total: u32,
+        had_progress: &mut bool,
+    ) -> (bool, bool) {
+        if !self.scan.progress(serial, done, total) {
+            return (false, false);
+        }
+        let reached_end = total > 0 && done >= total;
+        let urgent = !*had_progress || reached_end;
+        *had_progress = true;
+        (true, urgent)
+    }
+
+    /// Notifies scan progress subscribers through the shared throttle (used by tests to drive the
+    /// exact production path without spawning an engine process).
+    #[cfg(test)]
+    pub(crate) fn notify_scan_progress_for_test(&mut self, urgent: bool, cx: &mut Context<Self>) {
+        self.scan_progress.notify(urgent, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear_scan_progress_for_test(&mut self) {
+        self.scan_progress.clear();
     }
 
     pub(crate) fn end_scan_run(
@@ -318,6 +461,7 @@ impl SharedDocument {
             }
             return;
         }
+        self.scan_progress.clear();
         let mut line = json!({"event": "scan-run-finished"});
         if let (Some(line), Some(outcome)) = (line.as_object_mut(), outcome.as_object()) {
             line.extend(outcome.clone());
@@ -354,10 +498,12 @@ impl SharedDocument {
     pub fn stop_scan_run(&mut self, cx: &mut Context<Self>) {
         if self.scan.run.is_some() {
             self.scan.stop_run();
+            self.scan_progress.clear();
             session::log(json!({"event": "scan-run-stop-requested"}), cx);
             cx.notify();
         } else if self.scan.cancel_queued_run() {
             self.scan.ran = Some(RunEnd::Stopped);
+            self.scan_progress.clear();
             session::log(
                 json!({"event": "scan-run-stop-requested", "queued": true}),
                 cx,
@@ -392,6 +538,20 @@ impl SharedDocument {
         let Ok(supervisor) = jobs::app() else {
             return;
         };
+        let source = self.scan.on_disk.as_ref().and_then(|disk| {
+            if self.protected
+                || disk.generation != basis.generation
+                || basis.file_revision.is_none()
+            {
+                return None;
+            }
+            Some(job::DetectionSource {
+                profile: session::profile(cx)?,
+                count: pages,
+                file: disk.file.clone(),
+                sha256: disk.sha256.clone(),
+            })
+        });
         let options = self.scan.detection_options(self.generation).clone();
         let detecting = self.scan.begin(basis.clone(), pages);
         let (serial, stop) = (detecting.serial, detecting.stop.clone());
@@ -403,10 +563,17 @@ impl SharedDocument {
                 // A drill holds detection here so a lane can stop it before the engine starts.
                 crate::store::drill::delay_at("scan-detection");
                 let progress = tx.clone();
-                let result =
-                    job::detect(&supervisor, owner, basis, &options, &stop, &mut |d, t| {
+                let result = job::detect(
+                    &supervisor,
+                    owner,
+                    basis,
+                    &options,
+                    &stop,
+                    source,
+                    &mut |d, t| {
                         let _ = progress.unbounded_send(Event::Progress(d, t));
-                    });
+                    },
+                );
                 // The lease keeps the bytes until the engine is done with them.
                 drop(lease);
                 let result = match result {
@@ -419,20 +586,47 @@ impl SharedDocument {
             })
             .detach();
         cx.spawn(async move |this, cx| {
-            while let Some(event) = rx.next().await {
-                let ended = matches!(event, Event::Done(_));
-                let _ = this.update(cx, |document, cx| {
-                    let changed = match event {
-                        Event::Progress(done, total) => document.scan.progress(serial, done, total),
-                        Event::Done(result) => {
-                            document.finish_scan_detection(serial, result.map(|r| *r), cx)
+            let mut had_progress = false;
+            while let Some(first) = rx.next().await {
+                let mut events = vec![first];
+                while let Ok(next) = rx.try_recv() {
+                    events.push(next);
+                }
+                let mut ended = false;
+                let updated = this.update(cx, |document, cx| {
+                    let mut changed = false;
+                    let mut urgent = false;
+                    let mut done_result = None;
+                    for event in events {
+                        match event {
+                            Event::Progress(done, total) => {
+                                let (step_changed, step_urgent) = document
+                                    .apply_scan_detect_progress(
+                                        serial,
+                                        done,
+                                        total,
+                                        &mut had_progress,
+                                    );
+                                changed |= step_changed;
+                                urgent |= step_urgent;
+                            }
+                            Event::Done(result) => {
+                                done_result = Some(result);
+                                break;
+                            }
                         }
-                    };
-                    if changed {
-                        cx.notify();
+                    }
+                    if let Some(result) = done_result {
+                        ended = true;
+                        if document.finish_scan_detection(serial, result.map(|r| *r), cx) {
+                            document.scan_progress.clear();
+                            cx.notify();
+                        }
+                    } else if changed {
+                        document.scan_progress.notify(urgent, cx);
                     }
                 });
-                if ended {
+                if updated.is_err() || ended {
                     return;
                 }
             }
@@ -483,7 +677,7 @@ impl SharedDocument {
                                 crate::app_log::error(&format!(
                                     "cannot start queued scan cleanup (job supervisor): {error}"
                                 ));
-                                "scanCleanup.errors.toolsUnavailable"
+                                start_error(&error)
                             })?;
                             let records = self
                                 .scan
@@ -531,6 +725,7 @@ impl SharedDocument {
     pub fn stop_scan_detection(&mut self, cx: &mut Context<Self>) {
         if self.scan.detecting.is_some() {
             self.scan.stop();
+            self.scan_progress.clear();
             session::log(json!({"event": "scan-detect-stop-requested"}), cx);
             cx.notify();
         }
@@ -2759,13 +2954,23 @@ mod tests {
             rotation: 0,
             user_unit: 1.,
         };
-        for case in ["never opened", "closed at once", "pages moved", "loading"] {
+        for case in [
+            "never opened",
+            "closed at once",
+            "pages moved",
+            "loading",
+            "damaged",
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let profile = dir.path().join("profile");
             fs::create_dir_all(&profile).unwrap();
             let pdf = dir.path().join("scan.pdf");
             fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
-            write_old_choices(&profile, &pdf);
+            if case == "damaged" {
+                fs::write(preferences::path(&profile), b"{ damaged").unwrap();
+            } else {
+                write_old_choices(&profile, &pdf);
+            }
             let revision = crate::engine::file_revision(&pdf).unwrap();
             let document = cx.update(|cx| {
                 install_test_session(profile.clone(), cx);
@@ -2804,6 +3009,18 @@ mod tests {
                 });
             });
             let left_out = if case == "pages moved" { 3 } else { 2 };
+            if case == "damaged" {
+                cx.run_until_parked();
+                assert!(
+                    !preferences::path(&profile).exists(),
+                    "Save read the bad file"
+                );
+                cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+                cx.run_until_parked();
+                assert!(preferences::take_reset(&profile));
+                assert!(!preferences::take_reset(&profile));
+                continue;
+            }
             if case == "closed at once" {
                 drop(document);
                 cx.run_until_parked();
@@ -3961,6 +4178,7 @@ mod tests {
                 basis.clone(),
                 &options,
                 &jobs::Stop::default(),
+                None,
                 &mut |_, _| {},
             )
             .expect("detect records");
