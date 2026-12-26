@@ -2755,6 +2755,12 @@ export default {
             stillHidden:
                 'Ein unterbrochener Export hat frühere Versionen Ihrer Dateien unter versteckten Namen in {folder} hinterlassen: {files}. EVB Viewer versucht es bei jedem Start erneut. Sie können sie auch selbst zurückbenennen.',
             settledOnStart: 'Ein unterbrochener Export wurde jetzt bereinigt. Sie müssen nichts tun.',
+            stopped: 'Ein Export nach {folder} wurde vor dem Ende abgebrochen.',
+            stoppedCount: 'Fertige Dateien: {finished} von {total}.',
+            stoppedUnclear: 'Er ist möglicherweise unvollständig.',
+            stoppedKept: 'Die neue Datei {file} ist vorhanden, und ihre frühere Version wurde daneben als {kept} beibehalten.',
+            stoppedKeptMany:
+                'Wo eine neue Datei eine frühere ersetzt hat, wurde die frühere daneben mit „(original)“ im Namen beibehalten.',
             unsettled:
                 'Ein unterbrochener Export muss diese Datei erst noch wiederherstellen. Wählen Sie einen anderen Namen oder starten Sie EVB Viewer neu, sobald das Laufwerk erreichbar ist.',
         },

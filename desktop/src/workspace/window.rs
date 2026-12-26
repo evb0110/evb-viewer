@@ -398,6 +398,8 @@ pub(super) struct WindowNotice {
     /// The folder of a document that cannot open yet. Its notice comes at every start until the reader
     /// wants to hear no more of it.
     pub unproved: Option<PathBuf>,
+    /// The folder of an export that stopped before it ended.
+    pub stopped_export: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1828,6 +1830,7 @@ impl WorkspaceWindow {
                 kept_original: None,
                 copy: None,
                 unproved: None,
+                stopped_export: None,
             };
             self.push_window_notice_toast(&notice, cx);
             self.notices.push(notice);
@@ -1852,6 +1855,7 @@ impl WorkspaceWindow {
                     kept_original: None,
                     copy: None,
                     unproved: None,
+                    stopped_export: None,
                 };
                 self.push_window_notice_toast(&notice, cx);
                 self.notices.push(notice);
@@ -1894,6 +1898,7 @@ impl WorkspaceWindow {
                 kept_original: Some(kept),
                 copy: None,
                 unproved: None,
+                stopped_export: None,
             };
             self.push_window_notice_toast(&notice, cx);
             self.notices.push(notice);
@@ -1922,6 +1927,7 @@ impl WorkspaceWindow {
             kept_original: None,
             copy: Some(copy),
             unproved: None,
+            stopped_export: None,
         };
         self.push_window_notice_toast(&notice, cx);
         match shown {
@@ -1946,6 +1952,30 @@ impl WorkspaceWindow {
             kept_original: None,
             copy: None,
             unproved: Some(folder),
+            stopped_export: None,
+        };
+        self.next_notice_id += 1;
+        self.push_window_notice_toast(&notice, cx);
+        self.notices.push(notice);
+        cx.notify();
+    }
+
+    /// Tells of an export to `folder` that stopped before it ended.
+    pub(super) fn add_stopped_notice(
+        &mut self,
+        text: String,
+        folder: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let notice = WindowNotice {
+            id: self.next_notice_id,
+            text,
+            detail: None,
+            persistent: true,
+            kept_original: None,
+            copy: None,
+            unproved: None,
+            stopped_export: Some(folder),
         };
         self.next_notice_id += 1;
         self.push_window_notice_toast(&notice, cx);
@@ -2007,6 +2037,13 @@ impl WorkspaceWindow {
                         let _ = toasts.update(cx, |host, cx| host.dismiss(&toast_id, window, cx));
                     },
                 ));
+        }
+        if let Some(folder) = notice.stopped_export.clone() {
+            let strings = &cx.global::<Settings>().active.strings;
+            let show = strings.text("status.showInFolder").to_owned();
+            item = item.action(ui::ToastAction::new("show-export", show, move |_, cx| {
+                let _ = crate::shell::reveal::reveal_in_folder(&folder, cx);
+            }));
         }
         self.toasts.update(cx, |host, cx| host.push(item, cx));
     }

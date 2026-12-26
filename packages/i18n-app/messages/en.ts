@@ -2675,6 +2675,11 @@ export default {
             stillHidden:
                 'An interrupted export left earlier versions of your files under hidden names in {folder}: {files}. EVB Viewer tries again at each start. You can also rename them back yourself.',
             settledOnStart: 'An interrupted export has now been cleaned up. You do not need to do anything.',
+            stopped: 'An export to {folder} stopped before it ended.',
+            stoppedCount: 'Finished files: {finished} of {total}.',
+            stoppedUnclear: 'It may be incomplete.',
+            stoppedKept: 'The new {file} is in place, and its earlier version was kept next to it as {kept}.',
+            stoppedKeptMany: 'Where a new file replaced an earlier one, the earlier one was kept next to it with “(original)” in its name.',
             unsettled:
                 'An interrupted export still has to restore this file. Choose another name, or restart EVB Viewer when the drive can be reached.',
         },

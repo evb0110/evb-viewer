@@ -2709,6 +2709,12 @@ export default {
             stillHidden:
                 'Una exportación interrumpida dejó versiones anteriores de tus archivos con nombres ocultos en {folder}: {files}. EVB Viewer lo intenta de nuevo en cada inicio. También puedes devolverles su nombre.',
             settledOnStart: 'Ya se ha resuelto una exportación interrumpida. No tienes que hacer nada.',
+            stopped: 'Una exportación a {folder} se detuvo antes de terminar.',
+            stoppedCount: 'Archivos terminados: {finished} de {total}.',
+            stoppedUnclear: 'Puede estar incompleta.',
+            stoppedKept: 'El nuevo {file} está en su sitio y su versión anterior se conservó a su lado como {kept}.',
+            stoppedKeptMany:
+                'Donde un archivo nuevo reemplazó a uno anterior, el anterior se conservó a su lado con «(original)» en el nombre.',
             unsettled:
                 'Una exportación interrumpida todavía tiene que restaurar este archivo. Elige otro nombre o reinicia EVB Viewer cuando se pueda acceder a la unidad.',
         },

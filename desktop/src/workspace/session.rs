@@ -2697,23 +2697,27 @@ async fn settle_soon(
 async fn tell_late_exports(mut settled: UnboundedReceiver<Exports>, cx: &mut AsyncApp) {
     while let Some(recovery) = settled.next().await {
         log_waiting_exports(&recovery);
-        let notices = cx.update(|cx| {
+        let (notices, stopped) = cx.update(|cx| {
             for window in workspaces(cx) {
                 let _ = window.update(cx, |workspace, _, cx| workspace.open_settled(cx));
             }
             // The Recent list looked while the file was away.
             retry_recent(cx);
             let settings = cx.global::<crate::shell::settings::Settings>();
-            recovery.notices(&settings.active.strings)
+            let strings = &settings.active.strings;
+            (recovery.notices(strings), recovery.stopped_notices(strings))
         });
-        if notices.is_empty() {
+        if notices.is_empty() && stopped.is_empty() {
             continue;
         }
         while !cx.update(|cx| {
             front(cx).is_some_and(|handle| {
                 handle
                     .update(cx, |workspace, _, cx| {
-                        workspace.add_persistent_notices(notices.clone(), cx)
+                        workspace.add_persistent_notices(notices.clone(), cx);
+                        for (text, folder) in stopped.clone() {
+                            workspace.add_stopped_notice(text, folder, cx);
+                        }
                     })
                     .is_ok()
             })
@@ -3001,11 +3005,14 @@ pub async fn start(
         });
     }
     log_waiting_exports(&recovery);
-    startup_notices.extend(cx.update(|cx| {
+    let (notices, stopped_exports) = cx.update(|cx| {
         let settings = cx.global::<crate::shell::settings::Settings>();
-        recovery.notices(&settings.active.strings)
-    }));
+        let strings = &settings.active.strings;
+        (recovery.notices(strings), recovery.stopped_notices(strings))
+    });
+    startup_notices.extend(notices);
     if !startup_notices.is_empty()
+        || !stopped_exports.is_empty()
         || !kept_originals.is_empty()
         || !copies.is_empty()
         || !unproved.is_empty()
@@ -3031,6 +3038,9 @@ pub async fn start(
                     .update(cx, |workspace, _, cx| {
                         if !startup_notices.is_empty() {
                             workspace.add_persistent_notices(startup_notices, cx);
+                        }
+                        for (text, folder) in stopped_exports {
+                            workspace.add_stopped_notice(text, folder, cx);
                         }
                         for notice in kept_originals {
                             workspace.add_kept_notice(notice, cx);

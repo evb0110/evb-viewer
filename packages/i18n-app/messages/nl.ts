@@ -2724,6 +2724,12 @@ export default {
             stillHidden:
                 'Een onderbroken export heeft eerdere versies van uw bestanden onder verborgen namen achtergelaten in {folder}: {files}. EVB Viewer probeert het bij elke start opnieuw. U kunt ze ook zelf hun oude naam teruggeven.',
             settledOnStart: 'Een onderbroken export is nu afgehandeld. U hoeft niets te doen.',
+            stopped: 'Een export naar {folder} is gestopt voordat die klaar was.',
+            stoppedCount: 'Voltooide bestanden: {finished} van {total}.',
+            stoppedUnclear: 'De export is mogelijk onvolledig.',
+            stoppedKept: 'Het nieuwe bestand {file} staat op zijn plaats en de eerdere versie is ernaast bewaard als {kept}.',
+            stoppedKeptMany:
+                'Waar een nieuw bestand een eerder bestand verving, is het eerdere ernaast bewaard met ‘(original)’ in de naam.',
             unsettled:
                 'Een onderbroken export moet dit bestand nog terugzetten. Kies een andere naam of start EVB Viewer opnieuw wanneer het station bereikbaar is.',
         },

@@ -43,6 +43,16 @@ enum Reached {
     Cut,
 }
 
+/// What is at the name of an exported file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Found {
+    Export,
+    /// The export surely never got there.
+    Unfinished,
+    /// The reader or another program can have taken the export away or changed it since.
+    Unclear,
+}
+
 enum CancelUntil {
     Replacement,
     CommitRecord,
@@ -593,8 +603,8 @@ impl Entry {
         Some((self.target.clone(), hidden.clone()))
     }
 
-    /// Answers whether the export is at its target. After a cut nothing can tell that, and nobody asks.
-    fn settle(&self, looks: &Looks, reached: Reached, kept: &mut Vec<Kept>) -> io::Result<bool> {
+    /// Answers what was at the target. An export that failed is taken away from there.
+    fn settle(&self, looks: &Looks, reached: Reached, kept: &mut Vec<Kept>) -> io::Result<Found> {
         let committed = reached == Reached::Commit;
         for path in [&self.temp, &self.target, &self.backup] {
             fsio::assert_no_symlink(path)?;
@@ -613,7 +623,7 @@ impl Entry {
                 remove_hidden(&self.temp)?;
             } else if self.staged.is_none() {
                 // Nothing was replaced yet. The file is not proven to be the export's, so it stays.
-                return Ok(false);
+                return Ok(Found::Unfinished);
             } else if self.before.is_some()
                 && !self.backup.try_exists()?
                 && (self.before.as_ref() == Some(&stat.fact())
@@ -626,10 +636,21 @@ impl Entry {
             }
         }
         if self.staged.is_none() {
-            return Ok(false);
+            return Ok(Found::Unfinished);
         }
-        let installed =
-            reached != Reached::Cut && !never_left && self.is_export_after(looks, &self.target)?;
+        let is_cut = reached == Reached::Cut;
+        let found = if never_left {
+            Found::Unfinished
+        } else {
+            match self.is_export_after(looks, &self.target) {
+                Ok(true) => Found::Export,
+                // After a cut this is only for the notice, so nothing waits for it.
+                Err(error) if !is_cut => return Err(error),
+                _ => Found::Unclear,
+            }
+        };
+        // After a cut the targets were free for others, so what is there stays.
+        let installed = !is_cut && found == Found::Export;
         // Without the replaced file there is nothing to go back to: the export stays. So does one whose bytes
         // nothing proves, and the replaced file comes back beside it.
         let can_undo =
@@ -649,11 +670,12 @@ impl Entry {
                 remove_hidden(&self.backup)?;
             } else {
                 drill::point("export-restore")?;
-                restore(&self.backup, &self.target, committed && installed, kept)?;
+                let exported = reached != Reached::Failure && found == Found::Export;
+                restore(&self.backup, &self.target, exported, kept)?;
             }
         }
         fsio::sync_parent(&self.target);
-        Ok(installed)
+        Ok(found)
     }
 }
 
@@ -801,7 +823,7 @@ fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<
             let looks = Looks::at(&group);
             for file in group {
                 match file.settle(&looks, reached, &mut kept) {
-                    Ok(installed) => is_replaced |= committed && !installed,
+                    Ok(found) => is_replaced |= committed && found != Found::Export,
                     Err(_) => pending.push(file.target.clone()),
                 }
             }
@@ -843,8 +865,76 @@ fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<
 pub(crate) struct Recovered {
     pub kept: Vec<Kept>,
     pub problems: Vec<Problem>,
+    pub stopped: Vec<Stopped>,
     /// A record is settled that the reader was told is waiting.
     pub is_wait_over: bool,
+}
+
+/// An export that ended before its commit. The reader is told of all its files at once.
+#[derive(Debug)]
+pub(crate) struct Stopped {
+    pub folder: PathBuf,
+    progress: Progress,
+    /// The replaced files that are beside their exports now.
+    pub kept: Vec<Kept>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Progress {
+    Of {
+        finished: usize,
+        total: usize,
+    },
+    Unclear,
+    /// Every file is there, or the record still waits.
+    Unsaid,
+}
+
+impl Progress {
+    fn of(found: &[Found]) -> Self {
+        let count = |state| found.iter().filter(|found| **found == state).count();
+        let (finished, total) = (count(Found::Export), found.len());
+        if finished == total {
+            Self::Unsaid
+        } else if count(Found::Unclear) > 0 {
+            Self::Unclear
+        } else {
+            Self::Of { finished, total }
+        }
+    }
+}
+
+impl Stopped {
+    pub fn notice(&self, strings: &crate::shell::catalog::Strings) -> String {
+        use crate::ocr::session::fill;
+        let name = |path: &Path| path.file_name().unwrap_or_default().display().to_string();
+        let mut lines = vec![fill(
+            strings.text("errors.export.stopped"),
+            &[("folder", self.folder.display().to_string())],
+        )];
+        match self.progress {
+            Progress::Of { finished, total } => lines.push(fill(
+                strings.text("errors.export.stoppedCount"),
+                &[
+                    ("finished", finished.to_string()),
+                    ("total", total.to_string()),
+                ],
+            )),
+            Progress::Unclear => {
+                lines.push(strings.text("errors.export.stoppedUnclear").to_owned());
+            }
+            Progress::Unsaid => {}
+        }
+        match &self.kept[..] {
+            [] => {}
+            [file] => lines.push(fill(
+                strings.text("errors.export.stoppedKept"),
+                &[("file", name(&file.target)), ("kept", name(&file.copy))],
+            )),
+            _ => lines.push(strings.text("errors.export.stoppedKeptMany").to_owned()),
+        }
+        lines.join(" ")
+    }
 }
 
 /// What still waits for a later start.
@@ -907,6 +997,16 @@ impl From<io::Error> for Problem {
 }
 
 impl Recovered {
+    /// Each with the folder of the export, which its notice can show.
+    pub fn stopped_notices(
+        &self,
+        strings: &crate::shell::catalog::Strings,
+    ) -> Vec<(String, PathBuf)> {
+        let notice = |export: &Stopped| (export.notice(strings), export.folder.clone());
+        self.stopped.iter().map(notice).collect()
+    }
+
+    /// The others.
     pub fn notices(&self, strings: &crate::shell::catalog::Strings) -> Vec<String> {
         let mut notices: Vec<_> = self.kept.iter().map(|file| file.notice(strings)).collect();
         // The reader's own file is out of sight, so this one comes at every start.
@@ -942,6 +1042,7 @@ impl Recovered {
     pub fn extend(&mut self, other: Self) {
         self.kept.extend(other.kept);
         self.problems.extend(other.problems);
+        self.stopped.extend(other.stopped);
         self.is_wait_over |= other.is_wait_over;
     }
 
@@ -1043,7 +1144,8 @@ impl Left {
     }
 }
 
-/// So many files of an export show whether its drive still delivers. They are in one folder.
+/// So many files of an export show whether its drive still delivers. They are in one folder. A drive that stops
+/// at a later file only costs time: this start waits longer for it, and the record keeps every file.
 const WATCHED: usize = 24;
 
 /// `recover_record`, as long as the drive of the files answers.
@@ -1082,12 +1184,13 @@ fn is_all_new(files: &[Entry]) -> bool {
 fn recover_record(store: &Path, folder: &Path, asked: Option<&Path>) -> Recovered {
     let mut recovered = Recovered::default();
     let was_told = folder.join(TOLD).is_file();
-    match recover_one(store, folder, asked, &mut recovered.kept) {
-        // A kept original has a notice of its own.
+    match recover_one(store, folder, asked, &mut recovered) {
+        // A kept original and an export that stopped have notices of their own.
         Ok(()) => {
             recovered.is_wait_over = was_told
                 && matches!(folder.join(PLAN).try_exists(), Ok(false))
-                && recovered.kept.is_empty();
+                && recovered.kept.is_empty()
+                && recovered.stopped.is_empty();
         }
         Err(problem) => recovered.problems.push(problem.of(folder)),
     }
@@ -1110,7 +1213,7 @@ fn recover_one(
     store: &Path,
     folder: &Path,
     asked: Option<&Path>,
-    kept: &mut Vec<Kept>,
+    recovered: &mut Recovered,
 ) -> Result<(), Problem> {
     let owner = folder.join(scratch::OWNER_FILE);
     let plan = folder.join(PLAN);
@@ -1130,7 +1233,7 @@ fn recover_one(
     };
     // Without a plan it was cut before anything was exported, or after all of it was settled.
     let settled = match drill::point("export-plan").and_then(|()| is_there(&plan)) {
-        Ok(true) => settle_record(store, folder, asked, kept),
+        Ok(true) => settle_record(store, folder, asked, recovered),
         Ok(false) => Ok(()),
         Err(error) => Err(error.into()),
     };
@@ -1159,7 +1262,7 @@ fn settle_record(
     store: &Path,
     folder: &Path,
     asked: Option<&Path>,
-    kept: &mut Vec<Kept>,
+    recovered: &mut Recovered,
 ) -> Result<(), Problem> {
     let files = plan(folder)?;
     let mut names = BTreeSet::new();
@@ -1238,19 +1341,41 @@ fn settle_record(
     let proven = proven_volume(&files).map_err(waits)?.ok_or_else(absent)?;
     // One file that waits does not hold up the others.
     let mut settled = Ok(());
+    let (mut found, mut kept) = (Vec::new(), Vec::new());
     for group in groups(&files) {
         let looks = Looks::at(&group);
         for file in group {
-            let result =
-                drill::point("export-settle").and_then(|()| file.settle(&looks, reached, kept));
-            settled = settled.and(result.map(drop));
+            match drill::point("export-settle")
+                .and_then(|()| file.settle(&looks, reached, &mut kept))
+            {
+                Ok(state) => found.push(state),
+                Err(error) => settled = settled.and(Err(error)),
+            }
         }
     }
-    settled.map_err(waits)?;
-    // A drive that went away meanwhile looks settled too.
-    if volume(&files).map_err(waits)? != Some(proven) {
-        return Err(absent());
+    let settled = settled
+        .map_err(waits)
+        .and_then(|()| match volume(&files).map_err(waits)? {
+            now if now == Some(proven) => Ok(()),
+            // A drive that went away meanwhile looks settled too.
+            _ => Err(absent()),
+        });
+    let is_beside_export = |file: &Kept| reached == Reached::Cut && file.exported;
+    let (beside, others) = kept.into_iter().partition(is_beside_export);
+    recovered.kept.extend::<Vec<_>>(others);
+    let stopped = Stopped {
+        folder: own.unwrap_or_default(),
+        progress: match reached {
+            // How far it came is told once, when nothing of it waits any more.
+            Reached::Cut if settled.is_ok() => Progress::of(&found),
+            _ => Progress::Unsaid,
+        },
+        kept: beside,
+    };
+    if stopped.progress != Progress::Unsaid || !stopped.kept.is_empty() {
+        recovered.stopped.push(stopped);
     }
+    settled?;
     fsio::remove(&folder.join(TOLD))?;
     Ok(())
 }
