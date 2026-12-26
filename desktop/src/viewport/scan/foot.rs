@@ -11,7 +11,7 @@ use crate::{
     ocr::session::fill,
     scan::{
         findings,
-        job::{Layout, PageRecord},
+        job::{Layout, PageRecord, Records},
         review::{Ended, RunEnd},
         settings::{LayoutMode, PageLayout, PageOverride},
     },
@@ -22,8 +22,8 @@ use crate::{
         theme::{KeyboardControl as _, Theme},
     },
     ui::{
-        self, ControlStates as _, ProgressBar, ProgressBarVariant, SegmentOption, SegmentedControl,
-        TooltipExt as _, tokens,
+        self, ControlStates as _, Popover, PopoverAlign, PopoverSide, ProgressBar,
+        ProgressBarVariant, SegmentOption, SegmentedControl, TooltipExt as _, popover, tokens,
     },
 };
 use gpui::{
@@ -31,6 +31,7 @@ use gpui::{
     Pixels, Role, SharedString, TextStyle, Window, div, prelude::*, px, relative, rgba, svg,
 };
 use serde_json::json;
+use std::sync::Arc;
 
 /// What the primary button cleans: every included page, or the included pages chosen in the rail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,13 +134,34 @@ struct DocSummaryKey {
     override_count: usize,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct DocSummary {
     all_included_pages: usize,
     exact_counts: Option<(u32, u32)>,
     has_current_records: bool,
     check_failed: bool,
-    findings_count: usize,
+    flagged_pages: Arc<Vec<u32>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ScopeSummary {
+    scope: Scope,
+    exact_counts: Option<(u32, u32)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PreviewPlanKey {
+    document_id: EntityId,
+    generation: u64,
+    review_revision: u64,
+    records_ptr: usize,
+}
+
+struct CachedPreviewPlan {
+    key: PreviewPlanKey,
+    records: Option<Arc<Records>>,
+    engine_settings: SharedString,
+    check_failed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -156,19 +178,28 @@ struct TextStyleKey {
     display_font: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SwitchFit {
+    Hidden,
+    Full,
+    Compact,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct LayoutFitKey {
     avail_w_bits: u32,
     preserve_original_quality: bool,
+    has_error: bool,
     scope: Scope,
 }
 
 #[derive(Clone, Copy)]
 struct ToolbarFit {
     compact_back: bool,
-    show_switch: bool,
+    switch_fit: SwitchFit,
     show_title: bool,
     show_middle: bool,
+    show_compact_error: bool,
 }
 
 struct CachedTextWidths {
@@ -213,22 +244,27 @@ impl ShapeCounter {
     }
 }
 
-/// Per-frame caches owned by `Workspace` so rendering the single top toolbar never walks all
-/// pages or re-shapes localized labels on unchanged frames (or across window resizes).
+/// Per-frame caches owned by `Workspace` so rendering the top toolbar, thumbnail rail, and
+/// preview planner never re-walk all pages, recompute `detection_signature()`, serialize
+/// `engine_settings()`, or re-shape localized labels on unchanged frames (or across resizes).
 #[derive(Default)]
 pub(super) struct ToolbarCache {
+    preview_plan: Option<CachedPreviewPlan>,
     summary: Option<(DocSummaryKey, DocSummary)>,
-    scope: Option<(ScopeKey, Scope)>,
+    scope: Option<(ScopeKey, ScopeSummary)>,
     text: Option<CachedTextWidths>,
     shape_calls: ShapeCounter,
     #[cfg(test)]
     pub(super) doc_summary_walks: usize,
     #[cfg(test)]
     pub(super) scope_walks: usize,
+    #[cfg(test)]
+    pub(super) preview_plan_rebuilds: usize,
 }
 
 impl ToolbarCache {
     pub(super) fn clear(&mut self) {
+        self.preview_plan = None;
         self.summary = None;
         self.scope = None;
         self.text = None;
@@ -237,6 +273,25 @@ impl ToolbarCache {
     #[cfg(test)]
     pub(super) fn shape_calls(&self) -> usize {
         self.shape_calls.count
+    }
+
+    pub(super) fn cached_engine_settings(
+        &self,
+        document_id: EntityId,
+        generation: u64,
+        review_revision: u64,
+        records_ptr: usize,
+    ) -> Option<SharedString> {
+        let key = PreviewPlanKey {
+            document_id,
+            generation,
+            review_revision,
+            records_ptr,
+        };
+        self.preview_plan
+            .as_ref()
+            .filter(|cached| cached.key == key)
+            .map(|cached| cached.engine_settings.clone())
     }
 }
 
@@ -292,82 +347,68 @@ impl Viewer {
         }
     }
 
-    fn scan_toolbar_summary(&mut self, cx: &App) -> (DocSummary, Scope) {
+    /// Cached `(current_records, engine_settings_json, check_failed)` keyed by document
+    /// generation, review revision, and stored records pointer so repeated frames never
+    /// recompute `detection_signature()` or serialize `engine_settings()`.
+    pub(super) fn scan_preview_plan(
+        &mut self,
+        cx: &App,
+    ) -> (Option<Arc<Records>>, SharedString, bool) {
+        let Some(shared) = self.shared() else {
+            return (None, SharedString::default(), false);
+        };
+        let document = shared.read(cx);
+        let key = PreviewPlanKey {
+            document_id: shared.entity_id(),
+            generation: document.generation,
+            review_revision: document.scan.state_revision(),
+            records_ptr: document.scan.records_ptr(),
+        };
+        if let Some(cached) = &self.scan.toolbar_cache.preview_plan
+            && cached.key == key
+        {
+            return (
+                cached.records.clone(),
+                cached.engine_settings.clone(),
+                cached.check_failed,
+            );
+        }
+        let records = document.scan.current(document.generation).cloned();
+        let engine_settings =
+            SharedString::from(document.scan.options.engine_settings().to_string());
+        let check_failed = matches!(
+            document.scan.ended(document.generation),
+            Some(Ended::Failed(_))
+        );
+        #[cfg(test)]
+        {
+            self.scan.toolbar_cache.preview_plan_rebuilds += 1;
+        }
+        self.scan.toolbar_cache.preview_plan = Some(CachedPreviewPlan {
+            key,
+            records: records.clone(),
+            engine_settings: engine_settings.clone(),
+            check_failed,
+        });
+        (records, engine_settings, check_failed)
+    }
+
+    /// Reads cached `engine_settings` without mutating caches when `scan_refresh_preview` already
+    /// populated the plan for the current frame.
+    pub(super) fn scan_cached_engine_settings(&self, cx: &App) -> Option<SharedString> {
+        let shared = self.shared()?;
+        let document = shared.read(cx);
+        self.scan.toolbar_cache.cached_engine_settings(
+            shared.entity_id(),
+            document.generation,
+            document.scan.state_revision(),
+            document.scan.records_ptr(),
+        )
+    }
+
+    fn scan_doc_summary(&mut self, cx: &App) -> (DocSummaryKey, DocSummary) {
         let total = self.scan_page_count();
-        let (doc_key, doc_summary) = if let Some(shared) = self.shared() {
-            let document = shared.read(cx);
-            let options = &document.scan.options;
-            let key = DocSummaryKey {
-                document_id: Some(shared.entity_id()),
-                generation: document.generation,
-                total_pages: total,
-                review_revision: document.scan.state_revision(),
-                records_ptr: document.scan.records_ptr(),
-                size_warnings_ptr: document.scan.size_warnings_ptr(document.generation),
-                skip_blank_pages: options.skip_blank_pages,
-                layout_mode: options.layout_mode,
-                match_page_size: options.match_page_size,
-                default_excluded: options.page_override_defaults.excluded,
-                default_layout: options.page_override_defaults.layout_override,
-                override_count: options.page_overrides.len(),
-            };
-            if let Some((cached_key, cached)) = self.scan.toolbar_cache.summary
-                && cached_key == key
-            {
-                (key, cached)
-            } else {
-                let current = document.scan.current(document.generation);
-                let has_current_records = current.is_some();
-                let check_failed = matches!(
-                    document.scan.ended(document.generation),
-                    Some(Ended::Failed(_))
-                );
-                let size_warnings = if has_current_records {
-                    Some(document.scan.size_warnings(document.generation))
-                } else {
-                    None
-                };
-                let mut all_included_pages: usize = 0;
-                let mut exact_possible = !options.skip_blank_pages && total > 0;
-                let mut exact_output: u32 = 0;
-                let mut findings_count: usize = 0;
-                for page in 1..=total {
-                    let own = options.page_ref(page);
-                    let record = current.and_then(|r| r.page(page));
-                    if !own.excluded {
-                        all_included_pages += 1;
-                        if exact_possible {
-                            if let Some(delta) = exact_page_delta(own, options.layout_mode, record)
-                            {
-                                exact_output += delta;
-                            } else {
-                                exact_possible = false;
-                            }
-                        }
-                    }
-                    if let Some(warnings) = size_warnings.as_deref()
-                        && findings::is_page_flagged(record, own, warnings.entry_for(page))
-                    {
-                        findings_count += 1;
-                    }
-                }
-                let exact_counts = (exact_possible && all_included_pages > 0)
-                    .then_some((all_included_pages as u32, exact_output));
-                let summary = DocSummary {
-                    all_included_pages,
-                    exact_counts,
-                    has_current_records,
-                    check_failed,
-                    findings_count,
-                };
-                #[cfg(test)]
-                {
-                    self.scan.toolbar_cache.doc_summary_walks += 1;
-                }
-                self.scan.toolbar_cache.summary = Some((key, summary));
-                (key, summary)
-            }
-        } else {
+        let Some(shared) = self.shared().cloned() else {
             let key = DocSummaryKey {
                 document_id: None,
                 generation: 0,
@@ -386,19 +427,106 @@ impl Viewer {
                 all_included_pages: total as usize,
                 ..Default::default()
             };
-            (key, summary)
+            return (key, summary);
         };
 
-        // Single-page focus and whole-document selections use `all_included_pages` in O(1),
+        let key = {
+            let document = shared.read(cx);
+            let options = &document.scan.options;
+            DocSummaryKey {
+                document_id: Some(shared.entity_id()),
+                generation: document.generation,
+                total_pages: total,
+                review_revision: document.scan.state_revision(),
+                records_ptr: document.scan.records_ptr(),
+                size_warnings_ptr: document.scan.size_warnings_ptr(document.generation),
+                skip_blank_pages: options.skip_blank_pages,
+                layout_mode: options.layout_mode,
+                match_page_size: options.match_page_size,
+                default_excluded: options.page_override_defaults.excluded,
+                default_layout: options.page_override_defaults.layout_override,
+                override_count: options.page_overrides.len(),
+            }
+        };
+        if let Some((cached_key, cached)) = &self.scan.toolbar_cache.summary
+            && *cached_key == key
+        {
+            return (key, cached.clone());
+        }
+
+        let (current, _, check_failed) = self.scan_preview_plan(cx);
+        let document = shared.read(cx);
+        let options = &document.scan.options;
+        let has_current_records = current.is_some();
+        let size_warnings = document.scan.size_warnings_ref(document.generation);
+        let has_flag_sources =
+            has_current_records || size_warnings.is_some_and(|w| !w.by_page.is_empty());
+        let mut all_included_pages: usize = 0;
+        let mut exact_possible = !options.skip_blank_pages && total > 0;
+        let mut exact_output: u32 = 0;
+        let mut flagged_pages = Vec::new();
+        for page in 1..=total {
+            let own = options.page_ref(page);
+            let record = current.as_deref().and_then(|r| r.page(page));
+            if !own.excluded {
+                all_included_pages += 1;
+                if exact_possible {
+                    if let Some(delta) = exact_page_delta(own, options.layout_mode, record) {
+                        exact_output += delta;
+                    } else {
+                        exact_possible = false;
+                    }
+                }
+            }
+            if has_flag_sources
+                && findings::is_page_flagged(
+                    record,
+                    own,
+                    size_warnings.and_then(|w| w.entry_for(page)),
+                )
+            {
+                flagged_pages.push(page);
+            }
+        }
+        let exact_counts = (exact_possible && all_included_pages > 0)
+            .then_some((all_included_pages as u32, exact_output));
+        let summary = DocSummary {
+            all_included_pages,
+            exact_counts,
+            has_current_records,
+            check_failed,
+            flagged_pages: Arc::new(flagged_pages),
+        };
+        #[cfg(test)]
+        {
+            self.scan.toolbar_cache.doc_summary_walks += 1;
+        }
+        self.scan.toolbar_cache.summary = Some((key, summary.clone()));
+        (key, summary)
+    }
+
+    /// Cached 1-based flagged page list shared across the top toolbar and thumbnail rail.
+    pub(super) fn scan_flagged_pages(&mut self, cx: &App) -> Arc<Vec<u32>> {
+        self.scan_doc_summary(cx).1.flagged_pages
+    }
+
+    fn scan_toolbar_summary(&mut self, cx: &App) -> (DocSummary, ScopeSummary) {
+        let total = self.scan_page_count();
+        let (doc_key, doc_summary) = self.scan_doc_summary(cx);
+
+        // Single-page focus and whole-document selections reuse `doc_summary` in O(1),
         // avoiding any selection walk while paging through the document.
         let selected_len = self.scan.selected.len();
         let all_selected = selected_len == total as usize
             && self.scan.selected.first() == Some(&1)
             && self.scan.selected.last() == Some(&total);
-        let scope = if selected_len < 2 || all_selected {
-            Scope {
-                selected: false,
-                pages: doc_summary.all_included_pages,
+        let scope_summary = if selected_len < 2 || all_selected {
+            ScopeSummary {
+                scope: Scope {
+                    selected: false,
+                    pages: doc_summary.all_included_pages,
+                },
+                exact_counts: doc_summary.exact_counts,
             }
         } else {
             let scope_key = ScopeKey {
@@ -410,15 +538,31 @@ impl Viewer {
             {
                 cached
             } else {
+                let (current, _, _) = self.scan_preview_plan(cx);
                 let mut valid_count: usize = 0;
                 let mut included_count: usize = 0;
+                let mut exact_possible = false;
+                let mut exact_output: u32 = 0;
                 if let Some(shared) = self.shared() {
                     let options = &shared.read(cx).scan.options;
+                    exact_possible = !options.skip_blank_pages;
                     for &page in self.scan.selected.iter() {
                         if (1..=total).contains(&page) {
                             valid_count += 1;
-                            if !options.page_ref(page).excluded {
+                            let own = options.page_ref(page);
+                            if !own.excluded {
                                 included_count += 1;
+                                if exact_possible {
+                                    if let Some(delta) = exact_page_delta(
+                                        own,
+                                        options.layout_mode,
+                                        current.as_deref().and_then(|r| r.page(page)),
+                                    ) {
+                                        exact_output += delta;
+                                    } else {
+                                        exact_possible = false;
+                                    }
+                                }
                             }
                         }
                     }
@@ -431,14 +575,21 @@ impl Viewer {
                     }
                 }
                 let computed = if (2..total as usize).contains(&valid_count) {
-                    Scope {
-                        selected: true,
-                        pages: included_count,
+                    ScopeSummary {
+                        scope: Scope {
+                            selected: true,
+                            pages: included_count,
+                        },
+                        exact_counts: (exact_possible && included_count > 0)
+                            .then_some((included_count as u32, exact_output)),
                     }
                 } else {
-                    Scope {
-                        selected: false,
-                        pages: doc_summary.all_included_pages,
+                    ScopeSummary {
+                        scope: Scope {
+                            selected: false,
+                            pages: doc_summary.all_included_pages,
+                        },
+                        exact_counts: doc_summary.exact_counts,
                     }
                 };
                 #[cfg(test)]
@@ -450,7 +601,7 @@ impl Viewer {
             }
         };
 
-        (doc_summary, scope)
+        (doc_summary, scope_summary)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -459,6 +610,7 @@ impl Viewer {
         avail_w: f32,
         scale: f32,
         preserve_original_quality: bool,
+        has_error: bool,
         scope: Scope,
         strings: &Strings,
         display_font: &'static str,
@@ -473,6 +625,7 @@ impl Viewer {
         let fit_key = LayoutFitKey {
             avail_w_bits: avail_w.to_bits(),
             preserve_original_quality,
+            has_error,
             scope,
         };
         let ui_font = SharedString::from(ui::FONT);
@@ -612,42 +765,78 @@ impl Viewer {
             let bar_px = tokens::SPACE_7XL * scale;
             let gap = tokens::SPACE_5XL * scale;
             let back_icon_w = tokens::CONTROL_HEIGHT_SM * scale;
+            let error_slot_w = if has_error {
+                gap + tokens::CONTROL_HEIGHT_SM * scale
+            } else {
+                0.0
+            };
             let right_full_w = if switch_w > 0.0 {
                 switch_w + gap + action_w
             } else {
                 action_w
             };
-            let compact_back =
-                bar_px * 2.0 + cached.back_full_w + 2.0 * gap + right_full_w > avail_w;
-            let back_w = if compact_back {
-                back_icon_w
+            let full_switch = if preserve_original_quality {
+                SwitchFit::Hidden
             } else {
-                cached.back_full_w
+                SwitchFit::Full
             };
-            let show_switch = !preserve_original_quality
-                && (bar_px * 2.0 + back_w + 2.0 * gap + switch_w + gap + action_w <= avail_w);
-            let right_w = if show_switch {
-                switch_w + gap + action_w
+            let compact_switch = if preserve_original_quality {
+                SwitchFit::Hidden
             } else {
-                action_w
+                SwitchFit::Compact
             };
-            let show_title = !compact_back
-                && (bar_px * 2.0 + back_w + gap + cached.title_w + 2.0 * gap + right_w <= avail_w);
             let middle_min_w = 120.0 * scale;
-            let show_middle = show_title
-                && (bar_px * 2.0
-                    + back_w
-                    + gap
-                    + cached.title_w
-                    + 2.0 * gap
-                    + middle_min_w
-                    + right_w
-                    <= avail_w);
-            let fit = ToolbarFit {
-                compact_back,
-                show_switch,
-                show_title,
-                show_middle,
+            let fits = |left_w: f32, middle_w: f32, right_w: f32| {
+                bar_px * 2.0 + left_w + 2.0 * gap + middle_w + right_w <= avail_w
+            };
+            let fit = if fits(
+                cached.back_full_w + gap + cached.title_w,
+                middle_min_w,
+                right_full_w,
+            ) {
+                ToolbarFit {
+                    compact_back: false,
+                    switch_fit: full_switch,
+                    show_title: true,
+                    show_middle: true,
+                    show_compact_error: false,
+                }
+            } else if fits(
+                cached.back_full_w + gap + cached.title_w + error_slot_w,
+                0.0,
+                right_full_w,
+            ) {
+                ToolbarFit {
+                    compact_back: false,
+                    switch_fit: full_switch,
+                    show_title: true,
+                    show_middle: false,
+                    show_compact_error: has_error,
+                }
+            } else if fits(cached.back_full_w + error_slot_w, 0.0, right_full_w) {
+                ToolbarFit {
+                    compact_back: false,
+                    switch_fit: full_switch,
+                    show_title: false,
+                    show_middle: false,
+                    show_compact_error: has_error,
+                }
+            } else if fits(back_icon_w + error_slot_w, 0.0, right_full_w) {
+                ToolbarFit {
+                    compact_back: true,
+                    switch_fit: full_switch,
+                    show_title: false,
+                    show_middle: false,
+                    show_compact_error: has_error,
+                }
+            } else {
+                ToolbarFit {
+                    compact_back: true,
+                    switch_fit: compact_switch,
+                    show_title: false,
+                    show_middle: false,
+                    show_compact_error: has_error,
+                }
             };
             cached.last_fit = Some((fit_key, fit));
             fit
@@ -664,7 +853,7 @@ impl Viewer {
         }
     }
 
-    fn scan_top_bar_state(&self, summary: DocSummary, strings: &Strings, cx: &App) -> TopBarState {
+    fn scan_top_bar_state(&self, summary: &DocSummary, strings: &Strings, cx: &App) -> TopBarState {
         let Some(shared) = self.shared() else {
             return TopBarState::Idle;
         };
@@ -738,7 +927,7 @@ impl Viewer {
             TopBarState::CheckFailed
         } else if summary.has_current_records {
             TopBarState::Ready {
-                findings: summary.findings_count,
+                findings: summary.flagged_pages.len(),
             }
         } else {
             TopBarState::Idle
@@ -747,7 +936,8 @@ impl Viewer {
 
     /// Shows the pages worth a look in the page list, and one of them on the stage.
     fn scan_show_findings(&mut self, cx: &mut Context<Self>) {
-        let (_, flagged) = self.scan_rail_displayed(cx);
+        self.scan_consume_auto_switch();
+        let flagged = self.scan_flagged_pages(cx);
         self.scan.rail.needs_review_only = true;
         self.scan.rail.followed_page = 0;
         self.record(json!({"event": "scan-rail-filter", "needsReviewOnly": true}));
@@ -802,9 +992,11 @@ impl Viewer {
         let preserve_original_quality = self
             .shared()
             .is_some_and(|shared| shared.read(cx).scan.options.preserve_original_quality);
-        let (summary, scope) = self.scan_toolbar_summary(cx);
-        let state = self.scan_top_bar_state(summary, &strings, cx);
+        let (summary, scope_summary) = self.scan_toolbar_summary(cx);
+        let scope = scope_summary.scope;
+        let state = self.scan_top_bar_state(&summary, &strings, cx);
         let loading = self.scan_loading(cx);
+        let has_error = matches!(state, TopBarState::Failed(_) | TopBarState::CheckFailed);
 
         // Measure exact localized widths once per (language, scale, DPI, font, scope) so repeated
         // frames and window resizes never call `shape_line` again.
@@ -824,9 +1016,10 @@ impl Viewer {
             fit:
                 ToolbarFit {
                     compact_back,
-                    show_switch,
+                    switch_fit,
                     show_title,
                     show_middle,
+                    show_compact_error,
                 },
             back_label,
             title_text,
@@ -838,11 +1031,20 @@ impl Viewer {
             avail_w,
             scale,
             preserve_original_quality,
+            has_error,
             scope,
             &strings,
             display_font,
             window,
         );
+
+        if !show_compact_error {
+            self.scan.toolbar_error_popover = None;
+        }
+        if switch_fit != SwitchFit::Compact {
+            self.scan.toolbar_view_popover = None;
+        }
+        let field_border: Hsla = rgba(palette.field_border).into();
 
         // Left group: Back + title (when room allows).
         let back_btn = div()
@@ -886,6 +1088,172 @@ impl Viewer {
             )
             .when(!compact_back, |el| el.child(back_label));
 
+        // Compact error indicator + popover + assertive live region when the middle slot
+        // collapses at narrow widths, so active errors and Retry/Dismiss never disappear.
+        let (compact_error_trigger, compact_error_alert): (Option<AnyElement>, Option<AnyElement>) =
+            if show_compact_error {
+                let (alert_id, error_text, is_check_failed) = match &state {
+                    TopBarState::Failed(key) => {
+                        ("scan-run-failed", strings.text(key).to_owned(), false)
+                    }
+                    TopBarState::CheckFailed => (
+                        "scan-check-failed",
+                        strings.text("scanCleanup.detectAll.failed").to_owned(),
+                        true,
+                    ),
+                    _ => unreachable!("show_compact_error implies active error state"),
+                };
+                let error_popover = self
+                    .scan
+                    .toolbar_error_popover
+                    .get_or_insert_with(|| Popover::new(cx))
+                    .clone();
+                let is_open = error_popover.read(cx).is_open();
+                let toggle_popover = error_popover.clone();
+                let trigger = div()
+                    .id("scan-error-trigger")
+                    .debug_selector(|| "scan-error-trigger".into())
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(error_text.clone()))
+                    .aria_expanded(is_open)
+                    .app_tooltip(error_text.clone(), "")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(s(tokens::CONTROL_HEIGHT_SM))
+                    .rounded(s(tokens::CONTROL_RADIUS))
+                    .border_1()
+                    .border_color(theme.error.opacity(0.45))
+                    .bg(theme.error.opacity(0.10))
+                    .map(ui::navigation_cursor)
+                    .keyboard_control(*theme)
+                    .control_states(theme.bar, is_open)
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(move |_, window, cx| {
+                        toggle_popover.update(cx, |pop, cx| pop.toggle(window, cx));
+                    })
+                    .child(
+                        svg()
+                            .path("ph:warning-circle")
+                            .size(s(tokens::CONTROL_ICON_SM))
+                            .flex_none()
+                            .text_color(theme.error),
+                    );
+
+                let close_popover = error_popover.clone();
+                let action_btn: AnyElement = if is_check_failed {
+                    let retry_label = SharedString::from(strings.text("common.retry").to_owned());
+                    div()
+                        .id("scan-retry")
+                        .debug_selector(|| "scan-retry".into())
+                        .role(Role::Button)
+                        .aria_label(retry_label.clone())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .h(s(tokens::CONTROL_HEIGHT_XS))
+                        .px(s(tokens::SPACE_5XL))
+                        .rounded(s(tokens::CONTROL_RADIUS))
+                        .border_1()
+                        .border_color(theme.primary)
+                        .bg(theme.primary)
+                        .text_size(body_sm)
+                        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(primary_fg)
+                        .whitespace_nowrap()
+                        .map(ui::navigation_cursor)
+                        .keyboard_control(*theme)
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(cx.listener(move |viewer, event, window, cx| {
+                            close_popover.update(cx, |pop, cx| pop.close(true, window, cx));
+                            viewer.scan_action_pressed(event, window, cx);
+                            viewer.scan_toggle_detection(cx);
+                        }))
+                        .child(retry_label)
+                        .into_any_element()
+                } else {
+                    let close_label = SharedString::from(strings.text("common.close").to_owned());
+                    div()
+                        .id("scan-dismiss-error")
+                        .debug_selector(|| "scan-dismiss-error".into())
+                        .role(Role::Button)
+                        .aria_label(close_label.clone())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .h(s(tokens::CONTROL_HEIGHT_XS))
+                        .px(s(tokens::SPACE_5XL))
+                        .rounded(s(tokens::CONTROL_RADIUS))
+                        .border_1()
+                        .border_color(theme.strong_border)
+                        .bg(theme.chrome)
+                        .text_size(body_sm)
+                        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.strong)
+                        .whitespace_nowrap()
+                        .map(ui::navigation_cursor)
+                        .keyboard_control(*theme)
+                        .control_states(theme.raised, false)
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                            close_popover.update(cx, |pop, cx| pop.close(true, window, cx));
+                            viewer.scan_dismiss_failure(cx);
+                        }))
+                        .child(close_label)
+                        .into_any_element()
+                };
+
+                let popover_body = div()
+                    .w(px(280.0 * scale))
+                    .max_w(px(320.0 * scale))
+                    .p(s(tokens::SPACE_6XL))
+                    .flex()
+                    .flex_col()
+                    .gap(s(tokens::SPACE_5XL))
+                    .child(
+                        div()
+                            .id("scan-error-popover-text")
+                            .message(Voice::Quiet, SharedString::from(error_text.clone()))
+                            .text_size(body_sm)
+                            .line_height(relative(tokens::LINE_HEIGHT_TEXT))
+                            .text_color(theme.error)
+                            .whitespace_normal()
+                            .child(error_text.clone()),
+                    )
+                    .child(div().flex().justify_end().child(action_btn));
+
+                let wrapped = popover(
+                    &error_popover,
+                    "scan-error-popover",
+                    SharedString::from(error_text.clone()),
+                    trigger,
+                    popover_body,
+                    cx,
+                )
+                .side(PopoverSide::Bottom)
+                .align(PopoverAlign::Start)
+                .into_any_element();
+
+                // Assertive live region stays separate from interactive buttons (`status.rs`).
+                let live_alert = div()
+                    .id(alert_id)
+                    .debug_selector(move || alert_id.to_owned())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size(px(0.))
+                    .overflow_hidden()
+                    .message(Voice::Alert, SharedString::from(error_text))
+                    .into_any_element();
+
+                (Some(wrapped), Some(live_alert))
+            } else {
+                (None, None)
+            };
+
         let left_group = div()
             .flex()
             .flex_none()
@@ -906,7 +1274,8 @@ impl Viewer {
                         .whitespace_nowrap()
                         .child(title_text),
                 )
-            });
+            })
+            .children(compact_error_trigger);
 
         // Middle status: honest progress, exact page count, findings link, or refusal/error.
         // Interactive middle actions carry `tab_index(1)` inside the toolbar's `tab_group()` so
@@ -946,7 +1315,7 @@ impl Viewer {
 
         let exact_count = (show_middle
             && matches!(state, TopBarState::Ready { .. } | TopBarState::Idle))
-        .then_some(summary.exact_counts)
+        .then_some(scope_summary.exact_counts)
         .flatten()
         .map(|(input, output)| {
             fill(
@@ -1141,48 +1510,207 @@ impl Viewer {
             .line_height(relative(tokens::LINE_HEIGHT_TEXT))
             .children(middle_content);
 
-        // Right cluster: Original | Cleaned switch + stable-width primary button / Stop slot.
+        // Right cluster: Original | Cleaned switch (full or compact popover) + stable-width
+        // primary button / Stop slot. Never drops the Original / Cleaned switch due to width.
         let effective_view_mode = if self.scan_showing_original_with(preserve_original_quality) {
             PreviewViewMode::Original
         } else {
             self.scan.preview_view_mode
         };
-        let mode_entity = cx.entity();
-        let switch = show_switch.then(|| {
-            div()
-                .id("scan-preview-comparison")
-                .debug_selector(|| "scan-preview-comparison".into())
-                .flex_none()
-                .app_tooltip(
-                    strings
-                        .text("scanCleanup.preview.comparisonHint")
-                        .to_owned(),
-                    "",
+        let comparison_label =
+            SharedString::from(strings.text("scanCleanup.preview.comparison").to_owned());
+        let comparison_hint = strings
+            .text("scanCleanup.preview.comparisonHint")
+            .to_owned();
+        let switch: Option<AnyElement> = match switch_fit {
+            SwitchFit::Hidden => None,
+            SwitchFit::Full => {
+                let mode_entity = cx.entity();
+                Some(
+                    div()
+                        .id("scan-preview-comparison")
+                        .debug_selector(|| "scan-preview-comparison".into())
+                        .flex_none()
+                        .app_tooltip(comparison_hint, "")
+                        .child(
+                            SegmentedControl::new(
+                                "scan-preview-view-mode",
+                                comparison_label,
+                                vec![
+                                    SegmentOption::new(PreviewViewMode::Original, orig_label),
+                                    SegmentOption::new(PreviewViewMode::Cleaned, cleaned_label),
+                                ],
+                                effective_view_mode,
+                            )
+                            .single_row()
+                            .on_change(move |mode, _, cx| {
+                                mode_entity.update(cx, |viewer, cx| {
+                                    viewer.scan_set_preview_view_mode(mode, cx);
+                                });
+                            }),
+                        )
+                        .into_any_element(),
                 )
-                .child(
-                    SegmentedControl::new(
-                        "scan-preview-view-mode",
-                        strings.text("scanCleanup.preview.comparison").to_owned(),
-                        vec![
-                            SegmentOption::new(PreviewViewMode::Original, orig_label),
-                            SegmentOption::new(PreviewViewMode::Cleaned, cleaned_label),
-                        ],
-                        effective_view_mode,
+            }
+            SwitchFit::Compact => {
+                let view_popover = self
+                    .scan
+                    .toolbar_view_popover
+                    .get_or_insert_with(|| Popover::new(cx))
+                    .clone();
+                let is_open = view_popover.read(cx).is_open();
+                let current_label = match effective_view_mode {
+                    PreviewViewMode::Original => &orig_label,
+                    PreviewViewMode::Cleaned => &cleaned_label,
+                };
+                let trigger_aria =
+                    SharedString::from(format!("{comparison_label}: {current_label}"));
+                let toggle_popover = view_popover.clone();
+                let trigger = div()
+                    .id("scan-preview-view-compact")
+                    .debug_selector(|| "scan-preview-view-compact".into())
+                    .role(Role::Button)
+                    .aria_label(trigger_aria)
+                    .aria_expanded(is_open)
+                    .app_tooltip(format!("{current_label} · {comparison_hint}"), "")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .h(s(tokens::CONTROL_HEIGHT_SM))
+                    .px(s(tokens::SPACE_LG))
+                    .gap(s(tokens::SPACE_XS))
+                    .rounded(s(tokens::CONTROL_RADIUS))
+                    .border_1()
+                    .border_color(field_border)
+                    .bg(theme.chrome)
+                    .map(ui::navigation_cursor)
+                    .keyboard_control(*theme)
+                    .control_states(theme.bar, is_open)
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(move |_, window, cx| {
+                        toggle_popover.update(cx, |pop, cx| pop.toggle(window, cx));
+                    })
+                    .child(
+                        svg()
+                            .path("ph:eye")
+                            .size(s(tokens::CONTROL_ICON_SM))
+                            .flex_none()
+                            .text_color(if effective_view_mode == PreviewViewMode::Cleaned {
+                                theme.primary
+                            } else {
+                                theme.text
+                            }),
                     )
-                    .on_change(move |mode, _, cx| {
-                        mode_entity.update(cx, |viewer, cx| {
-                            viewer.scan.auto_switch_to_cleaned = false;
-                            viewer.scan_cancel_drag();
-                            viewer.scan.preview_view_mode = mode;
-                            viewer.scan.crop_focus = None;
-                            if mode == PreviewViewMode::Original {
-                                viewer.scan.compare_original_held = false;
-                            }
-                            cx.notify();
-                        });
-                    }),
+                    .child(
+                        svg()
+                            .path("ph:caret-down")
+                            .size(s(tokens::ICON_SIZE_XS))
+                            .flex_none()
+                            .text_color(theme.muted),
+                    );
+
+                let mut menu_rows = div()
+                    .id("scan-preview-view-menu")
+                    .min_w(px(160.0 * scale))
+                    .p(s(tokens::SPACE_XS))
+                    .role(Role::RadioGroup)
+                    .aria_label(comparison_label.clone())
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0));
+                for (ix, (mode, label)) in [
+                    (PreviewViewMode::Original, orig_label),
+                    (PreviewViewMode::Cleaned, cleaned_label),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let is_selected = effective_view_mode == mode;
+                    let close_pop = view_popover.clone();
+                    let mode_entity = cx.entity();
+                    let row = div()
+                        .id(("scan-preview-view-mode", ix))
+                        .debug_selector(move || format!("scan-preview-view-mode-{ix}"))
+                        .role(Role::MenuItemRadio)
+                        .aria_label(label.clone())
+                        .aria_selected(is_selected)
+                        .aria_toggled(if is_selected {
+                            gpui::Toggled::True
+                        } else {
+                            gpui::Toggled::False
+                        })
+                        .flex()
+                        .items_center()
+                        .gap(s(tokens::SPACE_SM))
+                        .h(s(tokens::CONTROL_HEIGHT_SM))
+                        .px(s(tokens::SPACE_LG))
+                        .rounded(s(tokens::CONTROL_RADIUS))
+                        .text_size(body_sm)
+                        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
+                        .font_weight(if is_selected {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if is_selected {
+                            theme.primary
+                        } else {
+                            theme.text
+                        })
+                        .whitespace_nowrap()
+                        .map(ui::navigation_cursor)
+                        .keyboard_control(*theme)
+                        .control_states(theme.row, is_selected)
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(move |_, window, cx| {
+                            close_pop.update(cx, |pop, cx| pop.close(true, window, cx));
+                            mode_entity.update(cx, |viewer, cx| {
+                                viewer.scan_set_preview_view_mode(mode, cx);
+                            });
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .justify_center()
+                                .w(s(tokens::CONTROL_ICON_SM))
+                                .when(is_selected, |el| {
+                                    el.child(
+                                        svg()
+                                            .path("ph:check")
+                                            .size(s(tokens::ICON_SIZE_XS))
+                                            .text_color(theme.primary),
+                                    )
+                                }),
+                        )
+                        .child(label);
+                    menu_rows = menu_rows.child(row);
+                }
+
+                Some(
+                    div()
+                        .id("scan-preview-comparison")
+                        .debug_selector(|| "scan-preview-comparison".into())
+                        .flex_none()
+                        .child(
+                            popover(
+                                &view_popover,
+                                "scan-preview-view-popover",
+                                comparison_label,
+                                trigger,
+                                menu_rows,
+                                cx,
+                            )
+                            .side(PopoverSide::Bottom)
+                            .align(PopoverAlign::End)
+                            .role(Role::Menu),
+                        )
+                        .into_any_element(),
                 )
-        });
+            }
+        };
 
         let action_sizer = |with_icon: bool, label: SharedString| {
             div()
@@ -1243,7 +1771,12 @@ impl Viewer {
                     el.keyboard_control(*theme)
                         .control_states(theme.raised, false)
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .on_click(cx.listener(move |viewer, event, window, cx| {
+                        .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
+                            // A fast double-click on the primary button can land its second click
+                            // on Stop in the same slot; require a fresh click (or keyboard press).
+                            if event.click_count() > 1 {
+                                return;
+                            }
                             viewer.scan_action_pressed(event, window, cx);
                             viewer.scan_stop_run(serial, cx);
                         }))
@@ -1384,6 +1917,7 @@ impl Viewer {
             .border_b_1()
             .border_color(theme.border)
             .child(left_group)
+            .children(compact_error_alert)
             .child(middle_slot)
             .child(right_group)
             .children(edge_progress)

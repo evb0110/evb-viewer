@@ -505,6 +505,10 @@ pub(super) struct Workspace {
     pub(in crate::viewport) rail: ScanRail,
     /// Per-width/language/font text shaping and page-walk summary caches for the single top row.
     toolbar_cache: foot::ToolbarCache,
+    /// Narrow-toolbar popover for active errors (keeps Retry/Dismiss reachable at any width).
+    toolbar_error_popover: Option<gpui::Entity<ui::Popover>>,
+    /// Narrow-toolbar popover for Original / Cleaned view switching (never dropped by width).
+    toolbar_view_popover: Option<gpui::Entity<ui::Popover>>,
 }
 
 impl Default for Workspace {
@@ -555,6 +559,8 @@ impl Default for Workspace {
             refused: None,
             rail: ScanRail::default(),
             toolbar_cache: foot::ToolbarCache::default(),
+            toolbar_error_popover: None,
+            toolbar_view_popover: None,
         }
     }
 }
@@ -865,11 +871,43 @@ impl Viewer {
             .unwrap_or_default()
     }
 
+    /// Consumes the open-time Original -> Cleaned auto-switch once the reader takes any
+    /// deliberate workspace action.
+    pub(super) fn scan_consume_auto_switch(&mut self) {
+        self.scan.auto_switch_to_cleaned = false;
+    }
+
+    /// Whether a pointer gesture or temporary original hold is active in Scan Cleanup.
+    pub(super) fn scan_gesture_active(&self) -> bool {
+        self.scan.drag.is_some()
+            || self.scan.cutter_drag.is_some()
+            || self.scan.zone_drag.is_some()
+            || self.scan.placement_drag.is_some()
+            || self.scan.preview_ui.pan_drag.is_some()
+            || self.scan.compare_original_held
+    }
+
+    /// Switches the preview between Original and Cleaned, consuming open-time auto-switch.
+    pub(super) fn scan_set_preview_view_mode(
+        &mut self,
+        mode: PreviewViewMode,
+        cx: &mut Context<Self>,
+    ) {
+        self.scan_consume_auto_switch();
+        self.scan_cancel_drag();
+        self.scan.preview_view_mode = mode;
+        self.scan.crop_focus = None;
+        if mode == PreviewViewMode::Original {
+            self.scan.compare_original_held = false;
+        }
+        cx.notify();
+    }
+
     fn scan_edit(&mut self, edit: impl FnOnce(&mut Options), cx: &mut Context<Self>) {
         let Some(shared) = self.shared().cloned() else {
             return;
         };
-        self.scan.auto_switch_to_cleaned = false;
+        self.scan_consume_auto_switch();
         let pages = self.pages().len() as u32;
         shared.update(cx, |document, cx| document.edit_scan(pages, edit, cx));
         if self.scan_options(cx).preserve_original_quality {
@@ -1061,6 +1099,7 @@ impl Viewer {
     }
 
     fn scan_page_to(&mut self, page: u32, cx: &mut Context<Self>) {
+        self.scan_consume_auto_switch();
         self.scan_commit_active_numbers(cx);
         let page = page.clamp(1, self.scan_page_count());
         self.scan.selected.clear();
@@ -1079,6 +1118,7 @@ impl Viewer {
     }
 
     pub(super) fn scan_step(&mut self, redo: bool, cx: &mut Context<Self>) {
+        self.scan_consume_auto_switch();
         if let Some(shared) = self.shared().cloned() {
             let pages = self.scan_page_count();
             let selected = self.scan_selected_zone(cx);
@@ -1141,6 +1181,7 @@ impl Viewer {
             return true;
         }
         if key == "c" && !m.shift && !self.scan_options(cx).preserve_original_quality {
+            self.scan_consume_auto_switch();
             if !self.scan.compare_original_held {
                 self.scan.compare_original_held = true;
                 cx.notify();
@@ -1148,6 +1189,7 @@ impl Viewer {
             return true;
         }
         if self.scan_handle_key(key, m.shift, window, cx) {
+            self.scan_consume_auto_switch();
             return true;
         }
         if let Some(half) = self.scan.active_placement

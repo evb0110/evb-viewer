@@ -883,6 +883,7 @@ impl Review {
             self.undo.remove(0);
         }
         self.redo.clear();
+        self.revision = self.revision.wrapping_add(1);
         self.rebuild_size_warnings();
         true
     }
@@ -911,6 +912,7 @@ impl Review {
         }
         self.note_prefs_change(&before);
         self.invalidate_processed();
+        self.revision = self.revision.wrapping_add(1);
         self.rebuild_size_warnings();
         true
     }
@@ -929,6 +931,7 @@ impl Review {
         }
         self.note_prefs_change(&before);
         self.invalidate_processed();
+        self.revision = self.revision.wrapping_add(1);
         self.rebuild_size_warnings();
         true
     }
@@ -980,6 +983,7 @@ impl Review {
         self.invalidate_processed();
         self.matched_size_reviews.clear();
         self.acknowledged_size_keys.clear();
+        self.revision = self.revision.wrapping_add(1);
         self.rebuild_size_warnings();
         carried
     }
@@ -1062,6 +1066,7 @@ impl Review {
         for delta in self.undo.iter_mut().chain(&mut self.redo) {
             delta.rebase_on_loaded(base, &loaded, gone);
         }
+        self.revision = self.revision.wrapping_add(1);
         self.rebuild_size_warnings();
     }
 
@@ -1223,6 +1228,7 @@ impl Review {
                     self.insert_matched_size_review(records.basis.generation, signature, review);
                 }
                 self.records = Some(Arc::new(records));
+                self.revision = self.revision.wrapping_add(1);
                 self.rebuild_size_warnings();
             }
             Err(ended) => {
@@ -1259,33 +1265,34 @@ impl Review {
         }
     }
 
-    fn rebuild_size_warnings(&mut self) {
-        self.revision = self.revision.wrapping_add(1);
-        if !self.options.match_page_size {
-            self.size_warnings = Arc::new(SizeWarnings::default());
-            return;
-        }
-        let sig = matched_size_signature(&self.options);
-        let review = if let Some(index) = self
-            .matched_size_reviews
-            .iter()
-            .position(|(s, _)| *s == sig)
-        {
-            // Undo can bring back a cached measurement. Keep the last one shown at the end.
-            self.matched_size_reviews[index..].rotate_left(1);
-            self.matched_size_reviews.last().map(|(_, review)| review)
+    fn rebuild_size_warnings(&mut self) -> bool {
+        let next = if !self.options.match_page_size {
+            SizeWarnings::default()
         } else {
-            None
+            let sig = matched_size_signature(&self.options);
+            let review = if let Some(index) = self
+                .matched_size_reviews
+                .iter()
+                .position(|(s, _)| *s == sig)
+            {
+                // Undo can bring back a cached measurement. Keep the last one shown at the end.
+                self.matched_size_reviews[index..].rotate_left(1);
+                self.matched_size_reviews.last().map(|(_, review)| review)
+            } else {
+                None
+            };
+            SizeWarnings::build(review, &self.options, &self.acknowledged_size_keys)
         };
-        self.size_warnings = Arc::new(SizeWarnings::build(
-            review,
-            &self.options,
-            &self.acknowledged_size_keys,
-        ));
+        if next == *self.size_warnings {
+            return false;
+        }
+        self.size_warnings = Arc::new(next);
+        self.revision = self.revision.wrapping_add(1);
+        true
     }
 
     /// Records a settled matched-size review from a fresh base preview for `generation` and
-    /// `signature`, refreshing the shared warning projection once.
+    /// `signature`, refreshing the shared warning projection only when the measurement changed.
     pub fn record_matched_size_review(
         &mut self,
         generation: u64,
@@ -1295,9 +1302,37 @@ impl Review {
         if !review.settled {
             return false;
         }
+        if self.size_review_generation == generation
+            && self
+                .matched_size_reviews
+                .iter()
+                .any(|(sig, existing)| *sig == signature && *existing == review)
+        {
+            return false;
+        }
+        let gen_changed = self.size_review_generation != generation;
         self.insert_matched_size_review(generation, signature, review);
-        self.rebuild_size_warnings();
+        let warnings_changed = self.rebuild_size_warnings();
+        if gen_changed && !warnings_changed {
+            self.revision = self.revision.wrapping_add(1);
+        }
         true
+    }
+
+    /// Whether `generation` has a settled matched-size review matching the current options.
+    pub fn has_settled_matched_size(&self, generation: u64) -> bool {
+        self.options.match_page_size
+            && self.size_review_generation == generation
+            && self
+                .size_warnings
+                .review
+                .as_ref()
+                .is_some_and(|review| review.settled)
+    }
+
+    /// Borrowed size warnings for `generation` without allocating when stale.
+    pub fn size_warnings_ref(&self, generation: u64) -> Option<&SizeWarnings> {
+        (self.size_review_generation == generation).then_some(self.size_warnings.as_ref())
     }
 
     /// Only the dimensions in Settings keep the last measurement while a crop is measured.
@@ -2712,5 +2747,52 @@ mod tests {
                 assert_eq!(review.options, end, "seed {seed}, redone");
             }
         }
+    }
+
+    #[test]
+    fn unchanged_matched_size_review_does_not_bump_revision() {
+        let mut review = Review::default();
+        let sig = matched_size_signature(&review.options);
+        let measured = MatchedSizeReview {
+            settled: true,
+            target_width_points: Some(420.0),
+            target_height_points: Some(595.0),
+            ..Default::default()
+        };
+
+        assert!(!review.has_settled_matched_size(1));
+        assert!(review.record_matched_size_review(1, sig.clone(), measured.clone()));
+        assert!(review.has_settled_matched_size(1));
+        let rev_after_first = review.state_revision();
+        let ptr_after_first = review.size_warnings_ptr(1);
+
+        // Recording the exact same settled measurement again (e.g., on every base preview while
+        // paging through a book) must be a no-op with zero revision or Arc churn.
+        assert!(!review.record_matched_size_review(1, sig.clone(), measured.clone()));
+        assert_eq!(review.state_revision(), rev_after_first);
+        assert_eq!(review.size_warnings_ptr(1), ptr_after_first);
+
+        // A genuinely changed measurement bumps revision and refreshes the warnings pointer.
+        let changed = MatchedSizeReview {
+            target_width_points: Some(430.0),
+            ..measured
+        };
+        assert!(review.record_matched_size_review(1, sig, changed));
+        assert_ne!(review.state_revision(), rev_after_first);
+        assert_ne!(review.size_warnings_ptr(1), ptr_after_first);
+
+        // Unsettled reviews are ignored and never claim settlement.
+        let unsettled = MatchedSizeReview {
+            settled: false,
+            target_width_points: Some(440.0),
+            ..Default::default()
+        };
+        let rev_before_unsettled = review.state_revision();
+        assert!(!review.record_matched_size_review(
+            1,
+            matched_size_signature(&review.options),
+            unsettled
+        ));
+        assert_eq!(review.state_revision(), rev_before_unsettled);
     }
 }

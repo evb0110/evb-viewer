@@ -71,6 +71,7 @@ pub struct SegmentedControl<T: Clone + PartialEq + 'static> {
     selected: T,
     variant: SegmentedVariant,
     equal_widths: bool,
+    single_row: bool,
     stacked: bool,
     disabled: bool,
     on_change: Option<ChangeHandler<T>>,
@@ -90,6 +91,7 @@ impl<T: Clone + PartialEq + 'static> SegmentedControl<T> {
             selected,
             variant: SegmentedVariant::Group,
             equal_widths: false,
+            single_row: false,
             stacked: false,
             disabled: false,
             on_change: None,
@@ -114,6 +116,13 @@ impl<T: Clone + PartialEq + 'static> SegmentedControl<T> {
     /// overflow segment borders.
     pub fn equal_widths(mut self, equal_widths: bool) -> Self {
         self.equal_widths = equal_widths;
+        self
+    }
+
+    /// Keeps segments on one non-wrapping row with natural label widths and crisp interior
+    /// dividers (no negative border-collapse margins, suitable for single-row toolbars).
+    pub fn single_row(mut self) -> Self {
+        self.single_row = true;
         self
     }
 
@@ -197,6 +206,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
         let equal_widths = self.equal_widths;
         let is_tabs = self.variant == SegmentedVariant::Tabs;
         let stacked = self.stacked && !is_tabs;
+        let single_row = self.single_row && !is_tabs && !stacked && !equal_widths;
         let mut row = div()
             .id(self.id.clone())
             .role(if is_tabs {
@@ -206,7 +216,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
             })
             .aria_label(self.label)
             .flex()
-            .when(!equal_widths && !is_tabs, |el| el.flex_wrap())
+            .when(!equal_widths && !is_tabs && !single_row, |el| {
+                el.flex_wrap()
+            })
             .w_full()
             .min_h(px(CONTROL_HEIGHT_SM * scale))
             .overflow_hidden()
@@ -279,7 +291,14 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 .when(!is_tabs && equal_widths, |el| {
                     el.flex_1().min_w_0().px(px(SPACE_LG * scale))
                 })
-                .when(!is_tabs && !equal_widths, |el| {
+                .when(single_row, |el| {
+                    el.flex_grow(1.0)
+                        .flex_shrink_0()
+                        .min_h(px((CONTROL_HEIGHT_SM * scale - 2.).max(20.)))
+                        .px(px(SPACE_3XL * scale))
+                        .when(ix > 0, |el| el.border_l_1().border_color(field_border))
+                })
+                .when(!is_tabs && !equal_widths && !single_row, |el| {
                     el.flex_grow(1.0)
                         .flex_shrink_0()
                         .min_h(px((CONTROL_HEIGHT_SM * scale - 2.).max(20.)))

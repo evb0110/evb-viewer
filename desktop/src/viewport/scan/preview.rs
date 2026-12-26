@@ -701,22 +701,9 @@ impl Viewer {
         self.scan_showing_original_with(options.preserve_original_quality)
     }
 
-    /// Whether matched-size paper dimensions have settled for `shown`: either `shown` was
-    /// rendered with detection records, or detection already ended without records.
-    fn scan_matched_size_settled(&self, shown: &Rendered, cx: &gpui::App) -> bool {
-        if shown.detected {
-            return true;
-        }
-        self.shared().is_some_and(|shared| {
-            let document = shared.read(cx);
-            let (scan, generation) = (&document.scan, document.generation);
-            scan.current(generation).is_none() && scan.ended(generation).is_some()
-        })
-    }
-
     /// One-shot transition from Original to Cleaned once the opened page has settled with
-    /// final layout and (when matched size is enabled) settled common paper size, unless
-    /// the user has already switched modes, toggled zones, or edited.
+    /// exact current key, final layout, and (when matched size is enabled) settled common paper
+    /// size, unless the user has already acted in the workspace or holds an active gesture.
     pub(super) fn scan_maybe_auto_switch_to_cleaned(&mut self, cx: &gpui::App) -> bool {
         let Some(shown) = self.scan.shown_rendered().cloned() else {
             return false;
@@ -725,20 +712,26 @@ impl Viewer {
     }
 
     fn scan_auto_switch_for_preview(&mut self, shown: &Rendered, cx: &gpui::App) -> bool {
-        if !self.scan.auto_switch_to_cleaned {
+        if !self.scan.auto_switch_to_cleaned || self.scan_gesture_active() {
             return false;
         }
-        let (preserve_original_quality, match_page_size, current_generation) = self
-            .shared()
-            .map(|shared| {
-                let doc = shared.read(cx);
-                (
-                    doc.scan.options.preserve_original_quality,
-                    doc.scan.options.match_page_size,
-                    Some(doc.generation),
-                )
-            })
-            .unwrap_or((false, false, None));
+        let Some((
+            preserve_original_quality,
+            match_page_size,
+            current_generation,
+            settled_matched_size,
+        )) = self.shared().map(|shared| {
+            let doc = shared.read(cx);
+            (
+                doc.scan.options.preserve_original_quality,
+                doc.scan.options.match_page_size,
+                doc.generation,
+                doc.scan.has_settled_matched_size(doc.generation),
+            )
+        })
+        else {
+            return false;
+        };
         if preserve_original_quality {
             return false;
         }
@@ -746,20 +739,31 @@ impl Viewer {
             || self.scan.zone_editing
             || self.scan.crop_focus.is_some()
         {
-            self.scan.auto_switch_to_cleaned = false;
+            self.scan_consume_auto_switch();
             return false;
         }
-        if shown.key.page != self.scan.page || Some(shown.key.generation) != current_generation {
+        let (current_records, current_settings, check_failed) = self.scan_preview_plan(cx);
+        if check_failed {
+            return false;
+        }
+        let current_records_ptr = current_records
+            .as_ref()
+            .map_or(0, |records| Arc::as_ptr(records) as usize);
+        if shown.key.page != self.scan.page
+            || shown.key.generation != current_generation
+            || shown.key.records != current_records_ptr
+            || shown.key.settings != current_settings.as_ref()
+        {
             return false;
         }
         if !shown.layout_known {
             return false;
         }
-        if match_page_size && !self.scan_matched_size_settled(shown, cx) {
+        if match_page_size && (!shown.detected || !settled_matched_size) {
             return false;
         }
         self.scan.preview_view_mode = PreviewViewMode::Cleaned;
-        self.scan.auto_switch_to_cleaned = false;
+        self.scan_consume_auto_switch();
         true
     }
 
@@ -937,6 +941,7 @@ impl Viewer {
 
     /// Zooms around the middle of the stage. Fit has a place of its own.
     pub(super) fn scan_set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        self.scan_consume_auto_switch();
         self.scan_zoom_around(zoom, ZoomFocus::Center, cx);
         if is_fit_zoom(self.scan.zoom) {
             self.scan_rest_pan();
@@ -945,6 +950,7 @@ impl Viewer {
 
     /// Zooms keeping the point of the sheet at `focus`, or the nearest one, in place.
     fn scan_zoom_around(&mut self, zoom: f32, focus: ZoomFocus, cx: &mut Context<Self>) {
+        self.scan_consume_auto_switch();
         let next = clamp_preview_zoom(zoom);
         if (next - self.scan.zoom).abs() < 1e-6 {
             return;
@@ -1007,6 +1013,7 @@ impl Viewer {
     }
 
     fn scan_pan_to(&mut self, pan: (f32, f32), cx: &mut Context<Self>) {
+        self.scan_consume_auto_switch();
         let (fitted, stage) = self.scan_fitted();
         let (x, y) = preview_pan_ranges(fitted, stage, self.scan.zoom);
         let (was, slack) = (self.scan.pan, self.scan.pan_slack);
@@ -1068,6 +1075,7 @@ impl Viewer {
     }
 
     fn scan_toggle_zoom(&mut self, pointer: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        self.scan_consume_auto_switch();
         if !is_fit_zoom(self.scan.zoom) {
             self.scan_set_zoom(PREVIEW_ZOOM_FIT, cx);
         } else if self.scan.preview_ui.fit_scale > 0.0 {
@@ -1084,6 +1092,7 @@ impl Viewer {
         if self.scan.zoom <= PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON {
             return;
         }
+        self.scan_consume_auto_switch();
         self.scan.preview_ui.pan_drag = Some(PanDrag {
             start: pos,
             start_pan: self.scan.pan,
@@ -1110,6 +1119,7 @@ impl Viewer {
     }
 
     pub(super) fn scan_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        self.scan_consume_auto_switch();
         let delta = super::super::wheel::pixel_delta(event.delta);
         let (dx, dy) = (f64::from(f32::from(delta.x)), f64::from(f32::from(delta.y)));
         match super::super::wheel::intent(event.modifiers, cfg!(target_os = "macos")) {
@@ -1143,24 +1153,13 @@ impl Viewer {
         let Some(shared) = self.shared().cloned() else {
             return;
         };
-        let (key, records, generation) = {
-            let document = shared.read(cx);
-            let records = document.scan.current(document.generation).cloned();
-            self.scan.measured = records
-                .as_ref()
-                .and_then(|records| records.page(self.scan.page))
-                .map(|record| (record.rotation, record.content.clone()));
-            (
-                Key {
-                    page: self.scan.page,
-                    settings: document.scan.options.engine_settings().to_string(),
-                    records: records.as_ref().map_or(0, |r| Arc::as_ptr(r) as usize),
-                    generation: document.generation,
-                },
-                records,
-                document.generation,
-            )
-        };
+        let (records, settings, _) = self.scan_preview_plan(cx);
+        let generation = shared.read(cx).generation;
+        let records_ptr = records.as_ref().map_or(0, |r| Arc::as_ptr(r) as usize);
+        self.scan.measured = records
+            .as_ref()
+            .and_then(|records| records.page(self.scan.page))
+            .map(|record| (record.rotation, record.content.clone()));
         self.scan
             .raw_cache
             .retain(|(k, _)| k.generation == generation);
@@ -1168,6 +1167,23 @@ impl Viewer {
             .preview_cache
             .retain(|k| k.generation == generation);
 
+        if self.scan.preview.shown_entry().is_some_and(|((k, _), s)| {
+            k.page == self.scan.page
+                && k.generation == generation
+                && k.records == records_ptr
+                && k.settings == settings.as_ref()
+                && s.error.is_none()
+        }) {
+            self.scan.retire_pending();
+            self.scan_refresh_detail(cx);
+            return;
+        }
+        let key = Key {
+            page: self.scan.page,
+            settings: settings.to_string(),
+            records: records_ptr,
+            generation,
+        };
         if self.scan.satisfy_or_keep_preview(&key) {
             self.scan_refresh_detail(cx);
             return;
@@ -1603,7 +1619,7 @@ impl Viewer {
         .disabled_reason(wait.unwrap_or_default())
         .on_click(move |_, _, cx| {
             zone_entity.update(cx, |viewer, cx| {
-                viewer.scan.auto_switch_to_cleaned = false;
+                viewer.scan_consume_auto_switch();
                 viewer.scan.zone_editing = !viewer.scan.zone_editing;
                 if viewer.scan.zone_editing {
                     if viewer.scan.zone_mode == ZoneToolMode::Off {
@@ -2499,8 +2515,10 @@ impl Viewer {
                     })
                     .unwrap_or((false, None));
                 let fresh = live.is_none() && {
-                    let current = options.engine_settings().to_string();
-                    shown.key.settings == current
+                    let current = self
+                        .scan_cached_engine_settings(cx)
+                        .unwrap_or_else(|| options.engine_settings().to_string().into());
+                    shown.key.settings == current.as_ref()
                 };
                 let resolved = live.unwrap_or(own.margins_mm.unwrap_or(options.margins_mm));
                 for output in ordered_outputs {
@@ -2747,6 +2765,7 @@ impl Viewer {
                                 window.focus(&focus, cx);
                             }
                             if viewer.scan_cleaned_cutter_press(event, cx) {
+                                viewer.scan_consume_auto_switch();
                                 return;
                             }
                             if event.click_count == 2 {

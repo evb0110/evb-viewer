@@ -2457,6 +2457,7 @@ impl Viewer {
     }
 
     pub(super) fn scan_toggle_detection(&mut self, cx: &mut Context<Self>) {
+        self.scan_consume_auto_switch();
         if let Some(shared) = self.shared().cloned() {
             let pages = self.scan_page_count();
             shared.update(cx, |document, cx| {
@@ -2477,7 +2478,11 @@ impl Viewer {
     }
 
     pub(super) fn scan_start_run(&mut self, pages: Option<Vec<u32>>, cx: &mut Context<Self>) {
+        self.scan_consume_auto_switch();
         self.scan_commit_active_numbers(cx);
+        if self.scan_run_in_progress(cx) {
+            return;
+        }
         let Some(shared) = self.shared().cloned() else {
             return;
         };
@@ -2494,6 +2499,9 @@ impl Viewer {
                 .map_err(|_| "scanCleanup.documentChangedBeforeRun")?;
             document.start_scan_run(pages.clone(), page_boxes, source, Some(&revision), cx)
         });
+        if matches!(started, Err("scanCleanup.errors.alreadyRunning")) {
+            return;
+        }
         self.record(json!({"event": "scan-run", "pages": pages,
             "refused": started.err()}));
         self.scan.refused = started.err();
@@ -2616,7 +2624,7 @@ impl Viewer {
         match answer {
             FindingAnswer::CheckCrop(half) => {
                 // The box is shown and changed on the source page.
-                self.scan.auto_switch_to_cleaned = false;
+                self.scan_consume_auto_switch();
                 self.scan.preview_view_mode = PreviewViewMode::Original;
                 self.scan.zone_editing = false;
                 self.scan.zone_mode = ZoneToolMode::Off;
@@ -2632,6 +2640,7 @@ impl Viewer {
                 );
             }
             FindingAnswer::KeepThisSize => {
+                self.scan_consume_auto_switch();
                 if let Some(shared) = self.shared().cloned() {
                     shared.update(cx, |document, cx| {
                         if document
@@ -2727,6 +2736,7 @@ impl Viewer {
                 .equal_widths(true)
                 .on_change(move |next, _, cx| {
                     viewer_tab.update(cx, |viewer, cx| {
+                        viewer.scan_consume_auto_switch();
                         if viewer.scan.settings_tab != next {
                             viewer.scan_commit_active_numbers(cx);
                             viewer.scan.settings_tab = next;
