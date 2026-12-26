@@ -616,7 +616,7 @@ struct Frame {
     /// The zoom-to-area rectangle being dragged.
     area: Option<Bounds<Pixels>>,
     /// A visible page still waits for its sharp picture.
-    waiting: bool,
+    waiting: Option<quiet::Missing>,
     /// Tiles in sight without their sharp picture.
     missing: usize,
     /// The strip over the page column while pages pass too fast to draw.
@@ -4384,7 +4384,7 @@ impl Viewer {
                     frame.missing += page_keys.len() - sharp.len();
                     if sharp.len() < page_keys.len() {
                         all_complete = false;
-                        frame.waiting = true;
+                        frame.missing_rows(page, &page_keys, &sharp, device.1, self.scroll_dir.1);
                         if !already_sharp && !sharp.is_empty() {
                             document.tiles.counts.partial_visible_tile_frames += 1;
                         }
@@ -4393,7 +4393,7 @@ impl Viewer {
                 }
                 PageReveal::StandIns(stand_ins) => {
                     all_complete = false;
-                    frame.waiting = true;
+                    frame.waiting = Some(quiet::Missing::Page);
                     frame.missing += page_keys.len();
                     Resolved::StandIns(
                         stand_ins
@@ -4404,7 +4404,7 @@ impl Viewer {
                 }
                 PageReveal::Shell => {
                     all_complete = false;
-                    frame.waiting = true;
+                    frame.missing_rows(page, &page_keys, &[], device.1, self.scroll_dir.1);
                     frame.missing += page_keys.len();
                     Resolved::Shell
                 }
@@ -5459,7 +5459,7 @@ impl Render for Viewer {
                         for mut notice in notices {
                             notice.paint(window, cx);
                         }
-                        let quiet = strip.is_some();
+                        let quiet = strip.is_some() || entity.read(cx).quiet.waiting_for_edge();
                         if let Some(mut strip) = strip {
                             strip.paint(window, cx);
                         }
@@ -8756,7 +8756,7 @@ mod tests {
                 "main view tile key must match hydrated disk preview key"
             );
             assert!(
-                waiting_frame.waiting,
+                waiting_frame.waiting.is_some(),
                 "main view must not treat the disk JPEG as sharp"
             );
             assert!(
@@ -8804,7 +8804,10 @@ mod tests {
                 cx,
             );
             let sharp_frame = viewer.prepare(page_bounds, 1.0, false, cx);
-            assert!(!sharp_frame.waiting, "sharp engine pixels settle the view");
+            assert!(
+                sharp_frame.waiting.is_none(),
+                "sharp engine pixels settle the view"
+            );
             assert_eq!(sharp_frame.images.len(), 1);
             let final_image = Arc::clone(&sharp_frame.images[0].1);
             assert_eq!(
@@ -10015,7 +10018,7 @@ mod tests {
                 // The inert test reader answers only visible tiles until the optional request.
                 deliver_tiles(viewer, &mut generation);
                 let sharp_frame = viewer.prepare(bounds, 1., false, cx);
-                assert!(!sharp_frame.waiting);
+                assert!(sharp_frame.waiting.is_none());
                 let painted: Vec<_> = sharp_frame
                     .images
                     .iter()
@@ -10068,7 +10071,7 @@ mod tests {
                 );
                 deliver_tiles(viewer, &mut generation);
                 let done = viewer.prepare(bounds, 1., false, cx);
-                assert!(!done.waiting);
+                assert!(done.waiting.is_none());
                 assert!(
                     !done
                         .images

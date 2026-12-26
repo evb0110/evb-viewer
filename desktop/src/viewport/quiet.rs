@@ -1,6 +1,6 @@
 //! One calm picture while pages pass faster than they can be drawn: an unbroken
 //! paper strip in place of the page column, and one page number that stands still.
-use super::{Frame, SHARPEN_FADE, Viewer, stretched::StretchedPictures};
+use super::{Frame, Placed, SHARPEN_FADE, TileKey, Viewer, stretched::StretchedPictures};
 use crate::{
     shell::{settings::Settings, theme::Theme},
     ui::tokens,
@@ -30,6 +30,50 @@ const PASSING: f64 = 15.0;
 /// motion, and those in view after the view stops.
 const LATE: Duration = Duration::from_millis(400);
 const NUMBER_EVERY: Duration = Duration::from_millis(100);
+const EDGE_LIMIT: Duration = Duration::from_millis(33);
+const REVEAL_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(PartialEq, Eq)]
+pub(super) enum Missing {
+    Edge,
+    Page,
+}
+
+impl Frame {
+    /// Only a single, entirely absent row touching the entering edge can
+    /// temporarily show paper. Never expose a patchwork or a substitute.
+    pub(super) fn missing_rows(
+        &mut self,
+        page: &Placed,
+        keys: &[TileKey],
+        shown: &[(TileKey, Arc<gpui::RenderImage>)],
+        height: i64,
+        direction: i8,
+    ) {
+        let previous = self.waiting.replace(Missing::Page);
+        if previous.is_some() || direction == 0 {
+            return;
+        }
+        let absent = |key: &&TileKey| !shown.iter().any(|(ready, _)| ready == *key);
+        let Some(key) = keys.iter().find(absent) else {
+            return;
+        };
+        let row = key.rect[1];
+        let top = page.origin.1 + i64::from(row);
+        let bottom = top + i64::from(key.rect[3]);
+        let at_edge = if direction > 0 {
+            bottom >= height && top * 10 >= height * 7
+        } else {
+            top <= 0 && bottom * 10 <= height * 3
+        };
+        if at_edge
+            && keys.iter().filter(|k| k.rect[1] == row).count() + shown.len() == keys.len()
+            && shown.iter().all(|(k, _)| k.rect[1] != row)
+        {
+            self.waiting = Some(Missing::Edge);
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Quiet {
@@ -41,6 +85,11 @@ pub(super) struct Quiet {
     hurried: Option<Instant>,
     still_frames: usize,
     pub(super) fast: bool,
+    speed: f64,
+    /// First frame with an exposed edge, and how many frames have used it.
+    edge: Option<(Instant, u8)>,
+    complete_since: Option<Instant>,
+    revealed: Option<Instant>,
     pub(super) passing: bool,
     /// The strip covers the pages, or fades in to do so.
     pub(super) on: bool,
@@ -78,15 +127,57 @@ impl Quiet {
             self.moves.pop_front();
         }
         let travelled: f64 = self.moves.iter().map(|(_, step)| step).sum();
-        let speed = travelled / view / SPEED_WINDOW.as_secs_f64();
+        self.speed = travelled / view / SPEED_WINDOW.as_secs_f64();
         self.still_frames = if step > 0.5 { 0 } else { self.still_frames + 1 };
         let still = self.still_frames >= STILL_FRAMES
             && (self.moved).is_none_or(|at| now.duration_since(at) >= STILL);
-        self.fast = !still && speed >= if self.fast { SLOW } else { FAST };
+        self.fast = !still && self.speed >= if self.fast { SLOW } else { FAST };
         if self.fast {
             self.hurried = Some(now);
         }
-        self.passing = self.on && step > 0.5 && speed >= PASSING;
+        self.passing = self.on && step > 0.5 && self.speed >= PASSING;
+    }
+
+    pub(super) fn waiting_for_edge(&self) -> bool {
+        self.edge.is_some()
+    }
+
+    fn follow(&mut self, frame: &mut Frame, now: Instant, continuous: bool) {
+        let sharp = continuous
+            && self.fast
+            && self.speed < PASSING
+            && !frame.images.is_empty()
+            && frame.fading.is_empty()
+            && frame.refused.is_empty()
+            && frame.damaged.is_empty();
+        if sharp && !self.on && frame.waiting == Some(Missing::Edge) {
+            let (since, frames) = self.edge.get_or_insert((now, 0));
+            if *frames < 2 && now.duration_since(*since) < EDGE_LIMIT {
+                *frames += 1;
+                frame.shell_labels.clear();
+                return;
+            }
+        }
+        self.edge = None;
+        // Require a full speed window of complete pages and several movements,
+        // not repeated paints of a single view. Limit mid-scroll reveals to one a second.
+        if sharp && self.on && frame.waiting.is_none() {
+            let since = *self.complete_since.get_or_insert(now);
+            if now.duration_since(since) >= SPEED_WINDOW
+                && self.moves.len() >= 3
+                && self
+                    .revealed
+                    .is_none_or(|t| now.duration_since(t) >= REVEAL_INTERVAL)
+            {
+                self.on = false;
+                self.revealed = Some(now);
+            }
+        } else {
+            self.complete_since = None;
+        }
+        if self.fast && frame.waiting.is_some() {
+            self.on = true;
+        }
     }
 }
 
@@ -112,7 +203,7 @@ impl Viewer {
     /// Decides whether the strip covers the pages, and turns `frame` into what is seen of them.
     pub(super) fn quieten(&mut self, frame: &mut Frame, now: Instant, cx: &App) {
         let late = |at: Option<Instant>| at.is_none_or(|at| now.duration_since(at) >= LATE);
-        let settled = if frame.waiting {
+        let settled = if frame.waiting.is_some() {
             late(self.quiet.moved)
         } else {
             // While the view runs out, the next page is there too, so that no empty
@@ -122,9 +213,10 @@ impl Viewer {
                 || self.next_pages_ready()
                 || late(self.quiet.hurried)
         };
-        if self.quiet.fast {
-            self.quiet.on |= frame.waiting && self.page_turn_hold.is_none();
-        } else if settled {
+        if self.page_turn_hold.is_none() {
+            self.quiet.follow(frame, now, self.continuous);
+        }
+        if !self.quiet.fast && settled {
             self.quiet.on = false;
         }
         // A slow frame lengthens a fade. It does not make it jump.
@@ -298,7 +390,7 @@ mod tests {
         next(viewer, cx);
         deliver_tiles(viewer, generation);
         let first = next(viewer, cx);
-        assert!(!first.images.is_empty() && !first.waiting);
+        assert!(!first.images.is_empty() && first.waiting.is_none());
     }
 
     fn wheel(viewer: &mut Viewer, dy: f32, cx: &mut Context<Viewer>) {
@@ -457,10 +549,75 @@ mod tests {
             // both the outgoing and the incoming page must already be sharp.
             wheel(viewer, 1125., cx);
             let frame = viewer.prepare(area, 2., false, cx);
-            assert!(frame.strip.is_none() && !frame.waiting);
+            assert!(frame.strip.is_none() && frame.waiting.is_none());
             assert_eq!(frame.pages.len(), 2);
             assert!(!frame.images.is_empty());
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_late_edge_keeps_sharp_rows_for_two_frames_only(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("quiet-edge", cx);
+        let area = Bounds::new(point(px(0.), px(0.)), gpui::size(px(1250.), px(750.)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.continuous = true;
+                viewer.zoom = super::super::Zoom::Manual(2.);
+                viewer.jump(1);
+                viewer.prepare(area, 2., false, cx);
+                wheel(viewer, 240., cx);
+                viewer.prepare(area, 2., false, cx);
+                deliver_tiles(viewer, &mut 1000);
+                let frame = viewer.prepare(area, 2., false, cx);
+                let keys = frame.images.into_iter().filter_map(|(_, _, k)| k).collect();
+                viewer.painted(keys, false, window, cx);
+                // Three refreshes during continuous travel, with no new replies.
+                for dy in [225., 5.] {
+                    wheel(viewer, dy, cx);
+                    let frame = viewer.prepare(area, 2., false, cx);
+                    assert!(frame.strip.is_none(), "only the entering edge is late");
+                    assert!(!frame.images.is_empty() && frame.fading.is_empty());
+                    assert!(frame.shell_labels.is_empty());
+                    let keys = frame.images.into_iter().filter_map(|(_, _, k)| k).collect();
+                    viewer.painted(keys, false, window, cx);
+                }
+                wheel(viewer, 5., cx);
+                let frame = viewer.prepare(area, 2., false, cx);
+                assert!(frame.strip.is_some(), "a persistent gap needs the strip");
+            })
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn sharp_pages_return_during_a_continuing_fast_scroll(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("quiet-recover", cx);
+        let mut id = 1000;
+        view.update(cx, |viewer, cx| book(viewer, 100, &mut id, cx));
+        let height = view.read_with(cx, |viewer, _| viewer.viewport.1 as f32);
+        assert!(tick(&view, height * 0.75, cx).strip.is_some());
+        let mut visible = false;
+        for _ in 0..40 {
+            view.update(cx, |viewer, cx| {
+                deliver_tiles(viewer, &mut id);
+                let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                while let Some(key) = tiles.next_ahead_request(id, &viewer.ledger) {
+                    tiles.delivered(id, true, &mut viewer.ledger);
+                    let image = super::super::page_picture(image::RgbaImage::new(4, 4)).unwrap();
+                    tiles.uploaded(&key, image, &mut viewer.ledger);
+                    id += 1;
+                }
+                cx.notify();
+            });
+            let frame = tick(&view, height * 0.11, cx);
+            if frame.strip.is_none() {
+                assert!(!frame.images.is_empty());
+                visible = true;
+                break;
+            }
+        }
+        assert!(visible, "the wheel need not stop to see complete pages");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -491,7 +648,7 @@ mod tests {
                     assert!(number.ends_with(" / 600"), "{number}");
                     numbers.push(number);
                 } else {
-                    assert!(level == 0.0 || !frame.waiting && !frame.images.is_empty());
+                    assert!(level == 0.0 || frame.waiting.is_none() && !frame.images.is_empty());
                     before = frame;
                 }
                 // The engine draws every third view in time.
@@ -569,7 +726,7 @@ mod tests {
             view.update(cx, |viewer, _| viewer.jump(page));
             tick(&view, 0.0, cx);
             view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
-            assert!(!tick(&view, 0.0, cx).waiting);
+            assert!(tick(&view, 0.0, cx).waiting.is_none());
         }
         // A jump ends the wheel's motion. This is a new one.
         view.update(cx, |viewer, _| viewer.wheel = Default::default());
@@ -803,7 +960,7 @@ mod tests {
             }
             let sharp = viewer.prepare(area, 1.0, false, cx);
             assert!(
-                !viewer.quiet.on && !sharp.waiting && !sharp.images.is_empty(),
+                !viewer.quiet.on && sharp.waiting.is_none() && !sharp.images.is_empty(),
                 "quiet strip must exit once sharp engine pixels arrive"
             );
         });
