@@ -321,9 +321,9 @@ pub(super) fn take_back_store(root: &Path) -> io::Result<()> {
     };
     // The old app could start as soon as the store is back.
     let documents = store.join(DOCUMENTS_DIR);
-    for id in fsio::list(&documents).unwrap_or_default() {
+    for id in fsio::list(&documents)? {
         if manifest::is_store_id(&id) {
-            mark_folder(&documents.join(id))?;
+            mark_returning(&documents.join(id))?;
         }
     }
     let new = aside_name(root, REPLACED);
@@ -402,7 +402,7 @@ pub(super) fn take_back(root: &Path) -> (bool, Vec<PathBuf>) {
             let source = aside.join(&entry);
             if folder == DOCUMENTS_DIR
                 && manifest::is_store_id(&entry)
-                && let Err(error) = mark_folder(&source)
+                && let Err(error) = mark_returning(&source)
             {
                 stderr_line!("evb-viewer-next: document {entry} stays in {name}: {error}");
                 if !unmarked.contains(&aside) {
@@ -492,6 +492,15 @@ fn mark_folder(place: &Path) -> io::Result<()> {
         }
         flushed => flushed,
     }
+}
+
+/// `mark_folder` for a directory that is to return to the store. Where it cannot be told whether the old app
+/// would delete it, it has to stay set aside.
+fn mark_returning(place: &Path) -> io::Result<()> {
+    if place.symlink_metadata()?.is_dir() {
+        manifest::is_in(place)?;
+    }
+    mark_folder(place)
 }
 
 /// Marks each of the documents, and returns the folders that are not yet safe from the old app.

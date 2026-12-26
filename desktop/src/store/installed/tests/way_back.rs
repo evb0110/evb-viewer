@@ -300,6 +300,44 @@ fn work_that_cannot_be_marked_does_not_return() {
     }
 }
 
+/// What cannot be read cannot be told from work without a manifest.
+#[cfg(unix)]
+#[test]
+fn work_that_cannot_be_read_does_not_return() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for (whole, unread) in [
+        (false, "work"),
+        (true, "documents/work"),
+        (true, "documents"),
+    ] {
+        let (copy, aside, book) = work_set_aside(whole);
+        let place = aside.join(unread);
+        mode(&place, 0o000);
+        if fs::read_dir(&place).is_ok() {
+            mode(&place, 0o755);
+            return; // Root reads everything.
+        }
+        copy.start().unwrap();
+        assert!(place.symlink_metadata().is_ok(), "{unread}");
+        assert!(!folder(&copy, "work").exists(), "{unread}");
+        assert_eq!(folder(&copy, "book").exists(), !whole, "{unread}");
+        let notices = told_folders(&copy);
+        assert_eq!(notices.len(), 1, "{unread}: {notices:?}");
+        assert!(notices[0].contains(aside.to_str().unwrap()), "{unread}");
+
+        mode(&place, 0o755);
+        copy.start().unwrap();
+        assert!(!aside.exists(), "{unread}");
+        assert_eq!(files_in(&folder(&copy, "book")), book, "{unread}");
+        let work = folder(&copy, "work");
+        assert_eq!(fs::read(work.join("r2.pdf")).unwrap(), b"work r2.pdf");
+        assert_eq!(start_notices(&copy), [work], "{unread}");
+    }
+}
+
 /// What a link leads to belongs to somebody else, also when it looks like work.
 #[cfg(unix)]
 #[test]
