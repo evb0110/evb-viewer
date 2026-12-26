@@ -2905,7 +2905,7 @@ fn late_step_child() {
     append(&mut doc, EDIT_A);
     let (waits, waiting) = std::sync::mpsc::channel();
     let late = std::thread::spawn(move || {
-        super::claims::begin(&profile).unwrap();
+        super::claims::begin(&profile);
         if step != "s4-swap" {
             hooks::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
         }
@@ -2959,7 +2959,7 @@ fn a_step_still_under_way_after_the_release_keeps_its_record_and_its_file() {
         let (fixture, mut child) =
             after_a_late_step(&format!("under-way-{step}-{tries_to_save}"), step);
         let profile = fixture.base.join("profile-copy");
-        claims::begin(&profile).unwrap();
+        claims::begin(&profile);
         let book = fixture.files.join("Book.pdf");
         let edited = concat(&[ORIGINAL, EDIT_A]);
 
@@ -3042,4 +3042,34 @@ fn a_late_step_that_nobody_knows_of_loses_no_bytes() {
         assert_eq!(fs::read(&book).unwrap(), all, "{label}");
         assert_eq!(fixture.beside(), ["Book.pdf"], "{label}");
     }
+}
+
+/// A Save to another disk can be the reader's only way out when the disk of the profile is full.
+#[test]
+fn a_claim_that_cannot_be_written_stops_no_save_and_no_start() {
+    use super::claims;
+    let fixture = Fixture::new("no-claim");
+    let profile = fixture.base.join("profile-copy");
+    let folder = profile.join(claims::FOLDER);
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    claims::begin(&profile);
+    // Nothing can be made in it, and the second start cannot even read it.
+    fs::write(&folder, b"in the way").unwrap();
+    for (starts_again, name) in [(false, "First.pdf"), (true, "Second.pdf")] {
+        if starts_again {
+            claims::begin(&profile);
+        }
+        let mut doc = DocumentDirectory::create(
+            &fixture.store,
+            Name::File("Book.pdf"),
+            Some(name.trim_end_matches(".pdf").to_lowercase()),
+            Init::Destination(&book),
+        )
+        .unwrap();
+        append(&mut doc, EDIT_A);
+        let other = fixture.files.join(name);
+        assert_saved(&save_as(&mut doc, &other).unwrap());
+        assert_eq!(fs::read(&other).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    }
+    assert_eq!(fs::read(&folder).unwrap(), b"in the way");
 }

@@ -1900,3 +1900,16 @@ fn a_share_without_a_full_sync_takes_an_export_and_a_disk_error_stops_it() {
     assert_eq!(fs::read(&written[0]).unwrap(), b"first");
     assert_eq!(fs::read(&written[1]).unwrap(), b"second");
 }
+
+#[test]
+fn an_export_goes_on_where_its_claim_cannot_be_written() {
+    use crate::store::claims;
+    let b = Batch::new();
+    claims::begin(b.dir.path());
+    let folder = b.dir.path().join(claims::FOLDER);
+    fs::write(&folder, b"in the way").unwrap();
+    let outputs = b.publish(&|| Ok(())).unwrap();
+    assert_eq!(fs::read(&outputs[0]).unwrap(), b"first");
+    assert_eq!(fs::read(&outputs[1]).unwrap(), b"second");
+    assert_eq!(fs::read(&folder).unwrap(), b"in the way");
+}

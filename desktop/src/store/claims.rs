@@ -57,9 +57,17 @@ fn with<T>(work: impl FnOnce(&mut Option<Claims>) -> T) -> T {
 }
 
 /// Reads the claims beside the store in `namespace` and makes those of this process there. For the owner of
-/// the store, before it settles or writes anything.
-pub(super) fn begin(namespace: &Path) -> io::Result<()> {
-    let dir = namespace.join(FOLDER);
+/// the store, before it settles or writes anything. A folder that cannot be read stops no start: there are no
+/// claims then.
+pub(crate) fn begin(namespace: &Path) {
+    let read = read(namespace.join(FOLDER));
+    let read = read.inspect_err(|error| {
+        stderr_line!("evb-viewer-next: the claims of earlier Saves cannot be read: {error}");
+    });
+    with(|claims| *claims = read.ok());
+}
+
+fn read(dir: PathBuf) -> io::Result<Claims> {
     fsio::assert_no_symlink(&dir)?;
     let mut earlier = Vec::new();
     let mut held = BTreeSet::new();
@@ -81,8 +89,7 @@ pub(super) fn begin(namespace: &Path) -> io::Result<()> {
             let _ = fsio::remove(&list);
         }
     }
-    with(|claims| *claims = Some(Claims { dir, earlier }));
-    Ok(())
+    Ok(Claims { dir, earlier })
 }
 
 fn is(name: &str, extension: &str) -> bool {
@@ -129,29 +136,34 @@ pub(super) struct Claim {
     file: File,
 }
 
-/// None in a session without a store of its own.
+/// None in a session without a store of its own, and where the claim cannot be written: it guards against a
+/// call that hangs beyond the exit, which is rare, and a Save to another disk can be the reader's only way out.
+/// Fails only once the store is given away.
 pub(super) fn take(names: &BTreeSet<String>) -> io::Result<Option<Claim>> {
     let Some(dir) = with(|claims| claims.as_ref().map(|claims| claims.dir.clone())) else {
         return Ok(None);
     };
     let _write = gate::write()?;
-    fsio::ensure_dir(&dir)?;
+    let claim = make(&dir, names).inspect_err(|error| {
+        stderr_line!("evb-viewer-next: a Save goes on without its claim: {error}");
+    });
+    Ok(claim.ok())
+}
+
+/// Leaves nothing behind when it fails.
+fn make(dir: &Path, names: &BTreeSet<String>) -> io::Result<Claim> {
+    fsio::ensure_dir(dir)?;
     let lock = dir.join(format!("{}.{LOCK}", fsio::random_hex(16)));
     // Another process reads it while this one lives, so it need not be on the disk for good.
-    fs::write(lock.with_extension(NAMES), serde_json::to_vec(names)?)?;
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&lock)
+    let file = fs::write(lock.with_extension(NAMES), serde_json::to_vec(names)?)
+        .and_then(|()| OpenOptions::new().write(true).create_new(true).open(&lock))
         .inspect_err(|_| {
             let _ = fs::remove_file(lock.with_extension(NAMES));
         })?;
     let claim = Claim { lock, file };
     match claim.file.try_lock() {
-        Ok(()) => Ok(Some(claim)),
-        Err(TryLockError::Error(error)) if error.kind() == io::ErrorKind::Unsupported => {
-            Ok(Some(claim))
-        }
+        Ok(()) => Ok(claim),
+        Err(TryLockError::Error(error)) if error.kind() == io::ErrorKind::Unsupported => Ok(claim),
         Err(error) => Err(error.into()),
     }
 }

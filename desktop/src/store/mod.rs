@@ -247,7 +247,7 @@ impl Store {
         };
         let (mut store, activation, lock) =
             if let Some((profile, chosen)) = owner.installed_profile().zip(chosen) {
-                claims::begin(chosen.namespace())?;
+                claims::begin(chosen.namespace());
                 let prepared = installed::prepare(profile, chosen)?;
                 let store = Self {
                     root: prepared.root,
@@ -261,7 +261,7 @@ impl Store {
                     None => crate::application::profile_root()?.join("document-store"),
                 };
                 let store = Self::open(&root).map_err(io::Error::other)?;
-                claims::begin(&crate::application::profile_root()?)?;
+                claims::begin(&crate::application::profile_root()?);
                 (store, None, None)
             } else {
                 return Ok(None);
