@@ -3855,7 +3855,18 @@ fn a_version_that_never_got_on_the_list_is_told_at_the_next_start() {
     fs::create_dir(&list).unwrap();
     append(&mut doc, EDIT_A);
     foreign::change_at("s4-checked", &book);
-    assert_saved(&save(&mut doc));
+    let saved = save(&mut doc);
+    assert!(
+        matches!(
+            saved,
+            SaveResult::Saved {
+                kept_original: Some(_),
+                acknowledgment_error: None,
+                ..
+            }
+        ),
+        "{saved:?}"
+    );
     hooks::clear();
     assert!(!doc.state().dirty, "the PDF is saved");
     drop(doc);
