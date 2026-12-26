@@ -2680,6 +2680,8 @@ fn tabs_drag_onto_pane_edges_and_across_panes(cx: &mut gpui::TestAppContext) {
     };
 
     // A release after switching away cannot accept the split preview.
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
     let pane = pane_of(&mut view, gamma);
     let content = bounds(&mut view, format!("content-{pane}"));
     let from = bounds(&mut view, format!("tab-{gamma}")).center();
@@ -2702,7 +2704,7 @@ fn tabs_drag_onto_pane_edges_and_across_panes(cx: &mut gpui::TestAppContext) {
     view.update(|window, _| window.activate_window());
     view.run_until_parked();
     view.simulate_mouse_up(edge, gpui::MouseButton::Left, gpui::Modifiers::none());
-    assert_eq!(panes(handle, &mut view), [tabs.clone()]);
+    assert_eq!(panes(handle, &mut view), std::slice::from_ref(&tabs));
 
     // Beta is not shown: on its own pane's right edge it moves into a new pane there.
     let first = pane_of(&mut view, beta);

@@ -52,11 +52,12 @@ impl Grant {
         let handle = Arc::new(File::open(&path).map_err(|error| acquire_error(&path, error))?);
         let source = witness::stat(&handle)?;
         let version = witness::approval_of(&handle, &source);
+        let format = match super::ending(&path) {
+            Some(ending) => Some(ending),
+            None => super::read_format(&handle).map_err(|error| acquire_error(&path, error))?,
+        };
         Ok(Self {
-            format: match super::ending(&path) {
-                Some(ending) => Some(ending),
-                None => super::read_format(&handle).map_err(acquire_error)?,
-            },
+            format,
             path,
             handle,
             source,

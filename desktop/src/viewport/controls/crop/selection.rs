@@ -789,6 +789,7 @@ mod tests {
             );
             viewer.crop_bounds(1).unwrap()
         });
+        cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
         let start = page.origin + point(px(16.), px(16.));
         let end = page.origin + point(px(96.), px(116.));

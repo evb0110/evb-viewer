@@ -451,8 +451,7 @@ pub fn one_pdf_reporting(
             let (effective, _converted) =
                 expand_indirect(sources, &mut formats, &stopped, &mut |files, job| {
                     let source = files[0].clone();
-                    let scratch =
-                        Scratch::create().map_err(|e| Some(super::scratch_error(e)))?;
+                    let scratch = Scratch::create().map_err(|e| Some(super::scratch_error(e)))?;
                     let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
                     let result =
                         engine::run_cancellable(&files, &scratch, job, &stopped, |_, _| {})

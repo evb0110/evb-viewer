@@ -1290,6 +1290,8 @@ mod pointer_tests {
             })
         });
         let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
         cx.simulate_mouse_down(start, MouseButton::Middle, Modifiers::none());
         cx.deactivate_window();
         cx.update(|window, _| window.activate_window());

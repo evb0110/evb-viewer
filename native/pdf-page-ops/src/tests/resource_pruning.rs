@@ -89,7 +89,11 @@ fn drawing(content: &str) -> Stream {
 }
 
 fn holds(pdf: &[u8], marker: &str) -> bool {
-    pdf.windows(marker.len())
+    let mut document = Document::load_mem(pdf).unwrap();
+    let mut unpacked = Vec::new();
+    document.save_to(&mut unpacked).unwrap();
+    unpacked
+        .windows(marker.len())
         .any(|window| window == marker.as_bytes())
 }
 
