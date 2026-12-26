@@ -649,11 +649,15 @@ pub(crate) fn validate_text_box_targets(
             if entry.read_only {
                 return Err("its border style is not editable".to_string());
             }
-            // Old clients can supply the visible rectangle of a foreign
-            // label on a turned page as an unturned layout. Do not flatten it.
+            // A horizontal foreign form inherits the source page's turn.
+            // Only regenerate it at a different angle if the editor used
+            // that same page frame. A stale client may have defaulted to
+            // zero, and a translation cannot turn the original paint.
             if crate::text_box_font::editor_geometry(dict).is_none()
                 && entry.rotation != 0
                 && entry.rotation != i64::from(editor.rotation)
+                && (editor.original_appearance.is_some()
+                    || editor.page_rotation.map(i64::from) != Some(entry.rotation))
             {
                 return Err("its page-relative rotation was lost".to_string());
             }

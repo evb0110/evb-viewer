@@ -964,6 +964,9 @@ pub(crate) struct TextBoxOriginalAppearance {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct TextBoxMutation {
+    /// Page frame in which the editor explicitly chose a different angle.
+    #[serde(default)]
+    pub(crate) page_rotation: Option<u16>,
     #[serde(default)]
     pub(crate) original_appearance: Option<TextBoxOriginalAppearance>,
     #[serde(default)]

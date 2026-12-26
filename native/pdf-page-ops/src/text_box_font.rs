@@ -472,6 +472,7 @@ mod tests {
                     let mut editor = TextBoxMutation {
                         source: None,
                         original_appearance: None,
+                        page_rotation: None,
                         page_index: 0,
                         stable_key: "page-rotated-text".to_string(),
                         annotation_id: None,

@@ -942,6 +942,75 @@ fn moving_a_foreign_label_translates_its_paint_in_preview_and_both_writers() {
             };
             let moved = recovery_save(source.clone(), &mutations, append);
             check(&moved, root);
+            if turn == 90 {
+                // The editor can turn the moved label in the same Save, or
+                // after saving just its translation. Left deliberately means
+                // zero here, the same number an old client might default to.
+                for angle in [0, 180] {
+                    let mut turned = plan.clone();
+                    turned.as_object_mut().unwrap().remove("originalAppearance");
+                    turned["rotation"] = serde_json::json!(angle);
+                    turned["pageRotation"] = serde_json::json!(turn);
+                    let request = |value| NativeMutationsFile {
+                        text_boxes: vec![serde_json::from_value(value).unwrap()],
+                        ..Default::default()
+                    };
+                    for base in [&source, &moved] {
+                        let saved = recovery_save(base.clone(), &request(turned.clone()), append);
+                        let parsed = collect_parsed_annotations(&saved, "").unwrap();
+                        let PdfAnnotationParseEntry::TextBox(label) = &parsed[0] else {
+                            panic!("{parsed:?}")
+                        };
+                        assert_eq!(label.rotation, angle);
+                        let dict = saved.get_dictionary(root).unwrap();
+                        let visible = parse_rect(dict.get(b"Rect").unwrap()).unwrap();
+                        assert_eq!(
+                            [visible.x1, visible.y1, visible.x2, visible.y2],
+                            [85., 5., 115., 85.]
+                        );
+                        // Undo the turn across Save. The original form must
+                        // return at its moved position, without EVB geometry.
+                        let restored = recovery_save(saved, &mutations, append);
+                        check(&restored, root);
+                        let parsed = collect_parsed_annotations(&restored, "").unwrap();
+                        assert!(
+                            matches!(&parsed[0], PdfAnnotationParseEntry::TextBox(label) if label.rotation == turn)
+                        );
+                        assert!(!restored
+                            .get_dictionary(root)
+                            .unwrap()
+                            .has(b"EVBTextGeometry"));
+                    }
+                    let mut old = turned.clone();
+                    old.as_object_mut().unwrap().remove("pageRotation");
+                    let mut wrong = turned.clone();
+                    wrong["pageRotation"] = serde_json::json!(270);
+                    let mut reuse = turned;
+                    reuse["originalAppearance"] = plan["originalAppearance"].clone();
+                    for stale in [old, wrong, reuse] {
+                        let invalid = request(stale);
+                        let mut copy = moved.clone();
+                        let date = "D:20260908120000Z";
+                        let error = if append {
+                            append_native_mutations_to_bytes(
+                                &saved_bytes(&mut copy),
+                                &invalid,
+                                date,
+                            )
+                            .map(drop)
+                            .expect_err("ambiguous turn must refuse append")
+                        } else {
+                            apply_native_mutations(&mut copy, &invalid, date).unwrap_err()
+                        };
+                        assert!(
+                            error
+                                .to_string()
+                                .contains("page-relative rotation was lost"),
+                            "{error}"
+                        );
+                    }
+                }
+            }
             let edit = &mut mutations.text_boxes[0];
             edit.original_appearance = None;
             edit.text = "New".into();

@@ -597,6 +597,46 @@ fn moving_imported_text_keeps_its_paint_until_an_edit_or_resize() {
 }
 
 #[test]
+fn turning_a_moved_imported_label_names_the_page_frame_and_undo_restores_its_paint() {
+    let page = PageBox {
+        rotation: 90,
+        ..page()
+    };
+    let mut imported: Value = serde_json::from_str(include_str!("kinds.parse.json")).unwrap();
+    let label = &mut imported[1];
+    label["rect"] = json!({"left":0.25,"top":0.35,"width":0.4,"height":0.15});
+    label["rotation"] = json!(90);
+    label["recoveryData"] = json!("original");
+    let label = kinds::from_parse(label).unwrap();
+    let id = label.identity.id.clone();
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    edits.import(vec![label], "1").unwrap();
+    let request = |edits: &PilotEdit| kinds::text_box(edits.get(&id).unwrap(), page).unwrap();
+    let original = request(&edits);
+    assert!(edits.move_by(&id, 0.05, 0.1).unwrap());
+    let moved = request(&edits);
+    assert_ne!(moved["rect"], original["rect"]);
+    assert_eq!(moved["originalAppearance"]["recoveryData"], "original");
+    for (degrees, angle) in [(-90., 0), (90., 180)] {
+        assert!(
+            edits
+                .change_selection([(id.as_str(), AnnotationEdit::Turn(&[page], degrees))])
+                .unwrap()
+        );
+        let turned = request(&edits);
+        assert_eq!(turned["pageRotation"], 90);
+        assert_eq!(turned["rotation"], angle);
+        assert_eq!(turned["rect"], moved["rect"]);
+        assert!(turned.get("originalAppearance").is_none());
+        assert!(edits.undo());
+        let restored = request(&edits);
+        assert_eq!(restored["rotation"], 90);
+        assert_eq!(restored["rect"], moved["rect"]);
+        assert_eq!(restored["originalAppearance"], moved["originalAppearance"]);
+    }
+}
+
+#[test]
 fn undo_restores_imported_freetext_paint_and_redo_uses_the_edit() {
     let mut imported: Value = serde_json::from_str(include_str!("kinds.parse.json")).unwrap();
     let label = &mut imported[1];
