@@ -2309,17 +2309,20 @@ fn shared_scans_keep_resources_for_selected_appearances_and_live_edits() {
         .set("Annots", vec![annot.into()]);
     let bytes = save_pdf(&mut doc);
     let id = format!("{}R", annot.0);
-    for (options, expected) in [
-        (serde_json::json!({ "intent": "display" }), true),
+    // Only page content draws Front. Only the stamp draws Back.
+    for (options, keep_page, keep_stamp) in [
+        (serde_json::json!({ "intent": "display" }), true, true),
         (
             serde_json::json!({ "intent": "display", "annotationId": id }),
+            false,
             true,
         ),
         (
             serde_json::json!({ "intent": "display", "edits": {"documents": [], "entries": [{"action": "delete", "id": id}] }}),
             true,
+            false,
         ),
-        (serde_json::json!({ "intent": "none" }), false),
+        (serde_json::json!({ "intent": "none" }), true, false),
     ] {
         let out = read_viewer_slice(
             bytes.as_slice(),
@@ -2329,8 +2332,13 @@ fn shared_scans_keep_resources_for_selected_appearances_and_live_edits() {
         )
         .unwrap();
         assert_eq!(
+            find_subslice(&out, b"FrontFront").is_some(),
+            keep_page,
+            "{options}"
+        );
+        assert_eq!(
             find_subslice(&out, b"BackBack").is_some(),
-            expected,
+            keep_stamp,
             "{options}"
         );
     }
