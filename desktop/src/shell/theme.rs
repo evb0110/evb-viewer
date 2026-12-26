@@ -86,8 +86,8 @@ pub struct Theme {
     pub success: Hsla,
 }
 
-/// Sticky note popup colours from Stable's `PdfAnnotationNoteWindow.vue`,
-/// tinted by the note's accent colour (`--annotation-note-color`, fallback `--app-warning`).
+/// Sticky note popup and marker colours derived from the note's chosen colour
+/// (`--annotation-note-color`, fallback `--app-warning`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NoteTheme {
     pub bg: Hsla,
@@ -105,7 +105,6 @@ pub struct NoteTheme {
     pub delete_border: Hsla,
     pub delete_bg: Hsla,
     pub delete_fg: Hsla,
-    pub marker: Hsla,
     pub pin_bg: Hsla,
     pub pin_fg: Hsla,
     pub pin_selected_bg: Hsla,
@@ -122,6 +121,37 @@ fn mix(a: u32, b: u32, t: f32) -> Hsla {
         | ((blend(8).round() as u32) << 8)
         | 0xff;
     rgba(value).into()
+}
+
+/// Converts an opaque `0xRRGGBBAA` colour into `(hue, saturation, lightness)` in `0.0..=1.0`.
+fn rgb_to_hsl(color: u32) -> (f32, f32, f32) {
+    let hsla = Hsla::from(rgba(color));
+    (hsla.h, hsla.s, hsla.l)
+}
+
+/// Packs an opaque `Hsla` colour into `0xRRGGBBFF`.
+fn hsla_to_u32(color: Hsla) -> u32 {
+    let rgb = gpui::Rgba::from(Hsla { a: 1.0, ..color });
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    u32::from_be_bytes([byte(rgb.r), byte(rgb.g), byte(rgb.b), 0xff])
+}
+
+/// Finds the colour of `(hue, saturation)` whose WCAG relative luminance matches `target_lum`.
+/// Luminance increases monotonically with HSL lightness, so binary search preserves the chosen
+/// hue and saturation while guaranteeing contrast on every possible accent colour.
+fn tint_at_luminance(hue: f32, saturation: f32, target_lum: f32) -> u32 {
+    let mut lo = 0.0_f32;
+    let mut hi = 1.0_f32;
+    for _ in 0..20 {
+        let mid = 0.5 * (lo + hi);
+        let packed = hsla_to_u32(gpui::hsla(hue, saturation, mid, 1.0));
+        if crate::ui::contrast::luminance(packed) < target_lum {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    hsla_to_u32(gpui::hsla(hue, saturation, 0.5 * (lo + hi), 1.0))
 }
 
 impl Theme {
@@ -158,7 +188,10 @@ impl Theme {
         }
     }
 
-    /// Sticky note popup colours from Stable's `PdfAnnotationNoteWindow.vue`.
+    /// One colour for the whole note: body, header, edge and marker all take
+    /// light tints of the chosen colour in the light theme and dark tints in
+    /// the dark theme, while text stays near black or near white and Windows
+    /// contrast themes keep the system's own colours.
     pub fn note(dark: bool, accent_rgb: Option<[u8; 3]>) -> NoteTheme {
         let tokens = crate::ui::contrast::palette(dark);
         let color = |value: u32| -> Hsla { rgba(value).into() };
@@ -180,8 +213,6 @@ impl Theme {
                 delete_border: text,
                 delete_bg: window,
                 delete_fg: text,
-                marker: accent_rgb
-                    .map_or(text, |[r, g, b]| color(u32::from_be_bytes([r, g, b, 0xff]))),
                 pin_bg: window,
                 pin_fg: text,
                 pin_selected_bg: color(tokens.state_bar_on),
@@ -191,51 +222,57 @@ impl Theme {
         let accent = accent_rgb.map_or(tokens.warning, |[r, g, b]| {
             u32::from_be_bytes([r, g, b, 0xff])
         });
-        let (
-            bg,
-            text,
-            text_heading,
-            text_secondary,
-            text_dim,
-            text_status,
-            button_border,
-            button_bg,
-            button_fg,
-            delete_border,
-            delete_bg,
-            delete_fg,
-        ) = if dark {
-            (
-                0x3d3520ff, 0xe8dfc0ff, 0xf0e8d0ff, 0xe8dfc0cc, 0xe8dfc0b8, 0xe8dfc0ad, 0x5c503080,
-                0x00000038, 0xe8dfc0ff, 0xdc505059, 0x00000038, 0xf08080ff,
-            )
+        let (h, s, l) = rgb_to_hsl(accent);
+        if dark {
+            let bg_lum = 0.025 + 0.025 * l;
+            let title_lum = bg_lum + 0.022;
+            let border = color(tint_at_luminance(h, (s * 0.78).min(0.78), 0.20));
+            NoteTheme {
+                bg: color(tint_at_luminance(h, (s * 0.55).min(0.55), bg_lum)),
+                border,
+                title_bg: color(tint_at_luminance(h, (s * 0.65).min(0.65), title_lum)),
+                title_border: color(tint_at_luminance(h, (s * 0.60).min(0.60), 0.14)),
+                text: color(0xf7f6f2ff),
+                text_heading: color(0xffffffff),
+                text_secondary: color(0xe2e0d9ff),
+                text_dim: color(0xcbc8c0ff),
+                text_status: color(0xcbc8c0ff),
+                button_border: border.opacity(0.55),
+                button_bg: color(0x00000040),
+                button_fg: color(0xf7f6f2ff),
+                delete_border: color(0xff646770),
+                delete_bg: color(0x00000048),
+                delete_fg: color(0xffadb0ff),
+                pin_bg: color(tint_at_luminance(h, (s * 0.65).min(0.65), 0.050)),
+                pin_fg: color(0xfcfbf8ff),
+                pin_selected_bg: color(tint_at_luminance(h, (s * 0.78).min(0.78), 0.085)),
+                pin_selected_border: color(tint_at_luminance(h, (s * 0.85).min(0.85), 0.13)),
+            }
         } else {
-            (
-                0xfff5a0ff, 0x2b2206ff, 0x473b08ff, 0x473b08e0, 0x473b08d6, 0x473b08d1, 0x58480747,
-                0xffffffb3, 0x3e3307ff, 0xa1171742, 0xffffffb8, 0xa61414ff,
-            )
-        };
-        NoteTheme {
-            bg: color(bg),
-            border: mix(tokens.border, accent, 0.62),
-            title_bg: mix(tokens.bg, accent, 0.18),
-            title_border: mix(tokens.border, accent, 0.42),
-            text: color(text),
-            text_heading: color(text_heading),
-            text_secondary: color(text_secondary),
-            text_dim: color(text_dim),
-            text_status: color(text_status),
-            button_border: color(button_border),
-            button_bg: color(button_bg),
-            button_fg: color(button_fg),
-            delete_border: color(delete_border),
-            delete_bg: color(delete_bg),
-            delete_fg: color(delete_fg),
-            marker: color(accent),
-            pin_bg: mix(tokens.bg, accent, 0.20),
-            pin_fg: mix(tokens.text, accent, 0.58),
-            pin_selected_bg: mix(tokens.bg, accent, 0.30),
-            pin_selected_border: mix(tokens.border, accent, 0.75),
+            let bg_lum = 0.84 + 0.08 * l;
+            let title_lum = bg_lum - 0.08;
+            let border = color(tint_at_luminance(h, (s * 0.85).min(0.85), 0.20));
+            NoteTheme {
+                bg: color(tint_at_luminance(h, (s * 0.85).min(0.85), bg_lum)),
+                border,
+                title_bg: color(tint_at_luminance(h, (s * 0.90).min(0.90), title_lum)),
+                title_border: color(tint_at_luminance(h, (s * 0.65).min(0.65), 0.45)),
+                text: color(0x1c1b19ff),
+                text_heading: color(0x171816ff),
+                text_secondary: color(0x302f2dff),
+                text_dim: color(0x454541ff),
+                text_status: color(0x454541ff),
+                button_border: border.opacity(0.45),
+                button_bg: color(0xffffffa6),
+                button_fg: color(0x1c1b19ff),
+                delete_border: color(0xa6141455),
+                delete_bg: color(0xffffffb8),
+                delete_fg: color(0x8f1010ff),
+                pin_bg: color(tint_at_luminance(h, (s * 0.88).min(0.88), 0.84)),
+                pin_fg: color(tint_at_luminance(h, (s * 0.25).min(0.25), 0.035)),
+                pin_selected_bg: color(tint_at_luminance(h, (s * 0.90).min(0.90), 0.70)),
+                pin_selected_border: color(tint_at_luminance(h, (s * 0.90).min(0.90), 0.13)),
+            }
         }
     }
 }
@@ -243,11 +280,50 @@ impl Theme {
 #[cfg(test)]
 mod tests {
     use super::Theme;
-    use gpui::{Hsla, rgba};
+    use crate::ui::contrast::{luminance, ratio};
+    use gpui::{Hsla, Rgba, rgba};
 
     fn hex(value: u32) -> Hsla {
         rgba(value).into()
     }
+
+    fn opaque(color: Hsla) -> u32 {
+        let rgb = Rgba::from(color);
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        u32::from_be_bytes([byte(rgb.r), byte(rgb.g), byte(rgb.b), 0xff])
+    }
+
+    /// Alpha-composites `fg` over opaque `bg` in sRGB, matching what GPUI paints on screen.
+    fn composite(fg: Hsla, bg: u32) -> u32 {
+        let fg = Rgba::from(fg);
+        let a = fg.a.clamp(0.0, 1.0);
+        let [br, bg_c, bb, _] = bg.to_be_bytes();
+        let blend = |f: f32, b: u8| {
+            ((f * a + (b as f32 / 255.0) * (1.0 - a)).clamp(0.0, 1.0) * 255.0).round() as u8
+        };
+        u32::from_be_bytes([blend(fg.r, br), blend(fg.g, bg_c), blend(fg.b, bb), 0xff])
+    }
+
+    const SAMPLE_NOTE_ACCENTS: [Option<[u8; 3]>; 18] = [
+        None,
+        Some([0x11, 0x18, 0x27]),
+        Some([0xef, 0x44, 0x44]),
+        Some([0xf9, 0x73, 0x16]),
+        Some([0xff, 0xd4, 0x00]),
+        Some([0xf5, 0x9e, 0x0b]),
+        Some([0x22, 0xc5, 0x5e]),
+        Some([0x06, 0xb6, 0xd4]),
+        Some([0x3b, 0x82, 0xf6]),
+        Some([0x8b, 0x5c, 0xf6]),
+        Some([0xec, 0x48, 0x99]),
+        Some([0x00, 0x00, 0x00]),
+        Some([0xff, 0xff, 0xff]),
+        Some([0x80, 0x80, 0x80]),
+        Some([0xff, 0x00, 0x00]),
+        Some([0x00, 0xff, 0x00]),
+        Some([0x00, 0x00, 0xff]),
+        Some([0xff, 0xff, 0x00]),
+    ];
 
     /// Stable's resolved values (docs/gpui-next-parity/inventory.md, 2.5 and
     /// Appendix A) where Next's own palette differed or had no colour.
@@ -286,26 +362,110 @@ mod tests {
     }
 
     #[test]
-    fn sticky_note_theme_matches_stables_tokens_in_both_modes() {
-        let light = Theme::note(false, Some([0xf5, 0x9e, 0x0b]));
-        let dark = Theme::note(true, Some([0xf5, 0x9e, 0x0b]));
-        assert_eq!(light.bg, hex(0xfff5a0ff));
-        assert_eq!(light.text, hex(0x2b2206ff));
-        assert_eq!(light.text_heading, hex(0x473b08ff));
-        assert_eq!(light.delete_fg, hex(0xa61414ff));
-        assert_eq!(dark.bg, hex(0x3d3520ff));
-        assert_eq!(dark.text, hex(0xe8dfc0ff));
-        assert_eq!(dark.text_heading, hex(0xf0e8d0ff));
-        assert_eq!(dark.delete_fg, hex(0xf08080ff));
-        // Header and pin tints follow the note's accent colour.
-        let blue = Theme::note(false, Some([0x25, 0x63, 0xeb]));
-        assert_ne!(light.title_bg, blue.title_bg);
-        assert_ne!(light.border, blue.border);
-        assert_ne!(light.pin_bg, blue.pin_bg);
-        assert_ne!(light.pin_fg, blue.pin_fg);
-        assert_ne!(light.pin_selected_bg, blue.pin_selected_bg);
-        assert_ne!(light.pin_selected_border, blue.pin_selected_border);
-        assert_ne!(light.pin_selected_bg, light.pin_bg);
-        assert_ne!(light.pin_selected_border, light.border);
+    fn whole_note_takes_chosen_colour_as_light_or_dark_tints() {
+        for dark in [false, true] {
+            let amber = Theme::note(dark, Some([0xf5, 0x9e, 0x0b]));
+            let blue = Theme::note(dark, Some([0x25, 0x63, 0xeb]));
+            let green = Theme::note(dark, Some([0x22, 0xc5, 0x5e]));
+            // Body, header, edge and marker all follow the chosen colour.
+            assert_ne!(amber.bg, blue.bg, "body must follow note colour (dark={dark})");
+            assert_ne!(blue.bg, green.bg, "body must follow note colour (dark={dark})");
+            assert_ne!(amber.title_bg, blue.title_bg);
+            assert_ne!(amber.border, blue.border);
+            assert_ne!(amber.title_border, blue.title_border);
+            assert_ne!(amber.pin_bg, blue.pin_bg);
+            assert_ne!(amber.pin_selected_bg, blue.pin_selected_bg);
+            assert_ne!(amber.pin_selected_border, blue.pin_selected_border);
+            assert_ne!(amber.bg, amber.title_bg);
+            assert_ne!(amber.pin_selected_bg, amber.pin_bg);
+            assert_ne!(amber.pin_selected_border, amber.border);
+            // Light theme uses light tints; dark theme uses dark tints.
+            for note in [amber, blue, green] {
+                if dark {
+                    assert!(luminance(opaque(note.bg)) < 0.12, "dark note body must be dark");
+                    assert!(luminance(opaque(note.title_bg)) < 0.15, "dark header must be dark");
+                    assert!(luminance(opaque(note.pin_bg)) < 0.15, "dark marker must be dark");
+                } else {
+                    assert!(luminance(opaque(note.bg)) > 0.70, "light note body must be light");
+                    assert!(luminance(opaque(note.title_bg)) > 0.65, "light header must be light");
+                    assert!(luminance(opaque(note.pin_bg)) > 0.70, "light marker must be light");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn note_text_and_buttons_meet_wcag_contrast_for_every_colour() {
+        for dark in [false, true] {
+            for accent in SAMPLE_NOTE_ACCENTS {
+                let note = Theme::note(dark, accent);
+                let bg = opaque(note.bg);
+                let title_bg = opaque(note.title_bg);
+                let button_bg = composite(note.button_bg, title_bg);
+                let delete_bg = composite(note.delete_bg, title_bg);
+                for (name, fg, surface) in [
+                    ("text", note.text, bg),
+                    ("text_status", note.text_status, bg),
+                    ("text_heading", note.text_heading, title_bg),
+                    ("text_secondary", note.text_secondary, title_bg),
+                    ("text_dim", note.text_dim, title_bg),
+                    ("button_fg", note.button_fg, button_bg),
+                    ("delete_fg", note.delete_fg, delete_bg),
+                    ("pin_fg", note.pin_fg, opaque(note.pin_bg)),
+                    ("pin_fg_selected", note.pin_fg, opaque(note.pin_selected_bg)),
+                ] {
+                    let c = ratio(composite(fg, surface), surface);
+                    assert!(
+                        c >= 4.5,
+                        "dark={dark} accent={accent:x?} {name} contrast {c:.2} < 4.5"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn note_marker_edge_and_icon_reach_contrast_3_on_white_and_cream_paper() {
+        // White paper and warm cream / aged book papers.
+        const PAPERS: [(&str, u32); 3] = [
+            ("white", 0xffffffff),
+            ("cream", 0xf4ecd8ff),
+            ("aged-cream", 0xefe6d0ff),
+        ];
+        for dark in [false, true] {
+            for accent in SAMPLE_NOTE_ACCENTS {
+                let note = Theme::note(dark, accent);
+                for (paper_name, paper) in PAPERS {
+                    let edge = composite(note.border, paper);
+                    let edge_ratio = ratio(edge, paper);
+                    assert!(
+                        edge_ratio >= 3.0,
+                        "dark={dark} accent={accent:x?} unselected edge on {paper_name} is {edge_ratio:.2} < 3.0"
+                    );
+
+                    let selected_edge = composite(note.pin_selected_border.opacity(0.92), paper);
+                    let selected_edge_ratio = ratio(selected_edge, paper);
+                    assert!(
+                        selected_edge_ratio >= 3.0,
+                        "dark={dark} accent={accent:x?} selected edge on {paper_name} is {selected_edge_ratio:.2} < 3.0"
+                    );
+
+                    let pin_bg = composite(note.pin_bg, paper);
+                    let icon_ratio = ratio(composite(note.pin_fg, pin_bg), pin_bg);
+                    assert!(
+                        icon_ratio >= 3.0,
+                        "dark={dark} accent={accent:x?} unselected icon on {paper_name} is {icon_ratio:.2} < 3.0"
+                    );
+
+                    let selected_bg = composite(note.pin_selected_bg.opacity(0.92), paper);
+                    let selected_icon = composite(note.pin_fg.opacity(0.92), selected_bg);
+                    let selected_icon_ratio = ratio(selected_icon, selected_bg);
+                    assert!(
+                        selected_icon_ratio >= 3.0,
+                        "dark={dark} accent={accent:x?} selected icon on {paper_name} is {selected_icon_ratio:.2} < 3.0"
+                    );
+                }
+            }
+        }
     }
 }

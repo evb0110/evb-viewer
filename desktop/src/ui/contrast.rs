@@ -93,7 +93,7 @@ fn channels(color: u32) -> [f32; 3] {
     [r, g, b].map(f32::from)
 }
 
-fn luminance(color: u32) -> f32 {
+pub(crate) fn luminance(color: u32) -> f32 {
     let [r, g, b] = channels(color).map(|channel| {
         let c = channel / 255.;
         if c <= 0.04045 {
@@ -106,7 +106,7 @@ fn luminance(color: u32) -> f32 {
 }
 
 /// WCAG's contrast ratio of two opaque colours.
-pub(super) fn ratio(a: u32, b: u32) -> f32 {
+pub(crate) fn ratio(a: u32, b: u32) -> f32 {
     let (a, b) = (luminance(a) + 0.05, luminance(b) + 0.05);
     a.max(b) / a.min(b)
 }
@@ -396,7 +396,31 @@ pub(crate) mod tests {
                     assert_eq!(hex(theme.border), colors.text);
                     assert_eq!(hex(theme.page), 0xffffffff, "a page keeps its paper");
                     let note = Theme::note(dark, Some([0xf5, 0x9e, 0x0b]));
-                    assert_eq!((hex(note.bg), hex(note.text)), (colors.window, colors.text));
+                    let blue_note = Theme::note(dark, Some([0x25, 0x63, 0xeb]));
+                    assert_eq!(
+                        note, blue_note,
+                        "contrast themes keep system note colours regardless of accent"
+                    );
+                    assert_eq!(
+                        (
+                            hex(note.bg),
+                            hex(note.title_bg),
+                            hex(note.border),
+                            hex(note.pin_bg),
+                            hex(note.text),
+                            hex(note.pin_fg),
+                        ),
+                        (
+                            colors.window,
+                            colors.window,
+                            colors.text,
+                            colors.window,
+                            colors.text,
+                            colors.text,
+                        )
+                    );
+                    assert!(ratio(hex(note.text), hex(note.bg)) >= 4.5);
+                    assert!(ratio(hex(note.pin_fg), hex(note.pin_selected_bg)) >= 4.5);
                 }
                 let library = gpui_component::Theme::global(cx);
                 assert_eq!(hex(library.background), colors.window);
