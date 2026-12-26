@@ -126,7 +126,7 @@ export default {
             mixedNote: 'As zonas de imagem têm efeito no modo de saída «Texto + imagens».',
             useMixedOutput: 'Usar saída mista',
             delete: 'Eliminar a zona selecionada',
-            resizeHandle: 'Redimensionar a zona a partir do {direction}',
+            resizeHandle: 'Redimensionar a zona ({direction})',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'canto superior esquerdo',
@@ -2923,6 +2923,7 @@ export default {
             documentLeftOut: 'Não foi possível recuperar um documento de uma sessão anterior. Os seus ficheiros foram mantidos em {path}.',
             documentExposed:
                 'Não foi possível recuperar um documento de uma sessão anterior. Os seus ficheiros estão em {path}. Não inicie uma versão anterior do EVB Viewer até que estes ficheiros sejam movidos para outra pasta, porque ela os eliminaria.',
+            earlierDraftMissing: 'O rascunho anterior não foi encontrado em {path}. Só foi possível recuperar as alterações legíveis.',
             changesLeftOut:
                 'Não foi possível ler algumas alterações não guardadas. As restantes estão abertas e foi mantida uma cópia completa em {path}.',
             windowLeftOut: 'Não foi possível reabrir os separadores de uma janela anterior. Os respetivos dados foram mantidos em {path}.',

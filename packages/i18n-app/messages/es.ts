@@ -126,7 +126,7 @@ export default {
             mixedNote: 'Las zonas de imagen se aplican con el modo de salida «Texto + imágenes».',
             useMixedOutput: 'Usar salida mixta',
             delete: 'Eliminar la zona seleccionada',
-            resizeHandle: 'Cambiar el tamaño de la zona desde la {direction}',
+            resizeHandle: 'Cambiar el tamaño de la zona ({direction})',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'esquina superior izquierda',
@@ -431,9 +431,9 @@ export default {
         }),
         start: {
             copy: 'Crea una copia limpia. El original no cambia.',
-            checking: 'Comprobando páginas: {done} de {total}. Ya puede empezar.',
+            checking: 'Comprobando páginas: {done} de {total}. Ya puedes empezar.',
             step: 'Comprobando páginas',
-            ready: 'Listo. Inicie la limpieza o ajuste antes una página.',
+            ready: 'Listo. Inicia la limpieza o ajusta antes una página.',
             worthALook: plural({
                 one: 'Conviene mirar {count} página',
                 other: 'Conviene mirar {count} páginas',
@@ -2916,6 +2916,7 @@ export default {
             documentLeftOut: 'No se pudo recuperar un documento de una sesión anterior. Sus archivos se conservan en {path}.',
             documentExposed:
                 'No se pudo recuperar un documento de una sesión anterior. Sus archivos están en {path}. No inicies una versión anterior de EVB Viewer hasta que estos archivos se hayan movido a otra carpeta, porque los eliminaría.',
+            earlierDraftMissing: 'Falta el borrador anterior en {path}. Solo se pudieron recuperar los cambios legibles.',
             changesLeftOut:
                 'No se pudieron leer algunos cambios sin guardar. Los demás están abiertos y se conserva una copia completa en {path}.',
             windowLeftOut: 'No se pudieron volver a abrir las pestañas de una ventana anterior. Sus datos se conservan en {path}.',

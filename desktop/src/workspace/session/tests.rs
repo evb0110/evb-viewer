@@ -181,15 +181,20 @@ fn assistant_provider_notice_never_covers_input_or_send_at_minimum_window(
     });
 }
 
-#[gpui::test]
-fn assistant_does_not_send_an_image_while_composing_text(cx: &mut gpui::TestAppContext) {
+fn assistant_with_attachment(
+    cx: &mut gpui::TestAppContext,
+) -> (
+    tempfile::TempDir,
+    gpui::VisualTestContext,
+    crate::assistant::chat::DocumentTab,
+    gpui::Entity<field::Field>,
+) {
     use crate::assistant::{
         panel,
         providers::{Driver, Instance},
         runtime::{self, Assistant, Catalog},
     };
     use crate::shell::settings::PreferenceEdit;
-    use gpui::EntityInputHandler;
 
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("document.pdf");
@@ -269,6 +274,14 @@ fn assistant_does_not_send_an_image_while_composing_text(cx: &mut gpui::TestAppC
         (owner, field)
     });
     visual.dispatch_action(crate::field::Paste);
+    (root, visual, owner, field)
+}
+
+#[gpui::test]
+fn assistant_does_not_send_an_image_while_composing_text(cx: &mut gpui::TestAppContext) {
+    use crate::assistant::{panel, runtime::Assistant};
+    use gpui::EntityInputHandler;
+    let (_root, mut visual, owner, field) = assistant_with_attachment(cx);
     visual.update(|window, cx| {
         assert_eq!(cx.global::<Assistant>().panels[&owner].images.len(), 1);
         field.update(cx, |f, cx| {
@@ -299,6 +312,104 @@ fn assistant_does_not_send_an_image_while_composing_text(cx: &mut gpui::TestAppC
                 && node["aria"]["label"] == label
                 && !node["aria"]["on_action"].to_string().contains("Click")
         }));
+    });
+}
+
+#[gpui::test]
+fn assistant_keeps_the_message_and_image_until_restart_is_cancelled(cx: &mut gpui::TestAppContext) {
+    use crate::application::update::{self, StateSummary, test_support};
+    use crate::assistant::{
+        chat::{Key, Status},
+        providers::Driver,
+        runtime::{self, Assistant},
+    };
+    use gpui::EntityInputHandler;
+    let (_root, mut visual, owner, field) = assistant_with_attachment(cx);
+    let key = visual.update(|window, cx| {
+        let key = Key {
+            instance: runtime::selected_for(&owner, cx).unwrap(),
+            owner: owner.clone(),
+        };
+        runtime::chats(cx)
+            .unwrap()
+            .open_for_test(&key, Driver::Codex)
+            .status = Status::Streaming;
+        field.update(cx, |f, cx| {
+            f.replace_text_in_range(None, "Keep this", window, cx)
+        });
+        test_support::install_mock(
+            StateSummary::Rechecking {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        window.draw(cx).clear(cx);
+        key
+    });
+    let untouched = |cx: &App| {
+        let assistant = cx.global::<Assistant>();
+        assert!(
+            assistant
+                .chats
+                .as_ref()
+                .unwrap()
+                .get(&key)
+                .unwrap()
+                .queued()
+                .is_empty()
+        );
+        assert_eq!(field.read(cx).text(), "Keep this");
+        assert_eq!(assistant.panels[&owner].images.len(), 1);
+    };
+    visual.simulate_keystrokes("enter");
+    visual.read(untouched);
+    for id in ["assistant-send", "add-bookmarks"] {
+        let at = visual
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+            .center();
+        visual.simulate_click(at, gpui::Modifiers::none());
+        visual.read(untouched);
+    }
+    visual.update(|window, cx| {
+        let label = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .text("updates.restartingStatus");
+        assert!(
+            crate::ui::a11y_nodes(window)
+                .values()
+                .any(|node| node["aria"]["role"] == "Button"
+                    && node["aria"]["label"] == label
+                    && !node["aria"]["on_action"].to_string().contains("Click"))
+        );
+        test_support::set_state(
+            StateSummary::Held {
+                version: "0.2.1".into(),
+                refusal: false,
+            },
+            cx,
+        );
+        update::perform(update::Command::Cancel, cx);
+        window.focus(&gpui::Focusable::focus_handle(field.read(cx), cx), cx);
+        window.draw(cx).clear(cx);
+    });
+    visual.simulate_keystrokes("enter");
+    visual.read(|cx| {
+        let assistant = cx.global::<Assistant>();
+        assert_eq!(
+            assistant
+                .chats
+                .as_ref()
+                .unwrap()
+                .get(&key)
+                .unwrap()
+                .queued(),
+            vec!["Keep this"]
+        );
+        assert!(field.read(cx).text().is_empty());
+        assert!(assistant.panels[&owner].images.is_empty());
     });
 }
 
@@ -2050,24 +2161,30 @@ fn kept_original_notice_shows_on_open_until_dismissed(cx: &mut gpui::TestAppCont
     });
     assert_eq!(crate::store::kept_notices::find(&root, &pdf), [failed]);
 
-    // The copy of recovered changes a Save did not write is named until its notice is closed.
+    // The Save names all the copies, each until its own notice is closed.
     let store = root.join("document-store");
-    let drafts = root.join("drafts-1.json");
     std::fs::create_dir_all(store.join("documents/book")).unwrap();
-    std::fs::write(&drafts, b"{}").unwrap();
-    left_out::keep_changes(&store, "book", "drafts-1.json", &drafts).unwrap();
-    let copy = left_out::name_again(&store, "book").unwrap().unwrap();
-    let place = copy.to_string_lossy().into_owned();
-    cx.update(|cx| add_unsaved_copy_notice(copy.clone(), cx));
+    let mut places = Vec::new();
+    for name in ["drafts-1.json", "drafts-meanwhile-1.json"] {
+        let drafts = root.join(name);
+        std::fs::write(&drafts, name).unwrap();
+        let copy = left_out::keep_changes(&store, "book", name, &drafts).unwrap();
+        left_out::seen(&copy).unwrap();
+        places.push(copy.to_string_lossy().into_owned());
+    }
+    let copies = left_out::name_again(&store, "book").unwrap();
+    cx.update(|cx| add_unsaved_copy_notices(copies, cx));
     cx.run_until_parked();
-    let notices = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
-    let index = notices.iter().position(|n| n.contains(&place)).unwrap();
-    assert!(!left_out::untold(&store).is_empty());
-    cx.update(|cx| {
-        workspaces(cx)[0]
-            .update(cx, |workspace, _, cx| workspace.dismiss_notice(index, cx))
-            .unwrap();
-    });
+    for place in places {
+        let notices = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
+        let index = notices.iter().position(|n| n.contains(&place)).unwrap();
+        assert!(!left_out::untold(&store).is_empty());
+        cx.update(|cx| {
+            workspaces(cx)[0]
+                .update(cx, |workspace, _, cx| workspace.dismiss_notice(index, cx))
+                .unwrap();
+        });
+    }
     assert!(left_out::untold(&store).is_empty());
     std::fs::remove_dir_all(root).unwrap();
 }
