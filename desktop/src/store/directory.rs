@@ -336,6 +336,12 @@ impl DocumentDirectory {
         }
     }
 
+    /// The name of the drafts a start would take now, those written during a Save included.
+    pub fn next_drafts(&self) -> io::Result<Option<String>> {
+        let adopted = meanwhile::adopted(&self.dir, &fsio::list(&self.dir)?, &self.manifest)?;
+        Ok(adopted.map_or_else(|| self.manifest.drafts.clone(), |next| next.drafts))
+    }
+
     /// Takes what was written during a Save the last session did not finish as the drafts, if it is of the
     /// revision that is current now.
     fn adopt_meanwhile(&mut self, names: &[String]) -> Result<(), StoreError> {

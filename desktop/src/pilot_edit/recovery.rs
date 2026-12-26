@@ -518,6 +518,25 @@ pub(super) fn is_too_long(note: &NoteDraft) -> bool {
     note.text.encode_utf16().count() > MAX_TEXT
 }
 
+/// Whether the `record` holds the text of an open editor of one of the annotations `ids`.
+pub(super) fn holds_note(record: &Value, ids: &[String]) -> bool {
+    let payload = &record["annotationRecovery"]["payload"];
+    let is_one = |id: &Value| {
+        id.as_str()
+            .is_some_and(|id| ids.iter().any(|one| one == id))
+    };
+    let any = |list: &str, holds: &dyn Fn(&Value) -> bool| {
+        payload[list]
+            .as_array()
+            .is_some_and(|list| list.iter().any(holds))
+    };
+    any("drafts", &|draft| is_one(&draft["annotationId"]))
+        || any("entities", &|entity| {
+            let identity = &entity["identity"];
+            is_one(&identity["id"]) && identity.get(DRAFT_EDITOR).is_some()
+        })
+}
+
 /// The record a crash leaves of the edits the working bytes lack.
 /// `None` when they hold every edit, as after a page change that wrote them: the
 /// document is unsaved, but there is nothing to replay.
