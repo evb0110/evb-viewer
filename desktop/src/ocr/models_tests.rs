@@ -38,6 +38,7 @@ struct Server {
     url: String,
     gets: Arc<AtomicUsize>,
     heads: Arc<AtomicUsize>,
+    stalled: Arc<AtomicUsize>,
     release: Arc<(Mutex<bool>, Condvar)>,
 }
 
@@ -57,19 +58,27 @@ fn serve(head_status: u16, replies: Vec<Reply>) -> Server {
     );
     let gets = Arc::new(AtomicUsize::new(0));
     let heads = Arc::new(AtomicUsize::new(0));
+    let stalled = Arc::new(AtomicUsize::new(0));
     let release = Arc::new((Mutex::new(false), Condvar::new()));
-    let (g, h, r) = (gets.clone(), heads.clone(), release.clone());
+    let (g, h, s, r) = (
+        gets.clone(),
+        heads.clone(),
+        stalled.clone(),
+        release.clone(),
+    );
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { return };
-            let (g, h, r, replies) = (g.clone(), h.clone(), r.clone(), replies.clone());
-            thread::spawn(move || respond(stream, head_status, &replies, &g, &h, &r));
+            let (g, h, s, r, replies) =
+                (g.clone(), h.clone(), s.clone(), r.clone(), replies.clone());
+            thread::spawn(move || respond(stream, head_status, &replies, &g, &h, &s, &r));
         }
     });
     Server {
         url,
         gets,
         heads,
+        stalled,
         release,
     }
 }
@@ -80,6 +89,7 @@ fn respond(
     replies: &[Reply],
     gets: &AtomicUsize,
     heads: &AtomicUsize,
+    stalled: &AtomicUsize,
     release: &(Mutex<bool>, Condvar),
 ) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -118,6 +128,14 @@ fn respond(
             }
             Reply::Status(status) => head(&mut stream, status, 0),
             Reply::Stall(body, at) => {
+                struct StallGuard<'a>(&'a AtomicUsize);
+                impl Drop for StallGuard<'_> {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::SeqCst);
+                    }
+                }
+                stalled.fetch_add(1, Ordering::SeqCst);
+                let _guard = StallGuard(stalled);
                 head(&mut stream, 200, body.len());
                 let _ = stream.write_all(&body[..at]);
                 let _ = stream.flush();
@@ -417,7 +435,7 @@ fn a_cancel_ends_the_download_and_leaves_nothing() {
         Timing {
             stall: Duration::from_secs(300),
             precheck: Duration::from_secs(30),
-            retry_delay: Duration::ZERO,
+            retry_delay: Duration::from_secs(60),
         },
         clock.clone(),
     );
@@ -439,15 +457,25 @@ fn a_cancel_ends_the_download_and_leaves_nothing() {
         })
     };
 
-    // Wait until both the caller (`wait`) and the worker (`fetch`) are parked in their real polls.
+    // Wait until the partial file exists on disk and both loops are parked in their real polls.
     progress_rx
         .recv_timeout(Duration::from_secs(30))
         .expect("progress should report the stalled prefix");
+    assert_eq!(
+        leftovers(dir.path()).len(),
+        1,
+        "stalled download must have an in-progress partial file before cancel"
+    );
     assert!(
         clock.wait_for(Duration::from_secs(30), |state| {
             state.wait_polls > 0 && state.body_stall_polls > 0
         }),
         "caller and worker must enter their real poll loops before cancel"
+    );
+    assert_eq!(
+        server.stalled.load(Ordering::SeqCst),
+        1,
+        "server response must remain stalled when cancel is issued"
     );
     cancel.cancel();
 
@@ -456,8 +484,22 @@ fn a_cancel_ends_the_download_and_leaves_nothing() {
         .expect("cancelled caller did not return within watchdog");
     caller.join().unwrap();
     assert!(result.unwrap_err().cancelled());
+    // Step/order check outside the polled loops: `ensure` must detach the task before returning,
+    // without waiting on the stalled HTTP response or retry delay.
+    assert_ne!(
+        store.state("eng"),
+        State::Downloading,
+        "cancelled ensure must detach the task before returning"
+    );
+    assert_eq!(
+        server.stalled.load(Ordering::SeqCst),
+        1,
+        "cancelled caller must return while the stalled HTTP response is still open"
+    );
 
-    // Wait for the worker to release its permit after deleting its partial file.
+    // Wait for the worker to release its concurrency permit and verify while holding the store
+    // lock that the partial file was already deleted before the permit dropped (and without
+    // waiting on the stalled HTTP response).
     let inner = store.shared.lock();
     let (inner, _) = store
         .shared
@@ -465,30 +507,40 @@ fn a_cancel_ends_the_download_and_leaves_nothing() {
         .wait_timeout_while(inner, Duration::from_secs(30), |inner| inner.active > 0)
         .unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(inner.active, 0, "aborted worker did not settle");
+    assert!(
+        leftovers(dir.path()).is_empty(),
+        "partial file must be removed before the worker releases its permit"
+    );
+    assert!(!store.path("eng").exists());
+    assert_eq!(
+        server.stalled.load(Ordering::SeqCst),
+        1,
+        "worker cleanup must finish while the stalled HTTP response is still open"
+    );
     drop(inner);
 
+    // Poll-loop checks: verify the wait_changed / recv_poll step sizes and post-cancel iterations.
     let (wait_while_cancelled, recv_while_aborted, _, _, max_wait_bound, max_recv_bound) =
         clock.snapshot();
     assert!(
         max_wait_bound <= Duration::from_millis(100),
-        "caller poll bound {max_wait_bound:?} exceeds prompt cancellation limit"
+        "caller wait_changed poll step {max_wait_bound:?} exceeds 100 ms"
     );
     assert!(
         max_recv_bound <= Duration::from_millis(100),
-        "worker poll bound {max_recv_bound:?} exceeds prompt cancellation limit"
+        "worker recv_poll step {max_recv_bound:?} exceeds 100 ms"
     );
     assert!(
         wait_while_cancelled <= 1,
-        "caller kept polling while cancelled ({wait_while_cancelled})"
+        "caller kept polling wait_changed after cancel ({wait_while_cancelled})"
     );
     assert!(
         recv_while_aborted <= 1,
-        "worker kept polling while aborted ({recv_while_aborted})"
+        "worker kept polling recv_poll after abort ({recv_while_aborted})"
     );
     assert_eq!(clock.body_timeouts(), 0);
-    assert!(leftovers(dir.path()).is_empty());
-    assert!(!store.path("eng").exists());
     assert_eq!(server.gets.load(Ordering::SeqCst), 1);
+    drop(server);
 }
 
 #[test]

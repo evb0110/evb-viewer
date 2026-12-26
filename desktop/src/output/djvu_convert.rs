@@ -962,7 +962,7 @@ mod tests {
 
     #[test]
     fn reopening_before_old_exit_never_joins_stopping_estimate_and_preserves_siblings() {
-        use std::sync::{Arc, Barrier, Condvar, Mutex, atomic::AtomicBool};
+        use std::sync::{Arc, Condvar, Mutex, atomic::AtomicBool, mpsc};
 
         let store = Arc::new(Mutex::new(EstimateStore::default()));
         let key = EstimateKey {
@@ -985,7 +985,7 @@ mod tests {
         }];
 
         // 1. Reopen before old exit: old attempt observes stop but stays blocked until released.
-        let entered1 = Arc::new(Barrier::new(2));
+        let (entered1_tx, entered1_rx) = mpsc::channel();
         let observed_stop1 = Arc::new((Mutex::new(false), Condvar::new()));
         let release1 = Arc::new((Mutex::new(false), Condvar::new()));
         let permit1_held = Arc::new(AtomicBool::new(false));
@@ -995,7 +995,6 @@ mod tests {
             let store = store.clone();
             let key = key.clone();
             let stop1 = stop1.clone();
-            let entered1 = entered1.clone();
             let observed_stop1 = observed_stop1.clone();
             let release1 = release1.clone();
             let permit1_held = permit1_held.clone();
@@ -1003,7 +1002,7 @@ mod tests {
             std::thread::spawn(move || {
                 EstimateStore::get_or_compute(&store, key, &stop1, Instant::now(), |shared| {
                     permit1_held.store(true, Ordering::SeqCst);
-                    entered1.wait();
+                    let _ = entered1_tx.send(());
                     let deadline = Instant::now() + Duration::from_secs(30);
                     while !shared.stopped() && Instant::now() < deadline {
                         std::thread::sleep(Duration::from_millis(5));
@@ -1030,7 +1029,9 @@ mod tests {
             })
         };
 
-        entered1.wait();
+        entered1_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("initial compute did not enter within 30 s");
         stop1.stop();
         {
             let (lock, cv) = &*observed_stop1;
@@ -1045,14 +1046,13 @@ mod tests {
 
         // Reopen while old worker has NOT exited yet: must start a fresh attempt (caller 2),
         // and a concurrent caller 3 must still coalesce with caller 2 even after old exits.
-        let entered2 = Arc::new(Barrier::new(2));
+        let (entered2_tx, entered2_rx) = mpsc::channel();
         let release2 = Arc::new((Mutex::new(false), Condvar::new()));
         let compute2_calls = Arc::new(AtomicUsize::new(0));
 
         let t2 = {
             let store = store.clone();
             let key = key.clone();
-            let entered2 = entered2.clone();
             let release2 = release2.clone();
             let compute2_calls = compute2_calls.clone();
             let fresh_sample = fresh_sample.clone();
@@ -1073,7 +1073,7 @@ mod tests {
                             permit1_held.load(Ordering::SeqCst),
                             "replacement compute must enter while the old cancelled compute still holds its permit"
                         );
-                        entered2.wait();
+                        let _ = entered2_tx.send(());
                         let (lock, cv) = &*release2;
                         let guard = lock.lock().unwrap();
                         let (guard, wait_result) = cv
@@ -1090,17 +1090,8 @@ mod tests {
         };
 
         // Wait until caller 2 has definitely entered its own compute (not joined old).
-        let t2_entered = {
-            let entered2 = entered2.clone();
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                entered2.wait();
-                let _ = tx.send(());
-            });
-            rx.recv_timeout(Duration::from_secs(30)).is_ok()
-        };
         assert!(
-            t2_entered,
+            entered2_rx.recv_timeout(Duration::from_secs(30)).is_ok(),
             "fresh caller must start a new compute rather than joining a stopping attempt"
         );
         assert!(
@@ -1171,7 +1162,7 @@ mod tests {
             page_count: 5,
             components: Vec::new(),
         };
-        let entered_sib = Arc::new(Barrier::new(2));
+        let (entered_sib_tx, entered_sib_rx) = mpsc::channel();
         let release_sib = Arc::new((Mutex::new(false), Condvar::new()));
         let stop_leader = Stop::default();
         let saw_stop = Arc::new(AtomicBool::new(false));
@@ -1180,13 +1171,12 @@ mod tests {
             let store = store.clone();
             let key = key_sib.clone();
             let stop_leader = stop_leader.clone();
-            let entered_sib = entered_sib.clone();
             let release_sib = release_sib.clone();
             let saw_stop = saw_stop.clone();
             let fresh_sample = fresh_sample.clone();
             std::thread::spawn(move || {
                 EstimateStore::get_or_compute(&store, key, &stop_leader, Instant::now(), |shared| {
-                    entered_sib.wait();
+                    let _ = entered_sib_tx.send(());
                     let (lock, cv) = &*release_sib;
                     let guard = lock.lock().unwrap();
                     let (guard, wait_result) = cv
@@ -1201,7 +1191,9 @@ mod tests {
                 })
             })
         };
-        entered_sib.wait();
+        entered_sib_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("sibling leader compute did not enter within 30 s");
         let t_follow = {
             let store = store.clone();
             let key = key_sib.clone();

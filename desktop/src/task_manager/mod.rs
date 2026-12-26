@@ -635,7 +635,7 @@ mod tests {
     fn a_stuck_engine_leaves_the_version_unknown_and_the_numbers_alone() {
         use std::ffi::CString;
         use std::os::unix::ffi::OsStrExt as _;
-        use std::os::unix::fs::PermissionsExt as _;
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 
         let dir = tempfile::tempdir().unwrap();
         let entered = dir.path().join("entered");
@@ -702,10 +702,36 @@ mod tests {
             None,
             "held probe must remain unknown before release"
         );
-        // Release the FIFO gate and require the real probe result so a broken script cannot fake None.
-        let _unblock = std::fs::OpenOptions::new().write(true).open(&gate).unwrap();
-        drop(_unblock);
+        // Release the FIFO gate without blocking forever if the child exited after `entered`:
+        // open nonblocking, retry ENXIO ("no reader yet") under the deadline, and fail at once
+        // if the probe has already ended.
         let finish_deadline = Instant::now() + Duration::from_secs(30);
+        let unblock = loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&gate)
+            {
+                Ok(file) => break file,
+                Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
+                    assert!(
+                        sampler
+                            .engine_version
+                            .answer
+                            .as_ref()
+                            .is_none_or(|a| a.get().is_none()),
+                        "gated engine fixture exited before opening the FIFO gate"
+                    );
+                    assert!(
+                        Instant::now() < finish_deadline,
+                        "gated engine fixture never opened the FIFO gate for reading"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("failed to open FIFO gate nonblocking: {error}"),
+            }
+        };
+        drop(unblock);
         loop {
             if let Some(version) = sampler
                 .engine_version
@@ -714,6 +740,14 @@ mod tests {
                 assert_eq!(version, "evb-engine 9.9.9");
                 break;
             }
+            assert!(
+                sampler
+                    .engine_version
+                    .answer
+                    .as_ref()
+                    .is_none_or(|a| a.get().is_none()),
+                "released engine fixture exited without reporting its version"
+            );
             assert!(
                 Instant::now() < finish_deadline,
                 "released engine fixture never reported its version"

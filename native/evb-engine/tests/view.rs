@@ -485,9 +485,36 @@ fn the_prepared_page_key_boundary_and_interned_appearances() {
     assert_eq!(replies[9].payload, replies[1].payload);
 }
 
+/// Output sink that counts flushed replies and arms idle-eviction observation
+/// only once the final expected reply has been flushed on `serve`'s loop thread.
+struct ArmAfterFlushes {
+    flushes: usize,
+    expected: usize,
+    picture_bytes: usize,
+    armed: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl std::io::Write for ArmAfterFlushes {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flushes += 1;
+        if self.flushes == self.expected {
+            assert!(
+                evb_pdf_page_ops::prepared_tile_page_bytes() > self.picture_bytes,
+                "final tile reply must still hold the decoded picture before idle eviction"
+            );
+            self.armed.set(true);
+        }
+        Ok(())
+    }
+}
+
 /// Session input that stays genuinely open and silent after all initial
-/// requests until `serve`'s idle timeout fires its release hook, then verifies
-/// the cached bytes before closing with EOF.
+/// requests until `serve`'s idle timeout fires its post-flush release hook,
+/// then verifies the cached bytes before closing with EOF.
 struct SilentUntilIdleInput<'a> {
     bytes: &'a [u8],
     picture_bytes: usize,
@@ -532,18 +559,30 @@ fn an_oversized_picture_stays_decoded_for_a_run_of_tiles_only() {
     assert!((picture..2 * picture).contains(&bytes()));
     let input = first.join("\n") + "\n";
     let (idle_bytes_tx, idle_bytes_rx) = std::sync::mpsc::channel();
+    let armed = std::rc::Rc::new(std::cell::Cell::new(false));
     evb_engine::view::serve_with_idle_hook(
         std::io::BufReader::new(SilentUntilIdleInput {
             bytes: input.as_bytes(),
             picture_bytes: picture,
             idle_bytes_rx,
         }),
-        std::io::sink(),
+        ArmAfterFlushes {
+            flushes: 0,
+            expected: first.len(),
+            picture_bytes: picture,
+            armed: armed.clone(),
+        },
         || {
-            let _ = idle_bytes_tx.send(bytes());
+            if armed.get() {
+                let _ = idle_bytes_tx.send(bytes());
+            }
         },
     )
     .unwrap();
+    assert!(
+        armed.get(),
+        "all three replies must flush before closing the session"
+    );
     assert!((1..picture).contains(&bytes()), "the page itself stays");
 }
 
