@@ -1,0 +1,40 @@
+desktop/src/store/tests.rs
+  ai_agent 11,3506-3660
+  s_b23b612bb230f1::t_7740b04b96d95e 1300,1308,1316
+desktop/src/store/directory.rs
+  s_b23b612bb230f1::t_7740b04b96d95e 20,23-24,36,252-253,301,1553-1556,1704-1705,1895-1898,2343,2375,2398-2401,2429-2430,2491,2498,2502-2611
+desktop/src/workspace/checkpoint.rs
+  s_b23b612bb230f1::t_7740b04b96d95e 425-426,432-440,451-453
+desktop/src/store/mod.rs
+  s_b23b612bb230f1::t_7740b04b96d95e 150-151,220,234,263,286-289
+desktop/src/store/installed/next_tests.rs
+  s_b23b612bb230f1::t_7740b04b96d95e 146
+desktop/src/application.rs
+  s_b23b612bb230f1::t_7740b04b96d95e 790-793
+desktop/src/store/access/tests.rs
+  s_b23b612bb230f1::t_7740b04b96d95e 31
+desktop/src/store/installed/inspection.rs
+  s_b23b612bb230f1::t_7740b04b96d95e 358-359,363,365
+desktop/src/store/installed/tests.rs
+  s_b23b612bb230f1::t_7740b04b96d95e 94,622,642,755,813,873,958,1068,1116,1185,1353,2139
+desktop/src/pilot_edit.rs
+  s_b23b612bb230f1::t_7740b04b96d95e 321-322,324-325,327
+desktop/src/store/publication.rs
+  s_b23b612bb230f1::t_7740b04b96d95e 547-548,579-585
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "0331ad3d87760f4891d947c52e185f4efeb98fb0",
+  "prompts": {},
+  "sessions": {
+    "s_b23b612bb230f1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "91608946-1568-48ca-9b1a-fcd50d53900e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
