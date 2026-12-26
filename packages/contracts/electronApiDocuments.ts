@@ -361,6 +361,8 @@ export interface IPdfNativeTextBoxMutation {
     text: string;
     rect: [number, number, number, number];
     rotation: 0 | 90 | 180 | 270;
+    /** Intrinsic page frame for an explicit turn of an existing FreeText annotation. */
+    pageRotation?: 0 | 90 | 180 | 270;
     fontSize: number;
     color: [number, number, number];
     author?: string | null;

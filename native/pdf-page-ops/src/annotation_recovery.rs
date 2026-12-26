@@ -279,7 +279,7 @@ pub(crate) fn restore_text_box_recovery(
     document: &mut impl PdfObjectStore,
     original: &TextBoxOriginalAppearance,
     root: ObjectId,
-    page: ObjectId,
+    (page, page_rotation, bounds): (ObjectId, i64, PdfRect),
     current: Option<&Dictionary>,
     editor: &TextBoxMutation,
     modified_at: &str,
@@ -296,9 +296,32 @@ pub(crate) fn restore_text_box_recovery(
         .filter(|value| pdf_string_to_text(value).as_deref() == Some(editor.text.as_str()))
         .cloned()
         .unwrap_or_else(|| text_object(&editor.text));
+    let previous =
+        crate::annotation_parse::read_annotation_rect(document, document.dictionary(root)?)?;
     let dict = document.dictionary_mut(root)?;
     if annotation_subtype(dict) != "freetext" {
         return Err("Original appearance root is not FreeText".into());
+    }
+    // The form, its matrix and its resources are local to the annotation.
+    // Only its placement moves. Use the same validated visible bounds as a
+    // fresh appearance, keeping any private layout rectangle in step.
+    if !near(previous, bounds, 1e-3) {
+        if (previous.width() - bounds.width()).abs() > 0.01
+            || (previous.height() - bounds.height()).abs() > 0.01
+        {
+            return Err("Original FreeText appearance cannot be resized".into());
+        }
+        if crate::text_box_font::editor_geometry(dict).is_some() {
+            crate::text_box_font::write_editor_geometry(
+                dict,
+                editor.rect,
+                i64::from(editor.rotation),
+                page_rotation,
+                bounds,
+            );
+        } else {
+            dict.set("Rect", rect_object(bounds));
+        }
     }
     for key in TEXT_BOX_METADATA_FIELDS {
         dict.remove(key);
