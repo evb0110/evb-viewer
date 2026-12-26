@@ -496,6 +496,7 @@ export default {
         completedTitle: 'Nettoyage des scans terminé',
         completedPartialTitle: 'Pages sélectionnées nettoyées',
         choicesNotStored: {
+            close: 'Si vous fermez « {name} », les réglages de nettoyage non enregistrés seront perdus.',
             title: 'Ces réglages de nettoyage ne sont pas enregistrés',
             fileChanged: 'Le fichier a été modifié après son ouverture. Vos réglages s’appliquent jusqu’à sa fermeture.',
             tooManyPages:
@@ -2561,6 +2562,8 @@ export default {
             'L’application ne peut pas se mettre à jour depuis son emplacement actuel, mais votre version actuelle continue de fonctionner : quittez-la, déplacez-la dans le dossier Applications et ouvrez-la depuis ce dossier.',
         installUpdateFolder:
             'EVB Viewer ne peut pas écrire dans le dossier où il conserve les mises à jour, mais votre version actuelle continue de fonctionner : demandez à un administrateur de vous donner accès à ce dossier, ou téléchargez la nouvelle version et installez-la vous-même.',
+        installSignInWindows:
+            'Windows n’a pas pu identifier ou ouvrir le compte utilisé pour votre session. Déconnectez-vous, puis reconnectez-vous. Si le problème persiste, contactez votre administrateur.',
         installStillRunning:
             'Un autre programme utilisait encore les fichiers de l’application, la mise à jour n’a donc pas été installée, mais votre version actuelle continue de fonctionner : fermez les programmes qui travaillent avec EVB Viewer, comme un assistant IA, puis réessayez.',
         installUnverified:

@@ -102,7 +102,11 @@ impl SharedDocument {
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         let handle = run::start(request, models, supervisor, move |event| {
             let _ = tx.unbounded_send(event);
-        });
+        })
+        .map_err(|error| {
+            crate::app_log::error(&format!("cannot start OCR worker: {error}"));
+            "errors.ocr.start"
+        })?;
         self.ocr.own_languages = true;
         crate::shell::settings::Settings::remember_ocr_languages(&self.ocr.settings.languages, cx);
         let run = Run::new(settings, pages, handle.clone());

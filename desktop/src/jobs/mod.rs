@@ -392,6 +392,7 @@ struct Job {
     estimate: eta::Estimate,
     updates: mpsc::Sender<Update>,
     control: Option<mpsc::Sender<Msg>>,
+    forget_on_end: bool,
 }
 
 #[derive(Default)]
@@ -413,6 +414,8 @@ struct Shared {
     checkpoints: Arc<dyn CheckpointStore>,
     state: Mutex<State>,
     settled: Condvar,
+    #[cfg(test)]
+    report_waiting: (Mutex<usize>, Condvar),
 }
 
 /// The process-wide supervisor. Clones share it.
@@ -436,6 +439,8 @@ impl Supervisor {
                 checkpoints: checkpoints.into(),
                 state: Mutex::new(State::default()),
                 settled: Condvar::new(),
+                #[cfg(test)]
+                report_waiting: (Mutex::new(0), Condvar::new()),
             }),
         }
     }
@@ -494,6 +499,7 @@ impl Supervisor {
             estimate: Default::default(),
             updates,
             control: None,
+            forget_on_end: false,
         };
         state.jobs.insert(id, job);
         state.queue.push_back(id);
@@ -717,6 +723,25 @@ impl Supervisor {
         let id = self
             .submit_named(spec, tx, display_name, short, work)
             .map_err(Some)?;
+        // The callback can unwind. A running attempt retains its place and
+        // sleep request until the engine really exits, even without a waiter.
+        struct Waiter<'a>(&'a Supervisor, &'a Stop, JobId);
+        impl Drop for Waiter<'_> {
+            fn drop(&mut self) {
+                let Self(supervisor, stop, id) = *self;
+                stop.lock().1 = None;
+                let mut state = supervisor.shared.lock();
+                supervisor.shared.stop(&mut state, id, false);
+                if let Some(job) = state.jobs.get_mut(&id) {
+                    if job.phase == Phase::Ended {
+                        state.jobs.remove(&id);
+                    } else {
+                        job.forget_on_end = true;
+                    }
+                }
+            }
+        }
+        let _waiter = Waiter(self, stop, id);
         {
             let mut slot = stop.lock();
             slot.1 = Some((self.clone(), id));
@@ -724,7 +749,7 @@ impl Supervisor {
                 self.cancel(id);
             }
         }
-        let result = loop {
+        loop {
             let Ok(update) = rx.recv() else {
                 break Err(Some(Error::new("protocol", "job ended without a report")));
             };
@@ -738,10 +763,7 @@ impl Supervisor {
                     break Err(None);
                 }
             }
-        };
-        stop.lock().1 = None;
-        self.forget(id);
-        result
+        }
     }
 }
 
@@ -919,7 +941,18 @@ impl Shared {
 
     /// Forwards a running attempt's report; anything else is stale.
     fn report(&self, id: JobId, attempt: AttemptId, report: Report) {
+        #[cfg(test)]
+        {
+            let (waiting, notify) = &self.report_waiting;
+            *waiting.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+            notify.notify_all();
+        }
         let mut state = self.lock();
+        #[cfg(test)]
+        {
+            let (waiting, _) = &self.report_waiting;
+            *waiting.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        }
         match state.jobs.get_mut(&id) {
             Some(job) if job.attempt == attempt && job.phase == Phase::Running => {
                 match &report {
@@ -952,7 +985,15 @@ impl Shared {
             job.engine_pid = None;
             job.progress = None;
             job.control = None;
-            Self::send_to(id, job, report);
+            if job.forget_on_end {
+                // An unwound progress callback can leave before the child exits.
+                if let Some(work) = &job.work {
+                    work.retire();
+                }
+                state.jobs.remove(&id);
+            } else {
+                Self::send_to(id, job, report);
+            }
         } else {
             state.stale += 1;
         }

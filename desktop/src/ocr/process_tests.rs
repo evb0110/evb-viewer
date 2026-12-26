@@ -94,7 +94,8 @@ fn recognize_with(
                 let _ = tx.lock().unwrap().send(finish);
             }
         },
-    );
+    )
+    .unwrap();
     let _ = handle.set(started.clone());
     (rx.recv_timeout(Duration::from_secs(300)).unwrap(), started)
 }
@@ -301,7 +302,8 @@ fn a_kept_stop_adds_the_finished_pages_and_the_rest_follows() {
                 let _ = tx.send(finish);
             }
         },
-    );
+    )
+    .unwrap();
     let Finish::Written(candidate, rest) = rx.recv_timeout(Duration::from_secs(300)).unwrap()
     else {
         panic!("the rest was not read");

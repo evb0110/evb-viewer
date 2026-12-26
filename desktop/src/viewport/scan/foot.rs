@@ -6,14 +6,17 @@ use super::{super::Viewer, text};
 use crate::{
     jobs::eta,
     ocr::session::fill,
-    scan::review::{Ended, RunEnd},
+    scan::{
+        preferences::{DOCUMENT_MAX_PAGES, NotStored},
+        review::{Ended, RunEnd},
+    },
     shell::{
         catalog::Strings,
         settings::Settings,
         status::{Message as _, Voice},
         theme::{KeyboardControl as _, Theme},
     },
-    ui::{self, tokens},
+    ui::{self, TooltipExt as _, tokens},
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, Hsla, Modifiers, MouseButton, Role,
@@ -57,6 +60,7 @@ enum State {
     /// A cleanup was refused or failed: the interface key of why.
     Failed(&'static str),
     Running {
+        serial: u64,
         filled: f32,
         step: &'static str,
         counts: Option<(u32, u32)>,
@@ -111,6 +115,7 @@ impl Viewer {
                 ("scanCleanup.activity.detail.assembling", None)
             };
             return State::Running {
+                serial: run.serial,
                 filled: scan.run_filled(),
                 step,
                 counts,
@@ -125,8 +130,9 @@ impl Viewer {
             .as_ref()
             .filter(|detecting| !detecting.stop.stopped())
             .map(|detecting| (detecting.done, detecting.total));
-        if scan.has_queued_run() {
+        if let Some(run) = &scan.queued_run {
             return State::Running {
+                serial: run.serial,
                 filled: scan.run_filled(),
                 step: "scanCleanup.start.step",
                 counts: checking,
@@ -260,7 +266,8 @@ impl Viewer {
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(cx.listener(move |viewer, event, window, cx| {
                             viewer.scan_foot_pressed(event, window, cx);
-                            viewer.scan_start_run(scope.selected, cx);
+                            let pages = scope.selected.then(|| viewer.scan_selected_pages());
+                            viewer.scan_start_run(pages, cx);
                         }))
                 })
                 .when(!ready, |el| {
@@ -430,6 +437,7 @@ impl Viewer {
                     ),
             ),
             State::Running {
+                serial,
                 step,
                 counts,
                 left,
@@ -496,9 +504,9 @@ impl Viewer {
                                         .on_mouse_down(MouseButton::Left, |_, window, _| {
                                             window.prevent_default()
                                         })
-                                        .on_click(cx.listener(|viewer, event, window, cx| {
+                                        .on_click(cx.listener(move |viewer, event, window, cx| {
                                             viewer.scan_foot_pressed(event, window, cx);
-                                            viewer.scan_stop_run(cx);
+                                            viewer.scan_stop_run(serial, cx);
                                         }))
                                 })
                                 .when(stopping, |el| {
@@ -512,6 +520,33 @@ impl Viewer {
                 )
             }
         };
+
+        let lines = lines.when_some(
+            self.shared()
+                .and_then(|shared| shared.read(cx).scan.not_stored),
+            |lines, reason| {
+                let key = match reason {
+                    NotStored::FileChanged => "scanCleanup.choicesNotStored.fileChanged",
+                    NotStored::TooManyPages => "scanCleanup.choicesNotStored.tooManyPages",
+                    NotStored::Failed => "scanCleanup.choicesNotStored.failed",
+                };
+                let detail = fill(
+                    strings.text(key),
+                    &[("max", DOCUMENT_MAX_PAGES.to_string())],
+                );
+                lines.child(
+                    quiet(
+                        "scan-choices-not-saved",
+                        Voice::Status,
+                        theme.muted,
+                        strings
+                            .text("scanCleanup.choicesNotStored.title")
+                            .to_owned(),
+                    )
+                    .app_tooltip(detail, ""),
+                )
+            },
+        );
 
         let lines = div()
             .grid()
