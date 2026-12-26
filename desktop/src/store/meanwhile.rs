@@ -92,6 +92,11 @@ fn parse(name: &str) -> Option<(u64, Option<u64>)> {
     Some((number.parse().ok()?, revision))
 }
 
+/// A combined record has a revision key above each draft. Older records hold a single draft.
+pub(super) fn is_combined(name: &str) -> bool {
+    matches!(parse(name), Some((_, None)))
+}
+
 /// What the next open makes of a document whose last Save did not end.
 pub struct Adopted {
     /// Names the file as the drafts, if it holds any.
