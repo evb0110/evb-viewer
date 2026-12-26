@@ -5178,7 +5178,7 @@ impl Render for Viewer {
         // GPUI invokes the document's accessibility callback after the
         // canvas has prepainted, so it sees exactly this frame's placements.
         let accessible = Rc::new(Cell::new(
-            None::<(u64, f32, Layer, crate::pilot_edit::NoteEdits)>,
+            None::<(u64, f32, Layer, crate::pilot_edit::NoteEdits, PageLabels)>,
         ));
         let links = Rc::new(Cell::new(Vec::new()));
         let reading = self.document.is_some() && scan.is_none();
@@ -5199,15 +5199,10 @@ impl Render for Viewer {
             .a11y_synthetic_children({
                 let accessible = accessible.clone();
                 let links = links.clone();
-                let note_label = cx
-                    .global::<Settings>()
-                    .active
-                    .strings
-                    .text("annotations.text")
-                    .to_owned();
+                let strings = cx.global::<Settings>().active.strings.clone();
                 move |builder| {
-                    if let Some((id, scale, text, note)) = accessible.take() {
-                        links.set(text.accessible(id, scale, note, &note_label, builder));
+                    if let Some((id, scale, text, note, labels)) = accessible.take() {
+                        links.set(text.accessible(id, scale, note, &strings, &labels, builder));
                     }
                 }
             })
@@ -5288,6 +5283,7 @@ impl Render for Viewer {
                                         scale_factor,
                                         document.text.clone(),
                                         notes,
+                                        document.labels.clone(),
                                     )));
                                 }
                                 let mut notices = if frame.held {

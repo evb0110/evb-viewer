@@ -1247,13 +1247,21 @@ impl gpui::Render for A11yProbeView {
         use gpui::{InteractiveElement, Role, StatefulInteractiveElement, Styled, div};
         let layer = self.layer.clone();
         let actions = self.actions.clone();
+        let strings = crate::shell::catalog::Strings::default();
         div()
             .id("probe-pages")
             .role(Role::Document)
             .aria_label("Pages")
             .size_full()
             .a11y_synthetic_children(move |builder| {
-                let emitted = layer.accessible(1, 1.0, Default::default(), "Text", builder);
+                let emitted = layer.accessible(
+                    1,
+                    1.0,
+                    Default::default(),
+                    &strings,
+                    &Default::default(),
+                    builder,
+                );
                 *actions.borrow_mut() = emitted;
             })
     }
@@ -1498,7 +1506,7 @@ fn tagged_pdf_preserves_nested_tables_lists_and_containers_in_a11y_tree(
         layer::PageData::decode(json!({
             "kind": "annotations",
             "annotations": [
-                {"subtype": "Link", "id": "19R", "rect": [72, 395, 160, 415], "url": "https://example.invalid"}
+                {"subtype": "Link", "id": "19R", "rect": [72, 395, 160, 415], "url": "https://user:secret@example.invalid"}
             ]
         })),
     );
@@ -1630,6 +1638,11 @@ fn tagged_pdf_preserves_nested_tables_lists_and_containers_in_a11y_tree(
     assert_eq!(figure["aria"]["label"].as_str(), Some("Sales chart"));
     let (_, link) = find_role("Link")[0];
     assert_eq!(link["aria"]["label"].as_str(), Some("Visit site"));
+    assert_eq!(
+        link["aria"]["description"],
+        "https://\u{2026}@example.invalid/"
+    );
+    assert!(!json_text.contains("user:secret"));
     assert!(
         link["aria"]["on_action"]
             .as_array()

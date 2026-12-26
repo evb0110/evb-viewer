@@ -13,8 +13,8 @@ mod link;
 mod reading;
 pub(in crate::selection) mod structure;
 
-pub(crate) use link::LinkTarget;
 use link::Target;
+pub(crate) use link::{LinkTarget, address as link_address};
 
 use super::{Inventory, Selection, Stop, copy::CopyRequest, geometry::Run};
 use crate::pilot_edit::{Note, NoteEdits};
@@ -1445,7 +1445,8 @@ impl Layer {
         document: u64,
         scale: f32,
         edits: NoteEdits,
-        note_label: &str,
+        strings: &crate::shell::catalog::Strings,
+        labels: &crate::page_labels::PageLabels,
         builder: &mut A11ySubtreeBuilder,
     ) -> Vec<PageAction> {
         let mut actions = Vec::new();
@@ -1477,6 +1478,13 @@ impl Layer {
                             &mut selection,
                             &mut actions,
                             top,
+                            |key| {
+                                let Target::Ready(target) = &page.links.get(key.index)?.target
+                                else {
+                                    return None;
+                                };
+                                Some(target.label(strings, labels))
+                            },
                         );
                     }
                     // Tags that name no text on this page, as after OCR of a tagged scan, leave
@@ -1538,7 +1546,7 @@ impl Layer {
                     }
                     let id = builder.synthetic_node_id((document, number, "link", index));
                     let mut node = accesskit::Node::new(Role::Link);
-                    node.set_label(target.label());
+                    node.set_label(target.label(strings, labels));
                     node.add_action(accesskit::Action::Click);
                     node.add_action(accesskit::Action::Focus);
                     let [l, bt, r, t] = link.rect;
@@ -1565,7 +1573,7 @@ impl Layer {
                 let id =
                     builder.synthetic_node_id((document, "note", note.page, note.name.clone()));
                 let mut node = accesskit::Node::new(Role::Note);
-                node.set_label(note_label);
+                node.set_label(strings.text("annotations.text"));
                 // AT-SPI exposes a Note as a comment without the Text interface.
                 // Its description is readable independently of the page text.
                 node.set_description(note.text.clone());

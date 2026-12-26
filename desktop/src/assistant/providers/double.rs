@@ -40,9 +40,7 @@ pub fn instance(id: &str, driver: Driver) -> Instance {
 }
 
 pub fn script(path: &std::path::Path, body: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::write(path, body).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::test_exec::write_script_mode(path, body, "0700");
 }
 
 /// A provider installed by npm. Only the login shell knows where Node lives.
