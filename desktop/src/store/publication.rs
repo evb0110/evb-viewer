@@ -482,8 +482,8 @@ fn keep_beside(
             }
         } else if let Some(retained) = retained_sources {
             retained.extend(fsio::create_from(source, &kept)?);
-        } else {
-            fsio::move_to_missing(source, &kept, false)?;
+        } else if let Some(left) = fsio::move_for_keep(source, &kept)? {
+            return Ok(left);
         }
         return Ok(kept);
     }
@@ -512,10 +512,10 @@ fn settle_displaced(
         return Ok(None);
     };
     if !destination_exists {
-        match fsio::move_to_missing(&displaced, destination, false) {
-            Ok(()) => {
+        match fsio::move_for_keep(&displaced, destination) {
+            Ok(left) => {
                 fsio::sync_parent(destination);
-                return Ok(None);
+                return Ok(left);
             }
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
             Err(_) if fsio::is_proved_same_file(destination, &displaced).unwrap_or(false) => {
@@ -801,8 +801,13 @@ pub fn publish(
     {
         // The reader chose a free name: an old version put back there would refuse this Save.
         kept_originals.push(keep_original_beside(&displaced, destination)?);
+    } else {
+        kept_originals.extend(keep_displaced(destination)?);
     }
-    kept_originals.extend(keep_displaced(destination)?);
+    // A retained name is still occupied. Never reuse it as this Save's backup.
+    if kept_originals.contains(&displaced) {
+        return Err(replace::changed().into());
+    }
     fsio::assert_no_symlink(destination)?;
     let existing = witness::path_fact(destination)?;
     if !expected.is_at(destination, original)? {

@@ -773,6 +773,66 @@ fn moving_a_missing_file_reports_it_missing() {
     assert!(!target.exists());
 }
 
+/// With no file ids or change times a link can still refuse a late arrival,
+/// even though the source of a successful link must stay.
+#[test]
+fn weak_identity_moves_never_replace_a_late_arrival_when_links_work() {
+    for restore in [false, true] {
+        for occupied in [false, true] {
+            let fixture = Fixture::new("weak-link");
+            let book = fixture.files.join("Book.pdf");
+            let source = publication::displaced_path(&book);
+            fs::write(&source, ORIGINAL).unwrap();
+            let beside = fixture.files.join("Book (original).pdf");
+            let target = if restore { &book } else { &beside };
+            hooks::no_file_ids();
+            for point in ["change-time", "move-write-through"] {
+                hooks::on(point, || Err(io::ErrorKind::Unsupported.into()));
+            }
+            let arrival = target.clone();
+            hooks::on("move-exclusive-rename", move || {
+                // Only race the operation after the exclusive rename was refused.
+                if occupied {
+                    for point in ["move-hard-link", "move-plain-rename"] {
+                        let arriving = arrival.clone();
+                        hooks::on(point, move || {
+                            if !arriving.exists() {
+                                fs::write(&arriving, EXTERNAL)?;
+                            }
+                            Ok(())
+                        });
+                    }
+                }
+                Err(io::ErrorKind::Unsupported.into())
+            });
+            if restore {
+                let record = manifest::PendingPublish {
+                    destination: resolved(&book),
+                    ..Default::default()
+                };
+                let settled = publication::settle(&record, None).unwrap();
+                assert!(settled.kept_originals.contains(&source));
+                if occupied {
+                    assert_eq!(fs::read(&beside).unwrap(), ORIGINAL);
+                }
+            } else {
+                let result = publication::keep_original_beside(&source, &book);
+                if occupied {
+                    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+                } else {
+                    assert_eq!(result.unwrap(), source);
+                }
+            }
+            hooks::clear();
+            assert_eq!(
+                fs::read(target).unwrap(),
+                if occupied { EXTERNAL } else { ORIGINAL }
+            );
+            assert_eq!(fs::read(source).unwrap(), ORIGINAL);
+        }
+    }
+}
+
 #[test]
 fn moving_to_a_missing_name_without_hard_links_never_replaces() {
     use super::fsio::move_to_missing;

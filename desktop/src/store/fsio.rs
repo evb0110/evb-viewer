@@ -395,15 +395,51 @@ pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
     }
 }
 
-/// `moveFileToMissingPath`: a hard link that refuses an existing entry, then the source's unlink, whose
-/// failure `keep_source_on_error` tolerates. Volumes refuse a hard link or an exclusive rename with many
-/// different errors, so any failure but an existing entry goes on to the next way. The last one, a plain
-/// rename, checks the target immediately before: it is what moved a replaced file aside, so a Save that got
-/// that far can finish or be undone.
+/// Move into a vacant name. When the source must go but its identity cannot
+/// be proved, try exclusive rename before hard linking. Only a volume that
+/// refuses both can need the last, checked plain rename. A successful link
+/// never falls through to a rename, even if removal of the source fails.
+///
+/// Calls with `keep_source_on_error` accept a link whose source remains.
 ///
 /// Windows starts with a rename it is asked to write through: after a link or a plain rename, a loss of power
 /// could take the new name back although the old version is already removed.
 pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool) -> io::Result<()> {
+    match move_entry(source, target, !keep_source_on_error)? {
+        Some(error) if !keep_source_on_error => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// A kept version is in place even if its old name cannot be removed.
+pub fn move_for_keep(source: &Path, target: &Path) -> io::Result<Option<PathBuf>> {
+    Ok(move_entry(source, target, true)?.map(|_| source.to_owned()))
+}
+
+// FAT and network filesystems can refuse links even within one folder.
+// A transient I/O error is no reason to drop the no-replace guarantee.
+fn links_unsupported(error: &io::Error) -> bool {
+    if matches!(
+        error.kind(),
+        io::ErrorKind::Unsupported | io::ErrorKind::CrossesDevices
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        matches!(
+            error.raw_os_error(),
+            Some(libc::EPERM | libc::ENOSYS | libc::ENOTSUP)
+        )
+    }
+    #[cfg(windows)]
+    {
+        matches!(error.raw_os_error(), Some(1 | 17 | 50 | 120))
+    }
+}
+
+/// An unlink error after a successful link is separate from a failed installation.
+fn move_entry(source: &Path, target: &Path, prefer_move: bool) -> io::Result<Option<io::Error>> {
     #[cfg(test)]
     super::drill::testing::takes_name(target)?;
     // The inner result is final: a share can answer with an error after it moved the file.
@@ -421,30 +457,37 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
             _ => Ok(Err(error)),
         }
     }) {
-        return settled;
+        return settled.map(|()| None);
     }
-    // A strict move must retire the source. Without an id or a change
-    // time the link could never pass the unlink proof, so use the rename path.
-    let linked = super::drill::point("move-hard-link").and_then(|()| {
-        if !keep_source_on_error
-            && let Ok(Some(approval)) = super::witness::approval(source)
-            && super::witness::file_id(&approval).is_none()
-            && !super::witness::proves_unchanged(&approval, &approval)
-        {
-            return Err(io::ErrorKind::Unsupported.into());
+    // Without an id or change time a link cannot prove its source safe to
+    // unlink. Prefer an exclusive rename, but never skip exclusive creation.
+    let rename_first = prefer_move
+        && matches!(super::witness::approval(source), Ok(Some(fact))
+            if super::witness::file_id(&fact).is_none()
+                && !super::witness::proves_unchanged(&fact, &fact));
+    let exclusive = || {
+        super::drill::point("move-exclusive-rename")
+            .and_then(|()| rename_to_missing(source, target))
+    };
+    if rename_first {
+        match retry_windows(exclusive) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {}
+            result => return result.map(|()| None),
         }
-        retry_windows(|| fs::hard_link(source, target))
-    });
+    }
+    let linked = super::drill::point("move-hard-link")
+        .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
     match linked {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
+        Err(error) if rename_first && !links_unsupported(&error) => return Err(error),
         Err(_) => {
             return retry_windows(|| {
-                let exclusive = super::drill::point("move-exclusive-rename")
-                    .and_then(|()| rename_to_missing(source, target));
-                match exclusive {
-                    Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {}
-                    result => return result,
+                if !rename_first {
+                    match exclusive() {
+                        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {}
+                        result => return result,
+                    }
                 }
                 match fs::symlink_metadata(target) {
                     Ok(_) => Err(io::Error::new(
@@ -457,13 +500,13 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
                     }
                     Err(error) => Err(error),
                 }
-            });
+            })
+            .map(|()| None);
         }
     }
-    match unlink_link_source(source, target, "move-linked") {
-        Err(error) if !is_missing(&error) && !keep_source_on_error => Err(error),
-        _ => Ok(()),
-    }
+    Ok(unlink_link_source(source, target, "move-linked")
+        .err()
+        .filter(|error| !is_missing(error)))
 }
 
 /// Moves `source` to `target` in one step of the volume that never replaces a file. Unlike
