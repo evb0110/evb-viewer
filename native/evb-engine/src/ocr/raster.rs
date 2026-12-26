@@ -245,8 +245,7 @@ impl OcrRaster {
         if self.width == 0
             || self.height == 0
             || !angle_degrees.is_finite()
-            || angle_degrees.abs() < 0.05
-            || angle_degrees.abs() > 20.0
+            || !(0.05..=20.0).contains(&angle_degrees.abs())
         {
             return None;
         }

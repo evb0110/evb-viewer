@@ -415,7 +415,7 @@ pub fn tilted_baseline_degrees(pages: &[Page]) -> Option<f64> {
     } else {
         0.5 * (angles[mid - 1] + angles[mid])
     };
-    if med.abs() < MIN_TILT_DEGREES || med.abs() > 20.0 {
+    if !(MIN_TILT_DEGREES..=20.0).contains(&med.abs()) {
         return None;
     }
     let consistent = angles.iter().filter(|&&a| (a - med).abs() <= 2.0).count();
@@ -747,7 +747,7 @@ mod tests {
                 .expect("bounded 600 DPI deskew");
         assert!(dw <= 32_767. && dh <= 32_767.);
         assert!(dw * dh <= 45_000_000.);
-        assert!(scale < 1.0 && scale > 0.9);
+        assert!((0.9..1.0).contains(&scale));
         // Center of destination must map to exact center of source.
         let [a, b, c, d, e, f] = inv;
         let sx = a * (dw * 0.5) + c * (dh * 0.5) + e;

@@ -1228,6 +1228,82 @@ fn only_a_sure_reading_of_lone_characters_counts() {
     ])));
 }
 
+fn recognize_column_crop(
+    raster: &OcrRaster,
+    crop_box: [f64; 4],
+    plan: &recognition::Plan,
+    dpi: f64,
+    config: &PageRecognizeConfig,
+    models: &ModelStore,
+    page_threads: usize,
+) -> Result<Option<Vec<Page>>, String> {
+    let Some(cropped) = raster.crop(crop_box) else {
+        return Ok(None);
+    };
+    let mut pages = recognize_raster(&cropped.raster, plan, dpi, config, models, page_threads)?;
+    layout::offset(&mut pages, cropped.left, cropped.top);
+    Ok(Some(pages))
+}
+
+/// Reads part of a page with every pass of its plan.
+fn recognize_raster(
+    raster: &OcrRaster,
+    plan: &recognition::Plan,
+    dpi: f64,
+    config: &PageRecognizeConfig,
+    models: &ModelStore,
+    page_threads: usize,
+) -> Result<Vec<Page>, String> {
+    let mut crop_pass_pages: Vec<Vec<Page>> = Vec::with_capacity(plan.passes.len());
+    for pass in &plan.passes {
+        let rec = models.recognizer_for(
+            &pass.languages,
+            &pass.models,
+            dpi,
+            &config.policy_options,
+            config.quality,
+            false,
+        )?;
+        let result =
+            rec.recognize_page_borrowed_with_threads(raster.as_ocr_image(), page_threads)?;
+        crop_pass_pages.push(vec![result.page]);
+    }
+    if crop_pass_pages.len() == 1 {
+        Ok(crop_pass_pages.remove(0))
+    } else {
+        let readings: Vec<Reading> = plan
+            .passes
+            .iter()
+            .zip(crop_pass_pages)
+            .map(|(pass, pages)| Reading {
+                script: pass.script,
+                languages: pass.languages.clone(),
+                pages,
+                lexicon: models.pass_lexicon(&pass.models),
+            })
+            .collect();
+        Ok(fusion::fuse(&readings))
+    }
+}
+
+fn extract_checkpoint_words(pages: &[Page], edits: &Edits) -> Vec<OcrCheckpointWord> {
+    let mut out = Vec::new();
+    for (ordinal, word) in pages.iter().flat_map(Page::words).enumerate() {
+        let raw = edits.get(&ordinal).unwrap_or(&word.text);
+        let mut text = layer::normalize_micro(raw, word.lang.as_deref());
+        text.retain(|c| !c.is_control());
+        let trimmed = text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+        if !trimmed.is_empty() {
+            out.push(OcrCheckpointWord {
+                text: trimmed.to_owned(),
+                bbox: word.bbox,
+                confidence: word.confidence,
+            });
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod geometry_tests {
     use super::*;
@@ -1435,80 +1511,4 @@ mod geometry_tests {
         let rem = remaining_inherited_skew(Some(9.0), 5.0).unwrap();
         assert!((rem - 4.0).abs() < 1e-9);
     }
-}
-
-fn recognize_column_crop(
-    raster: &OcrRaster,
-    crop_box: [f64; 4],
-    plan: &recognition::Plan,
-    dpi: f64,
-    config: &PageRecognizeConfig,
-    models: &ModelStore,
-    page_threads: usize,
-) -> Result<Option<Vec<Page>>, String> {
-    let Some(cropped) = raster.crop(crop_box) else {
-        return Ok(None);
-    };
-    let mut pages = recognize_raster(&cropped.raster, plan, dpi, config, models, page_threads)?;
-    layout::offset(&mut pages, cropped.left, cropped.top);
-    Ok(Some(pages))
-}
-
-/// Reads part of a page with every pass of its plan.
-fn recognize_raster(
-    raster: &OcrRaster,
-    plan: &recognition::Plan,
-    dpi: f64,
-    config: &PageRecognizeConfig,
-    models: &ModelStore,
-    page_threads: usize,
-) -> Result<Vec<Page>, String> {
-    let mut crop_pass_pages: Vec<Vec<Page>> = Vec::with_capacity(plan.passes.len());
-    for pass in &plan.passes {
-        let rec = models.recognizer_for(
-            &pass.languages,
-            &pass.models,
-            dpi,
-            &config.policy_options,
-            config.quality,
-            false,
-        )?;
-        let result =
-            rec.recognize_page_borrowed_with_threads(raster.as_ocr_image(), page_threads)?;
-        crop_pass_pages.push(vec![result.page]);
-    }
-    if crop_pass_pages.len() == 1 {
-        Ok(crop_pass_pages.remove(0))
-    } else {
-        let readings: Vec<Reading> = plan
-            .passes
-            .iter()
-            .zip(crop_pass_pages)
-            .map(|(pass, pages)| Reading {
-                script: pass.script,
-                languages: pass.languages.clone(),
-                pages,
-                lexicon: models.pass_lexicon(&pass.models),
-            })
-            .collect();
-        Ok(fusion::fuse(&readings))
-    }
-}
-
-fn extract_checkpoint_words(pages: &[Page], edits: &Edits) -> Vec<OcrCheckpointWord> {
-    let mut out = Vec::new();
-    for (ordinal, word) in pages.iter().flat_map(Page::words).enumerate() {
-        let raw = edits.get(&ordinal).unwrap_or(&word.text);
-        let mut text = layer::normalize_micro(raw, word.lang.as_deref());
-        text.retain(|c| !c.is_control());
-        let trimmed = text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
-        if !trimmed.is_empty() {
-            out.push(OcrCheckpointWord {
-                text: trimmed.to_owned(),
-                bbox: word.bbox,
-                confidence: word.confidence,
-            });
-        }
-    }
-    out
 }

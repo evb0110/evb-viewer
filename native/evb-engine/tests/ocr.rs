@@ -1606,13 +1606,13 @@ fn ocr_turn_tilt_and_upsample_align_checkpoint_and_pdf_boxes() {
         "written boxes stay over printed ink",
     ];
     // Turn 90 deg clockwise + tilt 7 deg clockwise (97 deg total clockwise = -97 deg PDF y-up)
-    // using 11pt text rendered at 100 DPI (850x1100 px, word height ~12-15 px <= 18 px)
-    // so `upsample_dpi` lifts the page to ~200 DPI (~1700x2200 px).
+    // using 12pt text rendered at 96 DPI (816x1056 px, can_upsample(96) == true, word height
+    // ~12-15 px <= 18 px) so `upsample_dpi` lifts the page to ~200 DPI (~1700x2200 px).
     let angle_pdf = -97.0_f64;
     let (s, c) = angle_pdf.to_radians().sin_cos();
     let (origin_x, origin_y) = (500.0_f64, 680.0_f64);
     let mut content = format!(
-        "BT /F2 11 Tf {c:.6} {s:.6} {:.6} {c:.6} {origin_x:.2} {origin_y:.2} Tm ",
+        "BT /F2 12 Tf {c:.6} {s:.6} {:.6} {c:.6} {origin_x:.2} {origin_y:.2} Tm ",
         -s
     );
     for (idx, line) in lines.iter().enumerate() {
@@ -1625,7 +1625,7 @@ fn ocr_turn_tilt_and_upsample_align_checkpoint_and_pdf_boxes() {
     let pdf = ascii_without_unicode(content.as_bytes());
     let host = MemoryHost::new(vec![pdf, eng], 1);
     let mut options = incomplete_text_options(OcrSupersessionPolicy::ReplaceAll, false);
-    options.render_dpi = Some(100);
+    options.render_dpi = Some(96);
     let report = run(&host, &options).unwrap();
     assert_eq!(report.outcome, OcrOutcome::Written, "{report:?}");
 
@@ -1636,7 +1636,7 @@ fn ocr_turn_tilt_and_upsample_align_checkpoint_and_pdf_boxes() {
     let words = pages[&1].text.split_whitespace().collect::<Vec<_>>();
     assert_eq!(words.join(" "), lines.join(" "));
 
-    // 1. Verify checkpoint recorded upsampled rendered size (> 1400x1800 px vs 850x1100 at 100 DPI),
+    // 1. Verify checkpoint recorded upsampled rendered size (> 1400x1800 px vs 816x1056 at 96 DPI),
     //    ~97 deg composed inverse, and accurately mapped word coordinates in PDF space.
     let ckpt: OcrCheckpoint =
         serde_json::from_slice(&host.scratch_bytes("page-1.json").unwrap()).unwrap();
@@ -1649,7 +1649,7 @@ fn ocr_turn_tilt_and_upsample_align_checkpoint_and_pdf_boxes() {
         .expect("upsampled turn+tilt must set renderedHeightPx");
     assert!(
         rendered_w > 1400.0 && rendered_h > 1800.0,
-        "expected upsample from 100 DPI (~850x1100) to ~200 DPI, got {rendered_w}x{rendered_h}"
+        "expected upsample from 96 DPI (~816x1056) to ~200 DPI, got {rendered_w}x{rendered_h}"
     );
     let inv = layer
         .preprocess_inverse
@@ -1704,7 +1704,7 @@ fn ocr_turn_tilt_and_upsample_align_checkpoint_and_pdf_boxes() {
         let perp = (-s * dx + c * dy).abs();
         let along = c * dx + s * dy;
         assert!(
-            perp <= 12.0 && along >= -15.0 && along <= 260.0,
+            perp <= 12.0 && (-15.0..=260.0).contains(&along),
             "written PDF word '{word}' at ({:.1}, {:.1}) off line 0 (perp={perp:.1}, along={along:.1})",
             tr[4],
             tr[5]

@@ -32,10 +32,8 @@ fn analysis_dimensions(width: usize, height: usize, dpi: f64) -> (usize, usize) 
     }
     let scale =
         (width as f64 / max_width.max(1) as f64).max(height as f64 / max_height.max(1) as f64);
-    let out_w = ((width as f64 / scale).round() as usize).max(1).min(width);
-    let out_h = ((height as f64 / scale).round() as usize)
-        .max(1)
-        .min(height);
+    let out_w = ((width as f64 / scale).round() as usize).clamp(1, width.max(1));
+    let out_h = ((height as f64 / scale).round() as usize).clamp(1, height.max(1));
     (out_w, out_h)
 }
 
@@ -56,8 +54,7 @@ fn build_analysis_from_gray_slice(
         .map(|ox| {
             let x0 = ((ox as u64 * width as u64) / out_w as u64) as usize;
             let x1 = (((ox as u64 + 1) * width as u64) / out_w as u64)
-                .max(x0 as u64 + 1)
-                .min(width as u64) as usize;
+                .clamp(x0 as u64 + 1, width as u64) as usize;
             (x0, x1)
         })
         .collect();
@@ -68,8 +65,7 @@ fn build_analysis_from_gray_slice(
         .for_each(|(oy, out_row)| {
             let y0 = ((oy as u64 * height as u64) / out_h as u64) as usize;
             let y1 = (((oy as u64 + 1) * height as u64) / out_h as u64)
-                .max(y0 as u64 + 1)
-                .min(height as u64) as usize;
+                .clamp(y0 as u64 + 1, height as u64) as usize;
             let rows = (y1 - y0) as u64;
             for (ox, target) in out_row.iter_mut().enumerate() {
                 let (x0, x1) = x_ranges[ox];
@@ -122,8 +118,7 @@ fn build_analysis_from_rgb_slice(
         .map(|ox| {
             let x0 = ((ox as u64 * width as u64) / out_w as u64) as usize;
             let x1 = (((ox as u64 + 1) * width as u64) / out_w as u64)
-                .max(x0 as u64 + 1)
-                .min(width as u64) as usize;
+                .clamp(x0 as u64 + 1, width as u64) as usize;
             (x0, x1)
         })
         .collect();
@@ -134,8 +129,7 @@ fn build_analysis_from_rgb_slice(
         .for_each(|(oy, out_row)| {
             let y0 = ((oy as u64 * height as u64) / out_h as u64) as usize;
             let y1 = (((oy as u64 + 1) * height as u64) / out_h as u64)
-                .max(y0 as u64 + 1)
-                .min(height as u64) as usize;
+                .clamp(y0 as u64 + 1, height as u64) as usize;
             let rows = (y1 - y0) as u64;
             for (ox, target) in out_row.iter_mut().enumerate() {
                 let (x0, x1) = x_ranges[ox];
