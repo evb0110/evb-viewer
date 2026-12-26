@@ -9,8 +9,6 @@ pub(crate) use evb_pdf_reader::outline::{
     collect_catalog_page_indices, names, normalize_bookmark_entries,
 };
 use lopdf::dictionary;
-use std::cmp::Reverse;
-use std::collections::VecDeque;
 
 fn validate_bookmark_source_references(
     document: &impl PdfObjectSource,
@@ -211,8 +209,6 @@ const MANAGED_OUTLINE_ITEM_KEYS: &[&[u8]] = &[
 const MANAGED_OUTLINES_ROOT_KEYS: &[&[u8]] = &[b"Type", b"First", b"Last", b"Count"];
 
 type OutlineFileSpec = (Option<Vec<u8>>, Option<Vec<u8>>);
-type OutlineStyle = (bool, bool, Option<String>);
-
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum OutlineDestPage {
     Ref(ObjectId),
@@ -238,26 +234,11 @@ enum OutlineTargetKey {
     },
 }
 
-impl OutlineTargetKey {
-    fn page_id(&self) -> Option<ObjectId> {
-        match self {
-            Self::DestArray {
-                page: OutlineDestPage::Ref(id),
-                ..
-            } => Some(*id),
-            _ => None,
-        }
-    }
-}
-
 struct ExistingOutlineNode {
-    title: String,
     target_key: Option<OutlineTargetKey>,
-    style: OutlineStyle,
     closed: bool,
     preserved_fields: Vec<(Vec<u8>, Object)>,
     children: Vec<usize>,
-    child_sig: u64,
 }
 
 #[derive(Default)]
@@ -265,19 +246,6 @@ struct ExistingOutline {
     root_fields: Vec<(Vec<u8>, Object)>,
     roots: Vec<usize>,
     nodes: Vec<ExistingOutlineNode>,
-}
-
-struct IncomingOutlineNode {
-    title: String,
-    target_key: Option<OutlineTargetKey>,
-    style: OutlineStyle,
-    children: Vec<usize>,
-    child_sig: u64,
-}
-
-struct IncomingOutline {
-    roots: Vec<usize>,
-    nodes: Vec<IncomingOutlineNode>,
 }
 
 struct MatchedOutlineNode {
@@ -290,26 +258,6 @@ struct MatchedOutlineNode {
 struct PreservedOutline {
     root_fields: Vec<(Vec<u8>, Object)>,
     items: Vec<MatchedOutlineNode>,
-}
-
-fn outline_color_to_hex(value: &Object) -> Option<String> {
-    let values = value.as_array().ok()?;
-    if values.len() != 3 {
-        return None;
-    }
-    let channels = values
-        .iter()
-        .map(|value| value.as_float().ok())
-        .collect::<Option<Vec<_>>>()?;
-    if channels.iter().any(|channel| !channel.is_finite()) {
-        return None;
-    }
-    Some(format!(
-        "#{:02x}{:02x}{:02x}",
-        (channels[0].clamp(0.0, 1.0) * 255.0).round() as u8,
-        (channels[1].clamp(0.0, 1.0) * 255.0).round() as u8,
-        (channels[2].clamp(0.0, 1.0) * 255.0).round() as u8,
-    ))
 }
 
 fn canonical_coord(document: &impl PdfObjectSource, object: &Object) -> Option<Option<i64>> {
@@ -454,29 +402,9 @@ fn outline_target_key(
     })
 }
 
-fn fnv1a_child_signature<'a>(titles: impl Iterator<Item = &'a str>) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    let mut count = 0_u64;
-    for title in titles {
-        count += 1;
-        for byte in title.as_bytes() {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x0100_0000_01b3);
-        }
-        hash ^= 0xff;
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash ^ count.wrapping_mul(0x9e37_79b9_7f4a_7c15)
-}
-
-fn untitled_fallback(untitled_label: &str) -> &str {
-    let trimmed = untitled_label.trim();
-    if trimmed.is_empty() {
-        "Untitled"
-    } else {
-        trimmed
-    }
-}
+/// Only intermediate batches point back to the input tree. The last append
+/// restores the source root's own extension fields before publication.
+pub(crate) const OUTLINE_SOURCE: &[u8] = b"EVBOutlineSource";
 
 fn collect_unmanaged_fields(dict: &Dictionary, managed: &[&[u8]]) -> Vec<(Vec<u8>, Object)> {
     dict.iter()
@@ -485,16 +413,10 @@ fn collect_unmanaged_fields(dict: &Dictionary, managed: &[&[u8]]) -> Vec<(Vec<u8
         .collect()
 }
 
-fn read_existing_outline(document: &impl PdfObjectSource, untitled_label: &str) -> ExistingOutline {
-    let Ok(catalog_id) = document.root_id() else {
-        return ExistingOutline::default();
-    };
-    let Ok(catalog) = document.dictionary(catalog_id) else {
-        return ExistingOutline::default();
-    };
-    let Ok(outlines_object) = catalog.get(b"Outlines") else {
-        return ExistingOutline::default();
-    };
+fn read_existing_outline(
+    document: &impl PdfObjectSource,
+    outlines_object: &Object,
+) -> ExistingOutline {
     let Some(outlines) = resolve_outline_dict(document, outlines_object) else {
         return ExistingOutline::default();
     };
@@ -503,13 +425,11 @@ fn read_existing_outline(document: &impl PdfObjectSource, untitled_label: &str) 
         roots: Vec::new(),
         nodes: Vec::new(),
     };
-    let fallback = untitled_fallback(untitled_label);
     let mut state = CatalogWalkState::new();
     existing.roots = read_existing_outline_level(
         document,
         outlines.get(b"First").ok(),
         0,
-        fallback,
         &mut state,
         &mut existing.nodes,
     );
@@ -520,7 +440,6 @@ fn read_existing_outline_level(
     document: &impl PdfObjectSource,
     first: Option<&Object>,
     depth: usize,
-    untitled_label: &str,
     state: &mut CatalogWalkState,
     nodes: &mut Vec<ExistingOutlineNode>,
 ) -> Vec<usize> {
@@ -536,34 +455,7 @@ fn read_existing_outline_level(
         let Some(dict) = resolve_outline_dict(document, &current_object) else {
             break;
         };
-        let raw_title = dict
-            .get(b"Title")
-            .ok()
-            .and_then(|value| document.resolved(value).ok())
-            .and_then(pdf_string_to_text);
-        let title = match raw_title {
-            Some(text) => {
-                let trimmed = text.trim();
-                if trimmed.is_empty() {
-                    untitled_label.to_string()
-                } else {
-                    trimmed.to_string()
-                }
-            }
-            None => untitled_label.to_string(),
-        };
         let target_key = outline_target_key(document, dict);
-        let flags = dict
-            .get(b"F")
-            .ok()
-            .and_then(|value| document.resolved(value).ok())
-            .and_then(|value| value.as_i64().ok())
-            .unwrap_or_default();
-        let color = dict
-            .get(b"C")
-            .ok()
-            .and_then(|value| document.resolved(value).ok())
-            .and_then(outline_color_to_hex);
         let closed = dict
             .get(b"Count")
             .ok()
@@ -576,587 +468,62 @@ fn read_existing_outline_level(
 
         let node_id = nodes.len();
         nodes.push(ExistingOutlineNode {
-            title,
             target_key,
-            style: (flags & 2 != 0, flags & 1 != 0, color),
             closed,
             preserved_fields,
             children: Vec::new(),
-            child_sig: 0,
         });
-        let children = read_existing_outline_level(
-            document,
-            first_child.as_ref(),
-            depth + 1,
-            untitled_label,
-            state,
-            nodes,
-        );
-        let child_sig = fnv1a_child_signature(children.iter().map(|&id| nodes[id].title.as_str()));
+        let children =
+            read_existing_outline_level(document, first_child.as_ref(), depth + 1, state, nodes);
         nodes[node_id].children = children;
-        nodes[node_id].child_sig = child_sig;
         ids.push(node_id);
         current = next;
     }
     ids
 }
 
-fn build_incoming_outline(
-    source: &impl PdfObjectSource,
-    page_resolver: &PageLookup<'_>,
+/// Desktop edits carry the position in the working PDF, even after a move.
+/// Older callers provide no identities. Only reuse a compatible destination
+/// at the same path, never search siblings by title.
+fn preserve_level(
+    document: &impl PdfObjectSource,
+    resolver: &PageLookup<'_>,
     items: &[BookmarkEntry],
-) -> Result<IncomingOutline> {
-    let mut nodes = Vec::new();
-    let roots = build_incoming_level(source, page_resolver, items, &mut nodes)?;
-    Ok(IncomingOutline { roots, nodes })
-}
-
-fn build_incoming_level(
-    source: &impl PdfObjectSource,
-    page_resolver: &PageLookup<'_>,
-    items: &[BookmarkEntry],
-    nodes: &mut Vec<IncomingOutlineNode>,
-) -> Result<Vec<usize>> {
-    let mut ids = Vec::with_capacity(items.len());
-    for item in items {
-        let mut probe = Dictionary::new();
-        set_bookmark_destination(source, page_resolver, &mut probe, item)?;
-        let target_key = outline_target_key(source, &probe);
-        let node_id = nodes.len();
-        nodes.push(IncomingOutlineNode {
-            title: item.title.clone(),
-            target_key,
-            style: (item.bold, item.italic, item.color.clone()),
-            children: Vec::new(),
-            child_sig: 0,
-        });
-        let children = build_incoming_level(source, page_resolver, &item.items, nodes)?;
-        let child_sig = fnv1a_child_signature(children.iter().map(|&id| nodes[id].title.as_str()));
-        nodes[node_id].children = children;
-        nodes[node_id].child_sig = child_sig;
-        ids.push(node_id);
-    }
-    Ok(ids)
-}
-
-fn child_overlap_score(
-    incoming: &IncomingOutline,
     existing: &ExistingOutline,
-    inc_id: usize,
-    ext_id: usize,
-) -> (usize, usize) {
-    let inc_children = &incoming.nodes[inc_id].children;
-    let ext_children = &existing.nodes[ext_id].children;
-    if inc_children.is_empty() || ext_children.is_empty() {
-        return (0, 0);
-    }
-    let mut exact_counts: HashMap<(&str, Option<&OutlineTargetKey>), usize> =
-        HashMap::with_capacity(ext_children.len());
-    let mut title_counts: HashMap<&str, usize> = HashMap::with_capacity(ext_children.len());
-    for &child_id in ext_children {
-        let child = &existing.nodes[child_id];
-        *exact_counts
-            .entry((child.title.as_str(), child.target_key.as_ref()))
-            .or_insert(0) += 1;
-        *title_counts.entry(child.title.as_str()).or_insert(0) += 1;
-    }
-    let mut exact = 0_usize;
-    let mut titles = 0_usize;
-    for &child_id in inc_children {
-        let child = &incoming.nodes[child_id];
-        if let Some(remaining) =
-            exact_counts.get_mut(&(child.title.as_str(), child.target_key.as_ref()))
-        {
-            if *remaining > 0 {
-                *remaining -= 1;
-                exact += 1;
-            }
-        }
-        if let Some(remaining) = title_counts.get_mut(child.title.as_str()) {
-            if *remaining > 0 {
-                *remaining -= 1;
-                titles += 1;
-            }
-        }
-    }
-    (exact, titles)
-}
-
-fn match_outline_trees(incoming: &IncomingOutline, existing: &ExistingOutline) -> PreservedOutline {
-    let mut matched = vec![None; incoming.nodes.len()];
-    let mut claimed = vec![false; existing.nodes.len()];
-    match_level(
-        incoming,
-        existing,
-        &incoming.roots,
-        &existing.roots,
-        &mut matched,
-        &mut claimed,
-    );
-    match_reparented(
-        incoming,
-        existing,
-        &incoming.roots,
-        &mut matched,
-        &mut claimed,
-    );
-    PreservedOutline {
-        root_fields: existing.root_fields.clone(),
-        items: materialize_matched_level(incoming, existing, &incoming.roots, &matched),
-    }
-}
-
-fn match_level(
-    incoming: &IncomingOutline,
-    existing: &ExistingOutline,
-    inc_ids: &[usize],
-    ext_ids: &[usize],
-    matched: &mut [Option<usize>],
-    claimed: &mut [bool],
-) {
-    if inc_ids.is_empty() || ext_ids.is_empty() {
-        return;
-    }
-
-    // Pass 1a: untouched siblings matching (title, target_key, style, child_sig).
-    {
-        let mut buckets: HashMap<_, VecDeque<usize>> = HashMap::new();
-        for &ext_id in ext_ids {
-            if claimed[ext_id] {
-                continue;
-            }
-            let node = &existing.nodes[ext_id];
-            buckets
-                .entry((
-                    node.title.as_str(),
-                    node.target_key.as_ref(),
-                    &node.style,
-                    node.child_sig,
-                ))
-                .or_default()
-                .push_back(ext_id);
-        }
-        for &inc_id in inc_ids {
-            if matched[inc_id].is_some() {
-                continue;
-            }
-            let node = &incoming.nodes[inc_id];
-            if let Some(queue) = buckets.get_mut(&(
-                node.title.as_str(),
-                node.target_key.as_ref(),
-                &node.style,
-                node.child_sig,
-            )) {
-                while let Some(ext_id) = queue.pop_front() {
-                    if !claimed[ext_id] {
-                        matched[inc_id] = Some(ext_id);
-                        claimed[ext_id] = true;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    // Pass 1b: untouched siblings matching (title, target_key, style).
-    {
-        let mut buckets: HashMap<_, VecDeque<usize>> = HashMap::new();
-        for &ext_id in ext_ids {
-            if claimed[ext_id] {
-                continue;
-            }
-            let node = &existing.nodes[ext_id];
-            buckets
-                .entry((node.title.as_str(), node.target_key.as_ref(), &node.style))
-                .or_default()
-                .push_back(ext_id);
-        }
-        for &inc_id in inc_ids {
-            if matched[inc_id].is_some() {
-                continue;
-            }
-            let node = &incoming.nodes[inc_id];
-            if let Some(queue) =
-                buckets.get_mut(&(node.title.as_str(), node.target_key.as_ref(), &node.style))
-            {
-                while let Some(ext_id) = queue.pop_front() {
-                    if !claimed[ext_id] {
-                        matched[inc_id] = Some(ext_id);
-                        claimed[ext_id] = true;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    // Pass 1c: restyled siblings matching (title, target_key).
-    {
-        let mut buckets: HashMap<_, VecDeque<usize>> = HashMap::new();
-        for &ext_id in ext_ids {
-            if claimed[ext_id] {
-                continue;
-            }
-            let node = &existing.nodes[ext_id];
-            buckets
-                .entry((node.title.as_str(), node.target_key.as_ref()))
-                .or_default()
-                .push_back(ext_id);
-        }
-        for &inc_id in inc_ids {
-            if matched[inc_id].is_some() {
-                continue;
-            }
-            let node = &incoming.nodes[inc_id];
-            if let Some(queue) = buckets.get_mut(&(node.title.as_str(), node.target_key.as_ref())) {
-                while let Some(ext_id) = queue.pop_front() {
-                    if !claimed[ext_id] {
-                        matched[inc_id] = Some(ext_id);
-                        claimed[ext_id] = true;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    // Pass 2a: renamed siblings with the same non-empty destination or action.
-    {
-        let mut by_target: HashMap<&OutlineTargetKey, Vec<(usize, usize)>> = HashMap::new();
-        for (ext_pos, &ext_id) in ext_ids.iter().enumerate() {
-            if claimed[ext_id] {
-                continue;
-            }
-            if let Some(target_key) = existing.nodes[ext_id].target_key.as_ref() {
-                by_target
-                    .entry(target_key)
-                    .or_default()
-                    .push((ext_pos, ext_id));
-            }
-        }
-        for (inc_pos, &inc_id) in inc_ids.iter().enumerate() {
-            if matched[inc_id].is_some() {
-                continue;
-            }
-            let Some(target_key) = incoming.nodes[inc_id].target_key.as_ref() else {
-                continue;
-            };
-            let Some(candidates) = by_target.get(target_key) else {
-                continue;
-            };
-            let inc_has_children = !incoming.nodes[inc_id].children.is_empty();
-            let best = candidates
-                .iter()
+    siblings: &[usize],
+    indices: &mut Option<std::slice::Iter<'_, Option<usize>>>,
+) -> Result<Vec<MatchedOutlineNode>> {
+    let mut result = Vec::with_capacity(items.len());
+    for (position, item) in items.iter().enumerate() {
+        let old = if let Some(ids) = indices {
+            ids.next()
                 .copied()
-                .filter(|&(_, ext_id)| !claimed[ext_id])
-                .max_by_key(|&(ext_pos, ext_id)| {
-                    let ext_has_children = !existing.nodes[ext_id].children.is_empty();
-                    let overlap = child_overlap_score(incoming, existing, inc_id, ext_id);
-                    (
-                        inc_has_children == ext_has_children,
-                        overlap,
-                        Reverse(inc_pos.abs_diff(ext_pos)),
-                    )
-                });
-            if let Some((_, ext_id)) = best {
-                matched[inc_id] = Some(ext_id);
-                claimed[ext_id] = true;
-            }
-        }
-    }
-
-    // Pass 2b: renamed container headings matched by shared children.
-    {
-        let mut by_child_title: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
-        for (ext_pos, &ext_id) in ext_ids.iter().enumerate() {
-            if claimed[ext_id] || existing.nodes[ext_id].children.is_empty() {
-                continue;
-            }
-            let mut seen_titles = HashSet::new();
-            for &child_id in &existing.nodes[ext_id].children {
-                let title = existing.nodes[child_id].title.as_str();
-                if seen_titles.insert(title) {
-                    by_child_title
-                        .entry(title)
-                        .or_default()
-                        .push((ext_pos, ext_id));
-                }
-            }
-        }
-        if !by_child_title.is_empty() {
-            for (inc_pos, &inc_id) in inc_ids.iter().enumerate() {
-                if matched[inc_id].is_some() || incoming.nodes[inc_id].children.is_empty() {
-                    continue;
-                }
-                let mut candidates = HashSet::new();
-                for &child_id in &incoming.nodes[inc_id].children {
-                    if let Some(entries) =
-                        by_child_title.get(incoming.nodes[child_id].title.as_str())
-                    {
-                        for &entry in entries {
-                            if !claimed[entry.1] {
-                                candidates.insert(entry);
-                            }
-                        }
-                    }
-                }
-                let best = candidates
-                    .into_iter()
-                    .filter_map(|(ext_pos, ext_id)| {
-                        let overlap = child_overlap_score(incoming, existing, inc_id, ext_id);
-                        (overlap.0 > 0 || overlap.1 > 0).then_some((
-                            overlap,
-                            Reverse(inc_pos.abs_diff(ext_pos)),
-                            ext_id,
-                        ))
-                    })
-                    .max_by_key(|&(overlap, distance, ext_id)| {
-                        (overlap, distance, Reverse(ext_id))
-                    });
-                if let Some((_, _, ext_id)) = best {
-                    matched[inc_id] = Some(ext_id);
-                    claimed[ext_id] = true;
-                }
-            }
-        }
-    }
-
-    // Pass 2c: retargeted siblings keeping the same title.
-    {
-        let mut by_title: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
-        for (ext_pos, &ext_id) in ext_ids.iter().enumerate() {
-            if claimed[ext_id] {
-                continue;
-            }
-            by_title
-                .entry(existing.nodes[ext_id].title.as_str())
-                .or_default()
-                .push((ext_pos, ext_id));
-        }
-        for (inc_pos, &inc_id) in inc_ids.iter().enumerate() {
-            if matched[inc_id].is_some() {
-                continue;
-            }
-            let Some(candidates) = by_title.get(incoming.nodes[inc_id].title.as_str()) else {
-                continue;
-            };
-            let inc_has_children = !incoming.nodes[inc_id].children.is_empty();
-            let inc_page = incoming.nodes[inc_id]
-                .target_key
-                .as_ref()
-                .and_then(OutlineTargetKey::page_id);
-            let best = candidates
-                .iter()
-                .copied()
-                .filter(|&(_, ext_id)| !claimed[ext_id])
-                .max_by_key(|&(ext_pos, ext_id)| {
-                    let ext_has_children = !existing.nodes[ext_id].children.is_empty();
-                    let overlap = child_overlap_score(incoming, existing, inc_id, ext_id);
-                    let same_page = inc_page.is_some()
-                        && inc_page
-                            == existing.nodes[ext_id]
-                                .target_key
-                                .as_ref()
-                                .and_then(OutlineTargetKey::page_id);
-                    (
-                        inc_has_children == ext_has_children,
-                        overlap,
-                        same_page,
-                        Reverse(inc_pos.abs_diff(ext_pos)),
-                    )
-                });
-            if let Some((_, ext_id)) = best {
-                matched[inc_id] = Some(ext_id);
-                claimed[ext_id] = true;
-            }
-        }
-    }
-
-    // Pass 2d: renamed destination-less item in a 1-to-1 anchor gap (or at the
-    // same position when the sibling count did not change).
-    {
-        let mut ext_pos_by_id = HashMap::with_capacity(ext_ids.len());
-        for (ext_pos, &ext_id) in ext_ids.iter().enumerate() {
-            ext_pos_by_id.insert(ext_id, ext_pos);
-        }
-        let mut anchors = Vec::new();
-        let mut monotone = true;
-        for (inc_pos, &inc_id) in inc_ids.iter().enumerate() {
-            if let Some(ext_id) = matched[inc_id] {
-                if let Some(&ext_pos) = ext_pos_by_id.get(&ext_id) {
-                    if anchors
-                        .last()
-                        .is_some_and(|&(_, prev_ext): &(usize, usize)| ext_pos <= prev_ext)
-                    {
-                        monotone = false;
-                    }
-                    anchors.push((inc_pos, ext_pos));
-                }
-            }
-        }
-        if monotone {
-            let mut prev_inc = 0_usize;
-            let mut prev_ext = 0_usize;
-            let bounds = anchors
-                .iter()
-                .copied()
-                .chain(std::iter::once((inc_ids.len(), ext_ids.len())));
-            for (next_inc, next_ext) in bounds {
-                let inc_gap = (prev_inc..next_inc)
-                    .filter(|&pos| {
-                        let inc_id = inc_ids[pos];
-                        matched[inc_id].is_none() && incoming.nodes[inc_id].target_key.is_none()
-                    })
-                    .collect::<Vec<_>>();
-                let ext_gap = (prev_ext..next_ext)
-                    .filter(|&pos| {
-                        let ext_id = ext_ids[pos];
-                        !claimed[ext_id] && existing.nodes[ext_id].target_key.is_none()
-                    })
-                    .collect::<Vec<_>>();
-                if inc_gap.len() == 1 && ext_gap.len() == 1 {
-                    let inc_id = inc_ids[inc_gap[0]];
-                    let ext_id = ext_ids[ext_gap[0]];
-                    if incoming.nodes[inc_id].children.is_empty()
-                        == existing.nodes[ext_id].children.is_empty()
-                    {
-                        matched[inc_id] = Some(ext_id);
-                        claimed[ext_id] = true;
-                    }
-                }
-                prev_inc = next_inc.saturating_add(1);
-                prev_ext = next_ext.saturating_add(1);
-            }
-        } else if inc_ids.len() == ext_ids.len() {
-            for (&inc_id, &ext_id) in inc_ids.iter().zip(ext_ids.iter()) {
-                if matched[inc_id].is_none()
-                    && !claimed[ext_id]
-                    && incoming.nodes[inc_id].target_key.is_none()
-                    && existing.nodes[ext_id].target_key.is_none()
-                    && incoming.nodes[inc_id].children.is_empty()
-                        == existing.nodes[ext_id].children.is_empty()
-                {
-                    matched[inc_id] = Some(ext_id);
-                    claimed[ext_id] = true;
-                }
-            }
-        }
-    }
-
-    // Pass 3: recurse into matched parents' children.
-    for &inc_id in inc_ids {
-        if let Some(ext_id) = matched[inc_id] {
-            match_level(
-                incoming,
+                .flatten()
+                .and_then(|i| existing.nodes.get(i))
+        } else if let Some(&id) = siblings.get(position) {
+            let mut probe = Dictionary::new();
+            set_bookmark_destination(document, resolver, &mut probe, item)?;
+            let node = &existing.nodes[id];
+            (outline_target_key(document, &probe) == node.target_key).then_some(node)
+        } else {
+            None
+        };
+        result.push(MatchedOutlineNode {
+            closed: old.is_some_and(|node| node.closed),
+            fields: old
+                .map(|node| node.preserved_fields.clone())
+                .unwrap_or_default(),
+            children: preserve_level(
+                document,
+                resolver,
+                &item.items,
                 existing,
-                &incoming.nodes[inc_id].children,
-                &existing.nodes[ext_id].children,
-                matched,
-                claimed,
-            );
-        }
+                old.map_or(&[], |node| node.children.as_slice()),
+                indices,
+            )?,
+        });
     }
-}
-
-fn match_reparented(
-    incoming: &IncomingOutline,
-    existing: &ExistingOutline,
-    roots: &[usize],
-    matched: &mut [Option<usize>],
-    claimed: &mut [bool],
-) {
-    let mut by_full: HashMap<_, Vec<usize>> = HashMap::new();
-    let mut by_title_target: HashMap<_, Vec<usize>> = HashMap::new();
-    for (ext_id, node) in existing.nodes.iter().enumerate() {
-        if claimed[ext_id] {
-            continue;
-        }
-        by_full
-            .entry((node.title.as_str(), node.target_key.as_ref(), &node.style))
-            .or_default()
-            .push(ext_id);
-        by_title_target
-            .entry((node.title.as_str(), node.target_key.as_ref()))
-            .or_default()
-            .push(ext_id);
-    }
-    if by_title_target.is_empty() {
-        return;
-    }
-
-    let mut stack: Vec<usize> = roots.iter().rev().copied().collect();
-    while let Some(inc_id) = stack.pop() {
-        if matched[inc_id].is_none() {
-            let node = &incoming.nodes[inc_id];
-            let pick = |candidates: Option<&Vec<usize>>, claimed: &[bool]| -> Option<usize> {
-                candidates?
-                    .iter()
-                    .copied()
-                    .filter(|&ext_id| !claimed[ext_id])
-                    .max_by_key(|&ext_id| {
-                        let same_children = incoming.nodes[inc_id].children.is_empty()
-                            == existing.nodes[ext_id].children.is_empty();
-                        let overlap = child_overlap_score(incoming, existing, inc_id, ext_id);
-                        (same_children, overlap, Reverse(ext_id))
-                    })
-            };
-            let candidate = pick(
-                by_full.get(&(node.title.as_str(), node.target_key.as_ref(), &node.style)),
-                claimed,
-            )
-            .or_else(|| {
-                pick(
-                    by_title_target.get(&(node.title.as_str(), node.target_key.as_ref())),
-                    claimed,
-                )
-            });
-            if let Some(ext_id) = candidate {
-                matched[inc_id] = Some(ext_id);
-                claimed[ext_id] = true;
-                match_level(
-                    incoming,
-                    existing,
-                    &incoming.nodes[inc_id].children,
-                    &existing.nodes[ext_id].children,
-                    matched,
-                    claimed,
-                );
-            }
-        }
-        for &child_id in incoming.nodes[inc_id].children.iter().rev() {
-            stack.push(child_id);
-        }
-    }
-}
-
-fn materialize_matched_level(
-    incoming: &IncomingOutline,
-    existing: &ExistingOutline,
-    inc_ids: &[usize],
-    matched: &[Option<usize>],
-) -> Vec<MatchedOutlineNode> {
-    inc_ids
-        .iter()
-        .map(|&inc_id| {
-            let (closed, fields) = match matched[inc_id] {
-                Some(ext_id) => {
-                    let ext = &existing.nodes[ext_id];
-                    (ext.closed, ext.preserved_fields.clone())
-                }
-                None => (false, Vec::new()),
-            };
-            MatchedOutlineNode {
-                closed,
-                fields,
-                children: materialize_matched_level(
-                    incoming,
-                    existing,
-                    &incoming.nodes[inc_id].children,
-                    matched,
-                ),
-            }
-        })
-        .collect()
+    Ok(result)
 }
 
 struct OutlineLevel {
@@ -1330,27 +697,78 @@ pub(crate) fn set_bookmarks(
     let located = document.located_pages().cloned();
     let page_resolver = PageLookup::new(document, located.as_ref())?;
     let normalized = normalized_bookmarks(document, &page_resolver, bookmarks)?;
-    if let Some(continuation) =
-        continuation.filter(|value| value.family == NativeMutationContinuationFamily::Bookmarks)
-    {
-        return append_bookmarks(
+    let chunk =
+        continuation.filter(|value| value.family == NativeMutationContinuationFamily::Bookmarks);
+    let current = document
+        .dictionary(document.root_id()?)?
+        .get(b"Outlines")
+        .ok()
+        .cloned();
+    let original = match chunk {
+        None => current,
+        Some(_) if bookmarks.source.is_some() => current
+            .as_ref()
+            .and_then(|root| resolve_outline_dict(document, root))
+            .and_then(|root| root.get(OUTLINE_SOURCE).ok())
+            .cloned(),
+        Some(_) => None,
+    };
+    let existing = original
+        .as_ref()
+        .map(|root| read_existing_outline(document, root))
+        .unwrap_or_default();
+    let mut indices = bookmarks
+        .source
+        .as_ref()
+        .map(|source| source.indices.iter());
+    let mut preserved = PreservedOutline {
+        items: preserve_level(
             document,
             &page_resolver,
             &normalized,
-            &continuation.bookmark_path,
-        );
-    }
-    let preserved = if normalized.is_empty() {
-        PreservedOutline::default()
-    } else {
-        let existing = read_existing_outline(document, &bookmarks.untitled_label);
-        if existing.roots.is_empty() && existing.root_fields.is_empty() {
-            PreservedOutline::default()
-        } else {
-            let incoming = build_incoming_outline(document, &page_resolver, &normalized)?;
-            match_outline_trees(&incoming, &existing)
-        }
+            &existing,
+            &existing.roots,
+            &mut indices,
+        )?,
+        root_fields: existing.root_fields,
     };
+    if let Some(chunk) = chunk {
+        let closed = bookmarks
+            .source
+            .as_ref()
+            .and_then(|source| source.parent)
+            .and_then(|id| existing.nodes.get(id))
+            .is_some_and(|node| node.closed);
+        append_bookmarks(
+            document,
+            &page_resolver,
+            &normalized,
+            &chunk.bookmark_path,
+            &preserved.items,
+            closed,
+        )?;
+        if original.is_some() && chunk.chunk_index + 1 == chunk.chunk_count {
+            let root = document
+                .dictionary(document.root_id()?)?
+                .get(b"Outlines")?
+                .as_reference()?;
+            let dict = document.dictionary_mut(root)?;
+            dict.remove(OUTLINE_SOURCE);
+            if let Some((key, value)) = preserved
+                .root_fields
+                .into_iter()
+                .find(|(key, _)| key == OUTLINE_SOURCE)
+            {
+                dict.set(key, value);
+            }
+        }
+        return Ok(());
+    }
+    if bookmarks.source.as_ref().is_some_and(|source| source.more) {
+        if let Some(root) = original {
+            preserved.root_fields.push((OUTLINE_SOURCE.to_vec(), root));
+        }
+    }
     let mut objects = OutlineObjects::after(document);
     let outlines = objects.outline(document, &page_resolver, &normalized, &preserved)?;
     objects.add_to(document);
@@ -1387,6 +805,8 @@ fn append_bookmarks(
     page_resolver: &PageLookup<'_>,
     items: &[BookmarkEntry],
     bookmark_path: &[u32],
+    preserved: &[MatchedOutlineNode],
+    closed_shell: bool,
 ) -> Result<()> {
     let catalog_id = document.root_id()?;
     let outlines_id = document
@@ -1407,7 +827,7 @@ fn append_bookmarks(
         return Ok(());
     }
     let mut objects = OutlineObjects::after(document);
-    let tree = objects.level(document, page_resolver, items, parent_id, None)?;
+    let tree = objects.level(document, page_resolver, items, parent_id, Some(preserved))?;
     objects.add_to(document);
     let (Some(first), Some(last)) = (tree.first, tree.last) else {
         return Ok(());
@@ -1432,6 +852,10 @@ fn append_bookmarks(
     let parent_previous_count = read_outline_count(document, parent_id);
     let parent = document.dictionary_mut(parent_id)?;
     parent.set("Last", Object::Reference(last));
+    if closed_shell && previous_last.is_none() && parent_id != outlines_id {
+        parent.set("Count", Object::Integer(-tree.visible_count));
+        return Ok(());
+    }
     add_outline_visible_count(parent, parent_previous_count, tree.visible_count);
     let mut child_was_open = parent_previous_count >= 0;
     for &ancestor_id in ancestor_ids

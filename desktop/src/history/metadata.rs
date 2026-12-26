@@ -2,9 +2,8 @@
 //! opening page, kept as one snapshot per change as `useWorkspaceMetadataHistory.ts` keeps them.
 //!
 //! Each part is what the engine's `readCatalog` reported for the bytes, or `None` when that part could
-//! not be read: an unreadable part is shown as the reader found it and never written. A bookmark entry
-//! is the catalog's own record (`IPdfBookmarkEntry`), carried unchanged, so a Save writes an untouched
-//! entry's destination, action and name back as they were.
+//! not be read. An unreadable part is never written. Each bookmark carries a local identity through edits.
+//! A save resolves it against the working snapshot and sends only source positions.
 //!
 //! Like the annotations, the store keeps three states: `current` (what the views show), `working`
 //! (what the working bytes hold) and `saved` (what the destination holds). A Save writes the parts
@@ -215,6 +214,47 @@ pub struct Metadata {
     pub opening: Option<Opening>,
 }
 
+// The editor clones and moves whole entries. New entries have no source identity.
+// The ordinal assigned on import is a token, not a position after subsequent saves.
+const OUTLINE_ID: &str = "_outlineId";
+
+fn visit_bookmarks(items: &mut [Value], visit: &mut impl FnMut(&mut Map<String, Value>)) {
+    for item in items {
+        if let Some(entry) = item.as_object_mut() {
+            visit(entry);
+            if let Some(children) = entry.get_mut("items").and_then(Value::as_array_mut) {
+                visit_bookmarks(children, visit);
+            }
+        }
+    }
+}
+
+fn bookmark_mutation(items: &[Value], working: &[Value], total: u32, untitled: &str) -> Value {
+    fn index(items: &[Value], next: &mut usize, positions: &mut BTreeMap<u64, usize>) {
+        for item in items {
+            if let Some(id) = item[OUTLINE_ID].as_u64() {
+                positions.insert(id, *next);
+            }
+            *next += 1;
+            if let Some(children) = item["items"].as_array() {
+                index(children, next, positions);
+            }
+        }
+    }
+    let mut positions = BTreeMap::new();
+    index(working, &mut 0, &mut positions);
+    let mut items = items.to_vec();
+    let mut indices = Vec::new();
+    visit_bookmarks(&mut items, &mut |entry| {
+        indices.push(
+            entry
+                .remove(OUTLINE_ID)
+                .and_then(|id| positions.remove(&id.as_u64()?)),
+        );
+    });
+    json!({"totalPages":total, "untitledLabel":untitled, "items":items, "source":{"indices":indices}})
+}
+
 impl Metadata {
     /// What the engine's `readCatalog` report holds for a `total`-page document.
     pub fn from_catalog(catalog: &Value, total: u32) -> Self {
@@ -229,7 +269,14 @@ impl Metadata {
         };
         Self {
             labels: labels_from_catalog(&catalog["pageLabels"], total),
-            bookmarks: catalog["bookmarks"].as_array().cloned(),
+            bookmarks: catalog["bookmarks"].as_array().cloned().map(|mut items| {
+                let mut next = 0_u64;
+                visit_bookmarks(&mut items, &mut |entry| {
+                    entry.insert(OUTLINE_ID.into(), next.into());
+                    next += 1;
+                });
+                items
+            }),
             opening,
         }
     }
@@ -250,7 +297,12 @@ impl Metadata {
         {
             out.insert(
                 "bookmarks".into(),
-                json!({"totalPages": total, "untitledLabel": untitled, "items": bookmarks}),
+                bookmark_mutation(
+                    bookmarks,
+                    from.bookmarks.as_deref().unwrap_or_default(),
+                    total,
+                    untitled,
+                ),
             );
         }
         if let Some(Opening(page)) = self.opening
@@ -540,6 +592,35 @@ mod tests {
         assert_eq!(
             replace(2, &[], 1, 2, &range(0, Some("D"), "A104-", 1)),
             [range(1, Some("D"), "A104-", 1)]
+        );
+    }
+
+    #[test]
+    fn outline_identity_tracks_moves_inserts_and_a_second_save() {
+        let read = Metadata::from_catalog(
+            &json!({"bookmarks":[
+                {"title":"Part","items":[{"title":"Introduction","items":[]}]},
+                {"title":"Part","items":[]}
+            ]}),
+            2,
+        );
+        let mut edited = read.clone();
+        let items = edited.bookmarks.as_mut().unwrap();
+        items.swap(0, 1);
+        items[1]["title"] = "Part I".into();
+        items.insert(0, json!({"title":"Part","items":[]}));
+        let first = edited.mutations(&read, 2, "Untitled");
+        assert_eq!(
+            first["bookmarks"]["source"]["indices"],
+            json!([null, 2, 0, 1])
+        );
+        assert!(!first["bookmarks"]["items"].to_string().contains(OUTLINE_ID));
+        let mut next = edited.clone();
+        next.bookmarks.as_mut().unwrap().remove(1);
+        let second = next.mutations(&edited, 2, "Untitled");
+        assert_eq!(
+            second["bookmarks"]["source"]["indices"],
+            json!([null, 2, 3])
         );
     }
 

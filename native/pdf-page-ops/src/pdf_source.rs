@@ -298,12 +298,20 @@ fn load_for_mutations<S: ByteSource + ?Sized>(
     }
     if let Some(path) = plan.bookmarks_continuation_path {
         target.load_outlines_continuation_path(path)?;
+        if mutations
+            .bookmarks
+            .as_ref()
+            .and_then(|b| b.source.as_ref())
+            .is_some()
+        {
+            load_existing_outlines_for_preservation(target, true)?;
+        }
     } else if mutations
         .bookmarks
         .as_ref()
         .is_some_and(|bookmarks| !bookmarks.items.is_empty())
     {
-        load_existing_outlines_for_preservation(target)?;
+        load_existing_outlines_for_preservation(target, false)?;
     }
 
     let mut touched_located_ids = BTreeMap::new();
@@ -618,6 +626,7 @@ fn load_outline_keys_best_effort<S: ByteSource + ?Sized>(
 /// unrelated document graphs.
 fn load_existing_outlines_for_preservation<S: ByteSource + ?Sized>(
     target: &mut TargetedLoader<'_, '_, S>,
+    continuation: bool,
 ) -> Result<()> {
     use crate::catalog::{CATALOG_WALK_DEPTH_LIMIT, CATALOG_WALK_NODE_LIMIT};
 
@@ -633,6 +642,18 @@ fn load_existing_outlines_for_preservation<S: ByteSource + ?Sized>(
     let Some(Object::Dictionary(outlines)) = resolve_outline_best_effort(target, outlines_raw)?
     else {
         return Ok(());
+    };
+    let outlines = if continuation {
+        let Ok(original) = outlines.get(crate::outline::OUTLINE_SOURCE) else {
+            return Ok(());
+        };
+        let Some(Object::Dictionary(root)) = resolve_outline_best_effort(target, original.clone())?
+        else {
+            return Ok(());
+        };
+        root
+    } else {
+        outlines
     };
     let Ok(first) = outlines.get(b"First").cloned() else {
         return Ok(());

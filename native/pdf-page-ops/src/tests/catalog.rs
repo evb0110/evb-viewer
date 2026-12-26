@@ -32,6 +32,7 @@ fn appends_page_labels_and_bookmarks_as_incremental_revision() {
                 }],
             }),
             bookmarks: Some(BookmarksMutation {
+                source: None,
                 total_pages: 1,
                 untitled_label: "Untitled".to_string(),
                 items: vec![BookmarkEntry {
@@ -352,6 +353,7 @@ fn a_renamed_bookmark_with_a_twice_defined_name_opens_the_same_page() {
     assert_eq!(items[0].page_index, Some(0));
     items[0].title = "Renamed".to_string();
     let mutation = BookmarksMutation {
+        source: None,
         total_pages: 2,
         untitled_label: "Untitled".to_string(),
         items,
@@ -386,6 +388,7 @@ fn saves_and_reopens_10_001_bookmarks_across_path_addressed_fragments() {
     let save = |incremental: bool, items: Vec<BookmarkEntry>, chunk_index: Option<u32>| {
         let mutations = NativeMutationsFile {
             bookmarks: Some(BookmarksMutation {
+                source: None,
                 total_pages: 1,
                 untitled_label: "Untitled".to_string(),
                 items,
@@ -584,6 +587,7 @@ fn appends_metadata_removal_as_incremental_revision() {
     set_bookmarks(
         &mut document,
         &BookmarksMutation {
+            source: None,
             total_pages: 1,
             untitled_label: "Untitled".to_string(),
             items: vec![BookmarkEntry {
@@ -633,6 +637,7 @@ fn appends_metadata_removal_as_incremental_revision() {
                 }],
             }),
             bookmarks: Some(BookmarksMutation {
+                source: None,
                 total_pages: 1,
                 untitled_label: "Untitled".to_string(),
                 items: Vec::new(),
@@ -923,6 +928,7 @@ fn applies_labels_and_bookmarks_to_sparse_million_page_tree() {
     set_page_labels(&mut document, &page_labels, false).unwrap();
 
     let bookmarks = BookmarksMutation {
+        source: None,
         total_pages: 1_000_000,
         untitled_label: "Untitled".to_string(),
         items: vec![
@@ -3026,6 +3032,7 @@ fn renaming_a_bookmark_preserves_collapsed_counts_se_and_untouched_fields() {
     });
     let mutations = NativeMutationsFile {
         bookmarks: Some(BookmarksMutation {
+            source: None,
             total_pages: 4,
             untitled_label: "Untitled".to_string(),
             items,
@@ -3284,6 +3291,10 @@ fn reparenting_and_clearing_children_preserve_collapsed_state_and_se_without_lea
     emptied.items.clear();
     let mutations = NativeMutationsFile {
         bookmarks: Some(BookmarksMutation {
+            source: Some(BookmarkSourceMap {
+                indices: vec![None, Some(0), Some(1), Some(3), None],
+                ..Default::default()
+            }),
             total_pages: 3,
             untitled_label: "Untitled".to_string(),
             items: vec![
@@ -3441,6 +3452,7 @@ fn bookmark_continuation_stops_updating_ancestors_above_a_closed_branch() {
     set_bookmarks(
         &mut document,
         &BookmarksMutation {
+            source: None,
             total_pages: 1,
             untitled_label: "Untitled".to_string(),
             items: vec![entry("Added 1"), entry("Added 2")],
@@ -3490,6 +3502,7 @@ fn bookmark_continuation_stops_updating_ancestors_above_a_closed_branch() {
     set_bookmarks(
         &mut document,
         &BookmarksMutation {
+            source: None,
             total_pages: 1,
             untitled_label: "Untitled".to_string(),
             items: vec![entry("Sibling Chapter")],
@@ -3571,6 +3584,7 @@ fn bookmark_save_preserves_root_metadata_and_otherwise_matches_plain_replacement
     items[0].title = "Parent Renamed".to_string();
     let mutations = NativeMutationsFile {
         bookmarks: Some(BookmarksMutation {
+            source: None,
             total_pages: 1,
             untitled_label: "Untitled".to_string(),
             items,
@@ -3617,4 +3631,216 @@ fn bookmark_save_preserves_root_metadata_and_otherwise_matches_plain_replacement
     let mut bytes_without = Vec::new();
     without_existing.save_to(&mut bytes_without).unwrap();
     assert_eq!(bytes_with, bytes_without);
+}
+
+fn outline_edit(items: serde_json::Value, source: serde_json::Value) -> NativeMutationsFile {
+    serde_json::from_value(serde_json::json!({
+        "bookmarks": {"totalPages": 2, "untitledLabel": "Untitled", "items": items, "source": source}
+    })).unwrap()
+}
+
+fn outline_root(doc: &Document) -> ObjectId {
+    catalog(doc)
+        .get(b"Outlines")
+        .unwrap()
+        .as_reference()
+        .unwrap()
+}
+
+#[test]
+fn outline_identity_rename_preserves_duplicate_headings_and_their_children() {
+    let mut doc = create_opening_page_test_document(2);
+    let mut items = serde_json::json!([
+        {"title":"Part","items":[{"title":"Introduction","pageIndex":0,"items":[]}]},
+        {"title":"Part","items":[{"title":"Introduction","pageIndex":1,"items":[]}]}
+    ]);
+    let date = "D:20261226100000Z";
+    apply_native_mutations(
+        &mut doc,
+        &outline_edit(items.clone(), serde_json::Value::Null),
+        date,
+    )
+    .unwrap();
+    let root = outline_root(&doc);
+    let tags: Vec<_> = (0..4)
+        .map(|_| doc.add_object(dictionary! {"Type"=>"StructElem"}))
+        .collect();
+    for i in 0..2 {
+        let parent = outline_level_item_at(&doc, root, i).unwrap();
+        let child = outline_level_item_at(&doc, parent, 0).unwrap();
+        let heading = doc.get_dictionary_mut(parent).unwrap();
+        heading.set("Count", if i == 0 { -1 } else { 1 });
+        heading.set("SE", tags[i as usize * 2]);
+        doc.get_dictionary_mut(child)
+            .unwrap()
+            .set("SE", tags[i as usize * 2 + 1]);
+    }
+    doc.get_dictionary_mut(root).unwrap().set("Count", 3);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    items[0]["title"] = "Part I".into();
+    let edit = outline_edit(items, serde_json::json!({"indices":[0,1,2,3]}));
+    apply_native_mutations(&mut doc, &edit, date).unwrap();
+    let appended = append_native_mutations_to_bytes(&bytes, &edit, date).unwrap();
+    for saved in [doc, Document::load_mem(&appended.data).unwrap()] {
+        for i in 0..2 {
+            let parent = outline_level_item_at(&saved, outline_root(&saved), i).unwrap();
+            let child = outline_level_item_at(&saved, parent, 0).unwrap();
+            let heading = saved.get_dictionary(parent).unwrap();
+            assert_eq!(
+                heading.get(b"Count").unwrap().as_i64().unwrap(),
+                if i == 0 { -1 } else { 1 }
+            );
+            for (offset, id) in [parent, child].into_iter().enumerate() {
+                assert_eq!(
+                    saved
+                        .get_dictionary(id)
+                        .unwrap()
+                        .get(b"SE")
+                        .unwrap()
+                        .as_reference()
+                        .unwrap(),
+                    tags[i as usize * 2 + offset]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn outline_identity_replacements_do_not_inherit_deleted_links() {
+    let mut doc = create_opening_page_test_document(2);
+    let date = "D:20261226100000Z";
+    let items = serde_json::json!([{"title":"Index","pageIndex":0,"items":[]}]);
+    apply_native_mutations(
+        &mut doc,
+        &outline_edit(items, serde_json::Value::Null),
+        date,
+    )
+    .unwrap();
+    let old = outline_level_item_at(&doc, outline_root(&doc), 0).unwrap();
+    let tag = doc.add_object(dictionary! {"Type"=>"StructElem"});
+    doc.get_dictionary_mut(old).unwrap().set("SE", tag);
+    for (title, page) in [("Index", 1), ("New", 0)] {
+        let mut saved = doc.clone();
+        let replacement = serde_json::json!([{"title":title,"pageIndex":page,"items":[]}]);
+        apply_native_mutations(
+            &mut saved,
+            &outline_edit(replacement, serde_json::json!({"indices":[null]})),
+            date,
+        )
+        .unwrap();
+        let id = outline_level_item_at(&saved, outline_root(&saved), 0).unwrap();
+        assert!(saved.get_dictionary(id).unwrap().get(b"SE").is_err());
+    }
+}
+
+#[test]
+fn outline_identity_later_batches_keep_a_closed_shell_and_tagged_children() {
+    let mut doc = create_opening_page_test_document(2);
+    let date = "D:20261226100000Z";
+    let leaf = serde_json::json!({"title":"Leaf","pageIndex":0,"items":[]});
+    let parent = serde_json::json!({"title":"Part","items":[leaf.clone()]});
+    apply_native_mutations(
+        &mut doc,
+        &outline_edit(serde_json::json!([parent]), serde_json::Value::Null),
+        date,
+    )
+    .unwrap();
+    // Build a source tree larger than one admitted request without asking
+    // the mutation parser to accept an oversized batch.
+    let mut original = read_pdf_outline(&doc, true).unwrap();
+    let prefix = outline_edit(serde_json::json!([leaf.clone()]), serde_json::Value::Null);
+    let mut roots = vec![prefix.bookmarks.unwrap().items.remove(0); 5000];
+    roots.append(&mut original);
+    set_bookmarks(
+        &mut doc,
+        &BookmarksMutation {
+            total_pages: 2,
+            untitled_label: "Untitled".into(),
+            source: None,
+            items: roots,
+        },
+        None,
+    )
+    .unwrap();
+    let root = outline_root(&doc);
+    let heading = outline_level_item_at(&doc, root, 5000).unwrap();
+    let child = outline_level_item_at(&doc, heading, 0).unwrap();
+    let h_tag = doc.add_object(dictionary! {"Type"=>"StructElem"});
+    let c_tag = doc.add_object(dictionary! {"Type"=>"StructElem"});
+    doc.get_dictionary_mut(heading).unwrap().set("SE", h_tag);
+    doc.get_dictionary_mut(heading).unwrap().set("Count", -1);
+    doc.get_dictionary_mut(child).unwrap().set("SE", c_tag);
+    doc.get_dictionary_mut(root).unwrap().set("Count", 5001);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    let mut prefix = vec![leaf.clone(); 5000];
+    prefix[0]["title"] = "Renamed leaf".into();
+    let first = outline_edit(
+        serde_json::Value::Array(prefix),
+        serde_json::json!({"indices":(0..5000).collect::<Vec<_>>(),"more":true}),
+    );
+    let mut shell = outline_edit(
+        serde_json::json!([{"title":"Renamed","items":[]}]),
+        serde_json::json!({"indices":[5000],"more":true}),
+    );
+    let mut children = outline_edit(
+        serde_json::json!([leaf]),
+        serde_json::json!({"indices":[5001],"parent":5000}),
+    );
+    for (index, edit, path) in [(1, &mut shell, vec![]), (2, &mut children, vec![5000])] {
+        edit.continuation = Some(NativeMutationContinuation {
+            family: NativeMutationContinuationFamily::Bookmarks,
+            chunk_index: index,
+            chunk_count: 3,
+            bookmark_path: path,
+        });
+    }
+    for edit in [first, shell, children] {
+        bytes = append_native_mutations_to_bytes(&bytes, &edit, date)
+            .unwrap()
+            .data;
+    }
+    let saved = Document::load_mem(&bytes).unwrap();
+    let root = outline_root(&saved);
+    let heading = outline_level_item_at(&saved, root, 5000).unwrap();
+    let child = outline_level_item_at(&saved, heading, 0).unwrap();
+    assert_eq!(
+        saved
+            .get_dictionary(heading)
+            .unwrap()
+            .get(b"Count")
+            .unwrap()
+            .as_i64()
+            .unwrap(),
+        -1
+    );
+    assert_eq!(
+        saved
+            .get_dictionary(root)
+            .unwrap()
+            .get(b"Count")
+            .unwrap()
+            .as_i64()
+            .unwrap(),
+        5001
+    );
+    assert!(saved
+        .get_dictionary(root)
+        .unwrap()
+        .get(b"EVBOutlineSource")
+        .is_err());
+    for (id, tag) in [(heading, h_tag), (child, c_tag)] {
+        assert_eq!(
+            saved
+                .get_dictionary(id)
+                .unwrap()
+                .get(b"SE")
+                .unwrap()
+                .as_reference()
+                .unwrap(),
+            tag
+        );
+    }
 }

@@ -347,6 +347,7 @@ fn incremental_rotation_normalizes_inherited_values_and_keeps_other_metadata() {
     set_bookmarks(
         &mut source,
         &BookmarksMutation {
+            source: None,
             total_pages: 2,
             untitled_label: "Untitled".to_string(),
             items: vec![BookmarkEntry {

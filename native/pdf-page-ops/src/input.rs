@@ -187,7 +187,16 @@ pub(crate) fn validate_bookmarks_mutation(bookmarks: &BookmarksMutation) -> Resu
     if bookmarks.total_pages == 0 {
         return Err("Invalid bookmark page count".into());
     }
-    if count_bookmark_items(&bookmarks.items) > 5_000 {
+    let count = count_bookmark_items(&bookmarks.items);
+    if let Some(source) = &bookmarks.source {
+        let mut seen = std::collections::HashSet::new();
+        if source.indices.len() != count
+            || !source.indices.iter().flatten().all(|id| seen.insert(*id))
+        {
+            return Err("Invalid bookmark source positions".into());
+        }
+    }
+    if count > 5_000 {
         return Err(domain_error(
             NativeErrorCode::TooLarge,
             "Too many bookmark items",

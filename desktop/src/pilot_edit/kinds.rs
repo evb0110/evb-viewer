@@ -745,12 +745,30 @@ fn split_metadata(metadata: &Map<String, Value>) -> (Map<String, Value>, Vec<Map
                     let untitled = value["untitledLabel"].clone();
                     let chunks = split_bookmark_items(items);
                     let chunk_count = chunks.len();
+                    let sources = value["source"]["indices"].as_array();
+                    let mut offset = 0;
+                    let mut parents = Vec::new();
                     for (index, (chunk_items, path)) in chunks.into_iter().enumerate() {
-                        let entry = json!({
+                        let count = count_bookmark_items(&chunk_items);
+                        let mut entry = json!({
                             "totalPages": total_pages,
                             "untitledLabel": untitled,
                             "items": chunk_items,
                         });
+                        if let Some(indices) = sources {
+                            // The splitter emits depth-first. Descending always follows a
+                            // flush whose last item was the new parent's empty shell.
+                            parents.truncate(path.len());
+                            if path.len() > parents.len() {
+                                parents.push(indices[offset - 1].clone());
+                            }
+                            entry["source"] = json!({
+                                "indices": &indices[offset..offset + count],
+                                "parent": parents.last(),
+                                "more": index + 1 < chunk_count,
+                            });
+                            offset += count;
+                        }
                         if index == 0 {
                             first.insert(key.clone(), entry);
                         } else {
@@ -1512,6 +1530,32 @@ mod tests {
         let split = batches(&tbs, &[], &Map::new());
         assert_eq!(split.len(), 2);
         assert_eq!((split[0].written.len(), split[1].written.len()), (256, 1));
+    }
+
+    #[test]
+    fn outline_identity_follows_shell_children_and_later_roots() {
+        let children = vec![json!({"title":"Child","items":[]}); 5001];
+        let indices: Vec<_> = (0..5003).rev().collect();
+        let mut metadata = Map::new();
+        metadata.insert(
+            "bookmarks".into(),
+            json!({
+                "totalPages":2,"untitledLabel":"Untitled","source":{"indices":indices},
+                "items":[{"title":"Part","items":children},{"title":"Tail","items":[]}]
+            }),
+        );
+        let split = batches(&[], &[], &metadata);
+        assert_eq!(split.len(), 4);
+        let source = |i: usize| &split[i].metadata["bookmarks"]["source"];
+        assert_eq!(source(0)["indices"], json!([5002]));
+        assert_eq!(source(0)["more"], true);
+        assert_eq!(source(1)["parent"], 5002);
+        assert_eq!(source(1)["indices"][0], 5001);
+        assert_eq!(source(2)["parent"], 5002);
+        assert_eq!(source(2)["indices"], json!([1]));
+        assert_eq!(source(3)["indices"], json!([0]));
+        assert!(source(3)["parent"].is_null());
+        assert_eq!(source(3)["more"], false);
     }
 
     #[test]
