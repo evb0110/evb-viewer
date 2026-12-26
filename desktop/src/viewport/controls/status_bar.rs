@@ -117,7 +117,11 @@ pub(crate) fn status_save_copy(
         ),
         SaveDotState::Failed => {
             // Lead with the action so a narrow status bar never hides the destination choice.
-            let action = strings.text(status_save_action(failure).descriptor().1);
+            let action = strings.text(match failure {
+                // This one asks for a folder.
+                Some(SaveKind::NewCopy) => "localPdf.saveCopy",
+                _ => status_save_action(failure).descriptor().1,
+            });
             let text = format!("{action} · {}", strings.text("status.saveFailed"));
             return ("ph:warning-circle", text.clone(), text.clone(), text);
         }
@@ -390,7 +394,7 @@ impl Viewer {
                             cx.notify();
                             return;
                         }
-                        viewer.dispatch(action, Origin::Toolbar, document, window, cx);
+                        viewer.dispatch(action, Origin::StatusBar, document, window, cx);
                     }));
             } else {
                 save_btn =
@@ -619,7 +623,7 @@ mod tests {
             for (kind, key) in [
                 (SaveKind::Save, "toolbar.save"),
                 (SaveKind::SaveAs, "toolbar.saveAs"),
-                (SaveKind::NewCopy, "toolbar.saveAs"),
+                (SaveKind::NewCopy, "localPdf.saveCopy"),
                 (SaveKind::Repair, "menu.repairAndSave"),
             ] {
                 let (_, label, aria, tip) =

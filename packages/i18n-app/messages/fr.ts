@@ -2226,6 +2226,8 @@ export default {
         unsavedChanges: 'Modifications non enregistrées : cliquez pour enregistrer',
         allSaved: 'Toutes les modifications sont enregistrées',
         saveFailed: 'Échec de l’enregistrement',
+        retryCopy: 'Réessayer d’enregistrer une copie…',
+        saveOriginal: 'Enregistrer dans {name}',
         saveChanges: 'Enregistrer les modifications',
         savingChanges: 'Enregistrement en cours',
         fileSizeUnknown: 'Taille : -',
