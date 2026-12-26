@@ -4,6 +4,7 @@ pub mod capture;
 pub mod djvu_convert;
 pub mod docx;
 mod extract;
+pub use extract::ExtractOptions;
 pub mod log_file;
 pub mod pdf_copy;
 mod printing;
