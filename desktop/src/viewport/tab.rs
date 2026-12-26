@@ -3335,7 +3335,7 @@ pub(super) mod tests {
         let name = dir.join("Combined.pdf");
         let revision = crate::engine::file_revision(&input).unwrap();
         let store = Store::open(&dir.join("store")).unwrap();
-        let mut edits = PilotEdit::generated_in(&store, name.clone(), &input).unwrap();
+        let mut edits = PilotEdit::generated_in(&store, name.clone(), &input, None).unwrap();
         edits.import(vec![], &revision).unwrap();
         let id = edits.directory_id().unwrap();
         let r1 = edits.working().unwrap().path.clone();

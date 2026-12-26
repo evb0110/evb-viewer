@@ -1907,7 +1907,7 @@ impl Viewer {
                         .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text)
-                        .hover(move |s| s.bg(theme.hover))
+                        .control_states(theme.raised, false)
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                             viewer.combine_retry_probe(file_id, cx);
@@ -2346,7 +2346,7 @@ impl Viewer {
                 } else {
                     save_as_btn = save_as_btn
                         .keyboard_control(theme)
-                        .hover(move |s| s.bg(theme.hover))
+                        .control_states(theme.raised, false)
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                             if copying.is_some() {
@@ -2379,7 +2379,8 @@ impl Viewer {
                 } else {
                     discard_btn = discard_btn
                         .keyboard_control(theme)
-                        .hover(move |s| s.bg(theme.hover).text_color(theme.text))
+                        .control_states(theme.raised, false)
+                        .hover(move |s| s.text_color(theme.text))
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                             viewer.combine_discard_kept(cx);
@@ -5026,7 +5027,7 @@ mod tests {
                 viewer.combine_add_paths(vec![original.clone()], cx);
                 let stop = Stop::default();
                 viewer.controls.combine_page.as_mut().unwrap().running =
-                    Some((stop, Progress::new(1)));
+                    Some((stop, Progress::new(1), 0));
 
                 let kept = make_kept_for_test(
                     &scratch_root,

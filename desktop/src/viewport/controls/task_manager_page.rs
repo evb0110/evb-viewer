@@ -1195,7 +1195,7 @@ impl Viewer {
             .flex()
             .items_center()
             .gap(s(6.0))
-            .hover(move |st| st.bg(theme.hover))
+            .control_states(theme.raised, false)
             .child(svg().path("ph:copy").size(s(14.0)).text_color(theme.muted))
             .child(copy_label)
             .on_click(cx.listener(|viewer, _, window, cx| {
@@ -1323,7 +1323,8 @@ impl Viewer {
                             .keyboard_control(theme)
                             .rounded(s(3.0))
                             .max_w_full()
-                            .hover(move |st| st.text_color(theme.primary).bg(theme.hover))
+                            .control_states(theme.row, false)
+                            .hover(move |st| st.text_color(theme.primary))
                             .child(base)
                             .app_tooltip(SharedString::from(open_tip), "")
                             .on_click(cx.listener(move |viewer, _, _, cx| {
@@ -1351,7 +1352,8 @@ impl Viewer {
                         .text_size(s(tokens::FONT_SIZE_SM - 0.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.strong)
-                        .hover(move |st| st.text_color(theme.primary).bg(theme.hover))
+                        .control_states(theme.row, false)
+                        .hover(move |st| st.text_color(theme.primary))
                         .child(job.label.clone())
                         .app_tooltip(SharedString::from(open_tip), "")
                         .on_click(cx.listener(move |viewer, _, _, cx| {
