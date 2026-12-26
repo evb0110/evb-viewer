@@ -2361,7 +2361,7 @@ fn a_copy_of_unsaved_changes_is_whole_and_named_until_the_reader_closes_it() {
     // The first Save names it once more, and only the first.
     assert_eq!(
         left_out::name_again(&copy.root, "book").unwrap(),
-        [third.clone()]
+        std::slice::from_ref(&third)
     );
     assert_eq!(due(), [third]);
     assert!(left_out::name_again(&copy.root, "book").unwrap().is_empty());
