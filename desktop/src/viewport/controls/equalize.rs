@@ -1044,14 +1044,14 @@ impl Viewer {
                 op,
                 pages,
                 generation,
-                stop.clone(),
-                move |at| {
+                false,
+                (stop.clone(), move |at| {
                     if let PageProgress::Steps(completed, tot) = at
                         && let Ok(mut guard) = progress_writer.lock()
                     {
                         *guard = (completed, tot.max(1));
                     }
-                },
+                }),
                 cx,
             )
         });

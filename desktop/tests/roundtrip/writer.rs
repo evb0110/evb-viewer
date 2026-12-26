@@ -255,7 +255,7 @@ pub(super) fn write(sandbox: &Sandbox, name: &str) {
                 let second = edit(&mut doc, Change::Append(inputs.append_b.as_bytes()));
                 doc.retain(&[first, second]).unwrap();
                 assert!(matches!(
-                    doc.restore(Some(second), first, DraftsAfter::Clear)
+                    doc.restore(Some(second), first, DraftsAfter::Clear, None)
                         .unwrap(),
                     RestoreResult::Committed(_)
                 ));
