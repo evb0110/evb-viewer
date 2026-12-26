@@ -198,7 +198,6 @@ fn named(error: Error, inputs: &[PathBuf], done: u32) -> Error {
             | "protocol"
             | "timeout"
             | "cancelled"
-            | "native-failure"
     ) {
         return error;
     }
@@ -587,12 +586,19 @@ mod tests {
         assert_eq!(indirect_err.code, "online-only");
         assert_eq!(indirect_err.message, "remote.pdf");
 
-        let scratch_err = named(
-            Error::new("native-failure", "failed to create scratch dir"),
+        // Undecodable input files arrive as `native-failure`; without a recall OS error they must
+        // name the bad file as `"input"` rather than misclassifying as `"online-only"` or dropping
+        // the filename.
+        let decode_err = named(
+            Error::new(
+                "native-failure",
+                "WebP image is not decodable: IO Error: failed to fill whole buffer",
+            ),
             &cloud_inputs,
             1,
         );
-        assert_eq!(scratch_err.code, "native-failure");
+        assert_eq!(decode_err.code, "input");
+        assert_eq!(decode_err.message, "remote.pdf");
     }
 
     #[test]
