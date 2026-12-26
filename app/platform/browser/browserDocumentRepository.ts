@@ -440,6 +440,7 @@ export class BrowserDocumentStore {
             meta,
             {
                 memoryFallback: options.memoryFallback ?? true,
+                exclusive: options.unsaved === true && options.ref !== undefined,
             },
         );
         entry.saveHandle = options.saveHandle ?? null;
@@ -1189,7 +1190,7 @@ export class BrowserDocumentStore {
         ref: TDocumentRef,
         init: TDocumentInitSource,
         meta: TEntryMeta,
-        { memoryFallback = true }: { memoryFallback?: boolean } = {},
+        { memoryFallback = true, exclusive = false }: { memoryFallback?: boolean; exclusive?: boolean } = {},
     ) {
         const { durable, memory } = await this.stores();
         const mayUseMemory = memoryFallback && !getExternalDocuments()?.requireDurableStorage;
@@ -1202,9 +1203,14 @@ export class BrowserDocumentStore {
         const documentInit = { ...init, id, name: fileName } as TDocumentInit;
         let store = durable ?? memory;
         let doc: DocumentDirectory | null = null;
-        let existedInStore = await this.hasStoredDoc(store, id).catch(() => false);
+        let existedInStore = true;
         const cleanNew = () => (!existedInStore ? store.port.remove(`documents/${id}`).catch(() => undefined) : undefined);
         try {
+            // Recheck under the lock. Another process may have committed this job since hydration.
+            existedInStore = await this.hasStoredDoc(store, id);
+            if (exclusive && existedInStore) {
+                throw new Error('A recovered document already exists');
+            }
             try {
                 doc = await createDocument(store, documentInit);
             } catch (error) {

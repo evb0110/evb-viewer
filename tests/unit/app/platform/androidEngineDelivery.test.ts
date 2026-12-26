@@ -300,7 +300,7 @@ describe('Android finished result delivery', () => {
         },
     );
 
-    it('does not open a recovered result a second time when startup restored it', async () => {
+    async function interruptedRecovery() {
         const first = await startProcess();
         const acknowledge = vi.spyOn((await import('@app/platform/android/bridge')).evbShell, 'acknowledgeEngine');
         acknowledge.mockReturnValue(new Promise(() => {}));
@@ -312,14 +312,60 @@ describe('Android finished result delivery', () => {
         });
         await first.restart();
         acknowledge.mockRestore();
-        localStorage.clear();
+        return ref!;
+    }
 
+    it.each(['missing', 'short', 'unreadable manifest'] as const)(
+        'retains the native PDF when a recovered document has a %s revision',
+        async (damage) => {
+            const ref = await interruptedRecovery();
+            const dir = 'documents/' + browserDocumentRefId(ref);
+            const manifest = await port.read(dir + '/manifest.json');
+            const revision = (await port.list(dir)).find((name) => name !== 'manifest.json')!;
+            const path = dir + '/' + revision;
+            expect(new TextDecoder().decode(await port.read(path))).toBe(PDF);
+            const second = await startProcess();
+            if (damage === 'unreadable manifest') {
+                vi.spyOn(port, 'read').mockRejectedValueOnce(new Error('transient read failure'));
+            } else {
+                localStorage.clear();
+                if (damage === 'missing') {
+                    await port.remove(path);
+                } else {
+                    await port.writeAtomic(path, new TextEncoder().encode(PDF.slice(0, -1)));
+                }
+                second.store.nameSource(ref, ref);
+                expect((await second.store.documentOf(ref))?.state().damaged).toBe(true);
+            }
+            const reopened = second.subscribe();
+            await vi.waitFor(() => expect(notices.length + service.acknowledged.length).toBeGreaterThan(0));
+            expect(service.acknowledged).toEqual([]);
+            expect(service.job?.id).toBe('orphan');
+            expect(reopened).toEqual([]);
+            expect(await port.read(dir + '/manifest.json')).toEqual(manifest);
+            const notice = notices[0]!;
+            expect(notice.kind).toBe('result-unsaved');
+            if (damage === 'unreadable manifest' && notice.kind === 'result-unsaved') {
+                notice.retry();
+                await vi.waitFor(() => expect(service.acknowledged).toEqual(['orphan']));
+                expect(await (await second.store.readableBlob(ref)).text()).toBe(PDF);
+            }
+        },
+    );
+
+    it.each([PDF, '%PDF-edited'])('keeps a restored working copy without reopening or replacing %s', async (bytes) => {
+        const ref = await interruptedRecovery();
+        localStorage.clear();
         const second = await startProcess();
-        second.store.nameSource(ref!, ref!);
-        await second.store.documentOf(ref!);
+        second.store.nameSource(ref, ref);
+        await second.store.documentOf(ref);
+        if (bytes !== PDF) {
+            await second.store.write(ref, new TextEncoder().encode(bytes));
+        }
         const reopened = second.subscribe();
         await vi.waitFor(() => expect(service.acknowledged).toEqual(['orphan']));
         expect(reopened).toEqual([]);
+        expect(await (await second.store.readableBlob(ref)).text()).toBe(bytes);
     });
 
     it('frees the service when the reader discards a result that cannot be stored', async () => {

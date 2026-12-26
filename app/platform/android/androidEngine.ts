@@ -60,9 +60,13 @@ function isSettled(id: string) {
 }
 
 /** Ends a finished job. An acknowledgement that fails is repeated by the next `refresh`. */
-async function settle(id: string) {
+async function settle(id: string, recovered = false) {
     settled = id;
-    safeSetLocalStorageItem(SETTLED_JOB_KEY, id);
+    // A recovered document has a stable ID. Revalidate its bytes after a restart if the
+    // acknowledgement never arrived, even when localStorage survived the crash.
+    if (!recovered) {
+        safeSetLocalStorageItem(SETTLED_JOB_KEY, id);
+    }
     try {
         await evbShell.acknowledgeEngine(id);
     } catch (error) {
@@ -106,7 +110,7 @@ async function deliver(job: TJob, open: TRecover) {
         if (output) {
             await open(output, id);
         }
-        await settle(id);
+        await settle(id, true);
     } catch (error) {
         BrowserLogger.warn('documents', 'Cannot store recovered Android document processing', { error });
         if (reported !== id) {
