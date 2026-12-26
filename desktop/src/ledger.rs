@@ -315,10 +315,60 @@ struct Account {
 struct State {
     policy: Policy,
     tier: Option<Tier>,
+    mode: PerformanceMode,
+    total_memory: Option<u64>,
+    override_memory: Option<u64>,
+    dynamic: bool,
     accounts: BTreeMap<u64, Account>,
     next: u64,
     /// Highest whole-pool charge, CPU and GPU.
     peak: (u64, u64),
+}
+
+fn policy_and_tier_for(
+    mode: PerformanceMode,
+    total_memory: Option<u64>,
+    available_memory: Option<u64>,
+    override_memory: Option<u64>,
+) -> (Policy, Tier) {
+    if let Some(overridden) = override_memory {
+        return (
+            Policy::for_memory(Some(overridden)),
+            Tier::for_memory(Some(overridden)),
+        );
+    }
+    let base = match mode {
+        PerformanceMode::Auto => total_memory,
+        PerformanceMode::Low => Some(total_memory.map_or(2 * GIB, |m| m.min(2 * GIB))),
+        PerformanceMode::Medium => Some(match total_memory {
+            Some(m) if m <= 4 * GIB => (8 * GIB).min(m),
+            _ => 8 * GIB,
+        }),
+        PerformanceMode::High => Some(match total_memory {
+            Some(m) if m <= 4 * GIB => (32 * GIB).min(m),
+            _ => 32 * GIB,
+        }),
+    };
+    let effective = match (base, available_memory) {
+        (Some(b), Some(a)) => Some(b.min(a)),
+        (Some(b), None) => Some(b),
+        (None, Some(a)) => Some(a),
+        (None, None) => None,
+    };
+    let tier = Tier::for_memory(effective);
+    let mut policy = Policy::for_memory(effective);
+    // Under severe free-memory pressure (< 768 MiB available), shrink the
+    // constrained pool below 96 MiB down to `COMBINED_FLOOR` so off-screen
+    // tiles shed aggressively while one visible view still fits.
+    if let Some(eff) = effective
+        && eff < 768 * MIB
+    {
+        let pool = (eff / 8).clamp(COMBINED_FLOOR, Policy::CONSTRAINED.pool_bytes());
+        let half = pool / 2;
+        policy.cpu_bytes = half;
+        policy.gpu_bytes = pool - half;
+    }
+    (policy, tier)
 }
 
 impl State {
@@ -354,10 +404,15 @@ impl State {
 pub struct Pool(Rc<RefCell<State>>);
 
 impl Pool {
+    #[cfg(test)]
     pub fn new(policy: Policy) -> Self {
         Self(Rc::new(RefCell::new(State {
             policy,
             tier: None,
+            mode: PerformanceMode::Auto,
+            total_memory: None,
+            override_memory: None,
+            dynamic: false,
             accounts: BTreeMap::new(),
             next: 0,
             peak: (0, 0),
@@ -372,6 +427,7 @@ impl Pool {
     }
 
     /// Pool sized directly from host physical RAM (V-R06).
+    #[cfg(test)]
     pub fn for_memory(bytes: Option<u64>) -> Self {
         let tier = Tier::for_memory(bytes);
         let pool = Self::new(Policy::for_memory(bytes));
@@ -385,25 +441,60 @@ impl Pool {
     /// On known small hosts (at or below 4 GiB), manual synthetic targets are
     /// capped at measured RAM so Medium and High stay within what the machine
     /// has, while Low keeps its smaller target and Auto/unknown stay unchanged.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn for_mode(
         mode: PerformanceMode,
         host_memory: Option<u64>,
         override_memory: Option<u64>,
     ) -> Self {
-        let memory = override_memory.or_else(|| {
-            let synthetic = match mode {
-                PerformanceMode::Auto => return host_memory,
-                PerformanceMode::Low => 2 * GIB,
-                PerformanceMode::Medium => 8 * GIB,
-                PerformanceMode::High => 32 * GIB,
-            };
-            let capped = match host_memory {
-                Some(measured) if measured <= 4 * GIB => synthetic.min(measured),
-                _ => synthetic,
-            };
-            Some(capped)
-        });
-        Self::for_memory(memory)
+        Self::for_mode_with_available(mode, host_memory, None, override_memory)
+    }
+
+    /// Pool sized from performance mode, total host RAM, live available RAM,
+    /// and an optional explicit harness override.
+    pub fn for_mode_with_available(
+        mode: PerformanceMode,
+        host_memory: Option<u64>,
+        available_memory: Option<u64>,
+        override_memory: Option<u64>,
+    ) -> Self {
+        let (policy, tier) =
+            policy_and_tier_for(mode, host_memory, available_memory, override_memory);
+        Self(Rc::new(RefCell::new(State {
+            policy,
+            tier: Some(tier),
+            mode,
+            total_memory: host_memory,
+            override_memory,
+            dynamic: override_memory.is_none(),
+            accounts: BTreeMap::new(),
+            next: 0,
+            peak: (0, 0),
+        })))
+    }
+
+    /// Updates the pool's policy and tier from a fresh `available_memory` reading.
+    /// Returns `true` when the active policy or tier changed.
+    pub fn update_available(&self, available_memory: Option<u64>) -> bool {
+        let mut state = self.0.borrow_mut();
+        if !state.dynamic || state.override_memory.is_some() {
+            return false;
+        }
+        let (policy, tier) = policy_and_tier_for(
+            state.mode,
+            state.total_memory,
+            available_memory,
+            state.override_memory,
+        );
+        let changed = state.policy != policy || state.tier != Some(tier);
+        state.policy = policy;
+        state.tier = Some(tier);
+        changed
+    }
+
+    /// Re-reads the platform's live available physical memory and updates the pool.
+    pub fn refresh_available(&self) -> bool {
+        self.update_available(host_available_memory())
     }
 
     /// A window's account. It leaves the pool when dropped.
@@ -860,5 +951,43 @@ mod tests {
         let required = ledger.reserve_required(200 * MIB);
         assert_eq!(required.cpu(), 200 * MIB);
         ledger.release(required);
+    }
+
+    #[test]
+    fn pool_follows_live_available_memory_and_recovers() {
+        let pool = Pool::for_mode_with_available(
+            PerformanceMode::Auto,
+            Some(8 * GIB),
+            Some(8 * GIB),
+            None,
+        );
+        assert_eq!(pool.tier(), Some(Tier::Medium));
+        assert!(pool.policy().pool_bytes() > 400 * MIB);
+
+        // Free memory tightens to 1.5 GiB: budget drops to Constrained (no read-ahead).
+        assert!(pool.update_available(Some(1536 * MIB)));
+        assert_eq!(pool.tier(), Some(Tier::Constrained));
+        assert!(pool.policy().pool_bytes() <= 96 * MIB);
+        assert!(!pool.policy().read_ahead);
+
+        // Severe pressure (512 MiB free): budget shrinks below 96 MiB while keeping COMBINED_FLOOR.
+        assert!(pool.update_available(Some(512 * MIB)));
+        assert!(pool.policy().pool_bytes() < 96 * MIB);
+        assert!(pool.policy().pool_bytes() >= COMBINED_FLOOR);
+
+        // Free memory recovers to 6 GiB: budget expands back to Medium.
+        assert!(pool.update_available(Some(6 * GIB)));
+        assert_eq!(pool.tier(), Some(Tier::Medium));
+        assert!(pool.policy().pool_bytes() > 192 * MIB);
+
+        // Explicit harness override is never overwritten by live available RAM.
+        let overridden = Pool::for_mode_with_available(
+            PerformanceMode::Auto,
+            Some(16 * GIB),
+            Some(16 * GIB),
+            Some(16 * GIB),
+        );
+        assert!(!overridden.update_available(Some(512 * MIB)));
+        assert_eq!(overridden.tier(), Some(Tier::Large));
     }
 }

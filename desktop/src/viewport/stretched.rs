@@ -74,6 +74,14 @@ impl<P> StretchedPictures<P> {
         }
     }
 
+    pub(super) fn take_all(&mut self) -> Vec<Arc<RenderImage>> {
+        self.clear();
+        std::mem::take(&mut self.left)
+            .into_iter()
+            .map(|(_, image)| image)
+            .collect()
+    }
+
     pub(super) fn holds(&self, image: &Arc<RenderImage>) -> bool {
         let mut images = self.pages.values().flat_map(|it| &it.images);
         images.any(|(_, held)| Arc::ptr_eq(held, image))

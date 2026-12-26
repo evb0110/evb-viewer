@@ -214,7 +214,7 @@ pub fn app() -> io::Result<Supervisor> {
     if let Some(supervisor) = APP.get() {
         return Ok(supervisor.clone());
     }
-    let created = Supervisor::new(Config::for_app()?);
+    let created = Supervisor::new_app(Config::for_app()?);
     let supervisor = APP.get_or_init(|| created).clone();
     if let Some(waiting) = ON_APP.lock().unwrap_or_else(|e| e.into_inner()).take() {
         let _ = waiting.send(supervisor.clone());
@@ -298,17 +298,24 @@ pub fn native_process_capacity_for(
     }
 }
 
-/// Current host resource tier from logical cores and physical RAM (`EVB_MEMORY_MIB` aware).
+/// Current host resource tier from logical cores and live available RAM (`EVB_MEMORY_MIB` aware).
 pub fn host_tier() -> HostTier {
     let host = crate::ledger::resources::Resources::current();
-    detect_host_tier(host.cpus, host.scheduling_memory())
+    detect_host_tier(
+        host.cpus,
+        host.live_scheduling_memory(crate::ledger::host_available_memory()),
+    )
 }
 
 /// Engines that may run at once across all windows, bounded by both cores and
-/// physical memory with BASE `resolveMainJobBrokerCapacity` tier caps and floors.
+/// live available memory with BASE `resolveMainJobBrokerCapacity` tier caps and floors.
 pub fn native_process_capacity() -> usize {
     let host = crate::ledger::resources::Resources::current();
-    native_process_capacity_for(host.cpus, host.scheduling_memory(), None)
+    native_process_capacity_for(
+        host.cpus,
+        host.live_scheduling_memory(crate::ledger::host_available_memory()),
+        None,
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -384,6 +391,7 @@ struct State {
 
 struct Shared {
     config: Config,
+    dynamic_capacity: bool,
     engine_identity: String,
     checkpoints: Box<dyn CheckpointStore>,
     state: Mutex<State>,
@@ -405,11 +413,25 @@ impl Supervisor {
         Self::with_checkpoints(config, checkpoints)
     }
 
+    fn new_app(config: Config) -> Self {
+        let checkpoints = Box::new(DirCheckpoints::new(&config.root));
+        Self::build(config, checkpoints, true)
+    }
+
     pub fn with_checkpoints(config: Config, checkpoints: Box<dyn CheckpointStore>) -> Self {
+        Self::build(config, checkpoints, false)
+    }
+
+    fn build(
+        config: Config,
+        checkpoints: Box<dyn CheckpointStore>,
+        dynamic_capacity: bool,
+    ) -> Self {
         Self {
             shared: Arc::new(Shared {
                 engine_identity: checkpoint::engine_identity(&config.engine),
                 config,
+                dynamic_capacity,
                 checkpoints,
                 state: Mutex::new(State::default()),
                 settled: Condvar::new(),
@@ -829,10 +851,18 @@ impl Shared {
         }
     }
 
+    fn effective_max_running(&self) -> usize {
+        if self.dynamic_capacity {
+            native_process_capacity().max(1)
+        } else {
+            self.config.max_running.max(1)
+        }
+    }
+
     /// Takes the next job that may start: short ones first, and with all places taken only a short
     /// one while no other runs.
     fn next(&self, state: &mut State) -> Option<JobId> {
-        let is_full = state.running >= self.config.max_running.max(1);
+        let is_full = state.running >= self.effective_max_running();
         let runs_short = || {
             state
                 .jobs
@@ -857,7 +887,7 @@ impl Shared {
         const LEAST_MB: u64 = 512;
         let active_jobs = state.running + 1;
         let mut budget = run_budget(active_jobs);
-        if active_jobs > self.config.max_running.max(1) {
+        if active_jobs > self.effective_max_running() {
             let granted = state.jobs.values().map(|job| job.granted_mb).sum::<u64>();
             let left = budget
                 .memory_mb

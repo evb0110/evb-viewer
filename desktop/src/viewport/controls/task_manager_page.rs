@@ -634,25 +634,7 @@ impl Viewer {
     fn free_all_rebuildable_memory(&mut self, cx: &mut Context<Self>) {
         // Defer out of `Window::update` so `cx.windows()` includes the active window.
         cx.spawn(async move |this, cx| {
-            let freed = cx.update(|cx| {
-                let mut freed = 0u64;
-                for ws_handle in all_workspaces(cx) {
-                    let Ok(ws) = ws_handle.read(cx) else { continue };
-                    let viewers: Vec<_> = ws
-                        .agent_tabs()
-                        .1
-                        .into_iter()
-                        .map(|(_, _, _, v)| v.clone())
-                        .collect();
-                    for viewer in viewers {
-                        freed = freed.saturating_add(
-                            viewer.update(cx, |v, cx| v.free_rebuildable_caches(cx)),
-                        );
-                    }
-                }
-                crate::tiles::trim_allocator();
-                freed
-            });
+            let freed = cx.update(session::release_memory_manual);
             let _ = this.update(cx, |viewer, cx| {
                 let strings = cx.global::<Settings>().active.strings.clone();
                 let msg = if freed > 0 {

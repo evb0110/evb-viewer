@@ -25,6 +25,7 @@ pub(crate) enum Mode {
         control_pipe: OsString,
         hide: bool,
         memory_limit_bytes: Option<u64>,
+        below_normal_priority: bool,
         command_args: Vec<OsString>,
     },
     #[cfg_attr(not(unix), allow(dead_code))]
@@ -32,6 +33,7 @@ pub(crate) enum Mode {
         event_fd: i32,
         command_fd: i32,
         memory_limit_bytes: Option<u64>,
+        below_normal_priority: bool,
         command_args: Vec<OsString>,
     },
 }
@@ -117,13 +119,14 @@ fn parse_optional_flags(
     arguments: &[OsString],
     start_index: usize,
     allow_posix_command_fd: bool,
-) -> io::Result<(Option<u64>, Option<i32>, usize)> {
+) -> io::Result<(Option<u64>, Option<i32>, bool, usize)> {
     let mut index = start_index;
     let mut memory_limit_bytes = None;
     let mut command_fd = None;
+    let mut below_normal_priority = false;
     while index < arguments.len() {
         if arguments[index] == "--" {
-            return Ok((memory_limit_bytes, command_fd, index));
+            return Ok((memory_limit_bytes, command_fd, below_normal_priority, index));
         }
         if arguments[index] == "--memory-limit-bytes" {
             let value = arguments.get(index + 1).ok_or_else(|| {
@@ -134,6 +137,11 @@ fn parse_optional_flags(
             })?;
             memory_limit_bytes = Some(parse_positive_u64(value, "--memory-limit-bytes")?);
             index += 2;
+            continue;
+        }
+        if arguments[index] == "--below-normal-priority" {
+            below_normal_priority = true;
+            index += 1;
             continue;
         }
         if allow_posix_command_fd && arguments[index] == "--posix-command-fd" {
@@ -209,7 +217,7 @@ pub(crate) fn parse_mode(arguments: &[OsString]) -> io::Result<Mode> {
             )
         })?;
         let event_fd = parse_posix_fd(fd_arg, "--posix-fd")?;
-        let (memory_limit_bytes, command_fd, separator_index) =
+        let (memory_limit_bytes, command_fd, below_normal_priority, separator_index) =
             parse_optional_flags(arguments, 2, true)?;
         let command_args = arguments[separator_index + 1..].to_vec();
         if command_args.is_empty() {
@@ -222,6 +230,7 @@ pub(crate) fn parse_mode(arguments: &[OsString]) -> io::Result<Mode> {
             event_fd,
             command_fd: command_fd.unwrap_or(event_fd),
             memory_limit_bytes,
+            below_normal_priority,
             command_args,
         });
     }
@@ -229,10 +238,11 @@ pub(crate) fn parse_mode(arguments: &[OsString]) -> io::Result<Mode> {
     if arguments.len() < 4 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "expected CONTROL HIDE [--memory-limit-bytes BYTES] -- COMMAND [ARGS]",
+            "expected CONTROL HIDE [--memory-limit-bytes BYTES] [--below-normal-priority] -- COMMAND [ARGS]",
         ));
     }
-    let (memory_limit_bytes, _, separator_index) = parse_optional_flags(arguments, 2, false)?;
+    let (memory_limit_bytes, _, below_normal_priority, separator_index) =
+        parse_optional_flags(arguments, 2, false)?;
     let command_args = arguments[separator_index + 1..].to_vec();
     if command_args.is_empty() {
         return Err(io::Error::new(
@@ -244,6 +254,7 @@ pub(crate) fn parse_mode(arguments: &[OsString]) -> io::Result<Mode> {
         control_pipe: arguments[0].clone(),
         hide: arguments[1] == "1",
         memory_limit_bytes,
+        below_normal_priority,
         command_args,
     })
 }
@@ -489,16 +500,29 @@ fn run_main() -> io::Result<i32> {
             control_pipe,
             hide,
             memory_limit_bytes,
+            below_normal_priority,
             command_args,
         } => {
             #[cfg(windows)]
             {
-                windows::run_job_mode(&control_pipe, hide, memory_limit_bytes, &command_args)
-                    .map(|code| code as i32)
+                windows::run_job_mode(
+                    &control_pipe,
+                    hide,
+                    memory_limit_bytes,
+                    below_normal_priority,
+                    &command_args,
+                )
+                .map(|code| code as i32)
             }
             #[cfg(not(windows))]
             {
-                let _ = (control_pipe, hide, memory_limit_bytes, command_args);
+                let _ = (
+                    control_pipe,
+                    hide,
+                    memory_limit_bytes,
+                    below_normal_priority,
+                    command_args,
+                );
                 Err(io::Error::new(
                     io::ErrorKind::Unsupported,
                     "Windows Job Objects require Windows",
@@ -509,15 +533,28 @@ fn run_main() -> io::Result<i32> {
             event_fd,
             command_fd,
             memory_limit_bytes,
+            below_normal_priority,
             command_args,
         } => {
             #[cfg(unix)]
             {
-                posix::run_job_mode(event_fd, command_fd, memory_limit_bytes, &command_args)
+                posix::run_job_mode(
+                    event_fd,
+                    command_fd,
+                    memory_limit_bytes,
+                    below_normal_priority,
+                    &command_args,
+                )
             }
             #[cfg(not(unix))]
             {
-                let _ = (event_fd, command_fd, memory_limit_bytes, command_args);
+                let _ = (
+                    event_fd,
+                    command_fd,
+                    memory_limit_bytes,
+                    below_normal_priority,
+                    command_args,
+                );
                 Err(io::Error::new(
                     io::ErrorKind::Unsupported,
                     "POSIX supervisor mode requires Unix",
@@ -637,6 +674,7 @@ mod tests {
                 control_pipe: OsString::from(r"\\.\pipe\test"),
                 hide: true,
                 memory_limit_bytes: Some(4_294_967_296),
+                below_normal_priority: false,
                 command_args: os(&["pdftoppm.exe", "in.pdf"]),
             }
         );
@@ -655,6 +693,7 @@ mod tests {
                 event_fd: 3,
                 command_fd: 3,
                 memory_limit_bytes: Some(67_108_864),
+                below_normal_priority: false,
                 command_args: os(&["/usr/bin/pdftoppm", "in.pdf"]),
             }
         );
@@ -675,6 +714,7 @@ mod tests {
                 event_fd: 3,
                 command_fd: 4,
                 memory_limit_bytes: Some(67_108_864),
+                below_normal_priority: false,
                 command_args: os(&["/usr/bin/pdftoppm", "in.pdf"]),
             }
         );
@@ -719,5 +759,47 @@ mod tests {
         assert_eq!(parse_terminate_grace_ms("terminate\n"), 0);
         assert_eq!(parse_terminate_grace_ms("terminate 1000\n"), 1000);
         assert_eq!(parse_terminate_grace_ms("terminate invalid\n"), 0);
+    }
+
+    #[test]
+    fn parses_below_normal_priority_flag_in_windows_and_posix_modes() {
+        assert_eq!(
+            parse_mode(&os(&[
+                r"\\.\pipe\test",
+                "1",
+                "--memory-limit-bytes",
+                "1073741824",
+                "--below-normal-priority",
+                "--",
+                "evb-engine.exe",
+                "view",
+            ]))
+            .unwrap(),
+            Mode::WindowsJob {
+                control_pipe: OsString::from(r"\\.\pipe\test"),
+                hide: true,
+                memory_limit_bytes: Some(1_073_741_824),
+                below_normal_priority: true,
+                command_args: os(&["evb-engine.exe", "view"]),
+            }
+        );
+        assert_eq!(
+            parse_mode(&os(&[
+                "--posix-fd",
+                "3",
+                "--below-normal-priority",
+                "--",
+                "/usr/bin/evb-engine",
+                "run",
+            ]))
+            .unwrap(),
+            Mode::PosixJob {
+                event_fd: 3,
+                command_fd: 3,
+                memory_limit_bytes: None,
+                below_normal_priority: true,
+                command_args: os(&["/usr/bin/evb-engine", "run"]),
+            }
+        );
     }
 }

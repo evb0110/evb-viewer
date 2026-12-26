@@ -286,6 +286,7 @@ mod platform {
         event_fd: i32,
         command_fd: i32,
         memory_limit_bytes: Option<u64>,
+        below_normal_priority: bool,
         command_args: &[OsString],
     ) -> io::Result<i32> {
         let parent_pid = unsafe { libc::getppid() };
@@ -299,8 +300,13 @@ mod platform {
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
         unsafe {
-            cmd.pre_exec(|| {
+            cmd.pre_exec(move || {
                 libc::setpgid(0, 0);
+                if below_normal_priority {
+                    let current = libc::getpriority(libc::PRIO_PROCESS, 0);
+                    let target = current.clamp(-20, 19).saturating_add(10).min(19);
+                    let _ = libc::setpriority(libc::PRIO_PROCESS, 0, target);
+                }
                 Ok(())
             });
         }
@@ -799,6 +805,7 @@ mod platform {
         event_fd: i32,
         command_fd: i32,
         memory_limit_bytes: Option<u64>,
+        below_normal_priority: bool,
         command_args: &[OsString],
     ) -> io::Result<i32> {
         let parent_pid = unsafe { libc::getppid() };
@@ -856,6 +863,11 @@ mod platform {
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
                 if libc::getppid() != supervisor_pid {
                     libc::_exit(127);
+                }
+                if below_normal_priority {
+                    let current = libc::getpriority(libc::PRIO_PROCESS, 0);
+                    let target = current.clamp(-20, 19).saturating_add(10).min(19);
+                    let _ = libc::setpriority(libc::PRIO_PROCESS, 0, target);
                 }
                 if let Some(limit) = memory_limit_bytes {
                     let mut rl: libc::rlimit = zeroed();
@@ -1077,13 +1089,20 @@ pub fn run_job_mode(
     event_fd: i32,
     command_fd: i32,
     memory_limit_bytes: Option<u64>,
+    below_normal_priority: bool,
     command_args: &[OsString],
 ) -> io::Result<i32> {
     set_cloexec(event_fd)?;
     if command_fd != event_fd {
         set_cloexec(command_fd)?;
     }
-    platform::run_job(event_fd, command_fd, memory_limit_bytes, command_args)
+    platform::run_job(
+        event_fd,
+        command_fd,
+        memory_limit_bytes,
+        below_normal_priority,
+        command_args,
+    )
 }
 
 pub fn read_process_identity(pid: u32) -> Option<ProcessIdentity> {
@@ -1151,6 +1170,14 @@ mod tests {
 
     impl Job {
         fn spawn(script: &str, memory_limit: Option<u64>) -> Self {
+            Self::spawn_with_priority(script, memory_limit, false)
+        }
+
+        fn spawn_with_priority(
+            script: &str,
+            memory_limit: Option<u64>,
+            below_normal_priority: bool,
+        ) -> Self {
             let (events, event_writer) = UnixStream::pair().unwrap();
             let (commands, command_reader) = UnixStream::pair().unwrap();
             let (fixture, fixture_child) = UnixStream::pair().unwrap();
@@ -1176,6 +1203,10 @@ mod tests {
                 .env(
                     "EVB_TEST_POSIX_LIMIT",
                     memory_limit.unwrap_or(0).to_string(),
+                )
+                .env(
+                    "EVB_TEST_POSIX_BELOW_NORMAL",
+                    if below_normal_priority { "1" } else { "0" },
                 )
                 .stdin(OwnedFd::from(fixture_child))
                 .stdout(Stdio::null());
@@ -1316,7 +1347,10 @@ mod tests {
                     std::env::current_exe().unwrap().into_os_string(),
                     OsString::from(FIXTURE_TEST),
                 ];
-                let code = run_job_mode(3, 4, (limit != 0).then_some(limit), &args).unwrap();
+                let below_normal =
+                    std::env::var("EVB_TEST_POSIX_BELOW_NORMAL").as_deref() == Ok("1");
+                let code =
+                    run_job_mode(3, 4, (limit != 0).then_some(limit), below_normal, &args).unwrap();
                 std::process::exit(code);
             }
             Ok("allocate") => {
@@ -1525,6 +1559,21 @@ mod tests {
         assert!(
             usage > 0,
             "expected positive memory usage for reparented grandchild pid={grandchild_pid} in pgid={pgid}"
+        );
+    }
+
+    #[test]
+    fn below_normal_priority_lowers_child_niceness() {
+        let parent_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+        let mut job = Job::spawn_with_priority("IFS= read -r _; exit 0", None, true);
+        let child_pid = job.pgid.unwrap() as libc::id_t;
+        let child_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, child_pid) };
+        job.fixture.get_mut().write_all(b"go\n").unwrap();
+        assert_eq!(job.finish().code(), Some(0));
+        let expected_min = (parent_nice + 5).min(19);
+        assert!(
+            child_nice >= expected_min,
+            "expected child nice >= {expected_min} (parent {parent_nice}), got {child_nice}"
         );
     }
 }

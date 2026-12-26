@@ -414,10 +414,15 @@ fn run_typed<R: DeserializeOwned + Send>(
     scratch: &Scratch,
     job: Value,
 ) -> Result<TypedOutcome<R>, Error> {
-    let request = build_run_request(inputs, &scratch.0, &job, run_budget(1))?;
+    let budget = run_budget(1);
+    let request = build_run_request(inputs, &scratch.0, &job, budget)?;
     let mut line = serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
     line.push(b'\n');
-    let mut engine = Engine::spawn(&engine_path()?, "run")?;
+    let mut engine = Engine::spawn_with_options(
+        &engine_path()?,
+        "run",
+        launch_options_for_engine(budget, false),
+    )?;
     #[cfg(test)]
     watch::tell(|| watch::Seen::Started(job_name(&job)));
     let mut stdin = engine.child.stdin.take().expect("piped stdin");
@@ -494,6 +499,63 @@ pub fn job_budget_for(
         memory_mb: total.map_or(nominal, |cap| {
             nominal.min(share(available.unwrap_or(cap)).max(1))
         }),
+    }
+}
+
+/// Computes the hard process/job memory limit in bytes for an `evb-engine` helper
+/// from its per-job budget, live available RAM, and total host RAM.
+pub(crate) fn helper_memory_limit_bytes(
+    budget: JobBudget,
+    available_ram_bytes: Option<u64>,
+    total_ram_bytes: Option<u64>,
+    is_view: bool,
+) -> Option<u64> {
+    const MIB: u64 = 1 << 20;
+    const GIB: u64 = 1 << 30;
+    const FLOOR: u64 = 768 * MIB;
+    const VIEW_CAP: u64 = 4 * GIB;
+
+    let budget_bytes = budget.memory_mb.saturating_mul(MIB);
+    let headroom = budget_bytes
+        .saturating_add(budget_bytes / 2)
+        .saturating_add(256 * MIB)
+        .max(FLOOR);
+    let host_cap = total_ram_bytes
+        .filter(|&bytes| bytes > 0)
+        .map(|total| (total.saturating_mul(3) / 4).max(FLOOR));
+    if is_view {
+        let avail_cap = available_ram_bytes
+            .filter(|&bytes| bytes > 0)
+            .map(|avail| avail.saturating_add(256 * MIB).max(FLOOR));
+        let mut limit = headroom.min(VIEW_CAP);
+        if let Some(cap) = avail_cap {
+            limit = limit.min(cap);
+        }
+        if let Some(cap) = host_cap {
+            limit = limit.min(cap);
+        }
+        Some(limit.max(FLOOR))
+    } else {
+        // Durable `evb-engine run` jobs must retain room for their granted
+        // `budget.memory_mb` while staying capped on the host.
+        let mut limit = headroom;
+        if let Some(cap) = host_cap {
+            limit = limit.min(cap.max(budget_bytes));
+        }
+        Some(limit.max(budget_bytes).max(FLOOR))
+    }
+}
+
+fn launch_options_for_engine(
+    budget: JobBudget,
+    is_view: bool,
+) -> crate::windows_job::LaunchOptions {
+    let host = crate::ledger::resources::Resources::current();
+    let available =
+        crate::ledger::host_available_memory().or_else(crate::ledger::resources::memory_override);
+    crate::windows_job::LaunchOptions {
+        memory_limit_bytes: helper_memory_limit_bytes(budget, available, host.total, is_view),
+        below_normal_priority: true,
     }
 }
 
@@ -577,7 +639,8 @@ impl RunProcess {
         let mut line =
             serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
         line.push(b'\n');
-        let mut engine = Engine::spawn(engine, "run")?;
+        let mut engine =
+            Engine::spawn_with_options(engine, "run", launch_options_for_engine(budget, false))?;
         let mut stdin = engine.child.stdin.take().expect("piped stdin");
         let stdout = engine.child.stdout.take().expect("piped stdout");
         let catalog = catalog_job(job);
@@ -817,21 +880,45 @@ struct Engine {
 
 impl Engine {
     #[cfg(not(windows))]
-    fn spawn(engine: &Path, mode: &str) -> io::Result<Self> {
+    fn spawn_with_options(
+        engine: &Path,
+        mode: &str,
+        options: crate::windows_job::LaunchOptions,
+    ) -> io::Result<Self> {
         let mut command = Command::new(engine);
         command.arg(mode);
+        #[cfg(unix)]
+        if options.below_normal_priority {
+            use std::os::unix::process::CommandExt as _;
+            // SAFETY: `getpriority`/`setpriority` are async-signal-safe syscalls.
+            unsafe {
+                command.pre_exec(|| {
+                    let current = libc::getpriority(libc::PRIO_PROCESS, 0);
+                    let target = current.clamp(-20, 19).saturating_add(10).min(19);
+                    let _ = libc::setpriority(libc::PRIO_PROCESS, 0, target);
+                    Ok(())
+                });
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = options;
         Ok(Self {
             child: piped(command).spawn()?,
         })
     }
 
     #[cfg(windows)]
-    fn spawn(engine: &Path, mode: &str) -> io::Result<Self> {
-        let (command, control) = crate::windows_job::command(
+    fn spawn_with_options(
+        engine: &Path,
+        mode: &str,
+        options: crate::windows_job::LaunchOptions,
+    ) -> io::Result<Self> {
+        let (command, control) = crate::windows_job::command_with_options(
             &engine.with_file_name("evb-windows-job-launcher.exe"),
             engine,
             [mode],
             "",
+            options,
         )?;
         Ok(Self {
             child: piped(command).spawn()?,
@@ -1249,7 +1336,11 @@ pub struct ViewProcess {
 
 impl ViewProcess {
     pub fn spawn(replies: Replies, epoch: u64) -> Result<Self, Error> {
-        let mut engine = Engine::spawn(&engine_path()?, "view")?;
+        let mut engine = Engine::spawn_with_options(
+            &engine_path()?,
+            "view",
+            launch_options_for_engine(job_budget(1), true),
+        )?;
         let stdin = engine.child.stdin.take().expect("piped stdin");
         let stdout = engine.child.stdout.take().expect("piped stdout");
         thread::Builder::new()
@@ -1976,6 +2067,94 @@ mod tests {
         .unwrap();
         assert_eq!(payload["cores"], 4);
         assert_eq!(payload["memoryMb"], 4096);
+    }
+
+    #[test]
+    fn helper_memory_limit_scales_with_budget_and_available_memory() {
+        const MIB: u64 = 1 << 20;
+        const GIB: u64 = 1 << 30;
+        let weak_budget = job_budget_for(2, Some(512 * MIB), Some(2 * GIB), 1);
+        let weak_limit =
+            helper_memory_limit_bytes(weak_budget, Some(512 * MIB), Some(2 * GIB), true)
+                .expect("weak host helper must have a memory limit");
+        assert!(
+            (768 * MIB..=1536 * MIB).contains(&weak_limit),
+            "unexpected 2 GiB host view limit: {weak_limit}"
+        );
+
+        let large_budget = job_budget_for(16, Some(12 * GIB), Some(16 * GIB), 1);
+        let view_limit =
+            helper_memory_limit_bytes(large_budget, Some(12 * GIB), Some(16 * GIB), true)
+                .expect("large host view helper must have a memory limit");
+        assert!(
+            (768 * MIB..=4 * GIB).contains(&view_limit),
+            "unexpected 16 GiB host view limit: {view_limit}"
+        );
+
+        let run_limit =
+            helper_memory_limit_bytes(large_budget, Some(12 * GIB), Some(16 * GIB), false)
+                .expect("large host job helper must have a memory limit");
+        assert!(
+            run_limit >= large_budget.memory_mb * MIB,
+            "job limit {run_limit} must leave room for budget {} MiB",
+            large_budget.memory_mb
+        );
+    }
+
+    #[test]
+    fn windows_launcher_args_include_memory_limit_and_below_normal_priority() {
+        let args = crate::windows_job::format_args(
+            r"\\.\pipe\evb-test",
+            Path::new(r"C:\EVB\evb-engine.exe"),
+            ["view"],
+            crate::windows_job::LaunchOptions {
+                memory_limit_bytes: Some(1024 << 20),
+                below_normal_priority: true,
+            },
+        );
+        let strs: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let sep = strs
+            .iter()
+            .position(|a| a == "--")
+            .expect("separator present");
+        let before_sep = &strs[..sep];
+        assert!(
+            before_sep
+                .windows(2)
+                .any(|w| w == ["--memory-limit-bytes", "1073741824"]),
+            "missing memory limit flag before --: {strs:?}"
+        );
+        assert!(
+            before_sep.iter().any(|a| a == "--below-normal-priority"),
+            "missing below-normal priority flag before --: {strs:?}"
+        );
+        assert_eq!(&strs[sep + 1..], &[r"C:\EVB\evb-engine.exe", "view"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_helper_spawn_applies_below_normal_priority() {
+        let parent_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+        let mut helper = Engine::spawn_with_options(
+            Path::new("/bin/sleep"),
+            "5",
+            crate::windows_job::LaunchOptions {
+                memory_limit_bytes: None,
+                below_normal_priority: true,
+            },
+        )
+        .expect("spawn sleep helper");
+        let child_pid = helper.child.id() as libc::id_t;
+        let child_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, child_pid) };
+        let _ = helper.kill();
+        let expected_min = (parent_nice + 5).min(19);
+        assert!(
+            child_nice >= expected_min,
+            "expected helper nice >= {expected_min} (parent {parent_nice}), got {child_nice}"
+        );
     }
 }
 

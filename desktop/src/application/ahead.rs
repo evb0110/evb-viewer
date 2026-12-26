@@ -100,6 +100,13 @@ pub(crate) fn chosen(path: &Path, cx: &mut App) {
     }
 }
 
+/// Drops any speculative hover/press pre-opened document to free its engine immediately.
+pub(crate) fn clear(cx: &mut App) {
+    if cx.has_global::<Workspace>() {
+        cx.global_mut::<Workspace>().ahead.drop_file();
+    }
+}
+
 fn prepare(path: &Path, wait: Duration, cx: &mut App) {
     // A machine this small has neither cores nor memory for guesses.
     if !cfg!(test) && crate::jobs::host_tier() == HostTier::Low {

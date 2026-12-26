@@ -28,9 +28,9 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::Threading::{
     CreateEventW, CreateProcessW, GetExitCodeProcess, GetProcessId, GetProcessTimes, OpenProcess,
     QueryFullProcessImageNameW, ResumeThread, TerminateProcess, WaitForSingleObject,
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, INFINITE, PROCESS_ACCESS_RIGHTS, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, STARTF_USESHOWWINDOW,
-    STARTF_USESTDHANDLES, STARTUPINFOW,
+    BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, CREATE_SUSPENDED, INFINITE,
+    PROCESS_ACCESS_RIGHTS, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES, STARTUPINFOW,
 };
 use windows_sys::Win32::System::IO::{
     CreateIoCompletionPort, GetOverlappedResult, GetQueuedCompletionStatus,
@@ -173,6 +173,7 @@ fn launch_suspended(
     job: HANDLE,
     arguments: &[OsString],
     hide: bool,
+    below_normal_priority: bool,
 ) -> io::Result<(OwnedHandle, OwnedHandle)> {
     let mut command_line = Vec::new();
     for argument in arguments {
@@ -198,6 +199,13 @@ fn launch_suspended(
     startup.hStdInput = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
     startup.hStdOutput = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
     startup.hStdError = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+    let creation_flags = CREATE_SUSPENDED
+        | if hide { CREATE_NO_WINDOW } else { 0 }
+        | if below_normal_priority {
+            BELOW_NORMAL_PRIORITY_CLASS
+        } else {
+            0
+        };
     let mut process: PROCESS_INFORMATION = unsafe { zeroed() };
     check(unsafe {
         CreateProcessW(
@@ -206,7 +214,7 @@ fn launch_suspended(
             null(),
             null(),
             1,
-            CREATE_SUSPENDED | if hide { CREATE_NO_WINDOW } else { 0 },
+            creation_flags,
             null(),
             null(),
             &startup,
@@ -242,6 +250,7 @@ fn run_job(
     arguments: &[OsString],
     hide: bool,
     memory_limit_bytes: Option<u64>,
+    below_normal_priority: bool,
 ) -> io::Result<u32> {
     let job = Arc::new(handle(unsafe { CreateJobObjectW(null(), null()) })?);
     let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
@@ -276,18 +285,19 @@ fn run_job(
             size_of::<JOBOBJECT_ASSOCIATE_COMPLETION_PORT>() as u32,
         )
     })?;
-    let (root, thread) = match launch_suspended(job.as_raw_handle(), arguments, hide) {
-        Ok(handles) => handles,
-        Err(error) => {
-            let mut message = format!(
-                "spawn_error={}\nempty\n",
-                format_windows_spawn_error(&error)
-            )
-            .into_bytes();
-            let _ = control_io(control, &mut message, true);
-            return Ok(1);
-        }
-    };
+    let (root, thread) =
+        match launch_suspended(job.as_raw_handle(), arguments, hide, below_normal_priority) {
+            Ok(handles) => handles,
+            Err(error) => {
+                let mut message = format!(
+                    "spawn_error={}\nempty\n",
+                    format_windows_spawn_error(&error)
+                )
+                .into_bytes();
+                let _ = control_io(control, &mut message, true);
+                return Ok(1);
+            }
+        };
     control_io(
         control,
         &mut format!("pid={}\n", unsafe { GetProcessId(root.as_raw_handle()) }).into_bytes(),
@@ -381,6 +391,7 @@ pub fn run_job_mode(
     control_pipe: &OsStr,
     hide: bool,
     memory_limit_bytes: Option<u64>,
+    below_normal_priority: bool,
     command_args: &[OsString],
 ) -> io::Result<u32> {
     let mut control = OpenOptions::new()
@@ -390,7 +401,13 @@ pub fn run_job_mode(
         .read(true)
         .write(true)
         .open(control_pipe)?;
-    run_job(&mut control, command_args, hide, memory_limit_bytes)
+    run_job(
+        &mut control,
+        command_args,
+        hide,
+        memory_limit_bytes,
+        below_normal_priority,
+    )
 }
 
 fn open_process_query(
@@ -801,7 +818,7 @@ mod tests {
             ),
             _ => panic!("unknown fixture target: {target}"),
         };
-        let result = run_job_mode(&pipe, true, limit, &arguments);
+        let result = run_job_mode(&pipe, true, limit, false, &arguments);
         if target == "eof" {
             let error = result.unwrap_err();
             assert!(

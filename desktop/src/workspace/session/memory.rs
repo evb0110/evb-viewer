@@ -1,0 +1,698 @@
+//! The single owner of memory release across all workspace windows (`Session`).
+//!
+//! Coordinates three triggers without idle-waking timers:
+//! 1. Window minimized / fully hidden for `HIDDEN_WINDOW_RELEASE_DELAY` (one-shot, cancelled on restore).
+//! 2. OS low-memory pressure notifications (immediate, throttled by `LOW_MEMORY_COOLDOWN`).
+//! 3. Explicit manual "Free memory" requests from Task Manager.
+mod pressure;
+
+use super::{Session, workspaces};
+use crate::{
+    tiles,
+    viewport::{self, ReleaseScope},
+    workspace::window::WorkspaceHandle,
+};
+use futures::{StreamExt as _, channel::mpsc};
+use gpui::{App, Entity, WindowId};
+use std::{
+    collections::{HashMap, HashSet},
+    time::{Duration, Instant},
+};
+
+const MIB: u64 = 1 << 20;
+
+/// How long a window must remain hidden/minimized before releasing its
+/// non-visible tiles and backing engine caches.
+pub(crate) const HIDDEN_WINDOW_RELEASE_DELAY: Duration = Duration::from_secs(3);
+
+/// Minimum interval between consecutive automatic low-memory releases.
+pub(crate) const LOW_MEMORY_COOLDOWN: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+pub(crate) struct MemoryReleaser {
+    pending_hidden: HashMap<WindowId, gpui::Task<()>>,
+    last_low_memory: Option<Instant>,
+    _pressure: Option<(pressure::Watcher, gpui::Task<()>)>,
+}
+
+/// Schedules a one-shot release for `window` once it stays hidden for
+/// `HIDDEN_WINDOW_RELEASE_DELAY`. Cancelled immediately on restore or close.
+pub(crate) fn window_became_hidden(window: WindowId, cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    let task = cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(HIDDEN_WINDOW_RELEASE_DELAY)
+            .await;
+        cx.update(|cx| {
+            if cx.has_global::<Session>() {
+                cx.global_mut::<Session>()
+                    .memory
+                    .pending_hidden
+                    .remove(&window);
+            }
+            release_hidden_window(window, cx);
+        });
+    });
+    cx.global_mut::<Session>()
+        .memory
+        .pending_hidden
+        .insert(window, task);
+}
+
+/// Cancels any pending hidden-window release and restores visible-tab ledger
+/// participation when `window` becomes visible again.
+pub(crate) fn window_became_visible(window: WindowId, cx: &mut App) {
+    if cx.has_global::<Session>() {
+        cx.global_mut::<Session>()
+            .memory
+            .pending_hidden
+            .remove(&window);
+    }
+    let Some(handle) = workspaces(cx)
+        .into_iter()
+        .find(|ws| ws.window_id() == window)
+    else {
+        return;
+    };
+    let Ok(ws) = handle.read(cx) else {
+        return;
+    };
+    let viewers: Vec<Entity<viewport::Viewer>> = ws
+        .agent_tabs()
+        .1
+        .into_iter()
+        .map(|(_, _, _, viewer)| viewer.clone())
+        .collect();
+    for viewer in viewers {
+        viewer.update(cx, |v, _| v.set_window_visible(true));
+    }
+}
+
+/// Cancels any pending hidden-window release when `window` closes.
+pub(crate) fn window_closed(window: WindowId, cx: &mut App) {
+    if cx.has_global::<Session>() {
+        cx.global_mut::<Session>()
+            .memory
+            .pending_hidden
+            .remove(&window);
+    }
+}
+
+/// Releases all off-screen tiles, preview caches, and engine caches across
+/// every tab in every window on an OS low-memory signal, keeping only visible
+/// pages and leaving unsaved work and running jobs untouched.
+pub(crate) fn notify_low_memory(cx: &mut App) -> u64 {
+    if !cx.has_global::<Session>() {
+        return 0;
+    }
+    let now = cx.background_executor().now();
+    if !should_trigger_low_memory(cx.global::<Session>().memory.last_low_memory, now) {
+        return 0;
+    }
+    cx.global_mut::<Session>().memory.last_low_memory = Some(now);
+    release_all_windows(cx)
+}
+
+/// Explicit manual "Free memory" request from Task Manager.
+pub(crate) fn release_memory_manual(cx: &mut App) -> u64 {
+    crate::application::ahead::clear(cx);
+    let _ = viewport::refresh_memory_budget(cx);
+    let mut freed = 0u64;
+    let mut released_readers = HashSet::new();
+    let handles: Vec<WorkspaceHandle> = if cx.has_global::<Session>() {
+        workspaces(cx)
+    } else {
+        cx.windows()
+            .into_iter()
+            .filter_map(WorkspaceHandle::of)
+            .collect()
+    };
+    for handle in handles {
+        let Ok(ws) = handle.read(cx) else { continue };
+        let viewers: Vec<Entity<viewport::Viewer>> = ws
+            .agent_tabs()
+            .1
+            .into_iter()
+            .map(|(_, _, _, viewer)| viewer.clone())
+            .collect();
+        for viewer in viewers {
+            freed = freed.saturating_add(viewer.update(cx, |v, cx| {
+                let bytes = v.free_rebuildable_caches(cx);
+                if let Some(key) = v.reader_key()
+                    && released_readers.insert(key)
+                {
+                    v.request_engine_release();
+                }
+                bytes
+            }));
+        }
+    }
+    tiles::trim_allocator();
+    freed
+}
+
+/// Checks live available host RAM during lifecycle events and triggers an
+/// immediate low-memory release when free memory is below the pressure floor.
+pub(crate) fn maybe_release_on_low_available(cx: &mut App) -> u64 {
+    if !cx.has_global::<Session>() {
+        return 0;
+    }
+    let available = crate::ledger::host_available_memory();
+    let total = crate::ledger::host_memory();
+    if is_memory_low(available, total) {
+        notify_low_memory(cx)
+    } else {
+        0
+    }
+}
+
+/// Starts the platform's event-driven OS low-memory pressure watcher.
+pub(crate) fn start_memory_pressure_watcher(cx: &mut App) {
+    if !cx.has_global::<Session>() || cx.global::<Session>().memory._pressure.is_some() {
+        return;
+    }
+    let (tx, mut rx) = mpsc::channel::<()>(1);
+    let Some(watcher) = pressure::Watcher::start(tx) else {
+        return;
+    };
+    let task = cx.spawn(async move |cx| {
+        while rx.next().await.is_some() {
+            cx.update(|cx| {
+                let _ = notify_low_memory(cx);
+            });
+        }
+    });
+    cx.global_mut::<Session>().memory._pressure = Some((watcher, task));
+}
+
+/// Whether live `available` host RAM is low enough to trigger immediate cache
+/// shedding (`<= clamp(total / 10, 256 MiB, 512 MiB)`).
+pub(crate) fn is_memory_low(available: Option<u64>, total: Option<u64>) -> bool {
+    let Some(avail) = available else {
+        return false;
+    };
+    let threshold = total.map_or(256 * MIB, |total| (total / 10).clamp(256 * MIB, 512 * MIB));
+    avail <= threshold
+}
+
+/// Throttles repeated low-memory releases so pressure bursts cannot thrash.
+pub(crate) fn should_trigger_low_memory(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|previous| now.saturating_duration_since(previous) >= LOW_MEMORY_COOLDOWN)
+}
+
+fn release_hidden_window(window_id: WindowId, cx: &mut App) -> u64 {
+    let all = workspaces(cx);
+    let Some(target) = all.iter().copied().find(|ws| ws.window_id() == window_id) else {
+        return 0;
+    };
+    if target.read(cx).is_ok_and(|ws| ws.window_is_visible()) {
+        return 0;
+    }
+
+    // Never release a backing engine process while another visible window is
+    // actively displaying the same document.
+    let mut visible_readers = HashSet::new();
+    let mut any_other_visible = false;
+    for other in &all {
+        if other.window_id() == window_id {
+            continue;
+        }
+        let Ok(ws) = other.read(cx) else { continue };
+        if !ws.window_is_visible() {
+            continue;
+        }
+        any_other_visible = true;
+        for (_, _, shown, viewer) in ws.agent_tabs().1 {
+            if shown && let Some(key) = viewer.read(cx).reader_key() {
+                visible_readers.insert(key);
+            }
+        }
+    }
+    if !any_other_visible {
+        crate::application::ahead::clear(cx);
+    }
+
+    let mut freed = 0u64;
+    let mut released_readers = HashSet::new();
+    let _ = target.update(cx, |ws, window, cx| {
+        if ws.window_is_visible() {
+            return;
+        }
+        let tabs: Vec<(bool, Entity<viewport::Viewer>)> = ws
+            .agent_tabs()
+            .1
+            .into_iter()
+            .map(|(_, _, shown, viewer)| (shown, viewer.clone()))
+            .collect();
+        for (shown, viewer) in tabs {
+            let scope = if shown {
+                ReleaseScope::KeepVisiblePage
+            } else {
+                ReleaseScope::DropAll
+            };
+            freed = freed.saturating_add(viewer.update(cx, |v, _| {
+                let bytes = v.release_for_memory(scope, true, Some(window));
+                if let Some(key) = v.reader_key()
+                    && !visible_readers.contains(&key)
+                    && released_readers.insert(key)
+                {
+                    v.request_engine_release();
+                }
+                bytes
+            }));
+        }
+    });
+    tiles::trim_allocator();
+    freed
+}
+
+fn release_all_windows(cx: &mut App) -> u64 {
+    crate::application::ahead::clear(cx);
+    let _ = viewport::refresh_memory_budget(cx);
+    let mut freed = 0u64;
+    let mut released_readers = HashSet::new();
+    for handle in workspaces(cx) {
+        let _ = handle.update(cx, |ws, window, cx| {
+            let hidden_window = !ws.window_is_visible();
+            let tabs: Vec<(bool, Entity<viewport::Viewer>)> = ws
+                .agent_tabs()
+                .1
+                .into_iter()
+                .map(|(_, _, shown, viewer)| (shown, viewer.clone()))
+                .collect();
+            for (shown, viewer) in tabs {
+                let scope = if shown {
+                    ReleaseScope::KeepVisiblePage
+                } else {
+                    ReleaseScope::DropAll
+                };
+                freed = freed.saturating_add(viewer.update(cx, |v, _| {
+                    let bytes = v.release_for_memory(scope, hidden_window, Some(window));
+                    if let Some(key) = v.reader_key()
+                        && released_readers.insert(key)
+                    {
+                        v.request_engine_release();
+                    }
+                    bytes
+                }));
+            }
+        });
+    }
+    tiles::trim_allocator();
+    freed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        layout::PageBox,
+        pilot_edit::{NoteDraft, PilotEdit},
+        workspace::{
+            document::SharedDocument,
+            session::{Session, register, tests::test_session, workspaces},
+            window::{self, Seed},
+        },
+    };
+    use gpui::{AppContext, WindowVisibility};
+
+    fn letter_page() -> PageBox {
+        PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        }
+    }
+
+    fn draw_window(window: gpui::AnyWindowHandle, cx: &mut gpui::TestAppContext) {
+        let mut view = gpui::VisualTestContext::from_window(window, cx);
+        view.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    #[gpui::test]
+    fn hidden_window_releases_non_visible_tiles_and_engine_caches_without_blank_restore(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let page = letter_page();
+        let paths: Vec<_> = (1..=3)
+            .map(|i| {
+                let path = dir.path().join(format!("doc-{i}.pdf"));
+                std::fs::write(&path, format!("%PDF-1.4\n%{i}\n")).unwrap();
+                path
+            })
+            .collect();
+
+        cx.update(|cx| {
+            let options = test_session(cx);
+            let seeds: Vec<Seed> = paths
+                .iter()
+                .map(|path| {
+                    let opened = cx
+                        .global::<Session>()
+                        .readers
+                        .inert_pdf_pages(path.clone(), vec![page; 5]);
+                    Seed::opened(Ok(opened))
+                })
+                .collect();
+            window::open(options, seeds, None, cx);
+        });
+        cx.run_until_parked();
+        let handle = cx.read(|cx| workspaces(cx)[0]);
+
+        // Draw so the active tab (tab 3, last inserted) plans and paints its visible page,
+        // then seed visible + off-screen tiles and preview caches on all three tabs.
+        draw_window(handle.window(), cx);
+        cx.run_until_parked();
+
+        let (active_viewer, inactive_viewers) = cx.update(|cx| {
+            handle
+                .update(cx, |ws, _, cx| {
+                    let active = ws.active_viewer().cloned().unwrap();
+                    let all: Vec<_> = ws
+                        .agent_tabs()
+                        .1
+                        .into_iter()
+                        .map(|(_, _, _, v)| v.clone())
+                        .collect();
+                    assert_eq!(all.len(), 3);
+                    for viewer in &all {
+                        viewer.update(cx, |v, cx| {
+                            v.seed_memory_test_tiles_for_test(&[3, 4, 5], 128 * 1024, cx);
+                        });
+                    }
+                    let inactive: Vec<_> = all.into_iter().filter(|v| *v != active).collect();
+                    (active, inactive)
+                })
+                .unwrap()
+        });
+        assert_eq!(inactive_viewers.len(), 2);
+
+        draw_window(handle.window(), cx);
+        cx.run_until_parked();
+
+        let active_used_before = cx.read(|cx| active_viewer.read(cx).ledger_used_for_test());
+        let active_tiles_before = cx.read(|cx| active_viewer.read(cx).tile_count_for_test());
+        assert!(cx.read(|cx| {
+            active_viewer
+                .read(cx)
+                .current_page_reveal_complete_for_test()
+        }));
+        assert!(
+            active_tiles_before >= 4,
+            "expected visible + off-screen tiles"
+        );
+
+        // Short hide (< HIDDEN_WINDOW_RELEASE_DELAY) followed by restore cancels release.
+        cx.simulate_window_visibility_change(handle.window(), WindowVisibility::Hidden);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.simulate_window_visibility_change(handle.window(), WindowVisibility::Visible);
+        cx.executor()
+            .advance_clock(HIDDEN_WINDOW_RELEASE_DELAY + Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| active_viewer.read(cx).reader_release_count_for_test()),
+            0,
+            "short hide cancelled before delay must not release engine caches"
+        );
+
+        // Hide longer than HIDDEN_WINDOW_RELEASE_DELAY: release runs once.
+        cx.simulate_window_visibility_change(handle.window(), WindowVisibility::Hidden);
+        cx.executor()
+            .advance_clock(HIDDEN_WINDOW_RELEASE_DELAY + Duration::from_millis(500));
+        cx.run_until_parked();
+
+        for inactive in &inactive_viewers {
+            assert_eq!(
+                cx.read(|cx| inactive.read(cx).tile_count_for_test()),
+                0,
+                "hidden background tab must release all tiles"
+            );
+            assert_eq!(
+                cx.read(|cx| inactive.read(cx).ledger_used_for_test()),
+                0,
+                "hidden background tab must release full ledger charge"
+            );
+            assert_eq!(
+                cx.read(|cx| inactive.read(cx).preview_memory_bytes_for_test()),
+                0
+            );
+            assert_eq!(
+                cx.read(|cx| inactive.read(cx).reader_release_count_for_test()),
+                1,
+                "background tab engine caches must be released"
+            );
+        }
+
+        let active_used_after = cx.read(|cx| active_viewer.read(cx).ledger_used_for_test());
+        assert!(
+            active_used_after < active_used_before,
+            "active tab must shed off-screen tiles ({active_used_after} < {active_used_before})"
+        );
+        assert_eq!(
+            cx.read(|cx| active_viewer.read(cx).preview_memory_bytes_for_test()),
+            0
+        );
+        assert_eq!(
+            cx.read(|cx| active_viewer.read(cx).reader_release_count_for_test()),
+            1,
+            "active tab engine caches must be released when window is hidden"
+        );
+        assert!(
+            cx.read(|cx| active_viewer
+                .read(cx)
+                .current_page_reveal_complete_for_test()),
+            "visible page tiles must remain ready while hidden so restore never flashes blank"
+        );
+
+        // Restore window: Frame 1 must show the complete sharp page immediately.
+        cx.simulate_window_visibility_change(handle.window(), WindowVisibility::Visible);
+        cx.run_until_parked();
+        draw_window(handle.window(), cx);
+        assert!(
+            cx.read(|cx| active_viewer
+                .read(cx)
+                .current_page_reveal_complete_for_test()),
+            "first frame after restoring must show the sharp page with no blank flash"
+        );
+    }
+
+    #[gpui::test]
+    fn hidden_window_does_not_release_reader_shown_in_another_visible_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let page = letter_page();
+        let path = dir.path().join("shared.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n%shared\n").unwrap();
+
+        cx.update(|cx| {
+            let options = test_session(cx);
+            let readers = cx.global::<Session>().readers.clone();
+            let opened1 = readers.inert_pdf_pages(path.clone(), vec![page; 3]);
+            let opened2 = crate::viewport::Opened::open(path.clone(), None, readers, None).unwrap();
+            window::open(options.clone(), vec![Seed::opened(Ok(opened1))], None, cx);
+            window::open(options, vec![Seed::opened(Ok(opened2))], None, cx);
+        });
+        cx.run_until_parked();
+        let handles = cx.read(workspaces);
+        assert_eq!(handles.len(), 2);
+
+        let viewer1 = cx.read(|cx| {
+            handles[0]
+                .read(cx)
+                .unwrap()
+                .active_viewer()
+                .cloned()
+                .unwrap()
+        });
+        let viewer2 = cx.read(|cx| {
+            handles[1]
+                .read(cx)
+                .unwrap()
+                .active_viewer()
+                .cloned()
+                .unwrap()
+        });
+        assert!(
+            cx.read(|cx| viewer1.read(cx).shares_reader_for_test(viewer2.read(cx))),
+            "both windows must share one backing Reader"
+        );
+
+        // Hide window 1 while window 2 remains visible showing the same reader.
+        cx.simulate_window_visibility_change(handles[0].window(), WindowVisibility::Hidden);
+        cx.executor()
+            .advance_clock(HIDDEN_WINDOW_RELEASE_DELAY + Duration::from_millis(500));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| viewer1.read(cx).reader_release_count_for_test()),
+            0,
+            "must not release a reader still displayed in another visible window"
+        );
+
+        // Hide window 2 as well: now no visible window shows the reader, so release fires.
+        cx.simulate_window_visibility_change(handles[1].window(), WindowVisibility::Hidden);
+        cx.executor()
+            .advance_clock(HIDDEN_WINDOW_RELEASE_DELAY + Duration::from_millis(500));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| viewer1.read(cx).reader_release_count_for_test()),
+            1,
+            "once all windows showing the reader are hidden, engine caches must be released"
+        );
+    }
+
+    #[gpui::test]
+    fn system_low_memory_releases_all_tabs_keeping_only_visible_and_preserving_unsaved_work(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let page = letter_page();
+        let paths: Vec<_> = (1..=3)
+            .map(|i| {
+                let path = dir.path().join(format!("lowmem-{i}.pdf"));
+                std::fs::write(&path, format!("%PDF-1.4\n%lowmem-{i}\n")).unwrap();
+                path
+            })
+            .collect();
+
+        let shared_active = cx.update(|cx| {
+            let options = test_session(cx);
+            let mut seeds = Vec::new();
+            let mut active_shared = None;
+            for (index, path) in paths.iter().enumerate() {
+                let opened = cx
+                    .global::<Session>()
+                    .readers
+                    .inert_pdf_pages(path.clone(), vec![page; 5]);
+                let mut seed = Seed::opened(Ok(opened));
+                if index == 2 {
+                    // Last seed becomes active tab: attach dirty edit + open sticky note draft.
+                    let revision = crate::engine::file_revision(path).unwrap();
+                    let mut edits = PilotEdit::new(path.clone(), None);
+                    edits.import(vec![], &revision).unwrap();
+                    let mut sticky = NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+                    sticky.text = "Committed unsaved annotation".into();
+                    edits.accept_sticky(sticky).unwrap();
+                    assert!(edits.dirty());
+                    let shared =
+                        cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
+                    register(&shared, cx);
+                    active_shared = Some(shared.clone());
+
+                    let mut open_draft =
+                        NoteDraft::sticky(0, page, [60., 200.], "#ffd400").unwrap();
+                    open_draft.text = "Open note draft".into();
+                    seed.tab.shared = Some(shared);
+                    seed.tab.note = Some(open_draft);
+                }
+                seeds.push(seed);
+            }
+            window::open(options, seeds, None, cx);
+            active_shared.unwrap()
+        });
+        cx.run_until_parked();
+        let handle = cx.read(|cx| workspaces(cx)[0]);
+
+        draw_window(handle.window(), cx);
+        cx.run_until_parked();
+
+        let (active_viewer, inactive_viewers) = cx.update(|cx| {
+            handle
+                .update(cx, |ws, _, cx| {
+                    let active = ws.active_viewer().cloned().unwrap();
+                    let all: Vec<_> = ws
+                        .agent_tabs()
+                        .1
+                        .into_iter()
+                        .map(|(_, _, _, v)| v.clone())
+                        .collect();
+                    for viewer in &all {
+                        viewer.update(cx, |v, cx| {
+                            v.seed_memory_test_tiles_for_test(&[3, 4, 5], 128 * 1024, cx);
+                        });
+                    }
+                    let inactive: Vec<_> = all.into_iter().filter(|v| *v != active).collect();
+                    (active, inactive)
+                })
+                .unwrap()
+        });
+
+        let active_used_before = cx.read(|cx| active_viewer.read(cx).ledger_used_for_test());
+
+        // Trigger OS low-memory pressure immediately.
+        let freed = cx.update(notify_low_memory);
+        assert!(freed > 0, "low-memory signal must free off-screen caches");
+
+        for inactive in &inactive_viewers {
+            assert_eq!(cx.read(|cx| inactive.read(cx).tile_count_for_test()), 0);
+            assert_eq!(cx.read(|cx| inactive.read(cx).ledger_used_for_test()), 0);
+            assert_eq!(
+                cx.read(|cx| inactive.read(cx).reader_release_count_for_test()),
+                1
+            );
+        }
+        let active_used_after = cx.read(|cx| active_viewer.read(cx).ledger_used_for_test());
+        assert!(active_used_after < active_used_before);
+        assert_eq!(
+            cx.read(|cx| active_viewer.read(cx).reader_release_count_for_test()),
+            1
+        );
+        assert!(
+            cx.read(|cx| active_viewer
+                .read(cx)
+                .current_page_reveal_complete_for_test()),
+            "visible page must stay intact under low memory"
+        );
+
+        // Unsaved edits and open sticky-note draft must remain intact.
+        assert!(cx.read(|cx| shared_active.read(cx).dirty()));
+        assert_eq!(
+            cx.read(|cx| active_viewer.read(cx).live_edits_count_for_test()),
+            1
+        );
+        assert_eq!(
+            cx.read(|cx| active_viewer
+                .read(cx)
+                .note_draft(cx)
+                .map(|draft| draft.text)),
+            Some("Open note draft".to_owned())
+        );
+
+        // Immediate repeat is throttled by LOW_MEMORY_COOLDOWN.
+        let repeat_freed = cx.update(notify_low_memory);
+        assert_eq!(repeat_freed, 0);
+        assert_eq!(
+            cx.read(|cx| active_viewer.read(cx).reader_release_count_for_test()),
+            1
+        );
+    }
+
+    #[test]
+    fn low_memory_pressure_threshold_and_cooldown_prevent_storms() {
+        const MIB: u64 = 1 << 20;
+        const GIB: u64 = 1 << 30;
+        assert!(is_memory_low(Some(180 * MIB), Some(2 * GIB)));
+        assert!(!is_memory_low(Some(600 * MIB), Some(2 * GIB)));
+        assert!(is_memory_low(Some(200 * MIB), Some(16 * GIB)));
+        assert!(!is_memory_low(Some(2 * GIB), Some(16 * GIB)));
+        assert!(!is_memory_low(None, Some(2 * GIB)));
+
+        let now = Instant::now();
+        assert!(should_trigger_low_memory(None, now));
+        assert!(!should_trigger_low_memory(
+            Some(now - Duration::from_secs(1)),
+            now
+        ));
+        assert!(should_trigger_low_memory(
+            Some(now - LOW_MEMORY_COOLDOWN - Duration::from_millis(1)),
+            now
+        ));
+    }
+}

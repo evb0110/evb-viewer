@@ -9,6 +9,8 @@ use crate::{
     viewport_djvu::{self, Djvu},
 };
 use serde_json::Value;
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::{
     collections::VecDeque,
     sync::{
@@ -76,6 +78,8 @@ pub(super) struct Reader {
     restart_requested: Arc<AtomicBool>,
     /// A page was asked for, so none is prepared ahead any more.
     asked: AtomicBool,
+    #[cfg(test)]
+    release_count: AtomicUsize,
 }
 
 /// Nobody can ask for a page again. The worker ends a request under way with
@@ -247,6 +251,8 @@ impl Readers {
             pid: pid.clone(),
             restart_requested: restart_requested.clone(),
             asked: AtomicBool::new(false),
+            #[cfg(test)]
+            release_count: AtomicUsize::new(0),
         });
         let djvu_restart = reader.djvu.as_ref().map(|view| DjvuRestart {
             epoch: view.counters.epoch,
@@ -309,6 +315,12 @@ impl Reader {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Count of `Client::release` calls requested on this reader in tests.
+    #[cfg(test)]
+    pub(crate) fn release_count(&self) -> usize {
+        self.release_count.load(Ordering::Relaxed)
     }
 
     /// Requests a clean restart of the backing `evb-engine view` process on the
@@ -395,6 +407,7 @@ impl Reader {
             pid: Arc::new(AtomicU32::new(0)),
             restart_requested: Arc::new(AtomicBool::new(false)),
             asked: AtomicBool::new(false),
+            release_count: AtomicUsize::new(0),
         })
     }
 }
@@ -444,6 +457,9 @@ impl Demand {
     }
 
     fn shared_with(&self, other: &Self) -> bool {
+        if matches!((&self.work, &other.work), (Work::Release, Work::Release)) {
+            return true;
+        }
         self.optional_base == other.optional_base
             && self.key.is_some()
             && self.key == other.key
@@ -595,6 +611,24 @@ impl Queue {
         let demand = batch.demand.clone();
         self.active.push_back(batch);
         Some(demand)
+    }
+
+    /// Extracts pending `Work::Release` batches when no engine process is running,
+    /// so releasing an already-stopped reader answers immediately without
+    /// spawning a fresh child process just to drop caches.
+    fn take_pending_releases(&mut self) -> Vec<Batch> {
+        let mut releases = Vec::new();
+        let mut index = 0;
+        while index < self.pending.len() {
+            if matches!(self.pending[index].demand.work, Work::Release) {
+                if let Some(batch) = self.pending.remove(index) {
+                    releases.push(batch);
+                }
+            } else {
+                index += 1;
+            }
+        }
+        releases
     }
 
     /// The process that had the active requests is gone: the next one answers those still wanted.
@@ -773,6 +807,8 @@ impl Client {
     }
 
     pub fn release(&self) -> Result<(), Error> {
+        #[cfg(test)]
+        self.reader.release_count.fetch_add(1, Ordering::Relaxed);
         self.submit(Work::Release, None, 0)
     }
 }
@@ -1016,6 +1052,10 @@ fn run(
     while wait(&wake, queue) {
         loop {
             if !running {
+                let releases = queue.lock().unwrap().take_pending_releases();
+                for batch in releases {
+                    deliver(batch.views, Ok(Reply::Released), None);
+                }
                 let asked = restart_requested.swap(false, Ordering::AcqRel);
                 if !asked && queue.lock().unwrap().pending.is_empty() {
                     break;
@@ -2113,5 +2153,32 @@ mod tests {
         );
         assert!(!queue.active[0].wanted());
         assert!(matches!(queue.next().unwrap().work, Work::Text(_)));
+    }
+
+    #[test]
+    fn release_demands_coalesce_in_queue() {
+        let mut queue = Queue::default();
+        queue.submit(
+            Demand {
+                key: None,
+                work: Work::Release,
+                optional_base: false,
+            },
+            interest(1).0,
+        );
+        queue.submit(
+            Demand {
+                key: None,
+                work: Work::Release,
+                optional_base: false,
+            },
+            interest(2).0,
+        );
+        assert_eq!(
+            queue.pending.len(),
+            1,
+            "duplicate Work::Release demands must coalesce into one batch"
+        );
+        assert_eq!(queue.pending[0].views.len(), 2);
     }
 }

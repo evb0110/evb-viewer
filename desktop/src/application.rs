@@ -968,6 +968,7 @@ pub fn run(
         }
         // M14: windows, tabs, checkpoints and restore. Diagnostic runs keep no session.
         session::install(profile, store, recent, options.clone(), window_size, cx);
+        session::start_memory_pressure_watcher(cx);
         if diagnostic {
             session::log_folders(cx);
         }
