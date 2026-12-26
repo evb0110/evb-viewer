@@ -33,9 +33,10 @@ fn formatted_text_stays_with_the_same_text_and_goes_with_another() {
         (Some(Object::string_literal("first line\r\nsecond line")), same, true),
         (Some(Object::string_literal("first line\nsecond line")), other, false),
         (Some(Object::string_literal("first line")), "", false),
-        (None, "", true),
+        (Some(Object::string_literal("")), "", true),
+        (None, "", false),
         (None, other, false),
-        (Some(Object::Null), "", true),
+        (Some(Object::Null), "", false),
         // A text that cannot be read is not an empty one.
         (Some(Object::Integer(7)), "", false),
         (Some(Object::Reference((999, 0))), "", false),
@@ -84,8 +85,8 @@ fn formatted_text_of_an_inline_popup_is_compared_with_a_text_stored_as_an_object
         (Some(Object::string_literal("old text")), "new text", false),
         (Some(Object::string_literal("old text")), "", false),
         (Some(Object::string_literal("")), "", true),
-        (Some(Object::Null), "", true),
-        (None, "", true),
+        (Some(Object::Null), "", false),
+        (None, "", false),
         (Some(Object::Integer(7)), "", false),
     ] {
         let mut document = Document::with_version("1.7");
@@ -5667,4 +5668,120 @@ fn evb_affine_copy_refuses_mirror_singular_nonfinite_and_keeps_foreign_matrix() 
     ));
     assert_eq!(foreign.get(b"DA").unwrap(), &original_da);
     assert!(foreign.get(b"EVBTextGeometry").is_err());
+}
+
+#[test]
+fn rich_text_without_plain_contents_stays_non_editable_and_editable_label_keeps_rc_until_cleared() {
+    // Rich-only FreeText labels (absent, null, indirect-null, or dangling /Contents
+    // with non-null /RC) must not be admitted as editable empty labels.
+    let rich_only_cases = ["missing", "null", "indirect-null", "dangling"];
+    for case in rich_only_cases {
+        let (mut doc, page_id) = create_test_document();
+        let null_id = doc.add_object(Object::Null);
+        let mut dict = dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "FreeText",
+            "Rect" => vec![20.into(), 20.into(), 140.into(), 60.into()],
+            "DA" => Object::string_literal("/Helv 12 Tf 0 0 0 rg"),
+            "NM" => Object::string_literal(format!("rich-only-{case}")),
+            "RC" => Object::string_literal("<body><p>Formatted only</p></body>"),
+        };
+        match case {
+            "missing" => {}
+            "null" => dict.set("Contents", Object::Null),
+            "indirect-null" => dict.set("Contents", Object::Reference(null_id)),
+            "dangling" => dict.set("Contents", Object::Reference((9999, 0))),
+            _ => unreachable!(),
+        }
+        let annot_id = doc.add_object(dict);
+        doc.get_dictionary_mut(page_id)
+            .unwrap()
+            .set("Annots", vec![Object::Reference(annot_id)]);
+        let parsed = collect_parsed_annotations(&doc, "D:20261012000000Z").unwrap();
+        assert_eq!(parsed.len(), 1, "{case}");
+        assert!(
+            matches!(parsed[0], PdfAnnotationParseEntry::Foreign(_)),
+            "{case}: rich-only FreeText must remain Foreign/non-editable"
+        );
+    }
+
+    // An imported FreeText with matching plain /Contents and /RC keeps /RC across
+    // move, resize, and color change, and clears both /Contents and /RC when cleared.
+    for append in [false, true] {
+        let (mut doc, page_id) = create_test_document();
+        let rc = Object::string_literal("<body><p><b>Label</b></p></body>");
+        let annot_id = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "FreeText",
+            "Rect" => vec![20.into(), 20.into(), 140.into(), 60.into()],
+            "DA" => Object::string_literal("/Helv 12 Tf 0 0 0 rg"),
+            "NM" => Object::string_literal("rich-editable"),
+            "Contents" => Object::string_literal("Label"),
+            "RC" => rc.clone(),
+        });
+        doc.get_dictionary_mut(page_id)
+            .unwrap()
+            .set("Annots", vec![Object::Reference(annot_id)]);
+        let parsed = collect_parsed_annotations(&doc, "D:20261012000000Z").unwrap();
+        assert!(
+            matches!(parsed[0], PdfAnnotationParseEntry::TextBox(_)),
+            "FreeText with plain /Contents and /RC should be editable"
+        );
+
+        let edit_mutation = |rect: [f64; 4], color: [u8; 3], text: &str| NativeMutationsFile {
+            text_boxes: vec![TextBoxMutation {
+                page_index: 0,
+                stable_key: "rich-editable".to_string(),
+                annotation_id: Some(format!("{} {} R", annot_id.0, annot_id.1)),
+                text: text.to_string(),
+                rect,
+                rotation: 0,
+                page_rotation: None,
+                font_size: 12.0,
+                color,
+                author: None,
+                created_at: None,
+                modified_at: None,
+                source: None,
+                original_appearance: None,
+            }],
+            ..Default::default()
+        };
+        let save = |source: &Document, mutations: &NativeMutationsFile| -> Document {
+            if append {
+                let mut bytes = Vec::new();
+                source.clone().save_to(&mut bytes).unwrap();
+                Document::load_mem(
+                    &append_native_mutations_to_bytes(&bytes, mutations, "D:20261012000000Z")
+                        .unwrap()
+                        .data,
+                )
+                .unwrap()
+            } else {
+                let mut next = source.clone();
+                apply_native_mutations(&mut next, mutations, "D:20261012000000Z").unwrap();
+                next
+            }
+        };
+
+        // Move, resize, and change color without changing text: /RC survives.
+        let moved = save(&doc, &edit_mutation([30.0, 30.0, 170.0, 80.0], [200, 20, 20], "Label"));
+        let moved_dict = moved.get_dictionary(annot_id).unwrap();
+        assert_eq!(moved_dict.get(b"RC").unwrap(), &rc, "append {append}");
+        assert_eq!(
+            pdf_string_to_text(moved_dict.get(b"Contents").unwrap()).as_deref(),
+            Some("Label"),
+            "append {append}"
+        );
+
+        // Explicit clear drops both /RC and plain /Contents.
+        let cleared = save(&moved, &edit_mutation([30.0, 30.0, 170.0, 80.0], [200, 20, 20], ""));
+        let cleared_dict = cleared.get_dictionary(annot_id).unwrap();
+        assert!(!cleared_dict.has(b"RC"), "append {append}: clear must drop /RC");
+        assert_eq!(
+            pdf_string_to_text(cleared_dict.get(b"Contents").unwrap()).as_deref(),
+            Some(""),
+            "append {append}: clear must write empty /Contents"
+        );
+    }
 }

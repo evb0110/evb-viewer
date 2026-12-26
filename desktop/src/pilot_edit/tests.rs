@@ -4639,3 +4639,75 @@ fn deleting_note_with_locked_reply_refuses_whole_batch() {
         Some(crate::engine::UserReason::LockedReply)
     );
 }
+
+#[test]
+fn deleting_highlight_with_replies_restores_recovery_data_and_locked_reply_refuses() {
+    let mut edit = PilotEdit::new(PathBuf::from("/tmp/highlight-replies.pdf"), None);
+    let hl = kinds::from_parse(&json!({
+        "kind": "highlight",
+        "pageIndex": 0,
+        "objectNumber": 20,
+        "generationNumber": 0,
+        "name": "hl-thread",
+        "subtype": "Highlight",
+        "contents": "Check this",
+        "author": "Alice",
+        "createdAt": null,
+        "modifiedAt": null,
+        "quadPoints": [{ "left": 0.1, "top": 0.2, "width": 0.3, "height": 0.04 }],
+        "color": "#ffff00",
+        "opacity": 1.0,
+        "recoveryData": "deadbeef",
+        "replies": [
+            { "objectNumber": 21, "generationNumber": 0, "contents": "Bob reply", "author": "Bob", "createdAt": null, "modifiedAt": null },
+            { "objectNumber": 22, "generationNumber": 0, "contents": "Carol nested", "author": "Carol", "createdAt": null, "modifiedAt": null }
+        ]
+    }))
+    .unwrap();
+    let locked_hl = kinds::from_parse(&json!({
+        "kind": "highlight",
+        "pageIndex": 0,
+        "objectNumber": 30,
+        "generationNumber": 0,
+        "name": "hl-locked",
+        "subtype": "Highlight",
+        "contents": "Locked thread",
+        "author": "Alice",
+        "createdAt": null,
+        "modifiedAt": null,
+        "quadPoints": [{ "left": 0.1, "top": 0.3, "width": 0.3, "height": 0.04 }],
+        "color": "#ffff00",
+        "opacity": 1.0,
+        "recoveryData": "cafebabe",
+        "replies": [
+            { "objectNumber": 31, "generationNumber": 0, "contents": "Locked reply", "author": "Reviewer", "createdAt": null, "modifiedAt": null }
+        ]
+    }))
+    .unwrap();
+    let hl_id = hl.identity.id.clone();
+    let locked_id = locked_hl.identity.id.clone();
+    edit.import(vec![hl, locked_hl], "rev-1").unwrap();
+    edit.set_locked_reply_refs(std::collections::BTreeSet::from(["30 0 R".to_owned()]));
+
+    // Highlight with a locked reply refuses deletion.
+    assert_eq!(
+        edit.remove(&locked_id).unwrap_err().user_reason,
+        Some(crate::engine::UserReason::LockedReply)
+    );
+
+    // Normal highlight with replies preserves recoveryData and emits it only when pdf_ref is None.
+    let before = edit.get(&hl_id).unwrap();
+    assert_eq!(before.fields.get("recoveryData"), Some(&json!("deadbeef")));
+    assert!(kinds::markup(before).unwrap().get("recoveryData").is_none());
+    let mut restored_entity = before.clone();
+    restored_entity.identity.pdf_ref = None;
+    let payload = kinds::markup(&restored_entity).unwrap();
+    assert_eq!(payload["recoveryData"], json!("deadbeef"));
+    assert_eq!(
+        crate::viewport::comment_row_replies(&restored_entity),
+        vec![
+            ("Bob".to_owned(), "Bob reply".to_owned()),
+            ("Carol".to_owned(), "Carol nested".to_owned()),
+        ]
+    );
+}

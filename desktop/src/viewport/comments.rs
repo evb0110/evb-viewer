@@ -385,6 +385,11 @@ fn reply_status(model: &str, state: &str, strings: &Strings) -> String {
     strings.text(key).to_owned()
 }
 
+#[cfg(test)]
+pub(crate) fn row_replies(entity: &Entity) -> Vec<(String, String)> {
+    row(entity, &Strings::new(0)).replies
+}
+
 fn row(entity: &Entity, strings: &Strings) -> Row {
     let field_text = |key: &str| {
         entity
@@ -395,12 +400,19 @@ fn row(entity: &Entity, strings: &Strings) -> Row {
             .trim()
             .to_owned()
     };
-    // Replies live in the file under the saved object: an annotation without one (new, or brought back
-    // after a saved deletion took its replies) has none.
+    // Replies live in the file under the saved object, or in a note or text
+    // markup's recovery snapshot while an undone deletion waits to be saved again.
+    let has_replies = entity.identity.pdf_ref.is_some()
+        || (matches!(entity.kind, Kind::Note | Kind::TextMarkup)
+            && entity
+                .fields
+                .get("recoveryData")
+                .and_then(Value::as_str)
+                .is_some());
     let replies = entity
         .fields
         .get("replies")
-        .filter(|_| entity.identity.pdf_ref.is_some())
+        .filter(|_| has_replies)
         .and_then(Value::as_array)
         .map(|replies| {
             replies
@@ -2761,16 +2773,24 @@ mod tests {
             assert!(matches(&found, query, "highlight", &strings), "{query}");
         }
         assert!(!matches(&found, "p4", "highlight", &strings));
-        let restored = Entity {
+        let mut recoverable = Entity {
             identity: Identity {
                 id: "a".into(),
                 pdf_ref: None,
             },
-            ..highlight
+            ..highlight.clone()
         };
         assert!(
-            row(&restored, &strings).replies.is_empty(),
-            "no object, no replies"
+            row(&recoverable, &strings).replies.is_empty(),
+            "no object and no recovery data, no replies"
+        );
+        recoverable
+            .fields
+            .insert("recoveryData".into(), json!("0101"));
+        assert_eq!(
+            row(&recoverable, &strings).replies.len(),
+            3,
+            "recoverable markup keeps its replies in the sidebar before save"
         );
         let ink = entity(
             "b",

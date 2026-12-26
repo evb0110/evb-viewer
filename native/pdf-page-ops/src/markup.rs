@@ -470,12 +470,13 @@ pub(crate) fn markup_hint_pdf_quads(
 
 fn create_markup_annotation(
     document: &mut impl PdfObjectStore,
+    page_resolver: &PageLookup<'_>,
     page_id: ObjectId,
     page_view: PdfRect,
     page_rotation: i64,
     hint: &MarkupSubtypeHint,
     modified_at: &str,
-) -> Result<ObjectId> {
+) -> Result<(ObjectId, Vec<(ObjectId, ObjectId)>)> {
     let name = markup_annotation_name(hint)
         .ok_or("New text-markup annotation is missing a stable identity")?;
     let subtype_name = markup_subtype_pdf_name(&hint.subtype)
@@ -493,10 +494,30 @@ fn create_markup_annotation(
     .ok_or("Text-markup geometry could not produce an appearance")?;
     let appearance_ref = document.add_object(appearance);
 
-    let mut dict = Dictionary::new();
+    let object_id = document.new_object_id();
+    let recovered_members = if let Some(data) = hint.recovery_data.as_deref() {
+        let number = mutation_page_number(hint.page_index)?;
+        restore_markup_recovery(document, data, object_id, number, page_resolver)?
+    } else {
+        Vec::new()
+    };
+    if hint.recovery_data.is_some() && hint.contents.is_some() {
+        take_in_contents(document, object_id)?;
+    }
+    let mut dict = if hint.recovery_data.is_some() {
+        document
+            .dictionary(object_id)
+            .ok()
+            .cloned()
+            .unwrap_or_default()
+    } else {
+        Dictionary::new()
+    };
     dict.set("Type", Object::Name(b"Annot".to_vec()));
     dict.set("Subtype", Object::Name(subtype_name.as_bytes().to_vec()));
-    dict.set("F", Object::Integer(4));
+    if !dict.has(b"F") {
+        dict.set("F", Object::Integer(4));
+    }
     dict.set("P", Object::Reference(page_id));
     dict.set("Rect", rect_object(rect));
     dict.set("QuadPoints", quad_points_object(&quad_points));
@@ -514,6 +535,7 @@ fn create_markup_annotation(
         );
     }
     if let Some(contents) = hint.contents.as_deref() {
+        drop_stale_rich_text(&mut dict, contents);
         dict.set(
             "Contents",
             Object::String(encode_pdf_text_string(contents), StringFormat::Hexadecimal),
@@ -540,9 +562,8 @@ fn create_markup_annotation(
     dict.set("M", Object::string_literal(modification_date.into_bytes()));
     attach_markup_appearance(&mut dict, appearance_ref);
 
-    let object_id = document.new_object_id();
     document.put_object(object_id, Object::Dictionary(dict));
-    Ok(object_id)
+    Ok((object_id, recovered_members))
 }
 
 fn default_markup_color(subtype: &str) -> RgbColor {
@@ -1000,6 +1021,7 @@ fn rewrite_page_markup_subtypes_with_listing(
 
 fn create_new_markup_annotations(
     document: &mut impl PdfObjectStore,
+    page_resolver: &PageLookup<'_>,
     page_id: ObjectId,
     page_view: PdfRect,
     page_rotation: i64,
@@ -1007,7 +1029,8 @@ fn create_new_markup_annotations(
     modified_at: &str,
     mut identity_bindings: Option<&mut Vec<AnnotationIdentityBinding>>,
 ) -> Result<bool> {
-    let mut created = Vec::new();
+    let mut created_by_page: BTreeMap<ObjectId, Vec<ObjectId>> = BTreeMap::new();
+    let mut created_any = false;
     for state in page_hints.iter_mut() {
         if !is_new_markup_hint(state) {
             continue;
@@ -1025,8 +1048,9 @@ fn create_new_markup_annotations(
             Some(result) => Some(result?),
             None => None,
         };
-        let object_id = create_markup_annotation(
+        let (object_id, recovered_members) = create_markup_annotation(
             document,
+            page_resolver,
             page_id,
             page_view,
             page_rotation,
@@ -1034,7 +1058,13 @@ fn create_new_markup_annotations(
             modified_at,
         )?;
         state.consumed = true;
-        created.push(object_id);
+        created_any = true;
+        created_by_page.entry(page_id).or_default().push(object_id);
+        for (member, member_page) in recovered_members {
+            if member != object_id {
+                created_by_page.entry(member_page).or_default().push(member);
+            }
+        }
         if let Some(bindings) = identity_bindings.as_mut() {
             bindings.push(AnnotationIdentityBinding {
                 annotation_id: app_annotation_id
@@ -1044,10 +1074,12 @@ fn create_new_markup_annotations(
             });
         }
     }
-    if created.is_empty() {
+    if !created_any {
         return Ok(false);
     }
-    append_annots_to_page(document, page_id, &created)?;
+    for (target_page_id, refs) in created_by_page {
+        append_annots_to_page(document, target_page_id, &refs)?;
+    }
     Ok(true)
 }
 
@@ -1075,7 +1107,8 @@ pub(crate) fn apply_markup_mutations_internal(
     mut identity_bindings: Option<&mut Vec<AnnotationIdentityBinding>>,
 ) -> Result<()> {
     let hints_by_page = markup_hints_by_page(markup)?;
-    let page_resolver = PageLookup::new(document, document.located_pages())?;
+    let located = document.located_pages().cloned();
+    let page_resolver = PageLookup::new(document, located.as_ref())?;
     let page_targets = resolve_markup_page_targets(document, &page_resolver, hints_by_page)?;
     let listing = OnceCell::new();
     let mut modified = false;
@@ -1112,6 +1145,7 @@ pub(crate) fn apply_markup_mutations_internal(
         )? || modified;
         modified = create_new_markup_annotations(
             document,
+            &page_resolver,
             page_id,
             page_view,
             page_rotation,

@@ -1,6 +1,8 @@
 use super::*;
 use evb_native_support::bounded_io::record_deserialization_error;
 pub use evb_pdf_reader::types::*;
+use serde::de::DeserializeSeed;
+use serde::Serialize;
 
 fn deserialize_shape_items<'de, D, T>(deserializer: D) -> std::result::Result<Vec<T>, D::Error>
 where
@@ -493,14 +495,258 @@ pub(crate) struct PageLabelsMutation {
     pub(crate) ranges: Vec<PageLabelRange>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct BookmarkObjectRef {
+    pub(crate) num: u32,
+    pub(crate) gen: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MutationBookmarkEntry {
+    pub(crate) title: String,
+    pub(crate) page_index: Option<u32>,
+    #[serde(default)]
+    pub(crate) page_y_ratio: Option<f64>,
+    #[serde(default)]
+    pub(crate) named_dest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) original_destination:
+        Option<evb_native_support::pdf_catalog::BookmarkOriginalDestination>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) original_action: Option<evb_native_support::pdf_catalog::BookmarkActionValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) original_named_dest: Option<evb_native_support::pdf_catalog::BookmarkActionValue>,
+    /// Indirect outline item in the source PDF whose `/A` entry is preserved
+    /// verbatim when the reader did not change this bookmark's target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) source_action_item: Option<BookmarkObjectRef>,
+    #[serde(default)]
+    pub(crate) bold: bool,
+    #[serde(default)]
+    pub(crate) italic: bool,
+    #[serde(default)]
+    pub(crate) color: Option<String>,
+    pub(crate) items: Vec<MutationBookmarkEntry>,
+}
+
+impl From<BookmarkEntry> for MutationBookmarkEntry {
+    fn from(entry: BookmarkEntry) -> Self {
+        Self {
+            title: entry.title,
+            page_index: entry.page_index,
+            page_y_ratio: entry.page_y_ratio,
+            named_dest: entry.named_dest,
+            original_destination: entry.original_destination,
+            original_action: entry.original_action,
+            original_named_dest: entry.original_named_dest,
+            source_action_item: None,
+            bold: entry.bold,
+            italic: entry.italic,
+            color: entry.color,
+            items: entry.items.into_iter().map(Self::from).collect(),
+        }
+    }
+}
+
+const MAX_MUTATION_BOOKMARK_ITEMS: usize = 5_000;
+const MAX_MUTATION_BOOKMARK_DEPTH: usize = 64;
+const MUTATION_BOOKMARK_FIELDS: &[&str] = &[
+    "title",
+    "pageIndex",
+    "pageYRatio",
+    "namedDest",
+    "originalDestination",
+    "originalAction",
+    "originalNamedDest",
+    "sourceActionItem",
+    "bold",
+    "italic",
+    "color",
+    "items",
+];
+
+struct MutationBookmarkBudget {
+    items: usize,
+}
+
+struct MutationBookmarkSeed<'a> {
+    budget: &'a mut MutationBookmarkBudget,
+    depth: usize,
+}
+
+struct MutationBookmarkListSeed<'a> {
+    budget: &'a mut MutationBookmarkBudget,
+    depth: usize,
+}
+
+impl<'de, 'a> serde::de::DeserializeSeed<'de> for MutationBookmarkSeed<'a> {
+    type Value = MutationBookmarkEntry;
+
+    fn deserialize<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct MutationBookmarkVisitor<'a> {
+            budget: &'a mut MutationBookmarkBudget,
+            depth: usize,
+        }
+
+        impl<'de, 'a> serde::de::Visitor<'de> for MutationBookmarkVisitor<'a> {
+            type Value = MutationBookmarkEntry;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a bookmark object")
+            }
+
+            fn visit_map<M>(self, mut map: M) -> std::result::Result<Self::Value, M::Error>
+            where
+                M: serde::de::MapAccess<'de>,
+            {
+                let mut title = None;
+                let mut page_index = None;
+                let mut page_y_ratio = None;
+                let mut named_dest = None;
+                let mut original_destination = None;
+                let mut original_action = None;
+                let mut original_named_dest = None;
+                let mut source_action_item = None;
+                let mut bold = false;
+                let mut italic = false;
+                let mut color = None;
+                let mut items = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "title" => title = Some(map.next_value()?),
+                        "pageIndex" => page_index = Some(map.next_value()?),
+                        "pageYRatio" => page_y_ratio = map.next_value()?,
+                        "namedDest" => named_dest = map.next_value()?,
+                        "originalDestination" => original_destination = map.next_value()?,
+                        "originalAction" => original_action = map.next_value()?,
+                        "originalNamedDest" => original_named_dest = map.next_value()?,
+                        "sourceActionItem" => source_action_item = map.next_value()?,
+                        "bold" => bold = map.next_value()?,
+                        "italic" => italic = map.next_value()?,
+                        "color" => color = map.next_value()?,
+                        "items" => {
+                            items = Some(map.next_value_seed(MutationBookmarkListSeed {
+                                budget: self.budget,
+                                depth: self.depth + 1,
+                            })?);
+                        }
+                        _ => {
+                            return Err(serde::de::Error::unknown_field(
+                                &key,
+                                MUTATION_BOOKMARK_FIELDS,
+                            ));
+                        }
+                    }
+                }
+                Ok(MutationBookmarkEntry {
+                    title: title.ok_or_else(|| serde::de::Error::missing_field("title"))?,
+                    page_index: page_index.unwrap_or(None),
+                    page_y_ratio,
+                    named_dest,
+                    original_destination,
+                    original_action,
+                    original_named_dest,
+                    source_action_item,
+                    bold,
+                    italic,
+                    color,
+                    items: items.unwrap_or_default(),
+                })
+            }
+        }
+
+        if self.depth >= MAX_MUTATION_BOOKMARK_DEPTH {
+            record_deserialization_error(NativeErrorCode::TooLarge);
+            return Err(serde::de::Error::custom(format!(
+                "bookmark tree exceeds the {MAX_MUTATION_BOOKMARK_DEPTH}-level admission ceiling"
+            )));
+        }
+        if self.budget.items >= MAX_MUTATION_BOOKMARK_ITEMS {
+            record_deserialization_error(NativeErrorCode::TooLarge);
+            return Err(serde::de::Error::custom(format!(
+                "bookmark tree exceeds the {MAX_MUTATION_BOOKMARK_ITEMS}-item admission ceiling"
+            )));
+        }
+        self.budget.items += 1;
+        deserializer.deserialize_map(MutationBookmarkVisitor {
+            budget: self.budget,
+            depth: self.depth,
+        })
+    }
+}
+
+impl<'de, 'a> serde::de::DeserializeSeed<'de> for MutationBookmarkListSeed<'a> {
+    type Value = Vec<MutationBookmarkEntry>;
+
+    fn deserialize<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct MutationBookmarkListVisitor<'a> {
+            budget: &'a mut MutationBookmarkBudget,
+            depth: usize,
+        }
+
+        impl<'de, 'a> serde::de::Visitor<'de> for MutationBookmarkListVisitor<'a> {
+            type Value = Vec<MutationBookmarkEntry>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a bounded bookmark array")
+            }
+
+            fn visit_seq<A>(self, mut sequence: A) -> std::result::Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                let capacity = sequence
+                    .size_hint()
+                    .unwrap_or(0)
+                    .min(MAX_MUTATION_BOOKMARK_ITEMS);
+                let mut items = Vec::with_capacity(capacity);
+                while let Some(item) = sequence.next_element_seed(MutationBookmarkSeed {
+                    budget: self.budget,
+                    depth: self.depth,
+                })? {
+                    items.push(item);
+                }
+                Ok(items)
+            }
+        }
+
+        deserializer.deserialize_seq(MutationBookmarkListVisitor {
+            budget: self.budget,
+            depth: self.depth,
+        })
+    }
+}
+
+fn deserialize_bounded_mutation_bookmark_items<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Vec<MutationBookmarkEntry>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let mut budget = MutationBookmarkBudget { items: 0 };
+    MutationBookmarkListSeed {
+        budget: &mut budget,
+        depth: 0,
+    }
+    .deserialize(deserializer)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct BookmarksMutation {
     pub(crate) total_pages: u32,
     pub(crate) untitled_label: String,
     #[serde(default)]
-    #[serde(deserialize_with = "deserialize_bounded_bookmark_items")]
-    pub(crate) items: Vec<BookmarkEntry>,
+    #[serde(deserialize_with = "deserialize_bounded_mutation_bookmark_items")]
+    pub(crate) items: Vec<MutationBookmarkEntry>,
 }
 
 #[derive(Deserialize)]
@@ -598,6 +844,8 @@ pub(crate) struct MarkupSubtypeHint {
     pub(crate) page_markup_index: Option<u32>,
     #[serde(default)]
     pub(crate) source: Option<String>,
+    #[serde(default)]
+    pub(crate) recovery_data: Option<String>,
 }
 
 /// One identity report entry: the caller's canonical annotation identity and

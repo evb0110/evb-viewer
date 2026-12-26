@@ -188,13 +188,21 @@ fn note_appearance_streams(document: &impl PdfObjectSource) -> Result<Vec<(Objec
         let canonical_id =
             crate::annotation_parse::canonical_indirect_id(document, *note_id).unwrap_or(*note_id);
         // Parsing lists a reply under its parent, never as a note of its own,
-        // and keeps annotation groups foreign without note recovery.
-        if !matches!(
-            annotation_subtype_name(document, note)
-                .to_ascii_lowercase()
-                .as_str(),
-            "text" | "freetext"
-        ) || has_relationship.contains(&canonical_id)
+        // and keeps annotation groups foreign without recovery. Text markups
+        // only capture recovery when they have replies, and regenerate their
+        // own root appearance stream on restore.
+        let subtype = annotation_subtype_name(document, note).to_ascii_lowercase();
+        let is_markup = matches!(
+            subtype.as_str(),
+            "highlight" | "underline" | "strikeout" | "squiggly"
+        );
+        let needs_recovery_streams = match subtype.as_str() {
+            "text" | "freetext" => true,
+            _ if is_markup => replies.contains_key(&canonical_id),
+            _ => false,
+        };
+        if !needs_recovery_streams
+            || has_relationship.contains(&canonical_id)
             || group_primaries.contains(&canonical_id)
         {
             continue;
@@ -214,14 +222,16 @@ fn note_appearance_streams(document: &impl PdfObjectSource) -> Result<Vec<(Objec
             let Ok(member) = document.dictionary(member_id) else {
                 continue;
             };
-            for appearance_id in note_appearance_stream_refs(document, member) {
-                let group = unread_appearance_streams(document, appearance_id);
-                let bytes = group
-                    .iter()
-                    .map(|(_, cost)| *cost)
-                    .fold(0, usize::saturating_add);
-                if bytes <= MAX_STAMP_APPEARANCE_STREAM_BYTES {
-                    streams.extend(group);
+            if !(is_markup && member_id == *note_id) {
+                for appearance_id in note_appearance_stream_refs(document, member) {
+                    let group = unread_appearance_streams(document, appearance_id);
+                    let bytes = group
+                        .iter()
+                        .map(|(_, cost)| *cost)
+                        .fold(0, usize::saturating_add);
+                    if bytes <= MAX_STAMP_APPEARANCE_STREAM_BYTES {
+                        streams.extend(group);
+                    }
                 }
             }
             if let Some(popup) = annotation_related_ref(member, b"Popup") {

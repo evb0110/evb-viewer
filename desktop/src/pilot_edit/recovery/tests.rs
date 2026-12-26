@@ -1291,6 +1291,14 @@ fn a_draft_with_a_later_stage_type_opens_without_it_and_a_copy_is_kept() {
             "/metadata",
             bookmarks_with("originalNamedDest", json!({"name": "x", "hex": [1]})),
         ),
+        (
+            "/metadata",
+            bookmarks_with("sourceActionItem", json!({"num": 0, "gen": 0})),
+        ),
+        (
+            "/metadata",
+            bookmarks_with("sourceActionItem", json!({"num": 5, "gen": 0, "extra": 1})),
+        ),
     ] {
         let mut record = electron_m17();
         record["annotationRecovery"]["workingCopyRef"] = Value::Null;
@@ -1797,6 +1805,7 @@ fn valid_source_fields_stay_and_unknown_keys_go() {
     let entry = &mut metadata["bookmarks"]["items"][0];
     entry["originalDestination"] = json!({"kind": "XYZ", "sourceTarget": {"num": 12, "gen": 0}, "coordinates": [null, 700, 0]});
     entry["originalNamedDest"] = json!({"hex": [65, 66]});
+    entry["sourceActionItem"] = json!({"num": 17, "gen": 0});
     entry["pageYRatio"] = json!(0.25);
     entry["pageIndex"] = json!(2.0);
     entry["stray"] = json!("dropped");
@@ -1810,6 +1819,7 @@ fn valid_source_fields_stay_and_unknown_keys_go() {
     );
     assert_eq!(kept["originalDestination"]["sourceTarget"]["num"], 12);
     assert_eq!(kept["originalNamedDest"]["hex"], json!([65, 66]));
+    assert_eq!(kept["sourceActionItem"], json!({"num": 17, "gen": 0}));
     assert!(
         kept.get("stray").is_none(),
         "an unknown key is not imported"

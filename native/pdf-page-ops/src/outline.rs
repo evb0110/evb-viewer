@@ -1,19 +1,324 @@
 use super::*;
-use evb_native_support::pdf_catalog::BookmarkOriginalDestination;
+use evb_native_support::pdf_catalog::{
+    normalize_bookmark_color, BookmarkOriginalDestination, BookmarkSourceTarget,
+};
+use evb_pdf_reader::catalog::{
+    resolve_catalog_dictionary, CatalogWalkState, CATALOG_WALK_DEPTH_LIMIT,
+};
 use evb_pdf_reader::outline::names::named_dest_object;
 #[cfg(test)]
 pub(crate) use evb_pdf_reader::outline::read_pdf_outline;
 pub(crate) use evb_pdf_reader::outline::{
     actions::{bookmark_action_object, bookmark_name_object},
-    collect_catalog_page_indices, names, normalize_bookmark_entries,
+    collect_catalog_page_indices, names,
 };
 use lopdf::dictionary;
 
+pub(crate) fn resolve_mutation_bookmark_source_targets(
+    document: &impl PdfObjectSource,
+    items: &mut [MutationBookmarkEntry],
+) -> Result<()> {
+    fn to_entries(items: &[MutationBookmarkEntry]) -> Vec<BookmarkEntry> {
+        items
+            .iter()
+            .map(|item| BookmarkEntry {
+                title: item.title.clone(),
+                page_index: item.page_index,
+                page_y_ratio: item.page_y_ratio,
+                named_dest: item.named_dest.clone(),
+                original_destination: item.original_destination.clone(),
+                original_action: item.original_action.clone(),
+                original_named_dest: item.original_named_dest.clone(),
+                bold: item.bold,
+                italic: item.italic,
+                color: item.color.clone(),
+                items: to_entries(&item.items),
+            })
+            .collect()
+    }
+    fn copy_back(target: &mut [MutationBookmarkEntry], resolved: Vec<BookmarkEntry>) {
+        for (dst, src) in target.iter_mut().zip(resolved) {
+            dst.page_index = src.page_index;
+            dst.page_y_ratio = src.page_y_ratio;
+            dst.named_dest = src.named_dest;
+            dst.original_destination = src.original_destination;
+            dst.original_action = src.original_action;
+            dst.original_named_dest = src.original_named_dest;
+            copy_back(&mut dst.items, src.items);
+        }
+    }
+    let mut entries = to_entries(items);
+    names::resolve_bookmark_source_targets(document, &mut entries)?;
+    copy_back(items, entries);
+    Ok(())
+}
+
+pub(crate) fn normalize_mutation_bookmark_entries(
+    items: &[MutationBookmarkEntry],
+    total_pages: u32,
+    untitled_label: &str,
+) -> Vec<MutationBookmarkEntry> {
+    if total_pages == 0 {
+        return Vec::new();
+    }
+    let max_page_index = total_pages - 1;
+    items
+        .iter()
+        .map(|item| {
+            let title = item.title.trim();
+            let named_dest = item
+                .named_dest
+                .clone()
+                .filter(|name| !name.trim().is_empty());
+            MutationBookmarkEntry {
+                title: if title.is_empty() {
+                    untitled_label.to_string()
+                } else {
+                    title.to_string()
+                },
+                page_index: item
+                    .page_index
+                    .map(|page_index| page_index.min(max_page_index)),
+                page_y_ratio: item
+                    .page_y_ratio
+                    .filter(|value| value.is_finite())
+                    .map(|value| value.clamp(0.0, 1.0)),
+                named_dest,
+                original_destination: item.original_destination.clone(),
+                original_action: item.original_action.clone(),
+                original_named_dest: item.original_named_dest.clone(),
+                source_action_item: item.source_action_item,
+                bold: item.bold,
+                italic: item.italic,
+                color: normalize_bookmark_color(item.color.as_deref()),
+                items: normalize_mutation_bookmark_entries(
+                    &item.items,
+                    total_pages,
+                    untitled_label,
+                ),
+            }
+        })
+        .collect()
+}
+
+/// Walks the PDF's `/Outlines` tree in lockstep with the serialized bookmark
+/// DTOs and records `sourceActionItem` on every outline item whose `/A` entry
+/// must survive untouched (non-`GoTo` actions, actions with `/Next` chains, or
+/// unresolvable `GoTo` actions) unless the reader changes that bookmark's target.
+pub(crate) fn attach_source_action_items(
+    document: &impl PdfObjectSource,
+    bookmarks: &mut [serde_json::Value],
+) {
+    let Ok(catalog) = document.root_id().and_then(|id| document.dictionary(id)) else {
+        return;
+    };
+    let Ok(outlines_value) = catalog.get(b"Outlines") else {
+        return;
+    };
+    let Ok(outlines) = resolve_catalog_dictionary(document, outlines_value, "outlines") else {
+        return;
+    };
+    let mut state = CatalogWalkState::default();
+    attach_source_action_level(
+        document,
+        outlines.get(b"First").ok(),
+        bookmarks,
+        0,
+        &mut state,
+    );
+}
+
+fn attach_source_action_level(
+    document: &impl PdfObjectSource,
+    first: Option<&Object>,
+    bookmarks: &mut [serde_json::Value],
+    depth: usize,
+    state: &mut CatalogWalkState,
+) {
+    if depth >= CATALOG_WALK_DEPTH_LIMIT {
+        return;
+    }
+    let mut current = first.cloned();
+    let mut index = 0usize;
+    while let Some(current_object) = current {
+        if !state.enter(&current_object) {
+            break;
+        }
+        let Ok(dictionary) = resolve_catalog_dictionary(document, &current_object, "outline")
+        else {
+            break;
+        };
+        if let Some(entry) = bookmarks
+            .get_mut(index)
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            if let Ok(item_id) = current_object.as_reference() {
+                if should_attach_source_action(document, dictionary, entry) {
+                    entry.insert(
+                        "sourceActionItem".to_string(),
+                        serde_json::json!({"num": item_id.0, "gen": item_id.1}),
+                    );
+                }
+            }
+            if let Some(children) = entry
+                .get_mut("items")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                attach_source_action_level(
+                    document,
+                    dictionary.get(b"First").ok(),
+                    children,
+                    depth + 1,
+                    state,
+                );
+            }
+        }
+        index += 1;
+        current = dictionary.get(b"Next").ok().cloned();
+    }
+}
+
+fn should_attach_source_action(
+    document: &impl PdfObjectSource,
+    dictionary: &Dictionary,
+    entry: &serde_json::Map<String, serde_json::Value>,
+) -> bool {
+    let Ok(raw_action) = dictionary.get(b"A") else {
+        return false;
+    };
+    if raw_action.is_null() {
+        return false;
+    }
+    if dictionary.get(b"Dest").ok().is_some_and(|v| !v.is_null()) {
+        return false;
+    }
+    let action_dict = resolve_catalog_dictionary(document, raw_action, "outline action").ok();
+    let is_plain_goto = action_dict.is_some_and(|action| {
+        action
+            .get(b"S")
+            .ok()
+            .and_then(|value| document.resolved(value).ok())
+            .and_then(|value| value.as_name().ok())
+            .is_some_and(|kind| kind == b"GoTo")
+            && action.get(b"Next").ok().is_none_or(Object::is_null)
+    });
+    let has_resolved_target = entry.get("pageIndex").is_some_and(|v| !v.is_null())
+        || entry.get("namedDest").is_some_and(|v| !v.is_null())
+        || entry
+            .get("originalDestination")
+            .is_some_and(|v| !v.is_null());
+    !(is_plain_goto && has_resolved_target)
+}
+
+fn source_bookmark_action(
+    document: &impl PdfObjectSource,
+    source_item: BookmarkObjectRef,
+) -> Result<Object> {
+    if source_item.num == 0 {
+        return Err("Invalid bookmark source action item reference".into());
+    }
+    let id = (source_item.num, source_item.gen);
+    let dict = document
+        .dictionary(id)
+        .map_err(|_| "Bookmark source action item was not found in the document")?;
+    if matches!(
+        dict.get(b"Type").and_then(Object::as_name),
+        Ok(b"Page" | b"Pages" | b"Catalog" | b"Annot")
+    ) {
+        return Err("Bookmark source action item is not an outline item".into());
+    }
+    let action = dict
+        .get(b"A")
+        .map_err(|_| "Bookmark source action item has no action")?;
+    if action.is_null() {
+        return Err("Bookmark source action item has no action".into());
+    }
+    Ok(action.clone())
+}
+
+fn action_named_dest_text(document: &impl PdfObjectSource, value: &Object) -> Option<String> {
+    match document.resolved(value).ok()? {
+        Object::Name(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+        other @ Object::String(..) => pdf_string_to_text(other),
+        _ => None,
+    }
+}
+
+fn source_action_matches_target(
+    document: &impl PdfObjectSource,
+    page_resolver: &PageLookup<'_>,
+    action: &Object,
+    item: &MutationBookmarkEntry,
+) -> Result<bool> {
+    let Some(action_dict) = document
+        .resolved(action)
+        .ok()
+        .and_then(|value| value.as_dict().ok())
+    else {
+        return Ok(false);
+    };
+    if action_dict
+        .get(b"S")
+        .ok()
+        .and_then(|value| document.resolved(value).ok())
+        .and_then(|value| value.as_name().ok())
+        != Some(b"GoTo".as_slice())
+    {
+        return Ok(false);
+    }
+    let Ok(raw_dest) = action_dict.get(b"D") else {
+        return Ok(false);
+    };
+    if let Some(name) = item.named_dest.as_deref() {
+        return Ok(action_named_dest_text(document, raw_dest)
+            .is_some_and(|source_name| source_name == name));
+    }
+    let Some(original) = &item.original_destination else {
+        return Ok(false);
+    };
+    let expected_page = match (item.page_index, &original.source_target) {
+        (Some(index), BookmarkSourceTarget::PageIndex(orig_index)) if index == *orig_index => {
+            page_resolver.page_id(
+                document,
+                index.checked_add(1).ok_or("Invalid bookmark page index")?,
+            )?
+        }
+        (None, BookmarkSourceTarget::Reference { num, gen }) => (*num, *gen),
+        _ => return Ok(false),
+    };
+    let Ok(resolved_dest) = document.resolved(raw_dest) else {
+        return Ok(false);
+    };
+    let Ok(array) = resolved_dest.as_array() else {
+        return Ok(false);
+    };
+    Ok(array.first().and_then(|first| first.as_reference().ok()) == Some(expected_page))
+}
+
+fn preserved_source_action(
+    document: &impl PdfObjectSource,
+    page_resolver: &PageLookup<'_>,
+    item: &MutationBookmarkEntry,
+) -> Result<Option<Object>> {
+    let Some(source_item) = item.source_action_item else {
+        return Ok(None);
+    };
+    let action = source_bookmark_action(document, source_item)?;
+    if item.page_index.is_none() && item.named_dest.is_none() && item.original_destination.is_none()
+    {
+        return Ok(Some(action));
+    }
+    if source_action_matches_target(document, page_resolver, &action, item)? {
+        return Ok(Some(action));
+    }
+    Ok(None)
+}
+
 fn validate_bookmark_source_references(
     document: &impl PdfObjectSource,
-    items: &[BookmarkEntry],
+    items: &[MutationBookmarkEntry],
 ) -> Result<()> {
-    fn collect(items: &[BookmarkEntry], references: &mut HashSet<ObjectId>) {
+    fn collect(items: &[MutationBookmarkEntry], references: &mut HashSet<ObjectId>) {
         for item in items {
             if item.page_index.is_none() && item.named_dest.is_none() {
                 if let Some(BookmarkOriginalDestination {
@@ -38,7 +343,7 @@ fn validate_bookmark_source_references(
 fn source_bookmark_destination(
     document: &impl PdfObjectSource,
     page_resolver: &PageLookup<'_>,
-    item: &BookmarkEntry,
+    item: &MutationBookmarkEntry,
 ) -> Result<Option<Object>> {
     use evb_native_support::pdf_catalog::BookmarkSourceTarget;
     if let Some(name) = item.named_dest.as_deref() {
@@ -90,8 +395,17 @@ pub(crate) fn validate_bookmark_destination(
     document: &impl PdfObjectSource,
     page_resolver: &PageLookup<'_>,
     bookmark: &Dictionary,
-    item: &BookmarkEntry,
+    item: &MutationBookmarkEntry,
 ) -> Result<()> {
+    if let Some(expected_action) = preserved_source_action(document, page_resolver, item)? {
+        if bookmark.get(b"Dest").is_ok() {
+            return Err("Bookmark unexpectedly retained a destination".into());
+        }
+        if bookmark.get(b"A")? != &expected_action {
+            return Err("Bookmark action did not match the request".into());
+        }
+        return Ok(());
+    }
     if let Some(destination) = source_bookmark_destination(document, page_resolver, item)? {
         if bookmark.get(b"Dest")? != &destination {
             return Err("Bookmark original destination did not match the request".into());
@@ -152,8 +466,12 @@ pub(crate) fn set_bookmark_destination(
     base_document: &impl PdfObjectSource,
     page_resolver: &PageLookup<'_>,
     dict: &mut Dictionary,
-    item: &BookmarkEntry,
+    item: &MutationBookmarkEntry,
 ) -> Result<()> {
+    if let Some(action) = preserved_source_action(base_document, page_resolver, item)? {
+        dict.set("A", action);
+        return Ok(());
+    }
     if let Some(destination) = source_bookmark_destination(base_document, page_resolver, item)? {
         dict.set("Dest", destination);
         return Ok(());
@@ -185,7 +503,7 @@ pub(crate) fn set_bookmark_destination(
     Ok(())
 }
 
-pub(crate) fn set_bookmark_style(dict: &mut Dictionary, item: &BookmarkEntry) {
+pub(crate) fn set_bookmark_style(dict: &mut Dictionary, item: &MutationBookmarkEntry) {
     let flags = (if item.italic { 1 } else { 0 }) | (if item.bold { 2 } else { 0 });
     if flags > 0 {
         dict.set("F", Object::Integer(flags));
@@ -233,7 +551,7 @@ impl OutlineObjects {
         &mut self,
         source: &impl PdfObjectSource,
         page_resolver: &PageLookup<'_>,
-        items: &[BookmarkEntry],
+        items: &[MutationBookmarkEntry],
         parent_ref: ObjectId,
     ) -> Result<OutlineLevel> {
         let ids = items.iter().map(|_| self.next_id()).collect::<Vec<_>>();
@@ -275,7 +593,7 @@ impl OutlineObjects {
         &mut self,
         source: &impl PdfObjectSource,
         page_resolver: &PageLookup<'_>,
-        items: &[BookmarkEntry],
+        items: &[MutationBookmarkEntry],
     ) -> Result<Option<ObjectId>> {
         if items.is_empty() {
             return Ok(None);
@@ -315,13 +633,13 @@ fn normalized_bookmarks(
     source: &impl PdfObjectSource,
     page_resolver: &PageLookup<'_>,
     bookmarks: &BookmarksMutation,
-) -> Result<Vec<BookmarkEntry>> {
+) -> Result<Vec<MutationBookmarkEntry>> {
     assert_mutation_page_count_with_resolver(
         page_resolver,
         bookmarks.total_pages,
         "Bookmark mutation",
     )?;
-    let normalized = normalize_bookmark_entries(
+    let normalized = normalize_mutation_bookmark_entries(
         &bookmarks.items,
         bookmarks.total_pages,
         &bookmarks.untitled_label,
@@ -376,7 +694,7 @@ pub(crate) fn outline_level_item_at(
 fn append_bookmarks(
     document: &mut impl PdfObjectStore,
     page_resolver: &PageLookup<'_>,
-    items: &[BookmarkEntry],
+    items: &[MutationBookmarkEntry],
     bookmark_path: &[u32],
 ) -> Result<()> {
     let catalog_id = document.root_id()?;

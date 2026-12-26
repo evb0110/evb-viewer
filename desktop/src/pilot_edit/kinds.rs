@@ -383,6 +383,9 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
             for key in ["subtype", "contents", "quadPoints", "color", "opacity"] {
                 put(key, take(key));
             }
+            if let Some(value) = entry.get("recoveryData") {
+                put("recoveryData", value.clone());
+            }
         }
         Kind::PlacedImage => {
             for key in ["rect", "rotation", "image"] {
@@ -511,21 +514,27 @@ pub(super) fn text_box(entity: &Entity, page: PageBox) -> Result<Value, Error> {
     Ok(request)
 }
 
-fn markup(entity: &Entity) -> Result<Value, Error> {
+pub(super) fn markup(entity: &Entity) -> Result<Value, Error> {
     let lines: Vec<Rect> = serde_json::from_value(field(entity, "quadPoints"))
         .ok()
         .filter(|lines: &Vec<Rect>| !lines.is_empty() && lines.iter().all(Rect::valid))
         .ok_or_else(|| Error::new("markup", "Cannot save a text markup with invalid geometry"))?;
     let bounds = lines.iter().copied().reduce(Rect::union).unwrap();
     let (created, modified) = timestamps(entity);
-    Ok(json!({
+    let mut record = json!({
         "source": "editor", "appAnnotationId": entity.identity.id,
         "annotationId": entity.identity.pdf_ref,
         "subtype": field(entity, "subtype"), "contents": field(entity, "contents"),
         "pageIndex": entity.page_index, "markerRect": bounds, "markupGeometry": lines,
         "color": field(entity, "color"), "opacity": field(entity, "opacity"),
         "author": entity.author, "createdAt": created, "modifiedAt": modified,
-    }))
+    });
+    if entity.identity.pdf_ref.is_none()
+        && let Some(recovery) = entity.fields.get("recoveryData")
+    {
+        record["recoveryData"] = recovery.clone();
+    }
+    Ok(record)
 }
 
 /// The legacy shape record the shape writer reads (`toLegacyShapeAnnotation`).

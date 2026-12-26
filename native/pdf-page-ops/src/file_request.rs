@@ -811,7 +811,10 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     let mutations: NativeMutationsFile =
                         parse_json_sidecar_bytes(tail, "native mutations")?;
                     let mut bookmarks = mutations.bookmarks.ok_or("Missing bookmarks")?;
-                    outline::names::resolve_bookmark_source_targets(source, &mut bookmarks.items)?;
+                    outline::resolve_mutation_bookmark_source_targets(
+                        source,
+                        &mut bookmarks.items,
+                    )?;
                     serde_json::json!({ "bookmarks": bookmarks.items })
                 };
                 FileReport::json(serde_json::to_vec(&catalog)?)

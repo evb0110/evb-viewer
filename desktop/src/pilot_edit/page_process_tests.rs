@@ -6202,3 +6202,96 @@ fn an_extraction_that_left_another_file_behind_is_uncertain() {
         assert!(error.message.contains(named), "{}", error.message);
     }
 }
+
+/// A1: Delete a highlight with replies (including nested reply-to-reply and another author's reply)
+/// -> Save -> Undo -> Save must restore the replies in both the comments sidebar (immediately after
+/// Undo) and the saved PDF file. A highlight with a locked reply must refuse deletion.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn undo_restores_deleted_highlight_replies_in_pdf_and_sidebar() {
+    use super::kinds;
+    use crate::jobs::Stop;
+
+    let mut doc = check_pdf("highlight-reply-undo", |path| {
+        write_pdf(
+            path,
+            vec![
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R] >>".into(),
+                // Highlight 4 0 R with direct reply 5 0 R (another author, with its own /AP stream 9 0 R) and nested reply 6 0 R.
+                "<< /Type /Annot /Subtype /Highlight /P 3 0 R /NM (hl-open) /Rect [30 120 180 140] /QuadPoints [30 140 180 140 30 120 180 120] /C [1 1 0] /T (Alice) /Contents (Marked line) >>".into(),
+                "<< /Type /Annot /Subtype /Text /P 3 0 R /IRT 4 0 R /RT /R /NM (reply-1) /Rect [30 120 50 140] /T (Bob) /Contents (Another author reply) /AP << /N 9 0 R >> /CreationDate (D:20261012010000Z) >>".into(),
+                "<< /Type /Annot /Subtype /Text /P 3 0 R /IRT 5 0 R /RT /R /NM (reply-2) /Rect [40 120 60 140] /T (Carol) /Contents (Nested reply to reply) /CreationDate (D:20261012020000Z) >>".into(),
+                // Highlight 7 0 R with locked reply 8 0 R (/F 128).
+                "<< /Type /Annot /Subtype /Highlight /P 3 0 R /NM (hl-locked) /Rect [30 60 180 80] /QuadPoints [30 80 180 80 30 60 180 60] /C [1 1 0] /T (Alice) /Contents (Locked highlight) >>".into(),
+                "<< /Type /Annot /Subtype /Text /P 3 0 R /IRT 7 0 R /RT /R /F 128 /NM (reply-locked) /Rect [30 60 50 80] /T (Reviewer) /Contents (Cannot delete) /CreationDate (D:20261012030000Z) >>".into(),
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Length 0 >>\nstream\n\nendstream".into(),
+            ],
+        );
+    });
+
+    // Populate locked-reply refs from the real engine inventory.
+    let (entities, locked_refs, _) =
+        kinds::read_with_inventory(&doc.source, 0, &Stop::default()).unwrap();
+    let open_id = entities
+        .iter()
+        .find(|e| e.identity.id == "hl-open")
+        .unwrap()
+        .identity
+        .id
+        .clone();
+    let locked_id = entities
+        .iter()
+        .find(|e| e.identity.id == "hl-locked")
+        .unwrap()
+        .identity
+        .id
+        .clone();
+    doc.edits.set_locked_reply_refs(locked_refs);
+
+    // Locked reply refuses highlight deletion.
+    let err = doc.edits.remove(&locked_id).unwrap_err();
+    assert_eq!(err.user_reason, Some(engine::UserReason::LockedReply));
+
+    // Delete open highlight -> Save.
+    let pages = boxes(&doc);
+    doc.edits.remove(&open_id).unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    doc.revision = engine::file_revision(&doc.source).unwrap();
+    let after_delete = PilotEdit::read_annotations(&doc.source).unwrap();
+    assert!(
+        after_delete.iter().all(|e| e.identity.id != "hl-open"),
+        "highlight and replies should be removed from saved PDF"
+    );
+
+    // Undo: comments sidebar must show both replies immediately before Save.
+    assert!(doc.edits.undo());
+    let undone = doc.edits.get(&open_id).unwrap();
+    assert!(undone.identity.pdf_ref.is_none());
+    assert_eq!(
+        crate::viewport::comment_row_replies(undone),
+        vec![
+            ("Bob".to_owned(), "Another author reply".to_owned()),
+            ("Carol".to_owned(), "Nested reply to reply".to_owned()),
+        ],
+        "comments sidebar must display restored highlight replies immediately after Undo"
+    );
+
+    // Save after Undo: reopen from disk via real engine and verify both replies are back in the PDF.
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let reopened = PilotEdit::read_annotations(&doc.source).unwrap();
+    let reopened_hl = reopened
+        .iter()
+        .find(|e| e.identity.id == "hl-open")
+        .expect("restored highlight must be present in saved PDF");
+    assert_eq!(
+        crate::viewport::comment_row_replies(reopened_hl),
+        vec![
+            ("Bob".to_owned(), "Another author reply".to_owned()),
+            ("Carol".to_owned(), "Nested reply to reply".to_owned()),
+        ],
+        "reopened PDF must preserve both other-author and nested replies"
+    );
+    doc.edits.retire(true).unwrap();
+}
