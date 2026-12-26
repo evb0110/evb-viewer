@@ -3,6 +3,7 @@
 //! colours through `shell::theme::Theme` and never names the library.
 #[cfg(all(test, target_os = "linux"))]
 mod atspi_tests;
+pub mod bidi_text;
 pub mod checkbox;
 pub mod choice;
 pub mod chrome;
