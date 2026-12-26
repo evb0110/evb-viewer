@@ -240,6 +240,14 @@ impl Drop for SaveAsReceipt {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RetrySave {
+    document_key: u64,
+    save_epoch: u64,
+    generation: u64,
+    intent: FailedSave,
+}
+
 #[derive(Default)]
 pub(super) struct Editor {
     pub(super) pending_agent_save_as: Option<SaveAsReceipt>,
@@ -268,6 +276,10 @@ pub(super) struct Editor {
     busy: Option<BusyKind>,
     notice: Option<NoticeText>,
     notice_warning: bool,
+    /// True when the current `notice` came from a Save refusal on this view.
+    pub(super) save_refusal: bool,
+    /// Exact failed Save token eligible for Retry from the current `notice`.
+    retry_save: Option<RetrySave>,
     /// The last Save from this view left out recovered metadata. Its notice stands beside `notice`,
     /// which tells how that Save went otherwise.
     pub(super) recovered_left: bool,
@@ -374,6 +386,8 @@ impl Editor {
         self.notice = (!key.is_empty()).then_some(NoticeText::Key(key));
         self.detail = None;
         self.notice_warning = false;
+        self.save_refusal = false;
+        self.retry_save = None;
     }
     pub(super) fn feedback_key_with_detail(&mut self, key: &'static str, detail: String) {
         self.feedback_notice(NoticeText::Key(key), Some(detail), false);
@@ -410,6 +424,8 @@ impl Editor {
         self.notice = Some(notice);
         self.detail = detail.filter(|s| !s.trim().is_empty());
         self.notice_warning = persistent_warning;
+        self.save_refusal = false;
+        self.retry_save = None;
     }
 
     /// A tool is dragging out a stroke, a figure or a text box.
@@ -1756,17 +1772,56 @@ impl Viewer {
         self.publish(FailedSave::Repair, cx);
     }
 
-    /// Repeats the last failed Save, Save As or Repair directly.
-    pub(super) fn retry_failed_save(&mut self, cx: &mut Context<Self>) {
-        let intent = self
-            .shared()
-            .and_then(|shared| shared.read(cx).failed_save.clone());
-        match intent {
-            Some(intent @ (FailedSave::SaveAs { .. } | FailedSave::Repair)) => {
-                self.publish(intent, cx)
-            }
-            _ => self.save(cx),
+    /// Returns the retry token for the current failed Save notice only while this
+    /// document, its save epoch, its byte generation, and its failed-save intent
+    /// all still match the exact attempt that raised the notice.
+    pub(super) fn active_retry_save(&self, cx: &gpui::App) -> Option<RetrySave> {
+        let token = self.editor.retry_save.as_ref()?;
+        let shared = self.shared()?.read(cx);
+        (!shared.saving
+            && shared.key == token.document_key
+            && shared.save_epoch == token.save_epoch
+            && shared.generation == token.generation
+            && shared.failed_save.as_ref() == Some(&token.intent))
+        .then(|| token.clone())
+    }
+
+    /// Repeats the exact failed Save, Save As or Repair that raised this notice,
+    /// after committing any open note or picture and running Save guards. Never
+    /// falls back to another pane's save target or ordinary Save.
+    pub(super) fn retry_failed_save(
+        &mut self,
+        token: RetrySave,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.busy() || self.active_retry_save(cx).as_ref() != Some(&token) {
+            self.editor.feedback_key("");
+            cx.notify();
+            return;
         }
+        self.editor.retry_save = None;
+        self.keep_note_open_then(window, cx, move |viewer, window, cx| {
+            let still_valid = viewer.shared().is_some_and(|shared| {
+                let shared = shared.read(cx);
+                !shared.saving
+                    && shared.key == token.document_key
+                    && shared.save_epoch == token.save_epoch
+                    && shared.generation == token.generation
+                    && shared.failed_save.as_ref() == Some(&token.intent)
+            });
+            if !still_valid {
+                viewer.editor.feedback_key("");
+                cx.notify();
+                return;
+            }
+            let saving = match token.intent {
+                FailedSave::Save => super::controls::Saving::Save,
+                FailedSave::Repair => super::controls::Saving::Repair,
+                intent @ FailedSave::SaveAs { .. } => super::controls::Saving::Picked(intent),
+            };
+            viewer.save_guarded(saving, window, cx);
+        });
     }
 
     #[cfg(test)]
@@ -1775,15 +1830,32 @@ impl Viewer {
     }
 
     fn save_refused_intent(&mut self, error: Error, intent: FailedSave, cx: &mut Context<Self>) {
+        self.record_save_refusal(error, intent, true, cx);
+    }
+
+    fn record_save_refusal(
+        &mut self,
+        error: Error,
+        intent: FailedSave,
+        allow_retry: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.settle_close(false, cx);
         self.record(json!({"event":"save-refused","code":error.code}));
+        let mut recorded = None;
         if !matches!(error.code.as_str(), "unprotected" | "busy" | "unchanged")
             && let Some(shared) = self.shared().cloned()
         {
-            shared.update(cx, |shared, cx| {
-                shared.failed_save = Some(intent);
-                cx.notify();
-            });
+            let token_intent = intent.clone();
+            recorded = Some(shared.update(cx, |shared, cx| {
+                let save_epoch = shared.record_failed_save(Some(intent), cx);
+                RetrySave {
+                    document_key: shared.key,
+                    save_epoch,
+                    generation: shared.generation,
+                    intent: token_intent,
+                }
+            }));
         }
         let detail = format!("[{}] {}", error.code, error.message);
         crate::app_log::error(&format!("save refused: {detail}"));
@@ -1815,6 +1887,10 @@ impl Viewer {
         };
         let notice = NoticeText::from_error(&error, key).for_save(self.has_open_edits(cx));
         self.editor.feedback_refused(notice, &error);
+        self.editor.save_refusal = true;
+        if allow_retry && error.code == "online-only" {
+            self.editor.retry_save = recorded;
+        }
     }
 
     /// Whether this document has work, in this view or another one, that its file lacks.
@@ -1909,10 +1985,16 @@ impl Viewer {
                             cx,
                         ),
                         Err(error) => {
+                            let classified = classify_save_as_choice_error(&path, error);
                             if let Some(receipt) = receipt.take() {
-                                receipt.finish(Err(error.to_string()));
+                                receipt.finish(Err(classified.to_string()));
                             }
-                            viewer.save_refused_intent(error.into(), FailedSave::Save, cx)
+                            viewer.record_save_refusal(
+                                classified,
+                                FailedSave::SaveAs { path, fact: None },
+                                false,
+                                cx,
+                            )
                         }
                     },
                     Ok(None) => {
@@ -1927,7 +2009,7 @@ impl Viewer {
                         if let Some(receipt) = receipt.take() {
                             receipt.finish(Err(error.to_string()));
                         }
-                        viewer.save_refused_intent(error, FailedSave::Save, cx);
+                        viewer.record_save_refusal(error, FailedSave::Save, false, cx);
                     }
                 }
                 cx.notify();
@@ -1963,8 +2045,7 @@ impl Viewer {
         if !repair && !save_as && !shared.read(cx).dirty() {
             if shared.read(cx).save_failed() {
                 shared.update(cx, |shared, cx| {
-                    shared.failed_save = None;
-                    cx.notify();
+                    shared.record_failed_save(None, cx);
                 });
             }
             self.editor.feedback_key("");
@@ -2104,13 +2185,12 @@ impl Viewer {
                             && is_approved(path, fact.as_deref()).is_ok_and(|same| !same) =>
                     {
                         let changed = path.clone();
-                        viewer.save_refused_intent(error, FailedSave::Save, cx);
+                        viewer.record_save_refusal(error, FailedSave::Save, false, cx);
                         viewer.pick_save_as(Some(changed), receipt.take(), cx);
                     }
                     Err(error) if error.code == "save-as" && !save_as => {
                         shared.update(cx, |shared, cx| {
-                            shared.failed_save = None;
-                            cx.notify();
+                            shared.record_failed_save(None, cx);
                         });
                         viewer.record(json!({"event":"save-refused","code":error.code}));
                         viewer.save_as(cx);
@@ -2128,4 +2208,30 @@ impl Viewer {
         .detach();
         cx.notify();
     }
+}
+
+fn classify_save_as_choice_error(path: &Path, error: std::io::Error) -> Error {
+    use crate::application::online;
+    use std::io::ErrorKind::*;
+    if online::is_cloud_io_error(&error) {
+        return Error::new("online-only", error);
+    }
+    if online::is_cloud_busy_io_error(&error)
+        || (cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)))
+        || matches!(error.kind(), ResourceBusy | ExecutableFileBusy | WouldBlock)
+    {
+        return Error::new("file-busy", error);
+    }
+    if online::is_cloud_permission_io_error(&error)
+        || matches!(error.kind(), PermissionDenied | ReadOnlyFilesystem)
+    {
+        return Error::new("permission-denied", error);
+    }
+    if matches!(error.kind(), StorageFull | QuotaExceeded) {
+        return Error::new("disk-full", error);
+    }
+    if online::is_online_only_failure(path, &error) {
+        return Error::new("online-only", error);
+    }
+    error.into()
 }

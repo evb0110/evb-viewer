@@ -1432,10 +1432,27 @@ impl Viewer {
             Err(Some(error)) => {
                 dialog.notice_detail = Some(error.to_string());
                 crate::app_log::error(&format!("optimization failed: {error}"));
-                let message_key = if error.code == "temporary-disk-full"
-                    || crate::pilot_edit::is_full_disk(&error.message)
+                let message_key = if error.code == "app-disk-full"
+                    || matches!(
+                        error.user_reason,
+                        Some(crate::engine::UserReason::AppDiskFull(_))
+                    ) {
+                    "errors.disk.appFull"
+                } else if error.code == "temporary-disk-full"
+                    || matches!(
+                        error.user_reason,
+                        Some(crate::engine::UserReason::TemporaryDiskFull(_))
+                    )
                 {
                     "errors.disk.temporaryFull"
+                } else if error.code == "disk-full"
+                    || crate::pilot_edit::is_full_disk(&error.message)
+                {
+                    "errors.disk.full"
+                } else if error.code == "online-only"
+                    || crate::application::online::is_cloud_error_message(&error.message)
+                {
+                    "errors.file.onlineOnly"
                 } else {
                     "optimizePdf.notice.failed"
                 };
@@ -5148,7 +5165,66 @@ fn optimize_failure_uses_the_active_language(cx: &mut gpui::TestAppContext) {
         );
         let full_state = &viewer.optimize_dialog().unwrap().1.state;
         assert!(
-            matches!(full_state, State::Notice("optimizePdf.notice.failedTitle", message, None) if message == strings.text("errors.disk.temporaryFull"))
+            matches!(full_state, State::Notice("optimizePdf.notice.failedTitle", message, None) if message == strings.text("errors.disk.full"))
+        );
+        viewer.optimize_ran(
+            Err(Some(
+                crate::engine::Error::new("temporary-disk-full", "scratch full").with_reason(
+                    crate::engine::UserReason::TemporaryDiskFull(std::path::PathBuf::from("/tmp")),
+                ),
+            )),
+            Choice::Preset(0),
+            generation,
+            cx,
+        );
+        let temp_state = &viewer.optimize_dialog().unwrap().1.state;
+        assert!(
+            matches!(temp_state, State::Notice("optimizePdf.notice.failedTitle", message, None) if message == strings.text("errors.disk.temporaryFull"))
+        );
+    });
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn optimize_failure_distinguishes_app_disk_full_and_online_only(cx: &mut gpui::TestAppContext) {
+    use crate::shell::catalog::{Strings, language};
+    crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
+        let strings = Strings::new(language("de"));
+        cx.global_mut::<Settings>().active.strings = strings.clone();
+        viewer.optimize_open(window, cx);
+        let generation = viewer.shared().unwrap().read(cx).generation;
+
+        #[cfg(unix)]
+        let enospc = std::io::Error::from_raw_os_error(28);
+        #[cfg(windows)]
+        let enospc = std::io::Error::from_raw_os_error(112);
+        viewer.optimize_ran(
+            Err(Some(
+                crate::engine::Error::new("app-disk-full", format!("store full: {enospc}"))
+                    .with_reason(crate::engine::UserReason::AppDiskFull(
+                        std::path::PathBuf::from("/app/data"),
+                    )),
+            )),
+            Choice::Preset(0),
+            generation,
+            cx,
+        );
+        let app_state = &viewer.optimize_dialog().unwrap().1.state;
+        assert!(
+            matches!(app_state, State::Notice("optimizePdf.notice.failedTitle", message, None) if message == strings.text("errors.disk.appFull")),
+            "app-disk-full must not be misreported as temporaryFull"
+        );
+
+        viewer.optimize_ran(
+            Err(Some(crate::engine::Error::new("online-only", "remote.pdf"))),
+            Choice::Preset(0),
+            generation,
+            cx,
+        );
+        let cloud_state = &viewer.optimize_dialog().unwrap().1.state;
+        assert!(
+            matches!(cloud_state, State::Notice("optimizePdf.notice.failedTitle", message, None) if message == strings.text("errors.file.onlineOnly")),
+            "online-only must report errors.file.onlineOnly"
         );
     });
 }

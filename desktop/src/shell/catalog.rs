@@ -741,6 +741,7 @@ mod tests {
                 NoticeText::Key("errors.annotation.previewFailed"),
                 NoticeText::Key("errors.file.onlineOnly"),
                 NoticeText::Key("errors.disk.appFull"),
+                NoticeText::Key("errors.disk.full"),
                 NoticeText::Key("errors.disk.temporaryFull"),
                 NoticeText::Key("errors.save.signedOriginal"),
                 NoticeText::Key("errors.save.incompleteOriginal"),

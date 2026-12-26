@@ -322,7 +322,7 @@ fn recognize(
         Ok((_, report)) => report,
         Err(_) if handle.cancelled() => return Finish::Cancelled,
         Err(Some(error)) if crate::pilot_edit::is_full_disk(&error.message) => {
-            return failed("temporary-disk-full", engine_outline(Some(error)));
+            return failed("disk-full", engine_outline(Some(error)));
         }
         Err(error) => return failed("start", engine_outline(error)),
     };
@@ -420,7 +420,7 @@ fn recognize(
         Ok(result) => result,
         Err(_) if handle.cancelled() => return Finish::Cancelled,
         Err(Some(error)) if crate::pilot_edit::is_full_disk(&error.message) => {
-            return failed("temporary-disk-full", engine_outline(Some(error)));
+            return failed("disk-full", engine_outline(Some(error)));
         }
         Err(error) => return failed("engine", engine_outline(error)),
     };

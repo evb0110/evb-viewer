@@ -36,64 +36,159 @@ pub(crate) const fn is_windows_online_only(attributes: u32) -> bool {
 }
 
 /// Whether a Win32 error code (`ERROR_FILE_OFFLINE` or `ERROR_CLOUD_FILE_*`)
-/// reports that an online-only cloud file could not be recalled or accessed.
+/// positively reports that an online-only cloud file could not be recalled
+/// because the provider is offline, stopped, unauthenticated, or timed out.
 pub(crate) const fn is_windows_cloud_error(code: i32) -> bool {
     matches!(
         code,
         4350 // ERROR_FILE_OFFLINE
-            | 358 // ERROR_CLOUD_FILE_PROPERTY_BLOB_CHECKSUM_MISMATCH
-            | 362 // ERROR_CLOUD_FILE_SYNC_ROOT_METADATA_CORRUPT
             | 363 // ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING
-            | 364 // ERROR_CLOUD_FILE_METADATA_CORRUPT
-            | 365 // ERROR_CLOUD_FILE_METADATA_TOO_LARGE
-            | 366 // ERROR_CLOUD_FILE_PROPERTY_BLOB_TOO_LARGE
-            | 374 // ERROR_CLOUD_FILE_TOO_MANY_PROPERTY_BLOBS
-            | 375 // ERROR_CLOUD_FILE_PROPERTY_VERSION_NOT_SUPPORTED
-            | 377 // ERROR_CLOUD_FILE_NOT_IN_SYNC
-            | 378 // ERROR_CLOUD_FILE_ALREADY_CONNECTED
-            | 379 // ERROR_CLOUD_FILE_NOT_SUPPORTED
-            | 380 // ERROR_CLOUD_FILE_INVALID_REQUEST
-            | 381 // ERROR_CLOUD_FILE_READ_ONLY_VOLUME
-            | 382 // ERROR_CLOUD_FILE_CONNECTED_PROVIDER_ONLY
-            | 383 // ERROR_CLOUD_FILE_VALIDATION_FAILED
             | 386 // ERROR_CLOUD_FILE_AUTHENTICATION_FAILED
-            | 387 // ERROR_CLOUD_FILE_INSUFFICIENT_RESOURCES
             | 388 // ERROR_CLOUD_FILE_NETWORK_UNAVAILABLE
-            | 389 // ERROR_CLOUD_FILE_UNSUCCESSFUL
-            | 390 // ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT
-            | 391 // ERROR_CLOUD_FILE_IN_USE
-            | 392 // ERROR_CLOUD_FILE_PINNED
-            | 393 // ERROR_CLOUD_FILE_REQUEST_ABORTED
-            | 394 // ERROR_CLOUD_FILE_PROPERTY_CORRUPT
-            | 395 // ERROR_CLOUD_FILE_ACCESS_DENIED
-            | 396 // ERROR_CLOUD_FILE_INCOMPATIBLE_HARDLINKS
-            | 397 // ERROR_CLOUD_FILE_PROPERTY_LOCK_CONFLICT
-            | 398 // ERROR_CLOUD_FILE_REQUEST_CANCELED
             | 404 // ERROR_CLOUD_FILE_PROVIDER_TERMINATED
             | 426 // ERROR_CLOUD_FILE_REQUEST_TIMEOUT
-            | 434 // ERROR_CLOUD_FILE_DEHYDRATION_DISALLOWED
             | 475 // ERROR_CLOUD_FILE_US_MESSAGE_TIMEOUT
     )
 }
 
-/// Whether an OS error text from a child process ends in a Windows cloud error
-/// code `(os error N)`.
-pub(crate) fn is_windows_cloud_error_message(message: &str) -> bool {
+/// Whether a Win32 cloud-filter error reports a file or property lock rather
+/// than an offline placeholder recall failure.
+pub(crate) const fn is_windows_cloud_busy_error(code: i32) -> bool {
+    matches!(
+        code,
+        391 // ERROR_CLOUD_FILE_IN_USE
+            | 397 // ERROR_CLOUD_FILE_PROPERTY_LOCK_CONFLICT
+    )
+}
+
+/// Whether a Win32 cloud-filter error reports permissions or a read-only
+/// volume rather than an offline placeholder recall failure.
+pub(crate) const fn is_windows_cloud_permission_error(code: i32) -> bool {
+    matches!(
+        code,
+        381 // ERROR_CLOUD_FILE_READ_ONLY_VOLUME
+            | 395 // ERROR_CLOUD_FILE_ACCESS_DENIED
+    )
+}
+
+fn os_error_code(message: &str) -> Option<i32> {
     message
         .rsplit_once("(os error ")
         .and_then(|(_, number)| number.split_once(')')?.0.parse().ok())
-        .is_some_and(is_windows_cloud_error)
 }
 
-/// Whether `error` carries a platform cloud-provider I/O failure code.
+/// Whether an OS error text from a child process ends in a Windows cloud recall
+/// error code `(os error N)`.
+pub(crate) fn is_windows_cloud_error_message(message: &str) -> bool {
+    os_error_code(message).is_some_and(is_windows_cloud_error)
+}
+
+/// Whether a Unix `(os error N)` suffix from a child process matches a cloud
+/// recall / network / I/O failure rather than a local permission, read-only,
+/// space, or missing-file error.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn is_unix_recall_error_message(message: &str) -> bool {
+    let Some(code) = os_error_code(message) else {
+        return false;
+    };
+    #[cfg(target_os = "macos")]
+    {
+        matches!(
+            code,
+            5 // EIO
+                | 6 // ENXIO
+                | 50 // ENETDOWN
+                | 51 // ENETUNREACH
+                | 53 // ECONNABORTED
+                | 54 // ECONNRESET
+                | 60 // ETIMEDOUT
+                | 64 // EHOSTDOWN
+                | 65 // EHOSTUNREACH
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        matches!(
+            code,
+            5 // EIO
+                | 6 // ENXIO
+                | 100 // ENETDOWN
+                | 101 // ENETUNREACH
+                | 103 // ECONNABORTED
+                | 104 // ECONNRESET
+                | 110 // ETIMEDOUT
+                | 112 // EHOSTDOWN
+                | 113 // EHOSTUNREACH
+        )
+    }
+}
+
+/// Whether `error` carries a platform cloud-provider recall I/O failure code.
 pub(crate) fn is_cloud_io_error(error: &io::Error) -> bool {
     cfg!(windows) && error.raw_os_error().is_some_and(is_windows_cloud_error)
 }
 
+/// Whether `error` carries a Windows cloud-filter busy/lock code.
+pub(crate) fn is_cloud_busy_io_error(error: &io::Error) -> bool {
+    cfg!(windows)
+        && error
+            .raw_os_error()
+            .is_some_and(is_windows_cloud_busy_error)
+}
+
+/// Whether `error` carries a Windows cloud-filter permission/read-only code.
+pub(crate) fn is_cloud_permission_io_error(error: &io::Error) -> bool {
+    cfg!(windows)
+        && error
+            .raw_os_error()
+            .is_some_and(is_windows_cloud_permission_error)
+}
+
 /// Whether `message` from an external process carries a platform cloud-provider
-/// error code.
+/// recall error code.
 pub(crate) fn is_cloud_error_message(message: &str) -> bool {
     cfg!(windows) && is_windows_cloud_error_message(message)
+}
+
+fn is_definite_local_io_error(error: &io::Error) -> bool {
+    use io::ErrorKind::*;
+    if matches!(
+        error.kind(),
+        StorageFull
+            | QuotaExceeded
+            | ReadOnlyFilesystem
+            | ResourceBusy
+            | ExecutableFileBusy
+            | WouldBlock
+            | Interrupted
+            | AlreadyExists
+    ) {
+        return true;
+    }
+    #[cfg(windows)]
+    if let Some(code) = error.raw_os_error()
+        && matches!(
+            code,
+            32 | 33
+                | 39
+                | 112
+                | 1295
+                | 381
+                | 387
+                | 390
+                | 391
+                | 392
+                | 393
+                | 395
+                | 396
+                | 397
+                | 398
+                | 434
+        )
+    {
+        return true;
+    }
+    false
 }
 
 /// Queries file metadata without opening or downloading `path`, returning `true`
@@ -106,10 +201,35 @@ pub(crate) fn is_online_only(path: &Path) -> bool {
     metadata_online_only(path)
 }
 
-/// Whether failing to access `path` with `error` was caused by an online-only
-/// cloud file that could not be downloaded.
+/// Whether failing a direct OS operation on `path` with `error` was caused by
+/// an online-only cloud file that could not be downloaded. Definite storage,
+/// read-only, permission, busy, and non-recall errors are never rewritten.
 pub(crate) fn is_online_only_failure(path: &Path, error: &io::Error) -> bool {
-    is_cloud_io_error(error) || is_online_only(path)
+    if is_cloud_io_error(error) {
+        return true;
+    }
+    if is_definite_local_io_error(error) || error.kind() == io::ErrorKind::PermissionDenied {
+        return false;
+    }
+    is_online_only(path)
+}
+
+/// Whether a child-engine error positively identifies an online-only cloud
+/// recall failure for `path`, without letting placeholder attributes override
+/// unrelated scratch, permission, disk-full, or format failures.
+pub(crate) fn is_online_only_engine_error(path: &Path, code: &str, message: &str) -> bool {
+    if is_cloud_error_message(message) {
+        return true;
+    }
+    #[cfg(unix)]
+    if matches!(code, "io" | "open")
+        && is_online_only(path)
+        && is_unix_recall_error_message(message)
+    {
+        return true;
+    }
+    let _ = (path, code);
+    false
 }
 
 #[cfg(target_os = "macos")]
@@ -218,9 +338,15 @@ mod tests {
     fn windows_cloud_errors_and_messages_are_distinguished_from_local_errors() {
         assert!(is_windows_cloud_error(4350)); // ERROR_FILE_OFFLINE
         assert!(is_windows_cloud_error(363)); // ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING
+        assert!(is_windows_cloud_error(386)); // ERROR_CLOUD_FILE_AUTHENTICATION_FAILED
         assert!(is_windows_cloud_error(388)); // ERROR_CLOUD_FILE_NETWORK_UNAVAILABLE
-        assert!(is_windows_cloud_error(395)); // ERROR_CLOUD_FILE_ACCESS_DENIED
+        assert!(is_windows_cloud_error(404)); // ERROR_CLOUD_FILE_PROVIDER_TERMINATED
         assert!(is_windows_cloud_error(426)); // ERROR_CLOUD_FILE_REQUEST_TIMEOUT
+        assert!(is_windows_cloud_error(475)); // ERROR_CLOUD_FILE_US_MESSAGE_TIMEOUT
+        assert!(is_windows_cloud_busy_error(391)); // ERROR_CLOUD_FILE_IN_USE
+        assert!(is_windows_cloud_busy_error(397)); // ERROR_CLOUD_FILE_PROPERTY_LOCK_CONFLICT
+        assert!(is_windows_cloud_permission_error(381)); // ERROR_CLOUD_FILE_READ_ONLY_VOLUME
+        assert!(is_windows_cloud_permission_error(395)); // ERROR_CLOUD_FILE_ACCESS_DENIED
         assert!(!is_windows_cloud_error(2)); // ERROR_FILE_NOT_FOUND
         assert!(!is_windows_cloud_error(5)); // ERROR_ACCESS_DENIED
         assert!(!is_windows_cloud_error(32)); // ERROR_SHARING_VIOLATION
@@ -250,5 +376,27 @@ mod tests {
             assert!(is_online_only(&path));
         }
         assert!(!is_online_only(&path));
+    }
+
+    #[test]
+    fn non_recall_windows_cloud_codes_are_not_classified_as_online_only() {
+        for code in [
+            381, // ERROR_CLOUD_FILE_READ_ONLY_VOLUME
+            387, // ERROR_CLOUD_FILE_INSUFFICIENT_RESOURCES
+            390, // ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT
+            391, // ERROR_CLOUD_FILE_IN_USE
+            392, // ERROR_CLOUD_FILE_PINNED
+            393, // ERROR_CLOUD_FILE_REQUEST_ABORTED
+            395, // ERROR_CLOUD_FILE_ACCESS_DENIED
+            396, // ERROR_CLOUD_FILE_INCOMPATIBLE_HARDLINKS
+            397, // ERROR_CLOUD_FILE_PROPERTY_LOCK_CONFLICT
+            398, // ERROR_CLOUD_FILE_REQUEST_CANCELED
+            434, // ERROR_CLOUD_FILE_DEHYDRATION_DISALLOWED
+        ] {
+            assert!(
+                !is_windows_cloud_error(code),
+                "Win32 cloud code {code} must not be classified as an offline recall failure"
+            );
+        }
     }
 }

@@ -89,6 +89,8 @@ pub struct SharedDocument {
     partial_saves: u64,
     /// Set while the most recent save attempt on this document failed (C5).
     pub failed_save: Option<FailedSave>,
+    /// Monotonic counter incremented on every save start, completion, or failure-state change.
+    pub save_epoch: u64,
     pub requires_save_as: bool,
     /// The document is a repaired copy that may lack pages of its damaged file.
     pub pages_missing: bool,
@@ -249,6 +251,7 @@ impl SharedDocument {
             saved_without_waiting: false,
             partial_saves: 0,
             failed_save: None,
+            save_epoch: 0,
             views: 0,
             notes: NoteDrafts::new(),
             pictures: Vec::new(),
@@ -277,6 +280,17 @@ impl SharedDocument {
 
     pub fn save_failed(&self) -> bool {
         self.failed_save.is_some()
+    }
+
+    pub fn record_failed_save(
+        &mut self,
+        intent: Option<FailedSave>,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        self.save_epoch += 1;
+        self.failed_save = intent;
+        cx.notify();
+        self.save_epoch
     }
 
     /// The catalog and inventory use the page count the reader opened.
@@ -1282,6 +1296,7 @@ impl SharedDocument {
         if self.saving {
             self.saving_intent = Some(intent);
             self.failed_save = None;
+            self.save_epoch += 1;
             let stored = self.drafts.stored.take();
             self.drafts.reset();
             if let (Ok(ticket), Some(edits)) = (&ticket, &self.edits) {
@@ -1326,6 +1341,7 @@ impl SharedDocument {
         } else {
             None
         };
+        self.save_epoch += 1;
         let projection = edits.projection();
         // A Save that wrote nothing (refused before any commit, such as `save-as` for a document with no
         // file) leaves the bytes as they were: the views keep them, and a Save As it led to still finds

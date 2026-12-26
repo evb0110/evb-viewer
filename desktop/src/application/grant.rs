@@ -100,12 +100,28 @@ impl Grant {
 // Classify only failures to acquire the selected file. A missing helper
 // or an unreadable scratch directory must not blame that file.
 fn acquire_error(path: &Path, error: io::Error) -> Error {
-    if crate::application::online::is_online_only_failure(path, &error) {
+    use crate::application::online;
+    if matches!(
+        error.kind(),
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+    ) {
+        return Error::new("disk-full", error);
+    }
+    if online::is_cloud_io_error(&error) {
+        return Error::new("online-only", error);
+    }
+    if online::is_cloud_permission_io_error(&error) {
+        return Error::new("permission-denied", error);
+    }
+    if online::is_cloud_busy_io_error(&error) {
+        return error.into();
+    }
+    if online::is_online_only_failure(path, &error) {
         return Error::new("online-only", error);
     }
     let code = match error.kind() {
         io::ErrorKind::NotFound => "not-found",
-        io::ErrorKind::PermissionDenied => "permission-denied",
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => "permission-denied",
         _ => return error.into(),
     };
     Error::new(code, error)
@@ -138,12 +154,36 @@ mod tests {
         fs::write(&path, b"%PDF-1.4\n").unwrap();
         let _online = crate::application::online::FakeOnline::mark(&path);
         for kind in [
-            io::ErrorKind::PermissionDenied,
-            io::ErrorKind::NotFound,
             io::ErrorKind::TimedOut,
+            io::ErrorKind::NotFound,
+            io::ErrorKind::Other,
         ] {
             assert_eq!(acquire_error(&path, kind.into()).code, "online-only");
         }
+    }
+
+    #[test]
+    fn online_only_file_hitting_storage_full_readonly_or_permission_denied_is_not_online_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("placeholder.pdf");
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let _online = crate::application::online::FakeOnline::mark(&path);
+        assert_eq!(
+            acquire_error(&path, io::ErrorKind::StorageFull.into()).code,
+            "disk-full"
+        );
+        assert_eq!(
+            acquire_error(&path, io::ErrorKind::QuotaExceeded.into()).code,
+            "disk-full"
+        );
+        assert_ne!(
+            acquire_error(&path, io::ErrorKind::ReadOnlyFilesystem.into()).code,
+            "online-only"
+        );
+        assert_eq!(
+            acquire_error(&path, io::ErrorKind::PermissionDenied.into()).code,
+            "permission-denied"
+        );
     }
 
     #[test]

@@ -48,6 +48,7 @@ mod stop_ocr;
 mod task_manager_page;
 mod view;
 pub(crate) use agent_save::AgentSaveAnswer;
+pub(super) use protected::Saving;
 pub(super) use stop_ocr::AfterOcr;
 
 /// Stable's Annotate dropdown, also reachable through More when the toolbar folds.

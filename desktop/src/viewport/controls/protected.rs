@@ -618,7 +618,7 @@ impl Viewer {
 
     /// Save, Save As or Repair PDF and Save, after the unprotected-save notice when the document asks
     /// for it (`unencryptedSaveNoticeGate`).
-    pub(super) fn save_guarded(
+    pub(in crate::viewport) fn save_guarded(
         &mut self,
         saving: Saving,
         window: &mut Window,

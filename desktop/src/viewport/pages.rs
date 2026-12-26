@@ -437,11 +437,20 @@ impl Viewer {
                 || matches!(
                     error.user_reason,
                     Some(crate::engine::UserReason::TemporaryDiskFull(_))
-                )
-                || crate::pilot_edit::is_full_disk(&error.message) =>
+                ) =>
             {
                 self.editor
                     .feedback_unchanged("errors.disk.temporaryFull", Some(detail))
+            }
+            _ if error.code == "disk-full" || crate::pilot_edit::is_full_disk(&error.message) => {
+                self.editor
+                    .feedback_unchanged("errors.disk.full", Some(detail))
+            }
+            _ if error.code == "online-only"
+                || crate::application::online::is_cloud_error_message(&error.message) =>
+            {
+                self.editor
+                    .feedback_unchanged("errors.file.onlineOnly", Some(detail))
             }
             // Every other refusal comes before the store took the new pages.
             _ => self.editor.feedback_unchanged(
@@ -1511,6 +1520,20 @@ mod tests {
                     Some("errors.disk.appFull")
                 );
 
+                viewer.page_op_failed(
+                    "rotate",
+                    &Error::new("temporary-disk-full", "scratch full").with_reason(
+                        crate::engine::UserReason::TemporaryDiskFull(std::path::PathBuf::from(
+                            "/tmp",
+                        )),
+                    ),
+                    cx,
+                );
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.disk.temporaryFull")
+                );
+
                 #[cfg(unix)]
                 let enospc = std::io::Error::from_raw_os_error(28);
                 #[cfg(windows)]
@@ -1522,7 +1545,31 @@ mod tests {
                 );
                 assert_eq!(
                     viewer.editor.feedback_state().map(|n| n.key()),
-                    Some("errors.disk.temporaryFull")
+                    Some("errors.disk.full")
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn page_op_failed_reports_online_only_without_save_actions(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("page-op-online-only", cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.page_op_failed("insert", &Error::new("online-only", "remote.pdf"), cx);
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.file.onlineOnly")
+                );
+                let toast = viewer
+                    .collect_toasts("t", &cx.entity(), cx)
+                    .into_iter()
+                    .find(|t| t.id.as_ref() == "viewer-editor-t")
+                    .unwrap();
+                assert!(
+                    toast.actions.is_empty(),
+                    "non-save online-only notice must not attach Save Retry / Save As buttons"
                 );
             });
         });

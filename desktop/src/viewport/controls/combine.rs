@@ -2779,6 +2779,14 @@ mod tests {
         assert!(cloud_line.contains("report.pdf"));
         assert!(cloud_line.contains(strings.text("errors.file.onlineOnly")));
         assert!(cloud_detail.is_some());
+
+        let (neutral_line, neutral_detail, neutral_file) = combine_failure_notice(
+            &Error::new("disk-full", "write failed (os error 28)"),
+            &strings,
+        );
+        assert_eq!(neutral_line, strings.text("errors.disk.full"));
+        assert!(neutral_detail.is_some());
+        assert!(neutral_file.is_none());
     }
 }
 
@@ -2804,10 +2812,16 @@ fn combine_failure_notice(
             error.user_reason,
             Some(crate::engine::UserReason::TemporaryDiskFull(_))
         )
-        || crate::pilot_edit::is_full_disk(&error.message)
     {
         return (
             strings.text("errors.disk.temporaryFull").to_owned(),
+            Some(detail),
+            None,
+        );
+    }
+    if error.code == "disk-full" || crate::pilot_edit::is_full_disk(&error.message) {
+        return (
+            strings.text("errors.disk.full").to_owned(),
             Some(detail),
             None,
         );

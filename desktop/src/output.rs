@@ -400,9 +400,15 @@ impl Export {
         let line = match error.code.as_str() {
             "pages" => strings.text("export.invalidRange"),
             "revision" => strings.text("errors.export.documentChanged"),
+            "app-disk-full" => strings.text("errors.disk.appFull"),
             "temporary-disk-full" => strings.text("errors.disk.temporaryFull"),
+            "disk-full" => strings.text("errors.disk.full"),
+            "online-only" => strings.text("errors.file.onlineOnly"),
             _ if crate::pilot_edit::is_full_disk(&error.message) => {
-                strings.text("errors.disk.temporaryFull")
+                strings.text("errors.disk.full")
+            }
+            _ if crate::application::online::is_cloud_error_message(&error.message) => {
+                strings.text("errors.file.onlineOnly")
             }
             _ => title,
         };
@@ -559,7 +565,10 @@ impl publication::Failure {
 }
 
 fn is_busy_error(reason: &io::Error, windows: bool) -> bool {
-    (windows && matches!(reason.raw_os_error(), Some(32 | 33)))
+    (windows
+        && reason.raw_os_error().is_some_and(|code| {
+            matches!(code, 32 | 33) || crate::application::online::is_windows_cloud_busy_error(code)
+        }))
         || matches!(
             reason.kind(),
             io::ErrorKind::ResourceBusy
@@ -572,11 +581,17 @@ fn failure_key(reason: &io::Error) -> &'static str {
     if crate::store::guard::is_whiteboard_refusal(reason) {
         return "errors.export.whiteboardName";
     }
+    if crate::store::fsio::folder_of(reason).is_some() {
+        return "errors.disk.appFull";
+    }
     if crate::application::online::is_cloud_io_error(reason) {
         return "errors.file.onlineOnly";
     }
     if is_busy_error(reason, cfg!(windows)) {
         return "errors.export.fileBusy";
+    }
+    if crate::application::online::is_cloud_permission_io_error(reason) {
+        return "errors.export.permissionDenied";
     }
     match reason.kind() {
         io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
@@ -617,9 +632,11 @@ mod failure_tests {
             failure_key(&io::Error::from(io::ErrorKind::ReadOnlyFilesystem)),
             "errors.export.permissionDenied"
         );
-        // Windows ERROR_SHARING_VIOLATION (32) and ERROR_LOCK_VIOLATION (33).
+        // Windows ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33), and cloud lock codes.
         assert!(is_busy_error(&io::Error::from_raw_os_error(32), true));
         assert!(is_busy_error(&io::Error::from_raw_os_error(33), true));
+        assert!(is_busy_error(&io::Error::from_raw_os_error(391), true));
+        assert!(is_busy_error(&io::Error::from_raw_os_error(397), true));
         #[cfg(unix)]
         assert!(
             !is_busy_error(&io::Error::from_raw_os_error(32), false),
@@ -641,6 +658,20 @@ mod failure_tests {
             Error::new("io", format!("write failed: {enospc}")),
             &strings,
         );
-        assert_eq!(notice.line, strings.text("errors.disk.temporaryFull"));
+        assert_eq!(notice.line, strings.text("errors.disk.full"));
+        let temp_notice =
+            export.failed(Error::new("temporary-disk-full", "scratch full"), &strings);
+        assert_eq!(temp_notice.line, strings.text("errors.disk.temporaryFull"));
+        let app_notice = export.failed(Error::new("app-disk-full", "store full"), &strings);
+        assert_eq!(app_notice.line, strings.text("errors.disk.appFull"));
+    }
+
+    #[test]
+    fn export_failure_key_distinguishes_app_store_full_disk_from_destination_disk_full() {
+        let app_full = crate::store::fsio::name_full_disk(
+            std::path::Path::new("/app/store"),
+            io::Error::from(io::ErrorKind::StorageFull),
+        );
+        assert_eq!(failure_key(&app_full), "errors.disk.appFull");
     }
 }

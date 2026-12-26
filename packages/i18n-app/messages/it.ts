@@ -2539,6 +2539,7 @@ export default {
     errors: {
         disk: {
             appFull: 'Il disco in cui EVB Viewer salva i propri dati è pieno. Libera spazio e riprova.',
+            full: 'Spazio su disco o quota insufficiente per completare questa operazione. Libera spazio e riprova.',
             temporaryFull: 'Il disco per i file temporanei è pieno. Libera spazio e riprova.',
         },
         capture: {
