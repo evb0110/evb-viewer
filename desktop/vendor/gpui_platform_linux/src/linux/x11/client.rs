@@ -452,7 +452,7 @@ fn install_refresh_timer<H: RefreshHost>(
                     let mut state = host.borrow_mut();
                     state.refresh_slot(x_window).and_then(|slot| {
                         matches!(
-                            slot.refresh_state,
+                            *slot.refresh_state,
                             Some(RefreshState::PeriodicRefresh {
                                 generation: current,
                                 ..

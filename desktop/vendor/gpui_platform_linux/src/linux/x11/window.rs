@@ -1852,9 +1852,8 @@ impl PlatformWindow for X11Window {
             .state
             .borrow()
             .client
-            .0
-            .upgrade()
-            .map(|ref_cell| ref_cell.borrow().modifiers)
+            .get_client()
+            .map(|client| client.0.borrow().modifiers)
             .unwrap_or_default()
     }
 
@@ -1863,9 +1862,8 @@ impl PlatformWindow for X11Window {
             .state
             .borrow()
             .client
-            .0
-            .upgrade()
-            .map(|ref_cell| ref_cell.borrow().capslock)
+            .get_client()
+            .map(|client| client.0.borrow().capslock)
             .unwrap_or_default()
     }
 
@@ -1998,10 +1996,9 @@ impl PlatformWindow for X11Window {
             .state
             .borrow()
             .client
-            .0
-            .upgrade()
-            .map(|ref_cell| {
-                let state = ref_cell.borrow();
+            .get_client()
+            .map(|client| {
+                let state = client.0.borrow();
                 state
                     .gpu_context
                     .borrow()
