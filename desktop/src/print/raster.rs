@@ -372,6 +372,9 @@ pub(super) fn draw(
             }
             Err(error) => return Err(error),
         }
+        if last == sheets {
+            break;
+        }
         first = last + 1;
     }
     check(stop)

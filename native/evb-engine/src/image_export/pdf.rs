@@ -16,7 +16,10 @@ use evb_pdf_tile::{
     ImageBudget, SinglePageSlice, TileBackground, MAX_TILE_HEIGHT, MAX_TILE_PIXELS, MAX_TILE_WIDTH,
 };
 use jpeg_encoder::{ColorType, Encoder, PixelDensity, PixelDensityUnit};
-use std::io::Write;
+use std::{
+    io::Write,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 // Strip-rendered export edge ceiling (well below JPEG's u16::MAX = 65,535; covers A0 @ 300 DPI,
 // A4 @ 1200 DPI, and A3 @ 600 DPI with zero DPI drop).
@@ -222,12 +225,17 @@ impl Page {
         max_edge: u32,
         max_pixels: u64,
         slice: Vec<u8>,
+        cancel: Option<&AtomicBool>,
         mut on_strip: impl FnMut(&mut [u8]) -> Result<()>,
     ) -> Result<RasterSize> {
         let size = self.size(dpi)?;
         let pixels = u64::from(size.width).saturating_mul(u64::from(size.height));
         if size.width.max(size.height) > max_edge || pixels == 0 || pixels > max_pixels {
             return Err(too_large("Image exceeds the export raster limit"));
+        }
+        let cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed));
+        if cancelled() {
+            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
         }
         let mut pdf = SinglePageSlice::open_with_image_budget(slice, ImageBudget::for_job())?;
         let s = self.unit * dpi as f64 / 72.;
@@ -242,6 +250,9 @@ impl Page {
         let tile_height = (MAX_TILE_PIXELS / tile_width).clamp(1, MAX_TILE_HEIGHT);
         if tile_width >= size.width {
             for y in (0..size.height).step_by(tile_height as usize) {
+                if cancelled() {
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+                }
                 let mut matrix = transform;
                 matrix[5] -= y as f64;
                 let mut tile = pdf
@@ -258,9 +269,15 @@ impl Page {
         }
         let stride = size.width as usize * 4;
         for y in (0..size.height).step_by(tile_height as usize) {
+            if cancelled() {
+                return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+            }
             let th = tile_height.min(size.height - y);
             let mut strip = vec![0u8; th as usize * stride];
             for x in (0..size.width).step_by(tile_width as usize) {
+                if cancelled() {
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+                }
                 let tw = tile_width.min(size.width - x);
                 let mut matrix = transform;
                 matrix[4] -= x as f64;
@@ -288,6 +305,7 @@ impl Page {
         max_edge: u32,
         max_pixels: u64,
         slice: Vec<u8>,
+        cancel: Option<&AtomicBool>,
     ) -> Result<Vec<u8>> {
         let size = self.size(dpi)?;
         match options.format {
@@ -305,7 +323,7 @@ impl Page {
                     encoder.set_color(png::ColorType::Rgb);
                     let mut writer = encoder.write_header()?;
                     let mut stream = writer.stream_writer()?;
-                    self.render_strips(dpi, max_edge, max_pixels, slice, |rgba| {
+                    self.render_strips(dpi, max_edge, max_pixels, slice, cancel, |rgba| {
                         let pixels = rgba.len() / 4;
                         for i in 0..pixels {
                             rgba.copy_within(4 * i..4 * i + 3, 3 * i);
@@ -321,7 +339,7 @@ impl Page {
             ExportFormat::Tiff | ExportFormat::MultipageTiff => {
                 let mut encoder =
                     tiff::StripEncoder::new(size, options.format == ExportFormat::Tiff);
-                self.render_strips(dpi, max_edge, max_pixels, slice, |rgba| {
+                self.render_strips(dpi, max_edge, max_pixels, slice, cancel, |rgba| {
                     encoder.push_rgba_rows(rgba)
                 })?;
                 encoder.finish()
@@ -333,7 +351,7 @@ impl Page {
                     .ok_or_else(|| too_large("Image exceeds the export raster limit"))?;
                 let mut rgb = Vec::new();
                 rgb.try_reserve_exact(rgb_bytes)?;
-                self.render_strips(dpi, max_edge, max_pixels, slice, |rgba| {
+                self.render_strips(dpi, max_edge, max_pixels, slice, cancel, |rgba| {
                     let pixels = rgba.len() / 4;
                     for i in 0..pixels {
                         rgba.copy_within(4 * i..4 * i + 3, 3 * i);
@@ -403,8 +421,13 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
     let mut geometry = std::collections::HashMap::new();
     let mut resolutions = std::collections::HashMap::new();
     let mut total_print_pixels = 0u64;
+    let cancel = host.cancel_flag();
+    let cancel_ref = cancel.as_deref();
     let mut page_sizes = print.then(|| Vec::with_capacity(pages.len()));
     for &page in &pages {
+        if cancel_ref.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+        }
         let (source, id) = session.page(page, PageRead::Geometry)?;
         let view = resolve_page_view(&source, id)?;
         let unit = resolve_page_user_unit(&source, id)?;
@@ -494,6 +517,9 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
         };
         let mut clamped: Option<ExportDpiLimit> = None;
         for &page in &pages {
+            if cancel_ref.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+            }
             let evidence = sampled.remove(&page).unwrap_or_else(|| {
                 let evidence = page_export_dpi(&mut session, page, geometry[&page].view)
                     .ok()
@@ -542,7 +568,14 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
             Ok((slice, weight))
         },
         |page, slice| {
-            geometry[&page].encode_page(options, page_dpi(page), max_edge, max_pixels, slice)
+            geometry[&page].encode_page(
+                options,
+                page_dpi(page),
+                max_edge,
+                max_pixels,
+                slice,
+                cancel_ref,
+            )
         },
     )?;
     report.page_sizes = page_sizes;
@@ -1639,5 +1672,54 @@ mod print_tests {
         assert!(dims[1].0.max(dims[1].1) <= 10_000, "{dims:?}");
         assert!(u64::from(dims[1].0) * u64::from(dims[1].1) <= PRINT_MAX_PIXELS);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn render_strips_stops_between_strips_when_cancelled() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let pdf = build_raw_pdf(
+            "",
+            &[("/MediaBox [0 0 595 842]", "0 0 0 rg 72 72 100 100 re f")],
+        );
+        let mut session =
+            ViewerSourceSession::persistent(pdf.as_slice(), pdf.len() as u64).unwrap();
+        let slice = super::page_slice(&mut session, 1, super::Intent::Print).unwrap();
+        let page = Page {
+            view: PdfRect {
+                x1: 0.0,
+                y1: 0.0,
+                x2: 595.0,
+                y2: 842.0,
+            },
+            unit: 1.0,
+            rotation: 0,
+        };
+        let cancelled = AtomicBool::new(false);
+        let mut strips = 0usize;
+        let err = page
+            .render_strips(
+                600,
+                super::PRINT_MAX_EDGE,
+                PRINT_MAX_PIXELS,
+                slice,
+                Some(&cancelled),
+                |_| {
+                    strips += 1;
+                    cancelled.store(true, Ordering::Relaxed);
+                    Ok(())
+                },
+            )
+            .err()
+            .expect("expected interrupted error");
+        assert_eq!(
+            err.downcast_ref::<std::io::Error>()
+                .map(std::io::Error::kind),
+            Some(std::io::ErrorKind::Interrupted)
+        );
+        assert_eq!(
+            strips, 1,
+            "600 dpi A4 spans multiple strips and must stop after the first strip once cancelled"
+        );
     }
 }
