@@ -4956,7 +4956,7 @@ fn a_finished_save_is_not_unsaved_because_an_earlier_version_is_owed() {
     fs::remove_dir(&list).unwrap();
     kept_notices::begin(&profile);
     drop(fixture.reopen());
-    let kept = book.with_file_name("Book (original).pdf");
+    let kept = fsio::resolve_destination(&book.with_file_name("Book (original).pdf")).unwrap();
     assert_eq!(
         told(&profile, &book),
         [(kept.clone(), KeptCause::FailedSave)]
@@ -5046,6 +5046,7 @@ fn a_notice_of_the_old_app_does_not_dismiss_a_newer_copy_of_the_same_name() {
     let (fixture, profile) = listing("listed-older-app");
     let book = fixture.file("Book.pdf", ORIGINAL);
     let kept = fixture.file("Book (original).pdf", EXTERNAL);
+    let kept = fsio::resolve_destination(&kept).unwrap();
     let list = json!({ kept_notices::normalize_key(&book): &kept });
     fs::write(kept_notices::path(&profile), list.to_string()).unwrap();
     let old = kept_notices::find(&profile, &book).remove(0);
