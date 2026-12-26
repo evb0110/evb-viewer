@@ -3070,6 +3070,11 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
     handle
         .update(&mut view, |w, window, cx| {
             w.choose_split_switch_orientation_for_test(&first_pane, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    handle
+        .update(&mut view, |w, window, cx| {
             w.open_split_menu(&first_pane, window, cx);
         })
         .unwrap();
@@ -3128,7 +3133,8 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
                 .into_iter()
                 .find(|(_, pane, ..)| pane.as_str() != first_pane.as_str())
                 .unwrap()
-                .1;
+                .1
+                .clone();
             w.open_split_menu(&other, window, cx);
             w.choose_split_close_side_for_test(window, cx);
         })
@@ -12886,7 +12892,8 @@ fn design5_split_button_stays_in_toolbar_when_assistant_opens_and_closes(
     let (handle, _) = three_tabs(&root, cx);
     let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
     view.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(820.)));
-    view.update(|_, cx| {
+    view.update(|window, cx| {
+        window.activate_window();
         cx.global_mut::<crate::shell::settings::Settings>()
             .active
             .assistant = true;
@@ -12946,13 +12953,17 @@ fn design5_new_split_side_starts_fit_width_without_sidebar_while_old_side_stays_
 
     let (first_pane, first_viewer) = handle
         .update(&mut view, |w, _, _| {
-            let tab = w.agent_tabs().1.last().unwrap();
+            let tabs = w.agent_tabs().1;
+            let tab = tabs.last().unwrap();
             (tab.1.clone(), tab.3.clone())
         })
         .unwrap();
 
     // Open the sidebar and set a manual zoom on the original side.
     view.update(|window, cx| {
+        window.activate_window();
+        let focus = first_viewer.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
         first_viewer.update(cx, |viewer, cx| {
             viewer.show_place_for_test(true, crate::viewport::Zoom::Manual(1.8), 1, 0.0, cx);
         });
@@ -12984,6 +12995,7 @@ fn design5_new_split_side_starts_fit_width_without_sidebar_while_old_side_stays_
                 .find(|(_, pane, ..)| pane.as_str() != first_pane.as_str())
                 .unwrap()
                 .3
+                .clone()
         })
         .unwrap();
     let (old_zoom, old_sidebar) =

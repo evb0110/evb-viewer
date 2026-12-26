@@ -735,7 +735,9 @@ impl WorkspaceWindow {
             &split_menu,
             window,
             |workspace, _, _: &ui::menu::MenuClosed, _, cx| {
-                workspace.split_menu_pane = None;
+                if !workspace.split_menu.read(cx).is_open() {
+                    workspace.split_menu_pane = None;
+                }
                 workspace.sync_context(cx);
                 cx.notify();
             },
@@ -3288,9 +3290,9 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.run_split_choice(SplitChoice::Split(direction), window, cx);
         self.split_menu
             .update(cx, |menu, cx| menu.close(window, cx));
-        self.run_split_choice(SplitChoice::Split(direction), window, cx);
     }
 
     #[cfg(test)]
@@ -3299,9 +3301,9 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.run_split_choice(SplitChoice::CloseSide, window, cx);
         self.split_menu
             .update(cx, |menu, cx| menu.close(window, cx));
-        self.run_split_choice(SplitChoice::CloseSide, window, cx);
     }
 
     #[cfg(test)]
@@ -3318,8 +3320,6 @@ impl WorkspaceWindow {
             Orientation::Horizontal => Orientation::Vertical,
             Orientation::Vertical => Orientation::Horizontal,
         };
-        self.split_menu
-            .update(cx, |menu, cx| menu.close(window, cx));
         self.run_split_choice(
             SplitChoice::SwitchOrientation {
                 split_id,
@@ -3328,6 +3328,8 @@ impl WorkspaceWindow {
             window,
             cx,
         );
+        self.split_menu
+            .update(cx, |menu, cx| menu.close(window, cx));
     }
 
     #[cfg(test)]
@@ -3393,9 +3395,9 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.run_split_choice(SplitChoice::MoveTab(tab.to_owned()), window, cx);
         self.split_menu
             .update(cx, |menu, cx| menu.close(window, cx));
-        self.run_split_choice(SplitChoice::MoveTab(tab.to_owned()), window, cx);
     }
 
     /// Closes only `pane_id`, keeping its unique tabs open in a surviving side while
