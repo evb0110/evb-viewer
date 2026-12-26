@@ -257,12 +257,12 @@ type RestartReady = Box<dyn FnOnce(bool, &mut App)>;
 pub(crate) const UPDATE_RESTART_REOPEN_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(10);
 
-/// Snapshot of every open document's edit state and every tab's note draft taken
+/// Snapshot of each document's edits and review drafts and each tab's note draft taken
 /// when update-restart starts waiting for a post-save reopen. Any difference when
 /// reopen finishes means new work appeared during the wait, so the app stays open.
 #[derive(Clone, Debug, PartialEq)]
 struct WorkSnapshot {
-    documents: BTreeMap<u64, (bool, u64, u64)>,
+    documents: BTreeMap<u64, (bool, u64, u64, Option<u64>)>,
     tabs: BTreeMap<String, Option<crate::pilot_edit::NoteDraft>>,
 }
 
@@ -272,7 +272,10 @@ impl WorkSnapshot {
         for doc in documents(cx) {
             let doc = doc.read(cx);
             let edit_gen = doc.edits.as_ref().map_or(0, PilotEdit::generation);
-            documents_map.insert(doc.key, (doc.dirty(), edit_gen, doc.generation));
+            documents_map.insert(
+                doc.key,
+                (doc.dirty(), edit_gen, doc.generation, doc.review.pending()),
+            );
         }
         let mut tabs = BTreeMap::new();
         for handle in workspaces(cx) {
@@ -2414,11 +2417,7 @@ fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
     // Drafts that were not written may be missing only where the reader chose Don't Save.
     let settled = preserved.unwritten.iter().all(|document| {
         let document = document.read(cx);
-        document.edits.as_ref().is_some_and(|edits| {
-            restarting
-                .answers
-                .covers_document(document.key, edits.generation())
-        })
+        document.discard_confirmed(&restarting.answers)
     });
     if !settled {
         fail_restarting(restarting, cx);

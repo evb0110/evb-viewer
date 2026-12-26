@@ -1,4 +1,7 @@
-use crate::{dewarp::DewarpModel, DewarpOptions};
+use crate::{
+    dewarp::{DewarpModel, DewarpModelError},
+    DewarpOptions,
+};
 use scan_primitives::parallel::prelude::*;
 use scan_primitives::{
     blur::gaussian_blur_f32,
@@ -43,6 +46,9 @@ const MODEL_CONTAINMENT_HORIZONTAL_PADDING: f64 = 24.0;
 pub struct AutoDewarpResult {
     pub model: Option<DewarpOptions>,
     pub confidence: f64,
+    /// The chosen curves passed at the reference depth, but the requested
+    /// depth stretched the page beyond the model's safety limit.
+    pub fixed_depth_too_large: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -136,8 +142,14 @@ pub fn detect_curves_at_dpi_with_depth(
     }
 
     let identity_score = score_identity(&lines, &geometry);
-    let Some((working_options, model_score)) = select_model(&lines, &geometry, fixed_depth) else {
-        return no_model(0.0);
+    let (working_options, model_score) = match select_model(&lines, &geometry, fixed_depth) {
+        Ok(best) => best,
+        Err(reason) => {
+            return AutoDewarpResult {
+                fixed_depth_too_large: matches!(reason, ModelRejection::ExcessiveDepth),
+                ..no_model(0.0)
+            }
+        }
     };
     // Model straightness alone cannot tell whether select_model chose a narrow
     // pair of lines. Keep the guard in working-raster coordinates so every
@@ -181,13 +193,18 @@ pub fn detect_curves_at_dpi_with_depth(
     } else {
         0.0
     };
-    AutoDewarpResult { model, confidence }
+    AutoDewarpResult {
+        model,
+        confidence,
+        fixed_depth_too_large: false,
+    }
 }
 
 fn no_model(confidence: f64) -> AutoDewarpResult {
     AutoDewarpResult {
         model: None,
         confidence: confidence.clamp(0.0, 1.0),
+        fixed_depth_too_large: false,
     }
 }
 
@@ -1101,11 +1118,17 @@ fn deduplicate_lines(lines: &mut Vec<TracedLine>) {
     *lines = retained;
 }
 
+#[derive(Debug)]
+enum ModelRejection {
+    InsufficientEvidence,
+    ExcessiveDepth,
+}
+
 fn select_model(
     lines: &[TracedLine],
     geometry: &ContentGeometry,
     fixed_depth: Option<f64>,
-) -> Option<(DewarpOptions, f64)> {
+) -> Result<(DewarpOptions, f64), ModelRejection> {
     let count = lines.len();
     let mut pairs = BTreeSet::new();
     for top in 0..count.min(3) {
@@ -1128,12 +1151,12 @@ fn select_model(
         let Ok(model) = DewarpModel::from_options(&options) else {
             continue;
         };
-        let score = score_model(&model, lines)?;
+        let score = score_model(&model, lines).ok_or(ModelRejection::InsufficientEvidence)?;
         if best_pair.is_none_or(|(_, _, best_score)| score < best_score) {
             best_pair = Some((top_index, bottom_index, score));
         }
     }
-    let (top_index, bottom_index, _) = best_pair?;
+    let (top_index, bottom_index, _) = best_pair.ok_or(ModelRejection::InsufficientEvidence)?;
     let mut best = None::<(DewarpOptions, f64)>;
     for depth in fixed_depth
         .into_iter()
@@ -1145,10 +1168,14 @@ fn select_model(
         })
     {
         let options = pair_options(&lines[top_index], &lines[bottom_index], geometry, depth);
-        let Ok(model) = DewarpModel::from_options(&options) else {
-            continue;
+        let model = match DewarpModel::from_options(&options) {
+            Ok(model) => model,
+            Err(DewarpModelError::ExcessiveMagnification) if fixed_depth.is_some() => {
+                return Err(ModelRejection::ExcessiveDepth);
+            }
+            Err(_) => continue,
         };
-        let score = score_model(&model, lines)?;
+        let score = score_model(&model, lines).ok_or(ModelRejection::InsufficientEvidence)?;
         if best
             .as_ref()
             .is_none_or(|(_, best_score)| score < *best_score)
@@ -1156,7 +1183,7 @@ fn select_model(
             best = Some((options, score));
         }
     }
-    best
+    best.ok_or(ModelRejection::InsufficientEvidence)
 }
 
 fn pair_options(
@@ -1429,6 +1456,43 @@ mod tests {
             "confidence={}",
             result.confidence
         );
+    }
+
+    #[test]
+    fn an_excessive_fixed_depth_does_not_report_low_confidence() {
+        use crate::engine::render::clean_page;
+        use crate::{CleanupOptions, ExperimentalOptions, LayoutMode, OutputMode};
+
+        let options = CleanupOptions {
+            dpi: 150.0,
+            source_dpi: Some(150.0),
+            layout: LayoutMode::Single,
+            output_mode: OutputMode::Grayscale,
+            normalize_illumination: false,
+            crop_content: false,
+            experimental: ExperimentalOptions {
+                auto_dewarp: true,
+                auto_dewarp_depth: Some(4.0),
+            },
+            ..CleanupOptions::default()
+        };
+        let result = clean_page(&text_page(20.0, 7), &options, 0).unwrap();
+        let page = &result.outputs[0].metadata;
+        assert!(page.dewarp_model.is_none());
+        assert!(page.dewarp_confidence.is_none());
+        assert!(page.warnings.iter().any(|w| w.contains("smaller depth")));
+        assert!(!page
+            .warnings
+            .iter()
+            .any(|w| w.contains("dewarp confidence")));
+
+        let sparse = clean_page(&text_page(20.0, 3), &options, 0).unwrap();
+        let page = &sparse.outputs[0].metadata;
+        assert!(page.dewarp_confidence.is_some());
+        assert!(page
+            .warnings
+            .iter()
+            .any(|w| w.contains("dewarp confidence")));
     }
 
     #[test]

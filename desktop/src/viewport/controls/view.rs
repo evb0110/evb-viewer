@@ -11,6 +11,7 @@ use crate::shell::{
     icons, reveal,
     theme::{KeyboardControl, Theme},
 };
+use crate::ui::{ControlStates as _, Held};
 use crate::ui::{
     Heading as _, ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens,
 };
@@ -394,14 +395,6 @@ fn toolbar_separator(theme: Theme, scale: f32) -> gpui::Div {
         .bg(theme.border)
 }
 
-fn toolbar_icon_color(selected: bool, theme: Theme) -> gpui::Hsla {
-    if selected {
-        theme.primary
-    } else {
-        theme.text.opacity(0.86)
-    }
-}
-
 fn track_button(el: impl IntoElement, id: &'static str, cx: &Context<Viewer>) -> gpui::Div {
     let entity = cx.entity();
     div()
@@ -454,7 +447,6 @@ impl Viewer {
     ) -> AnyElement {
         let state = action.state(focus);
         let active = &cx.global::<Settings>().active;
-        let theme = Theme::new(active.dark);
         let scale = active.scale();
         let (id, key, default_icon) = action.descriptor();
         let icon = icon_override.unwrap_or(default_icon);
@@ -475,18 +467,17 @@ impl Viewer {
         } else {
             tokens::TOOLBAR_BUTTON_RADIUS
         };
-        let selected = state.selected
-            || (action == Action::Menu
-                && (self.controls.dialog_kind() == Some("more-tools")
-                    || self.menu_opened_by("menu", cx)));
-        let ink = toolbar_icon_color(selected, theme);
+        let open = action == Action::Menu
+            && (self.controls.dialog_kind() == Some("more-tools")
+                || self.menu_opened_by("menu", cx));
         let mut button = if icons::svg(icon).is_some() {
             crate::ui::IconButton::new(id, icon, label.clone())
         } else {
             crate::ui::IconButton::custom(id, label.clone(), label.clone())
         }
         .shortcut(shortcut)
-        .selected(selected)
+        .selected(state.selected)
+        .open(open)
         .focus_handle(toolbar_button_focus(id, state.enabled, window, cx))
         .disabled(!state.enabled)
         .width(px(control_w))
@@ -498,7 +489,6 @@ impl Viewer {
         }))
         .icon_size(px(icon_size))
         .radius(px(radius))
-        .icon_color(ink)
         .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
             if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
                 window.focus(&viewer.focus, cx);
@@ -616,6 +606,7 @@ impl Viewer {
             .icon_size(px(tokens::TOOLBAR_SAVE_CHEVRON_SIZE * scale))
             .radius(px(tokens::TOOLBAR_BUTTON_RADIUS))
             .round_sides(!primary_enabled && trigger_enabled, true)
+            .open(self.menu_opened_by("save", cx))
             .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                 viewer.open_save_menu(window, cx);
             }));
@@ -1102,7 +1093,7 @@ impl Viewer {
             if page_state.enabled {
                 display = display
                     .keyboard_control(theme)
-                    .hover(move |s| s.bg(theme.hover))
+                    .control_states(theme.bar, false)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                         viewer.dispatch(
@@ -1168,6 +1159,8 @@ impl Viewer {
         let zoom = self.zoom_text(&active.strings);
         let tip = format!("{}  {zoom}", text(cx, "zoom.zoomIn"));
         let ink = theme.text;
+        let open = self.controls.zoom_popover.is_some();
+        let held = if open { Held::Open } else { Held::Off };
         // Stable's `PdfZoomDropdown.vue` displays a bare percentage (`113%`, `113 %` in German)
         // with no chevron; clicking it still opens the zoom/view-mode popover.
         let mut display = div()
@@ -1194,13 +1187,12 @@ impl Viewer {
         if enabled {
             display = display
                 .keyboard_control(theme)
-                .hover(move |s| s.bg(theme.hover))
+                .control_states(theme.bar, held)
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                     viewer.toggle_zoom_popover(window, cx);
                 }));
         }
-        let open = self.controls.zoom_popover.is_some();
         let display =
             track_button(display.app_tooltip(tip, ""), "actual-size", cx).when(enabled, |button| {
                 crate::ui::menu::switch_on_press(
@@ -1291,22 +1283,13 @@ impl Viewer {
                 .rounded(px(tokens::RADIUS_MD))
                 .border_1()
                 .border_color(gpui::transparent_black())
-                .bg(if is_active {
-                    theme.selected
-                } else {
-                    gpui::transparent_black()
-                })
                 .text_size(px(text_sm))
-                .text_color(if is_active { theme.text } else { theme.muted })
-                .cursor_default()
-                .hover(move |s| {
-                    if is_active {
-                        s.bg(theme.selected)
-                    } else {
-                        s.bg(theme.hover).border_color(theme.border)
-                    }
-                    .text_color(theme.text)
+                .text_color(theme.muted)
+                .when(is_active, |chip| {
+                    chip.font_weight(gpui::FontWeight::SEMIBOLD)
                 })
+                .cursor_default()
+                .control_states(theme.raised.lifting(theme.text), is_active)
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                     viewer.apply_zoom_preset(preset, window, cx);
@@ -1333,7 +1316,7 @@ impl Viewer {
             } else {
                 theme.border
             })
-            .bg(theme.hover)
+            .bg(theme.chrome)
             .cursor_text()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 crate::ui::focus_on_press(&focus_field.focus_handle(cx), window, cx);
@@ -1360,12 +1343,22 @@ impl Viewer {
                              is_active: bool,
                              action: Action,
                              cx: &mut Context<Self>| {
+            let ink = if is_active {
+                theme.primary
+            } else {
+                theme.muted
+            };
+            let icon_name = if is_active {
+                icons::on(icon_name)
+            } else {
+                icon_name
+            };
             let icon_el = icons::svg(icon_name).map(|data| {
                 let glyph = svg()
                     .data(data)
                     .size(px(icon_sz))
                     .flex_none()
-                    .text_color(if is_active { theme.text } else { theme.muted });
+                    .text_color(ink);
                 if let Some(badge) = badge {
                     div()
                         .relative()
@@ -1387,7 +1380,7 @@ impl Viewer {
                                 .bg(theme.elevated)
                                 .text_size(px(9.0))
                                 .line_height(px(10.0))
-                                .text_color(if is_active { theme.text } else { theme.muted })
+                                .text_color(ink)
                                 .child(badge),
                         )
                         .into_any_element()
@@ -1412,22 +1405,13 @@ impl Viewer {
                 .rounded(px(tokens::RADIUS_MD))
                 .border_1()
                 .border_color(gpui::transparent_black())
-                .bg(if is_active {
-                    theme.selected
-                } else {
-                    gpui::transparent_black()
-                })
                 .text_size(px(text_sm))
-                .text_color(if is_active { theme.text } else { theme.muted })
-                .cursor_default()
-                .hover(move |s| {
-                    if is_active {
-                        s.bg(theme.selected)
-                    } else {
-                        s.bg(theme.hover).border_color(theme.border)
-                    }
-                    .text_color(theme.text)
+                .text_color(theme.muted)
+                .when(is_active, |chip| {
+                    chip.font_weight(gpui::FontWeight::SEMIBOLD)
                 })
+                .cursor_default()
+                .control_states(theme.raised.lifting(theme.text), is_active)
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                     viewer.close_zoom_popover(super::FocusReturn::Page, window, cx);
@@ -1650,12 +1634,22 @@ impl Viewer {
         let scale = active.scale();
         let label = text(cx, trigger.label_key);
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
-        let ink = toolbar_icon_color(active_state, theme);
+        let open = self.menu_opened_by(trigger.id, cx);
+        let held = if open {
+            Held::Open
+        } else {
+            active_state.into()
+        };
+        let ink = if active_state {
+            theme.primary
+        } else {
+            theme.text.opacity(0.86)
+        };
         let mut btn = div()
             .id(trigger.id)
             .role(Role::Button)
             .aria_label(label.clone())
-            .aria_expanded(self.menu_opened_by(trigger.id, cx))
+            .aria_expanded(open)
             .flex_none()
             .flex()
             .items_center()
@@ -1665,13 +1659,13 @@ impl Viewer {
             .rounded(px(tokens::TOOLBAR_BUTTON_RADIUS))
             .text_color(ink)
             .font_weight(gpui::FontWeight::MEDIUM)
-            .when(active_state, |item| item.bg(theme.selected))
+            .when(active_state && !enabled, |item| theme.bar.mark_on(item))
             .when(!enabled, |item| {
                 item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
             });
         if let Some(icon) = trigger.icon
-            && let Some(data) = icons::svg(icon)
+            && let Some(data) = icons::svg(if active_state { icons::on(icon) } else { icon })
         {
             btn = btn.child(
                 svg()
@@ -1720,18 +1714,7 @@ impl Viewer {
             let (actions, id, key) = (trigger.actions, trigger.id, trigger.label_key);
             btn = btn
                 .keyboard_control(theme)
-                .hover(move |s| {
-                    s.bg(if active_state {
-                        theme.selected
-                    } else {
-                        theme.hover
-                    })
-                    .text_color(if active_state {
-                        theme.primary
-                    } else {
-                        theme.text
-                    })
-                })
+                .control_states(theme.bar, held)
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                     viewer.open_command_menu(actions, id, key, window, cx);
@@ -2948,7 +2931,7 @@ impl Viewer {
                                 .text_size(px(tokens::TEXT_SIZE_UI * scale))
                                 .text_color(theme.muted)
                                 .whitespace_nowrap()
-                                .hover(move |s| s.bg(theme.hover).text_color(theme.text))
+                                .control_states(theme.bar.lifting(theme.text), false)
                                 .child(remove_gone)
                                 .on_click(|_: &ClickEvent, _, cx| {
                                     session::remove_gone_recent(cx);
@@ -2973,7 +2956,7 @@ impl Viewer {
                                 .text_size(px(tokens::TEXT_SIZE_UI * scale))
                                 .text_color(theme.text)
                                 .whitespace_nowrap()
-                                .hover(move |s| s.bg(theme.hover))
+                                .control_states(theme.bar, false)
                                 .child(
                                     svg()
                                         .path("ph:trash")
@@ -3034,7 +3017,7 @@ impl Viewer {
                         .border_1()
                         .border_color(theme.border)
                         .text_color(theme.text)
-                        .hover(move |s| s.bg(theme.selected))
+                        .control_states(theme.bar, false)
                         .child(retry_text)
                         .on_click(|_: &ClickEvent, _, cx| session::retry_recent(cx)),
                 )
@@ -3248,7 +3231,7 @@ impl Viewer {
                         .icon_size(px(tokens::ICON_SIZE_MD * scale))
                         .radius(px(tokens::RADIUS_SM))
                         .icon_color(theme.dimmed)
-                        .hover_bg(theme.row_action_hover)
+                        .states(theme.row)
                         .hover_fg(theme.text)
                         .on_click(move |_: &ClickEvent, _, cx| {
                             cx.stop_propagation();
@@ -3282,7 +3265,7 @@ impl Viewer {
                         divider
                     })
                     .map(crate::ui::navigation_cursor)
-                    .hover(move |s| s.bg(theme.hover))
+                    .control_states(theme.bar, false)
                     .child(name_cell);
 
                 if !compact_table {
@@ -3325,7 +3308,7 @@ impl Viewer {
                             );
                         if let Some(reveal_path) = reveal_target {
                             loc_btn = loc_btn
-                                .hover(move |s| s.bg(theme.row_action_hover).text_color(theme.text))
+                                .control_states(theme.row.lifting(theme.text), false)
                                 .on_click(move |_: &ClickEvent, _, cx| {
                                     cx.stop_propagation();
                                     let _ = reveal::reveal_in_folder(&reveal_path, cx);
@@ -3889,6 +3872,12 @@ impl Viewer {
                                     text(cx, "tabs.closeAndStopJob"),
                                 ],
                             )
+                        } else if changes.review.is_some() {
+                            (
+                                text(cx, "textReview.title"),
+                                String::new(),
+                                vec![text(cx, "common.cancel"), text(cx, "tabs.discardChanges")],
+                            )
                         } else {
                             (
                                 text(cx, "scanCleanup.choicesNotStored.title"),
@@ -3899,6 +3888,12 @@ impl Viewer {
                         if !without_save && !changes.jobs.is_empty() {
                             description =
                                 format!("{description} {}", self.confirm_stop_copy(changes, cx).1);
+                        }
+                        if changes.review.is_some() {
+                            if !description.is_empty() {
+                                description.push(' ');
+                            }
+                            description.push_str(&text(cx, "textReview.draft"));
                         }
                         if changes.scan.is_some() {
                             if !description.is_empty() {
@@ -4253,9 +4248,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn recent_row_action_hover_uses_distinct_row_action_hover_colour(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn a_control_in_a_hovered_recent_row_shows_its_own_hover(cx: &mut gpui::TestAppContext) {
         use crate::viewport::{chrome::ChromeViewerHost, tab::tests::test_options};
         use crate::workspace::recent::Recent;
 
@@ -4285,12 +4278,12 @@ mod tests {
                 window.draw(cx).clear(cx);
             });
             let theme = crate::shell::theme::Theme::new(dark);
-            assert_ne!(theme.row_action_hover, theme.hover);
-            let expected_row: gpui::Background = theme.hover.into();
-            let expected_action: gpui::Background = theme.row_action_hover.into();
+            assert_ne!(theme.row.hover, theme.bar.hover);
+            let expected_row: gpui::Background = theme.bar.hover.into();
+            let expected_action: gpui::Background = theme.row.hover.into();
 
             // Hovering the folder reveal control inside a hovered row must paint
-            // both the row highlight and the distinct row_action_hover fill.
+            // both the row highlight and the distinct row hover fill.
             let reveal_center = cx.debug_bounds("recent-reveal-0").unwrap().center();
             cx.simulate_mouse_move(reveal_center, None, Default::default());
             cx.update(|window, cx| {
@@ -4302,11 +4295,11 @@ mod tests {
                 );
                 assert!(
                     quads.iter().any(|q| q.background == expected_action),
-                    "reveal control inside row must paint row_action_hover (dark={dark})"
+                    "reveal control inside row must paint row hover (dark={dark})"
                 );
             });
 
-            // Hovering the remove `x` button inside the row must also paint row_action_hover.
+            // Hovering the remove `x` button inside the row must also paint row hover.
             let remove_box = cx.debug_bounds("recent-remove-0").unwrap();
             let remove_pt = point(remove_box.right() - px(24.), remove_box.center().y);
             cx.simulate_mouse_move(remove_pt, None, Default::default());
@@ -4315,7 +4308,7 @@ mod tests {
                 let quads = window.painted_quads();
                 assert!(
                     quads.iter().any(|q| q.background == expected_action),
-                    "remove button inside row must paint row_action_hover (dark={dark})"
+                    "remove button inside row must paint row hover (dark={dark})"
                 );
             });
         }

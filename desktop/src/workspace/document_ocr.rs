@@ -130,7 +130,8 @@ impl SharedDocument {
                 };
                 // Adoption: the store commits the copy if the bytes it read are still current.
                 let Ok(Some((edits, revision, notes, place))) = this.update(cx, |document, cx| {
-                    let edits = document.edits.clone()?;
+                    let mut edits = document.edits.clone()?;
+                    edits.review = document.review.snapshot();
                     document.ocr.status = Status::Applying;
                     session::log(json!({"event": "ocr-applying"}), cx);
                     cx.notify();
@@ -185,13 +186,15 @@ impl SharedDocument {
     /// answers once the document holds them, or why not.
     pub fn apply_correction(
         &mut self,
+        page: crate::ocr::review::Page,
         correction: serde_json::Value,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Task<Result<(), String>>> {
         if self.saving || self.correcting || self.paging || self.ocr.active() {
             return None;
         }
-        let edits = self.edits.clone()?;
+        let mut edits = self.edits.clone()?;
+        edits.review = self.review.snapshot();
         let basis = edits.ocr_basis().ok()?;
         self.correcting = true;
         cx.notify();
@@ -199,7 +202,7 @@ impl SharedDocument {
         let notes = self.notes.clone();
         let place = self.destination();
         let committed = files::run(place, cx.background_executor(), move || {
-            edits.correct_ocr(&basis, &revision, &correction, &notes)
+            edits.correct_ocr(&basis, &revision, &page, &correction, &notes)
         });
         Some(cx.spawn(async move |this, cx| {
             let committed = committed.await;
@@ -210,7 +213,8 @@ impl SharedDocument {
                     cx,
                 );
                 match committed {
-                    Ok(adopted) => {
+                    Ok((adopted, review)) => {
+                        document.review = review;
                         document.bytes_committed(adopted, cx);
                         Ok(())
                     }

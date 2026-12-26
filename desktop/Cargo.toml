@@ -122,6 +122,7 @@ rcgen = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tempfile = "3"
 gpui = { version = "=0.3.0", features = ["test-support"] }
+gpui_platform = { version = "=0.3.0", features = ["test-support"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # What a Linux screen reader is told about a node.
