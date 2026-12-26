@@ -274,7 +274,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 .when(is_tabs, |el| {
                     el.flex_1()
                         .min_w_0()
-                        .px(px(SPACE_LG * scale))
+                        .px(px(SPACE_SM * scale))
                         .rounded(px(CONTROL_RADIUS))
                 })
                 .when(!is_tabs && equal_widths, |el| {
@@ -298,10 +298,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 .text_color(fg)
                 .text_size(px(TEXT_SIZE_BODY_SM * scale))
                 .font_weight(FontWeight::MEDIUM)
-                .when(equal_widths && !is_tabs, |el| {
+                .when(equal_widths || is_tabs, |el| {
                     el.whitespace_normal().text_center()
                 })
-                .when(!equal_widths || is_tabs, |el| el.whitespace_nowrap())
+                .when(!equal_widths && !is_tabs, |el| el.whitespace_nowrap())
                 .when(!is_tabs && equal_widths && ix > 0, |el| {
                     el.border_l_1().border_color(field_border)
                 })
@@ -368,7 +368,12 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                         .text_color(fg),
                 );
             }
-            segment = segment.child(option.label.clone());
+            segment = segment.child(
+                div()
+                    .debug_selector(|| format!("{}-{ix}-label", self.id))
+                    .when(is_tabs, |el| el.min_w_0())
+                    .child(option.label.clone()),
+            );
             // Inset focus outline matching Stable (`main.css:1078-1094`, `:focus-visible`):
             // drawn as an overlay on keyboard focus only so mouse clicks stay clean and
             // keyboard focus never shifts the segment's inner content.

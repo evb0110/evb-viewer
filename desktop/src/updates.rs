@@ -396,8 +396,7 @@ trait Installer: Send + Sync {
         policy: &PublisherPolicy,
         attempt: &Attempt,
     ) -> Result<Release, Blocked>;
-    /// An app that is installed already and no older than `tag`, so that nothing
-    /// has to be downloaded.
+    /// An installed successor no older than `tag`, so no download is needed.
     fn ready_made(&self, _: &ReleaseTag) -> Option<Native> {
         None
     }
@@ -431,6 +430,21 @@ impl Engine {
             channel: self.channel,
             cohort: self.cohort.as_deref(),
         }
+    }
+
+    /// The personal copy has the same bundle ID on Stable and native Nightly.
+    /// Apply the running app's policy both at discovery and at restart.
+    fn newer_copy(&self) -> Option<Native> {
+        let copy = self.installer.newer_copy()?;
+        self.request()
+            .accepts(copy.version.as_ref()?)
+            .then_some(copy)
+    }
+
+    fn ready_made(&self, tag: &ReleaseTag) -> Option<Native> {
+        self.newer_copy()
+            .filter(|copy| copy.version.as_ref().is_some_and(|version| version >= tag))
+            .or_else(|| self.installer.ready_made(tag))
     }
 
     /// Asks the feed. Every good answer of the own one ends its silence.
@@ -729,7 +743,7 @@ impl Updates {
     /// The engine that offers and installs `tag`. Both share one cohort.
     fn engine_for(&self, tag: &ReleaseTag) -> Option<Engine> {
         let own = self.engine.as_ref()?;
-        let engine = if tag.channel() == own.channel {
+        let engine = if own.request().accepts(tag) {
             own.clone()
         } else {
             self.successor()
@@ -962,12 +976,9 @@ impl Updates {
             State::Ready(tag) => tag,
             _ => return None,
         };
-        let prefix = match tag.channel() {
-            Channel::Stable => "",
-            Channel::Nightly => "next-",
-        };
+        let github_tag = tag.github_tag(self.engine.as_ref()?.channel);
         Some(format!(
-            "https://github.com/evb0110/evb-viewer/releases/tag/{prefix}{tag}"
+            "https://github.com/evb0110/evb-viewer/releases/tag/{github_tag}"
         ))
     }
 
@@ -1064,7 +1075,7 @@ impl Updates {
                     };
                     settled(previous)?;
                 }
-                let copy = engine.installer.newer_copy();
+                let copy = engine.newer_copy();
                 let copy = copy.and_then(|copy| Some((copy.version?, copy.app)));
                 let stopped =
                     (copy.as_ref()).is_some_and(|(_, app)| engine.installer.did_not_start(app));
@@ -1207,7 +1218,7 @@ impl Updates {
                         return Ok(Done::CopyKept(copy));
                     }
                 }
-                if engine.installer.ready_made(&candidate.tag).is_some() {
+                if engine.ready_made(&candidate.tag).is_some() {
                     return Ok(Done::Staged(candidate));
                 }
                 if engine.installer.setup_runs() {
@@ -1402,7 +1413,7 @@ impl Updates {
                 // The health record is about versions of this app. Its successor
                 // has a profile and a record of its own, and nothing says
                 // whether a person really installs what is opened for them.
-                if tag.channel() != engine.channel || self.way == Way::Administrator {
+                if !engine.request().accepts(&tag) || self.way == Way::Administrator {
                     if let Err(blocked) = release() {
                         return Ok(not_installed(blocked));
                     }
@@ -1488,7 +1499,7 @@ impl Updates {
         }
         let tag = tag.clone();
         let own = self.engine.clone();
-        let own = own.filter(|own| tag.channel() != own.channel);
+        let own = own.filter(|own| !own.request().accepts(&tag));
         let passed_over = self.passed_over();
         let silent = (self.health.as_ref()).is_some_and(|health| health.store.feed_is_silent());
         if let Err(reason) = result {
@@ -1526,7 +1537,7 @@ impl Updates {
                     }
                 }
                 let request = engine.request();
-                if let Some(native) = engine.installer.ready_made(&tag) {
+                if let Some(native) = engine.ready_made(&tag) {
                     let blocked = match engine.installer.start(&native.app, &attempt) {
                         Ok(release) => return Ok(Done::Prepared(Ok(release))),
                         Err(blocked) => blocked,

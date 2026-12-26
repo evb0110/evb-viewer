@@ -1037,11 +1037,13 @@ fn tiny_gray8_tiff_estimate_accounts_for_flate2_staging_and_zlib_backend_state()
     // exclusivity (blocking while another reservation is active rather than
     // admitting concurrently).
     let budget = crate::PipelineBudget::new(4, 64 * 1024);
-    let hold = budget.reserve_standalone_bytes(0, 1024).unwrap();
+    let done = std::sync::atomic::AtomicBool::new(false);
     let (done_tx, done_rx) = mpsc::channel();
-    let (finished_early, outcome) = std::thread::scope(|scope| {
+    let (blocked, finished_early, outcome) = std::thread::scope(|scope| {
+        let hold = budget.reserve_standalone_bytes(0, 1024).unwrap();
         let budget = &budget;
         let tiff_bytes = &tiff_bytes;
+        let done = &done;
         scope.spawn(move || {
             let result = visit_tiff_pdf_pages_from_bytes_budgeted(
                 tiff_bytes,
@@ -1052,22 +1054,25 @@ fn tiny_gray8_tiff_estimate_accounts_for_flate2_staging_and_zlib_backend_state()
                 |_| Ok(()),
             )
             .map_err(|error| error.to_string());
+            done.store(true, std::sync::atomic::Ordering::Release);
+            budget.notify_test_waiters();
             let _ = done_tx.send(result);
         });
 
-        let early = done_rx.recv_timeout(Duration::from_millis(50)).ok();
+        let blocked = budget.wait_for_blocked_byte_waiter(done, Duration::from_secs(30));
+        let early = done_rx.try_recv().ok();
         let finished_early = early.is_some();
         drop(hold);
-        let outcome = early.or_else(|| done_rx.recv_timeout(Duration::from_secs(5)).ok());
+        let outcome = early.or_else(|| done_rx.recv_timeout(Duration::from_secs(30)).ok());
         if outcome.is_none() {
             // Wake the still-blocked worker so the scope can join it and the
             // timeout is reported instead of hanging.
             budget.abort();
         }
-        (finished_early, outcome)
+        (blocked, finished_early, outcome)
     });
     assert!(
-        !finished_early,
+        blocked && !finished_early,
         "1x1 Gray8 TIFF must wait for oversized-page exclusivity under a 64 KiB budget"
     );
     let pages = outcome
