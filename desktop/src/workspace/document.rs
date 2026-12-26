@@ -94,6 +94,13 @@ pub enum FailedSave {
     Repair,
 }
 
+/// Scan detection or cleanup progress moved forward without changing document bytes, edits, or
+/// job lifecycle state. Views that display scan progress subscribe to this event directly instead
+/// of running `Viewer::shared_changed` on every progress tick.
+pub struct ScanProgressChanged;
+
+impl gpui::EventEmitter<ScanProgressChanged> for SharedDocument {}
+
 impl FailedSave {
     /// The file the reader chose, or the one whose name and folder a new copy gets.
     pub fn chosen(&self) -> Option<&Path> {
@@ -148,6 +155,8 @@ pub struct SharedDocument {
     pub requires_save_as: bool,
     /// The document is a repaired copy that may lack pages of its damaged file.
     pub pages_missing: bool,
+    /// The reader was told that this form cannot be filled in here.
+    pub form_told: bool,
     views: usize,
     /// The views whose Scan Cleanup workspace shows this document's review.
     pub(super) scan_views: Vec<gpui::WeakEntity<crate::viewport::Viewer>>,
@@ -176,6 +185,8 @@ pub struct SharedDocument {
     pub correcting: bool,
     /// The scan cleanup review and its detection (M21).
     pub scan: Review,
+    /// Throttles scan progress notifications so rapid per-page updates do not force full-window repaints.
+    scan_progress: scan::ProgressThrottle,
     /// A page operation runs (M18): editing, Save and OCR wait.
     pub paging: bool,
     /// The page maps of the latest changes of the bytes, by the generation each made current (M18), and
@@ -324,6 +335,7 @@ impl SharedDocument {
             version: projection.version,
             requires_save_as: projection.requires_save_as,
             pages_missing: projection.pages_missing,
+            form_told: false,
             protected: edits.as_ref().is_some_and(PilotEdit::opened_decrypted),
             unsaved_pages: Self::recovered_removals(edits.as_ref()),
             review: edits
@@ -356,6 +368,7 @@ impl SharedDocument {
             search: Default::default(),
             correcting: false,
             scan: Review::of_file(on_disk),
+            scan_progress: Default::default(),
             paging: false,
             moves: Vec::new(),
             forgotten: 0,

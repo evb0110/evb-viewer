@@ -431,7 +431,7 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
                 );
                 presentFailureToast({
                     failure,
-                    title: t('errors.ocr.changedReload'),
+                    title: t('errors.ocr.documentChanged'),
                 });
                 return false;
             }
