@@ -1456,11 +1456,6 @@ impl Viewer {
             } else {
                 theme.muted
             };
-            let icon_name = if is_active {
-                icons::on(icon_name)
-            } else {
-                icon_name
-            };
             let icon_el = icons::svg(icon_name).map(|data| {
                 let glyph = svg()
                     .data(data)
@@ -1777,7 +1772,7 @@ impl Viewer {
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
             });
         if let Some(icon) = trigger.icon
-            && let Some(data) = icons::svg(if active_state { icons::on(icon) } else { icon })
+            && let Some(data) = icons::svg(icon)
         {
             btn = btn.child(
                 svg()

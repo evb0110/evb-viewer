@@ -1668,16 +1668,11 @@ impl Viewer {
                 .text_color(theme.muted)
                 .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
                 .control_states(theme.bar.lifting(theme.text), on)
-                .child(
-                    gpui::svg()
-                        .path(if on {
-                            crate::shell::icons::on(icon)
-                        } else {
-                            icon
-                        })
-                        .size(px(15.))
-                        .text_color(if on { theme.primary } else { theme.muted }),
-                )
+                .child(gpui::svg().path(icon).size(px(15.)).text_color(if on {
+                    theme.primary
+                } else {
+                    theme.muted
+                }))
                 .when(compact, |d| d.app_tooltip(label.clone(), ""))
                 .when(!compact, |d| d.child(div().truncate().child(label)))
                 .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {

@@ -1,6 +1,6 @@
 //! The one look of a control's state. Gray is now: the pointer is on it, it is pressed, or its
-//! menu is open. Blue is on: it stays that way until it is changed. What is on also has blue
-//! ink and [`shell::icons::on`](crate::shell::icons::on), so colour is never the only sign.
+//! menu is open. Blue is on: it stays that way until it is changed, with blue ink and a quiet
+//! soft blue fill. In a contrast theme it also gets a thin inset frame.
 //!
 //! The current row of a list and the current page are "on" too: one soft blue shape in
 //! round corners with bold blue text, never a stripe.
@@ -445,7 +445,12 @@ mod tests {
                     blue(states.hover) <= 0 && blue(states.pressed) <= 0,
                     "{name}"
                 );
-                assert!(blue(states.on) >= 5 && blue(states.on_hover) >= 5, "{name}");
+                assert!(blue(states.on) >= 2 && blue(states.on_hover) >= 2, "{name}");
+                assert!(
+                    blue(states.on) - blue(states.pressed) >= 5
+                        && blue(states.on_hover) - blue(states.pressed) >= 5,
+                    "{name}"
+                );
             }
         });
     }
