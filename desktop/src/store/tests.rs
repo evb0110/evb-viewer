@@ -3205,6 +3205,7 @@ fn the_next_start_has_the_store_although_work_hangs_past_the_exit() {
             store: Some(super::installed::lock::StoreLock::new(&profile).unwrap()),
             instance: claim(&profile).unwrap().unwrap(),
             activation: None,
+            unrecorded: Default::default(),
         };
         owned.store.as_ref().unwrap().share_for_test();
         owned.instance.share_lock_for_test();
@@ -3267,6 +3268,7 @@ fn a_save_that_outlives_the_release_changes_nothing_of_the_next_owner() {
                 .unwrap()
                 .unwrap(),
             activation: None,
+            unrecorded: Default::default(),
         };
         let _owned = owned.until_exit();
         fs::write(&book, ORIGINAL).unwrap();
@@ -3418,6 +3420,7 @@ fn late_step_child() {
             .unwrap()
             .unwrap(),
         activation: None,
+        unrecorded: Default::default(),
     };
     let _owned = owned.until_exit();
     let step = fs::read_to_string(base.join("step")).unwrap();
