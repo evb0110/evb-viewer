@@ -9,8 +9,8 @@ pub(crate) use evb_pdf_reader::viewer_text;
 use evb_native_support::{bounded_io::deserialize_bounded_vec, NativeError, NativeErrorCode};
 use lopdf::dictionary;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat};
-pub(crate) use page_sizes::read_page_geometry_table;
 pub(crate) use page_sizes::write_page_sizes_sidecar_to_sink;
+pub(crate) use page_sizes::{read_opening_metadata, read_page_geometry_table};
 use scan_cleanup_pdf::{
     extract_mrc_decoded_session, extract_mrc_layer_from_source,
     inspect_scan_cleanup_pdf_range_session, inspect_scan_cleanup_pdf_source,

@@ -219,6 +219,7 @@ impl PdfCatalog {
 
 /// What the first page needs, without the bookmarks: a long outline must not
 /// delay it. The document's import reads the complete catalog.
+#[cfg(test)]
 pub fn read_pdf_catalog(pdf: &Path) -> Result<PdfCatalog, Error> {
     #[derive(Deserialize)]
     struct Report {
@@ -227,6 +228,43 @@ pub fn read_pdf_catalog(pdf: &Path) -> Result<PdfCatalog, Error> {
     let scratch = Scratch::create()?;
     let job = json!({ "kind": "pdf-operation", "options": { "operation": "readOpeningCatalog" } });
     Ok(run_typed::<Report>(&[pdf], &scratch, job)?.report.data)
+}
+
+/// Opening page geometry plus optional opening catalog fields returned in one
+/// `readOpeningMetadata` engine request.
+pub struct OpeningMetadata {
+    pub sizes: PageSizes,
+    pub catalog: Option<PdfCatalog>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpeningMetadataData {
+    page_count: u32,
+    pages: Vec<PageSize>,
+    #[serde(default)]
+    catalog: Option<PdfCatalog>,
+}
+
+#[derive(Deserialize)]
+struct OpeningMetadataReport {
+    data: OpeningMetadataData,
+}
+
+/// Reads exact opening page sizes and opening catalog fields in one engine
+/// process and one page-tree walk.
+pub fn read_opening_metadata(pdf: &Path) -> Result<OpeningMetadata, Error> {
+    let scratch = Scratch::create()?;
+    let job = json!({ "kind": "pdf-operation", "options": { "operation": "readOpeningMetadata" } });
+    let report = run_typed::<OpeningMetadataReport>(&[pdf], &scratch, job)?.report;
+    let sizes = validate_page_sizes(PageSizes {
+        page_count: report.data.page_count,
+        pages: report.data.pages,
+    })?;
+    Ok(OpeningMetadata {
+        sizes,
+        catalog: report.data.catalog,
+    })
 }
 
 /// The same length/mtime pair the view engine uses to fence its open handle.
@@ -2098,6 +2136,9 @@ fn cr2_catalog_reply_reads_deep_existing_outlines_without_changing_other_jobs() 
         assert!(!catalog_job(
             &json!({"kind":"pdf-operation","options":{"operation":"readOpeningCatalog"}})
         ));
+        assert!(!catalog_job(
+            &json!({"kind":"pdf-operation","options":{"operation":"readOpeningMetadata"}})
+        ));
         let actual = parse_job_reply::<Value>(std::io::Cursor::new(message), &mut |_| (), true)
             .unwrap()
             .report;
@@ -2108,4 +2149,71 @@ fn cr2_catalog_reply_reads_deep_existing_outlines_without_changing_other_jobs() 
         }
         assert!(items.is_empty());
     }
+}
+
+#[test]
+fn opening_metadata_reply_parses_sizes_and_optional_catalog() {
+    let message = serde_json::to_vec(&json!({
+        "type": "result",
+        "result": {
+            "output": null,
+            "report": {
+                "data": {
+                    "pageCount": 2,
+                    "pages": [
+                        {"pageNumber": 1, "xPoints": 0.0, "yPoints": 0.0, "widthPoints": 612.0, "heightPoints": 792.0, "rotation": 0, "userUnit": 1.0},
+                        {"pageNumber": 2, "xPoints": 0.0, "yPoints": 0.0, "widthPoints": 500.0, "heightPoints": 700.0, "rotation": 90, "userUnit": 2.0}
+                    ],
+                    "catalog": {
+                        "openingPageIndex": 1,
+                        "pageLabels": [{"pageIndex": 0, "style": "r"}],
+                        "hasMetadata": true
+                    }
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let parsed =
+        parse_job_reply::<OpeningMetadataReport>(std::io::Cursor::new(message), &mut |_| (), false)
+            .unwrap()
+            .report
+            .data;
+    let sizes = validate_page_sizes(PageSizes {
+        page_count: parsed.page_count,
+        pages: parsed.pages,
+    })
+    .unwrap();
+    assert_eq!(sizes.page_count, 2);
+    let catalog = parsed.catalog.expect("catalog present");
+    assert_eq!(catalog.opening_page(2), Some(2));
+    assert!(catalog.has_metadata);
+    assert!(!catalog.has_attachments);
+
+    // Omitting catalog keeps geometry readable.
+    let without_catalog = serde_json::to_vec(&json!({
+        "type": "result",
+        "result": {
+            "output": null,
+            "report": {
+                "data": {
+                    "pageCount": 1,
+                    "pages": [
+                        {"pageNumber": 1, "xPoints": 0.0, "yPoints": 0.0, "widthPoints": 612.0, "heightPoints": 792.0, "rotation": 0, "userUnit": 1.0}
+                    ]
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let parsed = parse_job_reply::<OpeningMetadataReport>(
+        std::io::Cursor::new(without_catalog),
+        &mut |_| (),
+        false,
+    )
+    .unwrap()
+    .report
+    .data;
+    assert_eq!(parsed.page_count, 1);
+    assert!(parsed.catalog.is_none());
 }

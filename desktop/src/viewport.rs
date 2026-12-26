@@ -535,27 +535,20 @@ impl Opened {
                 view.outline = opened.outline.map(Arc::new);
                 (Some(view), pages, Arc::from([]), None, opened.session)
             } else {
-                // Single owner for opening geometry: read exact page sizes,
-                // catalog (/OpenAction, /PageLabels), and start the view
-                // session in parallel so the first page-shaped frame uses the
-                // final layout with no provisional-size zoom jump.
-                let (sizes, catalog, session) = thread::scope(|scope| {
-                    // Without a thread each one is read here instead, after the sizes.
-                    let read_catalog = || engine::read_pdf_catalog(&path).ok();
-                    let catalog =
-                        worker::builder("evb-open-catalog").spawn_scoped(scope, read_catalog);
+                // Single owner for opening geometry and catalog: read exact
+                // page sizes and opening catalog (/OpenAction, /PageLabels,
+                // XFA/extras hints) in one metadata request while starting the
+                // view session in parallel so the first page-shaped frame uses
+                // the final layout with no provisional-size zoom jump.
+                let (metadata, session) = thread::scope(|scope| {
                     let session = worker::builder("evb-open-session")
                         .spawn_scoped(scope, || Session::open(path.clone(), revision.clone()));
-                    let sizes = engine::read_page_sizes(&path)
+                    let metadata = engine::read_opening_metadata(&path)
                         .map_err(|error| application::pdf_open_error(&path, error));
-                    let catalog = match catalog {
-                        Ok(thread) => thread.join().ok().flatten(),
-                        Err(_) => read_catalog(),
-                    };
                     let session = session.ok().and_then(|thread| thread.join().ok());
-                    (sizes, catalog, session)
+                    (metadata, session)
                 });
-                let sizes = sizes?;
+                let engine::OpeningMetadata { sizes, catalog } = metadata?;
                 let viewport_pages: Arc<[u32]> = sizes
                     .pages
                     .iter()

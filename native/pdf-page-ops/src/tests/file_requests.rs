@@ -1609,13 +1609,206 @@ fn open_bench_measures_source_bytes_read_for_metadata() {
         let cat_json: serde_json::Value = serde_json::from_slice(&cat.data).unwrap();
         assert_eq!(cat_json["openingPageIndex"].as_u64(), Some(0));
 
+        let meta_host = MemoryHost::new(vec![bytes.clone()]);
+        let meta = FileRequestRunner::new(meta_host.clone())
+            .execute(FileRequest {
+                operation: FileOperation::ReadOpeningMetadata,
+                source_count: 1,
+                after_page: 0,
+                pages: &[],
+                payload: b"",
+            })
+            .unwrap();
+        let meta_json: serde_json::Value = serde_json::from_slice(&meta.data).unwrap();
+        assert_eq!(meta_json["pageCount"], geo_json["pageCount"]);
+        assert_eq!(meta_json["pages"], geo_json["pages"]);
+        assert_eq!(meta_json["catalog"], cat_json);
+
         let geo_bytes = geo_host.source_bytes_read();
         let cat_bytes = cat_host.source_bytes_read();
-        assert!(geo_bytes > 0 && cat_bytes > 0);
+        let meta_bytes = meta_host.source_bytes_read();
+        assert!(meta_bytes > 0);
+        if pages >= 200 {
+            assert!(
+                meta_bytes < geo_bytes,
+                "pages={pages}: combined metadata read {meta_bytes} B must be far smaller than uncached geo read {geo_bytes} B"
+            );
+        }
         eprintln!(
-            "NATIVE_OPEN_BYTES|pages={pages}|file_bytes={}|geo_bytes={geo_bytes}|cat_bytes={cat_bytes}|total_meta_bytes={}",
+            "NATIVE_OPEN_BYTES|pages={pages}|file_bytes={}|geo_bytes={geo_bytes}|cat_bytes={cat_bytes}|old_total_bytes={}|meta_bytes={meta_bytes}",
             bytes.len(),
             geo_bytes + cat_bytes
         );
     }
+}
+
+#[test]
+fn read_opening_metadata_matches_separate_reads_across_edge_cases() {
+    let run = |op: FileOperation, bytes: &[u8]| {
+        FileRequestRunner::new(MemoryHost::new(vec![bytes.to_vec()])).execute(FileRequest {
+            operation: op,
+            source_count: 1,
+            after_page: 0,
+            pages: &[],
+            payload: b"",
+        })
+    };
+
+    // 1. Named destination in /OpenAction + /PageLabels + /Outlines + metadata/attachments.
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let p1 = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        "Rotate" => 90,
+    });
+    let p2 = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 500.into(), 700.into()],
+        "UserUnit" => 2.0,
+    });
+    doc.objects.insert(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![p1.into(), p2.into()],
+            "Count" => 2,
+        }
+        .into(),
+    );
+    let dests_id = doc.add_object(dictionary! {
+        "Names" => vec![
+            Object::string_literal("chapter2"),
+            Object::Array(vec![p2.into(), Object::Name(b"Fit".to_vec())]),
+        ],
+    });
+    let names_id = doc.add_object(dictionary! { "Dests" => dests_id });
+    let labels_id = doc.add_object(dictionary! {
+        "Nums" => vec![
+            0.into(),
+            dictionary! { "S" => "r" }.into(),
+            1.into(),
+            dictionary! { "S" => "D", "St" => 1 }.into(),
+        ],
+    });
+    let info_id = doc.add_object(dictionary! { "Title" => Object::string_literal("Demo") });
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+        "Names" => names_id,
+        "PageLabels" => labels_id,
+        "OpenAction" => dictionary! { "S" => "GoTo", "D" => Object::string_literal("chapter2") },
+    });
+    doc.trailer.set("Root", catalog_id);
+    doc.trailer.set("Info", info_id);
+    let mut normal = Vec::new();
+    doc.save_to(&mut normal).unwrap();
+
+    let geo: serde_json::Value =
+        serde_json::from_slice(&run(FileOperation::ReadPageSizes, &normal).unwrap().data).unwrap();
+    let cat: serde_json::Value = serde_json::from_slice(
+        &run(FileOperation::ReadOpeningCatalog, &normal)
+            .unwrap()
+            .data,
+    )
+    .unwrap();
+    let meta: serde_json::Value = serde_json::from_slice(
+        &run(FileOperation::ReadOpeningMetadata, &normal)
+            .unwrap()
+            .data,
+    )
+    .unwrap();
+    assert_eq!(meta["pageCount"], geo["pageCount"]);
+    assert_eq!(meta["pages"], geo["pages"]);
+    assert_eq!(meta["catalog"], cat);
+    assert_eq!(meta["catalog"]["openingPageIndex"], serde_json::json!(1));
+    assert_eq!(meta["catalog"]["hasMetadata"], serde_json::json!(true));
+
+    // 2. Encrypted PDF fails with the same Encrypted code as ReadPageSizes.
+    let mut enc = Document::load_mem(&normal).unwrap();
+    let enc_dict = enc.add_object(dictionary! { "Filter" => "Standard", "V" => 2, "R" => 3 });
+    enc.trailer.set("Encrypt", enc_dict);
+    let mut enc_bytes = Vec::new();
+    enc.save_to(&mut enc_bytes).unwrap();
+    let geo_err = run(FileOperation::ReadPageSizes, &enc_bytes)
+        .unwrap_err()
+        .downcast::<crate::NativeError>()
+        .unwrap();
+    let meta_err = run(FileOperation::ReadOpeningMetadata, &enc_bytes)
+        .unwrap_err()
+        .downcast::<crate::NativeError>()
+        .unwrap();
+    assert_eq!(meta_err.code, NativeErrorCode::Encrypted);
+    assert_eq!(meta_err.code, geo_err.code);
+
+    // 3. Damaged page tree fails with the same CorruptXref code as ReadPageSizes.
+    let mut damaged = Document::load_mem(&normal).unwrap();
+    damaged
+        .get_dictionary_mut(pages_id)
+        .unwrap()
+        .set("Count", 99);
+    let mut damaged_bytes = Vec::new();
+    damaged.save_to(&mut damaged_bytes).unwrap();
+    let geo_err = run(FileOperation::ReadPageSizes, &damaged_bytes)
+        .unwrap_err()
+        .downcast::<crate::NativeError>()
+        .unwrap();
+    let meta_err = run(FileOperation::ReadOpeningMetadata, &damaged_bytes)
+        .unwrap_err()
+        .downcast::<crate::NativeError>()
+        .unwrap();
+    assert_eq!(meta_err.code, NativeErrorCode::CorruptXref);
+    assert_eq!(meta_err.code, geo_err.code);
+
+    // 4. Linearized-style incremental PDF with /Prev xref chain returns identical metadata.
+    let start = String::from_utf8_lossy(&normal)
+        .rsplit("startxref")
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    let mut incremental = normal.clone();
+    let info_offset = incremental.len();
+    incremental
+        .extend(format!("\n{} 0 obj\n<< /Title (Updated) >>\nendobj\n", info_id.0).as_bytes());
+    let xref_offset = incremental.len();
+    incremental.extend(
+        format!(
+            "xref\n{} 1\n{:010} 00000 n \ntrailer\n<< /Size {} /Root {} 0 R /Info {} 0 R /Prev {} >>\nstartxref\n{}\n%%EOF\n",
+            info_id.0,
+            info_offset + 1,
+            doc.max_id + 1,
+            catalog_id.0,
+            info_id.0,
+            start,
+            xref_offset,
+        )
+        .as_bytes(),
+    );
+    let inc_geo: serde_json::Value = serde_json::from_slice(
+        &run(FileOperation::ReadPageSizes, &incremental)
+            .unwrap()
+            .data,
+    )
+    .unwrap();
+    let inc_cat: serde_json::Value = serde_json::from_slice(
+        &run(FileOperation::ReadOpeningCatalog, &incremental)
+            .unwrap()
+            .data,
+    )
+    .unwrap();
+    let inc_meta: serde_json::Value = serde_json::from_slice(
+        &run(FileOperation::ReadOpeningMetadata, &incremental)
+            .unwrap()
+            .data,
+    )
+    .unwrap();
+    assert_eq!(inc_meta["pageCount"], inc_geo["pageCount"]);
+    assert_eq!(inc_meta["pages"], inc_geo["pages"]);
+    assert_eq!(inc_meta["catalog"], inc_cat);
 }

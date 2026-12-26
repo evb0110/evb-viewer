@@ -236,17 +236,17 @@ fn measure_once(pdf: &Path, profile_root: &Path) -> Sample {
     let _recent = Recent::load(Some(profile_root), true).expect("load bench recent");
     let entry_to_profile_ms = ms(t0.elapsed());
 
-    // 2. Grant -> geometry & catalog complete (separately, before O1).
+    // 2. Grant -> opening metadata (single request for page sizes + opening catalog).
     let t_grant = Instant::now();
     let grant = Grant::acquire(pdf.to_path_buf()).expect("acquire grant");
-    let t_geo = Instant::now();
-    let sizes = engine::read_page_sizes(&grant.path).expect("read page sizes");
-    let geometry_ms = ms(t_geo.elapsed());
-    let t_cat = Instant::now();
-    let _catalog = engine::read_pdf_catalog(&grant.path).expect("read opening catalog");
-    let catalog_ms = ms(t_cat.elapsed());
+    let t_meta = Instant::now();
+    let metadata = engine::read_opening_metadata(&grant.path).expect("read opening metadata");
+    let geometry_ms = ms(t_meta.elapsed());
+    let catalog_ms = 0.0;
     let grant_to_meta_ms = ms(t_grant.elapsed());
+    let sizes = metadata.sizes;
     assert!(!sizes.pages.is_empty());
+    assert!(metadata.catalog.is_some());
 
     // 3. View process launch -> Open acknowledged.
     let revision = engine::file_revision(&grant.path).expect("file revision");

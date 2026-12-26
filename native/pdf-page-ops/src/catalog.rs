@@ -1689,18 +1689,31 @@ fn resolve_page_object_id_index(
 /// valid page. Non-GoTo actions (for example `/JavaScript` or `/URI`) and
 /// unresolvable targets return `Ok(None)`.
 pub(crate) fn read_pdf_opening_page_index(document: &impl PdfObjectSource) -> Result<Option<u32>> {
+    let page_count = PageTreeResolver::new(document)?.page_count();
+    read_pdf_opening_page_index_with_lookup(document, page_count, |page_id| {
+        resolve_page_object_id_index(document, page_id)
+    })
+}
+
+/// Same as [`read_pdf_opening_page_index`], using a caller-supplied page count
+/// and page-object-to-index lookup so callers that already walked the page tree
+/// do not traverse it a second time.
+pub(crate) fn read_pdf_opening_page_index_with_lookup(
+    document: &impl PdfObjectSource,
+    page_count: u32,
+    mut lookup_page_id: impl FnMut(ObjectId) -> Result<Option<u32>>,
+) -> Result<Option<u32>> {
     let catalog = document.dictionary(document.root_id()?)?;
     let Ok(raw_open_action) = catalog.get(b"OpenAction") else {
         return Ok(None);
     };
-    let page_count = PageTreeResolver::new(document)?.page_count();
     if page_count == 0 {
         return Ok(None);
     }
 
     // Bare page reference in /OpenAction (non-standard but tolerated by page_structure_edit).
     if let Ok(page_id) = raw_open_action.as_reference() {
-        if let Some(page_index) = resolve_page_object_id_index(document, page_id)? {
+        if let Some(page_index) = lookup_page_id(page_id)? {
             return Ok(Some(page_index));
         }
     }
@@ -1756,7 +1769,7 @@ pub(crate) fn read_pdf_opening_page_index(document: &impl PdfObjectSource) -> Re
         return Ok(None);
     };
     match target {
-        Object::Reference(page_id) => resolve_page_object_id_index(document, *page_id),
+        Object::Reference(page_id) => lookup_page_id(*page_id),
         Object::Integer(raw_index) if *raw_index >= 0 => {
             let Ok(index) = u32::try_from(*raw_index) else {
                 return Ok(None);

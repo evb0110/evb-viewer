@@ -1182,6 +1182,22 @@ fn damage_to_repair(error: Box<dyn std::error::Error>) -> Box<dyn std::error::Er
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExactPageGeometryEntry {
+    page_number: u32,
+    x_points: f64,
+    y_points: f64,
+    width_points: f64,
+    height_points: f64,
+    rotation: i64,
+    user_unit: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    has_viewport: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mark: Option<String>,
+}
+
 /// Reads the complete metadata-only page geometry table (effective crop box,
 /// rotation, and direct `/UserUnit` per page) by range from `bytes`, touching
 /// only the cross-reference index and page-tree objects. With `marks` it also
@@ -1191,22 +1207,6 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(
     len: u64,
     marks: bool,
 ) -> Result<Vec<u8>> {
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct ExactPageGeometryEntry {
-        page_number: u32,
-        x_points: f64,
-        y_points: f64,
-        width_points: f64,
-        height_points: f64,
-        rotation: i64,
-        user_unit: f64,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        has_viewport: Option<bool>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        mark: Option<String>,
-    }
-
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct ExactPageGeometryTable {
@@ -1280,6 +1280,193 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(
     Ok(serde_json::to_vec(&ExactPageGeometryTable {
         page_count: declared_page_count,
         pages,
+    })?)
+}
+
+/// Reads exact opening page geometry and opening catalog fields in one indexed
+/// pass and one page-tree walk, reusing a single range cache over `bytes`.
+/// Catalog subgraphs remain fallible so a damaged optional catalog entry never
+/// prevents an otherwise readable PDF from opening.
+pub(crate) fn read_opening_metadata<S: ByteSource>(bytes: S, len: u64) -> Result<Vec<u8>> {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct OpeningMetadata {
+        page_count: u32,
+        pages: Vec<ExactPageGeometryEntry>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        catalog: Option<serde_json::Value>,
+    }
+
+    let map_open_error = |error| {
+        damage_to_repair(classify_pdf_load_error(
+            error,
+            "Failed to parse PDF structure",
+        ))
+    };
+    let cached = crate::pdf_source::RangeCacheSource::new(&bytes);
+    let reader = crate::pdf_source::Reader::new(&cached, len).map_err(map_open_error)?;
+    let index = reader.index().map_err(map_open_error)?;
+    let mut target = crate::pdf_source::TargetedLoader::new(&reader, &index);
+    if target
+        .document
+        .trailer
+        .get(b"Encrypt")
+        .is_ok_and(|value| !matches!(value, Object::Null))
+    {
+        return Err(domain_error(
+            NativeErrorCode::Encrypted,
+            "Encrypted PDFs are not supported by native page ops",
+        ));
+    }
+    target.load_page_tree_all(true).map_err(map_open_error)?;
+    let has_indexed_pages = target
+        .document
+        .catalog()
+        .ok()
+        .and_then(|catalog| catalog.get(b"Pages").ok())
+        .is_some_and(|pages| match pages {
+            Object::Reference(id) => crate::pdf_source::index_has_object(&index, *id),
+            // A non-reference /Pages value inside a readable catalog is page-tree damage.
+            _ => true,
+        });
+    let page_resolver = PageTreeResolver::with_both_ends(&target.document)
+        .map_err(|error| {
+            if error.downcast_ref::<crate::NativeError>().is_some() {
+                error
+            } else if has_indexed_pages {
+                crate::types::page_tree_damaged(error)
+            } else {
+                crate::pdf_source::corrupt(format!("PDF has no pages: {error}"))
+            }
+        })
+        .map_err(map_open_error)?;
+    crate::pdf_source::check_page_count_ceiling(page_resolver.page_count() as usize)
+        .map_err(map_open_error)?;
+    let declared_page_count = page_resolver.page_count();
+    if declared_page_count == 0 {
+        return Err(domain_error(
+            NativeErrorCode::CorruptXref,
+            "PDF contains no pages",
+        ));
+    }
+
+    let mut pages = Vec::new();
+    pages
+        .try_reserve_exact(declared_page_count as usize)
+        .map_err(|_| "Page-geometry table exceeds available memory")?;
+    let mut page_index_by_id = HashMap::new();
+    page_index_by_id
+        .try_reserve(declared_page_count as usize)
+        .map_err(|_| "Page-geometry table exceeds available memory")?;
+    let mut page_number = 0_u32;
+    let mut inheritance = PageTreeInheritanceStack::default();
+    let mut geometry_cache = PageGeometryCache::default();
+    page_resolver
+        .for_each_page_id_with_ancestors_and_count(&target.document, |page_id, ancestors| {
+            page_number = page_number
+                .checked_add(1)
+                .ok_or("Page-size page number overflow")?;
+            if page_number > declared_page_count || pages.len() >= declared_page_count as usize {
+                return Err(domain_error(
+                    NativeErrorCode::CorruptXref,
+                    format!(
+                        "PDF page tree declared {declared_page_count} pages but contains more than {declared_page_count}"
+                    ),
+                ));
+            }
+            page_index_by_id.insert(page_id, page_number - 1);
+            let state = inheritance.page_state(&target.document, page_id, ancestors);
+            let (_, _, page_view) =
+                geometry_cache.resolve_page_boxes(&target.document, page_id, state)?;
+            let rotation =
+                geometry_cache.resolve_rotation(&target.document, page_id, state, false)?;
+            let user_unit = resolve_page_user_unit(&target.document, page_id)?;
+            pages.push(ExactPageGeometryEntry {
+                page_number,
+                x_points: page_view.x1,
+                y_points: page_view.y1,
+                width_points: page_view.width(),
+                height_points: page_view.height(),
+                rotation,
+                user_unit,
+                has_viewport: page_has_measurement_viewport(&target.document, page_id),
+                mark: None,
+            });
+            Ok(())
+        })
+        .map_err(|error| {
+            if error.is::<crate::NativeError>() {
+                error
+            } else {
+                domain_error(NativeErrorCode::CorruptXref, error.to_string())
+            }
+        })?;
+
+    let catalog = crate::pdf_source::load_opening_catalog_into_target(&mut target)
+        .ok()
+        .map(|()| {
+            let mut map = serde_json::Map::new();
+            let page_labels = match target
+                .document
+                .catalog()
+                .and_then(|catalog| catalog.get(b"PageLabels"))
+            {
+                Ok(page_labels_object) => crate::catalog::read_page_label_ranges(
+                    &target.document,
+                    page_labels_object,
+                    declared_page_count,
+                ),
+                Err(_) => Ok(Vec::new()),
+            };
+            match page_labels {
+                Ok(ranges) => {
+                    map.insert("pageLabels".to_string(), serde_json::json!(ranges));
+                }
+                Err(error) => {
+                    map.insert("pageLabelsError".to_string(), error.to_string().into());
+                }
+            }
+            match crate::catalog::read_pdf_opening_page_index_with_lookup(
+                &target.document,
+                declared_page_count,
+                |id| Ok(page_index_by_id.get(&id).copied()),
+            ) {
+                Ok(page_index) => {
+                    map.insert(
+                        "openingPageIndex".to_string(),
+                        serde_json::json!(page_index),
+                    );
+                }
+                Err(error) => {
+                    map.insert(
+                        "openingPageIndexError".to_string(),
+                        error.to_string().into(),
+                    );
+                }
+            }
+            if let Some(kind) = crate::conformance::catalog_xfa_form(&target.document) {
+                map.insert("xfaForm".to_string(), kind.into());
+            }
+            match crate::file_request::catalog_extras(&target.document) {
+                Ok((files, metadata)) => {
+                    if files {
+                        map.insert("hasAttachments".to_string(), true.into());
+                    }
+                    if metadata {
+                        map.insert("hasMetadata".to_string(), true.into());
+                    }
+                }
+                Err(_) => {
+                    map.insert("extrasUnknown".to_string(), true.into());
+                }
+            }
+            serde_json::Value::Object(map)
+        });
+
+    Ok(serde_json::to_vec(&OpeningMetadata {
+        page_count: declared_page_count,
+        pages,
+        catalog,
     })?)
 }
 

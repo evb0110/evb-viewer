@@ -43,6 +43,7 @@ pub enum FileOperation {
     GetPageGeometry,
     ReadCatalog,
     ReadOpeningCatalog,
+    ReadOpeningMetadata,
     Conformance,
     OcrTextVisibility,
     ReadPageSizes,
@@ -647,6 +648,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             GetPageGeometry
             | ReadCatalog
             | ReadOpeningCatalog
+            | ReadOpeningMetadata
             | Conformance
             | OcrTextVisibility
             | ReadPageSizes
@@ -773,6 +775,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 len,
                 after_page != 0,
             )?),
+            ReadOpeningMetadata => FileReport::json(read_opening_metadata(self.source(0), len)?),
             AppendAdmission => {
                 let admission = if after_page == 0 {
                     append_admission_of_source(self.source(0), len)?
@@ -1544,7 +1547,7 @@ struct CropMarginsPayload {
     right: f64,
 }
 
-fn catalog_extras(document: &Document) -> Result<(bool, bool)> {
+pub(crate) fn catalog_extras(document: &Document) -> Result<(bool, bool)> {
     fn value<'a>(
         doc: &'a Document,
         dictionary: &'a Dictionary,
