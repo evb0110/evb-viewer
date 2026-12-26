@@ -81,10 +81,12 @@ fn present(folder: &Path) -> &Path {
 }
 
 impl Failure {
-    pub(crate) fn report(self, log: Option<&Path>) {
+    pub(crate) fn exit(self, log: Option<&Path>) -> ! {
         let Self(error, strings) = self;
         stderr_line!("evb-viewer-next: {error}");
         show(&strings, &error, log.and_then(Trace::open).as_deref());
+        crate::app_log::flush();
+        std::process::exit(1);
     }
 }
 

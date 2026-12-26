@@ -900,26 +900,21 @@ pub fn run(
     crate::ledger::resources::set_start_mode(settings.active.performance_mode);
     let failure = |error| startup::Failure(error, settings.active.strings.clone());
     let is_installed = installed_profile.is_some();
-    // Before anything else that can end the start: it keeps unsaved work from an older version.
     let chosen = chosen.transpose().map_err(failure)?;
-    let store = crate::store::Store::for_session(owner, chosen).map_err(failure)?;
-    let recent = crate::workspace::recent::Recent::load(profile.as_deref(), is_installed)
+    // Inspect under both claims before any session or installer can run. The
+    // inspection can hash every private revision while the window is visible.
+    let (ready, checking) = oneshot::channel();
+    let folder = profile.clone();
+    std::thread::Builder::new()
+        .name("evb-store".into())
+        .spawn(move || {
+            let opened = crate::store::Store::for_session(owner, chosen).and_then(|store| {
+                crate::workspace::recent::Recent::load(folder.as_deref(), is_installed)
+                    .map(|recent| (store, recent))
+            });
+            let _ = ready.send(opened);
+        })
         .map_err(failure)?;
-    let store_root = store.as_ref().map(|store| store.root().to_owned());
-    let updates = match update::start(profile.clone(), &settings) {
-        Some(evb_desktop::updates::Launch::YieldToInstaller) => {
-            #[cfg(windows)]
-            startup::installing_notice(store, &settings.active.strings);
-            return Ok(());
-        }
-        Some(evb_desktop::updates::Launch::StillInstalling) => {
-            #[cfg(target_os = "linux")]
-            startup::still_installing(&settings.active.strings);
-            return Ok(());
-        }
-        Some(evb_desktop::updates::Launch::Run(updates)) => Some(updates),
-        None => None,
-    };
     #[cfg(target_os = "macos")]
     if let Some(log) = &options.log
         && let Err(error) = frame_log::start(log)
@@ -938,22 +933,30 @@ pub fn run(
     app.on_reopen(move |_| {
         let _ = reopen.unbounded_send(Activation::Reopen);
     });
-    app.run(move |cx| {
-        #[cfg(target_os = "macos")]
-        dock::refresh();
-        if crate::version::is_packaged() {
-            // The installer's shortcuts carry the same ID, so a pinned icon
-            // and the running window share one taskbar button.
-            cx.set_app_identity(
-                crate::version::Identity::THIS_BUILD.bundle_id(),
-                crate::version::product_name(),
-            );
-        }
-        field::install(cx);
-        cx.set_global(settings);
-        crate::ui::install(cx);
-        crate::ui::motion::follow_system(cx);
-        crate::ui::contrast::follow_system(cx);
+    let log = options.log.clone();
+    let launch = move |store: Option<crate::store::Store>, recent, cx: &mut App| {
+        let settings = cx.global::<Settings>();
+        let updates = match update::start(profile.clone(), settings) {
+            Some(evb_desktop::updates::Launch::YieldToInstaller) => {
+                #[cfg(windows)]
+                startup::installing_notice(store, &settings.active.strings);
+                #[cfg(windows)]
+                graphics::settled();
+                cx.quit();
+                return;
+            }
+            Some(evb_desktop::updates::Launch::StillInstalling) => {
+                #[cfg(target_os = "linux")]
+                startup::still_installing(&settings.active.strings);
+                #[cfg(windows)]
+                graphics::settled();
+                cx.quit();
+                return;
+            }
+            Some(evb_desktop::updates::Launch::Run(updates)) => Some(updates),
+            None => None,
+        };
+        let store_root = store.as_ref().map(|store| store.root().to_owned());
         if let Some(updates) = updates {
             update::install(updates, cx);
         }
@@ -1129,6 +1132,41 @@ pub fn run(
             while let Some(event) = rx.next().await {
                 cx.update(|cx| handle_activation(event, cx));
             }
+        })
+        .detach();
+    };
+    app.run(move |cx| {
+        #[cfg(target_os = "macos")]
+        dock::refresh();
+        if crate::version::is_packaged() {
+            // The installer's shortcuts carry the same ID, so a pinned icon
+            // and the running window share one taskbar button.
+            cx.set_app_identity(
+                crate::version::Identity::THIS_BUILD.bundle_id(),
+                crate::version::product_name(),
+            );
+        }
+        field::install(cx);
+        cx.set_global(settings);
+        crate::ui::install(cx);
+        crate::ui::motion::follow_system(cx);
+        crate::ui::contrast::follow_system(cx);
+        cx.spawn(async move |cx| {
+            let opened = crate::workspace::window::while_checking(checking, window_size, cx).await;
+            cx.update(|cx| {
+                match opened
+                    .map_err(std::io::Error::other)
+                    .and_then(|result| result)
+                {
+                    Ok((store, recent)) => launch(store, recent, cx),
+                    Err(error) => {
+                        #[cfg(windows)]
+                        graphics::settled();
+                        startup::Failure(error, cx.global::<Settings>().active.strings.clone())
+                            .exit(log.as_deref());
+                    }
+                }
+            });
         })
         .detach();
     });

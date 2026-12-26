@@ -900,6 +900,7 @@ pub fn workspaces(cx: &App) -> Vec<WorkspaceHandle> {
     cx.windows()
         .into_iter()
         .filter_map(WorkspaceHandle::of)
+        .filter(|handle| handle.available(cx))
         .collect()
 }
 
@@ -938,6 +939,7 @@ pub fn front(cx: &App) -> Option<WorkspaceHandle> {
     let windows = workspaces(cx);
     cx.active_window()
         .and_then(WorkspaceHandle::of)
+        .filter(|handle| handle.available(cx))
         .or_else(|| {
             let front = cx.global::<Session>().front?;
             windows
@@ -2555,7 +2557,8 @@ pub async fn start(
                 (restore, checkpoints)
             })
         });
-        match task.await {
+        let size = cx.update(|cx| cx.global::<Session>().size);
+        match window::while_checking(task, size, cx).await {
             Ok((mut restore, checkpoints)) => {
                 empty_start &= restore.claim.starts_without_a_visible_document();
                 if !restore.claim.unreadable.is_empty() {
@@ -2577,6 +2580,9 @@ pub async fn start(
                     }
                 }
                 cx.update(|cx| {
+                    if restored > 0 {
+                        window::end_opening(cx);
+                    }
                     let session = cx.global_mut::<Session>();
                     if restored != expected {
                         session.inspection = None;
