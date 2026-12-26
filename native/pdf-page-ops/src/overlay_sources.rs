@@ -28,21 +28,7 @@ fn validate_text_layer(instructions: TextLayerFile) -> Result<TextLayerFile> {
             return Err("overlay-text matrix must be invertible".into());
         }
         if let Some(region) = instruction.source_region {
-            crate::split_pages::validate_crop_rect(region.rect)?;
-            let determinant =
-                region.matrix[0] * region.matrix[3] - region.matrix[1] * region.matrix[2];
-            if !region
-                .matrix
-                .into_iter()
-                .all(crate::split_pages::is_instruction_number)
-                || !determinant.is_finite()
-                || determinant.abs() <= f64::EPSILON
-            {
-                return Err(
-                    "overlay-text sourceRegion matrix must be finite, in range and invertible"
-                        .into(),
-                );
-            }
+            region.validated("overlay-text sourceRegion")?;
         }
         if !output_pages.insert(instruction.output_page_index) {
             return Err("overlay-text outputPageIndex values must be unique".into());
@@ -99,6 +85,28 @@ pub(crate) struct TextLayerInstruction {
 pub(crate) struct TextLayerSourceRegion {
     pub(crate) rect: SplitCropRect,
     pub(crate) matrix: [f64; 6],
+    /// This is the only output page of its source page, and nobody chose to leave
+    /// the rest out: annotations outside the region stay with it. Text does not.
+    #[serde(default)]
+    pub(crate) sole_output: bool,
+}
+
+impl TextLayerSourceRegion {
+    pub(crate) fn validated(self, field: &str) -> Result<([f64; 6], PdfRect)> {
+        let rect = crate::split_pages::validate_crop_rect(self.rect)?;
+        let [a, b, c, d, ..] = self.matrix;
+        let determinant = a * d - b * c;
+        if !self
+            .matrix
+            .into_iter()
+            .all(crate::split_pages::is_instruction_number)
+            || !determinant.is_finite()
+            || determinant.abs() <= f64::EPSILON
+        {
+            return Err(format!("{field} matrix must be finite, in range and invertible").into());
+        }
+        Ok((self.matrix, rect))
+    }
 }
 
 pub(crate) type OverlayPage<'a> = (ObjectId, ObjectId, &'a TextLayerInstruction, PdfRect);

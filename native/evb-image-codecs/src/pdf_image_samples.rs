@@ -11,10 +11,10 @@ use std::io::Cursor;
 use hayro_jpeg2000::{DecodeError, DecodeSettings, Image, ValidationError};
 use zune_jpeg::{
     zune_core::{colorspace::ColorSpace, options::DecoderOptions},
-    JpegDecoder,
+    ImageInfo, JpegDecoder,
 };
 
-use crate::Result;
+use crate::{jpeg::read_jpeg_marker, Result};
 
 /// A decoded plane: 8-bit interleaved gray or RGB, or MSB-first one-bit rows
 /// padded to whole bytes, in PDF sample polarity (one is white for one-bit).
@@ -84,6 +84,42 @@ pub fn jpeg_adobe_app14_color_transform(bytes: &[u8]) -> Option<u8> {
     transform
 }
 
+const JPEG_END: [u8; 2] = [0xFF, 0xD9];
+
+fn open_jpeg(bytes: &[u8], options: DecoderOptions) -> Result<JpegDecoder<Cursor<&[u8]>>> {
+    let mut decoder = JpegDecoder::new_with_options(Cursor::new(bytes), options);
+    decoder
+        .decode_headers()
+        .map_err(|error| format!("JPEG image is not decodable: {error}"))?;
+    Ok(decoder)
+}
+
+/// Whether missing data always shows while decoding: a baseline picture whose
+/// one scan holds every component. A picture cut between two scans or at a
+/// restart marker can look complete, and arithmetic coding may end early.
+fn shows_missing_data(bytes: &[u8], info: &ImageInfo) -> bool {
+    // zune-jpeg keeps the type private; its default is baseline.
+    if info.sof != ImageInfo::default().sof {
+        return false;
+    }
+    let mut offset = 2;
+    while let Ok(marker) = read_jpeg_marker(bytes, &mut offset) {
+        match marker {
+            // Standalone markers with no length field.
+            0x01 | 0xD0..=0xD8 => continue,
+            // Restart interval.
+            0xDD => return false,
+            0xDA => return bytes.get(offset + 2) == Some(&info.components),
+            _ => {}
+        }
+        let Some(&[high, low]) = bytes.get(offset..offset + 2) else {
+            return false;
+        };
+        offset += usize::from(u16::from_be_bytes([high, low]));
+    }
+    false
+}
+
 /// Decode a full-resolution gray or RGB JPEG with its default color transform.
 pub fn decode_dct(
     bytes: &[u8],
@@ -115,13 +151,19 @@ pub fn decode_dct_rust_with_color_transform(
         .set_strict_mode(true)
         .set_max_width(width as usize)
         .set_max_height(height as usize);
-    let mut decoder = JpegDecoder::new_with_options(
-        Cursor::new(bytes),
-        base_options.jpeg_set_out_colorspace(default_out),
-    );
-    decoder
-        .decode_headers()
-        .map_err(|error| format!("JPEG image is not decodable: {error}"))?;
+    let options = base_options.jpeg_set_out_colorspace(default_out);
+    let closed;
+    let mut decoder = open_jpeg(bytes, options)?;
+    if !bytes.ends_with(&JPEG_END)
+        && decoder
+            .info()
+            .is_some_and(|info| shows_missing_data(bytes, &info))
+    {
+        // Some scanners leave the end marker out. Closing the data keeps the
+        // decoder strict: it still refuses data that stops inside the picture.
+        closed = [bytes, &JPEG_END].concat();
+        decoder = open_jpeg(&closed, options)?;
+    }
     let Some(info) = decoder.info() else {
         return Ok(None);
     };
@@ -327,6 +369,75 @@ mod tests {
             0x00, 0x00,
         ]);
         assert_eq!(jpeg_adobe_app14_color_transform(&trailing), None);
+    }
+
+    /// A noisy picture, so every block carries data up to its end.
+    fn encode_noise(
+        components: u8,
+        separate_scans: bool,
+        progressive: bool,
+        restart_interval: u16,
+    ) -> Vec<u8> {
+        let mut state = 7_u32;
+        let pixels: Vec<u8> = (0..40 * 24 * usize::from(components))
+            .map(|_| {
+                state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                (state >> 16) as u8
+            })
+            .collect();
+        let mut encoded = Vec::new();
+        let mut encoder = jpeg_encoder::Encoder::new(&mut encoded, 90);
+        encoder.set_optimized_huffman_tables(separate_scans);
+        encoder.set_progressive(progressive);
+        encoder.set_restart_interval(restart_interval);
+        let color = if components == 1 {
+            jpeg_encoder::ColorType::Luma
+        } else {
+            jpeg_encoder::ColorType::Rgb
+        };
+        encoder.encode(&pixels, 40, 24, color).unwrap();
+        encoded
+    }
+
+    #[test]
+    fn a_jpeg_without_its_end_marker_decodes_and_a_cut_one_does_not() {
+        for components in [1, 3] {
+            for (separate_scans, restart_interval) in [(false, 0), (true, 0), (false, 2)] {
+                let whole = encode_noise(components, separate_scans, false, restart_interval);
+                let decode = |bytes: &[u8]| decode_dct(bytes, 40, 24, components, 1 << 20);
+                let expected = decode(&whole).unwrap().unwrap();
+                let end = whole.len() - 2;
+                assert_eq!(whole[end..], JPEG_END);
+                // Only one scan without restarts proves that nothing else is missing.
+                if restart_interval == 0 && (components == 1 || !separate_scans) {
+                    for kept in [end, end + 1] {
+                        assert_eq!(decode(&whole[..kept]).unwrap().unwrap(), expected);
+                    }
+                }
+                let first_scan = whole
+                    .windows(2)
+                    .position(|pair| pair == [0xFF, 0xDA])
+                    .unwrap();
+                for kept in first_scan..end {
+                    assert!(
+                        decode(&whole[..kept]).is_err(),
+                        "{components} components, separate scans {separate_scans}, \
+                         restart {restart_interval}: {kept} of {end} bytes passed as a whole picture"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_progressive_jpeg_cut_between_scans_is_still_refused() {
+        let whole = encode_noise(1, false, true, 0);
+        let last_scan = whole
+            .windows(2)
+            .rposition(|pair| pair == [0xFF, 0xDA])
+            .unwrap();
+        assert!(decode_dct(&whole, 40, 24, 1, 1 << 20).unwrap().is_some());
+        assert!(decode_dct(&whole[..last_scan], 40, 24, 1, 1 << 20).is_err());
     }
 
     #[test]
