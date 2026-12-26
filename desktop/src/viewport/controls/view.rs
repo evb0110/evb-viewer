@@ -446,7 +446,6 @@ impl Viewer {
     ) -> AnyElement {
         let state = action.state(focus);
         let active = &cx.global::<Settings>().active;
-        let theme = Theme::new(active.dark);
         let scale = active.scale();
         let (id, key, default_icon) = action.descriptor();
         let icon = icon_override.unwrap_or(default_icon);

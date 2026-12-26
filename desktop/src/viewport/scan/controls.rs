@@ -1228,12 +1228,10 @@ fn placement_picker(
     on_choose: AlignmentCallback,
     strings: &Strings,
     theme: &Theme,
-    dark: bool,
     scale: f32,
     cx: &App,
 ) -> AnyElement {
     let s = |v: f32| px(v * scale);
-    let palette = crate::ui::contrast::palette(dark);
     let is_open = pop.read(cx).is_open();
 
     let trigger_text = if mixed {
@@ -3308,7 +3306,6 @@ impl Viewer {
                         choose_doc_placement,
                         strings,
                         theme,
-                        dark,
                         scale,
                         cx,
                     ))
@@ -4314,7 +4311,7 @@ impl Viewer {
                     ))
                     .child(placement_picker(
                         &pop, id_prefix, label, p_selected, p_mixed, false, choose_cb, strings,
-                        theme, dark, scale, cx,
+                        theme, scale, cx,
                     ))
                     .when(ink_dewarp_hint, |el| {
                         el.child(

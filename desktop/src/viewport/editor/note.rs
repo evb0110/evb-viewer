@@ -506,6 +506,7 @@ impl Viewer {
         let can_delete_header = !locked && (existing_note || draft.note.markup_comment());
 
         let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
         let accent_rgb = kinds::rgb(draft.note.annotation().fields.get("color"));
         let note_theme = Theme::note(active.dark, accent_rgb);
         let title = active
@@ -685,7 +686,7 @@ impl Viewer {
             corner,
             Point::default(),
             ui::handle::resize_cursor(1.0, 1.0),
-            Theme::new(cx.global::<Settings>().active.dark).primary,
+            theme.primary,
         )
         .debug_selector(|| "note-resize-grip".into())
         .on_mouse_down(

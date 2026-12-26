@@ -2350,8 +2350,10 @@ mod tests {
                         && bounds.contains(&quad.bounds.center())
                 })
             };
-            let accent = in_row(theme.primary).expect("missing leading accent");
-            assert!(accent.bounds.right() < bounds.center().x);
+            assert!(
+                in_row(theme.primary).is_none(),
+                "selected row uses soft on fill, not a leading stripe"
+            );
             let chip = in_row(gpui::rgb(0xcc0000).into()).expect("missing colour chip");
             assert!(chip.bounds.center().x > bounds.center().x);
             let fill = in_row(gpui::rgb(0x00cc11).into()).expect("missing fill swatch");
