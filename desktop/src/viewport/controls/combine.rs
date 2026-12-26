@@ -2623,8 +2623,7 @@ mod tests {
                 viewer.status = crate::viewport::Status::Empty;
                 viewer.open_combine_page(window, cx);
                 viewer.combine_add_paths(paths.to_vec(), cx);
-                viewer.controls.combine_page.as_mut().unwrap().running =
-                    Some((Stop::default(), Progress::new(2)));
+                viewer.run_combine_for_test(Stop::default());
                 let marker = format!(
                     "EVB_COMBINE_INPUT\n{}",
                     json!({"input":1,"name":"broken.tif","page":7,"detail":"bad strip"})
