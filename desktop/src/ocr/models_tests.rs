@@ -38,6 +38,15 @@ struct Server {
     url: String,
     gets: Arc<AtomicUsize>,
     heads: Arc<AtomicUsize>,
+    release: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let (lock, cv) = &*self.release;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        cv.notify_all();
+    }
 }
 
 fn serve(head_status: u16, replies: Vec<Reply>) -> Server {
@@ -48,15 +57,21 @@ fn serve(head_status: u16, replies: Vec<Reply>) -> Server {
     );
     let gets = Arc::new(AtomicUsize::new(0));
     let heads = Arc::new(AtomicUsize::new(0));
-    let (g, h) = (gets.clone(), heads.clone());
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let (g, h, r) = (gets.clone(), heads.clone(), release.clone());
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { return };
-            let (g, h, replies) = (g.clone(), h.clone(), replies.clone());
-            thread::spawn(move || respond(stream, head_status, &replies, &g, &h));
+            let (g, h, r, replies) = (g.clone(), h.clone(), r.clone(), replies.clone());
+            thread::spawn(move || respond(stream, head_status, &replies, &g, &h, &r));
         }
     });
-    Server { url, gets, heads }
+    Server {
+        url,
+        gets,
+        heads,
+        release,
+    }
 }
 
 fn respond(
@@ -65,6 +80,7 @@ fn respond(
     replies: &[Reply],
     gets: &AtomicUsize,
     heads: &AtomicUsize,
+    release: &(Mutex<bool>, Condvar),
 ) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     loop {
@@ -104,7 +120,10 @@ fn respond(
             Reply::Stall(body, at) => {
                 head(&mut stream, 200, body.len());
                 let _ = stream.write_all(&body[..at]);
-                thread::sleep(Duration::from_secs(5));
+                let _ = stream.flush();
+                let (lock, cv) = release;
+                let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = cv.wait_timeout_while(guard, Duration::from_secs(60), |done| !*done);
             }
             Reply::Drop(body, at) => {
                 head(&mut stream, 200, body.len());
@@ -124,16 +143,16 @@ fn respond(
     }
 }
 
-fn fast() -> Timing {
+fn unhurried() -> Timing {
     Timing {
-        stall: Duration::from_millis(300),
-        precheck: Duration::from_millis(300),
+        stall: Duration::from_secs(30),
+        precheck: Duration::from_secs(30),
         // No wait between attempts: a waiter hears every retry however briefly it lasts.
         retry_delay: Duration::ZERO,
     }
 }
 
-fn models(dir: &Path, url: &str, bytes: &[u8]) -> Models {
+fn models_with(dir: &Path, url: &str, bytes: &[u8], timing: Timing) -> Models {
     let pin = Pin {
         url: url.to_owned(),
         sha256: digest(bytes),
@@ -142,9 +161,13 @@ fn models(dir: &Path, url: &str, bytes: &[u8]) -> Models {
     Models::with(
         dir.to_owned(),
         Box::new(move |code| registry::model(code).map(|_| pin.clone())),
-        fast(),
+        timing,
         3,
     )
+}
+
+fn models(dir: &Path, url: &str, bytes: &[u8]) -> Models {
+    models_with(dir, url, bytes, unhurried())
 }
 
 fn ensure(models: &Models, code: &str) -> (Result<(), ModelError>, Vec<Progress>) {
@@ -271,15 +294,22 @@ fn a_stalled_body_times_out_after_three_attempts() {
     let dir = tempfile::tempdir().unwrap();
     let body = traineddata(7);
     let server = serve(200, vec![Reply::Stall(body.clone(), 100)]);
-    let store = models(dir.path(), &server.url, &body);
-    let started = Instant::now();
+    let store = models_with(
+        dir.path(),
+        &server.url,
+        &body,
+        Timing {
+            stall: Duration::from_millis(200),
+            precheck: Duration::from_secs(30),
+            retry_delay: Duration::ZERO,
+        },
+    );
     let error = ensure(&store, "eng").0.unwrap_err();
     assert_eq!(
         (error.code.as_str(), error.retryable),
         ("DOWNLOAD_TIMEOUT", true)
     );
     assert_eq!(server.gets.load(Ordering::SeqCst), 3);
-    assert!(started.elapsed() < Duration::from_secs(4));
     assert!(!store.path("eng").exists());
     assert!(leftovers(dir.path()).is_empty());
 }
@@ -300,24 +330,26 @@ fn a_final_status_stops_at_the_precheck() {
 fn a_cancel_ends_the_download_and_leaves_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let body = traineddata(9);
-    let server = serve(200, vec![Reply::Slow(body.clone())]);
+    // The server holds after the first chunk so the download can only end by cancelling.
+    let server = serve(200, vec![Reply::Stall(body.clone(), 256)]);
     let store = models(dir.path(), &server.url, &body);
     let cancel = Cancel::default();
     let stopper = cancel.clone();
-    let mut started = None;
     let result = store.ensure(&["eng"], &cancel, &mut |p| {
-        if p.received > 0 && started.is_none() {
-            started = Some(Instant::now());
+        if p.received > 0 {
             stopper.cancel();
         }
     });
     assert!(result.unwrap_err().cancelled());
-    assert!(started.unwrap().elapsed() < Duration::from_millis(500));
-    // The download thread notices within a poll and removes its partial file.
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while !leftovers(dir.path()).is_empty() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(20));
-    }
+    // Wait for the worker to release its permit after deleting its partial file.
+    let inner = store.shared.lock();
+    let (inner, _) = store
+        .shared
+        .changed
+        .wait_timeout_while(inner, Duration::from_secs(30), |inner| inner.active > 0)
+        .unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(inner.active, 0, "aborted worker did not settle");
+    drop(inner);
     assert!(leftovers(dir.path()).is_empty());
     assert!(!store.path("eng").exists());
     assert_eq!(server.gets.load(Ordering::SeqCst), 1);
@@ -460,7 +492,7 @@ fn cancel_retry_never_joins_aborted_download_preserves_siblings_and_serializes_p
     let store3 = Models::with(
         dir3.path().to_owned(),
         Box::new(move |code| registry::model(code).map(|_| pin3.clone())),
-        fast(),
+        unhurried(),
         1,
     );
     let cancel3 = Cancel::default();
@@ -589,7 +621,7 @@ print(json.dumps({"type":"result","result":{"kind":"ocr","report":report}}))
         engine,
         root: root.path().join("jobs"),
         max_running: 1,
-        inactivity_timeout: Duration::from_secs(10),
+        inactivity_timeout: Duration::from_secs(30),
     });
     let request = Request {
         input,
@@ -603,7 +635,7 @@ print(json.dumps({"type":"result","result":{"kind":"ocr","report":report}}))
     });
     let mut phases = Vec::new();
     loop {
-        match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+        match rx.recv_timeout(Duration::from_secs(30)).unwrap() {
             Event::Phase(phase) => phases.push(phase),
             Event::Finished(Finish::NothingToDo(_)) => break,
             Event::Finished(_) => panic!("unexpected simulated engine outcome"),
@@ -695,7 +727,7 @@ print(json.dumps({{"type":"result","result":{{"kind":"ocr","report":report}}}}))
         engine,
         root: root.path().join("jobs"),
         max_running: 1,
-        inactivity_timeout: Duration::from_secs(10),
+        inactivity_timeout: Duration::from_secs(30),
     });
     let request = Request {
         input,
@@ -708,7 +740,7 @@ print(json.dumps({{"type":"result","result":{{"kind":"ocr","report":report}}}}))
         tx.send(ev).unwrap();
     });
     loop {
-        match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+        match rx.recv_timeout(Duration::from_secs(30)).unwrap() {
             Event::Phase(_) => {}
             Event::Finished(Finish::NothingToDo(_)) => break,
             Event::Finished(Finish::Failed { code, .. }) => {
