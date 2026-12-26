@@ -2684,16 +2684,16 @@ pub async fn start(
             }
         });
     }
-    let store_root = cx.update(|cx| {
+    let left_store = cx.update(|cx| {
         let store = cx.global::<Session>().store.as_ref();
-        store.map(|store| store.root().to_owned())
+        store.map(|store| (store.root().to_owned(), store.unrecorded()))
     });
     let profile_of_notices = profile_dir.clone();
-    let mut untold = match store_root {
-        Some(root) => {
+    let mut untold = match left_store {
+        Some((root, unrecorded)) => {
             cx.background_executor()
                 .spawn(async move {
-                    let mut untold = left_out::untold(&root);
+                    let mut untold = left_out::untold(&root).with(unrecorded);
                     if let Some(profile) = profile_of_notices {
                         if let Err(error) = crate::store::kept_notices::check(&profile) {
                             stderr_line!(
@@ -2825,9 +2825,29 @@ pub async fn start(
             }
         }
     }
+    protect_left_out(cx).detach();
     finish_stable_import(cx);
     cx.update(finish_next_import);
     empty_start
+}
+
+/// Work without a manifest that the start could not keep from Electron is tried again while the session runs,
+/// because a full disk or a virus scanner can be over in a minute.
+fn protect_left_out(cx: &mut AsyncApp) -> gpui::Task<()> {
+    cx.spawn(async move |cx| {
+        let mut pause = Duration::from_secs(60);
+        // Only while this session has the store.
+        while let Some(store) = cx.update(|cx| cx.global::<Session>().store.clone()) {
+            let exposed = cx
+                .background_executor()
+                .spawn(async move { left_out::protect(store.root(), &store.unrecorded()) });
+            if !exposed.await {
+                return;
+            }
+            cx.background_executor().timer(pause).await;
+            pause = (pause * 2).min(Duration::from_secs(60 * 60));
+        }
+    })
 }
 
 fn deliver_stable_import_summary(summary: crate::stable_import::ImportSummary, cx: &mut App) {

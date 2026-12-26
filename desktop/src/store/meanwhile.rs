@@ -101,9 +101,13 @@ pub struct Adopted {
 }
 
 /// The manifest of a document that nobody has open, as the next open takes it. Whether such a document holds
-/// unsaved work, comes back or goes is decided by this one, never by the file alone.
+/// unsaved work, comes back or goes is decided by this one, never by the file alone. An empty file is the mark
+/// that `left_out` puts where there is no manifest.
 pub fn read_manifest(dir: &Path) -> io::Result<Manifest> {
     let bytes = fs::read(dir.join(MANIFEST_NAME))?;
+    if bytes.is_empty() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
     let manifest = manifest::decode_bytes(&bytes).map_err(fsio::invalid)?;
     let adopted = adopted(dir, &fsio::list(dir)?, &manifest)?;
     Ok(adopted.map_or(manifest, |adopted| adopted.manifest))

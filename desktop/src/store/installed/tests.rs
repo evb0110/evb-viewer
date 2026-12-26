@@ -14,8 +14,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod way_back;
+
 const VERSION: &str = "0.0.1-nightly.20261220.2";
 const CHILD_ENV: &str = "EVB_TEST_ACTIVATION_ROOT";
+
+/// Abundant free space for ordinary fixtures that are not testing disk exhaustion.
+fn plenty(_: &Path) -> io::Result<u64> {
+    Ok(1 << 40)
+}
 
 struct Copy {
     base: PathBuf,
@@ -74,7 +81,7 @@ impl Copy {
             &self.profile,
             Chosen::find_in(&self.profile, spelled, &self.state)?,
             &ReleaseTag::parse_version(VERSION).unwrap(),
-            space::available,
+            plenty,
         )
     }
 
@@ -1183,8 +1190,11 @@ fn a_directory_without_a_manifest_is_named_at_every_start_and_never_removed() {
     let before = copy.files();
     let kept = BTreeSet::from(["bare".to_owned(), "work".to_owned()]);
     assert_eq!(copy.start().unwrap().0, kept);
-    assert_eq!(copy.files(), before);
     let place = copy.root.join("documents").join("work");
+    // Only the empty manifest that keeps Electron from it is new.
+    let mut marked = before;
+    marked.insert(place.join("manifest.json"), Vec::new());
+    assert_eq!(copy.files(), marked);
     assert_eq!(start_notices(&copy), [&*place]);
     // The next checkpoint no longer names them, and a later start still leaves them alone.
     copy.window("one", &["book"]);
@@ -1253,7 +1263,8 @@ fn work_whose_manifest_comes_back_later_is_named_until_then_and_offered_after() 
         let checkpoints = checkpoints(&copy, refused);
         checkpoints.remove_leftovers();
         assert_eq!(checkpoints.unshown(&none), []);
-        assert_eq!(fsio::list(&dir).unwrap(), ["r2.pdf"]);
+        let there: BTreeSet<_> = fsio::list(&dir).unwrap().into_iter().collect();
+        assert_eq!(there, ["manifest.json", "r2.pdf"].map(str::to_owned).into());
         assert_eq!(start_notices(&copy), [&*dir]);
     }
     // Also after the reader wanted to hear no more of it.
@@ -1488,7 +1499,8 @@ fn an_unreadable_folder_of_the_store_is_kept_beside_it_and_returns() {
         fs::create_dir(&place).unwrap();
         fs::write(place.join(".DS_Store"), b"new").unwrap();
         copy.start().unwrap();
-        assert!(left_out::untold(&copy.root).is_empty());
+        // It is told at every start until it can be read.
+        assert_eq!(told_folders(&copy), notices);
         mode(&copy.root.join(&aside), 0o755);
         let (refused, _) = copy.start().unwrap();
         assert!(!copy.root.join(&aside).exists());
@@ -1574,7 +1586,7 @@ fn activation_child() {
         &profile,
         chosen,
         &ReleaseTag::parse_version(VERSION).unwrap(),
-        space::available,
+        plenty,
     )
     .unwrap();
     prepared.activation.unwrap().ready(2).unwrap();
@@ -1605,6 +1617,17 @@ pub(super) fn kill_child_at(test: &str, env: &str, base: &Path, stage: &str) {
     fs::remove_file(marker).unwrap();
 }
 
+/// The start of a child process on `copy`, killed when it reaches `stage`.
+fn kill_at(copy: &Copy, stage: &str) {
+    kill_child_at(
+        "store::installed::tests::activation_child",
+        CHILD_ENV,
+        &copy.base,
+        stage,
+    );
+    eprintln!("activation: killed child at {stage}");
+}
+
 #[test]
 fn activation_resumes_after_a_real_kill_at_each_durable_boundary() {
     for stage in [
@@ -1618,13 +1641,7 @@ fn activation_resumes_after_a_real_kill_at_each_durable_boundary() {
         let copy = Copy::new();
         let file = copy.document("book").join("r2.pdf");
         let before = fs::read(&file).unwrap();
-        kill_child_at(
-            "store::installed::tests::activation_child",
-            CHILD_ENV,
-            &copy.base,
-            stage,
-        );
-        eprintln!("activation: killed child at {stage}");
+        kill_at(&copy, stage);
         let pending = copy.open().unwrap();
         assert_eq!(pending.is_none(), stage == "profile-ready");
         if let Some(pending) = pending {
