@@ -1628,6 +1628,7 @@ export default {
         saveLog: 'Сохранить журнал…',
         logFileName: 'Журнал {app}',
         guide: 'Руководство EVB Viewer',
+        searchCommands: 'Поиск команд…',
         reportProblem: 'Сообщить о проблеме…',
         troubleshooting: 'Устранение неполадок',
         services: 'Службы',

@@ -1592,6 +1592,7 @@ export default {
         saveLog: 'Guardar registro…',
         logFileName: 'Registro de {app}',
         guide: 'Guía de EVB Viewer',
+        searchCommands: 'Buscar comandos…',
         reportProblem: 'Informar de un problema…',
         troubleshooting: 'Solución de problemas',
         services: 'Servicios',

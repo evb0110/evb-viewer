@@ -261,6 +261,9 @@ pub(super) struct Controls {
     zoom_button_focus: FocusHandle,
     /// The view's one anchored menu: the application, tab and page menus (C3).
     menu: Option<(Entity<ui::Menu<Choice>>, gpui::Subscription)>,
+    /// Notifies `Viewer` (and therefore `SharedToolbar`) whenever the menu closes via
+    /// Escape, Tab, or an outside click, including in fullscreen.
+    menu_closed: Option<gpui::Subscription>,
     /// The button the open menu belongs to, so a second press on it only closes the menu.
     menu_trigger: Option<&'static str>,
     /// Focus captured before opening the anchored menu, restored before dispatching OS text actions.
@@ -331,6 +334,7 @@ impl Controls {
             zoom_popover: None,
             zoom_button_focus: cx.focus_handle().tab_stop(true),
             menu: None,
+            menu_closed: None,
             menu_focus: None,
             menu_trigger: None,
             menu_stale: false,
@@ -1398,7 +1402,6 @@ impl Viewer {
         self.controls.menu_open(cx) && self.controls.menu_trigger == Some(trigger)
     }
 
-    #[cfg(test)]
     pub(crate) fn menu_open(&self, cx: &App) -> bool {
         self.controls.menu_open(cx)
     }
@@ -1588,7 +1591,9 @@ impl Viewer {
                 viewer.chosen(choice.clone(), window, cx)
             },
         );
+        let closed = cx.subscribe(&menu, |_, _, _: &ui::menu::MenuClosed, cx| cx.notify());
         self.controls.menu = Some((menu.clone(), chosen));
+        self.controls.menu_closed = Some(closed);
         menu
     }
 
@@ -2311,15 +2316,9 @@ impl Viewer {
         self.controls.page_editor = None;
         let target = if last { count } else { 1 };
         if target != self.page {
-            self.input(
-                "command",
-                json!({"id": if last { "last-page" } else { "first-page" }, "source": "Toolbar"}),
-            );
             self.reveal_at(target, 0.0, cx);
-            cx.notify();
-        } else {
-            cx.notify();
         }
+        cx.notify();
     }
 
     pub(crate) fn run_action(
@@ -2496,7 +2495,10 @@ impl Viewer {
             return;
         }
         self.commit_inline_editors_except(
-            matches!(action, Reader(PageNavigation) | PreviousPage | NextPage),
+            matches!(
+                action,
+                Reader(PageNavigation) | FirstPage | LastPage | PreviousPage | NextPage
+            ),
             window,
             cx,
         );
@@ -2585,6 +2587,10 @@ impl Viewer {
                 window.focus(&self.focus, cx);
                 self.close_zoom_popover(FocusReturn::None, window, cx);
                 shell::toggle_fullscreen(window);
+            }
+            FirstPage | LastPage => {
+                self.jump_edge(action == LastPage, cx);
+                self.sync_page_editor_text(Some(window), cx);
             }
             PreviousPage | NextPage => {
                 self.turn(action == NextPage);
@@ -2891,6 +2897,19 @@ impl Viewer {
                         window,
                         cx,
                     );
+                }
+            }
+            SearchCommands => {
+                // Choosing this item from an open menu runs inside `RichMenuPanel::choose_and_close`,
+                // which borrows `Entity<Menu>` and immediately closes that menu on return. Defer
+                // opening command search until the triggering menu finishes closing.
+                if matches!(source, Origin::Menu) {
+                    let viewer = cx.entity();
+                    window.defer(cx, move |window, cx| {
+                        viewer.update(cx, |viewer, cx| viewer.open_more_tools(window, cx));
+                    });
+                } else {
+                    self.open_more_tools(window, cx);
                 }
             }
             Close => cx.emit(super::TabEvent::CloseRequested),

@@ -1875,16 +1875,7 @@ impl Viewer {
             return;
         };
         self.wheel.fence();
-        self.hold_for_jump(target.page);
-        self.page = target.page;
-        let geometry = self.layout(self.viewport, self.scale_factor);
-        let anchor = Anchor {
-            page: self.geometry_page(target.page),
-            ..target
-        };
-        self.scroll = geometry.scroll_for_anchor(&anchor, None);
-        self.geometry = Some(geometry);
-        self.rested = false;
+        self.position_anchor(target);
         self.record(
             json!({"event": "navigate", "step": format!("{step:?}"), "page": target.page,
             "pageY": target.page_y_fraction}),
@@ -2183,10 +2174,13 @@ impl Viewer {
                 .child(
                     div()
                         .id("sidebar-number-pages-toggle")
+                        .debug_selector(|| "sidebar-number-pages-toggle".into())
                         .role(Role::Button)
                         .aria_label(strings.text("pageNumbering.numberPages").to_owned())
+                        .aria_expanded(open)
                         .keyboard_control(theme)
                         .flex()
+                        .flex_none()
                         .items_center()
                         .justify_between()
                         .gap_1p5()
@@ -2227,39 +2221,23 @@ impl Viewer {
                                 .text_color(theme.muted),
                         ),
                 )
-                // Only the fields scroll, and only in a window too low for them: Apply
-                // and the opening page stay in sight.
-                .when_some(inline_form, |d, form| {
-                    d.child(
-                        div()
-                            .relative()
-                            .flex()
-                            .flex_col()
-                            .min_h_0()
-                            .child(
-                                crate::ui::focus_ring_scroll_y("sidebar-number-pages-body", scale)
-                                    .debug_selector(|| "sidebar-number-pages-body".into())
-                                    .pt(crate::ui::focus_ring_bleed(scale))
-                                    .track_scroll(&scroll)
-                                    .child(
-                                        div()
-                                            .debug_selector(|| "sidebar-number-pages-form".into())
-                                            .child(form),
-                                    ),
-                            )
-                            .child(scroll_hint(scroll.clone(), theme.muted)),
-                    )
-                })
-                .children(apply.map(|apply| div().flex().flex_none().px_1().child(apply)))
+                // Opening Page applies immediately on Enter/blur, so it sits above the
+                // numbering section; only the numbering fields scroll on a short window,
+                // keeping Opening Page and Apply numbering in sight, with Apply numbering
+                // directly below its fields.
                 .when(open, |d| {
+                    let has_numbering = inline_form.is_some();
                     d.child(
                         div()
+                            .debug_selector(|| "sidebar-opening-page-row".into())
                             .flex()
                             .flex_col()
+                            .flex_none()
                             .gap_1()
-                            .pt_1()
-                            .border_t_1()
-                            .border_color(theme.border)
+                            .px_1()
+                            .when(has_numbering, |d| {
+                                d.pb_1p5().border_b_1().border_color(theme.border)
+                            })
                             .child(
                                 div()
                                     .flex()
@@ -2312,11 +2290,31 @@ impl Viewer {
                                     cx,
                                 )
                                 .compact()
-                            }))
-                            .flex_none()
-                            .px_1(),
+                            })),
                     )
                 })
+                .when_some(inline_form, |d, form| {
+                    d.child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .min_h_0()
+                            .child(
+                                crate::ui::focus_ring_scroll_y("sidebar-number-pages-body", scale)
+                                    .debug_selector(|| "sidebar-number-pages-body".into())
+                                    .pt(crate::ui::focus_ring_bleed(scale))
+                                    .track_scroll(&scroll)
+                                    .child(
+                                        div()
+                                            .debug_selector(|| "sidebar-number-pages-form".into())
+                                            .child(form),
+                                    ),
+                            )
+                            .child(scroll_hint(scroll.clone(), theme.muted)),
+                    )
+                })
+                .children(apply.map(|apply| div().flex().flex_none().px_1().child(apply)))
                 .into_any_element(),
         )
     }

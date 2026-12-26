@@ -1580,6 +1580,7 @@ export default {
         saveLog: 'Save Log…',
         logFileName: '{app} log',
         guide: 'EVB Viewer Guide',
+        searchCommands: 'Search Commands…',
         reportProblem: 'Report a Problem…',
         troubleshooting: 'Troubleshooting',
         services: 'Services',

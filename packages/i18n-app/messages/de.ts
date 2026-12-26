@@ -1603,6 +1603,7 @@ export default {
         saveLog: 'Protokoll speichern…',
         logFileName: '{app} Protokoll',
         guide: 'EVB Viewer-Handbuch',
+        searchCommands: 'Befehle suchen…',
         reportProblem: 'Problem melden…',
         troubleshooting: 'Fehlerbehebung',
         services: 'Dienste',

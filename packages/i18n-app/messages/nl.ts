@@ -1597,6 +1597,7 @@ export default {
         saveLog: 'Logboek opslaan…',
         logFileName: '{app}-logboek',
         guide: 'Handleiding voor EVB Viewer',
+        searchCommands: 'Opdrachten zoeken…',
         reportProblem: 'Probleem melden…',
         troubleshooting: 'Probleemoplossing',
         services: 'Voorzieningen',

@@ -1601,6 +1601,7 @@ export default {
         saveLog: 'Enregistrer le journal…',
         logFileName: 'Journal {app}',
         guide: 'Guide d’EVB Viewer',
+        searchCommands: 'Rechercher des commandes…',
         reportProblem: 'Signaler un problème…',
         troubleshooting: 'Dépannage',
         services: 'Services',
