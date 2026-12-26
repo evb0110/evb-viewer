@@ -269,8 +269,13 @@ impl Viewer {
             .as_ref()
             .filter(|carry| !held && carry.press.is_none() && carry.movable);
         let selected = &self.editor.selected;
-        let mut marks: Vec<PageMark> = doc
-            .painted_annotations()
+        let shown: Vec<usize> = places.map_or_else(
+            || doc.text.placed_pages().collect(),
+            |places| places.iter().map(|place| place.number).collect(),
+        );
+        let mut marks: Vec<PageMark> = shown
+            .into_iter()
+            .flat_map(|number| doc.painted_on(number as u32 - 1))
             .filter(|entity| is_highlight(entity))
             .filter(|entity| carry.is_none() || !selected.contains(&entity.identity.id))
             .filter_map(|entity| page_mark(doc, entity, places, 1.))

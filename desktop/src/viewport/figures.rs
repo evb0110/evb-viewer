@@ -397,7 +397,7 @@ impl Viewer {
             .selected
             .iter()
             .filter_map(|id| doc.edits.as_ref()?.get(id));
-        doc.painted_annotations()
+        doc.painted_pictures()
             .chain(selected)
             .filter(|entity| {
                 entity.kind == Kind::PlacedImage
