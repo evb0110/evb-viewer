@@ -10150,10 +10150,16 @@ impl<'a> ScanSource<'a> {
             })?;
             inputs.push((ScratchSource { host, name }, len));
         }
-        let mut output = host.create(output_name)?;
-        let count = crate::merge_sources(&inputs, &mut output)?;
-        output.flush()?;
-        Ok(count)
+        let result = (|| -> Result<u32> {
+            let mut output = host.create(output_name)?;
+            let merged = crate::merge_sources(&inputs, &mut output)?;
+            output.flush()?;
+            Ok(merged.page_count)
+        })();
+        if result.is_err() {
+            let _ = host.remove(output_name);
+        }
+        result
     }
     /// Streams `overlay-text` from scratch `target_name` into `output_name`
     /// without loading whole-book image streams into RAM.
@@ -10210,13 +10216,18 @@ impl<'a> ScanSource<'a> {
                         host,
                         name: &base_name,
                     };
-                    {
+                    let write_result = (|| -> Result<()> {
                         let mut out =
                             std::io::BufWriter::with_capacity(1 << 20, host.create(output_name)?);
                         base.copy_range(0, base_len, &mut out)?;
                         out.write_all(revision)?;
                         out.flush()?;
+                        Ok(())
+                    })();
+                    if write_result.is_err() {
+                        let _ = host.remove(output_name);
                     }
+                    write_result?;
                     let _ = host.remove(&base_name);
                     Ok(())
                 }
@@ -10230,41 +10241,47 @@ impl<'a> ScanSource<'a> {
             }
             Ok(None) => {
                 let _ = host.remove(&base_name);
-                let mut staged: Option<(Box<dyn Write + '_>, u64)> = None;
-                let mut unused_sink = std::io::sink();
-                let (_, report) = crate::overlay_sources::overlay_text_to_sink_with_limit(
-                    || target,
-                    target_len,
-                    || self.data,
-                    self.len,
-                    || target,
-                    plan,
-                    &mut unused_sink,
-                    |at, revision| {
-                        let (writer, written) = match &mut staged {
-                            Some(pair) => pair,
-                            slot => {
-                                let mut out = host.create(output_name)?;
-                                target.copy_range(0, target_len, &mut out)?;
-                                slot.insert((out, target_len))
+                let fallback = (|| -> Result<Vec<u8>> {
+                    let mut staged: Option<(Box<dyn Write + '_>, u64)> = None;
+                    let mut unused_sink = std::io::sink();
+                    let (_, report) = crate::overlay_sources::overlay_text_to_sink_with_limit(
+                        || target,
+                        target_len,
+                        || self.data,
+                        self.len,
+                        || target,
+                        plan,
+                        &mut unused_sink,
+                        |at, revision| {
+                            let (writer, written) = match &mut staged {
+                                Some(pair) => pair,
+                                slot => {
+                                    let mut out = host.create(output_name)?;
+                                    target.copy_range(0, target_len, &mut out)?;
+                                    slot.insert((out, target_len))
+                                }
+                            };
+                            if *written != at {
+                                return Err("Scan overlay append offset mismatch".into());
                             }
-                        };
-                        if *written != at {
-                            return Err("Scan overlay append offset mismatch".into());
-                        }
-                        writer.write_all(revision)?;
+                            writer.write_all(revision)?;
+                            writer.flush()?;
+                            *written = written
+                                .checked_add(revision.len() as u64)
+                                .ok_or("Scan overlay output size overflow")?;
+                            Ok(revision.to_vec())
+                        },
+                        0,
+                    )?;
+                    if let Some((mut writer, _)) = staged {
                         writer.flush()?;
-                        *written = written
-                            .checked_add(revision.len() as u64)
-                            .ok_or("Scan overlay output size overflow")?;
-                        Ok(revision.to_vec())
-                    },
-                    0,
-                )?;
-                if let Some((mut writer, _)) = staged {
-                    writer.flush()?;
+                    }
+                    Ok(report)
+                })();
+                if fallback.is_err() {
+                    let _ = host.remove(output_name);
                 }
-                Ok(report)
+                fallback
             }
         }
     }

@@ -534,6 +534,7 @@ impl<H: Host> Conversion<'_, '_, H> {
                 return Ok(());
             }
             let name = format!("split-{}.pdf", temp_files.len());
+            temp_files.push(name.clone());
             let report = self.source.split_to_scratch(
                 self.host,
                 &serde_json::to_vec(&json!({"catalog":"assembly","pages": split_pages}))?,
@@ -542,8 +543,7 @@ impl<H: Host> Conversion<'_, '_, H> {
             if serde_json::from_slice::<V>(&report)?["accessibilityTagsRemoved"] == true {
                 summary.accessibility_tags_removed = Some(true);
             }
-            part_names.push(name.clone());
-            temp_files.push(name);
+            part_names.push(name);
             split_pages.clear();
             Ok(())
         };
@@ -587,8 +587,8 @@ impl<H: Host> Conversion<'_, '_, H> {
                 part_names[0].clone()
             } else {
                 let name = "assembled.pdf".to_string();
-                ScanSource::join_scratch(self.host, &part_names, &name)?;
                 temp_files.push(name.clone());
+                ScanSource::join_scratch(self.host, &part_names, &name)?;
                 name
             };
             self.source.overlay_scratch(

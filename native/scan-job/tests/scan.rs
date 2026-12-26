@@ -3952,6 +3952,112 @@ fn convert_streams_assembly_from_scratch_without_whole_leaf_reads(
     Ok(())
 }
 
+#[test]
+fn convert_cleans_up_assembled_temp_file_when_join_scratch_fails(
+) -> Result<(), Box<dyn std::error::Error>> {
+    struct FailAssembledWrite<'a> {
+        inner: Box<dyn Write + 'a>,
+    }
+    impl Write for FailAssembledWrite<'_> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let _ = self.inner.write(buf)?;
+            Err(io::Error::other("simulated disk full during join"))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.inner.flush()
+        }
+    }
+
+    struct FailingJoinHost {
+        files: Files,
+        saw_assembled: std::sync::atomic::AtomicBool,
+    }
+    impl Host for FailingJoinHost {
+        fn input_len(&self, i: usize) -> io::Result<u64> {
+            self.files.input_len(i)
+        }
+        fn read_at(&self, i: usize, o: u64, b: &mut [u8]) -> io::Result<()> {
+            self.files.read_at(i, o, b)
+        }
+        fn create(&self, n: &str) -> io::Result<Box<dyn Write + '_>> {
+            let inner = self.files.create(n)?;
+            if n == "assembled.pdf" {
+                self.saw_assembled
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(Box::new(FailAssembledWrite { inner }))
+            } else {
+                Ok(inner)
+            }
+        }
+        fn scratch(&self, n: &str) -> io::Result<Option<Vec<u8>>> {
+            self.files.scratch(n)
+        }
+        fn scratch_len(&self, n: &str) -> io::Result<Option<u64>> {
+            self.files.scratch_len(n)
+        }
+        fn read_scratch_at(&self, n: &str, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+            self.files.read_scratch_at(n, offset, buf)
+        }
+        fn rename(&self, a: &str, b: &str) -> io::Result<()> {
+            self.files.rename(a, b)
+        }
+        fn remove(&self, n: &str) -> io::Result<()> {
+            self.files.remove(n)
+        }
+        fn progress(&self, _: u32, _: u32) -> io::Result<()> {
+            Ok(())
+        }
+        fn workers(&self) -> usize {
+            2
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!("scan-join-fail-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/electron/document-ops-cleanup-two.pdf");
+    let host = FailingJoinHost {
+        files: Files {
+            dir: dir.clone(),
+            src,
+        },
+        saw_assembled: std::sync::atomic::AtomicBool::new(false),
+    };
+    let settings = serde_json::json!({
+        "layoutMode": "force-single",
+        "outputMode": "grayscale",
+        "crop": false,
+        "matchPageSize": false,
+        "pageOverrides": {}
+    });
+    let err = convert(
+        &host,
+        &ConvertOptions {
+            settings,
+            ..Default::default()
+        },
+    );
+    assert!(
+        host.saw_assembled.load(std::sync::atomic::Ordering::SeqCst),
+        "test must reach join_scratch(assembled.pdf)"
+    );
+    assert!(
+        err.is_err(),
+        "expected join_scratch write failure to fail conversion"
+    );
+    assert!(
+        !dir.join("assembled.pdf").exists(),
+        "failed join_scratch must not leave partial assembled.pdf behind"
+    );
+    assert!(
+        !dir.join("assembled-out.pdf").exists(),
+        "failed assembly must not leave assembled-out.pdf behind"
+    );
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
 fn annotated_spread([first, second, third, fourth]: [Vec<u8>; 4]) -> Vec<u8> {
     // Print on both halves of a 720 x 480 pt sheet with an empty gutter.
     let (width, height) = (1_500_usize, 1_000_usize);

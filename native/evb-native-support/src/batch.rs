@@ -374,13 +374,15 @@ where
             let mut done_buf: BTreeMap<usize, (Pending<O, R, EW>, u64)> = BTreeMap::new();
             let mut buffered_bytes: u64 = 0;
             let mut worker_panicked = false;
+            let mut worker_errored = false;
 
             let record_done = |msg: DoneMsg<O, EW>,
                                in_flight: &mut BTreeMap<usize, u64>,
                                in_flight_weight: &mut u64,
                                done_buf: &mut BTreeMap<usize, (Pending<O, R, EW>, u64)>,
                                buffered_bytes: &mut u64,
-                               worker_panicked: &mut bool| {
+                               worker_panicked: &mut bool,
+                               worker_errored: &mut bool| {
                 match msg {
                     DoneMsg::Finished { seq, result } => {
                         if let Some(weight) = in_flight.remove(&seq) {
@@ -388,7 +390,10 @@ where
                         }
                         let bytes = match &result {
                             Ok(out) => output_bytes(out),
-                            Err(_) => 0,
+                            Err(_) => {
+                                *worker_errored = true;
+                                0
+                            }
                         };
                         *buffered_bytes = buffered_bytes.saturating_add(bytes);
                         done_buf.insert(seq, (Pending::Worked(result), bytes));
@@ -414,6 +419,7 @@ where
                                done_buf: &mut BTreeMap<usize, (Pending<O, R, EW>, u64)>,
                                buffered_bytes: &mut u64,
                                worker_panicked: &mut bool,
+                               worker_errored: &mut bool,
                                finish: &mut dyn FnMut(BatchOutput<O, R>) -> Result<(), E>|
              -> Result<(), E> {
                 while let Some((entry, bytes)) = done_buf.remove(next_finish_seq) {
@@ -435,6 +441,7 @@ where
                                         done_buf,
                                         buffered_bytes,
                                         worker_panicked,
+                                        worker_errored,
                                     ),
                                     Err(_) => break,
                                 }
@@ -457,6 +464,7 @@ where
                                      done_buf: &mut BTreeMap<usize, (Pending<O, R, EW>, u64)>,
                                      buffered_bytes: &mut u64,
                                      worker_panicked: &mut bool,
+                                     worker_errored: &mut bool,
                                      finish: &mut dyn FnMut(BatchOutput<O, R>) -> Result<(), E>|
              -> Result<(), E> {
                 while let Ok(msg) = done_rx.try_recv() {
@@ -467,6 +475,7 @@ where
                         done_buf,
                         buffered_bytes,
                         worker_panicked,
+                        worker_errored,
                     );
                 }
                 flush_ready(
@@ -476,6 +485,7 @@ where
                     done_buf,
                     buffered_bytes,
                     worker_panicked,
+                    worker_errored,
                     finish,
                 )
             };
@@ -486,6 +496,7 @@ where
                                  done_buf: &mut BTreeMap<usize, (Pending<O, R, EW>, u64)>,
                                  buffered_bytes: &mut u64,
                                  worker_panicked: &mut bool,
+                                 worker_errored: &mut bool,
                                  finish: &mut dyn FnMut(BatchOutput<O, R>) -> Result<(), E>|
              -> Result<(), E> {
                 if let Ok(msg) = done_rx.recv() {
@@ -496,6 +507,7 @@ where
                         done_buf,
                         buffered_bytes,
                         worker_panicked,
+                        worker_errored,
                     );
                 }
                 drain_nonblocking(
@@ -505,12 +517,13 @@ where
                     done_buf,
                     buffered_bytes,
                     worker_panicked,
+                    worker_errored,
                     finish,
                 )
             };
 
             let mut iter = items.into_iter().peekable();
-            while let Some(item) = iter.next() {
+            'admit: while let Some(item) = iter.next() {
                 // Before preparing the next item, wait while the worker pool is full,
                 // throttled down to 1, over working-set budget, or over output buffer cap.
                 loop {
@@ -521,10 +534,14 @@ where
                         &mut done_buf,
                         &mut buffered_bytes,
                         &mut worker_panicked,
+                        &mut worker_errored,
                         &mut finish,
                     )?;
                     if worker_panicked {
                         return Ok(());
+                    }
+                    if worker_errored {
+                        break 'admit;
                     }
                     let limit = max_workers().clamp(1, MAX_BATCH_WORKERS);
                     let max_window = (limit * 4).max(2);
@@ -546,6 +563,7 @@ where
                         &mut done_buf,
                         &mut buffered_bytes,
                         &mut worker_panicked,
+                        &mut worker_errored,
                         &mut finish,
                     )?;
                 }
@@ -562,6 +580,7 @@ where
                             &mut done_buf,
                             &mut buffered_bytes,
                             &mut worker_panicked,
+                            &mut worker_errored,
                             &mut finish,
                         )?;
                     }
@@ -579,6 +598,7 @@ where
                                     &mut done_buf,
                                     &mut buffered_bytes,
                                     &mut worker_panicked,
+                                    &mut worker_errored,
                                     &mut finish,
                                 )?;
                             }
@@ -592,8 +612,12 @@ where
                                 &mut done_buf,
                                 &mut buffered_bytes,
                                 &mut worker_panicked,
+                                &mut worker_errored,
                                 &mut finish,
                             )?;
+                            if worker_errored {
+                                break 'admit;
+                            }
                             limit = max_workers().clamp(1, MAX_BATCH_WORKERS);
                             let out = run_solo(&mut solo_pool, limit, input)?;
                             next_finish_seq += 1;
@@ -605,6 +629,7 @@ where
                         // (or until all in-flight items drain).
                         while !in_flight.is_empty()
                             && !worker_panicked
+                            && !worker_errored
                             && (limit == 1
                                 || in_flight.len() >= limit
                                 || in_flight_weight.saturating_add(weight) > budget_bytes)
@@ -616,12 +641,16 @@ where
                                 &mut done_buf,
                                 &mut buffered_bytes,
                                 &mut worker_panicked,
+                                &mut worker_errored,
                                 &mut finish,
                             )?;
                             limit = max_workers().clamp(1, MAX_BATCH_WORKERS);
                         }
                         if worker_panicked {
                             return Ok(());
+                        }
+                        if worker_errored {
+                            break 'admit;
                         }
                         if limit == 1 {
                             flush_ready(
@@ -631,6 +660,7 @@ where
                                 &mut done_buf,
                                 &mut buffered_bytes,
                                 &mut worker_panicked,
+                                &mut worker_errored,
                                 &mut finish,
                             )?;
                             let out = run_solo(&mut solo_pool, 1, input)?;
@@ -648,6 +678,12 @@ where
                             let done_tx_ref = done_tx.clone();
                             let work_ref = &work;
                             scope.spawn(move || {
+                                let mut thread_guard = PanicGuard {
+                                    seq: usize::MAX,
+                                    armed: true,
+                                    queue: queue_ref,
+                                    done_tx: &done_tx_ref,
+                                };
                                 let local_pool = rayon::ThreadPoolBuilder::new()
                                     .num_threads(1)
                                     .thread_name(move |_| format!("evb-batch-{worker_idx}"))
@@ -696,6 +732,7 @@ where
                                 } else {
                                     run_loop();
                                 }
+                                thread_guard.armed = false;
                             });
                         }
 
@@ -719,6 +756,7 @@ where
                     &mut done_buf,
                     &mut buffered_bytes,
                     &mut worker_panicked,
+                    &mut worker_errored,
                     &mut finish,
                 )?;
             }
@@ -730,6 +768,7 @@ where
                     &mut done_buf,
                     &mut buffered_bytes,
                     &mut worker_panicked,
+                    &mut worker_errored,
                     &mut finish,
                 )?;
             }
@@ -902,6 +941,134 @@ mod tests {
         .unwrap_err();
         assert_eq!(err, "cancelled");
         assert!(prepared.load(Ordering::SeqCst) <= 4);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn stream_stops_preparing_and_surfaces_earlier_worker_error_in_order() {
+        #[derive(Default)]
+        struct Gate {
+            started: usize,
+            err2_returned: bool,
+            release_0: bool,
+        }
+        let gate = Arc::new((Mutex::new(Gate::default()), Condvar::new()));
+        let mut finished = Vec::new();
+        let prepared = Arc::new(AtomicUsize::new(0));
+
+        let result = run_ordered_stream(
+            0usize..4,
+            || 3,
+            1000,
+            None,
+            |idx| -> Result<BatchStep<usize, ()>, String> {
+                prepared.fetch_add(1, Ordering::SeqCst);
+                if idx == 3 {
+                    let (lock, cv) = &*gate;
+                    lock.lock().unwrap().release_0 = true;
+                    cv.notify_all();
+                    return Err("prepare-3-err".into());
+                }
+                Ok(BatchStep::Work {
+                    input: idx,
+                    weight: 100,
+                })
+            },
+            |idx, _| -> Result<usize, String> {
+                let (lock, cv) = &*gate;
+                {
+                    let mut g = lock.lock().unwrap();
+                    g.started += 1;
+                    cv.notify_all();
+                }
+                match idx {
+                    0 => {
+                        let (g, _) = cv
+                            .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(5), |g| {
+                                !g.release_0
+                            })
+                            .unwrap();
+                        assert!(g.release_0, "item 0 timed out waiting for release");
+                        Ok(0)
+                    }
+                    1 => {
+                        let (g, _) = cv
+                            .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(5), |g| {
+                                !g.err2_returned
+                            })
+                            .unwrap();
+                        assert!(g.err2_returned, "item 1 timed out waiting for item 2 error");
+                        Ok(1)
+                    }
+                    2 => {
+                        let (mut g, _) = cv
+                            .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(5), |g| {
+                                g.started < 3
+                            })
+                            .unwrap();
+                        assert!(g.started >= 3);
+                        g.err2_returned = true;
+                        cv.notify_all();
+                        Err("worker-2-err".into())
+                    }
+                    _ => Ok(idx),
+                }
+            },
+            |out| {
+                if *out == 1 {
+                    let (lock, cv) = &*gate;
+                    lock.lock().unwrap().release_0 = true;
+                    cv.notify_all();
+                }
+                10
+            },
+            |out| {
+                let BatchOutput::Worked(idx) = out else {
+                    unreachable!()
+                };
+                finished.push(idx);
+                Ok(())
+            },
+        );
+
+        assert_eq!(result.unwrap_err(), "worker-2-err");
+        assert_eq!(finished, vec![0, 1]);
+        assert_eq!(
+            prepared.load(Ordering::SeqCst),
+            3,
+            "later items must not be prepared once a worker has errored"
+        );
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn stream_worker_panic_propagates_without_hanging() {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_ordered_stream(
+                0usize..4,
+                || 2,
+                1000,
+                None,
+                |idx| -> Result<BatchStep<usize, ()>, String> {
+                    Ok(BatchStep::Work {
+                        input: idx,
+                        weight: 100,
+                    })
+                },
+                |idx, _| -> Result<usize, String> {
+                    if idx == 0 {
+                        panic!("worker-boom");
+                    }
+                    Ok(idx)
+                },
+                |_| 10,
+                |_| Ok(()),
+            )
+        }));
+        assert!(
+            outcome.is_err(),
+            "worker panic must propagate cleanly without hanging the stream"
+        );
     }
 
     #[cfg(not(target_family = "wasm"))]

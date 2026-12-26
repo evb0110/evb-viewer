@@ -1379,11 +1379,13 @@ pub fn raster_pair(
         }
         // A page too large to cut out may still have samples to read in place.
         Err(error) if primary_native => {
-            let primary = source
+            let Some(primary_bytes) = source
                 .raster(number, dpi as f64, media, max_pixels)
                 .map_err(named)?
-                .map(PageRaster::Pixels)
-                .ok_or_else(|| named(error))?;
+            else {
+                return Err(named(error).into());
+            };
+            let primary = PageRaster::Pixels(primary_bytes);
             let secondary_raster = match secondary {
                 Some((sec_dpi, sec_max)) => {
                     let sec_native = (s.binary || sec_dpi as f64 >= s.dpi) && allows_native;
@@ -1393,17 +1395,10 @@ pub fn raster_pair(
                             .map_err(named)?
                         {
                             Some(bytes) => Some(PageRaster::Pixels(bytes)),
-                            None => {
-                                return Err(named(
-                                    "Page exceeds slice limit for canonical raster".into(),
-                                )
-                                .into())
-                            }
+                            None => return Err(named(error).into()),
                         }
                     } else {
-                        return Err(
-                            named("Page exceeds slice limit for canonical raster".into()).into(),
-                        );
+                        return Err(named(error).into());
                     }
                 }
                 None => None,
