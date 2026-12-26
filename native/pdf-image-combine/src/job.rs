@@ -453,7 +453,7 @@ fn decode_frame<R: BufRead + Seek>(
 ) -> Result<(Pages, Decoder<R>)> {
     let frame = slot.frame.expect("TIFF frame");
     check_cancel(token)?;
-    decoder = decoder.with_limits(tiff::decoder::Limits::default());
+    decoder = decoder.with_limits(tiff_io::job_tiff_limits(frame.estimated_peak_bytes));
     decoder.seek_to_image(frame.index)?;
     if decoder.more_images() == slot.last_frame {
         return Err("TIFF frame count changed after metadata preflight".into());
@@ -695,11 +695,11 @@ pub fn write_images_planned(
                         Work::Tiff(slot, reader, spool) => {
                             let decoder = match reader {
                                 DecoderWork::Cached(decoder) => *decoder,
-                                DecoderWork::Fresh(reader) => Decoder::new(
-                                    tiff_io::TiffReader::new(reader)
-                                        .map_err(|e| slot.error(e.into()))?,
+                                DecoderWork::Fresh(reader) => tiff_io::job_tiff_decoder(
+                                    reader,
+                                    slot.frame.expect("TIFF frame").estimated_peak_bytes,
                                 )
-                                .map_err(|e| slot.error(e.into()))?,
+                                .map_err(|e| slot.error(e))?,
                             };
                             let (pages, decoder) = decode_frame(decoder, slot, plan, spool, &token)
                                 .map_err(|e| slot.error(e))?;
@@ -750,14 +750,11 @@ pub fn write_images_planned(
                         let cached = serial.borrow_mut().take();
                         let decoder = match cached {
                             Some((index, decoder)) if index == slot.index => decoder,
-                            _ => Decoder::new(
-                                tiff_io::TiffReader::new(
-                                    Input::open(host, slot.index)
-                                        .map_err(|e| slot.error(e.into()))?,
-                                )
-                                .map_err(|e| slot.error(e.into()))?,
+                            _ => tiff_io::job_tiff_decoder(
+                                Input::open(host, slot.index).map_err(|e| slot.error(e.into()))?,
+                                slot.frame.expect("TIFF frame").estimated_peak_bytes,
                             )
-                            .map_err(|e| slot.error(e.into()))?,
+                            .map_err(|e| slot.error(e))?,
                         };
                         let (pages, decoder) = decode_frame(decoder, slot, plan, None, &token)
                             .map_err(|e| slot.error(e))?;
