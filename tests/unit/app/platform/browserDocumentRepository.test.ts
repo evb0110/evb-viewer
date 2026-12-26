@@ -1064,6 +1064,34 @@ it('stages manifest before the final destination check and catches both mtime an
     expect(injectedSameMetaRace).toBe(true);
     expect(decode(delayedSameMeta.disk.bytes)).toBe('BBBB');
     expect(delayedSameMetaEntry.doc!.snapshot().pendingPublish).toBeUndefined();
+
+    // Case 3: Another program writes a newer file while the final content hash runs -> fresh getFile() right before close catches it.
+    const duringFinalHash = pickedFile('during-final-hash.pdf', '1234');
+    const duringFinalHashWorking = await repo.cloneAsWorkingCopy(
+        await repo.registerFile(duringFinalHash.file(), { saveHandle: duringFinalHash.handle }),
+    );
+    const duringFinalHashEntry = await repo.requireEntry(duringFinalHashWorking);
+    const duringFinalHashEdit = await stageText(repo, duringFinalHashWorking, repo.tokenOf(duringFinalHashEntry), '9');
+    vi.spyOn(store.port, 'writeAtomic').mockImplementation(originalWriteAtomic);
+    const realBlobWitness = browserStorePort.blobContentWitness;
+    let injectedDuringFinalHash = false;
+    const finalHashSpy = vi.spyOn(browserStorePort, 'blobContentWitness').mockImplementation(async (blob, options) => {
+        const result = await realBlobWitness(blob, options);
+        if (!injectedDuringFinalHash) {
+            injectedDuringFinalHash = true;
+            // External edit lands while the final snapshot hash finishes, before writable.close().
+            duringFinalHash.disk.bytes = encode('ARRIVED-DURING-HASH');
+            duringFinalHash.disk.lastModified += 10;
+        }
+        return result;
+    });
+    expect(await repo.save(duringFinalHashWorking, repo.tokenOf(duringFinalHashEntry), { commit: duringFinalHashEdit })).toEqual({
+        status: 'conflict',
+    });
+    finalHashSpy.mockRestore();
+    expect(injectedDuringFinalHash).toBe(true);
+    expect(decode(duringFinalHash.disk.bytes)).toBe('ARRIVED-DURING-HASH');
+    expect(duringFinalHashEntry.doc!.snapshot().pendingPublish).toBeUndefined();
 });
 
 it('keeps the opened-bytes content proof across a failed atomic manifest commit, reuses it on retry, and catches a same-metadata substitution between attempts', async () => {

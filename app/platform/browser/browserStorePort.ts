@@ -258,33 +258,143 @@ function startFallbackBlobWitness(blob: Blob, options: IBlobWitnessStartOptions)
     });
 }
 
+const MAX_CONCURRENT_BACKGROUND_WITNESS_JOBS = 1;
+
+interface IQueuedBackgroundWitness {
+    readonly start: () => void;
+    cancelled: boolean;
+}
+
+let activeBackgroundWitnessJobs = 0;
+const queuedBackgroundWitnessJobs: IQueuedBackgroundWitness[] = [];
+
+function pumpBackgroundWitnessQueue() {
+    while (activeBackgroundWitnessJobs < MAX_CONCURRENT_BACKGROUND_WITNESS_JOBS && queuedBackgroundWitnessJobs.length > 0) {
+        const next = queuedBackgroundWitnessJobs.shift()!;
+        if (next.cancelled) {
+            continue;
+        }
+        activeBackgroundWitnessJobs += 1;
+        next.start();
+    }
+}
+
+function releaseBackgroundWitnessSlot() {
+    if (activeBackgroundWitnessJobs > 0) {
+        activeBackgroundWitnessJobs -= 1;
+    }
+    pumpBackgroundWitnessQueue();
+}
+
+function startInnerWitness(blob: Blob, options: IBlobWitnessStartOptions): IBlobWitnessTask {
+    const port = storeWorkerPort;
+    if (!port) {
+        return startFallbackBlobWitness(blob, options);
+    }
+    const jobId = nextWitnessJobId++;
+    let ended = false;
+    const innerPromise = port
+        .witnessBlob(blob, { jobId, background: options.background === true } satisfies IOpfsWitnessBlobOptions)
+        .finally(() => {
+            ended = true;
+        });
+    return createBoundedWitnessTask(innerPromise, {
+        background: options.background === true,
+        timeoutMs: options.timeoutMs,
+        onPromote() {
+            if (!ended) {
+                void port.promoteWitnessJob(jobId).catch(() => undefined);
+            }
+        },
+        onCancel() {
+            if (!ended) {
+                void port.cancelWitnessJob(jobId).catch(() => undefined);
+            }
+        },
+    });
+}
+
 export const browserWitnessPort = {
     start(blob: Blob, options: IBlobWitnessStartOptions = {}): IBlobWitnessTask {
-        const port = storeWorkerPort;
-        if (!port) {
-            return startFallbackBlobWitness(blob, options);
+        if (options.background !== true) {
+            return startInnerWitness(blob, options);
         }
-        const jobId = nextWitnessJobId++;
-        let ended = false;
-        const innerPromise = port
-            .witnessBlob(blob, { jobId, background: options.background === true } satisfies IOpfsWitnessBlobOptions)
-            .finally(() => {
-                ended = true;
-            });
-        return createBoundedWitnessTask(innerPromise, {
-            background: options.background === true,
-            timeoutMs: options.timeoutMs,
-            onPromote() {
-                if (!ended) {
-                    void port.promoteWitnessJob(jobId).catch(() => undefined);
+        const { promise, resolve, reject } = Promise.withResolvers<string>();
+        let startedTask: IBlobWitnessTask | null = null;
+        let settled = false;
+        let holdsSlot = false;
+        const finish = (outcome: { ok: true; value: string } | { ok: false; error: unknown }) => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            if (holdsSlot) {
+                holdsSlot = false;
+                releaseBackgroundWitnessSlot();
+            }
+            if (outcome.ok) {
+                resolve(outcome.value);
+            } else {
+                reject(outcome.error);
+            }
+        };
+        const launch = (launchOptions: IBlobWitnessStartOptions, acquiredBackgroundSlot: boolean) => {
+            holdsSlot = acquiredBackgroundSlot;
+            startedTask = startInnerWitness(blob, launchOptions);
+            void startedTask.promise.then(
+                (value) => finish({ ok: true, value }),
+                (error: unknown) => finish({ ok: false, error }),
+            );
+        };
+        const entry: IQueuedBackgroundWitness = {
+            cancelled: false,
+            start() {
+                if (settled || entry.cancelled) {
+                    releaseBackgroundWitnessSlot();
+                    return;
                 }
+                launch(options, true);
             },
-            onCancel() {
-                if (!ended) {
-                    void port.cancelWitnessJob(jobId).catch(() => undefined);
+        };
+        queuedBackgroundWitnessJobs.push(entry);
+        pumpBackgroundWitnessQueue();
+        return {
+            promise,
+            promote(timeoutMs?: number) {
+                if (settled) {
+                    return;
                 }
+                if (startedTask) {
+                    startedTask.promote(timeoutMs);
+                    return;
+                }
+                entry.cancelled = true;
+                const index = queuedBackgroundWitnessJobs.indexOf(entry);
+                if (index !== -1) {
+                    queuedBackgroundWitnessJobs.splice(index, 1);
+                }
+                const resolvedTimeout = timeoutMs ?? options.timeoutMs;
+                launch(
+                    {
+                        background: false,
+                        ...(resolvedTimeout !== undefined ? { timeoutMs: resolvedTimeout } : {}),
+                    },
+                    false,
+                );
             },
-        });
+            cancel() {
+                if (settled) {
+                    return;
+                }
+                entry.cancelled = true;
+                const index = queuedBackgroundWitnessJobs.indexOf(entry);
+                if (index !== -1) {
+                    queuedBackgroundWitnessJobs.splice(index, 1);
+                }
+                startedTask?.cancel();
+                finish({ ok: false, error: witnessAbortError() });
+            },
+        };
     },
 };
 

@@ -12,30 +12,7 @@ const HANDLE_PREFIX = 'handle:';
 const DOWNLOAD_PREFIX = 'download:';
 const FILE_HANDLE_LOCK_PREFIX = 'evb-file-handle:';
 const PUBLISH_CHUNK_BYTES = 4 * 1024 * 1024;
-const OVERLAP_PROBE_MIN_BYTES = 4 * 1024 * 1024;
-const OVERLAP_PROBE_SLICE_BYTES = 512 * 1024;
-// Require at least ~128 MB/s on the initial slice before overlapping concurrent read/hash + write streams,
-// so slow disks (~80 MB/s HDDs) stay strictly sequential.
-const OVERLAP_QUICK_STORAGE_BYTES_PER_MS = 128 * 1024;
 const PUBLISH_LOCK = 'evb-viewer:browser-publish';
-
-async function isStorageQuickForOverlap(blob: Blob): Promise<boolean> {
-    if (blob.size < OVERLAP_PROBE_MIN_BYTES) {
-        return true;
-    }
-    const probeBytes = Math.min(OVERLAP_PROBE_SLICE_BYTES, blob.size);
-    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    try {
-        const buf = await blob.slice(0, probeBytes).arrayBuffer();
-        const elapsedMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
-        if (buf.byteLength !== probeBytes) {
-            return false;
-        }
-        return elapsedMs <= 0 || buf.byteLength / elapsedMs >= OVERLAP_QUICK_STORAGE_BYTES_PER_MS;
-    } catch {
-        return false;
-    }
-}
 
 /** Per-source lock coordinating stored file handle publication and startup cleanup. */
 export const browserFileHandleLockName = (key: string) => `${FILE_HANDLE_LOCK_PREFIX}${key}`;
@@ -282,13 +259,14 @@ export function downloadBlob(blob: Blob, fileName: string) {
 
 /**
  * Where browser documents are saved. With a handle: check the file's size, modification time and required
- * `content-v2:` baseline at the start (0 bytes read), write the new bytes into the writable (overlapping
- * source read/hash with write only when start-of-pass storage throughput is quick), stage the manifest's
- * `pendingPublish` BEFORE the final destination check, then run ONE final check (metadata + content when
- * metadata cannot distinguish a concurrent replacement) right before `close()`. Note: browsers without
- * conditional atomic replace still have an irreducible interval between that final check and `close()`.
- * After `close`, read the file back once: the witness of that one snapshot becomes the baseline when its
- * content is what was written, and anything else is a conflict. Opening a picked file binds its metadata at
+ * `content-v2:` baseline at the start (0 bytes read), write the new bytes into the writable (using a direct
+ * Blob write when the revision's immutable content witness is already known, or a single bounded 4 MiB
+ * sequential write-and-hash pass when unknown), stage the manifest's `pendingPublish` BEFORE the final
+ * destination check, then run ONE final destination check (metadata + content when metadata cannot distinguish
+ * a concurrent replacement) followed by one fresh `getFile()` metadata check right before `close()`. Note:
+ * browsers without conditional atomic replace still have an irreducible interval between that final check and
+ * `close()`. After `close`, read the file back once: the witness of that one snapshot becomes the baseline when
+ * its content is what was written, and anything else is a conflict. Opening a picked file binds its metadata at
  * once and computes its `content-v2:` baseline in the store worker afterwards; `witness(destination)` returns
  * metadata by default and adds `content-v2:` when `content` is requested. Without a handle: a download, whose
  * dispatch is the receipt, so the dispatched bytes become the baseline. The caller asked for write permission
@@ -333,52 +311,19 @@ export const browserPublication: IPublicationPort = {
                 sourceFile.size >= source.length &&
                 typeof FileSystemWritableFileStream !== 'undefined' &&
                 writable instanceof FileSystemWritableFileStream;
-            let sourceWitnessTask: Promise<string> | null = null;
             try {
-                const overlapStreams = witness === null && (await isStorageQuickForOverlap(sourceFile ?? before));
-                // Use direct Blob write when the revision's immutable content witness is already known (0 extra reads)
-                // or when start-of-pass throughput is quick enough to overlap source hashing with writing.
-                // On slow storage with an unknown witness, stream sequentially in bounded 4 MiB chunks so the source
-                // is read only once with zero competing disk streams.
-                if (hasDirectBlob && (witness !== null || overlapStreams)) {
+                // Keep direct Blob writes when the revision's immutable content witness is already known (0 extra reads).
+                // When the witness is unknown, always use the single bounded 4 MiB sequential write-and-hash pass so
+                // cached reads never trick slow disks into competing parallel read/write streams.
+                if (hasDirectBlob && witness !== null) {
                     const writeBlob = sourceFile.size === source.length ? sourceFile : sourceFile.slice(0, source.length);
-                    if (witness === null) {
-                        sourceWitnessTask = source.file.witness(source.length);
-                        await writable.write(writeBlob);
-                        witness = await sourceWitnessTask;
-                    } else {
-                        await writable.write(writeBlob);
-                    }
+                    await writable.write(writeBlob);
                 } else {
                     const sourceHasher = witness === null ? createContentHasher() : null;
-                    if (overlapStreams) {
-                        const chunks = sourceChunks(source)[Symbol.asyncIterator]();
-                        let nextChunk = chunks.next();
-                        try {
-                            for (;;) {
-                                const step = await nextChunk;
-                                if (step.done) {
-                                    break;
-                                }
-                                nextChunk = chunks.next();
-                                const chunk = step.value;
-                                if (sourceHasher) {
-                                    await Promise.all([writable.write(chunk), sourceHasher.update(new Uint8Array(chunk))]);
-                                } else {
-                                    await writable.write(chunk);
-                                }
-                            }
-                        } catch (error) {
-                            void nextChunk.catch(() => undefined);
-                            await chunks.return?.().catch(() => undefined);
-                            throw error;
-                        }
-                    } else {
-                        for await (const chunk of sourceChunks(source)) {
-                            await writable.write(chunk);
-                            if (sourceHasher) {
-                                await sourceHasher.update(new Uint8Array(chunk));
-                            }
+                    for await (const chunk of sourceChunks(source)) {
+                        await writable.write(chunk);
+                        if (sourceHasher) {
+                            await sourceHasher.update(new Uint8Array(chunk));
                         }
                     }
                     if (sourceHasher) {
@@ -386,7 +331,6 @@ export const browserPublication: IPublicationPort = {
                     }
                 }
             } catch (error) {
-                void sourceWitnessTask?.catch(() => undefined);
                 await writable.abort().catch(() => undefined);
                 throw error;
             }
@@ -420,6 +364,13 @@ export const browserPublication: IPublicationPort = {
                         },
                     );
                     if (!finalContentMatched) {
+                        await writable.abort().catch(() => undefined);
+                        return { status: 'conflict' } as const;
+                    }
+                    // Recheck fresh destination metadata right before `close()` so an external edit arriving
+                    // while the final content hash ran is caught before replacement.
+                    const rightBeforeClose = await handle.getFile();
+                    if (!fileMatchesExpectedMetadata(rightBeforeClose, expected) || fileFact(rightBeforeClose) !== beforeMeta) {
                         await writable.abort().catch(() => undefined);
                         return { status: 'conflict' } as const;
                     }
