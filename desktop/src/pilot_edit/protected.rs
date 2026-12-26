@@ -84,59 +84,15 @@ impl Drop for Secret {
 
 /// `isSourceSignedOrInconclusive`: a signature, or a probe that could not tell, protects the original.
 pub(super) fn signed_or_inconclusive(path: &Path) -> bool {
-    signed_or_inconclusive_cancellable(path, &|| false).unwrap_or(true)
-}
-
-pub(super) fn signed_or_inconclusive_cancellable(
-    path: &Path,
-    stopped: &dyn Fn() -> bool,
-) -> Result<bool, Error> {
     let Ok(scratch) = Scratch::create() else {
-        return Ok(true);
+        return true;
     };
     let job =
         json!({"kind": "pdf-operation", "options": {"operation": "conformance", "afterPage": 0}});
-    match engine::run_cancellable(&[path], &scratch, job, stopped, |_, _| {}) {
-        Ok(result) => Ok(result.report["data"]["isSigned"].as_bool().unwrap_or(true)),
-        Err(error) if error.code == "cancelled" => Err(error),
-        Err(_) => Ok(true),
-    }
-}
-
-/// What protection the original on disk needs when a rewritten copy stands in for it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum OriginalProtection {
-    None,
-    Signed,
-    Incomplete,
-}
-
-/// Decides whether the original needs Save As protection after a rewrite (`prepared`). Runs the
-/// signature probe on `prepared` only when the copy is complete.
-pub(super) fn original_protection(
-    prepared: &Path,
-    pages_missing: bool,
-    stopped: &dyn Fn() -> bool,
-) -> Result<OriginalProtection, Error> {
-    if pages_missing {
-        Ok(OriginalProtection::Incomplete)
-    } else if signed_or_inconclusive_cancellable(prepared, stopped)? {
-        Ok(OriginalProtection::Signed)
-    } else {
-        Ok(OriginalProtection::None)
-    }
-}
-
-pub(super) fn apply_original_protection(
-    directory: &mut DocumentDirectory,
-    destination: &Path,
-    protection: OriginalProtection,
-) -> Result<(), crate::store::StoreError> {
-    match protection {
-        OriginalProtection::Incomplete => directory.protect_incomplete_original(destination),
-        OriginalProtection::Signed => directory.protect_signed_original(destination),
-        OriginalProtection::None => Ok(()),
-    }
+    engine::run(&[path], &scratch, job)
+        .ok()
+        .and_then(|result| result.report["data"]["isSigned"].as_bool())
+        .unwrap_or(true)
 }
 
 /// What one attempt to open a protected PDF found.
@@ -246,13 +202,14 @@ impl PilotEdit {
             Ok(MutationResult::Committed(_)) => {
                 // A plain Save rewrites the whole file: a signed original, or one with pages the copy
                 // may lack, needs Save As.
-                let protection = original_protection(
-                    prepared,
-                    matches!(kind, PreparedOpen::Incomplete),
-                    &|| false,
-                )
-                .unwrap_or(OriginalProtection::Signed);
-                if let Err(error) = apply_original_protection(&mut directory, source, protection) {
+                let protected = if matches!(kind, PreparedOpen::Incomplete) {
+                    directory.protect_incomplete_original(source)
+                } else if signed_or_inconclusive(prepared) {
+                    directory.protect_signed_original(source)
+                } else {
+                    Ok(())
+                };
+                if let Err(error) = protected {
                     let _ = directory.remove();
                     return Err(store_error(error));
                 }
@@ -321,36 +278,27 @@ pub(super) fn repaired_copy(
     let path = result
         .output
         .ok_or_else(|| Error::new("protocol", "No repaired PDF was produced"))?;
-    let invalid = || {
-        Error::new(
-            "validation",
-            "The repaired PDF did not pass its validity check, so nothing was written.",
-        )
-    };
     let check = Scratch::create()?;
-    match engine::run_cancellable(
+    let checked = engine::run_cancellable(
         &[&path],
         &check,
         json!({"kind": "pdf-structure", "options": {"kind": "check"}}),
         stopped,
         |_, _| {},
-    ) {
-        Ok(_) => {}
-        Err(error) if error.code == "cancelled" => return Err(error),
-        Err(_) => return Err(invalid()),
-    }
-    match engine::read_page_sizes_cancellable(&path, stopped) {
-        Ok(sizes)
-            if !sizes.pages.is_empty() && pages.is_none_or(|pages| pages == sizes.pages.len()) =>
-        {
+    );
+    let read = engine::read_page_sizes(&path).map(|sizes| sizes.pages.len());
+    match (checked, read) {
+        (Ok(_), Ok(count)) if count > 0 && pages.is_none_or(|pages| pages == count) => {
             Ok(Repaired {
                 scratch,
                 path,
                 pages_missing,
             })
         }
-        Err(error) if error.code == "cancelled" => Err(error),
-        _ => Err(invalid()),
+        _ => Err(Error::new(
+            "validation",
+            "The repaired PDF did not pass its validity check, so nothing was written.",
+        )),
     }
 }
 #[cfg(test)]

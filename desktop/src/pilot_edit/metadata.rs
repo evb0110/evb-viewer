@@ -9,19 +9,9 @@ use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
 
 /// The engine's catalog read of the `total`-page PDF at `path`; runs the engine, so call it on a worker.
-#[cfg(test)]
 pub(super) fn read(path: &Path, total: u32) -> Result<Metadata, Error> {
-    read_cancellable(path, total, &|| false)
-}
-
-pub(super) fn read_cancellable(
-    path: &Path,
-    total: u32,
-    stopped: &dyn Fn() -> bool,
-) -> Result<Metadata, Error> {
     let scratch = Scratch::create()?;
-    let report =
-        engine::run_cancellable(&[path], &scratch, catalog_job(), stopped, |_, _| {})?.report;
+    let report = engine::run(&[path], &scratch, catalog_job())?.report;
     from_report(&report, total)
 }
 

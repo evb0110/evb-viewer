@@ -769,6 +769,7 @@ mod tests {
                 NoticeText::Key("errors.file.renderUndrawnTiles"),
                 NoticeText::Key("errors.save.otherFailure"),
                 NoticeText::Unchanged("errors.pageOps.delete"),
+                NoticeText::Unchanged("errors.pageOps.damaged"),
                 NoticeText::EditsOpen("errors.save.otherFailure"),
                 NoticeText::Key("errors.save.tooLarge"),
                 NoticeText::Key("errors.save.fileChanged"),

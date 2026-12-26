@@ -103,15 +103,8 @@ impl AnnotationInventory {
 /// Every annotation the bytes at `path` hold that an editor can take, in page order. Foreign records
 /// (widgets, links, unsupported subtypes) are not read; the writers leave them as they are.
 pub(super) fn read(path: &Path) -> Result<Vec<Entity>, Error> {
-    read_cancellable(path, &|| false)
-}
-
-pub(super) fn read_cancellable(
-    path: &Path,
-    stopped: &dyn Fn() -> bool,
-) -> Result<Vec<Entity>, Error> {
     let scratch = Scratch::create()?;
-    let result = engine::run_cancellable(&[path], &scratch, annotation_job(), stopped, |_, _| {})?;
+    let result = engine::run(&[path], &scratch, annotation_job())?;
     let output = result
         .output
         .ok_or_else(|| Error::new("protocol", "Missing annotation parse"))?;

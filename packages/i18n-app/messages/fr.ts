@@ -2785,6 +2785,7 @@ export default {
             },
         },
         pageOps: {
+            damaged: 'Un fichier PDF nécessaire à cette modification est endommagé.',
             unchanged: 'Le document n’a pas été modifié.',
             uncertain:
                 'EVB Viewer ne peut pas savoir si la dernière modification des pages a été enregistrée. Pour conserver ce que vous voyez, sélectionnez toutes les pages et choisissez « Extraire vers un nouveau PDF ». Quittez ensuite EVB Viewer, relancez-le et vérifiez les pages : si la modification a été conservée, elle réapparaît comme travail non enregistré.',

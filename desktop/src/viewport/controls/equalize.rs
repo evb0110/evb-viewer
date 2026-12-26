@@ -605,6 +605,7 @@ pub(crate) fn equalize_error_key(error: &crate::engine::Error) -> &'static str {
         }
         "busy" => "pageOps.operationInProgress",
         "stale" | "revision" => "errors.pageOps.changed",
+        "corrupt-xref" => "errors.pageOps.damaged",
         _ => "errors.pageOps.equalizeSizes",
     }
 }
@@ -2097,6 +2098,8 @@ mod tests {
     fn equalize_error_key_maps_engine_errors_to_localized_catalog_keys() {
         let err = crate::engine::Error::new("engine", "Raw English engine failure detail");
         assert_eq!(equalize_error_key(&err), "errors.pageOps.equalizeSizes");
+        let damaged = crate::engine::Error::new("corrupt-xref", "Bad offset");
+        assert_eq!(equalize_error_key(&damaged), "errors.pageOps.damaged");
         let busy = crate::engine::Error::new("busy", "errors.pageOps.prepare");
         assert_eq!(equalize_error_key(&busy), "errors.pageOps.prepare");
         let other_busy = crate::engine::Error::new("busy", "another job running");

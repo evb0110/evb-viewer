@@ -2758,6 +2758,7 @@ export default {
             },
         },
         pageOps: {
+            damaged: 'Uno de los archivos PDF necesarios para este cambio está dañado.',
             unchanged: 'El documento no ha cambiado.',
             uncertain:
                 'EVB Viewer no puede saber si se guardó el último cambio en las páginas. Para conservar lo que ves, selecciona todas las páginas y elige «Extraer a un nuevo PDF». Después sal de EVB Viewer, inícialo de nuevo y comprueba las páginas: si el cambio se guardó, vuelve como trabajo sin guardar.',

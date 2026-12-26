@@ -424,6 +424,9 @@ impl Viewer {
             _ if error.user_reason == Some(crate::engine::UserReason::ChangeUncertain) => self
                 .editor
                 .feedback_error("errors.pageOps.uncertain", error),
+            "corrupt-xref" => self
+                .editor
+                .feedback_unchanged("errors.pageOps.damaged", Some(detail)),
             // Every other refusal comes before the store took the new pages.
             _ => self.editor.feedback_unchanged(
                 match name {
@@ -1115,6 +1118,23 @@ mod tests {
             assert_eq!(
                 toast.title.as_ref(),
                 "Could not delete the pages. The document is unchanged."
+            );
+            assert!(toast.details.unwrap().contains("ENGINE_SENTINEL"));
+        });
+    }
+
+    #[gpui::test]
+    fn a_damaged_pdf_refusal_explains_why_the_pages_are_unchanged(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.page_op_failed("delete", &Error::new("corrupt-xref", "ENGINE_SENTINEL"), cx);
+            let toast = viewer
+                .collect_toasts("t", &cx.entity(), cx)
+                .into_iter()
+                .find(|toast| toast.id.as_ref() == "viewer-editor-t")
+                .unwrap();
+            assert_eq!(
+                toast.title.as_ref(),
+                "A PDF needed for this change is damaged. The document is unchanged."
             );
             assert!(toast.details.unwrap().contains("ENGINE_SENTINEL"));
         });

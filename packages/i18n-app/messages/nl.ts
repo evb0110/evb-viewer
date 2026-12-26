@@ -2773,6 +2773,7 @@ export default {
             },
         },
         pageOps: {
+            damaged: 'Een PDF-bestand dat nodig is voor deze wijziging is beschadigd.',
             unchanged: 'Het document is ongewijzigd.',
             uncertain:
                 'EVB Viewer kan niet vaststellen of de laatste wijziging van de pagina’s is opgeslagen. Selecteer alle pagina’s en kies ‘Naar nieuwe PDF extraheren’ om te bewaren wat u ziet. Sluit daarna EVB Viewer af, start het opnieuw en controleer de pagina’s: als de wijziging er is, komt die terug als niet-opgeslagen werk.',
