@@ -2654,7 +2654,10 @@ impl Viewer {
             PasteImage => {
                 self.paste_image(cx);
             }
-            Reader(Undo | Redo) => self.history(action == Reader(Redo), cx),
+            Reader(Undo | Redo) => {
+                // The Assistant's step does not take the reader away from the page.
+                self.step_history(action == Reader(Redo), source != Origin::Agent, None, cx)
+            }
             Reader(Save) => self.keep_note_open_then(window, cx, |viewer, window, cx| {
                 viewer.save_guarded(protected::Saving::Save, window, cx);
             }),

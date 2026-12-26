@@ -3457,6 +3457,14 @@ fn shown_panes_own_the_title_row_and_fullscreen_hides_the_chrome(cx: &mut gpui::
             assert!(bounds(&mut view, gone.into()).is_none(), "{gone} is shown");
         }
         if leave_by_escape {
+            // The first Escape drops a page number being typed.
+            view.simulate_keystrokes("1");
+            view.run_until_parked();
+            assert!(bounds(&mut view, "page-entry".into()).is_some());
+            view.simulate_keystrokes("escape");
+            view.run_until_parked();
+            assert!(bounds(&mut view, "page-entry".into()).is_none());
+            assert!(view.update(|window, _| window.is_fullscreen()));
             view.simulate_keystrokes("escape");
         } else {
             act(&mut view, Box::new(crate::shell::commands::Fullscreen));

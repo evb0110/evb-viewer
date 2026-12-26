@@ -2025,6 +2025,7 @@ export default {
             'Sono state esaminate solo {processed} pagine su {total} perché l’indice di testo ha raggiunto il limite di dimensione.',
         incompleteCoverageHint: 'Per continuare, estrai le pagine {nextPage}–{total} in un nuovo PDF ed esegui la ricerca al suo interno.',
         noResultsHint: 'Prova un altro termine o esegui l’OCR se il testo visibile nelle pagine scansionate non viene trovato.',
+        noTextHint: 'Queste pagine non contengono testo in cui cercare. Il riconoscimento del testo (OCR) può aggiungerlo.',
         error: 'Errore di ricerca',
         invalidRegex: 'Controlla l’espressione regolare e riprova.',
         regexTooComplex: 'Questa espressione regolare è troppo complessa. Semplificala e riprova.',
