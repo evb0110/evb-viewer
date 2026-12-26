@@ -245,12 +245,7 @@ impl Placement {
 /// verbatim match, `(1, 0)` when the non-whitespace characters match radiating
 /// away from the hit (tolerating OCR separator drift such as `"No.7 "` vs
 /// `"No. 7 "`), and `(0, 0)` otherwise.
-fn excerpt_side_match(
-    old: &str,
-    new: &str,
-    truncated: bool,
-    reverse: bool,
-) -> (usize, usize) {
+fn excerpt_side_match(old: &str, new: &str, truncated: bool, reverse: bool) -> (usize, usize) {
     if old.trim().is_empty() {
         return (0, 0);
     }
@@ -779,8 +774,14 @@ mod tests {
         hit1.page_match_index = 1;
         let hits = [hit0, hit1];
         let visuals = Visuals::default();
-        assert_eq!(visuals.range(displayed, &query, &hits, &hits[0]), Some((6, 10)));
-        assert_eq!(visuals.range(displayed, &query, &hits, &hits[1]), Some((11, 15)));
+        assert_eq!(
+            visuals.range(displayed, &query, &hits, &hits[0]),
+            Some((6, 10))
+        );
+        assert_eq!(
+            visuals.range(displayed, &query, &hits, &hits[1]),
+            Some((11, 15))
+        );
 
         // Writing an accent in the query keeps Greek marks faithful (only Hit 0 matches).
         let accented_query = Query {
@@ -789,12 +790,18 @@ mod tests {
         };
         let accented_hits = [hit(5, 9, "\u{1f04}\u{3bb}\u{3c6}\u{3b1}")];
         assert_eq!(
-            Visuals::default().range(displayed, &accented_query, &accented_hits, &accented_hits[0]),
+            Visuals::default().range(
+                displayed,
+                &accented_query,
+                &accented_hits,
+                &accented_hits[0]
+            ),
             Some((6, 10))
         );
 
         // Decomposed polytonic Greek clusters map back to the full combining cluster.
-        let decomposed = "No. 7 \u{3b1}\u{313}\u{301}\u{3bb}\u{3c6}\u{3b1} \u{3b1}\u{3bb}\u{3c6}\u{3b1}";
+        let decomposed =
+            "No. 7 \u{3b1}\u{313}\u{301}\u{3bb}\u{3c6}\u{3b1} \u{3b1}\u{3bb}\u{3c6}\u{3b1}";
         let visuals_decomposed = Visuals::default();
         assert_eq!(
             visuals_decomposed.range(decomposed, &query, &hits, &hits[0]),

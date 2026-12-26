@@ -1444,6 +1444,7 @@ mod tests {
 
     fn build_table_fixture(
         reflected_rtl: bool,
+        rows: i32,
         row_partitions: &[&[(i32, i32)]],
     ) -> (TableFinder, Heap, Parts) {
         let (bleft, tright) = if reflected_rtl {
@@ -1457,7 +1458,7 @@ mod tests {
         let mut h = Heap::default();
         let mut ps = Parts::new();
 
-        for row in 0..8 {
+        for row in 0..rows {
             let y0 = 30 + row * 24;
             let y1 = y0 + 12;
             for blobs in row_partitions {
@@ -1473,7 +1474,7 @@ mod tests {
 
         let table_box = reflect_x(
             TBox {
-                l: 40,
+                l: 35,
                 b: 20,
                 r: 225,
                 t: 230,
@@ -1494,7 +1495,7 @@ mod tests {
         // zeroing the first blob of every partition and deleting the table.
         let two_cols: &[&[(i32, i32)]] = &[&[(50, 62)], &[(203, 215)]];
         for reflected_rtl in [false, true] {
-            let (mut tf, h, ps) = build_table_fixture(reflected_rtl, two_cols);
+            let (mut tf, h, ps) = build_table_fixture(reflected_rtl, 8, two_cols);
             tf.delete_single_column_tables(&h, &ps);
             assert_eq!(
                 tf.table_boxes().len(),
@@ -1506,7 +1507,7 @@ mod tests {
         // Single continuous column at [50, 215] has no interior x-gap and must be deleted in both.
         let one_col: &[&[(i32, i32)]] = &[&[(50, 215)]];
         for reflected_rtl in [false, true] {
-            let (mut tf, h, ps) = build_table_fixture(reflected_rtl, one_col);
+            let (mut tf, h, ps) = build_table_fixture(reflected_rtl, 8, one_col);
             tf.delete_single_column_tables(&h, &ps);
             assert!(
                 tf.table_boxes().is_empty(),
@@ -1517,20 +1518,21 @@ mod tests {
 
     #[test]
     fn delete_single_column_tables_does_not_double_count_enclosed_blobs_in_rtl() {
-        // Each partition has a wide base glyph, a narrower enclosed diacritic, and a
-        // trailing overlapping glyph: monotonic `next_position_to_write` prevents
-        // double-counting the overlap in both LTR and RTL-reflected coordinates.
+        // Two rows (< K_MIN_ROWS_IN_TABLE = 3) with a wide base glyph, a narrower enclosed
+        // diacritic, and overlapping neighbours on both sides. Without monotonic
+        // `next_position_to_write = next_position_to_write.max(xend)`, the enclosed blob
+        // moves the cursor backwards so the following overlapping blob double-counts to
+        // peak = 4 >= 3 and falsely keeps the 2-row non-table in both LTR and RTL.
         let cols_with_diacritic: &[&[(i32, i32)]] = &[
-            &[(50, 80), (58, 66), (68, 90)],
-            &[(180, 210), (188, 196), (198, 220)],
+            &[(40, 64), (50, 80), (58, 66), (68, 90)],
+            &[(170, 194), (180, 210), (188, 196), (198, 220)],
         ];
         for reflected_rtl in [false, true] {
-            let (mut tf, h, ps) = build_table_fixture(reflected_rtl, cols_with_diacritic);
+            let (mut tf, h, ps) = build_table_fixture(reflected_rtl, 2, cols_with_diacritic);
             tf.delete_single_column_tables(&h, &ps);
-            assert_eq!(
-                tf.table_boxes().len(),
-                1,
-                "table with enclosed diacritic blobs should survive (reflected_rtl={reflected_rtl})"
+            assert!(
+                tf.table_boxes().is_empty(),
+                "2-row candidate must not survive via enclosed-blob double-counting (reflected_rtl={reflected_rtl})"
             );
         }
     }

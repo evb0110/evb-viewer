@@ -485,6 +485,10 @@ fn non_rect_clip_paths_bound_image_coverage_accurately() {
         ),
         ("empty clip stays unbounded", b"W n".as_slice(), 1.0),
     ] {
-        assert_eq!(measure_coverage(clip_ops), expected, "{label}: image_coverage");
+        assert_eq!(
+            measure_coverage(clip_ops),
+            expected,
+            "{label}: image_coverage"
+        );
     }
 }
