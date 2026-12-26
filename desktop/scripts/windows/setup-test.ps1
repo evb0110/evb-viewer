@@ -1777,6 +1777,9 @@ switch ($Part) {
         Write-Host 'ok: a setup for the user settles the one for all users'
 
         # Without the right to change that record, its own one gives the answer.
+        # The preceding setup left its proof for the same folder. Start without it so
+        # the cut below can only be triggered by the new setup's proof.
+        if (Value $mine Whole) { Remove-ItemProperty -LiteralPath $mine -Name Whole, WholeAt }
         New-Item -Force $machine | Out-Null
         Set-ItemProperty -LiteralPath $machine -Name Folder -Value $shared
         if (-not (Test-Path -LiteralPath $runOnce)) { New-Item $runOnce | Out-Null }
