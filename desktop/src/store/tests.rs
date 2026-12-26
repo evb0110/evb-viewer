@@ -1462,6 +1462,117 @@ fn a_kept_original_never_replaces_a_file_that_appears_at_the_last_moment() {
     }
 }
 
+/// On a volume without a hard link and an exclusive rename the kept version first gets an empty file. Another app
+/// can choose that one for a Save As: it must not be told that its file is saved and then lose it.
+#[cfg(unix)]
+#[test]
+fn a_save_as_to_the_empty_file_of_a_kept_original_is_not_lost() {
+    let fixture = Fixture::new("kept-reserved");
+    let state = fixture.base.join("profile-copy");
+    super::name_locks::begin(&state);
+    let book = fixture.file("Scan.pdf", ORIGINAL);
+    let other = fixture.file("Other.pdf", ORIGINAL);
+    let kept = fixture.files.join("Scan (original).pdf");
+    let mut first = fixture.open_from(&book);
+    append(&mut first, EDIT_A);
+    // An earlier version that the first Save keeps.
+    fs::write(publication::displaced_path(&book), EXTERNAL).unwrap();
+    refuse_moves(&["move-hard-link", "move-exclusive-rename"]);
+    let second = fixture.base.join("second-profile");
+    let is_saved = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (target, seen) = (kept.clone(), is_saved.clone());
+    hooks::on("move-reserved", move || {
+        let (state, second) = (state.clone(), second.clone());
+        let (other, target) = (other.clone(), target.clone());
+        let save = std::thread::spawn(move || {
+            super::name_locks::begin(&state);
+            refuse_moves(&["move-hard-link", "move-exclusive-rename"]);
+            let store = Store::open(&second).unwrap();
+            let mut doc = elsewhere(&store, "second-doc", &other);
+            assert_eq!(fs::metadata(&target).unwrap().len(), 0);
+            let approved = witness::choice(&target).unwrap().unwrap();
+            let current = doc.state();
+            let saved = doc.save(SaveOptions {
+                expected: current.current.map(|version| version.id),
+                byte_revision: Some(current.byte_revision),
+                save_as: Some(&target),
+                save_as_expected: Expected::Version(approved),
+                ..SaveOptions::default()
+            });
+            matches!(saved, Ok(SaveResult::Saved { .. }))
+        });
+        seen.set(Some(save.join().unwrap()));
+        Ok(())
+    });
+    let result = save(&mut first);
+    hooks::clear();
+    assert!(matches!(result, SaveResult::Saved { .. }), "{result:?}");
+    assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    let second_file = concat(&[ORIGINAL, EDIT_B]);
+    if is_saved.get().unwrap() {
+        assert_eq!(
+            fs::read(&kept).unwrap(),
+            second_file,
+            "a saved file is lost"
+        );
+    }
+    assert_eq!(is_saved.get(), Some(false));
+    assert_eq!(fs::read(&kept).unwrap(), EXTERNAL);
+}
+
+/// The empty file is replaced only while it is still that one, and a name that another writer has locked is not
+/// taken. Where every name gets lost, the version stays where it is.
+#[cfg(unix)]
+#[test]
+fn a_kept_original_takes_the_next_name_when_the_first_is_changed_or_locked() {
+    for case in ["written", "replaced", "locked", "always"] {
+        let fixture = Fixture::new(&format!("kept-next-{case}"));
+        let state = fixture.base.join("profile-copy");
+        super::name_locks::begin(&state);
+        let source = fixture.file("source", ORIGINAL);
+        let first = fixture.files.join("Scan (original).pdf");
+        let second = fixture.files.join("Scan (original 2).pdf");
+        refuse_moves(&["move-hard-link", "move-exclusive-rename"]);
+        let _left = (case == "locked").then(|| super::name_locks::testing::left(&state, &first));
+        let (files, target) = (fixture.files.clone(), first.clone());
+        let is_done = std::cell::Cell::new(case == "locked");
+        hooks::on("move-reserved", move || {
+            match case {
+                "always" => {
+                    for name in fsio::list(&files)? {
+                        if name != "source" {
+                            fs::write(files.join(name), EXTERNAL)?;
+                        }
+                    }
+                }
+                _ if is_done.replace(true) => {}
+                "written" => fs::write(&target, EXTERNAL)?,
+                _ => {
+                    // The old one stays open, so the new one cannot get its id.
+                    let _old = fs::File::open(&target)?;
+                    fs::remove_file(&target)?;
+                    fs::write(&target, b"")?;
+                }
+            }
+            Ok(())
+        });
+        let kept = publication::keep_original_beside(&source, &fixture.files.join("Scan.pdf"));
+        hooks::clear();
+        if case == "always" {
+            assert_eq!(kept.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(&source).unwrap(), ORIGINAL);
+            continue;
+        }
+        assert_eq!(kept.unwrap(), second, "{case}");
+        assert_eq!(fs::read(&second).unwrap(), ORIGINAL, "{case}");
+        match case {
+            "written" => assert_eq!(fs::read(&first).unwrap(), EXTERNAL),
+            "replaced" => assert_eq!(fs::read(&first).unwrap(), b""),
+            _ => assert!(!first.exists()),
+        }
+    }
+}
+
 /// The lock of a document is that of every name a Save makes beside it, whichever way it goes. A new kind of
 /// helper that `place` does not know fails here.
 #[test]

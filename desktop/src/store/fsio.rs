@@ -1,6 +1,7 @@
 //! File-system steps of `nodeStorePort.ts` and `atomicReplace.ts`: durable writes, exclusive copies,
 //! moves into absent paths, and the bounded retry Windows needs while another reader holds a file.
 
+use super::witness;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -454,16 +455,29 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
     })
 }
 
-/// `move_to_missing` to a name whose lock the caller does not hold. The last way makes an empty file there first,
-/// which fails when another one has the name, and then replaces only that. An empty file can stay after a crash.
+/// `move_to_missing` to a name whose lock the caller does not hold. The last way takes that lock without waiting,
+/// makes an empty file there, which fails when another one has the name, and then replaces only that. A name that
+/// is taken or locked is `AlreadyExists`. An empty file can stay after a crash, and what another program writes
+/// between the last look and the rename is lost.
+///
+/// Only for a Save, its recovery and an export, which hold the lock of their document: they reach the last way
+/// through `keep_original_beside`. The recovery of an unfinished export must not: it leaves the files in place.
 pub fn move_to_new(source: &Path, target: &Path) -> io::Result<()> {
     move_by(source, target, false, |source, target| {
-        drop(
-            OpenOptions::new()
+        let _lock = super::lease::beside(target)?;
+        let made = witness::stat(
+            &OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(target)?,
-        );
+        )?;
+        super::drill::point("move-reserved")?;
+        let is_ours = witness::path_stat(target)?.is_some_and(|now| {
+            now.size == 0 && (now.dev, now.told_ino()) == (made.dev, made.told_ino())
+        });
+        if !is_ours {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
         fs::rename(source, target).inspect_err(|_| {
             // A share can answer with an error after it moved the file.
             let is_empty = fs::symlink_metadata(target).is_ok_and(|meta| meta.len() == 0);

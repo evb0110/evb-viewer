@@ -383,10 +383,12 @@ fn name_within(limit: usize, file_name: &str, suffix: &str) -> io::Result<String
 
 /// `keepOriginalBeside`: moves `source` to "<stem> (original)<ext>", then "(original 2)" and on, never over
 /// another file. A taken name that already is this file (a move a crash cut short) is used. Where the volume
-/// takes no name that long, the stem gives way: a name as long as that of `target` is one it takes.
+/// takes no name that long, the stem gives way: a name as long as that of `target` is one it takes. After too many
+/// free names that it could not get, it leaves `source` where it is.
 pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf> {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
     let mut limit = MAX_PATH_COMPONENT_BYTES;
+    let mut lost = 0;
     for copy in 1u32.. {
         let suffix = if copy == 1 {
             " (original)".to_string()
@@ -403,7 +405,7 @@ pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf>
         if found.is_err() {
             // This Save has no lock for the name, so another one can take it until the last moment.
             match fsio::move_to_new(source, &kept) {
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && lost < 8 => lost += 1,
                 moved => return moved.map(|()| kept),
             }
         }

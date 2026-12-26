@@ -140,6 +140,30 @@ pub(super) fn fresh(base: &Path) -> io::Result<(PathBuf, Option<DestinationLock>
     Ok((new_name(base)?, None))
 }
 
+/// The lock of a name beside a document whose lock the caller holds, without waiting, as another writer can wait
+/// for that one. None when the caller has the lock of every name. `AlreadyExists` while another writer has it.
+pub(super) fn beside(file: &Path) -> io::Result<Option<DestinationLock>> {
+    let every_name = Held {
+        slots: None,
+        holder: Arc::new(reach::waiter()),
+        #[cfg(test)]
+        app: app(&[file]),
+    };
+    // Nobody else can have every name while the caller has one.
+    if (held().iter()).any(|held| held.slots.is_none() && held.meets(&every_name)) {
+        return Ok(None);
+    }
+    match lock(&[file], Duration::ZERO, Duration::ZERO) {
+        Ok(lock) => Ok(Some(lock)),
+        Err(error)
+            if error.kind() == io::ErrorKind::TimedOut && name_locks::unknown(&error).is_none() =>
+        {
+            Err(io::ErrorKind::AlreadyExists.into())
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) fn new_name(base: &Path) -> io::Result<PathBuf> {
     let suffix = format!(" ({})", super::fsio::random_hex(8));
     let name = base.file_name().unwrap_or_default().to_string_lossy();
