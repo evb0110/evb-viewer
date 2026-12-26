@@ -646,12 +646,14 @@ impl Viewer {
         if self.document.is_none()
             || self.capture.active()
             || self.area_armed
-            || self.drag.is_some()
+            || (self.drag.is_some() && self.form_press.is_none())
         {
             return;
         }
         let cursor = self.page_cursor_at(window.mouse_position(), cx);
-        window.set_cursor_style(cursor, area);
+        if self.drag.is_none() {
+            window.set_cursor_style(cursor, area);
+        }
         let bounds = area.bounds;
         let viewer = entity.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
@@ -659,6 +661,17 @@ impl Viewer {
                 return;
             }
             viewer.update(cx, |viewer, cx| {
+                if let Some((_, start)) = viewer.form_press {
+                    let moved = event.position - start;
+                    if event.pressed_button != Some(MouseButton::Left)
+                        || f32::from(moved.x).hypot(f32::from(moved.y)) >= annotations::DRAG_START
+                    {
+                        viewer.form_press = None;
+                    }
+                }
+                if viewer.drag.is_some() {
+                    return;
+                }
                 viewer.take_in_hand(evb_pointer::current().source, cx);
                 let inside = bounds.contains(&event.position);
                 if !inside {
@@ -735,6 +748,76 @@ mod pointer_tests {
     }
 
     #[gpui::test]
+    fn a_pan_back_to_the_field_or_escape_during_a_press_is_not_a_click(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("form-drag", cx);
+        let [start, away] = mount(&view, cx, false);
+        view.update(cx, |viewer, cx| {
+            viewer.hand = true;
+            let doc = viewer.document.as_mut().unwrap();
+            let place = doc.text.placement(1).unwrap();
+            doc.text = linked_page(
+                json!([{"subtype":"Widget","fieldType":"Tx","rect":[100,680,150,720]}]),
+            );
+            doc.text.place(std::iter::once(place));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for escape in [false, true] {
+            cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+            assert!(view.read_with(cx, |viewer, _| viewer.form_press.is_some()));
+            if escape {
+                cx.simulate_keystrokes("escape");
+            } else {
+                cx.simulate_mouse_move(away, MouseButton::Left, Modifiers::none());
+                cx.simulate_mouse_move(start, MouseButton::Left, Modifiers::none());
+            }
+            cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+            assert!(view.read_with(cx, |viewer, _| viewer.controls.form_notice.is_none()));
+        }
+        cx.simulate_click(start, Modifiers::none());
+        assert!(view.read_with(cx, |viewer, _| viewer.controls.form_notice.is_some()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn switching_tools_retires_only_that_panes_form_offer_and_its_action(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::editor::Tool;
+        let dir = tempfile::tempdir().unwrap();
+        let (_, mut cx, (_, tab, view), (_, other_tab, other)) =
+            crate::workspace::session::tests::two_pane_pdf_split(dir.path(), cx);
+        for pane in [&view, &other] {
+            pane.update(&mut cx, |viewer, cx| viewer.tell_form(cx));
+        }
+        let notice = |view: &Entity<Viewer>, tab: &str, cx: &mut VisualTestContext| {
+            cx.read(|cx| {
+                view.read(cx)
+                    .collect_toasts(tab, view, cx)
+                    .into_iter()
+                    .find(|item| item.id.starts_with("viewer-form-"))
+            })
+        };
+        let action = notice(&view, &tab, &mut cx).unwrap().actions[0]
+            .on_click
+            .clone();
+        view.update(&mut cx, |viewer, cx| viewer.arm(Tool::Draw, cx));
+        cx.run_until_parked();
+        assert!(notice(&view, &tab, &mut cx).is_none());
+        assert!(notice(&other, &other_tab, &mut cx).is_some());
+        cx.update(|window, cx| action(window, cx));
+        view.update(&mut cx, |viewer, cx| {
+            assert_eq!(viewer.editor.tool, Some(Tool::Draw));
+            viewer.arm(Tool::Draw, cx);
+            viewer.tell_form(cx);
+        });
+        assert!(notice(&view, &tab, &mut cx).is_none());
+    }
+
+    #[gpui::test]
     fn a_click_on_a_form_field_says_once_that_it_cannot_be_filled_in(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -769,6 +852,7 @@ mod pointer_tests {
             assert!(!click(json!([]), cx), "the empty page");
             for (kind, more) in [
                 ("Tx", json!({"readOnly": true})),
+                ("Tx", json!({"password": true})),
                 ("Btn", json!({"pushButton": true})),
                 ("Sig", json!({})),
             ] {

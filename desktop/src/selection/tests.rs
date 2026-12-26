@@ -492,6 +492,19 @@ fn page_of(page: Inventory, annotations: Value) -> layer::Layer {
 }
 
 #[test]
+fn an_unplaced_widget_does_not_hide_links_or_invite_visible_passwords() {
+    let page = linked_page(json!([
+        {"subtype":"Widget","fieldType":"Tx"},
+        {"subtype":"Link","id":"a","rect":[100,680,150,720],"dest":[1]},
+        {"subtype":"Widget","fieldType":"Tx","rect":[200,680,250,720],"password":true},
+        {"subtype":"Widget","fieldType":"Tx","rect":[300,680,350,720]}
+    ]));
+    assert!(page.target_at(pointer(110., 92.)).is_some());
+    assert!(!page.form_field_at(pointer(210., 92.)));
+    assert!(page.form_field_at(pointer(310., 92.)));
+}
+
+#[test]
 fn form_fields_follow_the_placed_page_after_a_quarter_turn() {
     let mut page = linked_page(json!([
         {"subtype":"Widget", "fieldType":"Ch", "rect":[140,230,100,200]},

@@ -2880,6 +2880,12 @@ impl Viewer {
         }
     }
 
+    /// A new tool owns the next press. A button from the previous notice cannot take it back.
+    fn retire_form_notice(&mut self) {
+        self.form_press = None;
+        self.controls.form_notice = None;
+    }
+
     /// The reader clicked a form field, which nothing here fills in. Said once per document.
     fn tell_form(&mut self, cx: &mut Context<Self>) {
         let Some(shared) = self.shared().cloned() else {
@@ -2899,6 +2905,9 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.keystroke.key == "escape" {
+            self.form_press = None;
+        }
         // Keys in the scan cleanup workspace are its own (A22), its undo included; a dialog's come first.
         if self.accepts_input() && self.scan_key(event, window, cx) {
             cx.stop_propagation();

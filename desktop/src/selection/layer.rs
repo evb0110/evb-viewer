@@ -111,7 +111,9 @@ enum Annotation {
     },
     #[serde(rename_all = "camelCase")]
     Widget {
-        rect: [f64; 4],
+        rect: Option<[f64; 4]>,
+        #[serde(default)]
+        password: bool,
         field_type: Option<String>,
         #[serde(default)]
         read_only: bool,
@@ -658,7 +660,8 @@ impl Layer {
                             }
                         }
                         Annotation::Widget {
-                            rect,
+                            rect: Some(rect),
+                            password: false,
                             field_type: Some(kind),
                             read_only: false,
                             push_button: false,
