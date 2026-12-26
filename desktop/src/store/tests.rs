@@ -4109,6 +4109,30 @@ fn an_old_notice_does_not_dismiss_a_newer_copy_of_the_same_name() {
     assert_eq!(told(&profile, &book), [(kept, KeptCause::FailedSave)]);
 }
 
+/// 0.1.637 gives its notices no receipt. One of them is not about what this app keeps under the name later.
+#[test]
+fn a_notice_of_the_old_app_does_not_dismiss_a_newer_copy_of_the_same_name() {
+    let (fixture, profile) = listing("listed-older-app");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let kept = fixture.file("Book (original).pdf", EXTERNAL);
+    let list = json!({ kept_notices::normalize_key(&book): &kept });
+    fs::write(kept_notices::path(&profile), list.to_string()).unwrap();
+    let old = kept_notices::find(&profile, &book).remove(0);
+    assert_eq!(old.kept, kept);
+    fs::rename(&kept, kept.with_file_name("Mine.pdf")).unwrap();
+
+    let mut doc = fixture.open_from(&book);
+    assert_eq!(save_beside_a_change(&mut doc, &book), kept);
+    hooks::clear();
+    let notice = KeptOriginal::new(&book, kept.clone(), KeptCause::OtherProgram);
+    let noted = kept_notices::note(&profile, &notice).unwrap();
+    kept_notices::remember_noted(&profile, &notice, &noted).unwrap();
+    kept_notices::forget(&profile, &old).unwrap();
+    assert_eq!(told(&profile, &book), [(kept, KeptCause::OtherProgram)]);
+    kept_notices::forget(&profile, &notice).unwrap();
+    assert_eq!(told(&profile, &book), []);
+}
+
 /// Another volume can stand at the same place for a while, and a copy can be moved and put back.
 #[test]
 fn a_copy_that_is_away_for_a_while_is_told_again() {

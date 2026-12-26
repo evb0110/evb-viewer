@@ -27,6 +27,7 @@ use crate::shell::catalog::Strings;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
     fs, io,
     path::{Path, PathBuf},
@@ -54,7 +55,8 @@ pub struct KeptOriginal {
     pub original: PathBuf,
     pub kept: PathBuf,
     pub cause: KeptCause,
-    /// Which copy it is, as another one can get the same name later. None for one that an earlier build listed.
+    /// Which copy it is, as another one can get the same name later. None for one that is on the list without one,
+    /// from 0.1.637 or an earlier build.
     receipt: Option<String>,
 }
 
@@ -68,12 +70,12 @@ impl PartialEq for KeptOriginal {
 
 impl KeptOriginal {
     pub fn new(original: &Path, kept: PathBuf, cause: KeptCause) -> Self {
-        let receipt = expected(|it| Some(it.as_ref()?.keys.get(&kept)?.receipt.clone()));
+        let known = expected(|it| Some(it.as_ref()?.keys.get(&kept)?.receipt.clone()));
         Self {
             original: original.to_owned(),
             kept,
             cause,
-            receipt,
+            receipt: known.or_else(|| Some(fsio::random_hex(8))),
         }
     }
 }
@@ -484,19 +486,22 @@ fn is_recorded(notices: &Notices, pdf: &str, kept: &str) -> bool {
 
 /// Drops the copies that nobody has seen for long.
 fn expire(notices: &mut Notices) {
-    let mut gone = Vec::new();
+    for copy in copies(notices) {
+        if copy.receipt.is_some() && is_older(copy.seen, KEPT) {
+            remove(notices, &copy);
+        }
+    }
+}
+
+/// Takes `copy` out, and the plain entry that no other copy of its name has.
+fn remove(notices: &mut Notices, copy: &Copy) {
     notices.retain(|key, kept| {
         let (pdf, name) = parts(key, kept);
-        let is_old = (name.and_then(record)).is_some_and(|record| is_older(record.seen, KEPT));
-        if is_old {
-            gone.push((pdf.to_owned(), kept.clone()));
-        }
-        !is_old
+        let receipt = name.and_then(record).map(|record| record.receipt);
+        name.is_none() || (pdf, &*kept, &receipt) != (&*copy.pdf, &copy.kept, &copy.receipt)
     });
-    for (pdf, kept) in gone {
-        if notices.get(&pdf) == Some(&kept) && !is_recorded(notices, &pdf, &kept) {
-            notices.remove(&pdf);
-        }
+    if notices.get(&copy.pdf) == Some(&copy.kept) && !is_recorded(notices, &copy.pdf, &copy.kept) {
+        notices.remove(&copy.pdf);
     }
 }
 
@@ -641,10 +646,16 @@ pub(super) fn expect(
     let fact = witness::path_fact(source).ok().flatten();
     let [from, name] = [source, kept].map(|path| path.to_string_lossy().into_owned());
     let place = fact.map(|fact| (from.clone(), fact));
+    let listed = RefCell::new(None);
     let written = change(&profile, |notices| {
         wanted.settle(notices, &name);
         let mut told = wanted.copies(notices);
-        if from == name && told.iter().any(|copy| copy.kept == name) {
+        // It stays where it was listed already.
+        *listed.borrow_mut() = told
+            .iter()
+            .find(|copy| from == name && copy.kept == name && copy.receipt.is_some())
+            .and_then(|copy| copy.receipt.clone());
+        if listed.borrow().is_some() {
             return;
         }
         // The same file, written down for a move that did not happen, or where it was left before.
@@ -668,6 +679,7 @@ pub(super) fn expect(
         log::warn!("a kept version is not written down before its move: {error}");
     }
     let is_listed = written.is_ok();
+    let receipt = listed.into_inner().unwrap_or(receipt);
     expect_known(kept, Known { receipt, is_listed });
     written
 }
@@ -729,34 +741,24 @@ pub fn note(profile: &Path, notice: &KeptOriginal) -> io::Result<Noted> {
         .unwrap_or_else(|poison| poison.into_inner());
     let file = path(profile);
     let mut notices = read_to_change(&file)?;
-    let known = notices.iter().find_map(|(key, its)| {
-        let record = parts(key, its).1.and_then(record)?;
-        let is_same = match &notice.receipt {
-            Some(receipt) => *receipt == record.receipt,
-            None => *its == kept,
-        };
-        is_same.then_some(record.receipt)
+    let receipt = (notice.receipt.clone()).unwrap_or_else(|| fsio::random_hex(8));
+    let is_known = notices.iter().any(|(key, its)| {
+        let record = parts(key, its).1.and_then(record);
+        record.is_some_and(|record| record.receipt == receipt)
     });
-    let receipt = match known {
-        Some(known) => known,
-        None => {
-            let record = Record {
-                cause: name_of(notice.cause).into(),
-                receipt: notice
-                    .receipt
-                    .clone()
-                    .unwrap_or_else(|| fsio::random_hex(8)),
-                seen: now(),
-                plain: false,
-                from: None,
-            };
-            let name = serde_json::to_string(&record).expect("a record is plain JSON");
-            let key = key_of(&plain(&absolute.to_string_lossy()), &name, &kept);
-            notices.insert(key, kept);
-            write_map(&file, &notices)?;
-            record.receipt
-        }
-    };
+    if !is_known {
+        let record = Record {
+            cause: name_of(notice.cause).into(),
+            receipt: receipt.clone(),
+            seen: now(),
+            plain: false,
+            from: None,
+        };
+        let name = serde_json::to_string(&record).expect("a record is plain JSON");
+        let key = key_of(&plain(&absolute.to_string_lossy()), &name, &kept);
+        notices.insert(key, kept);
+        write_map(&file, &notices)?;
+    }
     drill::point("kept-synced")?;
     // The replacement of the list, also one that an earlier try made.
     fsio::where_able(fsio::sync_dir(profile))?;
@@ -940,20 +942,22 @@ fn date(notices: &mut Notices, found: &[KeptOriginal]) {
     }
 }
 
-/// Forgets one kept copy once the user dismisses its notice, and no other that has the same name.
+/// Forgets one kept copy once the user dismisses its notice, and no other that has the same name. A notice without
+/// a receipt is about an entry without one.
 pub fn forget(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
     let wanted = Wanted::new(&notice.original);
     let kept = notice.kept.to_string_lossy();
+    let is_it = |copy: &Copy| {
+        copy.receipt == notice.receipt && (notice.receipt.is_some() || copy.kept == kept)
+    };
     change(profile, |notices| {
-        wanted.settle(notices, &kept);
+        for copy in copies(notices) {
+            if is_it(&copy) && wanted.claim(&copy.pdf, &copy.kept) == Claim::Unclear {
+                remove(notices, &copy);
+            }
+        }
         let mut told = wanted.copies(notices);
-        let is_plain = |copy: &Copy| copy.receipt.is_none() && copy.kept == kept;
-        let has_plain = told.iter().any(is_plain);
-        told.retain(|copy| match &notice.receipt {
-            Some(receipt) => copy.receipt.as_ref() != Some(receipt),
-            None if has_plain => !is_plain(copy),
-            None => copy.kept != kept,
-        });
+        told.retain(|copy| !is_it(copy));
         tell(notices, &wanted, told);
     })
 }
@@ -1011,6 +1015,25 @@ mod tests {
 
         forget(&profile, &notice).unwrap();
         assert!(find(&profile, &original).is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Each start that cannot give it its name writes it down again.
+    #[test]
+    fn a_version_that_is_still_hidden_can_be_dismissed_after_it_was_listed_twice() {
+        let dir = crate::store::testing::scratch("kept-notices-hidden");
+        let [original, hidden] = ["book.pdf", ".book.pdf.evb-replaced"].map(|name| {
+            fs::write(dir.join(name), b"%PDF-1.4\n").unwrap();
+            dir.join(name)
+        });
+        for _ in 0..2 {
+            begin(&dir);
+            expect(&original, &hidden, &hidden, KeptCause::FailedSave).unwrap();
+        }
+        let notice = KeptOriginal::new(&original, hidden, KeptCause::FailedSave);
+        assert_eq!(find(&dir, &original), std::slice::from_ref(&notice));
+        forget(&dir, &notice).unwrap();
+        assert!(find(&dir, &original).is_empty());
         fs::remove_dir_all(&dir).unwrap();
     }
 
