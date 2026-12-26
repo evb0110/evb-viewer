@@ -2751,6 +2751,21 @@ mod tests {
     }
 
     #[test]
+    fn indirect_recall_notice_keeps_technical_detail_out_of_the_filename() {
+        let strings = crate::shell::catalog::Strings::default();
+        let diagnostic = "Provider not running (os error 362)";
+        let (line, detail, file) =
+            combine_failure_notice(&Error::new("online-only-part", diagnostic), &strings);
+        assert_eq!(file, None);
+        assert!(detail.as_deref().is_some_and(|d| d.contains(diagnostic)));
+        assert!(!line.contains(diagnostic));
+        assert_eq!(
+            line,
+            "Part of this document could not be downloaded. Check your connection and try again."
+        );
+    }
+
+    #[test]
     fn combine_failure_notice_surfaces_disk_full_and_online_only() {
         let strings = crate::shell::catalog::Strings::default();
         let (line, detail, file) = combine_failure_notice(
@@ -2797,6 +2812,13 @@ fn combine_failure_notice(
     let detail = format!("[{}] {}", error.code, error.message);
     if let Some(key) = crate::shell::catalog::disk_full_key(error) {
         return (strings.text(key).to_owned(), Some(detail), None);
+    }
+    if error.code == "online-only-part" {
+        return (
+            strings.text("errors.file.partDownloadFailed").to_owned(),
+            Some(detail),
+            None,
+        );
     }
     if error.code == "online-only" {
         let file = (!error.message.is_empty()).then(|| error.message.clone());

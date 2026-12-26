@@ -2621,6 +2621,8 @@ export default {
             openNotFound: '„{name}“ konnte nicht geöffnet werden. Die Datei wurde möglicherweise verschoben oder gelöscht.',
             onlineOnly:
                 'Diese Datei ist nur online gespeichert und konnte nicht heruntergeladen werden. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.',
+            partDownloadFailed:
+                'Ein Teil dieses Dokuments konnte nicht heruntergeladen werden. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.',
             passwordPromptTitle: 'Passwort erforderlich',
             passwordPromptDescription: 'Geben Sie das Passwort für „{name}“ ein, um dieses PDF zu öffnen.',
             passwordPromptLabel: 'Passwort',

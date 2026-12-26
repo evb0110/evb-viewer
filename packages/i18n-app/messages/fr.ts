@@ -2609,6 +2609,7 @@ export default {
             }),
             openNotFound: '« {name} » n’a pas pu être ouvert. Le fichier a peut-être été déplacé ou supprimé.',
             onlineOnly: 'Ce fichier est stocké uniquement en ligne et n’a pas pu être téléchargé. Vérifiez votre connexion et réessayez.',
+            partDownloadFailed: 'Une partie de ce document n’a pas pu être téléchargée. Vérifiez votre connexion et réessayez.',
             passwordPromptTitle: 'Mot de passe requis',
             passwordPromptDescription: 'Saisissez le mot de passe de « {name} » pour ouvrir ce PDF.',
             passwordPromptLabel: 'Mot de passe',

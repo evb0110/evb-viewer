@@ -107,7 +107,7 @@ fn acquire_error(path: &Path, error: io::Error) -> Error {
     ) {
         return Error::new("disk-full", error);
     }
-    if online::is_cloud_permission_io_error(&error) {
+    if online::cloud_io_code(&error) == Some("permission-denied") {
         return Error::new("permission-denied", error);
     }
     if online::is_online_only_failure(path, &error) {

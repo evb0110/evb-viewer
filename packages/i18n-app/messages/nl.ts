@@ -2597,6 +2597,7 @@ export default {
             }),
             openNotFound: '‘{name}’ kon niet worden geopend. Het bestand is mogelijk verplaatst of verwijderd.',
             onlineOnly: 'Dit bestand staat alleen online en kon niet worden gedownload. Controleer uw verbinding en probeer het opnieuw.',
+            partDownloadFailed: 'Een deel van dit document kon niet worden gedownload. Controleer uw verbinding en probeer het opnieuw.',
             passwordPromptTitle: 'Wachtwoord vereist',
             passwordPromptDescription: 'Voer het wachtwoord voor ‘{name}’ in om deze PDF te openen.',
             passwordPromptLabel: 'Wachtwoord',

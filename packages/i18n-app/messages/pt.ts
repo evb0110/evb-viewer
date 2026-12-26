@@ -2603,6 +2603,7 @@ export default {
             }),
             openNotFound: 'Não foi possível abrir «{name}». O ficheiro pode ter sido movido ou eliminado.',
             onlineOnly: 'Este ficheiro está guardado apenas online e não foi possível transferi-lo. Verifique a ligação e tente novamente.',
+            partDownloadFailed: 'Não foi possível transferir uma parte deste documento. Verifique a ligação e tente novamente.',
             passwordPromptTitle: 'Palavra-passe necessária',
             passwordPromptDescription: 'Introduza a palavra-passe de «{name}» para abrir este PDF.',
             passwordPromptLabel: 'Palavra-passe',

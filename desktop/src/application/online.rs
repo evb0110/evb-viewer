@@ -11,17 +11,10 @@ use std::fs;
 /// directory entry exists locally, while the file's data is stored only online.
 pub(crate) const SF_DATALESS: u32 = 0x4000_0000;
 
-/// Windows file attributes (`Win32::Storage::FileSystem`) indicating that the
-/// file's data is not stored locally and opening or reading it recalls from
-/// remote/cloud storage. `FILE_ATTRIBUTE_UNPINNED` (`0x0010_0000`) alone is
-/// intentionally excluded because a hydrated file that the provider may later
-/// evict still has its data on disk.
-pub(crate) const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
-pub(crate) const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
-pub(crate) const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
-
-const WINDOWS_ONLINE_ONLY_MASK: u32 =
-    FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+#[cfg(any(windows, test))]
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
+};
 
 /// Whether a macOS `stat.st_flags` bitmask marks a dataless (online-only) file.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -29,46 +22,50 @@ pub(crate) const fn is_macos_dataless(flags: u32) -> bool {
     flags & SF_DATALESS != 0
 }
 
-/// Whether Windows file attributes mark a file whose contents are online-only.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) const fn is_windows_online_only(attributes: u32) -> bool {
-    attributes & WINDOWS_ONLINE_ONLY_MASK != 0
+/// An unpinned but hydrated file is still available locally.
+#[cfg(any(windows, test))]
+fn is_windows_online_only(attributes: u32) -> bool {
+    attributes
+        & (FILE_ATTRIBUTE_OFFLINE
+            | FILE_ATTRIBUTE_RECALL_ON_OPEN
+            | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+        != 0
 }
 
-/// Whether a Win32 error code (`ERROR_FILE_OFFLINE` or `ERROR_CLOUD_FILE_*`)
-/// positively reports that an online-only cloud file could not be recalled
-/// because the provider is offline, stopped, unauthenticated, or timed out.
-pub(crate) const fn is_windows_cloud_error(code: i32) -> bool {
-    matches!(
-        code,
-        4350 // ERROR_FILE_OFFLINE
-            | 363 // ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING
-            | 386 // ERROR_CLOUD_FILE_AUTHENTICATION_FAILED
-            | 388 // ERROR_CLOUD_FILE_NETWORK_UNAVAILABLE
-            | 404 // ERROR_CLOUD_FILE_PROVIDER_TERMINATED
-            | 426 // ERROR_CLOUD_FILE_REQUEST_TIMEOUT
-            | 475 // ERROR_CLOUD_FILE_US_MESSAGE_TIMEOUT
-    )
+/// Keep the OS constants in one place. A cloud-filter error can describe a
+/// lock or permissions even when the file is already available locally.
+#[cfg(any(windows, test))]
+fn windows_cloud_code(code: i32) -> Option<&'static str> {
+    use windows_sys::Win32::Foundation::{
+        ERROR_CLOUD_FILE_ACCESS_DENIED, ERROR_CLOUD_FILE_AUTHENTICATION_FAILED,
+        ERROR_CLOUD_FILE_IN_USE, ERROR_CLOUD_FILE_NETWORK_UNAVAILABLE,
+        ERROR_CLOUD_FILE_PROPERTY_LOCK_CONFLICT, ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING,
+        ERROR_CLOUD_FILE_PROVIDER_TERMINATED, ERROR_CLOUD_FILE_READ_ONLY_VOLUME,
+        ERROR_CLOUD_FILE_REQUEST_TIMEOUT, ERROR_CLOUD_FILE_US_MESSAGE_TIMEOUT, ERROR_FILE_OFFLINE,
+    };
+    match u32::try_from(code).ok()? {
+        ERROR_FILE_OFFLINE
+        | ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING
+        | ERROR_CLOUD_FILE_AUTHENTICATION_FAILED
+        | ERROR_CLOUD_FILE_NETWORK_UNAVAILABLE
+        | ERROR_CLOUD_FILE_PROVIDER_TERMINATED
+        | ERROR_CLOUD_FILE_REQUEST_TIMEOUT
+        | ERROR_CLOUD_FILE_US_MESSAGE_TIMEOUT => Some("online-only"),
+        ERROR_CLOUD_FILE_IN_USE | ERROR_CLOUD_FILE_PROPERTY_LOCK_CONFLICT => Some("file-busy"),
+        ERROR_CLOUD_FILE_READ_ONLY_VOLUME | ERROR_CLOUD_FILE_ACCESS_DENIED => {
+            Some("permission-denied")
+        }
+        _ => None,
+    }
 }
 
-/// Whether a Win32 cloud-filter error reports a file or property lock rather
-/// than an offline placeholder recall failure.
-pub(crate) const fn is_windows_cloud_busy_error(code: i32) -> bool {
-    matches!(
-        code,
-        391 // ERROR_CLOUD_FILE_IN_USE
-            | 397 // ERROR_CLOUD_FILE_PROPERTY_LOCK_CONFLICT
-    )
+#[cfg(not(any(windows, test)))]
+fn windows_cloud_code(_: i32) -> Option<&'static str> {
+    None
 }
 
-/// Whether a Win32 cloud-filter error reports permissions or a read-only
-/// volume rather than an offline placeholder recall failure.
-pub(crate) const fn is_windows_cloud_permission_error(code: i32) -> bool {
-    matches!(
-        code,
-        381 // ERROR_CLOUD_FILE_READ_ONLY_VOLUME
-            | 395 // ERROR_CLOUD_FILE_ACCESS_DENIED
-    )
+fn is_windows_cloud_error(code: i32) -> bool {
+    windows_cloud_code(code) == Some("online-only")
 }
 
 fn os_error_code(message: &str) -> Option<i32> {
@@ -99,25 +96,12 @@ fn transport_failure(kind: io::ErrorKind) -> bool {
     )
 }
 
-/// Whether `error` carries a platform cloud-provider recall I/O failure code.
-pub(crate) fn is_cloud_io_error(error: &io::Error) -> bool {
-    cfg!(windows) && error.raw_os_error().is_some_and(is_windows_cloud_error)
-}
-
-/// Whether `error` carries a Windows cloud-filter busy/lock code.
-pub(crate) fn is_cloud_busy_io_error(error: &io::Error) -> bool {
-    cfg!(windows)
-        && error
-            .raw_os_error()
-            .is_some_and(is_windows_cloud_busy_error)
-}
-
-/// Whether `error` carries a Windows cloud-filter permission/read-only code.
-pub(crate) fn is_cloud_permission_io_error(error: &io::Error) -> bool {
-    cfg!(windows)
-        && error
-            .raw_os_error()
-            .is_some_and(is_windows_cloud_permission_error)
+pub(crate) fn cloud_io_code(error: &io::Error) -> Option<&'static str> {
+    if cfg!(windows) {
+        windows_cloud_code(error.raw_os_error()?)
+    } else {
+        None
+    }
 }
 
 /// Whether `message` from an external process carries a platform cloud-provider
@@ -140,7 +124,8 @@ pub(crate) fn is_online_only(path: &Path) -> bool {
 /// an online-only cloud file that could not be downloaded. Definite storage,
 /// read-only, permission, busy, and non-recall errors are never rewritten.
 pub(crate) fn is_online_only_failure(path: &Path, error: &io::Error) -> bool {
-    is_cloud_io_error(error) || (transport_failure(error.kind()) && is_online_only(path))
+    cloud_io_code(error) == Some("online-only")
+        || (transport_failure(error.kind()) && is_online_only(path))
 }
 
 /// Child processes retain the OS error number in their diagnostic.
@@ -238,8 +223,9 @@ mod tests {
 
     #[test]
     fn windows_online_only_attributes_match_placeholders_not_hydrated_unpinned() {
-        const FILE_ATTRIBUTE_UNPINNED: u32 = 0x0010_0000;
-        const FILE_ATTRIBUTE_ARCHIVE: u32 = 0x0000_0020;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_UNPINNED,
+        };
         assert!(is_windows_online_only(FILE_ATTRIBUTE_OFFLINE));
         assert!(is_windows_online_only(FILE_ATTRIBUTE_RECALL_ON_OPEN));
         assert!(is_windows_online_only(FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS));
@@ -253,25 +239,37 @@ mod tests {
     }
 
     #[test]
+    fn provider_stopped_is_recall() {
+        assert!(is_windows_cloud_error(362));
+        assert!(is_windows_cloud_error_message(
+            "Provider not running (os error 362)"
+        ));
+    }
+
+    #[test]
+    fn corrupt_cloud_metadata_is_not_recall() {
+        assert!(!is_windows_cloud_error(363));
+        assert!(!is_windows_cloud_error_message(
+            "Corrupt metadata (os error 363)"
+        ));
+    }
+
+    #[test]
     fn windows_cloud_errors_and_messages_are_distinguished_from_local_errors() {
         assert!(is_windows_cloud_error(4350)); // ERROR_FILE_OFFLINE
-        assert!(is_windows_cloud_error(363)); // ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING
         assert!(is_windows_cloud_error(386)); // ERROR_CLOUD_FILE_AUTHENTICATION_FAILED
         assert!(is_windows_cloud_error(388)); // ERROR_CLOUD_FILE_NETWORK_UNAVAILABLE
         assert!(is_windows_cloud_error(404)); // ERROR_CLOUD_FILE_PROVIDER_TERMINATED
         assert!(is_windows_cloud_error(426)); // ERROR_CLOUD_FILE_REQUEST_TIMEOUT
         assert!(is_windows_cloud_error(475)); // ERROR_CLOUD_FILE_US_MESSAGE_TIMEOUT
-        assert!(is_windows_cloud_busy_error(391)); // ERROR_CLOUD_FILE_IN_USE
-        assert!(is_windows_cloud_busy_error(397)); // ERROR_CLOUD_FILE_PROPERTY_LOCK_CONFLICT
-        assert!(is_windows_cloud_permission_error(381)); // ERROR_CLOUD_FILE_READ_ONLY_VOLUME
-        assert!(is_windows_cloud_permission_error(395)); // ERROR_CLOUD_FILE_ACCESS_DENIED
+        assert_eq!(windows_cloud_code(391), Some("file-busy")); // ERROR_CLOUD_FILE_IN_USE
+        assert_eq!(windows_cloud_code(397), Some("file-busy")); // ERROR_CLOUD_FILE_PROPERTY_LOCK_CONFLICT
+        assert_eq!(windows_cloud_code(381), Some("permission-denied")); // ERROR_CLOUD_FILE_READ_ONLY_VOLUME
+        assert_eq!(windows_cloud_code(395), Some("permission-denied")); // ERROR_CLOUD_FILE_ACCESS_DENIED
         assert!(!is_windows_cloud_error(2)); // ERROR_FILE_NOT_FOUND
         assert!(!is_windows_cloud_error(5)); // ERROR_ACCESS_DENIED
         assert!(!is_windows_cloud_error(32)); // ERROR_SHARING_VIOLATION
 
-        assert!(is_windows_cloud_error_message(
-            "failed to read PDF: The cloud file provider is not running. (os error 363)"
-        ));
         assert!(is_windows_cloud_error_message(
             "The file is currently not available for use on this computer. (os error 4350)"
         ));

@@ -755,6 +755,7 @@ mod tests {
                 NoticeText::Key("errors.annotation.notePageUnavailable"),
                 NoticeText::Key("errors.annotation.previewFailed"),
                 NoticeText::Key("errors.file.onlineOnly"),
+                NoticeText::Key("errors.file.partDownloadFailed"),
                 NoticeText::Key("errors.disk.appFull"),
                 NoticeText::Key("errors.disk.full"),
                 NoticeText::Key("errors.disk.temporaryFull"),

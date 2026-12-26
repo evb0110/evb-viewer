@@ -424,6 +424,9 @@ impl Viewer {
             _ if error.user_reason == Some(crate::engine::UserReason::ChangeUncertain) => self
                 .editor
                 .feedback_error("errors.pageOps.uncertain", error),
+            "online-only-part" => self
+                .editor
+                .feedback_unchanged("errors.file.partDownloadFailed", Some(detail)),
             _ if error.code == "online-only"
                 || crate::application::online::is_cloud_error_message(&error.message) =>
             {
@@ -1535,6 +1538,22 @@ mod tests {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("page-op-online-only", cx);
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
+                viewer.page_op_failed(
+                    "insert",
+                    &Error::new("online-only-part", "component read timed out"),
+                    cx,
+                );
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.file.partDownloadFailed")
+                );
+                assert!(
+                    viewer
+                        .editor
+                        .feedback_detail()
+                        .unwrap()
+                        .contains("component read timed out")
+                );
                 viewer.page_op_failed("insert", &Error::new("online-only", "remote.pdf"), cx);
                 assert_eq!(
                     viewer.editor.feedback_state().map(|n| n.key()),

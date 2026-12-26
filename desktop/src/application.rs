@@ -1343,7 +1343,9 @@ mod tests {
         #[cfg(all(unix, not(target_os = "macos")))]
         let recall = std::io::Error::from_raw_os_error(110);
         #[cfg(windows)]
-        let recall = std::io::Error::from_raw_os_error(363);
+        let recall = std::io::Error::from_raw_os_error(
+            windows_sys::Win32::Foundation::ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING as i32,
+        );
         let online_err =
             classify_open_error(&path, Error::new("io", format!("read failed: {recall}")));
         assert_eq!(online_err.code, "online-only");

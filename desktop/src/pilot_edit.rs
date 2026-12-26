@@ -4187,14 +4187,8 @@ fn bindings(report: &Value, written: &[Entity]) -> Result<Vec<Binding>, Error> {
 pub(crate) fn write_error_code(error: &std::io::Error) -> &'static str {
     use crate::application::online;
     use std::io::ErrorKind::*;
-    if online::is_cloud_io_error(error) {
-        return "online-only";
-    }
-    if online::is_cloud_busy_io_error(error) {
-        return "file-busy";
-    }
-    if online::is_cloud_permission_io_error(error) {
-        return "permission-denied";
+    if let Some(code) = online::cloud_io_code(error) {
+        return code;
     }
     match error.kind() {
         _ if cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)) => "file-busy",

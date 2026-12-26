@@ -155,15 +155,21 @@ fn classify_engine_disk_full(error: Error) -> Error {
 
 pub(super) fn classify_input_error(error: Error, inputs: &[PathBuf]) -> Error {
     let error = classify_engine_disk_full(error);
-    if let Some(input) = inputs.iter().find(|input| {
+    if inputs.iter().any(|input| {
         crate::application::online::is_online_only_engine_error(input, &error.code, &error.message)
     }) {
-        let name = input
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        return Error::new("online-only", name);
+        // A provider error identifies no path. An indirect conversion reads
+        // the index and all its parts, so the first path is not evidence.
+        let [input] = inputs else {
+            return Error {
+                code: "online-only-part".into(),
+                ..error
+            };
+        };
+        return Error::new(
+            "online-only",
+            input.file_name().unwrap_or_default().to_string_lossy(),
+        );
     }
     error
 }
@@ -489,7 +495,9 @@ mod tests {
         #[cfg(all(unix, not(target_os = "macos")))]
         let recall = std::io::Error::from_raw_os_error(110);
         #[cfg(windows)]
-        let recall = std::io::Error::from_raw_os_error(363);
+        let recall = std::io::Error::from_raw_os_error(
+            windows_sys::Win32::Foundation::ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING as i32,
+        );
         let cloud_err = named(
             Error::new("io", format!("could not read: {recall}")),
             &cloud_inputs,
@@ -512,6 +520,24 @@ mod tests {
             1,
         );
         assert_eq!(scratch_err.code, "native-failure");
+    }
+
+    #[test]
+    fn indirect_recall_without_identification_keeps_the_diagnostic_and_names_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = dir.path().join("local-index.djvu");
+        let part = dir.path().join("page.djvu");
+        let _online = crate::application::online::FakeOnline::mark(&part);
+        #[cfg(unix)]
+        let cause = std::io::Error::from_raw_os_error(libc::ETIMEDOUT);
+        #[cfg(windows)]
+        let cause = std::io::Error::from_raw_os_error(
+            windows_sys::Win32::Foundation::ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING as i32,
+        );
+        let diagnostic = format!("reading indirect document: {cause}");
+        let mapped = classify_input_error(Error::new("io", &diagnostic), &[index, part]);
+        assert_eq!(mapped.message, diagnostic);
+        assert_eq!(mapped.code, "online-only-part");
     }
 
     #[test]

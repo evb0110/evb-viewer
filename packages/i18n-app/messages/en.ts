@@ -2557,6 +2557,7 @@ export default {
             }),
             openNotFound: '“{name}” could not be opened. It may have been moved or deleted.',
             onlineOnly: 'This file is stored only online and could not be downloaded. Check your connection and try again.',
+            partDownloadFailed: 'Part of this document could not be downloaded. Check your connection and try again.',
             passwordPromptTitle: 'Password required',
             passwordPromptDescription: 'Enter the password for "{name}" to open this PDF.',
             passwordPromptLabel: 'Password',

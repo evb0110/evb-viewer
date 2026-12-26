@@ -202,7 +202,12 @@ fn preserve_page_error(op: &PageOp, error: Error) -> Error {
     };
     if matches!(
         error.code.as_str(),
-        "cancelled" | "online-only" | "disk-full" | "temporary-disk-full" | "app-disk-full"
+        "cancelled"
+            | "online-only"
+            | "online-only-part"
+            | "disk-full"
+            | "temporary-disk-full"
+            | "app-disk-full"
     ) || error.user_reason.is_some()
     {
         return error;
@@ -982,6 +987,8 @@ mod tests {
             preserve_page_error(&op, Error::new("online-only", "remote.pdf")).code,
             "online-only"
         );
+        let part = Error::new("online-only-part", "component read timed out");
+        assert_eq!(preserve_page_error(&op, part.clone()), part);
         // A single PDF passes through one_pdf unchanged. Only the insert job reads it.
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("cold.pdf");
@@ -993,7 +1000,9 @@ mod tests {
         #[cfg(unix)]
         let timeout = std::io::Error::from_raw_os_error(libc::ETIMEDOUT);
         #[cfg(windows)]
-        let timeout = std::io::Error::from_raw_os_error(363);
+        let timeout = std::io::Error::from_raw_os_error(
+            windows_sys::Win32::Foundation::ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING as i32,
+        );
         assert_eq!(
             preserve_page_error(&direct, timeout.into()).code,
             "online-only"

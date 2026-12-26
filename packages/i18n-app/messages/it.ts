@@ -2591,6 +2591,7 @@ export default {
             }),
             openNotFound: 'Impossibile aprire «{name}». Il file potrebbe essere stato spostato o eliminato.',
             onlineOnly: 'Questo file è archiviato solo online e non è stato possibile scaricarlo. Controlla la connessione e riprova.',
+            partDownloadFailed: 'Non è stato possibile scaricare una parte di questo documento. Controlla la connessione e riprova.',
             passwordPromptTitle: 'Password richiesta',
             passwordPromptDescription: 'Inserisci la password di «{name}» per aprire questo PDF.',
             passwordPromptLabel: 'Password',
