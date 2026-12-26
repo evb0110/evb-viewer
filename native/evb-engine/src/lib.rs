@@ -68,6 +68,10 @@ impl Context<'_> {
 }
 
 impl Host for Context<'_> {
+    fn cancel_flag(&self) -> Option<std::sync::Arc<AtomicBool>> {
+        Some(self.control.cancelled.clone())
+    }
+
     fn input_len(&self, index: usize) -> io::Result<u64> {
         self.files.input_len(index)
     }
