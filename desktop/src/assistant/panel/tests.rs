@@ -1746,14 +1746,12 @@ fn start_screen_presets_wrap_at_320_in_german_and_expose_do_both_accessible_name
         .debug_bounds("assistant-presets")
         .expect("preset row bounds");
     let b0 = visual
-        .debug_bounds("assistant-preset-add-bookmarks")
+        .debug_bounds("add-bookmarks")
         .expect("add-bookmarks bounds");
     let b1 = visual
-        .debug_bounds("assistant-preset-number-pages")
+        .debug_bounds("number-pages")
         .expect("number-pages bounds");
-    let b2 = visual
-        .debug_bounds("assistant-preset-do-both")
-        .expect("do-both bounds");
+    let b2 = visual.debug_bounds("do-both").expect("do-both bounds");
 
     for (name, b) in [("add-bookmarks", b0), ("number-pages", b1), ("do-both", b2)] {
         assert!(
