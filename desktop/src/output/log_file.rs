@@ -1,5 +1,6 @@
 //! The saved log, published through the shared output destination.
 use super::{
+    Written,
     annotations::Form,
     publication::{Destination, Failure},
 };
@@ -53,15 +54,16 @@ impl LogFile {
         language: &str,
         graphics: &str,
         strings: &Strings,
-    ) -> Result<PathBuf, String> {
+    ) -> Result<Written<PathBuf>, String> {
         let report = |failure: Failure| failure.report(strings).diagnostic_text();
         let text =
             app_log::take_snapshot(language, graphics).map_err(|error| report(error.into()))?;
-        self.destination
+        Ok(self
+            .destination
             .write(&self.records, &|| Ok(()), |file| {
                 file.write_all(text.as_bytes())
             })
-            .map_err(report)?;
-        Ok(self.path)
+            .map_err(report)?
+            .map(|()| self.path))
     }
 }

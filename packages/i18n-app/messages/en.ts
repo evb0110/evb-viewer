@@ -2661,6 +2661,11 @@ export default {
             fileBusy: 'A file in that folder is in use by another program. Close that program and export again.',
             diskFull: 'The disk is full. Free up space or export to another disk.',
             writeFailed: 'The files could not be written. Check the folder and the free disk space, then export again.',
+            lostRights: 'The access rights of the replaced file could not be kept.',
+            lostRightsCount: plural({
+                one: 'The access rights of {count} replaced file could not be kept.',
+                other: 'The access rights of {count} replaced files could not be kept.',
+            }),
             originalKept: '{file} changed during the export, so it was kept. Its earlier version is next to it as {kept}.',
             restoredOnNextStart:
                 'Some files the export replaced could not be put back yet. EVB Viewer puts them back the next time it starts.',

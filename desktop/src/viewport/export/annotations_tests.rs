@@ -442,3 +442,55 @@ fn the_assistant_and_the_copy_of_a_mark_get_the_marked_words(cx: &mut gpui::Test
     });
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[gpui::test]
+fn replacing_existing_annotations_file_with_lost_rights_warns_once(cx: &mut gpui::TestAppContext) {
+    use crate::store::drill::{Forced, testing};
+    use crate::ui::{ToastLifetime, ToastTone};
+    let (dir, view, cx) = editable_tab("save-annotations-lost-rights", cx);
+    cx.executor().allow_parking();
+    let dir = dir.canonicalize().unwrap();
+    let path = dir.join("notes.txt");
+    std::fs::write(&path, "older notes").unwrap();
+    cx.update(|window, cx| {
+        cx.global_mut::<crate::workspace::session::Session>().store =
+            Some(crate::store::Store::open(&dir.join("store")).unwrap());
+        view.update(cx, |viewer, cx| {
+            show_two_highlights(viewer, window, cx);
+            viewer.editor.feedback_key("errors.save.savedOtherKept");
+            viewer.take_out_annotations(TakeOut::Text, cx);
+        });
+    });
+    testing::on("access-list-read", || Err(std::io::Error::other(Forced)));
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    cx.run_until_parked();
+    testing::clear();
+    cx.update(|_, cx| {
+        let viewer = view.read(cx);
+        let strings = &cx.global::<Settings>().active.strings;
+        let expected = strings.text("errors.export.lostRights");
+        assert_eq!(
+            viewer.editor.feedback_state().map(|n| n.key()),
+            Some("errors.save.savedOtherKept")
+        );
+        let toast = viewer.export_toast("t", &view, cx).unwrap();
+        assert_eq!(toast.tone, ToastTone::Warning);
+        assert_eq!(toast.lifetime, ToastLifetime::Persistent);
+        assert!(toast.show_status_icon);
+        assert_eq!(toast.title.as_ref(), strings.text("annotations.saved"));
+        let desc = toast.description.as_deref().unwrap();
+        assert!(desc.contains("notes.txt"), "{desc}");
+        assert!(desc.contains(expected), "{desc}");
+        assert!(
+            !desc.contains(strings.text("errors.save.savedLostRights")),
+            "{desc}"
+        );
+        assert!(
+            toast
+                .actions
+                .iter()
+                .any(|a| a.id.as_ref() == "export-reveal-in-folder")
+        );
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}

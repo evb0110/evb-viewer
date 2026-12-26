@@ -2722,6 +2722,11 @@ export default {
             fileBusy: 'Un fichier de ce dossier est utilisé par un autre programme. Fermez ce programme et relancez l’export.',
             diskFull: 'Le disque est plein. Libérez de l’espace ou exportez vers un autre disque.',
             writeFailed: 'Les fichiers n’ont pas pu être écrits. Vérifiez le dossier et l’espace libre, puis relancez l’export.',
+            lostRights: 'Les droits d’accès du fichier remplacé n’ont pas pu être conservés.',
+            lostRightsCount: plural({
+                one: 'Les droits d’accès de {count} fichier remplacé n’ont pas pu être conservés.',
+                other: 'Les droits d’accès de {count} fichiers remplacés n’ont pas pu être conservés.',
+            }),
             originalKept:
                 '{file} a été modifié pendant l’export, il a donc été conservé. Sa version précédente se trouve à côté sous le nom {kept}.',
             restoredOnNextStart:

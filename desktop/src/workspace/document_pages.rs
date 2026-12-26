@@ -10,7 +10,7 @@ use crate::{
     history::pages::PageMap,
     jobs::Stop,
     layout::PageBox,
-    output::pdf_copy::PdfCopy,
+    output::{Written, pdf_copy::PdfCopy},
     pilot_edit::{Commit, Committed, PageOp, Paged, PagesDone, StepDone, StepTicket},
     scan::review::Carried,
     workspace::close::{Job, JobKind},
@@ -368,7 +368,7 @@ impl SharedDocument {
         copy: PdfCopy,
         source: crate::output::Source,
         cx: &mut Context<Self>,
-    ) -> Result<Task<Result<PathBuf, Error>>, Error> {
+    ) -> Result<Task<Result<Written<PathBuf>, Error>>, Error> {
         self.current(generation)?;
         if let Some(key) = self.pages_blocked() {
             return Err(Error::new("busy", key));

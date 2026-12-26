@@ -2740,6 +2740,11 @@ export default {
             diskFull: 'Der Datenträger ist voll. Geben Sie Speicherplatz frei oder exportieren Sie auf einen anderen Datenträger.',
             writeFailed:
                 'Die Dateien konnten nicht geschrieben werden. Prüfen Sie den Ordner und den freien Speicherplatz und exportieren Sie erneut.',
+            lostRights: 'Die Zugriffsrechte der ersetzten Datei konnten nicht beibehalten werden.',
+            lostRightsCount: plural({
+                one: 'Die Zugriffsrechte von {count} ersetzter Datei konnten nicht beibehalten werden.',
+                other: 'Die Zugriffsrechte von {count} ersetzten Dateien konnten nicht beibehalten werden.',
+            }),
             originalKept:
                 '{file} wurde während des Exports geändert und deshalb beibehalten. Die frühere Version liegt daneben als {kept}.',
             restoredOnNextStart:

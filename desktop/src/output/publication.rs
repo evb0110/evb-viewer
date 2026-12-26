@@ -3,6 +3,7 @@
 //! order. After the commit record, only cleanup remains. Never claim a later writer's bytes: a file is
 //! removed only when it holds the recorded content. Size and time can survive a change, and a move can give
 //! a file another id on FAT and some shares.
+use super::Written;
 use crate::{
     jobs::scratch::{self, OwnedScratch},
     store::{drill, fsio, guard, lease, publication, replace, witness},
@@ -72,7 +73,7 @@ impl Kept {
 #[derive(Debug)]
 pub(super) enum Failure {
     Failed(io::Error),
-    Kept(io::Error, Vec<Kept>),
+    Kept(io::Error, Vec<Kept>, usize),
     Recovery(io::Error, Vec<PathBuf>),
 }
 
@@ -166,7 +167,7 @@ impl Destination {
         output: &Path,
         parts: &[Part],
         check: &dyn Fn() -> io::Result<()>,
-    ) -> Result<Vec<PathBuf>, Failure> {
+    ) -> Result<Written<Vec<PathBuf>>, Failure> {
         let mut input = File::open(output)?;
         let mut reserved = BTreeSet::new();
         let targets = parts
@@ -189,7 +190,7 @@ impl Destination {
         store: &Path,
         check: &dyn Fn() -> io::Result<()>,
         mut write: impl FnMut(&mut File) -> io::Result<()>,
-    ) -> Result<(), Failure> {
+    ) -> Result<Written<()>, Failure> {
         publication::assert_writable(&self.path)?;
         Self::install(
             store,
@@ -197,8 +198,8 @@ impl Destination {
             CancelUntil::Replacement,
             check,
             |entry, _| entry.write(&mut write),
-        )?;
-        Ok(())
+        )
+        .map(|written| written.map(|_| ()))
     }
 
     fn install(
@@ -207,7 +208,7 @@ impl Destination {
         cancel_until: CancelUntil,
         check: &dyn Fn() -> io::Result<()>,
         mut stage: impl FnMut(&mut Entry, usize) -> io::Result<()>,
-    ) -> Result<Vec<PathBuf>, Failure> {
+    ) -> Result<Written<Vec<PathBuf>>, Failure> {
         let _locks = targets_in_order(&targets);
         let journal = OwnedScratch::create(&store.join("export-recovery"))?;
         let mut files = Vec::with_capacity(targets.len());
@@ -222,7 +223,7 @@ impl Destination {
                 stage(entry, i)?;
             }
             record(journal.path(), &files)?;
-            promote(&files, journal.path(), cancel_until, check)
+            promote(&mut files, journal.path(), cancel_until, check)
         })();
         let result = finish(&files, journal.path(), result);
         if matches!(result, Err(Failure::Recovery(..))) {
@@ -260,6 +261,9 @@ struct Entry {
     exported: Option<String>,
     /// The content of the file the export may replace. `None` where it could not be read as approved.
     approved: Option<String>,
+    /// Only known after replacement. The on-disk recovery plan stays unchanged.
+    #[serde(skip)]
+    lost_rights: bool,
 }
 
 /// Whether the file at `path` is the one that had the fact `fact` before it was moved. A move, or connecting
@@ -362,6 +366,7 @@ impl Entry {
             inode: stat.ino,
             staged: None,
             exported: None,
+            lost_rights: false,
         })
     }
 
@@ -441,7 +446,7 @@ impl Entry {
         Ok(())
     }
 
-    fn install(&self) -> io::Result<()> {
+    fn install(&self) -> io::Result<bool> {
         let current = || {
             fsio::assert_no_symlink(&self.target)?;
             fsio::assert_no_symlink(&self.temp)?;
@@ -453,7 +458,7 @@ impl Entry {
             }
             Ok(())
         };
-        if self.before.is_some() {
+        let lost_rights = if self.before.is_some() {
             replace::atomic_replace(
                 &self.temp,
                 &self.target,
@@ -462,12 +467,14 @@ impl Entry {
                     current()?;
                     publication::assert_writable(&self.target)
                 },
-            )?;
+            )?
+            .lost_rights
         } else {
             current()?;
             fsio::move_to_missing(&self.temp, &self.target, false)?;
             fsio::sync_parent(&self.target);
-        }
+            false
+        };
         // A volume that lost the replaced file left no backup. The export is all there is.
         if !is_moved(
             &self.target,
@@ -482,7 +489,7 @@ impl Entry {
         {
             return Err(replace::changed());
         }
-        Ok(())
+        Ok(lost_rights)
     }
 
     /// The replaced file, while it is only under a hidden name.
@@ -593,7 +600,7 @@ fn restore(path: &Path, target: &Path, exported: bool, kept: &mut Vec<Kept>) -> 
 }
 
 fn promote(
-    files: &[Entry],
+    files: &mut [Entry],
     folder: &Path,
     cancel_until: CancelUntil,
     check: &dyn Fn() -> io::Result<()>,
@@ -601,7 +608,7 @@ fn promote(
     for entry in files {
         drill::point("export-promote")?;
         check()?;
-        entry.install()?;
+        entry.lost_rights = entry.install()?;
         drill::point("export-installed")?;
     }
     // A streamed document is committed to its single replacement once it starts.
@@ -659,12 +666,17 @@ fn close(journal: OwnedScratch) {
     }
 }
 
-fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<PathBuf>, Failure> {
+fn finish(
+    files: &[Entry],
+    folder: &Path,
+    result: io::Result<()>,
+) -> Result<Written<Vec<PathBuf>>, Failure> {
     let committed = folder.join(COMMIT).is_file();
     let mut kept = Vec::new();
     let mut pending = Vec::new();
     // Another program has put its own file where an export was.
     let mut is_replaced = false;
+    let mut lost_rights = 0usize;
     let proven = proven_volume(files).ok().flatten();
     let replaces = files
         .iter()
@@ -682,7 +694,12 @@ fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<
             let looks = Looks::at(&group);
             for file in group {
                 match file.settle(&looks, committed, &mut kept) {
-                    Ok(installed) => is_replaced |= committed && !installed,
+                    Ok(installed) => {
+                        is_replaced |= committed && !installed;
+                        if committed && installed && file.lost_rights {
+                            lost_rights += 1;
+                        }
+                    }
                     Err(_) => pending.push(file.target.clone()),
                 }
             }
@@ -707,6 +724,7 @@ fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<
         return Err(Failure::Kept(
             result.err().unwrap_or_else(replace::changed),
             kept,
+            lost_rights,
         ));
     }
     if is_replaced {
@@ -715,7 +733,10 @@ fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<
     if !committed {
         result?;
     }
-    Ok(files.iter().map(|entry| entry.target.clone()).collect())
+    Ok(Written {
+        value: files.iter().map(|entry| entry.target.clone()).collect(),
+        lost_rights,
+    })
 }
 
 /// What start-up did with the records of interrupted writes. The record of a kept original is gone,

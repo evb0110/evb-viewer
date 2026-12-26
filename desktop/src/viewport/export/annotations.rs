@@ -146,6 +146,8 @@ struct Done {
     partial: bool,
     /// Whether the marks are unread because the file is no longer the open one.
     file_changed: bool,
+    /// Replaced files whose own access rights could not be kept.
+    lost_rights: usize,
 }
 
 fn file_name(document: &Path, form: Form, strings: &Strings) -> String {
@@ -202,6 +204,7 @@ impl Viewer {
                 unread: 0,
                 partial: partial(&words.found),
                 file_changed: false,
+                lost_rights: 0,
             };
             self.annotations_taken_out(Ok(Some(done)), None, cx);
             return;
@@ -268,17 +271,20 @@ impl Viewer {
                     return Ok(None);
                 }
                 let text = compose(&mut list, &words.found, &strings);
-                if let Some(target) = target
-                    && !target.save(&text, &stop, &strings)?
-                {
-                    return Ok(None);
-                }
+                let lost_rights = match target {
+                    Some(target) => match target.save(&text, &stop, &strings)? {
+                        Some(written) => written.lost_rights,
+                        None => return Ok(None),
+                    },
+                    None => 0,
+                };
                 Ok::<_, output::OutputNotice>(Some(Done {
                     text,
                     count: list.len(),
                     partial: partial(&words.found),
                     file_changed: words.file_changed,
                     unread: words.found.values().filter(|words| words.is_none()).count(),
+                    lost_rights,
                 }))
             });
             let progress = report_progress(viewer.clone(), cx.clone(), rx);
@@ -288,6 +294,8 @@ impl Viewer {
                 cx.notify();
                 if viewer.shared().is_some_and(|doc| doc.read(cx).key == owner) {
                     viewer.annotations_taken_out(result, saved, cx);
+                } else if let Ok(Some(done)) = &result {
+                    report_detached_lost_rights(done.lost_rights, cx);
                 }
             });
         }));
@@ -307,6 +315,7 @@ impl Viewer {
             description: None,
             detail: None,
             warn: false,
+            persistent: false,
             retry: None,
             reveal: None,
         };
@@ -336,6 +345,7 @@ impl Viewer {
                 if saved.is_some() {
                     outcome.line = strings.text("annotations.saved").to_owned();
                     outcome.reveal = saved;
+                    outcome = outcome.with_lost_rights(done.lost_rights, &strings);
                     "saved"
                 } else {
                     outcome.line = strings.count("annotations.copied", done.count);

@@ -95,6 +95,11 @@ fn copy(destination: &Path, temp: &Path) -> io::Result<bool> {
         use std::os::unix::fs::PermissionsExt;
         file.set_permissions(std::fs::Permissions::from_mode(mode))
     })?;
+    // Exercise the same unreadable-list result in output drills on hosts without Windows ACLs.
+    #[cfg(test)]
+    if let Err(error) = crate::store::drill::point("access-list-read") {
+        return Ok(copy_list(Err(error), || unreachable!(), |_| unreachable!()));
+    }
     Ok(false)
 }
 
@@ -282,42 +287,64 @@ mod list {
 
 /// Copies the access list exactly as it is: also entries the file inherited from a folder it was moved out of.
 /// A volume that refuses the list does not fail the Save. Answers whether the file lost rights of its own that
-/// way, or may have, and has those of its folder.
+/// way, or may have.
 #[cfg(windows)]
 fn copy(destination: &Path, temp: &Path) -> io::Result<bool> {
-    if !destination.exists() {
-        return Ok(false);
-    }
-    // Until the list is read, it may hold rights of the file's own.
-    let mut own = true;
-    let kept = (|| {
-        let read =
-            crate::store::drill::point("access-list-read").and_then(|()| list::read(destination));
-        let wanted = read.inspect_err(|error| own = !has_no_lists(error))?;
-        own = has_own_rights(&wanted);
-        let given = list::read(temp)?;
+    Ok(copy_list(
+        crate::store::drill::point("access-list-read").and_then(|()| list::read(destination)),
+        || list::read(temp),
+        |wanted| {
+            crate::store::drill::point("access-list")?;
+            list::set(temp, wanted)?;
+            crate::store::drill::point("access-list-verify")?;
+            list::read(temp)
+        },
+    ))
+}
+
+#[cfg(any(windows, test))]
+fn copy_list(
+    destination: io::Result<Vec<u64>>,
+    read_temp: impl FnOnce() -> io::Result<Vec<u64>>,
+    set_and_read: impl FnOnce(Vec<u64>) -> io::Result<Vec<u64>>,
+) -> bool {
+    // Ask for the list directly. An existence check can mistake access denied for a missing file.
+    let wanted = match destination {
+        Ok(list) => list,
+        Err(error) if crate::store::fsio::is_missing(&error) || has_no_lists(&error) => {
+            return false;
+        }
+        Err(error) => {
+            log::warn!("Cannot read the access list of a saved file: {error}");
+            return true;
+        }
+    };
+    let kept = read_temp().and_then(|given| {
         if given == wanted {
             return Ok(());
         }
-        crate::store::drill::point("access-list")?;
-        list::set(temp, wanted)?;
-        // Some servers accept a list and ignore it.
-        if list::read(temp).is_ok_and(|found| found == given) {
-            return Err(io::Error::other("the volume ignored the access list"));
+        // A server can accept the request yet keep only some entries, or drop protection.
+        if set_and_read(wanted.clone())? != wanted {
+            return Err(io::Error::other("the volume did not keep the access list"));
         }
         Ok(())
-    })();
-    if let Err(error) = &kept {
-        log::warn!("Cannot keep the access list of a saved file: {error}");
+    });
+    match kept {
+        Ok(()) => false,
+        Err(error) if has_no_lists(&error) => false,
+        Err(error) => {
+            log::warn!("Cannot keep the access list of a saved file: {error}");
+            has_own_rights(&wanted)
+        }
     }
-    Ok(kept.is_err() && own)
 }
 
 /// Whether a volume answers a question for an access list with this because it has none: no rights are lost
-/// there. The codes are `ERROR_INVALID_FUNCTION`, `ERROR_NOT_SUPPORTED` and `ERROR_CALL_NOT_IMPLEMENTED`.
-#[cfg(windows)]
+/// there. The codes are `ERROR_INVALID_FUNCTION`, `ERROR_NOT_SUPPORTED`, `ERROR_CALL_NOT_IMPLEMENTED` and
+/// `ERROR_NO_SECURITY_ON_OBJECT`.
+#[cfg(any(windows, test))]
 fn has_no_lists(error: &io::Error) -> bool {
-    matches!(error.raw_os_error(), Some(1 | 50 | 120))
+    matches!(error.raw_os_error(), Some(1 | 50 | 120 | 1350))
 }
 
 /// Whether a self-relative security descriptor holds rights that do not come from a folder: entries set on the

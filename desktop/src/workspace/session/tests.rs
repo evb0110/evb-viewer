@@ -1329,6 +1329,67 @@ fn a_file_that_appears_or_changes_after_the_choice_is_not_replaced_by_the_log(
     let _ = std::fs::remove_dir_all(root);
 }
 
+#[gpui::test]
+fn save_log_replacing_file_with_lost_rights_warns_without_doubling_saved(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::store::drill::{Forced, testing};
+    use crate::ui::{ToastLifetime, ToastTone};
+    let root = crate::store::testing::scratch("save-log-lost-rights")
+        .canonicalize()
+        .unwrap();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().store = Some(Store::open(&root.join("store")).unwrap());
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+
+    let existing = root.join("existing.txt");
+    let fresh = root.join("fresh.txt");
+    std::fs::write(&existing, "older log").unwrap();
+    testing::on("access-list-read", || Err(std::io::Error::other(Forced)));
+
+    // Replacing an existing log file warns once with export wording (never repeating "Saved.").
+    cx.update(save_log);
+    cx.run_until_parked();
+    cx.simulate_new_path_selection(|_| Some(existing.clone()));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let strings = &cx
+            .global::<crate::shell::settings::Settings>()
+            .active
+            .strings;
+        let host = front(cx).unwrap().read(cx).unwrap().toasts();
+        let host = host.read(cx);
+        let item = host.item_for_test("log-saved").expect("log toast");
+        assert_eq!(item.tone, ToastTone::Warning);
+        assert_eq!(item.lifetime, ToastLifetime::Persistent);
+        assert_eq!(item.title.as_ref(), strings.text("status.saved"));
+        let desc = item.description.as_deref().unwrap();
+        assert_eq!(desc, strings.text("errors.export.lostRights"));
+        assert!(!desc.starts_with(item.title.as_ref()), "{desc}");
+        assert!(item.actions.iter().any(|a| a.id.as_ref() == "log-reveal"));
+    });
+
+    // A brand-new log file stays a normal saved-file success toast.
+    cx.update(save_log);
+    cx.run_until_parked();
+    cx.simulate_new_path_selection(|_| Some(fresh.clone()));
+    cx.run_until_parked();
+    testing::clear();
+    cx.update(|cx| {
+        let host = front(cx).unwrap().read(cx).unwrap().toasts();
+        let host = host.read(cx);
+        let item = host.item_for_test("log-saved").expect("log toast");
+        assert_eq!(item.tone, ToastTone::Success);
+        assert_eq!(item.lifetime, ToastLifetime::SavedFile);
+        assert!(item.description.is_none());
+    });
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// Plays the checkpoint writer on the test thread: the test scheduler admits no other thread.
 fn write_queued(writes: &mpsc::Receiver<Job>, checkpoints: &Checkpoints) {
     for job in writes.try_iter() {

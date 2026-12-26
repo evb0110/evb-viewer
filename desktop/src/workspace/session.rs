@@ -991,7 +991,6 @@ pub(crate) fn save_log(cx: &mut App) {
         app_log,
         output::log_file::LogFile,
         shell::{catalog, settings::Settings},
-        ui,
     };
     if !cx.has_global::<Session>() {
         return;
@@ -1020,7 +1019,7 @@ pub(crate) fn save_log(cx: &mut App) {
         };
         let words = strings.clone();
         cx.spawn(async move |cx| {
-            let result: Result<Option<PathBuf>, String> = async {
+            let result: Result<Option<crate::output::Written<PathBuf>>, String> = async {
                 let Some(path) = choice
                     .await
                     .map_err(|e| e.to_string())?
@@ -1038,20 +1037,12 @@ pub(crate) fn save_log(cx: &mut App) {
             }
             .await;
             cx.update(|cx| match result {
-                Ok(Some(path)) => {
+                Ok(Some(saved)) => {
                     let Some(host) = front(cx).and_then(|h| h.read(cx).ok().map(|w| w.toasts()))
                     else {
                         return;
                     };
-                    let title = strings.text("status.saved").to_owned();
-                    let label = strings.text("status.showInFolder").to_owned();
-                    let action = ui::ToastAction::new("log-reveal", label, move |_, cx| {
-                        let _ = crate::shell::reveal::reveal_in_folder(&path, cx);
-                    })
-                    .icon("ph:folder-open");
-                    let item = ui::ToastItem::new("log-saved", ui::ToastTone::Success, title)
-                        .lifetime(ui::ToastLifetime::SavedFile)
-                        .action(action);
+                    let item = log_saved_toast(saved, &strings);
                     host.update(cx, |host, cx| host.push(item, cx));
                 }
                 Ok(None) => {}
@@ -1063,6 +1054,32 @@ pub(crate) fn save_log(cx: &mut App) {
         })
         .detach();
     });
+}
+
+fn log_saved_toast(
+    saved: crate::output::Written<PathBuf>,
+    strings: &crate::shell::catalog::Strings,
+) -> ui::ToastItem {
+    let title = strings.text("status.saved").to_owned();
+    let label = strings.text("status.showInFolder").to_owned();
+    let path = saved.value;
+    let action = ui::ToastAction::new("log-reveal", label, move |_, cx| {
+        let _ = crate::shell::reveal::reveal_in_folder(&path, cx);
+    })
+    .icon("ph:folder-open");
+    if saved.lost_rights > 0 {
+        ui::ToastItem::new("log-saved", ui::ToastTone::Warning, title)
+            .description(crate::output::lost_rights_notice(
+                saved.lost_rights,
+                strings,
+            ))
+            .lifetime(ui::ToastLifetime::Persistent)
+            .action(action)
+    } else {
+        ui::ToastItem::new("log-saved", ui::ToastTone::Success, title)
+            .lifetime(ui::ToastLifetime::SavedFile)
+            .action(action)
+    }
 }
 
 fn activate_if_inactive(window: &gpui::Window) {

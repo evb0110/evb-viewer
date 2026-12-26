@@ -32,7 +32,11 @@ pub struct Request {
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
-    Saved { unavailable: Vec<u32> },
+    Saved {
+        unavailable: Vec<u32>,
+        /// Replaced files whose own access rights their volume refused to keep.
+        lost_rights: usize,
+    },
     NoText,
     Cancelled,
 }
@@ -168,7 +172,7 @@ impl Request {
             });
         };
         let mut pending = Some(first);
-        destination.write(
+        let written = destination.write(
             self.source.store.root(),
             &|| snapshot::check(stop),
             |file| {
@@ -181,6 +185,9 @@ impl Request {
                 })
             },
         )?;
-        Ok(Outcome::Saved { unavailable })
+        Ok(Outcome::Saved {
+            unavailable,
+            lost_rights: written.lost_rights,
+        })
     }
 }
