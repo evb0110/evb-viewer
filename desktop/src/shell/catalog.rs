@@ -1050,4 +1050,48 @@ mod tests {
         // format_bytes inherits half-away-from-zero (12.25 KiB = 12,544 B -> 12.3 KB).
         assert_eq!(en.format_bytes(12_544), "12.3 KB");
     }
+
+    #[test]
+    fn compiled_desktop_catalog_includes_repaired_translations_and_portuguese_zero_plurals() {
+        let pt = Strings::new(language("pt"));
+        assert_eq!(pt.count("assistant.favoriteCount", 0), "0 favoritos");
+        assert_eq!(pt.count("combinePdf.fileCount", 0), "0 ficheiros");
+        assert_eq!(pt.count("taskManager.processCount", 0), "0 processos");
+        assert_eq!(pt.count("ocr.allPages", 0), "0 páginas");
+        assert_eq!(pt.text("status.saveFailed"), "Falha ao guardar");
+        assert_eq!(pt.text("toolbar.saveOptions"), "Opções para guardar");
+
+        let pt_br = Strings::new(language("pt-BR"));
+        assert_eq!(pt_br.count("assistant.favoriteCount", 0), "0 favoritos");
+        assert_eq!(pt_br.count("combinePdf.fileCount", 0), "0 arquivos");
+        assert_eq!(pt_br.count("taskManager.processCount", 0), "0 processos");
+        assert_eq!(pt_br.count("ocr.allPages", 0), "0 páginas");
+        assert_eq!(pt_br.text("annotations.squiggleLabel"), "Ondulado");
+
+        let ru = Strings::new(language("ru"));
+        assert_eq!(
+            ru.text("scanCleanup.settingsBadges.items.marginsMm"),
+            "Поля: слева {left} / сверху {top} / справа {right} / снизу {bottom} мм"
+        );
+        assert_eq!(ru.text("menu.zoomWindow"), "Изменить размер");
+        assert_eq!(ru.text("status.saveFailed"), "Сохранение не удалось");
+
+        let nl = Strings::new(language("nl"));
+        assert_ne!(
+            nl.text("status.savingChanges"),
+            nl.text("status.saveChanges")
+        );
+        assert_eq!(nl.text("status.savingChanges"), "Bezig met opslaan");
+
+        let es = Strings::new(language("es"));
+        assert_eq!(es.text("searchResults.forQuery"), "para «{query}»");
+        assert_eq!(
+            es.text("ocr.qualityProfile.options.poor-scan"),
+            "Escaneo deficiente"
+        );
+
+        let fr = Strings::new(language("fr"));
+        assert_eq!(fr.text("status.saveFailed"), "Échec de l’enregistrement");
+        assert_eq!(fr.text("status.savingChanges"), "Enregistrement en cours");
+    }
 }

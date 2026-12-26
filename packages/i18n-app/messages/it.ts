@@ -122,7 +122,7 @@ export default {
             mixedNote: 'Le zone immagine hanno effetto con la modalità di output «Testo + immagini».',
             useMixedOutput: 'Usa output misto',
             delete: 'Elimina la zona selezionata',
-            resizeHandle: 'Ridimensiona la zona da {direction}',
+            resizeHandle: 'Ridimensiona la zona dall’{direction}',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'angolo superiore sinistro',
@@ -389,8 +389,8 @@ export default {
             cutter: 'Posizione della linea divisoria',
             cutterHint: 'Trascina per spostarla; fai doppio clic per ripristinarla. Usa i tasti freccia per regolarla.',
             contentBoxFor: 'Casella del contenuto modificabile per {half}',
-            placement: 'Posizionamento di {half}; trascina o usa i tasti freccia per allinearlo a un punto di ancoraggio',
-            resizeContent: 'Ridimensiona il riquadro del contenuto di {half} da {direction}',
+            placement: 'Posizionamento della {half}; trascina o usa i tasti freccia per allinearlo a un punto di ancoraggio',
+            resizeContent: 'Ridimensiona il riquadro del contenuto della {half} da {direction}',
             resizeDirections: {
                 n: 'bordo superiore',
                 ne: 'angolo in alto a destra',
@@ -1682,8 +1682,8 @@ export default {
             argsUnreadable:
                 '{label}: non è stato possibile decifrare gli argomenti di avvio su questo computer. Inseriscili di nuovo nelle Impostazioni.',
             unmatchedQuote: 'Gli argomenti di avvio contengono una virgoletta non chiusa.',
-            shadowSameAsBase: 'La cartella ombra di Codex deve essere diversa dalla cartella di base.',
-            shadowCodexOnly: '{label}: una cartella ombra vale solo per le istanze di Codex.',
+            shadowSameAsBase: 'La directory home alternativa di Codex deve essere diversa dalla directory di base.',
+            shadowCodexOnly: '{label}: una directory home alternativa vale solo per le istanze di Codex.',
             instanceNotConfigured: 'L’istanza del provider dell’assistente «{id}» non è configurata.',
             storeUnsupported: 'Il file delle istanze del provider dell’assistente non è in un formato supportato.',
             launchArgUnsupported:
@@ -1717,7 +1717,7 @@ export default {
             imageShare: '{percent}% immagini',
             noImages: 'Nessuna immagine',
             dpi: '~{dpi} DPI',
-            flateImages: '{count} Flate/non compresse',
+            flateImages: 'Flate/non compresse: {count}',
             jpegImages: '{count} JPEG',
             monochromeImages: '{count} a 1 bit',
             scannedPages: plural({
@@ -2167,7 +2167,7 @@ export default {
         noFileOpen: 'Nessun file aperto',
         unsavedChanges: 'Modifiche non salvate: fai clic per salvare',
         allSaved: 'Tutte le modifiche salvate',
-        saveFailed: 'Ultimo salvataggio non riuscito',
+        saveFailed: 'Salvataggio non riuscito',
         saveChanges: 'Salva modifiche',
         savingChanges: 'Salvataggio modifiche',
         fileSizeUnknown: 'Dimensione: -',
@@ -2440,7 +2440,7 @@ export default {
         stillInstalling:
             'L’ultimo aggiornamento non è terminato: il sistema lo sta ancora installando. Attendi qualche minuto, poi riapri l’app. Se non termina, riavvia il computer.',
         installIncomplete:
-            'L’aggiornamento si è fermato a metà, quindi l’app potrebbe non aprirsi più. Se il disco è pieno, libera spazio. Poi apri un terminale ed esegui “sudo dpkg --configure -a”. Se l’app continua a non aprirsi, installala di nuovo dal sito web.',
+            'L’aggiornamento si è fermato a metà, quindi l’app potrebbe non aprirsi più. Se il disco è pieno, libera spazio. Poi apri un terminale ed esegui «sudo dpkg --configure -a». Se l’app continua a non aprirsi, installala di nuovo dal sito web.',
         setupIncomplete:
             'L’ultimo aggiornamento non è stato completato. I tuoi documenti sono al sicuro. Scarica il programma di installazione dal sito web ed eseguilo per completare l’aggiornamento.',
         packagesBusy:
@@ -2459,7 +2459,7 @@ export default {
         installForMeAction: 'Installa solo per me',
         installWithAdministratorAction: 'Installa con un amministratore',
         administratorReadyDescription:
-            'L’app si chiude, il tuo lavoro resta salvato e si apre una finestra con la versione {version}. Trascina l’app sulla cartella Applicazioni e scegli “Sostituisci”. Il Mac chiede quindi il nome e la password di un amministratore. Al termine, riapri l’app.',
+            'L’app si chiude, il tuo lavoro resta salvato e si apre una finestra con la versione {version}. Trascina l’app sulla cartella Applicazioni e scegli «Sostituisci». Il Mac chiede quindi il nome e la password di un amministratore. Al termine, riapri l’app.',
         quitAndOpenAction: 'Esci e apri',
         newerCopyTitle: 'Una versione più recente è installata per te',
         newerCopyDescription:

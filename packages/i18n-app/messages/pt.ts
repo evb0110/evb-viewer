@@ -171,6 +171,7 @@ export default {
             label: 'Recortar cada página pelo conteúdo',
             skipBlank: 'Saltar páginas em branco',
             blankDetected: plural({
+                zero: '{count} páginas parecem estar em branco',
                 one: '{count} página parece estar em branco',
                 other: '{count} páginas parecem estar em branco',
             }),
@@ -391,8 +392,8 @@ export default {
             cutter: 'Posição da linha divisória',
             cutterHint: 'Arraste para a mover; faça duplo clique para repor. Utilize as teclas de seta para pequenos ajustes.',
             contentBoxFor: 'Caixa de conteúdo editável para {half}',
-            placement: 'Colocação de {half}; arraste ou utilize as teclas de seta para encaixar numa âncora',
-            resizeContent: 'Redimensione a caixa de conteúdo {half} do {direction}',
+            placement: 'Colocação da {half}; arraste ou utilize as teclas de seta para encaixar numa âncora',
+            resizeContent: 'Redimensione a caixa de conteúdo da {half} a partir de {direction}',
             resizeDirections: {
                 n: 'borda superior',
                 ne: 'canto superior direito',
@@ -553,18 +554,22 @@ export default {
         summary: 'Páginas de origem: {input}. Páginas de saída: {output}.',
         summaryDetails: {
             spreads: plural({
+                zero: 'Foram divididas {count} páginas duplas.',
                 one: 'Foi dividida {count} página dupla.',
                 other: 'Foram divididas {count} páginas duplas.',
             }),
             offcuts: plural({
+                zero: 'Foram descartados {count} recortes.',
                 one: 'Foi descartado {count} recorte.',
                 other: 'Foram descartados {count} recortes.',
             }),
             blank: plural({
+                zero: 'Foram ignoradas {count} páginas em branco.',
                 one: 'Foi ignorada {count} página em branco.',
                 other: 'Foram ignoradas {count} páginas em branco.',
             }),
             excluded: plural({
+                zero: 'Foram deixadas de fora {count} páginas excluídas.',
                 one: 'Foi deixada de fora {count} página excluída.',
                 other: 'Foram deixadas de fora {count} páginas excluídas.',
             }),
@@ -589,6 +594,7 @@ export default {
         unsupportedTitle: 'Não é possível abrir {names}',
         unsupportedDescription: 'O EVB Viewer abre ficheiros PDF, DjVu e imagens comuns como PNG, JPEG e TIFF.',
         openSupported: plural({
+            zero: 'Abrir {count} ficheiros suportados',
             one: 'Abrir {count} ficheiro suportado',
             other: 'Abrir {count} ficheiros suportados',
         }),
@@ -796,10 +802,12 @@ export default {
         hiddenModels: 'Ocultos do seletor',
         noReportedModels: 'Ainda não foram comunicados modelos para este fornecedor.',
         modelCount: plural({
+            zero: '{count} modelos',
             one: '{count} modelo',
             other: '{count} modelos',
         }),
         favoriteCount: plural({
+            zero: '{count} favoritos',
             one: '{count} favorito',
             other: '{count} favoritos',
         }),
@@ -906,7 +914,7 @@ export default {
         openPdf: 'Abrir ficheiro',
         save: 'Guardar',
         saveAs: 'Guardar como…',
-        saveOptions: 'Opções de gravação',
+        saveOptions: 'Opções para guardar',
         print: 'Imprimir',
         printCurrentPage: 'Imprimir Página Atual',
         exportDocx: 'Exportar documento do Word',
@@ -1109,12 +1117,14 @@ export default {
         copyOrSave: 'Copiar ou guardar anotações',
         copyAll: 'Copiar tudo',
         copyShown: plural({
+            zero: 'Copiar {count} mostradas',
             one: 'Copiar {count} mostrada',
             other: 'Copiar {count} mostradas',
         }),
         saveAsText: 'Guardar como texto…',
         saveAsWord: 'Guardar como Word…',
         copied: plural({
+            zero: '{count} anotações copiadas',
             one: '{count} anotação copiada',
             other: '{count} anotações copiadas',
         }),
@@ -1186,6 +1196,7 @@ export default {
         invalidRange: 'Introduza um intervalo entre as páginas 1 e {total}.',
         pages: 'Páginas',
         allPages: plural({
+            zero: '{count} páginas',
             one: '{count} página',
             other: 'Todas as {count} páginas',
         }),
@@ -1256,6 +1267,7 @@ export default {
             removeAria: 'Remover {language}',
             atLimit: 'Remova um idioma para adicionar outro.',
             packs: plural({
+                zero: '{count} pacotes de idioma',
                 one: '{count} pacote de idioma',
                 other: '{count} pacotes de idioma',
             }),
@@ -1361,6 +1373,7 @@ export default {
     djvu: {
         sourceTextOmitted: 'Não foi possível manter parte do texto de origem. Execute OCR para adicionar texto para pesquisa e cópia.',
         textLostPages: plural({
+            zero: 'O texto não foi mantido em {count} páginas: {pages}.',
             one: 'O texto não foi mantido em {count} página: {pages}.',
             other: 'O texto não foi mantido em {count} páginas: {pages}.',
         }),
@@ -1445,6 +1458,7 @@ export default {
         orientationPortrait: 'Vertical',
         orientationLandscape: 'Horizontal',
         summary: plural({
+            zero: 'A imprimir {count} páginas com {layout} e orientação {orientation}.',
             one: 'A imprimir {count} página com {layout} e orientação {orientation}.',
             other: 'A imprimir {count} páginas com {layout} e orientação {orientation}.',
         }),
@@ -1467,6 +1481,7 @@ export default {
             'A imprimir {pages} páginas com resolução reduzida para manter o navegador dentro dos limites de memória. Para resolução total, imprima intervalos de páginas mais pequenos.',
         omittedAnnotationsTitle: 'Algumas anotações não puderam ser impressas',
         omittedAnnotationsDescription: plural({
+            zero: '{count} anotações sem aparência imprimível foram omitidas desta impressão.',
             one: '{count} anotação sem aparência imprimível foi omitida desta impressão.',
             other: '{count} anotações sem aparência imprimível foram omitidas desta impressão.',
         }),
@@ -1682,8 +1697,8 @@ export default {
             argsUnreadable:
                 '{label}: não foi possível desencriptar os argumentos de arranque neste computador. Introduza-os novamente nas Definições.',
             unmatchedQuote: 'Os argumentos de arranque têm aspas por fechar.',
-            shadowSameAsBase: 'A pasta sombra do Codex tem de ser diferente da pasta base.',
-            shadowCodexOnly: '{label}: uma pasta sombra aplica-se apenas a instâncias do Codex.',
+            shadowSameAsBase: 'O diretório pessoal alternativo do Codex tem de ser diferente do diretório base.',
+            shadowCodexOnly: '{label}: um diretório pessoal alternativo aplica-se apenas a instâncias do Codex.',
             instanceNotConfigured: 'A instância de fornecedor do assistente «{id}» não está configurada.',
             storeUnsupported: 'O ficheiro de instâncias de fornecedor do assistente não está num formato suportado.',
             launchArgUnsupported:
@@ -1709,6 +1724,7 @@ export default {
             '{name} foi guardado, mas este separador não conseguiu mudar para esse ficheiro. Abra-o para continuar a trabalhar com o ficheiro mais pequeno.',
         summary: {
             pages: plural({
+                zero: '{count} páginas',
                 one: '{count} página',
                 other: '{count} páginas',
             }),
@@ -1721,6 +1737,7 @@ export default {
             jpegImages: '{count} JPEG',
             monochromeImages: '{count} de 1 bit',
             scannedPages: plural({
+                zero: '{count} páginas digitalizadas',
                 one: '{count} página digitalizada',
                 other: '{count} páginas digitalizadas',
             }),
@@ -1803,22 +1820,27 @@ export default {
             reduction: '{percent} mais pequeno',
             switchNote: 'Ao guardar a cópia, esta abre neste separador. O ficheiro original não é alterado.',
             pagesOptimized: plural({
+                zero: '{count} páginas otimizadas',
                 one: '{count} página otimizada',
                 other: '{count} páginas otimizadas',
             }),
             imagesRecompressed: plural({
+                zero: '{count} imagens comprimidas',
                 one: '{count} imagem comprimida',
                 other: '{count} imagens comprimidas',
             }),
             flateConverted: plural({
+                zero: '{count} fotografias convertidas em JPEG',
                 one: '{count} fotografia convertida em JPEG',
                 other: '{count} fotografias convertidas em JPEG',
             }),
             losslessOptimized: plural({
+                zero: '{count} imagens otimizadas sem perdas',
                 one: '{count} imagem otimizada sem perdas',
                 other: '{count} imagens otimizadas sem perdas',
             }),
             thumbnailsRemoved: plural({
+                zero: '{count} miniaturas removidas',
                 one: '{count} miniatura removida',
                 other: '{count} miniaturas removidas',
             }),
@@ -1885,11 +1907,13 @@ export default {
         addMore: 'Adicionar mais',
         listTitle: 'Ordem no PDF',
         fileCount: plural({
+            zero: '{count} ficheiros',
             one: '{count} ficheiro',
             other: '{count} ficheiros',
         }),
         clear: 'Limpar',
         combineCountAction: plural({
+            zero: 'Combinar {count} ficheiros',
             one: 'Combinar {count} ficheiro',
             other: 'Combinar {count} ficheiros',
         }),
@@ -1910,10 +1934,12 @@ export default {
         progressWriting: 'A escrever o PDF…',
         outputHint: 'O PDF combinado abre como um documento por guardar para que o possa rever antes de guardar.',
         unsupportedFiles: plural({
+            zero: '{count} ficheiros não suportados foram ignorados.',
             one: '{count} ficheiro não suportado foi ignorado.',
             other: '{count} ficheiros não suportados foram ignorados.',
         }),
         notAdded: plural({
+            zero: 'Não foi possível adicionar {count} ficheiros. Abra a aplicação e tente novamente.',
             one: 'Não foi possível adicionar {count} ficheiro. Abra a aplicação e tente novamente.',
             other: 'Não foi possível adicionar {count} ficheiros. Abra a aplicação e tente novamente.',
         }),
@@ -1945,6 +1971,7 @@ export default {
         app: 'Aplicação',
         documents: 'Documentos',
         openTabCount: plural({
+            zero: '{count} separadores abertos',
             one: '{count} separador aberto',
             other: '{count} separadores abertos',
         }),
@@ -2045,6 +2072,7 @@ export default {
         fileUnavailable: 'Indisponível',
         locationBrowser: 'Armazenamento do navegador',
         itemsCount: plural({
+            zero: '{count} itens',
             one: '{count} item',
             other: '{count} itens',
         }),
@@ -2064,7 +2092,7 @@ export default {
         copyTextToClipboard: 'Copiar Texto para a Área de Transferência',
         copyWithPageNumber: 'Copiar com número de página',
         citedPage: '(p. {page})',
-        citedPages: '(pp. {first}-{last})',
+        citedPages: '(pp. {first}–{last})',
         copySelectionToClipboard: 'Copiar Seleção para a Área de Transferência',
         markupSelection: 'Anotar Seleção',
         highlight: 'Realce',
@@ -2173,7 +2201,7 @@ export default {
         noFileOpen: 'Nenhum ficheiro aberto',
         unsavedChanges: 'Alterações por guardar: clique para guardar',
         allSaved: 'Todas as alterações guardadas',
-        saveFailed: 'A última tentativa de guardar falhou',
+        saveFailed: 'Falha ao guardar',
         saveChanges: 'Guardar alterações',
         savingChanges: 'A guardar alterações',
         fileSizeUnknown: 'Tamanho: -',
@@ -2243,6 +2271,7 @@ export default {
         timeLeft: 'faltam {time}',
         percent: '{percent}%',
         more: plural({
+            zero: '+{count} outras',
             one: '+{count} outra',
             other: '+{count} outras',
         }),
@@ -2452,7 +2481,7 @@ export default {
         stillInstalling:
             'A última atualização não terminou: o seu sistema ainda a está a instalar. Aguarde alguns minutos e abra novamente a aplicação. Se não terminar, reinicie o computador.',
         installIncomplete:
-            'A atualização parou a meio, por isso a aplicação pode já não abrir. Se o disco estiver cheio, liberte espaço. Depois abra um terminal e execute “sudo dpkg --configure -a”. Se a aplicação continuar sem abrir, instale-a novamente a partir do site.',
+            'A atualização parou a meio, por isso a aplicação pode já não abrir. Se o disco estiver cheio, liberte espaço. Depois abra um terminal e execute «sudo dpkg --configure -a». Se a aplicação continuar sem abrir, instale-a novamente a partir do site.',
         setupIncomplete:
             'A última atualização não foi concluída. Os seus documentos estão seguros. Transfira o instalador a partir do site e execute-o para concluir a atualização.',
         packagesBusy:
@@ -2471,7 +2500,7 @@ export default {
         installForMeAction: 'Instalar só para mim',
         installWithAdministratorAction: 'Instalar com um administrador',
         administratorReadyDescription:
-            'A aplicação fecha, o seu trabalho é mantido e abre-se uma janela com a versão {version}. Arraste a aplicação para a pasta Aplicações e escolha “Substituir”. O Mac pede então o nome e a palavra-passe de um administrador. No fim, volte a abrir a aplicação.',
+            'A aplicação fecha, o seu trabalho é mantido e abre-se uma janela com a versão {version}. Arraste a aplicação para a pasta Aplicações e escolha «Substituir». O Mac pede então o nome e a palavra-passe de um administrador. No fim, volte a abrir a aplicação.',
         quitAndOpenAction: 'Sair e abrir',
         newerCopyTitle: 'Há uma versão mais recente instalada para si',
         newerCopyDescription:
@@ -2593,6 +2622,7 @@ export default {
 
             openPermissionDenied: 'O sistema recusou o acesso a «{name}».',
             openLimit: plural({
+                zero: 'Selecionou {count} ficheiros, o que excede o limite de {limit}. Não foi aberto nenhum ficheiro.',
                 one: 'Selecionou {count} ficheiro, o que excede o limite de {limit}. Não foi aberto nenhum ficheiro.',
                 other: 'Selecionou {count} ficheiros, o que excede o limite de {limit}. Não foi aberto nenhum ficheiro.',
             }),
@@ -2619,7 +2649,7 @@ export default {
                 'O PDF foi alterado noutro programa durante a gravação. A versão que estava no disco imediatamente antes da sua gravação foi conservada ao lado como {path}. As suas alterações continuam abertas aqui; use «Guardar Como» para as conservar.',
             recoveryKeptOriginalTitle: 'Foi conservada uma versão ao lado deste PDF',
             recoveryKeptOriginal:
-                'Outro programa alterou este PDF depois de o EVB Viewer começar a gravá-lo, durante a gravação ou mais tarde, por isso a versão de imediatamente antes dessa gravação foi conservada ao lado como {path}. Compare os dois ficheiros e fique com o que pretende: se este PDF estiver correto, elimine {path}. Este aviso volta sempre que abrir este PDF, até o fechar.',
+                'Outro programa alterou este PDF depois de o EVB Viewer começar a guardá-lo, durante a gravação ou mais tarde, por isso a versão de imediatamente antes dessa gravação foi conservada ao lado como {path}. Compare os dois ficheiros e fique com o que pretende: se este PDF estiver correto, elimine {path}. Este aviso volta sempre que abrir este PDF, até o fechar.',
             failedSaveKeptOriginal:
                 'A gravação deste PDF falhou depois de o ficheiro já ter sido substituído, por isso a versão anterior a essa gravação foi conservada ao lado como {path}. Compare os dois ficheiros e fique com o que pretende: se este PDF estiver correto, elimine {path}. Este aviso volta sempre que abrir este PDF, até o fechar.',
             earlierVersionKept:
@@ -2627,7 +2657,7 @@ export default {
             unclearVersionKept:
                 'Foi conservada como {path} uma versão anterior deste PDF, ou de outro cujo nome só difere nas maiúsculas. Compare os ficheiros antes de eliminar {path}. Este aviso volta sempre que abrir um dos dois PDF, até o fechar.',
             browserStorageTitle: 'O armazenamento do navegador não está disponível',
-            browserStorageDescription: '“{name}” está aberto na memória, mas não reaparecerá após recarregar.',
+            browserStorageDescription: '«{name}» está aberto na memória, mas não reaparecerá após recarregar.',
             xfaFormUnsupportedTitle: 'Formulário XFA não suportado',
             xfaFormUnsupportedDescription:
                 'Este PDF usa um formulário XFA dinâmico que o EVB Viewer não consegue apresentar. Só são mostradas as páginas estáticas de substituição.',
@@ -2685,7 +2715,7 @@ export default {
             tooLarge: 'Este PDF é demasiado grande para o EVB Viewer o escrever.',
             fileChanged: 'O ficheiro no disco mudou desde que o abriu. Use «Guardar como» para conservar ambas as versões.',
             workingCopyGone: 'A cópia temporária do documento foi removida, por isso não pode ser guardado. Volte a abrir o ficheiro.',
-            otherFailure: 'Não foi possível guardar. Tente Guardar Como noutra pasta.',
+            otherFailure: 'Não foi possível guardar. Tente «Guardar como» noutra pasta.',
             annotationIdentityTooLong:
                 'O identificador de uma anotação importada excede o limite de {limit} bytes UTF-8. Remova ou recrie essa anotação noutro editor de PDF e volte a abrir o PDF. As suas alterações continuam abertas aqui.',
             nativeFailure: 'Não foi possível escrever as suas alterações no PDF. Continuam abertas aqui.',
@@ -2699,6 +2729,7 @@ export default {
             unencryptedSaveCopy: 'Guardar uma cópia…',
             assistantRemovedTitle: 'Guardar sem as páginas removidas?',
             assistantRemovedDescription: plural({
+                zero: 'O assistente removeu {count} páginas deste documento desde a última vez que foi guardado. Se guardar agora, essas páginas também desaparecem do ficheiro. Se cancelar, o ficheiro e as suas alterações por guardar ficam como estão.',
                 one: 'O assistente removeu {count} página deste documento desde a última vez que foi guardado. Se guardar agora, essa página também desaparece do ficheiro. Se cancelar, o ficheiro e as suas alterações por guardar ficam como estão.',
                 other: 'O assistente removeu {count} páginas deste documento desde a última vez que foi guardado. Se guardar agora, essas páginas também desaparecem do ficheiro. Se cancelar, o ficheiro e as suas alterações por guardar ficam como estão.',
             }),
@@ -2857,6 +2888,7 @@ export default {
             loadDescriptionWithMessage: 'Tente carregar a área de trabalho novamente. ({message})',
             sessionRestoreTitle: 'Sessão anterior não restaurada',
             panicRecovery: plural({
+                zero: 'A aplicação encerrou inesperadamente. Foram restaurados {count} separadores.',
                 one: 'A aplicação encerrou inesperadamente. Foi restaurado {count} separador.',
                 other: 'A aplicação encerrou inesperadamente. Foram restaurados {count} separadores.',
             }),
@@ -2976,6 +3008,7 @@ export default {
         successImages: 'Imagens exportadas',
         successTiff: 'TIFF exportado',
         pageCount: plural({
+            zero: '{count} páginas',
             one: '{count} página',
             other: '{count} páginas',
         }),
@@ -3078,6 +3111,7 @@ export default {
         restartBusyTooltip: 'Não é possível reiniciar enquanto guarda ou altera o documento',
         total: 'Total',
         processCount: plural({
+            zero: '{count} processos',
             one: '{count} processo',
             other: '{count} processos',
         }),
@@ -3130,6 +3164,7 @@ export default {
         assistantServerEmbeddedSubtitle: 'Para o assistente integrado',
         assistantServerListening: 'A escutar na porta {port}',
         assistantServerHandling: plural({
+            zero: 'Ativo ({count} pedidos)',
             one: 'Ativo ({count} pedido)',
             other: 'Ativo ({count} pedidos)',
         }),
