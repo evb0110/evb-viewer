@@ -2306,6 +2306,42 @@ impl Viewer {
         let mut items = Vec::new();
         let weak = viewer.downgrade();
 
+        if let Some(silent) = self.silent() {
+            let key = match (silent.arrives, silent.unsaved) {
+                (true, true) => "errors.workspace.fileArrivesDescription",
+                (true, false) => "errors.workspace.fileArrivesFileDescription",
+                (false, true) => "errors.workspace.driveSilentDescription",
+                (false, false) => "errors.workspace.driveSilentFileDescription",
+            };
+            let tone = if silent.arrives {
+                ToastTone::Info
+            } else {
+                ToastTone::Warning
+            };
+            let notice = text(cx, key).replace("{fileName}", &self.title(cx));
+            let mut item = ToastItem::new(format!("viewer-drive-{tab_id}"), tone, notice)
+                .lifetime(ToastLifetime::Persistent)
+                .dismissible(false);
+            if !silent.asking && !silent.arrives {
+                let retry_viewer = weak.clone();
+                let retry = move |_: &mut Window, cx: &mut App| {
+                    if let Some(viewer) = retry_viewer.upgrade() {
+                        crate::workspace::session::ask_drive_again(&viewer, cx);
+                    }
+                };
+                let label = text(cx, "common.retry");
+                item = item.action(ToastAction::new("retry-drive", label, retry).primary());
+            }
+            items.push(item);
+        }
+
+        if self.save_hangs(cx) {
+            let notice = text(cx, "errors.save.takesLong").replace("{fileName}", &self.title(cx));
+            let id = format!("viewer-long-save-{tab_id}");
+            let item = ToastItem::new(id, ToastTone::Warning, notice);
+            items.push(item.lifetime(ToastLifetime::Persistent).dismissible(false));
+        }
+
         // Stable's XFA notice: it stays until closed or the document goes.
         if let Some(document) = &self.document
             && let Some(form) = document.xfa_form()
@@ -2783,8 +2819,9 @@ impl Viewer {
         };
         // Page failures use Unchanged and never offer a save action. A failed Save
         // always asks for a fresh choice, even if a linked view has since saved.
-        if let NoticeText::Key(key) | NoticeText::EditsOpen(key) = notice
-            && matches!(
+        let is_refused = matches!(
+            notice,
+            NoticeText::Key(key) | NoticeText::EditsOpen(key) if matches!(
                 *key,
                 "errors.file.onlineOnly"
                     | "errors.save.originalChanged"
@@ -2792,12 +2829,14 @@ impl Viewer {
                     | "errors.save.fileReadOnly"
                     | "errors.save.permissionDenied"
                     | "errors.save.fileBusy"
+                    | "errors.save.driveSilent"
                     | "errors.save.writeFailed"
                     | "errors.save.otherFailure"
             )
-            && !self.editor.busy()
-            && self.shared().is_some()
-        {
+        );
+        // A copy that failed is asked for once more, not a Save As.
+        let failed_copy = is_refused && self.editor.is_copy_refused();
+        if is_refused && !failed_copy && !self.editor.busy() && self.shared().is_some() {
             let save_viewer = weak.clone();
             let target = self.document.as_ref().map(|doc| doc.id);
             item = item.action(
@@ -2818,6 +2857,38 @@ impl Viewer {
                 )
                 .primary(),
             );
+        }
+        if (failed_copy || notice_key == Some("errors.save.otherUnknown")) && !self.editor.busy() {
+            let (copy, again) = (weak.clone(), weak.clone());
+            // The notice can outlast its document and the attempt it tells of.
+            let told = self.told_failure();
+            item = item
+                .lifetime(ToastLifetime::Persistent)
+                .action(
+                    ToastAction::new(
+                        "save-new-copy",
+                        text(cx, "localPdf.saveCopy"),
+                        move |window, cx| {
+                            let _ = copy.update(cx, |viewer, cx| {
+                                if viewer.told_failure() == told {
+                                    viewer.ask_new_copy(window, cx);
+                                }
+                            });
+                        },
+                    )
+                    .primary(),
+                )
+                .action(ToastAction::new(
+                    "save-again",
+                    text(cx, "common.retry"),
+                    move |window, cx| {
+                        let _ = again.update(cx, |viewer, cx| {
+                            if viewer.told_failure() == told {
+                                viewer.save_again(window, cx);
+                            }
+                        });
+                    },
+                ));
         }
         if item.tone == ToastTone::Error && self.missed_reopen(cx) {
             let retry_viewer = weak.clone();

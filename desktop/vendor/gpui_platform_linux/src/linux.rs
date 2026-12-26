@@ -55,6 +55,14 @@ pub fn linux_platform(allowed_modes: WindowingModes) -> Rc<dyn gpui::Platform> {
     Rc::new(LinuxPlatform::new(allowed_modes))
 }
 
+/// EVB Viewer patch: clears any pending X11 `WM_HINTS` urgency flag requested
+/// via `PlatformWindow::request_attention`. On Wayland, `xdg_activation_v1`
+/// has no withdrawal request; compositors clear urgency when the surface gains focus.
+pub fn cancel_attention() {
+    #[cfg(feature = "x11")]
+    x11::cancel_x11_attention();
+}
+
 /// A pinch update as GPUI reports it: the change relative to the previous scale of the gesture,
 /// so that the app's product of `1 + delta` follows the fingers' absolute scale.
 #[cfg(any(feature = "wayland", feature = "x11"))]

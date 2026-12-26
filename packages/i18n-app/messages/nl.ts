@@ -2903,11 +2903,17 @@ export default {
                 'EVB Viewer kan niet schrijven in de map van deze PDF, dus die is niet opgeslagen. Kies ‘Opslaan als’ om uw wijzigingen in een andere map op te slaan.',
             fileReadOnly:
                 'Deze PDF is alleen-lezen of vergrendeld, daarom kon EVB Viewer hem niet opslaan. Zet alleen-lezen of de vergrendeling van het bestand uit en sla opnieuw op, of kies ‘Opslaan als’ om uw wijzigingen als nieuw bestand op te slaan.',
+            takesLong:
+                'Het opslaan van {fileName} duurt lang. Het station antwoordt misschien niet. Tot die tijd kan dit tabblad niet opslaan, ook niet onder een andere naam. Sluit de app af en start deze opnieuw om verder te gaan: uw wijzigingen zijn op deze computer bewaard en komen terug.',
+            driveSilent:
+                'Het station van dit bestand antwoordt niet, dus er is niets geschreven. Uw wijzigingen zijn nog geopend. Probeer het opnieuw wanneer het antwoordt, of gebruik ‘Opslaan als’ op een andere schijf.',
             fileBusy:
                 'Het bestand wordt gebruikt door een ander programma, daarom kon het niet worden geschreven. Sluit dat programma en probeer het opnieuw, of kies ‘Opslaan als’ om uw wijzigingen elders op te slaan.',
             diskFull: 'De schijf is vol. Maak ruimte vrij of gebruik ‘Opslaan als’ op een andere schijf.',
             appDiskFull:
                 'De schijf met de eigen gegevens van de app is vol. De app kan uw wijzigingen daarom niet opslaan of beschermen. Houd het document open, maak ruimte vrij op de schijf met deze map en probeer het opnieuw: {path}',
+            otherUnknown:
+                'Niet opgeslagen: de app kan niet nagaan of een andere opslagactie dit bestand nog kan wijzigen. Uw wijzigingen staan nog open. Probeer het opnieuw of sla een kopie op onder een nieuwe naam in een map naar keuze. Daarna kan het document nog als niet opgeslagen gelden. Blijft dit zo, controleer dan uw toegangsrechten voor deze map: {path}',
             temporaryDiskFull:
                 'De schijf met de tijdelijke bestanden van de app is vol, dus het opslaan kon niet worden voltooid. Uw bestand is ongewijzigd en uw wijzigingen staan nog open. Maak ruimte vrij op de schijf met deze map en sla opnieuw op: {path}',
             writeFailed:
@@ -3139,6 +3145,13 @@ export default {
                 '{fileName} is gewijzigd terwijl de app gesloten was. Uw niet-opgeslagen wijzigingen staan op de nieuwe versie. Controleer of ze op de juiste plaats staan en gebruik daarna ‘Opslaan als’.',
             earlierVersionShownDescription:
                 '{fileName} is gewijzigd terwijl de app gesloten was. U ziet de eerdere versie met uw niet-opgeslagen wijzigingen, niet het nieuwe bestand. Gebruik ‘Opslaan als’ om uw wijzigingen te behouden.',
+            driveSilentDescription: '{fileName} staat op een station dat niet antwoordt. Uw niet-opgeslagen wijzigingen blijven bewaard.',
+            driveSilentFileDescription: '{fileName} staat op een station dat niet antwoordt.',
+            fileArrivesDescription:
+                '{fileName} is nog onderweg naar deze computer. Het bestand wordt hier geopend zodra het er is. Uw niet-opgeslagen wijzigingen blijven bewaard.',
+            fileArrivesFileDescription: '{fileName} is nog onderweg naar deze computer. Het bestand wordt hier geopend zodra het er is.',
+            driveSilentCopyShownDescription:
+                'Het station van {fileName} antwoordt niet. U ziet de kopie op deze computer met uw niet-opgeslagen wijzigingen. Gebruik ‘Opslaan als’ om ze nu op te slaan.',
             changesDoNotFitDescription:
                 '{fileName} is gewijzigd terwijl de app gesloten was en uw niet-opgeslagen wijzigingen konden niet aan de pagina’s worden gekoppeld, dus ze worden niet getoond. Ze worden bewaard in {path}. Zet de eerdere versie van het bestand terug en start de app opnieuw om ze terug te krijgen.',
         },
@@ -3168,7 +3181,7 @@ export default {
             startupFailed:
                 'De app kon niet worden gestart. Start de app opnieuw. Helpt dat niet, start dan de computer opnieuw op. Uw documenten en uw niet-opgeslagen werk blijven op deze computer staan.',
             startupInUse:
-                'De app is al geopend, maar reageert niet. Sluit de app en start die opnieuw. Ziet u de app niet, start dan de computer opnieuw op.',
+                'De app is al geopend, maar reageert niet. Sluit de app en start die opnieuw. Ziet u de app niet, dan wacht die misschien nog op het station van een bestand dat werd opgeslagen. Sluit dat station weer aan of start de computer opnieuw op.',
             startupDiskFull:
                 'Er is niet genoeg vrije schijfruimte om de app te starten. Maak ruimte vrij en start de app opnieuw. Uw niet-opgeslagen werk blijft bewaard.',
             startupNoAccess:

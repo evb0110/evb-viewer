@@ -14,9 +14,9 @@ use super::{
     },
 };
 use crate::{
-    history::pages::{PageMap, Slot},
+    history::pages::PageMap,
     pilot_edit::{self, OpenedContent},
-    store::{fsio, witness},
+    store::{fsio, gate, witness},
 };
 use serde::Serialize;
 use serde_json::{Value, json, value::RawValue};
@@ -242,6 +242,7 @@ fn load_locked(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
     match decode(&bytes) {
         Some(saved) => Ok(saved),
         None => {
+            let _write = gate::write()?;
             std::fs::rename(
                 &file,
                 PathBuf::from(format!("{}.{now_ms:.0}.corrupt", file.display())),
@@ -812,12 +813,12 @@ impl DocumentChoices {
     }
 }
 
-/// Where a write for a saved PDF should copy any raw unreadable choices from, mapping page
-/// numbers through the Save's page changes under the `WRITE` lock.
+/// Candidate source document entries (ordered newest-first) from which a write for a saved PDF
+/// should move any raw unreadable choices, mapping page numbers through the Save's page changes
+/// under the `WRITE` lock and removing the superseded source entry in the same atomic write.
 #[derive(Clone, Debug)]
 pub struct CarryUnreadableFrom {
-    pub source_sha256: String,
-    pub changes: Vec<PageMap>,
+    pub sources: Vec<(String, Vec<(PageMap, super::review::Carried)>)>,
 }
 
 /// Raw unreadable parts extracted from a source document entry, already mapped to a destination
@@ -835,18 +836,6 @@ impl CarriedUnreadable {
             && self.page_override_defaults.is_none()
             && self.unmapped.is_empty()
     }
-}
-
-fn map_one_page(mut page: u32, changes: &[PageMap]) -> Option<u32> {
-    for map in changes {
-        page = (1u32..)
-            .zip(map.slots())
-            .find_map(|(next, slot)| match slot {
-                Slot::From(old) if old + 1 == page => Some(next),
-                _ => None,
-            })?;
-    }
-    Some(page)
 }
 
 fn raw_unmapped_page(page: u32, raw_page: &RawValue) -> Option<Box<RawValue>> {
@@ -984,12 +973,12 @@ fn last_used(entry: &RawValue) -> Option<f64> {
 
 impl Saved {
     /// Extracts raw unreadable parts from `source_sha256` and maps unreadable page overrides
-    /// through `changes`. Pages that cannot be mapped (deleted by the Save) are kept under their
-    /// old page number in `unmapped`.
+    /// through `changes` (including returning pages restored by Undo). Pages that cannot be mapped
+    /// (deleted by the Save) are kept under their old page number in `unmapped`.
     fn extract_carried_unreadable(
         &self,
         source_sha256: &str,
-        changes: &[PageMap],
+        changes: &[(PageMap, super::review::Carried)],
     ) -> CarriedUnreadable {
         let mut carried = CarriedUnreadable::default();
         let Some(block) = self.other_blocks.get(DOCUMENTS) else {
@@ -1040,7 +1029,10 @@ impl Saved {
                 match parse_page_key(&key) {
                     Some(old_page) => {
                         if !raw_page_is_readable(&raw_page) {
-                            match map_one_page(old_page, changes) {
+                            match super::review::map_page(
+                                old_page,
+                                changes.iter().map(|(map, carried)| (map, carried)),
+                            ) {
                                 Some(new_page) => {
                                     carried.overrides.insert(new_page.to_string(), raw_page);
                                 }
@@ -1077,14 +1069,17 @@ impl Saved {
 
     /// Updates the entry of the document with this SHA-256, keeping any unreadable page override,
     /// `pageOverrideDefaults`, or `unreadableOverrides` untouched unless a new valid choice
-    /// replaces that page (or defaults). A whole-unreadable entry is refused rather than
-    /// overwritten. Beyond 50 the oldest fully readable entry makes room; an entry that cannot be
-    /// read or contains unreadable parts is never removed.
+    /// replaces that page (or defaults). When moving carried unreadable parts from a superseded
+    /// hash, `supersede_sha256` is removed in the same atomic write before checking capacity. A
+    /// whole-unreadable entry is refused rather than overwritten. Beyond 50 the oldest fully
+    /// readable entry makes room; an entry that cannot be read or contains unreadable parts is
+    /// never removed.
     fn record_document(
         &mut self,
         sha256: &str,
         options: &Options,
         carried: Option<&CarriedUnreadable>,
+        supersede_sha256: Option<&str>,
         now_ms: f64,
     ) -> RecordResult {
         if options.page_overrides.len() > DOCUMENT_MAX_PAGES {
@@ -1300,6 +1295,9 @@ impl Saved {
         }
         entries.retain(|key, _| !key.eq_ignore_ascii_case(sha256));
         if own {
+            if let Some(superseded) = supersede_sha256 {
+                entries.retain(|key, _| !key.eq_ignore_ascii_case(superseded));
+            }
             // Later than every other entry even if the clock went back, so the times keep the order.
             let used = entries
                 .values()
@@ -1600,19 +1598,28 @@ pub fn write_document_with<T>(
         settle(context, &outcome);
         return outcome;
     }
-    let carried = prepared
-        .carry_unreadable
-        .as_ref()
-        .filter(|source| !source.source_sha256.eq_ignore_ascii_case(&sha256))
-        .map(|source| saved.extract_carried_unreadable(&source.source_sha256, &source.changes))
-        .filter(|carried| !carried.is_empty());
+    let carried = prepared.carry_unreadable.as_ref().and_then(|carry| {
+        carry.sources.iter().find_map(|(source_sha256, changes)| {
+            if source_sha256.eq_ignore_ascii_case(&sha256) {
+                return None;
+            }
+            let carried = saved.extract_carried_unreadable(source_sha256, changes);
+            (!carried.is_empty()).then_some((source_sha256.as_str(), carried))
+        })
+    });
     let options = match (&prepared.base, &previous.options) {
         (Some(base), Some(stored)) => {
             merge_edits_with_uncertain(base, &prepared.uncertain, stored, &prepared.options)
         }
         _ => prepared.options,
     };
-    let outcome = match saved.record_document(&sha256, &options, carried.as_ref(), now_ms) {
+    let outcome = match saved.record_document(
+        &sha256,
+        &options,
+        carried.as_ref().map(|(_, carried)| carried),
+        carried.as_ref().map(|(source_sha256, _)| *source_sha256),
+        now_ms,
+    ) {
         RecordResult::Stored => match save_checked(profile, &saved) {
             Ok(()) => DocumentWriteOutcome::Stored(DocumentStored {
                 file,
@@ -1760,7 +1767,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            saved.record_document("old", &choices, None, 1.0),
+            saved.record_document("old", &choices, None, None, 1.0),
             RecordResult::Stored
         );
         save(profile, &saved).unwrap();
@@ -2118,7 +2125,7 @@ mod tests {
             let mut edited = Options::default();
             edited.edit_page(3, |p| p.excluded = true);
             assert_eq!(
-                saved.record_document(BOOK, &edited, None, 10.0),
+                saved.record_document(BOOK, &edited, None, None, 10.0),
                 RecordResult::Unreadable,
                 "{bad}"
             );
@@ -2361,7 +2368,7 @@ mod tests {
             });
         });
         let mut saved = Saved::default();
-        saved.record_document(BOOK, &options, None, now);
+        saved.record_document(BOOK, &options, None, None, now);
         assert_eq!(read(&saved), Some(good));
 
         // As many pages as a read accepts.
@@ -2370,7 +2377,7 @@ mod tests {
             most.edit_page(page, |page| page.excluded = true);
         }
         assert_eq!(
-            saved.record_document(BOOK, &most, None, now),
+            saved.record_document(BOOK, &most, None, None, now),
             RecordResult::Stored
         );
         assert_eq!(read(&saved), Some(most));
@@ -2510,16 +2517,16 @@ mod tests {
 
         let mut saved = Saved::default();
         assert_eq!(
-            saved.record_document(&book(0), &options, None, normal),
+            saved.record_document(&book(0), &options, None, None, normal),
             RecordResult::Stored
         );
         assert_eq!(
-            saved.record_document(&book(1), &options, None, normal + 200.0 * DAY_MS),
+            saved.record_document(&book(1), &options, None, None, normal + 200.0 * DAY_MS),
             RecordResult::Stored
         );
         assert!(has(&saved, 0), "a clock 200 days ahead");
         assert_eq!(
-            saved.record_document(&book(0), &options, None, normal + 1.0),
+            saved.record_document(&book(0), &options, None, None, normal + 1.0),
             RecordResult::Stored
         );
         assert!(has(&saved, 0) && has(&saved, 1), "the clock put right");
@@ -2529,14 +2536,14 @@ mod tests {
         for i in 2..MAX_DOCUMENTS {
             let clock = if i == 2 { 0.0 } else { normal + i as f64 };
             assert_eq!(
-                saved.record_document(&book(i), &options, None, clock),
+                saved.record_document(&book(i), &options, None, None, clock),
                 RecordResult::Stored
             );
         }
         for (next, oldest) in [(MAX_DOCUMENTS, 1), (MAX_DOCUMENTS + 1, 0)] {
             assert!(has(&saved, oldest) && has(&saved, 2));
             assert_eq!(
-                saved.record_document(&book(next), &options, None, normal + next as f64),
+                saved.record_document(&book(next), &options, None, None, normal + next as f64),
                 RecordResult::Stored
             );
             assert!(!has(&saved, oldest) && has(&saved, 2), "{next}");
@@ -2558,7 +2565,7 @@ mod tests {
             decode(br#"{"schemaVersion": 2, "settings": {}, "documentOverrides": {"odd": 1}}"#)
                 .unwrap();
         for i in 0..60u32 {
-            saved.record_document(&format!("{i:064x}"), &options, None, f64::from(i));
+            saved.record_document(&format!("{i:064x}"), &options, None, None, f64::from(i));
         }
         assert_eq!(count(&saved), MAX_DOCUMENTS);
         assert!(saved.document_options(&format!("{:064x}", 10)).is_none());
@@ -2600,7 +2607,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            saved.record_document(&book(MAX_DOCUMENTS), &options, None, 100.0),
+            saved.record_document(&book(MAX_DOCUMENTS), &options, None, None, 100.0),
             RecordResult::Stored
         );
         assert!(
@@ -2663,25 +2670,165 @@ mod tests {
         .unwrap();
         // Move page 1 (0-based 0) to end -> [2, 3, 1], then delete page 2 (which was old page 3) -> [2, 1].
         let changes = vec![
-            PageMap::move_pages(3, &[0], 3).unwrap(),
-            PageMap::delete(3, &[1]).unwrap(),
+            (
+                PageMap::move_pages(3, &[0], 3).unwrap(),
+                super::review::Carried::default(),
+            ),
+            (
+                PageMap::delete(3, &[1]).unwrap(),
+                super::review::Carried::default(),
+            ),
         ];
         let carried = saved.extract_carried_unreadable(&source, &changes);
         let mut dest_options = Options::default();
         dest_options.edit_page(2, |p| p.excluded = true);
         assert_eq!(
-            saved.record_document(&dest, &dest_options, Some(&carried), 20.0),
+            saved.record_document(&dest, &dest_options, Some(&carried), Some(&source), 20.0),
             RecordResult::Stored
         );
+        assert!(
+            saved.document_entry(&source).is_none(),
+            "superseded source entry is removed in the same write"
+        );
         let raw_dest = saved.other_blocks[DOCUMENTS].get().to_owned();
-        assert!(raw_dest.contains(raw_bad_page_2), "{raw_dest}");
-        assert!(raw_dest.contains(raw_bad_page_3), "{raw_dest}");
+        assert_eq!(raw_dest.matches(raw_bad_page_2).count(), 1, "{raw_dest}");
+        assert_eq!(raw_dest.matches(raw_bad_page_3).count(), 1, "{raw_dest}");
         let read = saved.document_read(&dest);
         assert!(read.options.as_ref().unwrap().page(2).excluded);
         assert_eq!(read.unreadable.pages, BTreeSet::from([1]));
         assert!(read.unreadable.other);
         let dest_entry = saved.document_entry(&dest).unwrap();
         assert_eq!(dest_entry[UNREADABLE_OVERRIDES][0]["page"], json!(3));
+    }
+
+    #[test]
+    fn repeated_saves_move_damaged_entry_leaving_one_and_healthy_book_stores() {
+        let dir = scratch("sixty-saves-move");
+        let raw_bad_page_2 = r#"{ "rotationDegrees": 45,  "future": [1e2] }"#;
+        let pdf = dir.join("damaged.pdf");
+        std::fs::write(&pdf, b"save-0").unwrap();
+        let mut prev_hash = crate::preview_cache::hash_file(&pdf).unwrap();
+        std::fs::write(
+            path(&dir),
+            format!(
+                r#"{{"schemaVersion":2,"settings":{{}},"documentOverrides":{{"{prev_hash}":{{"lastUsedAtMs":1,"overrides":{{"1":{{"rotationDegrees":0,"layoutOverride":"auto","excluded":true,"manualSplit":null}},"2":{raw_bad_page_2}}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+
+        let mut options = Options::default();
+        options.edit_page(1, |p| p.excluded = true);
+        for step in 1..=60usize {
+            std::fs::write(&pdf, format!("save-{step}")).unwrap();
+            let file_id = FileId::of(&pdf).unwrap();
+            let carry = CarryUnreadableFrom {
+                sources: vec![(prev_hash.clone(), Vec::new())],
+            };
+            let outcome = write_document_with(
+                &dir,
+                &pdf,
+                &file_id,
+                None,
+                None,
+                10.0 + step as f64,
+                |_| {
+                    (
+                        PreparedDocumentWrite {
+                            options: options.clone(),
+                            base: None,
+                            uncertain: Vec::new(),
+                            carry_unreadable: Some(carry.clone()),
+                        },
+                        (),
+                    )
+                },
+                |(), _| {},
+            );
+            let DocumentWriteOutcome::Stored(stored) = outcome else {
+                panic!("save {step} must store cleanly");
+            };
+            prev_hash = stored.sha256;
+        }
+
+        let text = std::fs::read_to_string(path(&dir)).unwrap();
+        let parsed: Value = serde_json::from_str(&text).unwrap();
+        let docs = parsed["documentOverrides"].as_object().unwrap();
+        assert_eq!(docs.len(), 1, "60 saves must leave only 1 entry: {text}");
+        assert!(docs.contains_key(&prev_hash));
+        assert_eq!(text.matches(raw_bad_page_2).count(), 1, "{text}");
+
+        // An unrelated healthy book stores cleanly alongside the single moved entry.
+        let healthy = dir.join("healthy.pdf");
+        std::fs::write(&healthy, b"healthy-book").unwrap();
+        let mut healthy_options = Options::default();
+        healthy_options.edit_page(1, |p| p.rotation_degrees = 90);
+        let healthy_doc = DocumentWrite {
+            path: healthy.clone(),
+            file: FileId::of(&healthy).unwrap(),
+            sha256: None,
+            content: None,
+            options: healthy_options.clone(),
+            base: None,
+        };
+        let stored = write_document(&dir, &healthy_doc, 100.0).unwrap().unwrap();
+        let reloaded = load(&dir, 101.0).unwrap();
+        assert_eq!(
+            reloaded.document_options(&stored.sha256),
+            Some(healthy_options)
+        );
+        let damaged_read = reloaded.document_read(&prev_hash);
+        assert!(damaged_read.options.as_ref().unwrap().page(1).excluded);
+        assert_eq!(damaged_read.unreadable.pages, BTreeSet::from([2]));
+        assert!(!damaged_read.unreadable.other);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn delete_and_undo_before_save_restores_raw_unreadable_page_through_carried() {
+        let raw_bad_page_2 = r#"{ "rotationDegrees": 45,  "future": [1e2] }"#;
+        let source = format!("{:064x}", 11);
+        let dest = format!("{:064x}", 12);
+        let mut saved = decode(
+            format!(
+                r#"{{"schemaVersion":2,"settings":{{}},"documentOverrides":{{"{source}":{{"lastUsedAtMs":5,"overrides":{{"1":{{"rotationDegrees":0,"layoutOverride":"auto","excluded":true,"manualSplit":null}},"2":{raw_bad_page_2}}}}}}}}}"#
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+
+        let mut review = super::review::Review::default();
+        let delete = PageMap::delete(3, &[1]).unwrap();
+        let c1 = review.moved(&delete, Some(7));
+        let undo = delete.invert();
+        let c2 = review.moved(&undo, Some(7));
+        let changes = vec![(delete, c1), (undo, c2)];
+
+        let carried = saved.extract_carried_unreadable(&source, &changes);
+        assert!(
+            carried.unmapped.is_empty(),
+            "undone page must restore to overrides instead of unmapped"
+        );
+        let mut dest_options = Options::default();
+        dest_options.edit_page(1, |p| p.excluded = true);
+        assert_eq!(
+            saved.record_document(&dest, &dest_options, Some(&carried), Some(&source), 20.0),
+            RecordResult::Stored
+        );
+        assert!(saved.document_entry(&source).is_none());
+        let dest_entry = saved.document_entry(&dest).unwrap();
+        assert!(dest_entry.get(UNREADABLE_OVERRIDES).is_none());
+        assert!(dest_entry["overrides"]["2"].is_object());
+        let read = saved.document_read(&dest);
+        assert!(read.options.as_ref().unwrap().page(1).excluded);
+        assert_eq!(read.unreadable.pages, BTreeSet::from([2]));
+        assert!(!read.unreadable.other);
+        assert_eq!(
+            saved.other_blocks[DOCUMENTS]
+                .get()
+                .matches(raw_bad_page_2)
+                .count(),
+            1
+        );
     }
 
     /// The file 0.1.637 wrote, and the same one with a `settings` it takes for the defaults.

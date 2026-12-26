@@ -3,7 +3,7 @@
 //! view shows it, and closing the document's last view stops it.
 use super::{SharedDocument, session};
 use crate::{
-    jobs,
+    jobs::{self, files},
     pilot_edit::{OcrBasis, OpenedContent, PilotEdit, Receipt},
     scan::{
         job::{self, Basis},
@@ -276,56 +276,54 @@ impl SharedDocument {
             cx,
         );
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        cx.background_executor()
-            .spawn(async move {
-                crate::store::drill::delay_at("scan-run");
-                let progress = tx.clone();
-                let cleaned = job::convert(
-                    &supervisor,
-                    owner,
-                    job::Cleanup {
-                        basis: &basis,
-                        output_edits: Some(&output_edits),
-                        options: &options,
-                        records: &records,
-                        pages: pages.as_deref(),
-                    },
-                    &stop,
-                    &mut |update| {
-                        let _ = progress.unbounded_send(Ran::Progress(update));
-                    },
-                );
-                drop(lease);
-                let result = match cleaned {
-                    Ok(cleaned) if !stop.stopped() => edits
-                        .generated(name.clone(), &cleaned.output.path)
-                        .map(|made| (made, cleaned.summary, name))
-                        .map_err(|error| {
-                            crate::app_log::error(&format!(
-                                "cannot store scan cleanup output: {error}"
-                            ));
-                            RunEnd::Failed(store_failure_key(&error))
-                        }),
-                    Ok(_) | Err(None) => Err(RunEnd::Stopped),
-                    Err(Some(error)) => {
+        files::run_detached(self.destination(), cx.background_executor(), move || {
+            crate::store::drill::delay_at("scan-run");
+            let progress = tx.clone();
+            let cleaned = job::convert(
+                &supervisor,
+                owner,
+                job::Cleanup {
+                    basis: &basis,
+                    output_edits: Some(&output_edits),
+                    options: &options,
+                    records: &records,
+                    pages: pages.as_deref(),
+                },
+                &stop,
+                &mut |update| {
+                    let _ = progress.unbounded_send(Ran::Progress(update));
+                },
+            );
+            drop(lease);
+            let result = match cleaned {
+                Ok(cleaned) if !stop.stopped() => edits
+                    .generated(name.clone(), &cleaned.output.path)
+                    .map(|made| (made, cleaned.summary, name))
+                    .map_err(|error| {
                         crate::app_log::error(&format!(
-                            "scan cleanup failed: [{}] {}",
-                            error.code, error.message
+                            "cannot store scan cleanup output: {error}"
                         ));
-                        Err(RunEnd::Failed(failure(&error, &options)))
-                    }
-                };
-                // A stop that came while the output was being kept still wins: nothing opens.
-                let result = match result {
-                    Ok((made, _, _)) if stop.stopped() => {
-                        let _ = made.retire(true);
-                        Err(RunEnd::Stopped)
-                    }
-                    other => other,
-                };
-                let _ = tx.unbounded_send(Ran::Done(Box::new(result)));
-            })
-            .detach();
+                        RunEnd::Failed(store_failure_key(&error))
+                    }),
+                Ok(_) | Err(None) => Err(RunEnd::Stopped),
+                Err(Some(error)) => {
+                    crate::app_log::error(&format!(
+                        "scan cleanup failed: [{}] {}",
+                        error.code, error.message
+                    ));
+                    Err(RunEnd::Failed(failure(&error, &options)))
+                }
+            };
+            // A stop that came while the output was being kept still wins: nothing opens.
+            let result = match result {
+                Ok((made, _, _)) if stop.stopped() => {
+                    let _ = made.retire(true);
+                    Err(RunEnd::Stopped)
+                }
+                other => other,
+            };
+            let _ = tx.unbounded_send(Ran::Done(Box::new(result)));
+        });
         cx.spawn(async move |this, cx| {
             let mut had_progress = false;
             while let Some(first) = rx.next().await {
@@ -592,33 +590,31 @@ impl SharedDocument {
         let owner = self.key;
         session::log(json!({"event": "scan-detect-started", "pages": pages}), cx);
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        cx.background_executor()
-            .spawn(async move {
-                // A drill holds detection here so a lane can stop it before the engine starts.
-                crate::store::drill::delay_at("scan-detection");
-                let progress = tx.clone();
-                let result = job::detect(
-                    &supervisor,
-                    owner,
-                    basis,
-                    &options,
-                    &stop,
-                    source,
-                    &mut |d, t| {
-                        let _ = progress.unbounded_send(Event::Progress(d, t));
-                    },
-                );
-                // The lease keeps the bytes until the engine is done with them.
-                drop(lease);
-                let result = match result {
-                    Ok(records) => Ok(Box::new(records)),
-                    Err(_) if stop.stopped() => Err(Ended::Stopped),
-                    Err(None) => Err(Ended::Stopped),
-                    Err(Some(error)) => Err(Ended::Failed(error.code)),
-                };
-                let _ = tx.unbounded_send(Event::Done(result));
-            })
-            .detach();
+        files::run_detached(self.destination(), cx.background_executor(), move || {
+            // A drill holds detection here so a lane can stop it before the engine starts.
+            crate::store::drill::delay_at("scan-detection");
+            let progress = tx.clone();
+            let result = job::detect(
+                &supervisor,
+                owner,
+                basis,
+                &options,
+                &stop,
+                source,
+                &mut |d, t| {
+                    let _ = progress.unbounded_send(Event::Progress(d, t));
+                },
+            );
+            // The lease keeps the bytes until the engine is done with them.
+            drop(lease);
+            let result = match result {
+                Ok(records) => Ok(Box::new(records)),
+                Err(_) if stop.stopped() => Err(Ended::Stopped),
+                Err(None) => Err(Ended::Stopped),
+                Err(Some(error)) => Err(Ended::Failed(error.code)),
+            };
+            let _ = tx.unbounded_send(Event::Done(result));
+        });
         cx.spawn(async move |this, cx| {
             let mut had_progress = false;
             while let Some(first) = rx.next().await {
@@ -832,10 +828,8 @@ impl SharedDocument {
         let bytes = self.view_path();
         // The lease keeps the bytes until they are hashed.
         let lease = self.lease();
-        let read = cx.background_executor().spawn(async move {
-            if let Some(storing) = storing {
-                storing.await;
-            }
+        let place = file.clone();
+        let read = move || {
             let now = preferences::now_ms();
             let saved = profile
                 .map(|profile| preferences::load(&profile, now))
@@ -877,9 +871,12 @@ impl SharedDocument {
             let hashed = on_disk.map(|known| (known.file.revision, found.flatten()));
             let general = saved.map(|saved| saved.preferences);
             Ok::<_, std::io::Error>((general, own, unreadable, hashed))
-        });
+        };
         cx.spawn(async move |this, cx| {
-            let read = read.await;
+            if let Some(storing) = storing {
+                storing.await;
+            }
+            let read = files::run(place, cx.background_executor(), read).await;
             let _ = this.update(cx, |document, cx| {
                 // A Save replaced the file meanwhile and takes its choices along: read them there.
                 let now = document
@@ -928,8 +925,7 @@ impl SharedDocument {
                     if !unreadable.is_empty() {
                         if let Ok(changes) = document.changes_since(generation) {
                             let had_pages = !unreadable.pages.is_empty();
-                            unreadable.pages =
-                                review::map_pages(unreadable.pages, changes.map(|(map, _)| map));
+                            unreadable.pages = review::map_pages(unreadable.pages, changes);
                             if had_pages && unreadable.pages.is_empty() {
                                 unreadable.other = true;
                             }
@@ -1141,6 +1137,7 @@ impl SharedDocument {
         tracking: Option<(StoredChoices, u64)>,
         write: impl Fn() -> std::io::Result<Option<Result<(FileId, String), NotStored>>>
         + Send
+        + Sync
         + 'static,
         cx: &mut Context<Self>,
     ) {
@@ -1151,20 +1148,22 @@ impl SharedDocument {
         let (done, ended) = oneshot::channel();
         // Each write holds only what changed since the one before, so they go in order.
         let earlier = session::scan_writes(Some(&path), cx);
-        let serial = session::scan_write_started(path, owner, ended, cx);
-        let executor = cx.background_executor().clone();
+        let serial = session::scan_write_started(path.clone(), owner, ended, cx);
+        let write = std::sync::Arc::new(write);
         let tracked = tracking.clone();
-        let work = cx.background_executor().spawn(async move {
+        let work = cx.spawn(async move |_, cx| {
             if let Some(earlier) = earlier {
                 earlier.await;
             }
             let mut attempt = 0;
             let written = loop {
-                match write() {
+                let write = write.clone();
+                let task = files::run(path.clone(), cx.background_executor(), move || write());
+                match task.await {
                     Err(_) if attempt < PREFS_RETRY_MAX => {
                         let delay = PREFS_RETRY_BASE_MS << attempt;
                         attempt += 1;
-                        executor
+                        cx.background_executor()
                             .timer(std::time::Duration::from_millis(delay))
                             .await;
                     }
@@ -1186,7 +1185,7 @@ impl SharedDocument {
                     file.file.revision == revision && Some(file.generation) == generation
                 }) && !matches!(written, Some(Err(_)))
                 {
-                    document.scan.carried_from = None;
+                    document.scan.carried_from.clear();
                 }
             });
             let Some(written) = written else {
@@ -1261,54 +1260,58 @@ impl SharedDocument {
         if let Some(old) = &replaced {
             old.stored.mark_replaced();
         }
-        let source = self.scan.carried_from.take().or(replaced);
+        let mut sources = std::mem::take(&mut self.scan.carried_from);
+        if let Some(old) = replaced {
+            sources.push(old);
+        }
         let carried_for_loaded = if !self.scan.awaits_choices()
-            && let Some(source) = source.as_ref()
+            && let Some(source) = sources.last()
             && let Ok(changes) = self.changes_since(source.generation)
         {
-            let tail = changes.map(|(map, _)| map.clone());
-            if let Some(prev) = &source.carry_unreadable {
-                let mut combined = prev.changes.clone();
-                combined.extend(tail);
-                Some(preferences::CarryUnreadableFrom {
-                    source_sha256: prev.source_sha256.clone(),
-                    changes: combined,
-                })
-            } else if source.has_unreadable
+            let tail: Vec<_> = changes
+                .map(|(map, carried)| (map.clone(), carried.clone()))
+                .collect();
+            let mut carry_sources = Vec::new();
+            if source.has_unreadable
                 && let Some(source_sha256) = source.sha256.clone()
             {
-                Some(preferences::CarryUnreadableFrom {
-                    source_sha256,
-                    changes: tail.collect(),
-                })
-            } else {
-                None
+                carry_sources.push((source_sha256, tail.clone()));
             }
+            if let Some(prev) = &source.carry_unreadable {
+                for (prev_sha256, prev_changes) in &prev.sources {
+                    if !carry_sources
+                        .iter()
+                        .any(|(sha256, _)| sha256.eq_ignore_ascii_case(prev_sha256))
+                    {
+                        let mut combined = prev_changes.clone();
+                        combined.extend(tail.iter().cloned());
+                        carry_sources.push((prev_sha256.clone(), combined));
+                    }
+                }
+            }
+            (!carry_sources.is_empty()).then_some(preferences::CarryUnreadableFrom {
+                sources: carry_sources,
+            })
         } else {
             None
         };
         let has_carried_unreadable = carried_for_loaded.is_some();
-        self.scan.on_disk =
-            crate::engine::file_revision(&self.destination())
-                .ok()
-                .map(|revision| {
-                    let version = Some(receipt.witness);
-                    OnDisk {
-                        sha256: receipt.sha256,
-                        has_unreadable: has_carried_unreadable,
-                        carry_unreadable: carried_for_loaded,
-                        ..OnDisk::new(self.generation, FileId { revision, version })
-                    }
-                });
+        self.scan.on_disk = crate::engine::witness_revision(&receipt.witness).map(|revision| {
+            let version = Some(receipt.witness);
+            OnDisk {
+                sha256: receipt.sha256,
+                has_unreadable: has_carried_unreadable,
+                carry_unreadable: carried_for_loaded,
+                ..OnDisk::new(self.generation, FileId { revision, version })
+            }
+        });
         self.scan.not_stored = None;
-        if self.scan.awaits_choices()
-            && let Some(source) = source
-        {
+        if self.scan.awaits_choices() && !sources.is_empty() {
             // The edits made meanwhile go on top of what is taken along.
             if let Some(on_disk) = &mut self.scan.on_disk {
                 on_disk.stored.set_base(self.scan.choices_due.clone());
             }
-            self.carry_stored_choices(source, cx);
+            self.carry_stored_choices(sources, cx);
         }
         if self.scan.document_dirty
             || has_carried_unreadable
@@ -1333,37 +1336,42 @@ impl SharedDocument {
         }
         let read = edits.sha256_beside_save();
         let (revision, known) = (on_disk.file.revision.clone(), on_disk.before_save.clone());
-        cx.background_executor()
-            .spawn(async move {
-                let has_choices = preferences::load(&profile, preferences::now_ms())
-                    .is_ok_and(|saved| saved.has_documents());
-                if has_choices
-                    && known.get().is_none()
-                    && let Some(sha256) = read(&revision)
-                {
-                    let _ = known.set(sha256);
-                }
-            })
-            .detach();
+        files::run_detached(self.destination(), cx.background_executor(), move || {
+            let has_choices = preferences::load(&profile, preferences::now_ms())
+                .is_ok_and(|saved| saved.has_documents());
+            if has_choices
+                && known.get().is_none()
+                && let Some(sha256) = read(&revision)
+            {
+                let _ = known.set(sha256);
+            }
+        });
     }
 
-    /// The review has not read the choices stored for `source`, a file that Saves replaced since: a worker
-    /// takes them along to the saved one, also when the document closes now.
-    fn carry_stored_choices(&mut self, source: OnDisk, cx: &mut Context<Self>) {
+    /// The review has not read the choices stored for `sources`, files that Saves replaced since:
+    /// a worker takes them along to the saved one, also when the document closes now.
+    fn carry_stored_choices(&mut self, sources: Vec<OnDisk>, cx: &mut Context<Self>) {
         let (Some(profile), Some(destination)) = (session::profile(cx), self.scan.on_disk.as_ref())
         else {
             return;
         };
-        let Ok(changes) = self.changes_since(source.generation) else {
-            return;
-        };
-        let changes: Vec<_> = changes
-            .map(|(map, carried)| (map.clone(), carried.clone()))
+        let candidates: Vec<_> = sources
+            .iter()
+            .filter_map(|source| {
+                let changes: Vec<_> = self
+                    .changes_since(source.generation)
+                    .ok()?
+                    .map(|(map, carried)| (map.clone(), carried.clone()))
+                    .collect();
+                Some((source.clone(), changes))
+            })
             .collect();
-        let source_maps: Vec<_> = changes.iter().map(|(map, _)| map.clone()).collect();
+        if candidates.is_empty() {
+            return;
+        }
         let file = destination.file.clone();
         let original = destination.before_edits.clone();
-        self.scan.carried_from = Some(source.clone());
+        self.scan.carried_from = sources;
         let opened = self.edits.as_ref().map(PilotEdit::opened_sha256);
         let path = self.destination();
         let write_path = path.clone();
@@ -1372,27 +1380,46 @@ impl SharedDocument {
         let write = move || {
             let now = preferences::now_ms();
             let saved = preferences::load(&profile, now)?;
-            let prior = source.before_edits.get();
-            // Only hash a large file when there is a document entry to find.
-            let source_sha256 = if saved.has_documents() {
-                source
-                    .sha256
-                    .as_ref()
-                    .or(source.before_save.get())
-                    .cloned()
-                    .or_else(|| opened.as_ref()?(&source.file.revision))
-            } else {
-                None
+            let has_documents = saved.has_documents();
+            // Resolve candidate hashes newest-first: if an earlier Save already moved the entry
+            // onto an intermediate hash, read and move from there; otherwise fall back to the
+            // earlier source hash.
+            let mut resolved = Vec::new();
+            let mut selected = None;
+            for (source, changes) in candidates.iter().rev() {
+                // Only hash a large file when there is a document entry to find.
+                let source_sha256 = if has_documents {
+                    source
+                        .sha256
+                        .as_ref()
+                        .or(source.before_save.get())
+                        .cloned()
+                        .or_else(|| opened.as_ref()?(&source.file.revision))
+                } else {
+                    None
+                };
+                let read = source_sha256
+                    .as_deref()
+                    .map(|sha256| saved.document_read(sha256))
+                    .unwrap_or_default();
+                let has_entry = read.options.is_some() || !read.unreadable.is_empty();
+                if let Some(sha256) = source_sha256
+                    && !resolved
+                        .iter()
+                        .any(|(seen, _): &(String, _)| seen.eq_ignore_ascii_case(&sha256))
+                {
+                    resolved.push((sha256, changes.clone()));
+                }
+                if selected.is_none() && (has_entry || source.before_edits.get().is_some()) {
+                    selected = Some((source, changes, read));
+                }
+            }
+            let Some((source, changes, read)) = selected else {
+                return Ok(None);
             };
-            let read = source_sha256
-                .as_deref()
-                .map(|sha256| saved.document_read(sha256))
-                .unwrap_or_default();
-            let carry_unreadable =
-                (!read.unreadable.is_empty()).then(|| preferences::CarryUnreadableFrom {
-                    source_sha256: source_sha256.clone().unwrap_or_default(),
-                    changes: source_maps.clone(),
-                });
+            let prior = source.before_edits.get();
+            let carry_unreadable = (!read.unreadable.is_empty() && !resolved.is_empty())
+                .then(|| preferences::CarryUnreadableFrom { sources: resolved });
             let stored = read.options.filter(|options| {
                 preferences::document_choices_differ(options, &saved.preferences)
             });
@@ -6391,13 +6418,13 @@ mod tests {
             );
         });
         assert_eq!(stored_exclusions(&profile, &pdf), [3]);
-        // Both the original hash and the new hash retain the exact raw unreadable bytes.
+        // The damaged entry moved atomically from the superseded hash to the new hash.
         let new_hash = crate::preview_cache::hash_file(&pdf).unwrap();
         let text = fs::read_to_string(preferences::path(&profile)).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert!(parsed["documentOverrides"][&old_hash]["overrides"]["2"].is_object());
+        assert!(parsed["documentOverrides"].get(&old_hash).is_none());
         assert!(parsed["documentOverrides"][&new_hash]["overrides"]["1"].is_object());
-        assert_eq!(text.matches(raw_bad_page_2).count(), 2, "{text}");
+        assert_eq!(text.matches(raw_bad_page_2).count(), 1, "{text}");
     }
 
     #[gpui::test]
@@ -6448,26 +6475,23 @@ mod tests {
         });
         cx.run_until_parked();
 
-        // Old entry (with unreadable page 2) was NOT evicted; oldest readable entry (1) made room.
+        // Moving old_hash -> new_hash keeps the total at 50 without evicting any other entry.
         let new_hash = crate::preview_cache::hash_file(&pdf).unwrap();
         let text = fs::read_to_string(preferences::path(&profile)).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
         let docs = parsed["documentOverrides"].as_object().unwrap();
         assert_eq!(docs.len(), 50);
+        assert!(!docs.contains_key(&old_hash), "superseded entry moved away");
         assert!(
-            docs.contains_key(&old_hash),
-            "old unreadable entry must not be evicted"
-        );
-        assert!(
-            !docs.contains_key(&format!("{:064x}", 1)),
-            "oldest readable entry makes room"
+            docs.contains_key(&format!("{:064x}", 1)),
+            "moving in place needs no eviction of unrelated readable entries"
         );
         assert!(docs.contains_key(&new_hash));
         assert_eq!(docs[&new_hash]["unreadableOverrides"][0]["page"], json!(2));
         assert_eq!(
             text.matches(raw_bad_page_2).count(),
-            2,
-            "raw unreadable bytes preserved in both source and carried unmapped list: {text}"
+            1,
+            "raw unreadable bytes moved verbatim into unmapped list: {text}"
         );
 
         // Simulate quit + reopen on the saved PDF: good page 1 survives and the carried unmapped
@@ -6490,21 +6514,18 @@ mod tests {
     }
 
     #[gpui::test]
-    fn save_refuses_carry_write_when_all_fifty_entries_have_unreadable_parts(
+    fn save_refuses_new_document_when_all_fifty_entries_have_unreadable_parts(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::workspace::document::FailedSave;
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().join("profile");
-        let pdf = dir.path().join("scan.pdf");
-        let (document, revision, page) = annotated(&profile, &pdf, cx);
-        let old_hash = crate::preview_cache::hash_file(&pdf).unwrap();
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("fifty-first.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
         let raw_bad_page_2 = r#"{ "rotationDegrees": 45,  "future": [1e2] }"#;
 
-        let mut raw_entries = vec![format!(
-            r#""{old_hash}":{{"lastUsedAtMs":0,"overrides":{{"1":{{"rotationDegrees":0,"layoutOverride":"auto","excluded":true,"manualSplit":null}},"2":{raw_bad_page_2}}}}}"#
-        )];
-        for i in 1..50usize {
+        let mut raw_entries = Vec::new();
+        for i in 0..50usize {
             raw_entries.push(format!(
                 r#""{i:064x}":{{"lastUsedAtMs":{i},"overrides":{{"2":{raw_bad_page_2}}}}}"#
             ));
@@ -6515,18 +6536,24 @@ mod tests {
         );
         fs::write(preferences::path(&profile), &full_json).unwrap();
 
-        let ticket = cx.update(|cx| {
-            document.update(cx, |doc, cx| {
-                doc.begin_save(FailedSave::Save, &revision, Arc::from([page]), cx)
-                    .unwrap()
-                    .unwrap()
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let document = cx.update(|cx| {
+            install_test_session(profile.clone(), cx);
+            let grant = Grant::acquire(pdf.clone()).unwrap();
+            let edits = PilotEdit::new(pdf.clone(), None);
+            cx.new(|cx| {
+                let mut document = SharedDocument::new(pdf.clone(), revision, Some(edits), cx);
+                document.adopt_grant(&grant);
+                document
             })
         });
+        cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
         cx.run_until_parked();
-        let saved = [fs::read(&pdf).unwrap().as_slice(), b"% no room"].concat();
-        fs::write(&pdf, saved).unwrap();
         cx.update(|cx| {
-            document.update(cx, |doc, cx| doc.finish_save(ticket.run(), cx).unwrap());
+            document.update(cx, |doc, cx| {
+                doc.edit_scan(3, |options| options.edit_page(1, |p| p.excluded = true), cx);
+                doc.flush_scan_preferences_sync(cx);
+            });
         });
         cx.run_until_parked();
 
@@ -6537,5 +6564,192 @@ mod tests {
             fs::read_to_string(preferences::path(&profile)).unwrap(),
             full_json
         );
+    }
+
+    #[gpui::test]
+    fn sixty_saves_of_damaged_document_leave_one_entry_and_healthy_book_stores(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        let pdf = dir.path().join("damaged.pdf");
+        fs::create_dir_all(&profile).unwrap();
+        let base_bytes = crate::whiteboard::build_blank_pdf(3);
+        fs::write(&pdf, &base_bytes).unwrap();
+        let old_hash = crate::preview_cache::hash_file(&pdf).unwrap();
+        let raw_bad_page_2 = r#"{ "rotationDegrees": 45,  "future": [1e2] }"#;
+        fs::write(
+            preferences::path(&profile),
+            format!(
+                r#"{{"schemaVersion":2,"settings":{{}},"documentOverrides":{{"{old_hash}":{{"lastUsedAtMs":1,"overrides":{{"1":{{"rotationDegrees":0,"layoutOverride":"auto","excluded":true,"manualSplit":null}},"2":{raw_bad_page_2}}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let document = cx.update(|cx| {
+            install_test_session(profile.clone(), cx);
+            let grant = Grant::acquire(pdf.clone()).unwrap();
+            let edits = PilotEdit::new(pdf.clone(), None);
+            cx.new(|cx| {
+                let mut document = SharedDocument::new(pdf.clone(), revision, Some(edits), cx);
+                document.adopt_grant(&grant);
+                document
+            })
+        });
+        let save_once = |step: usize, flush_loaded: bool, cx: &mut gpui::TestAppContext| {
+            let bytes = [base_bytes.as_slice(), format!("% save {step}").as_bytes()].concat();
+            let tmp = dir.path().join("next.pdf");
+            fs::write(&tmp, bytes).unwrap();
+            fs::rename(&tmp, &pdf).unwrap();
+            let receipt = Receipt {
+                witness: witness::path_fact(&pdf).unwrap().unwrap(),
+                sha256: crate::preview_cache::hash_file(&pdf).ok(),
+            };
+            cx.update(|cx| {
+                document.update(cx, |doc, cx| {
+                    doc.advance_generation(None);
+                    doc.scan_file_saved(receipt, cx);
+                    if flush_loaded {
+                        doc.flush_scan_preferences_sync(cx);
+                    }
+                });
+            });
+            cx.run_until_parked();
+        };
+
+        // 30 Saves before opening Scan Cleanup, then open Scan Cleanup, then 30 more Saves.
+        for step in 1..=30 {
+            save_once(step, false, cx);
+        }
+        cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+        cx.run_until_parked();
+        for step in 31..=60 {
+            save_once(step, true, cx);
+        }
+
+        let final_hash = crate::preview_cache::hash_file(&pdf).unwrap();
+        let text = fs::read_to_string(preferences::path(&profile)).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let docs = parsed["documentOverrides"].as_object().unwrap();
+        assert_eq!(docs.len(), 1, "60 saves must leave one entry: {text}");
+        assert!(docs.contains_key(&final_hash));
+        assert_eq!(text.matches(raw_bad_page_2).count(), 1, "{text}");
+
+        // An unrelated healthy book stores its choices cleanly.
+        let healthy = dir.path().join("healthy.pdf");
+        fs::write(&healthy, crate::whiteboard::build_blank_pdf(2)).unwrap();
+        let healthy_doc = cx.update(|cx| opened(&healthy, cx));
+        cx.update(|cx| healthy_doc.update(cx, |doc, cx| doc.open_scan(2, cx)));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            healthy_doc.update(cx, |doc, cx| {
+                doc.edit_scan(2, |options| options.edit_page(2, |p| p.excluded = true), cx);
+                doc.flush_scan_preferences_sync(cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(healthy_doc.read(cx).scan.not_stored, None);
+        });
+        assert_eq!(stored_exclusions(&profile, &healthy), [2]);
+        assert_eq!(stored_exclusions(&profile, &pdf), [1]);
+        let after_text = fs::read_to_string(preferences::path(&profile)).unwrap();
+        let after_parsed: serde_json::Value = serde_json::from_str(&after_text).unwrap();
+        assert_eq!(
+            after_parsed["documentOverrides"].as_object().unwrap().len(),
+            2
+        );
+    }
+
+    #[gpui::test]
+    fn delete_and_undo_before_save_restores_unreadable_page_choice(cx: &mut gpui::TestAppContext) {
+        use crate::history::pages::PageMap;
+        let raw_bad_page_2 = r#"{ "rotationDegrees": 45,  "future": [1e2] }"#;
+
+        for open_scan_first in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let profile = dir.path().join("profile");
+            let pdf = dir.path().join("undo-damaged.pdf");
+            fs::create_dir_all(&profile).unwrap();
+            let base_bytes = crate::whiteboard::build_blank_pdf(3);
+            fs::write(&pdf, &base_bytes).unwrap();
+            let old_hash = crate::preview_cache::hash_file(&pdf).unwrap();
+            fs::write(
+                preferences::path(&profile),
+                format!(
+                    r#"{{"schemaVersion":2,"settings":{{}},"documentOverrides":{{"{old_hash}":{{"lastUsedAtMs":5,"overrides":{{"1":{{"rotationDegrees":0,"layoutOverride":"auto","excluded":true,"manualSplit":null}},"2":{raw_bad_page_2}}}}}}}}}"#
+                ),
+            )
+            .unwrap();
+
+            let revision = crate::engine::file_revision(&pdf).unwrap();
+            let document = cx.update(|cx| {
+                install_test_session(profile.clone(), cx);
+                let grant = Grant::acquire(pdf.clone()).unwrap();
+                let edits = PilotEdit::new(pdf.clone(), None);
+                cx.new(|cx| {
+                    let mut document = SharedDocument::new(pdf.clone(), revision, Some(edits), cx);
+                    document.adopt_grant(&grant);
+                    document
+                })
+            });
+            if open_scan_first {
+                cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+                cx.run_until_parked();
+            }
+
+            let delete = PageMap::delete(3, &[1]).unwrap();
+            let saved_bytes = [base_bytes.as_slice(), b"% after delete+undo"].concat();
+            let tmp = dir.path().join("next.pdf");
+            fs::write(&tmp, saved_bytes).unwrap();
+            fs::rename(&tmp, &pdf).unwrap();
+            let receipt = Receipt {
+                witness: witness::path_fact(&pdf).unwrap().unwrap(),
+                sha256: crate::preview_cache::hash_file(&pdf).ok(),
+            };
+            cx.update(|cx| {
+                document.update(cx, |doc, cx| {
+                    doc.commit_step(delete.clone(), Some(7), cx);
+                    doc.commit_step(delete.invert(), Some(7), cx);
+                    doc.advance_generation(None);
+                    doc.scan_file_saved(receipt, cx);
+                    if open_scan_first {
+                        doc.flush_scan_preferences_sync(cx);
+                    }
+                });
+            });
+            cx.run_until_parked();
+
+            let new_hash = crate::preview_cache::hash_file(&pdf).unwrap();
+            let text = fs::read_to_string(preferences::path(&profile)).unwrap();
+            let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let docs = parsed["documentOverrides"].as_object().unwrap();
+            assert_eq!(docs.len(), 1, "open_scan_first={open_scan_first}: {text}");
+            assert!(!docs.contains_key(&old_hash));
+            assert!(docs[&new_hash]["overrides"]["2"].is_object());
+            assert!(
+                docs[&new_hash].get("unreadableOverrides").is_none(),
+                "restored page must stay in overrides, not unreadableOverrides: {text}"
+            );
+            assert_eq!(text.matches(raw_bad_page_2).count(), 1, "{text}");
+
+            let reopened = cx.update(|cx| opened(&pdf, cx));
+            cx.update(|cx| reopened.update(cx, |doc, cx| doc.open_scan(3, cx)));
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let scan = &reopened.read(cx).scan;
+                assert_eq!(scan.load_state, LoadState::Loaded);
+                assert!(scan.options.page(1).excluded);
+                assert_eq!(
+                    scan.unreadable_choices,
+                    Some(preferences::UnreadableChoices {
+                        pages: std::collections::BTreeSet::from([2]),
+                        other: false,
+                    }),
+                    "open_scan_first={open_scan_first}"
+                );
+            });
+        }
     }
 }

@@ -632,6 +632,33 @@ fn both_apps_keep_their_different_drafts_of_one_file() {
     }
 }
 
+/// The import copies such a document like every other one, and only this start leaves it out.
+#[test]
+fn work_on_a_silent_drive_moves_and_opens_at_a_later_start() {
+    use crate::store::reach::drills::{Dead, next_start};
+    let pair = Pair::new();
+    let from = pair.next.join("document-store");
+    for id in ["far", "near"] {
+        let file = pair.base.join(format!("{id}.pdf"));
+        write(&file, b"%PDF-1.7 a file");
+        draft(&from, id, &file);
+    }
+    let theirs = files(&from.join("documents"));
+    let far = pair.base.join("far.pdf");
+    let drive = Dead::new(&far);
+    assert_eq!(pair.run_with(plenty).unwrap(), Some(Notice::Moved(vec![])));
+    assert_eq!(files(&pair.root.join("documents")), theirs);
+    let waits = |id: &str| inspection::waits_for_drive(&pair.root.join("documents").join(id));
+    assert!(pair.refused().is_empty() && waits("far") && !waits("near"));
+    // A later start does not take it for lost either, and brings nothing a second time.
+    assert_eq!(pair.asides().len(), 1);
+    pair.run().unwrap();
+    assert_eq!(files(&pair.root.join("documents")), theirs);
+    drive.answer();
+    next_start(&far);
+    assert!(pair.refused().is_empty() && !waits("far"));
+}
+
 #[test]
 fn whiteboards_in_folders_move_with_their_tabs_drafts_and_recents() {
     let pair = Pair::new();
@@ -1175,6 +1202,27 @@ fn a_cut_export_of_next_waits_for_its_drive_in_the_folder_that_is_set_aside() {
             }
         }
     }
+}
+
+/// Next has ended for its user, and a Save of it still waits in its drive.
+#[cfg(unix)]
+#[test]
+fn a_file_that_next_can_still_change_stays_locked_after_its_work_moved() {
+    use crate::store::{lease, name_locks};
+    let pair = Pair::filled();
+    let file = pair.base.join("own.pdf");
+    let left = name_locks::testing::left(&pair.state, &file);
+    for _ in 0..2 {
+        // Each time as another start.
+        name_locks::begin(&pair.state);
+        let _ = pair.run().unwrap();
+        assert!(!pair.next.exists());
+        assert!(lease::is_left_locked(&file));
+        assert!(lease::lock_destination(&file).is_err());
+        lease::lock_destination(&pair.base.join("else.pdf")).unwrap();
+    }
+    drop(left);
+    lease::lock_destination(&file).unwrap();
 }
 
 /// As a file that another program holds open does.

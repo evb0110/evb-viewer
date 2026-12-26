@@ -7,6 +7,7 @@ use crate::{
     djvu::answer,
     engine::{Error, Reply},
     history::annotations::{Entity, Kind},
+    jobs::files,
     pilot_edit::geometry::marker_point,
     session::{Session, TileRequest},
     shell::commands::Action,
@@ -466,10 +467,10 @@ impl Viewer {
             pictures.pending.insert((id, key.clone()));
             let (path, revision) = (doc.path.clone(), doc.revision.to_string());
             cx.spawn(async move |this, cx| {
-                let read = cx
-                    .background_executor()
-                    .spawn(async move { read_saved(path, revision, page, object, pixels) })
-                    .await;
+                let read = files::run(path.clone(), cx.background_executor(), move || {
+                    read_saved(path, revision, page, object, pixels)
+                })
+                .await;
                 let _ = this.update(cx, |viewer, cx| viewer.picture_read(id, key, read, cx));
             })
             .detach();
@@ -818,9 +819,10 @@ impl Viewer {
                             return;
                         }
                         Some(
-                            cx.background_executor()
-                                .spawn(async move { crate::pilot_edit::read_image(&path) })
-                                .await,
+                            files::run(path.clone(), cx.background_executor(), move || {
+                                crate::pilot_edit::read_image(&path)
+                            })
+                            .await,
                         )
                     }
                     None => None,

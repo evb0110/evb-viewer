@@ -2930,12 +2930,18 @@ export default {
                 'EVB Viewer kann nicht in den Ordner dieses PDFs schreiben, daher wurde es nicht gespeichert. Wählen Sie „Speichern unter“, um Ihre Änderungen in einem anderen Ordner zu speichern.',
             fileReadOnly:
                 'Dieses PDF ist schreibgeschützt oder gesperrt, daher konnte EVB Viewer es nicht speichern. Heben Sie den Schreibschutz oder die Sperre der Datei auf und speichern Sie erneut, oder wählen Sie „Speichern unter“, um Ihre Änderungen als neue Datei zu speichern.',
+            takesLong:
+                'Das Speichern von {fileName} dauert lange. Das Laufwerk antwortet vielleicht nicht. Bis dahin kann dieser Tab nicht speichern, auch nicht unter einem anderen Namen. Beenden Sie die App und starten Sie sie neu, um weiterzuarbeiten: Ihre Änderungen sind auf diesem Computer gesichert und kommen zurück.',
+            driveSilent:
+                'Das Laufwerk dieser Datei antwortet nicht, daher wurde nichts geschrieben. Ihre Änderungen sind noch geöffnet. Versuchen Sie es erneut, wenn es antwortet, oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
             fileBusy:
                 'Die Datei wird gerade von einem anderen Programm verwendet, daher konnte sie nicht geschrieben werden. Schließen Sie das Programm und versuchen Sie es erneut, oder wählen Sie „Speichern unter“, um Ihre Änderungen an einem anderen Ort zu speichern.',
             diskFull:
                 'Der Datenträger ist voll. Geben Sie Speicherplatz frei oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
             appDiskFull:
                 'Der Datenträger mit den eigenen Daten der App ist voll. Die App kann Ihre Änderungen daher weder speichern noch schützen. Lassen Sie das Dokument geöffnet, geben Sie auf dem Datenträger mit diesem Ordner Speicherplatz frei und versuchen Sie es erneut: {path}',
+            otherUnknown:
+                'Nicht gespeichert: Die App kann nicht prüfen, ob ein anderer Speichervorgang diese Datei noch ändern kann. Ihre Änderungen sind weiterhin geöffnet. Versuchen Sie es erneut oder speichern Sie eine Kopie unter neuem Namen in einem Ordner Ihrer Wahl. Danach kann das Dokument trotzdem noch als nicht gespeichert gelten. Bleibt es dabei, prüfen Sie Ihre Zugriffsrechte auf diesen Ordner: {path}',
             temporaryDiskFull:
                 'Der Datenträger mit den temporären Dateien der App ist voll, daher konnte das Speichern nicht abgeschlossen werden. Ihre Datei ist unverändert und Ihre Änderungen sind weiterhin geöffnet. Geben Sie auf dem Datenträger mit diesem Ordner Speicherplatz frei und speichern Sie erneut: {path}',
             writeFailed:
@@ -3181,6 +3187,15 @@ export default {
                 '{fileName} wurde geändert, während die App geschlossen war. Ihre ungespeicherten Änderungen werden in der neuen Version angezeigt. Prüfen Sie, ob sie an der richtigen Stelle sind, und verwenden Sie dann „Speichern unter“.',
             earlierVersionShownDescription:
                 '{fileName} wurde geändert, während die App geschlossen war. Sie sehen die frühere Version mit Ihren ungespeicherten Änderungen, nicht die neue Datei. Um Ihre Änderungen zu behalten, verwenden Sie „Speichern unter“.',
+            driveSilentDescription:
+                '{fileName} liegt auf einem Laufwerk, das nicht antwortet. Ihre ungespeicherten Änderungen daran bleiben erhalten.',
+            driveSilentFileDescription: '{fileName} liegt auf einem Laufwerk, das nicht antwortet.',
+            fileArrivesDescription:
+                '{fileName} ist noch auf dem Weg zu diesem Computer. Die Datei wird hier geöffnet, sobald sie da ist. Ihre nicht gespeicherten Änderungen bleiben erhalten.',
+            fileArrivesFileDescription:
+                '{fileName} ist noch auf dem Weg zu diesem Computer. Die Datei wird hier geöffnet, sobald sie da ist.',
+            driveSilentCopyShownDescription:
+                'Das Laufwerk von {fileName} antwortet nicht. Sie sehen die Kopie auf diesem Computer mit Ihren ungespeicherten Änderungen. Um sie jetzt zu speichern, verwenden Sie „Speichern unter“.',
             changesDoNotFitDescription:
                 '{fileName} wurde geändert, während die App geschlossen war, und Ihre ungespeicherten Änderungen konnten den Seiten nicht zugeordnet werden. Sie werden deshalb nicht angezeigt, bleiben aber in {path} erhalten. Um sie zurückzuholen, legen Sie die frühere Version der Datei wieder an ihren Platz und starten Sie die App neu.',
         },
@@ -3211,7 +3226,7 @@ export default {
             startupFailed:
                 'Die App konnte nicht gestartet werden. Starten Sie sie erneut. Wenn das nicht hilft, starten Sie den Computer neu. Ihre Dokumente und Ihre nicht gespeicherte Arbeit bleiben auf diesem Computer.',
             startupInUse:
-                'Die App ist bereits geöffnet, antwortet aber nicht. Schließen Sie sie und starten Sie sie erneut. Wenn sie nicht zu sehen ist, starten Sie den Computer neu.',
+                'Die App ist bereits geöffnet, antwortet aber nicht. Schließen Sie sie und starten Sie sie erneut. Wenn sie nicht zu sehen ist, wartet sie vielleicht noch auf das Laufwerk einer Datei, die sie gespeichert hat. Verbinden Sie dieses Laufwerk wieder oder starten Sie den Computer neu.',
             startupDiskFull:
                 'Auf dem Datenträger ist nicht genug Speicherplatz frei, um die App zu starten. Geben Sie Speicherplatz frei und starten Sie die App erneut. Ihre nicht gespeicherte Arbeit bleibt erhalten.',
             startupNoAccess:

@@ -690,7 +690,7 @@ impl PageTicket {
             false => Ok(()),
         };
         going()?;
-        let mut slot = document.directory.lock().unwrap();
+        let mut slot = document.hold();
         crate::store::drill::delay_at("page-operation");
         let directory = ensure_directory(&mut slot, &document, &source, &revision)?;
         let expected = directory.state().current.map(|current| current.id);

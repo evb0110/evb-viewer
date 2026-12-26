@@ -513,10 +513,49 @@ describe('EVB Viewer native Nightly', () => {
         expect(withoutPush.body()).toContain("Not run on this commit:\n- main's full checks");
     });
 
+    const pushMac = 'Desktop Native (aarch64-apple-darwin)';
+    const desktopCrates = (...lists: string[]) => lists.map((list) => `2026-12-26T20:19:33.0384040Z   DESKTOP_CRATES: ${list}\n`).join('');
+
+    it.for([
+        ['stopped at its time limit', { breakpointJobs: [job(1, macJob, 'cancelled')] }],
+        ['still running', { breakpointJobs: [job(1, macJob, null)] }],
+    ] as const)('publishes on the macOS job of push CI when the breakpoint job is %s', ([, options]) => {
+        const mac = publishMac(
+            { breakpointJobs: [...options.breakpointJobs], ciJobs: [job(7, pushMac, 'success')] },
+            { 7: desktopCrates('[]', '[]') },
+        );
+        expect(mac.publish().published).toBe(true);
+        expect(mac.body()).not.toContain('Not run on this commit');
+    });
+
+    it('names a breakpoint that never started', () => {
+        const mac = publishMac({ breakpointRuns: [], ciJobs: [job(7, pushMac, 'success')] }, { 7: desktopCrates('[]') });
+        expect(mac.publish().published).toBe(true);
+        expect(mac.body()).toContain('Not run on this commit:\n- the platform breakpoint');
+    });
+
     const refusals: ReadonlyArray<readonly [string, IPublishFixtureOptions, Readonly<Record<number, string>>, RegExp]> = [
         ['an unchecked signed app', { buildJobs: [{ ...greenCheck, conclusion: 'skipped' }] }, {}, /no green job 'Start, open and save/u],
         ['a red macOS job', { breakpointJobs: [job(1, macJob)] }, {}, /No green .*macOS/u],
         ['an unfinished macOS job', { breakpointJobs: [job(1, macJob, null)] }, {}, /No green .*macOS/u],
+        [
+            'a push job that tested only some crates',
+            { breakpointJobs: [job(1, macJob, null)], ciJobs: [job(7, pushMac, 'success')] },
+            { 7: desktopCrates('[]', '["evb-desktop"]') },
+            /whole desktop workspace/u,
+        ],
+        [
+            'a push job that does not say what it tested',
+            { breakpointJobs: [job(1, macJob, null)], ciJobs: [job(7, pushMac, 'success')] },
+            { 7: 'done < <(jq -er \'.[]\' <<< "${DESKTOP_CRATES:-[]}")\n' },
+            /whole desktop workspace/u,
+        ],
+        [
+            'a red push job beside an unfinished breakpoint job',
+            { breakpointJobs: [job(1, macJob, null)], ciJobs: [job(7, pushMac)] },
+            { 7: desktopCrates('[]') },
+            /No green .*macOS/u,
+        ],
         [
             'a recovery failure on Windows',
             { ciJobs: [job(3, windows)] },
