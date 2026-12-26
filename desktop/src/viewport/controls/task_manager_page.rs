@@ -405,9 +405,9 @@ fn collect_sampling_inputs(
     for (id, server, label, subtitle) in servers {
         let Some(server) = server else { continue };
         let activity = if server.active_requests > 0 {
-            fill_placeholders(
-                strings.text("taskManager.assistantServerHandling"),
-                &[("count", server.active_requests.to_string())],
+            strings.count(
+                "taskManager.assistantServerHandling",
+                server.active_requests,
             )
         } else {
             fill_placeholders(
@@ -754,7 +754,7 @@ impl Viewer {
         // Header: display title + Free memory + Copy report (two buttons only; no subtitle).
         let free_label = text(cx, "taskManager.freeMemory");
         let copy_label = text(cx, "taskManager.copyReport");
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let primary_fg: gpui::Hsla = rgba(palette.primary_fg).into();
         let primary_hover: gpui::Hsla = rgba(palette.primary_hover).into();
 
@@ -1782,26 +1782,23 @@ mod tests {
             "{copied}"
         );
 
-        // Verify Help menu and More tools entries include Task Manager.
+        // The Help menu includes Task Manager, at any depth.
+        fn lists_task_manager(entries: &[ui::MenuEntry<super::super::Choice>]) -> bool {
+            entries.iter().any(|entry| match entry {
+                ui::MenuEntry::Submenu { entries, .. } => lists_task_manager(entries),
+                ui::MenuEntry::Item(item) => matches!(
+                    item.value,
+                    super::super::Choice::Command {
+                        action: Action::TaskManager,
+                        ..
+                    }
+                ),
+                _ => false,
+            })
+        }
         let has_help_entry = cx.update(|window, cx| {
             viewer.read_with(cx, |v, cx| {
-                let entries = v.app_menu_entries(window, cx);
-                entries.iter().any(|entry| match entry {
-                    ui::MenuEntry::Submenu { entries, .. } => entries.iter().any(|child| {
-                        matches!(
-                            child,
-                            ui::MenuEntry::Item(item)
-                                if matches!(
-                                    item.value,
-                                    super::super::Choice::Command {
-                                        action: Action::TaskManager,
-                                        ..
-                                    }
-                                )
-                        )
-                    }),
-                    _ => false,
-                })
+                lists_task_manager(&v.app_menu_entries(window, cx))
             })
         });
         assert!(

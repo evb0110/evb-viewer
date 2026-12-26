@@ -1,7 +1,9 @@
 //! One Undo or Redo. A step over a file entry changes which bytes are current, so it runs as a page
 //! operation does: begun on the UI thread, done on a worker that compares whole files and commits to
 //! the store, and recorded on the UI thread. Every other step is done at once.
-use super::{Error, NoteDrafts, PageChange, PilotEdit, recovery, store_error};
+use super::{
+    Error, NoteDrafts, PageChange, PilotEdit, geometry::Rect, kinds, recovery, store_error,
+};
 use crate::{
     engine::UserReason,
     history::{document::FileCheckpoint, ledger::Direction},
@@ -17,6 +19,13 @@ pub enum Step {
     Done(bool),
     /// The step changes the current bytes: `run` it on a worker, then `finish_step`.
     File(Box<StepTicket>),
+}
+
+/// Where a step changed something: a zero-based page, and the part of it unless it is the whole page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub(crate) page: u32,
+    pub(crate) bounds: Option<Rect>,
 }
 
 pub struct StepTicket {
@@ -50,10 +59,38 @@ fn unavailable() -> Error {
 }
 
 impl PilotEdit {
+    /// Where the next step in `direction` changes annotations, from the top of the document down.
+    pub fn next_places(&self, direction: Direction) -> Vec<Place> {
+        let mut places: Vec<Place> = self
+            .history
+            .next_annotations(direction)
+            .map(|entity| Place {
+                page: entity.page_index,
+                bounds: kinds::bounds(entity),
+            })
+            .collect();
+        places.sort_by(|a, b| {
+            let top = |place: &Place| place.bounds.map_or(0., |bounds| bounds.top);
+            a.page.cmp(&b.page).then(top(a).total_cmp(&top(b)))
+        });
+        places
+    }
+
+    /// The pages that show what the step just finished did, if it changed pages. OCR and the like keep
+    /// every page as it looks.
+    pub fn stepped_places(&self) -> Vec<Place> {
+        let pages = self.moved().map_or_else(Vec::new, |map| map.outcome());
+        pages
+            .into_iter()
+            .map(|page| Place { page, bounds: None })
+            .collect()
+    }
+
     /// Starts one Undo or Redo. A step that cannot be done is refused with its reason and stays on the
-    /// timeline, so nothing older is undone in its place; `busy` can be tried again.
+    /// timeline, so nothing older is undone in its place; `busy` can be tried again. No draft is written
+    /// while a Save runs, so a step done then would be lost in a crash.
     pub fn begin_step(&mut self, direction: Direction, note_open: bool) -> Result<Step, Error> {
-        if self.paging {
+        if self.paging || self.history.annotations().saving() {
             return Err(busy());
         }
         if !self.history.bookmark_step_allowed(direction) {
@@ -78,9 +115,6 @@ impl PilotEdit {
                 Error::new("note", "Finish or cancel the note being written first.")
                     .with_reason(UserReason::FinishNote),
             );
-        }
-        if self.history.annotations().saving() {
-            return Err(busy());
         }
         Ok(Step::File(Box::new(StepTicket {
             edits: self.clone(),

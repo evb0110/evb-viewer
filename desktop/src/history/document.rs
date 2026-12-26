@@ -103,6 +103,7 @@ impl Default for DocumentHistory {
 }
 
 /// A Save in progress: what it writes, frozen when it started.
+#[derive(Clone)]
 pub struct PendingSave {
     frontier: Frontier,
     pub plan: Plan,
@@ -236,6 +237,24 @@ impl DocumentHistory {
         };
         let discarded = self.ledger.register(registration);
         self.release(discarded);
+        self.free_deleted_pictures();
+    }
+
+    /// Leaves the bytes of a picture whose deletion is saved to the one list that limits them. The steps
+    /// of a picture that list dropped, and no file names, go with it.
+    fn free_deleted_pictures(&mut self) {
+        let (gone, images) = self.annotations.deleted_pictures();
+        if !images.is_empty() {
+            for command in self.ledger.commands_mut() {
+                if let Command::Annotation(command) = command {
+                    command.refer_to(&images);
+                }
+            }
+        }
+        if !gone.is_empty() {
+            let discarded = self.ledger.forget(Source::Annotation, &gone);
+            self.release(discarded);
+        }
     }
 
     pub fn create(&mut self, entity: Entity) -> Result<(), Error> {
@@ -277,6 +296,25 @@ impl DocumentHistory {
         }
         self.record(command);
         Ok(self.ledger.last_applied_key())
+    }
+
+    pub fn step_key(&self) -> Option<u64> {
+        self.ledger.last_applied_key()
+    }
+
+    /// Makes one Undo step of the annotation edits recorded after the step `key`.
+    pub fn join_steps(&mut self, key: Option<u64>) {
+        let mut shared = Vec::new();
+        self.ledger.join_applied(key, |first, next| {
+            let (Command::Annotation(first), Command::Annotation(next)) = (first, next) else {
+                unreachable!("only annotation edits are made as one step");
+            };
+            shared.push(first.join(next));
+            first.bytes
+        });
+        for ids in shared {
+            self.annotations.release(&ids);
+        }
     }
 
     pub fn batch(
@@ -397,6 +435,31 @@ impl DocumentHistory {
         }
     }
 
+    /// The annotations the next step in `direction` changes, as it leaves them.
+    pub fn next_annotations(&self, direction: Direction) -> impl Iterator<Item = &Entity> {
+        let command = match self.ledger.next_command(direction) {
+            Some(Command::Annotation(command)) => Some(command),
+            _ => None,
+        };
+        command
+            .into_iter()
+            .flat_map(move |command| command.outcome(direction == Direction::Undo))
+    }
+
+    /// Makes the newest file entry the one of a page operation, so its steps move pages.
+    #[cfg(test)]
+    pub fn page_map_for_test(&mut self, map: PageMap) {
+        let newest = self
+            .ledger
+            .commands_mut()
+            .rev()
+            .find_map(|command| match command {
+                Command::File(checkpoint) => Some(checkpoint),
+                _ => None,
+            });
+        newest.expect("a file entry").pages = Some(Arc::new(map));
+    }
+
     /// Check the metadata target before beginning a ledger inverse. File
     /// entries restore their actual bytes and matching metadata side, not
     /// a newly generated bookmark tree.
@@ -445,7 +508,9 @@ impl DocumentHistory {
                 self.metadata.replay(command, direction == Direction::Undo);
             }
         }
-        self.ledger.finish(ticket, Outcome::Done).0
+        let changed = self.ledger.finish(ticket, Outcome::Done).0;
+        self.free_deleted_pictures();
+        changed
     }
 
     pub fn undo(&mut self) -> bool {
@@ -534,6 +599,12 @@ impl DocumentHistory {
         self.annotations.keep_saves_of(&current.annotations);
     }
 
+    /// The pixels of the pictures whose deletion a settled Save wrote, for Undo.
+    pub fn keep_pictures(&mut self, pictures: Vec<(String, Arc<str>)>) {
+        self.annotations.keep_pictures(pictures);
+        self.free_deleted_pictures();
+    }
+
     /// S5: records what the store did with this Save. A frontier settles once.
     pub fn settle(&mut self, save: PendingSave, settled: Settled<'_>) -> Result<(), Error> {
         let token = save.frontier.token.clone();
@@ -544,17 +615,24 @@ impl DocumentHistory {
         }
         match settled {
             Settled::Published(bindings) => {
-                self.annotations
-                    .mark_persisted(&save.frontier, bindings, token.as_deref(), false)
+                self.annotations.mark_persisted(
+                    &save.frontier,
+                    bindings,
+                    token.as_deref(),
+                    false,
+                )?;
             }
             Settled::Working(bindings) => {
-                self.annotations
-                    .mark_persisted(&save.frontier, bindings, token.as_deref(), true)
+                self.annotations.mark_persisted(
+                    &save.frontier,
+                    bindings,
+                    token.as_deref(),
+                    true,
+                )?;
             }
-            Settled::Unwritten => {
-                self.annotations.abandon(save.frontier);
-                Ok(())
-            }
+            Settled::Unwritten => self.annotations.abandon(save.frontier),
         }
+        self.free_deleted_pictures();
+        Ok(())
     }
 }

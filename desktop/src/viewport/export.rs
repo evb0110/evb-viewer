@@ -19,6 +19,7 @@ use crate::{
         theme::{KeyboardControl, Theme},
     },
     ui::{self, Dialog, DialogButton, TooltipExt as _, tokens},
+    workspace::close::{Job, JobKind},
 };
 use gpui::{
     AnyElement, BoxShadow, ClickEvent, Context, FontWeight, MouseButton, Role, SharedString, Task,
@@ -58,6 +59,8 @@ pub(super) struct Export {
     estimate: Estimate,
     /// The outcome line, whether it warns, the dialog Retry reopens, and its reveal path.
     pub(super) outcome: Option<ExportOutcome>,
+    /// The outcome of an extraction, whose PDF takes the front in its own tab.
+    extracted: Option<u64>,
     /// Outcome of the most recent completed export run, for agent waiters.
     last_result: Option<Result<(), String>>,
     /// Non-blocking print warning toast (omitted annotations / layout warnings, matching Stable).
@@ -137,6 +140,32 @@ impl Viewer {
         self.export.running.is_some()
     }
 
+    /// The export or print that ends with this view. A print the system has taken over does not.
+    pub(super) fn export_job(&self) -> Option<(Job, Option<(u32, u32)>)> {
+        let (running, done, total) = self.export.running.as_ref()?;
+        let (kind, stop) = match running {
+            Running::Docx(stop) | Running::Annotations(stop) | Running::Engine(stop, _) => {
+                (JobKind::Export, stop)
+            }
+            Running::PreparingPrint(stop) | Running::SystemPrint(Some(stop)) => {
+                (JobKind::Print, stop)
+            }
+            Running::SystemPrint(None) => return None,
+        };
+        // The counts of a print or of one step among several are not pages of the result.
+        let pages = (kind == JobKind::Export && *total > 0)
+            .then(|| running.counts(*done, *total))
+            .and_then(|(done, total, step)| step.is_none().then_some((done, total)));
+        (!stop.stopped()).then(|| {
+            let job = Job {
+                document: 0,
+                kind,
+                run: stop.run(),
+            };
+            (job, pages)
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn set_exporting_for_test(&mut self, running: bool) {
         self.export.running = running.then_some((Running::SystemPrint(None), 0, 1));
@@ -178,8 +207,10 @@ impl Viewer {
             format!("{title} · {name}")
         };
         self.editor.feedback_key("");
+        let seq = next_export_outcome_seq();
+        self.export.extracted = Some(seq);
         self.export.outcome = Some(ExportOutcome {
-            seq: next_export_outcome_seq(),
+            seq,
             description: None,
             detail: None,
             line,
@@ -188,6 +219,36 @@ impl Viewer {
             reveal: Some(path),
         });
         self.record(serde_json::json!({"event": "pages-extracted"}));
+    }
+
+    /// Whether the export notice names an extracted PDF. It stays when that PDF's tab is in front.
+    pub(crate) fn extraction_notice(&self) -> bool {
+        let shown = self.export.outcome.as_ref().map(|outcome| outcome.seq);
+        shown.is_some() && shown == self.export.extracted
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pages_extracted_for_test(
+        &mut self,
+        written: output::pdf_copy::Written,
+        cx: &mut Context<Self>,
+    ) {
+        self.finish_extract_pages(Ok(written), cx);
+        cx.notify();
+    }
+
+    /// The Assistant's Extract with `task` for its worker. Answers what the Assistant waits for.
+    #[cfg(test)]
+    pub(crate) fn agent_extraction_for_test(
+        &mut self,
+        task: gpui::Task<Result<output::pdf_copy::Written, crate::engine::Error>>,
+        cx: &mut Context<Self>,
+    ) -> super::agent::Wait {
+        let pages = serde_json::json!({"selectedPages": [1]});
+        let (receipt, wait, _) =
+            super::agent::PageReceipt::new(pages, std::time::Duration::from_secs(60));
+        self.follow_extraction(task, Some(receipt), cx);
+        wait
     }
 
     /// Asks where, then writes the DOCX of the selected 1-based physical `pages`
@@ -218,12 +279,7 @@ impl Viewer {
             .any(|code| registry::language(code).is_some_and(|l| l.rtl));
         let owner = source.owner;
         let selected_count = pages.len() as u32;
-        let directory = source
-            .destination
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."))
-            .to_owned();
+        let directory = crate::output::folder(&source.destination);
         let name = docx_name(&source.destination);
         let destination = cx.prompt_for_new_path(&directory, Some(&name));
         self.controls.set_picker(true);
@@ -733,11 +789,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
-        let palette = if active.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(active.dark);
         let shadows: Vec<BoxShadow> = palette
             .shadow_popup
             .iter()
@@ -1054,7 +1106,7 @@ impl Viewer {
             self.open_error("errors.export.writeFailed", None, cx);
             return;
         };
-        let folder = source.destination.parent().unwrap_or(Path::new("."));
+        let folder = crate::output::folder(&source.destination);
         let stem = source
             .destination
             .file_stem()
@@ -1064,7 +1116,7 @@ impl Viewer {
         let name = crate::store::publication::name_with_suffix(&format!("{stem}.{suffix}"), "")
             .unwrap_or_else(|_| format!("document.{suffix}"));
         let previous = window.focused(cx);
-        let response = cx.prompt_for_new_path(folder, Some(&name));
+        let response = cx.prompt_for_new_path(&folder, Some(&name));
         self.controls.set_picker(true);
         self.export.outcome = None;
         self.export.last_result = None;
@@ -1268,7 +1320,6 @@ impl Viewer {
         };
         let owner = source.owner;
         let count = pages.len() as u32;
-        let previous = window.focused(cx);
         let stop = Stop::default();
         self.export.outcome = None;
         self.export.print_warning = None;
@@ -1290,13 +1341,8 @@ impl Viewer {
             let (result, ()) = futures::join!(work, progress);
             let _ = viewer.update_in(cx, |viewer, window, cx| {
                 viewer.export.running = None;
-                // The keys may rest beside the pages, as in the page list, for
-                // the whole print. Only a move elsewhere calls it off.
-                let left =
-                    window.focused(cx) != previous && !viewer.focus.contains_focused(window, cx);
                 if stop.stopped()
                     || !viewer.accepts_input()
-                    || left
                     || viewer.shared().is_none_or(|doc| doc.read(cx).key != owner)
                 {
                     viewer.print_cancelled(cx);
@@ -1626,6 +1672,53 @@ mod tests {
             });
         });
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Closing ends the export, also when the document itself stays open in another view.
+    #[gpui::test]
+    fn closing_asks_before_it_stops_a_running_export(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::close::{Confirmations, Decision, Scope};
+        let (dir, view, cx) = editable_tab("export-close", cx);
+        for (running, stop) in [Running::Docx as fn(Stop) -> Running, Running::Annotations]
+            .map(|running| (running, Stop::default()))
+        {
+            view.update(cx, |viewer, _| {
+                viewer.export.running = Some((running(stop.clone()), 120, 500));
+            });
+            for (scope, survives) in [
+                (Scope::Tab, false),
+                (Scope::Tab, true),
+                (Scope::Window, false),
+                (Scope::Quit, false),
+            ] {
+                let decision = view.update_in(cx, |viewer, window, cx| {
+                    viewer.may_close(scope, survives, &Confirmations::default(), window, cx)
+                });
+                assert_eq!(decision, Decision::Prompted, "{scope:?} {survives}");
+                cx.run_until_parked();
+                assert_eq!(
+                    cx.read(|cx| view.read(cx).dialog_kind()),
+                    Some("confirm-close")
+                );
+                // Enter keeps the export running.
+                cx.simulate_keystrokes("enter");
+                cx.run_until_parked();
+                assert_eq!(cx.read(|cx| view.read(cx).dialog_kind()), None);
+                assert!(!stop.stopped());
+            }
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_print_the_system_has_taken_over_does_not_hold_the_close(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, _| {
+            viewer.export.running = Some((Running::SystemPrint(None), 0, 21));
+            assert!(viewer.export_job().is_none());
+            viewer.export.running = Some((Running::PreparingPrint(Stop::default()), 3, 21));
+            let (job, pages) = viewer.export_job().unwrap();
+            assert_eq!((job.kind, pages), (JobKind::Print, None));
+        });
     }
 
     #[gpui::test]
@@ -2008,6 +2101,12 @@ mod tests {
             assert_eq!(viewer.document.as_ref().unwrap().path, path);
             assert_eq!(viewer.page, 2);
             assert_eq!(viewer.zoom, super::super::Zoom::Manual(2.));
+            // What is made for the new file is stored for the version that opened.
+            let opened = &viewer.shared().unwrap().read(cx).scan.on_disk;
+            assert_eq!(
+                opened.as_ref().unwrap().file.version,
+                crate::store::witness::approval(&path).unwrap()
+            );
         });
         let _ = fs::remove_dir_all(dir);
     }
@@ -2015,7 +2114,7 @@ mod tests {
     /// The page list takes the keys on a click and gets them back from the
     /// print dialog, so holding them is no reason to drop the print.
     #[gpui::test]
-    fn a_print_started_from_the_page_list_is_not_cancelled(cx: &mut gpui::TestAppContext) {
+    fn a_print_goes_on_wherever_the_keys_are(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("print-page-list", cx);
         cx.update(|window, cx| {
             // Without a store there is nothing to print from.
@@ -2028,7 +2127,7 @@ mod tests {
             })
         });
         cx.run_until_parked();
-        for (moves_away, outcome) in [(false, "print.failed"), (true, "print.cancelled")] {
+        for moves_away in [false, true] {
             cx.update(|window, cx| {
                 view.update(cx, |viewer, cx| {
                     let generation = viewer.shown_generation();
@@ -2048,7 +2147,7 @@ mod tests {
                 assert!(viewer.export.running.is_none());
                 assert_eq!(
                     viewer.export.outcome.as_ref().unwrap().line,
-                    cx.global::<Settings>().active.strings.text(outcome)
+                    cx.global::<Settings>().active.strings.text("print.failed")
                 );
             });
         }
@@ -2105,6 +2204,14 @@ fn print_failure_uses_localized_title_and_keeps_technical_reason(cx: &mut gpui::
                 .is_some_and(|d| d.contains("PRINT_SENTINEL"))
         );
         assert!(!toast.title.contains("PRINT_SENTINEL"));
+
+        viewer.print_failure(
+            crate::engine::Error::new("no-service", "PRINT_SENTINEL"),
+            cx,
+        );
+        let toast = viewer.export_toast("t", &cx.entity(), cx).unwrap();
+        let s = &cx.global::<Settings>().active.strings;
+        assert_eq!(toast.title.as_ref(), s.text("print.noService"));
     });
 }
 

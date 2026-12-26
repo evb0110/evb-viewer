@@ -69,7 +69,7 @@ fn ending(updates: &mpsc::Receiver<Update>) -> Result<Report, Error> {
 }
 
 /// Whether a process with this ID exists.
-fn alive(pid: u32) -> bool {
+pub(crate) fn alive(pid: u32) -> bool {
     #[cfg(unix)]
     return Command::new("kill")
         .args(["-0", &pid.to_string()])
@@ -239,7 +239,7 @@ pub fn run(file: PathBuf, log: PathBuf) -> Result<(), Error> {
             }),
             log: Box::new(|line| eprintln!("shutdown: {line}")),
         },
-        move |exit| {
+        move |exit, _| {
             let _ = exits.lock().map(|sender| sender.send(exit));
         },
     );
