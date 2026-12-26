@@ -815,7 +815,9 @@ impl<I> Tiles<I> {
                 .saturating_add(2 << 20)
                 .clamp(16 << 20, 64 << 20)
         } else {
-            headroom_cpu.clamp(16 << 20, 48 << 20)
+            headroom_cpu
+                .saturating_mul(ledger.policy().read_ahead_views() as u64)
+                .clamp(16 << 20, 48 << 20)
         };
         let mut ahead_bytes: u64 = self
             .entries

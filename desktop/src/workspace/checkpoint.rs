@@ -20,9 +20,11 @@
 //! - A claimed checkpoint is rewritten marked `restoring` until its documents
 //!   opened. Found marked, the last start ended while it was restoring: its
 //!   clean shown documents are not reopened (`closeRestoreDocuments`), so a
-//!   document that stops the viewer cannot do it again on every start.
+//!   document that stops the viewer cannot do it again on every start. With
+//!   no such document in front, those that were opening behind it stay closed.
 use super::layout::Node;
 use crate::{
+    bounded_json,
     layout::Anchor,
     scan::completed::Waiting,
     store::{
@@ -32,6 +34,7 @@ use crate::{
         installed::next,
         kept_notices::KeptOriginal,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME},
+        meanwhile, signed,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -75,7 +78,11 @@ pub struct TabState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view_rotation: Option<u16>,
     /// Native: the semantic place inside the page, finer than `currentPage`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "bounded_json::usable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub anchor: Option<Anchor>,
     /// Native: the window this tab is moving from, until the move commits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -89,6 +96,12 @@ pub struct TabState {
     /// `reader` or `scan-cleanup`: the workspace the tab shows (M21, `workspaceCheckpoint.ts`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface_mode: Option<String>,
+    /// Native: this tab was still opening in a checkpoint marked `restoring`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opening: bool,
+    /// Native: this tab only waited for its password in a checkpoint marked `restoring`. It stopped nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asks_password: bool,
 }
 
 fn is_zero(count: &u64) -> bool {
@@ -173,7 +186,7 @@ impl Stored {
     /// `Err` when the file is not a checkpoint envelope at all (kept as evidence), `Ok(None)` when the
     /// envelope is sound but its window graph is not (taken by a claim, as the old app does).
     pub fn decode(bytes: &[u8]) -> Result<Option<Self>, String> {
-        let value: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        let value: Value = bounded_json::from_slice(bytes).map_err(|e| e.to_string())?;
         if value["version"] != 1 || !value["tabs"].is_object() {
             return Err("not a workspace checkpoint".into());
         }
@@ -231,18 +244,19 @@ pub struct Checkpoints {
 }
 
 /// Whether a document directory holds work its destination lacks (`holdsUnsavedWork`). A manifest that
-/// exists but cannot be read counts: it is kept for a later start.
+/// exists but cannot be read counts: it is kept for a later start. Without a manifest there is nothing to
+/// give back yet, and `DocumentDirectory::remove_leftover` keeps what may still be work.
 pub fn holds_unsaved_work(root: &Path, directory: &str) -> bool {
-    let path = root.join(DOCUMENTS_DIR).join(directory).join(MANIFEST_NAME);
-    match fs::read(&path) {
+    let dir = root.join(DOCUMENTS_DIR).join(directory);
+    match meanwhile::read_manifest(&dir) {
         // An open's own decrypted or repaired copy the reader did not edit is not restored (M18).
-        Ok(bytes) => manifest::decode_bytes(&bytes).map_or(true, |manifest| {
+        Ok(manifest) => {
             // The copy of a takeover that was under way can be the only one.
             let copied = manifest
                 .taken_file()
-                .is_some_and(|file| path.with_file_name(file).try_exists().unwrap_or(true));
+                .is_some_and(|file| dir.join(file).try_exists().unwrap_or(true));
             copied || manifest.is_dirty() && !manifest.is_unedited_prepared_open()
-        }),
+        }
         Err(error) => !fsio::is_missing(&error),
     }
 }
@@ -279,6 +293,7 @@ impl Checkpoints {
 
     pub fn write(&self, window: &str, stored: &Stored) -> io::Result<()> {
         fsio::write_atomic(&self.path(window)?, &stored.encode())
+            .map_err(|error| fsio::name_full_disk(self.store.root(), error))
     }
 
     /// The user closed this window.
@@ -324,9 +339,9 @@ impl Checkpoints {
 
     pub(super) fn plan_claim_with(&self, waiting: &Waiting) -> io::Result<Claim> {
         let root = self.store.root();
-        let mut kept_originals = Vec::new();
         let mut found = self.read_all()?;
         let uncopied = self.keep_waiting(&mut found, waiting);
+        let (discarded, mut kept_originals) = self.settle_discarded(waiting);
         // A checkpoint may predate a Save As or the move of an open file.
         // Its explicitly named directory, not its stored suggestion, owns that decision.
         for (_, stored) in &mut found {
@@ -367,16 +382,44 @@ impl Checkpoints {
                     (manifest.destination.is_none() || protected).then_some(true);
                 tab.source_ref = manifest.destination;
             }
+            // The tab shows its file. The record of discarded work waits for its Save alone.
+            stored.directories.retain(|_, id| !discarded.contains(id));
+        }
+        for id in &discarded {
+            if let Ok(document) = DocumentDirectory::open(&self.store, id) {
+                kept_originals.extend(document.remove().unwrap_or_default());
+            }
         }
         let unsaved = |dir: &str| uncopied.contains(dir) || waiting.unsaved(root, dir);
         let mut claim = plan(found, &unsaved, |shown| {
             let (recovered, kept) = self.unshown_settled(shown, waiting);
-            kept_originals = kept;
+            kept_originals.extend(kept);
             recovered
         });
         claim.kept_originals = kept_originals;
         claim.uncopied = uncopied;
         Ok(claim)
+    }
+
+    /// The documents whose work the reader discarded while a Save was under way. Settles that Save where it
+    /// can: the file the tab names is then the one the Save left.
+    fn settle_discarded(&self, waiting: &Waiting) -> (BTreeSet<String>, Vec<KeptOriginal>) {
+        let mut kept_originals = Vec::new();
+        let dir = self.store.root().join(DOCUMENTS_DIR);
+        let mut discarded = BTreeSet::new();
+        for id in fsio::list(&dir).unwrap_or_default() {
+            if !manifest::is_store_id(&id)
+                || waiting.copies.contains(&id)
+                || !meanwhile::read_manifest(&dir.join(&id)).is_ok_and(|m| m.is_discarded())
+            {
+                continue;
+            }
+            if let Ok(mut document) = DocumentDirectory::open(&self.store, &id) {
+                kept_originals.extend(document.take_kept_originals());
+            }
+            discarded.insert(id);
+        }
+        (discarded, kept_originals)
     }
 
     /// Gives each tab with a result that waits for its copy the document that holds it: one of the store,
@@ -422,11 +465,7 @@ impl Checkpoints {
                     continue;
                 };
                 if let Some(id) = own.filter(|id| !waiting.broken.contains(*id))
-                    && root
-                        .join(DOCUMENTS_DIR)
-                        .join(id)
-                        .join(MANIFEST_NAME)
-                        .exists()
+                    && manifest::is_in(&root.join(DOCUMENTS_DIR).join(id)).unwrap_or(true)
                 {
                     continue;
                 }
@@ -452,8 +491,8 @@ impl Checkpoints {
     /// The document directories a crash left behind that hold nothing to restore: private copies whose
     /// edits were saved or undone, and M18's own decrypted or repaired copies nobody edited, which must
     /// not outlive their session. They go before a start restores anything, while no view holds a
-    /// document. A directory without a manifest goes only when every checkpoint was read and none names
-    /// it, as in the old app. Nothing that waits for a place of its own goes.
+    /// document. A directory without a manifest goes only when it holds no work, every checkpoint was read
+    /// and none names it. Nothing that waits for a place of its own goes.
     pub fn remove_leftovers_but(&self, waiting: &Waiting) {
         let root = self.store.root();
         let found = self.read_all().ok();
@@ -525,11 +564,10 @@ impl Checkpoints {
             }
             // A manifest that exists but cannot be read is offered too: its recovery fails, which the
             // start reports, and the directory stays for a later start (#1609).
-            let read = fs::read(dir.join(&id).join(MANIFEST_NAME));
-            let manifest = match read.as_deref().map(manifest::decode_bytes) {
-                Ok(Ok(manifest)) => manifest,
-                Err(error) if fsio::is_missing(error) => continue,
-                _ => {
+            let manifest = match meanwhile::read_manifest(&dir.join(&id)) {
+                Ok(manifest) => manifest,
+                Err(error) if fsio::is_missing(&error) => continue,
+                Err(_) => {
                     found.push(Recovered {
                         directory: id,
                         file_name: RECOVERED_NAME.to_owned(),
@@ -541,7 +579,11 @@ impl Checkpoints {
             };
             let waits = waiting.copies.contains(&id);
             // M18: an open's own copy nobody edited is not offered; `remove_leftovers_but` takes it.
-            if !waits && (!manifest.is_dirty() || manifest.is_unedited_prepared_open()) {
+            if !waits
+                && (!manifest.is_dirty()
+                    || manifest.is_unedited_prepared_open()
+                    || manifest.is_discarded())
+            {
                 continue;
             }
             // Settle an unshown publish receipt (for example an unadopted Save As whose tab was
@@ -556,7 +598,10 @@ impl Checkpoints {
                             let _ = document.clean_up();
                             continue;
                         }
-                        document.snapshot().clone()
+                        // A combined draft still awaits its pages. The on-disk manifest names the previous one.
+                        let mut settled = document.snapshot().clone();
+                        settled.drafts = document.draft_files().next().map(str::to_owned);
+                        settled
                     }
                     Err(_) => manifest,
                 }
@@ -568,12 +613,11 @@ impl Checkpoints {
             {
                 continue;
             }
-            let protected = self
-                .store
-                .root()
-                .join("signed-originals")
-                .join(format!("{id}.json"))
-                .exists();
+            let root = self.store.root();
+            let record = root.join(signed::DIR).join(format!("{id}.json"));
+            let protected = record.exists()
+                && !signed::read(root, &id)
+                    .is_some_and(|record| manifest.has_ended_protection(&record));
             found.push(Recovered {
                 file_name: recovered_name(&manifest, None),
                 requires_save_as: manifest.destination.is_none() || protected || waits,
@@ -729,7 +773,16 @@ fn plan(
         let mut not_reopened = stored.workspace.not_reopened.take().unwrap_or_default();
         let directories = &stored.directories;
         let tabs = std::mem::take(&mut stored.workspace.tabs);
+        let clean = |tab: &TabState| {
+            tab.has_document() && !directories.get(&tab.tab_id).is_some_and(|d| unsaved(d))
+        };
+        // The one in front first. Without one, a file behind it stopped the start: it must not stop each.
+        let front = tabs
+            .iter()
+            .any(|tab| shown.contains(&tab.tab_id) && clean(tab) && !tab.asks_password);
         for mut tab in tabs {
+            let opening = std::mem::take(&mut tab.opening) && !front;
+            let asked = std::mem::take(&mut tab.asks_password);
             let directory = directories.get(&tab.tab_id);
             let returns = tab.transfer_from.take().is_some() && stays(&tab);
             if returns || newest[&tab.tab_id] > tab.holders {
@@ -744,8 +797,7 @@ fn plan(
                 // The orphan, if still on disk, is offered separately by its directory.
                 tab = TabState::blank(tab.tab_id, tab.pane_id);
             }
-            let dirty = directory.is_some_and(|d| unsaved(d));
-            if restoring && !dirty && tab.has_document() && shown.contains(&tab.tab_id) {
+            if restoring && clean(&tab) && !asked && (opening || shown.contains(&tab.tab_id)) {
                 let entry = NotReopened {
                     file_name: tab.file_name.clone(),
                     source_ref: tab.source_ref.clone(),
@@ -971,6 +1023,27 @@ mod tests {
     }
 
     #[test]
+    fn an_odd_place_or_half_a_character_does_not_cost_the_window() {
+        let old = window(5, &[("tab-a", Some("doc-1"), None)]);
+        let mut value: Value = serde_json::from_slice(&old.encode()).unwrap();
+        // A place that is not a number is written as null.
+        for odd in [
+            Value::Null,
+            json!("text"),
+            json!({"page": 1, "pageYFraction": null}),
+        ] {
+            value["layout"]["checkpoint"]["tabs"][0]["anchor"] = odd.clone();
+            let stored = Stored::decode(&serde_json::to_vec(&value).unwrap()).unwrap();
+            assert_eq!(stored.as_ref(), Some(&old), "{odd}");
+        }
+        value["layout"]["checkpoint"]["tabs"][0]["fileName"] = json!("half HALF.pdf");
+        let text = value.to_string().replace("HALF", r"\ud83d");
+        let stored = Stored::decode(text.as_bytes()).ok().flatten();
+        let name = stored.and_then(|stored| stored.workspace.tabs[0].file_name.clone());
+        assert_eq!(name.as_deref(), Some("half \u{fffd}.pdf"));
+    }
+
+    #[test]
     fn the_format_round_trips_and_matches_the_old_app_envelope() {
         let stored = window(5, &[("tab-a", Some("doc-1"), None)]);
         let bytes = stored.encode();
@@ -1078,6 +1151,19 @@ mod tests {
         );
         assert_eq!(last.workspace.panes[0].tab_ids.len(), 2);
         assert_eq!(claim.unreadable, ["w3"]);
+    }
+
+    #[test]
+    fn a_tab_left_at_its_password_question_lets_the_documents_in_front_come_back() {
+        let stored = window(1, &[("tab-front", None, None), ("tab-locked", None, None)]);
+        let claim = plan(
+            vec![("w1".into(), Ok(Some(stored)))],
+            &|_| false,
+            |_| vec![],
+        );
+        let workspace = &claim.windows[0].workspace;
+        assert!(workspace.tabs.iter().all(TabState::has_document));
+        assert_eq!(workspace.not_reopened, None);
     }
 
     /// E023/E136: a start that lost a tab's working copy opened its file as last saved and wrote a
@@ -1310,7 +1396,8 @@ mod tests {
     }
 
     /// A crash after a Save or an undo leaves a private copy with nothing unsaved, one during the copy
-    /// leaves bytes without a manifest. The next start removes both and keeps everything it cannot judge.
+    /// can leave a directory without a manifest. The next start removes the first, and the second when it
+    /// is empty. It keeps everything it cannot judge.
     #[test]
     fn a_start_removes_leftover_private_copies_and_keeps_unsaved_work() {
         use crate::store::directory::{DocumentDirectory, DraftGuard, Init, Name};
@@ -1340,6 +1427,7 @@ mod tests {
             fs::create_dir_all(documents.join(id)).unwrap();
             fs::write(documents.join(id).join("r1.pdf"), b"%PDF-1.7 part").unwrap();
         }
+        fs::create_dir(documents.join("empty")).unwrap();
         fs::write(documents.join("unreadable").join(MANIFEST_NAME), b"{").unwrap();
         let mut stored = window(
             1,
@@ -1370,10 +1458,11 @@ mod tests {
         let torn = root.join(WORKSPACES_DIR).join("w-2.json");
         fs::write(&torn, b"{").unwrap();
         checkpoints.remove_leftovers();
-        assert_eq!(left(), kept(&[&edited, "cut-short", "named", "unreadable"]));
+        let stays = [&*edited, "cut-short", "named", "unreadable"];
+        assert_eq!(left(), &kept(&stays) | &kept(&["empty"]));
         fs::remove_file(torn).unwrap();
         checkpoints.remove_leftovers();
-        assert_eq!(left(), kept(&[&edited, "named", "unreadable"]));
+        assert_eq!(left(), kept(&stays));
         assert_eq!(fs::read(&source).unwrap(), b"%PDF-1.7 source");
         fs::remove_dir_all(root).unwrap();
     }
@@ -1438,6 +1527,10 @@ mod tests {
         assert!(!holds_unsaved_work(&root, "doc-missing"));
         let doc = root.join(DOCUMENTS_DIR).join("doc-u");
         fs::create_dir_all(&doc).unwrap();
+        // `left_out` keeps such a directory, and tells of it. A window that names it just opens its file.
+        fs::write(doc.join(MANIFEST_NAME), b"").unwrap();
+        assert!(!holds_unsaved_work(&root, "doc-u"));
+        assert_eq!(checkpoints.unshown(&BTreeSet::new()), []);
         fs::write(doc.join(MANIFEST_NAME), b"not json").unwrap();
         assert!(holds_unsaved_work(&root, "doc-u"));
         // #1609: a corrupt manifest no checkpoint names is offered, so its loss is reported.

@@ -238,6 +238,12 @@ impl Policy {
         thumbnail_render_overscan_px: 120,
     };
 
+    /// Continuous pages need enough lead to decode the next page while the
+    /// last rows of this one are crossing the screen.
+    pub fn read_ahead_views(&self) -> usize {
+        self.read_ahead_pages.min(2)
+    }
+
     /// Combined CPU + GPU budget across all windows (V-R06).
     pub const fn pool_bytes(&self) -> u64 {
         self.cpu_bytes.saturating_add(self.gpu_bytes)

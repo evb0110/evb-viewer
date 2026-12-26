@@ -126,28 +126,33 @@ fn rect(x1: f64, y1: f64, x2: f64, y2: f64) -> Object {
 }
 
 #[test]
-fn l52_flags_fixture_demotes_restricted_notes_and_refuses_mutations() {
+fn l52_flags_fixture_shows_locked_notes_read_only_and_refuses_mutations() {
     let fixture = fixture_path("flags.pdf");
     let original_bytes = fs::read(&fixture).unwrap();
     let entries = parse_annotations(&fixture);
     assert_eq!(entries.len(), 9);
 
-    for (expected_name, expected_kind) in [
-        ("invisible", "note"),
-        ("hidden", "foreign"),
-        ("print", "note"),
-        ("nozoom", "note"),
-        ("norotate", "note"),
-        ("noview", "foreign"),
-        ("readonly", "foreign"),
-        ("locked", "foreign"),
-        ("lockedcontents", "foreign"),
+    for (expected_name, expected_kind, read_only) in [
+        ("invisible", "note", false),
+        ("hidden", "foreign", false),
+        ("print", "note", false),
+        ("nozoom", "note", false),
+        ("norotate", "note", false),
+        ("noview", "foreign", false),
+        ("readonly", "note", true),
+        ("locked", "note", true),
+        ("lockedcontents", "note", true),
     ] {
         let entry = entries
             .iter()
             .find(|item| item["name"] == expected_name)
             .unwrap_or_else(|| panic!("missing entry {expected_name}"));
         assert_eq!(entry["kind"], expected_kind, "entry {expected_name}");
+        assert_eq!(
+            entry["readOnly"] == true,
+            read_only,
+            "entry {expected_name}"
+        );
     }
 
     let work = temp_path("flags-work", "pdf");
@@ -361,8 +366,10 @@ fn l52_refuses_popup_alias_legacy_conversion_freetext_and_foreign_targets_for_al
 
         let entries = parse_annotations(&work);
         assert!(
-            entries.iter().all(|entry| entry["kind"] == "foreign"),
-            "all annotations must parse as foreign for F={flag} ({flag_name}): {entries:?}"
+            entries
+                .iter()
+                .all(|entry| entry["kind"] == "foreign" || entry["readOnly"] == true),
+            "nothing may parse as editable for F={flag} ({flag_name}): {entries:?}"
         );
 
         let payloads = [
@@ -735,6 +742,125 @@ fn l37_null_and_dangling_co_succeed_without_co_while_wrong_type_fails() {
         .set("CO", Object::Reference(cycle_a));
     cycle_doc.save(&cycle_input).unwrap();
     assert!(!run_extract_pages(&cycle_input, &cycle_extract, "1").is_ok());
+}
+
+#[test]
+fn a_leftover_entry_in_the_field_tree_does_not_block_page_edits() {
+    // Page 2 shows widget 23 of the field 22 "Inherited" and the field 25.
+    const PARENT: (u32, u16) = (22, 0);
+    const WIDGET: (u32, u16) = (23, 0);
+    let missing = Object::Reference((999_999, 0));
+    let widget = Object::Reference(WIDGET);
+    let input = temp_path("form-leftover", "pdf");
+    let output = temp_path("form-leftover-extract", "pdf");
+    let _cleanup = Cleanup(vec![input.clone(), output.clone()]);
+    let extract = |change: &dyn Fn(&mut Document)| {
+        let mut document = Document::load(fixture_path("form-bad-co.pdf")).unwrap();
+        change(&mut document);
+        document.save(&input).unwrap();
+        let reply = run_extract_pages(&input, &output, "2");
+        reply
+            .is_ok()
+            .then(|| Document::load(&output).unwrap())
+            .ok_or_else(|| String::from_utf8_lossy(&reply.error).into_owned())
+    };
+    let set_kids = |document: &mut Document, kids: Vec<Object>| {
+        document
+            .get_dictionary_mut(PARENT)
+            .unwrap()
+            .set("Kids", kids);
+    };
+    let listed = |document: &Document| {
+        let form = document.catalog().unwrap().get(b"AcroForm").unwrap();
+        let form = document.dereference(form).unwrap().1.as_dict().unwrap();
+        let fields = document.dereference(form.get(b"Fields").unwrap()).unwrap();
+        let mut names = Vec::new();
+        for field in fields.1.as_array().unwrap() {
+            let field = document.dereference(field).unwrap().1.as_dict().unwrap();
+            let kids = field
+                .get(b"Kids")
+                .map_or(0, |kids| kids.as_array().unwrap().len());
+            let name = field.get(b"T").unwrap().as_str().unwrap();
+            names.push((String::from_utf8(name.to_vec()).unwrap(), kids));
+        }
+        names.sort();
+        names
+    };
+    let whole = vec![("Inherited".to_owned(), 1), ("Unsigned".to_owned(), 0)];
+
+    for leftover in [Object::Null, missing.clone(), widget.clone()] {
+        let output = extract(&|document| {
+            set_kids(document, vec![leftover.clone(), widget.clone()]);
+        })
+        .unwrap_or_else(|error| panic!("{leftover:?}: {error}"));
+        assert_eq!(listed(&output), whole, "{leftover:?}");
+    }
+
+    let form = |document: &Document| {
+        let form = document.catalog().unwrap().get(b"AcroForm").unwrap();
+        form.as_reference().unwrap()
+    };
+    // The widget is listed in /Fields before the parent that owns it.
+    let output = extract(&|document| {
+        let form = form(document);
+        let fields = document
+            .get_dictionary_mut(form)
+            .unwrap()
+            .get_mut(b"Fields");
+        fields
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .insert(0, widget.clone());
+    })
+    .unwrap();
+    assert_eq!(listed(&output), whole);
+
+    // The options of a button's widgets follow the widgets that are kept.
+    let output = extract(&|document| {
+        set_kids(document, vec![Object::Null, widget.clone()]);
+        let parent = document.get_dictionary_mut(PARENT).unwrap();
+        parent.set("FT", "Btn");
+        parent.set(
+            "Opt",
+            vec![
+                Object::string_literal("gone"),
+                Object::string_literal("kept"),
+            ],
+        );
+    })
+    .unwrap();
+    let parent = output
+        .objects
+        .values()
+        .filter_map(|object| object.as_dict().ok())
+        .find(|field| {
+            field
+                .get(b"T")
+                .is_ok_and(|name| name.as_str().ok() == Some(b"Inherited"))
+        })
+        .unwrap();
+    let options = parent.get(b"Opt").unwrap().as_array().unwrap();
+    assert_eq!(options.len(), 1);
+    assert_eq!(options[0].as_str().unwrap(), b"kept");
+
+    for no_form in [Object::Null, missing] {
+        let output = extract(&|document| {
+            let catalog = document.trailer.get(b"Root").unwrap().as_reference();
+            document
+                .get_dictionary_mut(catalog.unwrap())
+                .unwrap()
+                .set("AcroForm", no_form.clone());
+        })
+        .unwrap_or_else(|error| panic!("{no_form:?}: {error}"));
+        assert!(!output.catalog().unwrap().has(b"AcroForm"));
+    }
+
+    // A field that is its own parent is still refused.
+    let cycle = extract(&|document| {
+        set_kids(document, vec![Object::Reference(PARENT), widget.clone()]);
+    });
+    assert!(cycle.unwrap_err().contains("cycle"));
 }
 
 #[test]

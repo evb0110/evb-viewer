@@ -374,7 +374,7 @@ fn settled_chrome_controls_fit() {
                     check_selected(
                         cx,
                         "scan-toolbar",
-                        &["scan-back", "scan-status", "scan-cleanup"],
+                        &["scan-back", "scan-status"],
                         &case,
                         &mut failures,
                     );

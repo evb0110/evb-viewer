@@ -309,7 +309,7 @@ mod tests {
         draw(&view, cx);
         let saved = tab(cx);
         assert!(!saved.reopening);
-        assert_ne!(saved.revision, saving.revision);
+        assert_ne!(saved.read, saving.read);
         assert_eq!(saved.content, saving.content);
         // The annotations and labels read again from the saved file say nothing new either.
         view.update(cx, |viewer, cx| {
