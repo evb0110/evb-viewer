@@ -2514,13 +2514,11 @@ impl Viewer {
                 return None;
             }
             let tree = &self.tab.sidebar.as_ref()?.outline.cache.as_ref()?.tree;
-            return identity
-                .as_ref()
-                .and_then(|id| {
-                    relocate_identity(tree, id)
-                        .or_else(|| (entry_at(tree, &path) == Some(&id.entry)).then(|| path.clone()))
-                })
-                .or_else(|| entry_at(tree, &path).is_some().then_some(path));
+            return match identity.as_ref() {
+                Some(id) => relocate_identity(tree, id)
+                    .or_else(|| (entry_at(tree, &path) == Some(&id.entry)).then(|| path.clone())),
+                None => entry_at(tree, &path).is_some().then_some(path),
+            };
         }
         self.resolve_row_target(target, window, cx)
     }
@@ -3072,6 +3070,9 @@ impl Viewer {
         outline.display = mode;
         if mode == DisplayMode::TopLevelOnly {
             outline.expanded.clear();
+            if let Some(rename) = &outline.rename {
+                outline.expanded.extend(ancestors(&rename.path));
+            }
         }
         cx.notify();
     }
@@ -3484,6 +3485,9 @@ impl Viewer {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|viewer, event: &MouseUpEvent, _, cx| {
+                    if let Some(outline) = viewer.outline() {
+                        outline.press_override = None;
+                    }
                     viewer.refresh_bookmark_drag_target(event.position.y.into());
                     viewer.bookmark_drag_finish(cx);
                 }),
@@ -3697,6 +3701,9 @@ impl Viewer {
                                         let target = toggle_down_target.clone();
                                         entity_toggle_down.update(cx, |viewer, cx| {
                                             let _ = viewer.begin_pending_press(&target, window, cx);
+                                            if viewer.has_pending_new_bookmark() {
+                                                window.prevent_default();
+                                            }
                                         });
                                     })
                                     .on_click(move |event: &ClickEvent, window, cx| {
@@ -3967,6 +3974,9 @@ impl Viewer {
                                         let target = menu_down_target.clone();
                                         entity_menu_down.update(cx, |viewer, cx| {
                                             let _ = viewer.begin_pending_press(&target, window, cx);
+                                            if viewer.has_pending_new_bookmark() {
+                                                window.prevent_default();
+                                            }
                                         });
                                     })
                                     .on_click(move |event: &ClickEvent, window, cx| {
@@ -6561,6 +6571,13 @@ mod tests {
     ) {
         use gpui::EntityInputHandler as _;
 
+        assert_eq!(unshift_pending_path(&[0], &[0]), None);
+        assert_eq!(unshift_pending_path(&[1], &[0]), Some(vec![0]));
+        assert_eq!(unshift_pending_path(&[1, 0], &[0]), Some(vec![0, 0]));
+        assert_eq!(unshift_pending_path(&[0, 3, 0], &[0, 2]), Some(vec![0, 2, 0]));
+        assert_eq!(unshift_pending_path(&[0], &[0, 0]), Some(vec![0]));
+        assert_eq!(unshift_pending_path(&[0, 2], &[0, 2]), None);
+
         let items = vec![
             json!({"title": "Alpha", "pageIndex": 1, "items": [
                 {"title": "Alpha.1", "pageIndex": 1, "items": []}
@@ -6929,12 +6946,14 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (dir, view, cx) = outline_tab("bookmarks-facing-ratio", Vec::new(), cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(500.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         let expected_ratio = 0.45_f64;
 
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.view_mode = crate::layout::ViewMode::FacingFirstSingle;
-                viewer.zoom = crate::viewport::Zoom::Manual(1.5);
+                viewer.zoom = crate::viewport::Zoom::FitWidth;
                 viewer.jump(3);
                 let geometry = viewer.layout(viewer.viewport, viewer.scale_factor);
                 let geom_page = viewer.geometry_page(3);
