@@ -926,31 +926,47 @@ fn moving_the_divider_by_hand_keeps_clean_tonal_fold_out_of_box_and_protects_cro
         keep_left.outputs[0].content_box
     );
 
-    // Real print crossing the physical fold must prevent fold exclusion and
-    // stay inside the leaf's content box.
-    let mut with_crossing_print = image.clone();
-    for row in 0..3 {
-        let y = 380 + row * 18;
-        for glyph in 0..4 {
-            for dy in 0..11 {
-                for dx in 0..6 {
-                    with_crossing_print.set(688 + glyph * 9 + dx, y + dy, 0);
+    // Count actual printed samples after cropping and rendering. A note is
+    // darker than its local paper even when it is lighter than a dark spine.
+    for (start, pitch) in [(649, 10), (688, 9)] {
+        for value in [0, 78] {
+            let mut marked = image.clone();
+            let mut samples = Vec::new();
+            for row in 0..3 {
+                for glyph in 0..4 {
+                    for dy in 0..11 {
+                        for dx in 0..6 {
+                            let x = start + glyph * pitch + dx;
+                            let y = 380 + row * 18 + dy;
+                            marked.set(x, y, value);
+                            samples.push((x, y));
+                        }
+                    }
                 }
+            }
+            let mut opts = options(None, Some(moved_cut));
+            opts.manual_skew_degrees = Some(0.0);
+            opts.margins_mm = None;
+            opts.margins_pixels = Some([0.; 4]);
+            let result = clean_page(&marked, &opts, 0).unwrap();
+            let right = &result.outputs[1];
+            let region = right.metadata.source_region;
+            assert_eq!(region.x, moved_cut);
+            let crop = right.metadata.crop_rect;
+            assert!(crop.x + region.x <= start as f64);
+            let raster = &right.image;
+            for (x, y) in samples {
+                let u = (x as f64 + 0.5 - region.x - crop.x) * raster.width() as f64 / crop.width;
+                let v = (y as f64 + 0.5 - crop.y) * raster.height() as f64 / crop.height;
+                assert!(
+                    u >= 0.0
+                        && v >= 0.0
+                        && u < raster.width() as f64
+                        && v < raster.height() as f64
+                        && raster.get(u as usize, v as usize) < 128,
+                    "lost ink at ({x},{y}) level {value}"
+                );
             }
         }
     }
-    let crossing = analyze_page(&with_crossing_print, &options(None, Some(moved_cut))).unwrap();
-    let crossing_right = crossing
-        .outputs
-        .iter()
-        .find(|output| output.half == PageHalf::Right)
-        .unwrap();
-    assert!((crossing_right.source_region.x - moved_cut).abs() < 1e-6);
-    let crossing_right_left =
-        crossing_right.source_region.x + crossing_right.content_box.unwrap().x;
-    assert!(
-        crossing_right_left <= 692.0,
-        "real print crossing the physical fold was dropped: crossing_right_left={crossing_right_left} box={:?}",
-        crossing_right.content_box
-    );
 }

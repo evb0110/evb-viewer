@@ -9139,22 +9139,43 @@ mod tests {
             uniform_interventions.source_components_normalized >= 1,
             "single bloated vertical stem among uniform stems should still normalize: {uniform_interventions:?}"
         );
-        let mut stems = BinaryImage::new(320, 96);
-        let mut x = 20;
-        for i in 0..14 {
-            let width = if i < 12 { 4 } else { 8 };
-            for y in 20..77 {
-                stems.set_row_range(y, x, x + width);
+    }
+
+    #[test]
+    fn two_thick_stems_with_uniform_spaces_are_normalized_in_the_rendered_page() {
+        for (dpi, height, expected) in [(300.0, 29, 14), (600.0, 57, 7)] {
+            let mut image = GrayImage::new(576, 320, 255);
+            let mut x = 80;
+            for i in 0..14 {
+                let width = if i < 12 { 4 } else { 8 };
+                for y in 160 - height / 2..160 - height / 2 + height {
+                    for col in x..x + width {
+                        image.set(col, y, 0);
+                    }
+                }
+                x += width + 12;
             }
-            x += width + 12;
-        }
-        let (normalized, _, _) = establish_line_stroke_budget_with_map(&stems, None, 600.0);
-        for left in [212, 232] {
-            let width = (left..left + 8).filter(|&x| normalized.get(x, 48)).count();
-            assert_eq!(
-                width, 7,
-                "two thick stems with uniform spacing must still be corrected"
-            );
+            let options = CleanupOptions {
+                dpi,
+                layout: crate::LayoutMode::Single,
+                crop_content: false,
+                normalize_illumination: false,
+                match_page_size: false,
+                manual_skew_degrees: Some(0.0),
+                margins_mm: None,
+                margins_pixels: Some([0.; 4]),
+                ..Default::default()
+            };
+            let page = crate::engine::render::clean_page(&image, &options, 0).unwrap();
+            let raster = page.outputs[0].image.to_gray();
+            let widths: Vec<_> = raster
+                .row(raster.height() / 2)
+                .split(|&p| p >= 128)
+                .filter(|r| !r.is_empty())
+                .map(<[u8]>::len)
+                .collect();
+            assert_eq!(widths.len(), 14);
+            assert_eq!(widths[12..], [expected, expected], "{dpi} dpi");
         }
     }
 }
