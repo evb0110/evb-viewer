@@ -1150,6 +1150,9 @@ mod tests {
     fn the_page_menu_searches_the_selected_words(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("menu-search-selection", cx);
         cx.update(|window, cx| {
+            let shared = view.read(cx).shared().expect("shared").clone();
+            let revision = view.read(cx).document.as_ref().unwrap().revision.clone();
+            let requests = shared.update(cx, |doc, _| doc.search.observe_requests(&revision));
             view.update(cx, |viewer, cx| {
                 let mut text = crate::viewport::find::tests::lines(&["one", "two"]);
                 let at = point(px(22.), px(97.));
@@ -1176,6 +1179,7 @@ mod tests {
                 viewer.chosen(choice, window, cx);
                 assert_eq!(viewer.found().unwrap().query.text, "two");
             });
+            assert!(requests().is_some());
         });
         let _ = fs::remove_dir_all(dir);
     }
