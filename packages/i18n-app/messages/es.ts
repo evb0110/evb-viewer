@@ -2833,6 +2833,8 @@ export default {
             originalKept: '{file} cambió durante la exportación, así que se conservó. Su versión anterior está a su lado como {kept}.',
             restoredOnNextStart:
                 'EVB Viewer no pudo terminar de comprobar los archivos de una exportación incompleta. Asegúrate de que se puede acceder a su carpeta y reinicia EVB Viewer. Hasta entonces, conserva las copias que haya dejado junto a tus archivos.',
+            unfinishedFile:
+                'Una exportación interrumpida dejó un archivo oculto en {path}. Puede estar incompleto. Revísalo antes de eliminarlo.',
             nameTaken:
                 'Ya existe un archivo con este nombre y no se reemplazó. Elige otro nombre o selecciona ese archivo para reemplazarlo.',
             stillHidden:

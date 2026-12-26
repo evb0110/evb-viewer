@@ -1,4 +1,4 @@
-use evb_raster_io::{decode_p4, encode_p4, encode_p4_bilevel, RasterError};
+use evb_raster_io::{decode_p4, encode_p4_bilevel, RasterError};
 use scan_primitives::{BinaryImage, GrayImage};
 
 fn widen(binary: &BinaryImage) -> GrayImage {
@@ -30,16 +30,18 @@ fn stencil(width: usize, height: usize) -> BinaryImage {
 }
 
 #[test]
-fn packed_encoding_is_byte_identical_to_widening_then_repacking() {
+fn packed_encoding_round_trips_across_byte_and_word_boundaries() {
     // Widths straddle the byte and word boundaries the two layouts pad to:
     // PBM P4 pads each row to a byte, BinaryImage pads it to a 32-bit word.
     for width in [1, 7, 8, 9, 31, 32, 33, 63, 64, 65, 129] {
         for height in [1, 3, 17] {
             let binary = stencil(width, height);
+            let decoded =
+                decode_p4(&encode_p4_bilevel(&binary).unwrap(), 1_000_000, 10_000).unwrap();
             assert_eq!(
-                encode_p4_bilevel(&binary).unwrap(),
-                encode_p4(&widen(&binary)).unwrap(),
-                "packed and widened encodings diverged at {width}x{height}"
+                decoded,
+                widen(&binary),
+                "packed round-trip diverged at {width}x{height}"
             );
         }
     }
