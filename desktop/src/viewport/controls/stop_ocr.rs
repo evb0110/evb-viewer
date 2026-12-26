@@ -120,6 +120,11 @@ impl Viewer {
         {
             return self.stop_ocr_cancelled(question, cx);
         }
+        if let AfterOcr::Save(saving, _) = &question.after
+            && !saving.current(self, cx)
+        {
+            return self.stop_ocr_cancelled(question, cx);
+        }
         // OCR added its result, or an edit in another view came first: the next step is another one.
         if let AfterOcr::Step { ticket, .. } = &question.after
             && !self.shared().is_some_and(|shared| {
@@ -753,7 +758,7 @@ mod tests {
                     jobs: named.into_iter().collect(),
                     ..Default::default()
                 };
-                viewer.save_and_close(Scope::Tab, changes, window, cx);
+                viewer.save_and_close(Scope::Tab, changes, Saving::Save, window, cx);
             });
             cx.run_until_parked();
             assert!(asking(&view, cx));
