@@ -30,6 +30,7 @@ fn replace(destination: &Path, expected: &Expected) -> bool {
             stage: &mut |_| Ok(()),
         },
         &mut Vec::new(),
+        None,
     );
     let Ok(publication::Outcome::Published {
         kept_original: None,

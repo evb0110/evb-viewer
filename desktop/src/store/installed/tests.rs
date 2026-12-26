@@ -86,6 +86,7 @@ impl Copy {
             root: self.root.clone(),
             refused: refused.into(),
             owner: None,
+            notices: None,
         };
         let dir = self.root.join("documents").join(id);
         let before = files_in(&dir);
@@ -613,6 +614,7 @@ fn recover_draft(copy: &Copy, source: &Path) -> bool {
         root: copy.root.clone(),
         refused: refused.into(),
         owner: None,
+        notices: None,
     };
     let directory = DocumentDirectory::open(&store, "moved").unwrap();
     let (edits, _) =
@@ -632,6 +634,7 @@ fn draft_stays_stored(copy: &Copy, source: &Path, case: &str) {
         root: copy.root.clone(),
         refused: refused.into(),
         owner: None,
+        notices: None,
     };
     let page = |index| {
         (index < 5).then_some(crate::layout::PageBox {
@@ -744,6 +747,7 @@ fn a_draft_on_a_pdf_nobody_compared_is_shown_and_never_saved_over_it() {
             root: copy.root.clone(),
             refused: Default::default(),
             owner: None,
+            notices: None,
         };
         let mut directory = DocumentDirectory::open(&store, "moved").unwrap();
         let saved = directory
@@ -801,6 +805,7 @@ fn a_draft_with_bytes_of_its_own_opens_on_them_when_the_pdf_has_another_time() {
         root: copy.root.clone(),
         refused: refused.into(),
         owner: None,
+        notices: None,
     };
     let directory = DocumentDirectory::open(&store, "moved").unwrap();
     let (edits, _) =
@@ -860,6 +865,7 @@ fn drafts_on_the_copy_of_a_takeover_open_without_the_old_file() {
             root: copy.root.clone(),
             refused: Default::default(),
             owner: None,
+            notices: None,
         };
         let mut commits = 0;
         hooks::on("commit", move || {
@@ -944,6 +950,7 @@ fn a_document_opened_through_a_linked_folder_opens_and_saves_to_the_real_one() {
             root: copy.root.clone(),
             refused: refused.into(),
             owner: None,
+            notices: None,
         };
         let document = DocumentDirectory::open(&store, "book").unwrap();
         let expected = if resolves {
@@ -1053,6 +1060,7 @@ fn an_interrupted_save_to_a_name_with_half_a_character_touches_nothing_beside_it
             root: copy.root.clone(),
             refused: Default::default(),
             owner: None,
+            notices: None,
         };
         let document = DocumentDirectory::open(&store, "book").unwrap();
         for path in [&neighbour, &temp, &displaced] {
@@ -1100,6 +1108,7 @@ fn a_hidden_file_of_an_interrupted_save_to_an_unknown_place_is_named_once() {
             root: copy.root.clone(),
             refused: Default::default(),
             owner: None,
+            notices: None,
         };
         let document = DocumentDirectory::open(&store, "book").unwrap();
         document.remove().unwrap();
@@ -1168,6 +1177,7 @@ fn checkpoints(copy: &Copy, refused: BTreeSet<String>) -> Checkpoints {
         root: copy.root.clone(),
         refused: refused.into(),
         owner: None,
+        notices: None,
     })
 }
 
@@ -2034,6 +2044,7 @@ fn saved_until(copy: &Copy, point: Option<&str>, folder_stays: bool) -> (PathBuf
         root: copy.root.clone(),
         refused: Default::default(),
         owner: None,
+        notices: None,
     };
     fs::create_dir_all(copy.root.join("documents")).unwrap();
     let dir = copy.root.join("documents/plain");

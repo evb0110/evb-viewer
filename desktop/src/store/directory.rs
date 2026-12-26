@@ -33,6 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const COPY_BYTES: usize = 4 * 1024 * 1024;
 
@@ -245,6 +246,8 @@ pub struct DocumentDirectory {
     protected: Option<Protected>,
     /// Pairs of `(destination, kept_path)` produced when settling interrupted publishes (ED-24).
     kept_originals: Vec<KeptOriginal>,
+    /// `Store::with_notices`.
+    notices: Option<Arc<Path>>,
     /// What the last Save left written of the work done meanwhile, until drafts replace it.
     meanwhile: Option<Meanwhile>,
     /// The drafts file this process wrote or read last, by name, and the hash of its bytes.
@@ -288,6 +291,7 @@ impl DocumentDirectory {
             retained: BTreeSet::new(),
             leases: Leases::default(),
             kept_originals: Vec::new(),
+            notices: store.notices.clone(),
             meanwhile: None,
             drafts_seen: None,
             files_seen: BTreeMap::new(),
@@ -1693,6 +1697,7 @@ impl DocumentDirectory {
         let source_path = self.dir.join(&current.file);
         let destination_text = destination.to_string_lossy().into_owned();
         let mut kept_originals = Vec::new();
+        let notices = self.notices.clone();
         let published = {
             let this = RefCell::new(&mut *self);
             let record = |next: PendingPublish, revision: Revision| -> Result<(), StoreError> {
@@ -1757,6 +1762,7 @@ impl DocumentDirectory {
                     },
                 },
                 &mut kept_originals,
+                notices.as_deref(),
             )
         };
         self.kept_originals.extend(
@@ -2233,6 +2239,7 @@ impl DocumentDirectory {
         };
         // `None`: the destination could not be read, so the record stays.
         let mut kept_originals = Vec::new();
+        let notices = self.notices.clone();
         let mut settle = |record: &PendingPublish, is_pending: bool| {
             let mut expected = expected_content;
             let expected: Option<&mut dyn FnMut() -> io::Result<String>> =
@@ -2240,7 +2247,7 @@ impl DocumentDirectory {
                     (Some(_), true) => Some(&mut expected),
                     _ => None,
                 };
-            let settled = publication::settle(record, expected).ok()?;
+            let settled = publication::settle(record, expected, notices.as_deref()).ok()?;
             let destination = Path::new(&record.destination);
             kept_originals.extend(
                 settled

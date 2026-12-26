@@ -742,6 +742,10 @@ pub fn run(
     .map_err(failure)?;
     let chosen = chosen.transpose().map_err(failure)?;
     let store = crate::store::Store::for_session(owner, chosen).map_err(failure)?;
+    let store = match &profile {
+        Some(profile) => store.map(|store| store.with_notices(profile)),
+        None => store,
+    };
     let store_root = store.as_ref().map(|store| store.root().to_owned());
     let updates = match update::start(profile.clone(), &settings) {
         Some(evb_desktop::updates::Launch::YieldToInstaller) => {

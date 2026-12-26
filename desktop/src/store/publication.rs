@@ -7,6 +7,7 @@
 //! when it holds the bytes the document knows (`Original`). Size, time and file id can survive a change,
 //! so other bytes stay beside the file as "(original)".
 
+use super::kept_notices::{self, KeptCause, KeptOriginal};
 use super::lease;
 use super::manifest::PendingPublish;
 use super::replace::{self, PathState, Target};
@@ -361,7 +362,12 @@ fn name_within(limit: usize, file_name: &str, suffix: &str) -> io::Result<String
 /// `keepOriginalBeside`: moves `source` to "<stem> (original)<ext>", then "(original 2)" and on, never over
 /// another file. A taken name that already is this file (a move a crash cut short) is used. Where the volume
 /// takes no name that long, the stem gives way: a name as long as that of `target` is one it takes.
-pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf> {
+/// `note` writes down where it goes, before it goes there.
+pub fn keep_original_beside(
+    source: &Path,
+    target: &Path,
+    note: impl Fn(&Path) -> io::Result<()>,
+) -> io::Result<PathBuf> {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
     let mut limit = MAX_PATH_COMPONENT_BYTES;
     for copy in 1u32.. {
@@ -379,6 +385,8 @@ pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf>
         }
         let taken = found.is_ok();
         if !taken || fsio::same_file(&kept, source) {
+            note(&kept)?;
+            drill::point("kept-noted")?;
             if taken {
                 fsio::remove(source)?;
             } else {
@@ -388,6 +396,24 @@ pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf>
         }
     }
     unreachable!("the copy counter is unbounded")
+}
+
+/// `keep_original_beside` for a Save. The reader has to hear of that copy also if the app ends right after the
+/// move, when no record of the Save names it any more. So the list of `notices`, a profile, has it first. When
+/// that fails, the file and the record of the Save stay for the next time.
+fn keep_and_note(
+    source: &Path,
+    target: &Path,
+    notices: Option<&Path>,
+    cause: KeptCause,
+) -> io::Result<PathBuf> {
+    keep_original_beside(source, target, |kept| match notices {
+        Some(profile) => {
+            let notice = KeptOriginal::new(target, kept.to_owned(), cause);
+            kept_notices::remember(profile, &notice)
+        }
+        None => Ok(()),
+    })
 }
 
 /// `settleDisplacedOriginal`: puts the displaced file back when the save never installed its bytes, removes
@@ -402,7 +428,13 @@ fn settle_displaced(
     original: Option<&Original>,
     kept: Option<&attributes::Attributes>,
     staging: Option<&Path>,
+    notices: Option<&Path>,
 ) -> io::Result<Option<PathBuf>> {
+    // Without a Save that has just installed its bytes, it is one that failed or never finished.
+    let cause = match installed {
+        Some(_) => KeptCause::OtherProgram,
+        None => KeptCause::FailedSave,
+    };
     let displaced = displaced_path(destination);
     let Some(found) = witness::path_fact(&displaced)? else {
         return Ok(None);
@@ -420,7 +452,9 @@ fn settle_displaced(
                 return Ok(None);
             }
             // Another file appeared at the destination meanwhile: never overwrite it.
-            Err(_) => return keep_original_beside(&displaced, destination).map(Some),
+            Err(_) => {
+                return keep_and_note(&displaced, destination, notices, cause).map(Some);
+            }
         }
     }
     if fsio::same_file(destination, &displaced) {
@@ -450,12 +484,12 @@ fn settle_displaced(
         fsio::remove(removed.unwrap_or(&displaced))?;
         return Ok(None);
     }
-    keep_original_beside(&displaced, destination).map(Some)
+    keep_and_note(&displaced, destination, notices, cause).map(Some)
 }
 
 /// Puts back or keeps beside the destination what a Save that failed or never finished moved aside.
-fn keep_displaced(destination: &Path) -> io::Result<Option<PathBuf>> {
-    settle_displaced(destination, None, None, None, None, None)
+fn keep_displaced(destination: &Path, notices: Option<&Path>) -> io::Result<Option<PathBuf>> {
+    settle_displaced(destination, None, None, None, None, None, notices)
 }
 
 /// Whether the staging name holds nothing of anyone else's: missing, or the staged copy by `is_staged`, which
@@ -483,9 +517,11 @@ pub struct Settled {
 ///
 /// A Save removes the version it replaced before anyone hears that it is done. One that is still here belongs to
 /// a Save that failed or never finished, even where the new bytes are installed, so it is never removed.
+/// `notices` is the profile whose list names it before it gets its place beside the file.
 pub fn settle(
     record: &PendingPublish,
     mut expected: Option<&mut dyn FnMut() -> io::Result<String>>,
+    notices: Option<&Path>,
 ) -> io::Result<Settled> {
     let destination = Path::new(&record.destination);
     let _lock = lease::lock_destination(destination);
@@ -531,7 +567,8 @@ pub fn settle(
                         fsio::remove(temp)?;
                     }
                     Err(_) => {
-                        kept_originals.push(keep_original_beside(temp, destination)?);
+                        let cause = KeptCause::FailedSave;
+                        kept_originals.push(keep_and_note(temp, destination, notices, cause)?);
                     }
                 }
             }
@@ -548,7 +585,7 @@ pub fn settle(
     {
         installed_content = Some(content);
     }
-    kept_originals.extend(keep_displaced(destination)?);
+    kept_originals.extend(keep_displaced(destination, notices)?);
     let last = witness::path_fact(destination)?;
     folder()?;
     staging_removed?;
@@ -607,7 +644,8 @@ fn check_staged(source: &Source<'_>, temp: &Path, fact: &str) -> io::Result<Stri
 
 /// Publishes `source` after checking the destination state approved by the caller. `original` is what the
 /// document knows of the bytes there; without it the content in `expected` counts. `kept_originals` gets the
-/// versions an interrupted or failed Save replaced, which stay beside the file whatever comes next.
+/// versions an interrupted or failed Save replaced, which stay beside the file whatever comes next. The list
+/// of `notices` has each before, as in `settle`.
 pub fn publish(
     destination: &Path,
     source: Source<'_>,
@@ -615,12 +653,13 @@ pub fn publish(
     original: Option<&Original>,
     journal: Journal<'_>,
     kept_originals: &mut Vec<PathBuf>,
+    notices: Option<&Path>,
 ) -> Result<Outcome, StoreError> {
     let _lock = lease::lock_destination(destination);
     let approved = Original::of_version(expected.version());
     let original = original.or(approved.as_ref());
     // Another document may have left it, or a Save reported as failed: it is not this Save's to remove.
-    kept_originals.extend(keep_displaced(destination)?);
+    kept_originals.extend(keep_displaced(destination, notices)?);
     fsio::assert_no_symlink(destination)?;
     let existing = witness::path_fact(destination)?;
     if !expected.is_at(destination, original)? {
@@ -693,6 +732,7 @@ pub fn publish(
             original,
             kept.as_ref(),
             Some(&temp),
+            notices,
         )?;
         Ok(if installed.witness().is_some() {
             Outcome::Published {
@@ -708,7 +748,7 @@ pub fn publish(
     // The caller hears that this Save failed, so the version it moved aside gets a name of its own now. What
     // cannot be moved stays for `settle`.
     if result.is_err() {
-        match keep_displaced(destination) {
+        match keep_displaced(destination, notices) {
             Ok(kept) => kept_originals.extend(kept),
             Err(error) => {
                 stderr_line!(

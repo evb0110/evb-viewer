@@ -8,7 +8,7 @@ use super::directory::{
     MutationResult, Name, RestoreResult, SaveOptions, SaveResult, Source,
 };
 use super::drill::{self, testing as hooks};
-use super::kept_notices::KeptCause;
+use super::kept_notices::{self, KeptCause};
 use super::publication::{self, Expected};
 use super::{Store, StoreError, manifest, replace, signed, testing, witness};
 use serde_json::{Value, json};
@@ -1199,6 +1199,89 @@ fn save_fails(doc: &mut DocumentDirectory) -> bool {
         ..SaveOptions::default()
     })
     .is_err()
+}
+
+/// The reader quits and gives up the work of a failed Save, whose replaced version still has its hidden name.
+/// The record of that Save goes with the document, so the list has to name the version before it moves.
+#[test]
+fn the_record_of_a_failed_save_stays_until_the_list_names_the_version_it_kept() {
+    let mut fixture = Fixture::new("note-before-record");
+    let profile = fixture.base.join("profile");
+    fixture.store = fixture.store.clone().with_notices(&profile);
+    let list = kept_notices::path(&profile);
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    fail_and_leave_hidden();
+    assert!(save_fails(&mut doc));
+    hooks::clear();
+
+    // It was noted, though it could not move after that. Now nothing can be written under that name.
+    let _ = fs::remove_file(&list);
+    fs::create_dir_all(&list).unwrap();
+    let hidden = fixture.beside();
+    assert!(doc.remove().is_err());
+    for _ in 0..2 {
+        let mut doc = fixture.reopen();
+        assert!(doc.take_kept_originals().is_empty());
+        assert!(doc.snapshot().pending_publish.is_some());
+        assert_eq!(fixture.beside(), hidden);
+    }
+    fs::remove_dir(&list).unwrap();
+
+    // The app ends between the note and the move, and the next start takes the same name.
+    let kept = resolved(&fixture.files.join("Book (original).pdf"));
+    let (file, copy) = (list.clone(), kept.clone());
+    hooks::on("kept-noted", move || {
+        let noted: serde_json::Value = serde_json::from_slice(&fs::read(&file)?)?;
+        assert!(
+            noted
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|name| *name == copy)
+        );
+        assert!(!Path::new(&copy).exists());
+        Err(io::Error::other(drill::Forced))
+    });
+    assert!(fixture.reopen().remove().is_err());
+    hooks::clear();
+    assert!(kept_notices::find(&profile, &book).is_empty());
+    let told = fixture.reopen().remove().unwrap();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].cause, KeptCause::FailedSave);
+    assert_eq!(told[0].kept, PathBuf::from(&kept));
+    assert!(!fixture.doc_dir().exists());
+    let noted = kept_notices::find(&profile, &book);
+    assert_eq!(noted.len(), 1);
+    assert_eq!(
+        (&noted[0].kept, noted[0].cause),
+        (&told[0].kept, told[0].cause)
+    );
+    assert_eq!(fs::read(&kept).unwrap(), ORIGINAL);
+
+    // What another program wrote during a Save is noted as its own.
+    let other = fixture.file("Other.pdf", ORIGINAL);
+    let mut doc = DocumentDirectory::create(
+        &fixture.store,
+        Name::File("Other.pdf"),
+        None,
+        Init::Destination(&other),
+    )
+    .unwrap();
+    append(&mut doc, EDIT_A);
+    foreign::change_at("s4-checked", &other);
+    assert!(matches!(
+        save(&mut doc),
+        SaveResult::Saved {
+            kept_original: Some(_),
+            ..
+        }
+    ));
+    hooks::clear();
+    let noted = kept_notices::find(&profile, &other);
+    assert_eq!(noted.len(), 1);
+    assert_eq!(noted[0].cause, KeptCause::OtherProgram);
 }
 
 #[test]
