@@ -989,7 +989,11 @@ fn assemble_region_result(
         warnings.push("Content crop was skipped because no content box was detected".into());
     }
     if let Some(auto) = &automatic_dewarp {
-        if auto.model.is_none() && auto.confidence < 0.6 {
+        if auto.fixed_depth_too_large {
+            warnings.push(
+                "The selected dewarp depth would stretch this page too much. Try a smaller depth or use automatic depth.".into(),
+            );
+        } else if auto.model.is_none() && auto.confidence < 0.6 {
             warnings.push(format!(
                 "Experimental automatic dewarp confidence {:.3} was below 0.6; no dewarp was applied",
                 auto.confidence
@@ -1081,7 +1085,10 @@ fn assemble_region_result(
             inverse_transform,
             dewarp_model: effective_dewarp,
             dewarp_mapping,
-            dewarp_confidence: automatic_dewarp.as_ref().map(|result| result.confidence),
+            dewarp_confidence: automatic_dewarp
+                .as_ref()
+                .filter(|result| !result.fixed_depth_too_large)
+                .map(|result| result.confidence),
             input_width: source.width(),
             input_height: source.height(),
             output_width,
