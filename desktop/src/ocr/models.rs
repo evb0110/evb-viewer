@@ -947,7 +947,13 @@ impl Shared {
                     return Err(ModelError::new(code, "DOWNLOAD_FAILED", true));
                 }
                 // A model is a cache, not a document: no durability barrier.
-                replace::atomic_replace(&temp, &target, replace::Target::Cache, &mut || Ok(()))
+                crate::store::gate::write()
+                    .and_then(|_write| {
+                        let target = &target;
+                        replace::atomic_replace(&temp, target, replace::Target::Cache, &mut || {
+                            Ok(())
+                        })
+                    })
                     .map_err(|error| {
                         crate::app_log::error(&format!(
                             "OCR model {code} install replace failed: {error}"

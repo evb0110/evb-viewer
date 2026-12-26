@@ -560,6 +560,8 @@ export function requireGreenBreakpoint(sha, runCommand = run) {
 // The breakpoint job with macOS Clippy, the desktop tests that need no engine and
 // the package dry-run. Tests with the real engine run on Linux and Windows only.
 const MAC_EVIDENCE_JOB_NAME = 'Desktop Native & Package Dry-Run (macOS)';
+// The push CI job with the same Clippy and tests, unless it was narrowed to some crates.
+const MAC_PUSH_JOB_NAME = 'Desktop Native (aarch64-apple-darwin)';
 const RUST_TEST_JOB_RE = /^(?:Desktop (?:Native|Engine)\b|Rust \()/u;
 // release.yml runs it on the signed package after the draft.
 const MAC_CHECK_JOB_NAME = 'Start, open and save in the signed Nightly';
@@ -651,8 +653,19 @@ export function readFailedTests(log) {
 }
 
 /**
+ * Push CI limits its desktop jobs to the crates in `DESKTOP_CRATES`; an empty
+ * list means the whole workspace. A log without the list proves nothing.
+ * @param {string} log
+ */
+export function ranWholeDesktopWorkspace(log) {
+    const lists = [...log.matchAll(/^\S+Z +DESKTOP_CRATES: (.*?)\r?$/gmu)].map((match) => match[1]);
+    return lists.length > 0 && lists.every((list) => list === '[]');
+}
+
+/**
  * The publication gate of a Mac-only native Nightly. It needs the macOS job of
- * a breakpoint run on exactly `sha`; the run's other jobs may still be running
+ * a breakpoint run or of push CI on exactly `sha`, where the push job must have
+ * tested the whole workspace. The other jobs of both runs may still be running
  * or red. The build run must have checked the signed app. A save or recovery
  * failure blocks on every system. All other red and missing lanes are returned
  * as release notes.
@@ -674,12 +687,6 @@ export function requireMacNightlyEvidence(sha, buildRunId, runCommand, readLog =
     const breakpoints = listBreakpointRunsForSha(sha, runCommand).map((item) => ({
         jobs: readJobs(item.id, 'platform-breakpoint jobs'),
     }));
-    const evidence = breakpoints.find(({ jobs }) =>
-        jobs.some((job) => job.name === MAC_EVIDENCE_JOB_NAME && job.status === 'completed' && job.conclusion === 'success'),
-    );
-    if (!evidence) {
-        throw new Error(`No green ${BREAKPOINT_WORKFLOW} job '${MAC_EVIDENCE_JOB_NAME}' on main for ${sha}`);
-    }
     const push = parseWorkflowRuns(
         runCommand('gh', [
             'api',
@@ -692,19 +699,36 @@ export function requireMacNightlyEvidence(sha, buildRunId, runCommand, readLog =
         .filter((item) => item.head_branch === 'main' && item.head_sha === sha && item.event === 'push')
         .sort((left, right) => right.id - left.id)[0];
     const pushJobs = push ? readJobs(push.id, 'push CI jobs') : [];
+    const breakpointJobs = breakpoints.flatMap(({ jobs }) => jobs);
+    const pushMacJob = pushJobs.find((job) => job.name === MAC_PUSH_JOB_NAME && job.conclusion === 'success');
+    if (
+        !breakpointJobs.some((job) => job.name === MAC_EVIDENCE_JOB_NAME && job.conclusion === 'success') &&
+        !(pushMacJob && ranWholeDesktopWorkspace(readLog(pushMacJob.id)))
+    ) {
+        throw new Error(
+            `No green ${BREAKPOINT_WORKFLOW} job '${MAC_EVIDENCE_JOB_NAME}', and no green push CI job '${MAC_PUSH_JOB_NAME}' ` +
+                `for the whole desktop workspace, on main for ${sha}`,
+        );
+    }
 
     /** @type {string[]} */
     const failures = [];
     /** @type {string[]} */
-    const missing = pushJobs.length === 0 ? ["main's full checks"] : [];
+    const missing = [
+        ...(breakpointJobs.length === 0 ? ['the platform breakpoint'] : []),
+        ...(pushJobs.length === 0 ? ["main's full checks"] : []),
+    ];
     /** @type {string[]} */
     const blockers = [];
-    for (const job of [...breakpoints.flatMap(({ jobs }) => jobs), ...pushJobs]) {
+    for (const job of [...breakpointJobs, ...pushJobs]) {
         if (BOOKKEEPING_JOB_RE.test(job.name) || job.conclusion === 'success') {
             continue;
         }
         if (job.status !== 'completed' || job.conclusion === 'cancelled' || job.conclusion === 'skipped') {
-            missing.push(job.name);
+            // One macOS job is enough, so the other one is not missing.
+            if (job.name !== MAC_EVIDENCE_JOB_NAME && job.name !== MAC_PUSH_JOB_NAME) {
+                missing.push(job.name);
+            }
             continue;
         }
         const { failed, stopped, unfinished } = readFailedTests(readLog(job.id));

@@ -23,9 +23,14 @@ command. Next's `an_open_native_menu_keeps_its_actions_when_it_is_rebuilt` cover
 **Open panel (EVB Viewer).** The panel keeps AppKit's default of resolving Finder aliases.
 GPUI turns that off, and an alias to a PDF is then not selectable beside a list of types.
 
-**Pasteboard pictures (EVB Viewer).** `Pasteboard::read` returns only the string when a picture
-is copied with its address or caption. `pasteboard_image` reads the picture. Next's
-`a_picture_copied_with_its_address_is_found_and_a_copied_file_is_not` covers it.
+**Pasteboard text and pictures (EVB Viewer).** `Pasteboard::read` respects
+`evb_pointer::clipboard::wanted()`: when both text and a picture are on the pasteboard
+(such as Safari Copy Image), `Wanted::Text` reads only text, `Wanted::Picture` reads only
+the best image format (PNG/JPEG/WebP/TIFF before GIF/BMP/SVG/ICO/PNM), and `Wanted::Any`
+returns both entries (`[String, Image]`) so callers that take images see the picture while
+text callers still read `item.text()`. Copied files (`NSFilenamesPboardType`) return `None`
+for `Wanted::Picture` and never expose Finder's TIFF file icon as an image.
+`pasteboard::tests` covers all cases.
 
 **Input method text.** `attributedSubstringForProposedRange:` returns an autoreleased string
 ([GPUI #959](https://github.com/zed-industries/gpui/pull/959)). GPUI 0.3.0 leaked each one.

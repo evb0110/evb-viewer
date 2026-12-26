@@ -964,6 +964,7 @@ export default {
         undo: 'Rückgängig',
         redo: 'Wiederholen',
         navigateBack: 'Zurück',
+        navigateBackTo: 'Zurück zu Seite {page}',
         navigateForward: 'Vorwärts',
         toggleSidebar: 'Seitenleiste umschalten',
         annotations: 'Anmerkungen',
@@ -1131,7 +1132,7 @@ export default {
         penTabletModeHelp:
             'Werkzeuge bleiben nach jeder Markierung aktiv. Sobald Sie einen Stift benutzen, zeichnet er, und die Maus wählt und verschiebt. Wählen Sie ein Werkzeug mit der Maus, um es mit der Maus zu benutzen. Die Seitentaste oder der Radierer des Stifts entfernt Striche.',
         draw: 'Zeichnen',
-        text: 'Text',
+        text: 'Textfeld',
         highlight: 'Hervorheben',
         underline: 'Unterstreichen',
         strikethrough: 'Durchstreichen',
@@ -1158,15 +1159,15 @@ export default {
         pencil: 'Bleistift',
         marker: 'Marker',
         createNotes: 'Notiz hinzufügen',
-        stickyDescription: 'Platzieren Sie eine Haftnotiz auf der Seite.',
-        placeHint: 'Klicken Sie in das Dokument, um eine Haftnotiz zu platzieren.',
+        stickyDescription: 'Platzieren Sie eine Notiz auf der Seite.',
+        placeHint: 'Klicken Sie in das Dokument, um eine Notiz zu platzieren.',
         pressAgainToStop: 'Zum Beenden erneut drücken.',
         formFieldTitle: 'Dieses Formular lässt sich hier noch nicht ausfüllen.',
         formFieldDescription: 'Sie können stattdessen ein Textfeld platzieren.',
         formFieldAction: 'Textfeld platzieren',
         page: 'Seite',
         annotations: 'Anmerkungen',
-        select: 'Zeichnung auswählen',
+        select: 'Anmerkungen auswählen',
         searchAnnotations: 'Anmerkungen, Text, Autor, Seite suchen...',
         copyOrSave: 'Anmerkungen kopieren oder speichern',
         copyAll: 'Alle Anmerkungen kopieren',
@@ -1218,9 +1219,9 @@ export default {
         underlineLabel: 'Unterstreichung',
         strikeOutLabel: 'Durchstreichung',
         squiggleLabel: 'Wellenlinie',
-        stickyNoteLabel: 'Haftnotiz',
-        popUpNoteLabel: 'Popup-Notiz',
-        inlineNoteLabel: 'Inline-Notiz',
+        stickyNoteLabel: 'Notiz',
+        popUpNoteLabel: 'Notiz',
+        inlineNoteLabel: 'Textfeld',
         freehandLineLabel: 'Freihandlinie',
         rectangleLabel: 'Rechteck',
         circleLabel: 'Kreis',
@@ -1236,6 +1237,7 @@ export default {
     },
     annotationProperties: {
         color: 'Farbe',
+        customColor: 'Eigene Farbe',
         fill: 'Füllung',
         opacity: 'Deckkraft',
         picker: {
@@ -1668,6 +1670,9 @@ export default {
         extractSelectedPages: 'Ausgewählte Seiten extrahieren...',
         rotateClockwise: 'Im Uhrzeigersinn drehen',
         rotateCounterclockwise: 'Gegen den Uhrzeigersinn drehen',
+        extractCurrentPage: 'Aktuelle Seite extrahieren...',
+        rotateCurrentPageClockwise: 'Aktuelle Seite im Uhrzeigersinn drehen',
+        rotateCurrentPageCounterclockwise: 'Aktuelle Seite gegen den Uhrzeigersinn drehen',
         rotateViewClockwise: 'Ansicht im Uhrzeigersinn drehen',
         rotateViewCounterclockwise: 'Ansicht gegen den Uhrzeigersinn drehen',
         navigateBack: 'Zurück',
@@ -2177,6 +2182,7 @@ export default {
         unavailableRemoved: 'Nicht verfügbare Dateien wurden aus den zuletzt verwendeten Dateien entfernt',
         searchRecentFiles: 'Zuletzt verwendete Dateien durchsuchen',
         noRecentFiles: 'Noch keine zuletzt verwendeten Dateien',
+        noRecentFilesHint: 'Öffnen Sie eine Datei oder legen Sie eine hier ab.',
         noSearchResults: 'Keine passenden zuletzt verwendeten Dateien',
         preparingBatch: 'Dokument wird vorbereitet...',
         preparingBatchEta: 'Geschätzte Restzeit: {eta}',
@@ -2206,13 +2212,21 @@ export default {
         outlineMenu: 'Lesezeichenaktionen',
         annotationMenu: 'Anmerkungsaktionen',
         deleteAnnotation: 'Anmerkung löschen',
+        deleteAnnotations: plural({
+            one: '{count} Anmerkung löschen',
+            other: '{count} Anmerkungen löschen',
+        }),
+        annotationsSelected: plural({
+            one: '{count} Anmerkung',
+            other: '{count} Anmerkungen',
+        }),
         deleteImage: 'Bild löschen',
-        deleteStickyNote: 'Haftnotiz löschen',
+        deleteStickyNote: 'Notiz löschen',
         deleteHighlight: 'Hervorhebung löschen',
         deleteUnderline: 'Unterstreichung löschen',
         deleteStrikethrough: 'Durchstreichung löschen',
         deleteSquiggly: 'Wellenlinie löschen',
-        openPopUpNote: 'Popup-Notiz öffnen',
+        openPopUpNote: 'Notiz öffnen',
         copyTextToClipboard: 'Text in Zwischenablage kopieren',
         copyWithPageNumber: 'Mit Seitenzahl kopieren',
         citedPage: '(S. {page})',
@@ -2497,7 +2511,7 @@ export default {
         general: 'Allgemein',
         author: 'Autorenname',
         authorPlaceholder: 'Ihr Name für Anmerkungen',
-        authorDescription: 'Wird als Autor bei Haftnotizen und Kommentaren angezeigt.',
+        authorDescription: 'Wird als Autor bei Notizen und Kommentaren angezeigt.',
         suppressUnencryptedSaveNotice: 'Vor dem Entfernen des PDF-Passwortschutzes nicht warnen',
         suppressUnencryptedSaveNoticeDescription: 'Das gespeicherte PDF benötigt das ursprüngliche Passwort nicht.',
         warnBeforeUnprotectedSave: 'Vor dem Speichern eines PDFs ohne sein Passwort warnen',
@@ -2911,12 +2925,18 @@ export default {
                 'EVB Viewer kann nicht in den Ordner dieses PDFs schreiben, daher wurde es nicht gespeichert. Wählen Sie „Speichern unter“, um Ihre Änderungen in einem anderen Ordner zu speichern.',
             fileReadOnly:
                 'Dieses PDF ist schreibgeschützt oder gesperrt, daher konnte EVB Viewer es nicht speichern. Heben Sie den Schreibschutz oder die Sperre der Datei auf und speichern Sie erneut, oder wählen Sie „Speichern unter“, um Ihre Änderungen als neue Datei zu speichern.',
+            takesLong:
+                'Das Speichern von {fileName} dauert lange. Das Laufwerk antwortet vielleicht nicht. Bis dahin kann dieser Tab nicht speichern, auch nicht unter einem anderen Namen. Beenden Sie die App und starten Sie sie neu, um weiterzuarbeiten: Ihre Änderungen sind auf diesem Computer gesichert und kommen zurück.',
+            driveSilent:
+                'Das Laufwerk dieser Datei antwortet nicht, daher wurde nichts geschrieben. Ihre Änderungen sind noch geöffnet. Versuchen Sie es erneut, wenn es antwortet, oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
             fileBusy:
                 'Die Datei wird gerade von einem anderen Programm verwendet, daher konnte sie nicht geschrieben werden. Schließen Sie das Programm und versuchen Sie es erneut, oder wählen Sie „Speichern unter“, um Ihre Änderungen an einem anderen Ort zu speichern.',
             diskFull:
                 'Der Datenträger ist voll. Geben Sie Speicherplatz frei oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
             appDiskFull:
                 'Der Datenträger mit den eigenen Daten der App ist voll. Die App kann Ihre Änderungen daher weder speichern noch schützen. Lassen Sie das Dokument geöffnet, geben Sie auf dem Datenträger mit diesem Ordner Speicherplatz frei und versuchen Sie es erneut: {path}',
+            otherUnknown:
+                'Nicht gespeichert: Die App kann nicht prüfen, ob ein anderer Speichervorgang diese Datei noch ändern kann. Ihre Änderungen sind weiterhin geöffnet. Versuchen Sie es erneut oder speichern Sie eine Kopie unter neuem Namen in einem Ordner Ihrer Wahl. Danach kann das Dokument trotzdem noch als nicht gespeichert gelten. Bleibt es dabei, prüfen Sie Ihre Zugriffsrechte auf diesen Ordner: {path}',
             temporaryDiskFull:
                 'Der Datenträger mit den temporären Dateien der App ist voll, daher konnte das Speichern nicht abgeschlossen werden. Ihre Datei ist unverändert und Ihre Änderungen sind weiterhin geöffnet. Geben Sie auf dem Datenträger mit diesem Ordner Speicherplatz frei und speichern Sie erneut: {path}',
             writeFailed:
@@ -3162,6 +3182,15 @@ export default {
                 '{fileName} wurde geändert, während die App geschlossen war. Ihre ungespeicherten Änderungen werden in der neuen Version angezeigt. Prüfen Sie, ob sie an der richtigen Stelle sind, und verwenden Sie dann „Speichern unter“.',
             earlierVersionShownDescription:
                 '{fileName} wurde geändert, während die App geschlossen war. Sie sehen die frühere Version mit Ihren ungespeicherten Änderungen, nicht die neue Datei. Um Ihre Änderungen zu behalten, verwenden Sie „Speichern unter“.',
+            driveSilentDescription:
+                '{fileName} liegt auf einem Laufwerk, das nicht antwortet. Ihre ungespeicherten Änderungen daran bleiben erhalten.',
+            driveSilentFileDescription: '{fileName} liegt auf einem Laufwerk, das nicht antwortet.',
+            fileArrivesDescription:
+                '{fileName} ist noch auf dem Weg zu diesem Computer. Die Datei wird hier geöffnet, sobald sie da ist. Ihre nicht gespeicherten Änderungen bleiben erhalten.',
+            fileArrivesFileDescription:
+                '{fileName} ist noch auf dem Weg zu diesem Computer. Die Datei wird hier geöffnet, sobald sie da ist.',
+            driveSilentCopyShownDescription:
+                'Das Laufwerk von {fileName} antwortet nicht. Sie sehen die Kopie auf diesem Computer mit Ihren ungespeicherten Änderungen. Um sie jetzt zu speichern, verwenden Sie „Speichern unter“.',
             changesDoNotFitDescription:
                 '{fileName} wurde geändert, während die App geschlossen war, und Ihre ungespeicherten Änderungen konnten den Seiten nicht zugeordnet werden. Sie werden deshalb nicht angezeigt, bleiben aber in {path} erhalten. Um sie zurückzuholen, legen Sie die frühere Version der Datei wieder an ihren Platz und starten Sie die App neu.',
         },
@@ -3192,7 +3221,7 @@ export default {
             startupFailed:
                 'Die App konnte nicht gestartet werden. Starten Sie sie erneut. Wenn das nicht hilft, starten Sie den Computer neu. Ihre Dokumente und Ihre nicht gespeicherte Arbeit bleiben auf diesem Computer.',
             startupInUse:
-                'Die App ist bereits geöffnet, antwortet aber nicht. Schließen Sie sie und starten Sie sie erneut. Wenn sie nicht zu sehen ist, starten Sie den Computer neu.',
+                'Die App ist bereits geöffnet, antwortet aber nicht. Schließen Sie sie und starten Sie sie erneut. Wenn sie nicht zu sehen ist, wartet sie vielleicht noch auf das Laufwerk einer Datei, die sie gespeichert hat. Verbinden Sie dieses Laufwerk wieder oder starten Sie den Computer neu.',
             startupDiskFull:
                 'Auf dem Datenträger ist nicht genug Speicherplatz frei, um die App zu starten. Geben Sie Speicherplatz frei und starten Sie die App erneut. Ihre nicht gespeicherte Arbeit bleibt erhalten.',
             startupNoAccess:
@@ -3273,6 +3302,7 @@ export default {
         scopeRange: 'Seitenbereich',
         rangePlaceholder: 'z. B. 3-12',
         scopeSelected: 'Ausgewählte Seiten ({count})',
+        scopeSelectedPage: 'Ausgewählte Seite ({page})',
         apply: 'Zuschnitt anwenden',
         removeCrop: 'Zuschnitt entfernen',
     },

@@ -957,6 +957,7 @@ export default {
         undo: 'Annulla',
         redo: 'Ripristina',
         navigateBack: 'Indietro',
+        navigateBackTo: 'Torna a pagina {page}',
         navigateForward: 'Avanti',
         toggleSidebar: 'Mostra/nascondi barra laterale',
         annotations: 'Annotazioni',
@@ -1122,7 +1123,7 @@ export default {
         penTabletModeHelp:
             'Gli strumenti restano attivi dopo ogni segno. Quando usi una penna, la penna disegna e il mouse seleziona e sposta. Scegli uno strumento con il mouse per usarlo con il mouse. Il tasto laterale o la gomma della penna cancella i tratti.',
         draw: 'Disegna',
-        text: 'Testo',
+        text: 'Casella di testo',
         highlight: 'Evidenzia',
         underline: 'Sottolinea',
         strikethrough: 'Barrato',
@@ -1148,15 +1149,15 @@ export default {
         pencil: 'Matita',
         marker: 'Pennarello',
         createNotes: 'Aggiungi nota',
-        stickyDescription: 'Posiziona una nota adesiva sulla pagina.',
-        placeHint: 'Fai clic nel documento per posizionare una nota adesiva.',
+        stickyDescription: 'Posiziona una nota sulla pagina.',
+        placeHint: 'Fai clic nel documento per posizionare una nota.',
         pressAgainToStop: 'Premi di nuovo per smettere.',
         formFieldTitle: 'Questo modulo non si può ancora compilare qui.',
         formFieldDescription: 'In alternativa puoi inserire una casella di testo.',
         formFieldAction: 'Inserisci una casella di testo',
         page: 'Pagina',
         annotations: 'Annotazioni',
-        select: 'Seleziona disegno',
+        select: 'Seleziona annotazioni',
         searchAnnotations: 'Cerca annotazioni, testo, autore, pagina...',
         copyOrSave: 'Copia o salva le annotazioni',
         copyAll: 'Copia tutte le annotazioni',
@@ -1209,9 +1210,9 @@ export default {
         underlineLabel: 'Sottolineatura',
         strikeOutLabel: 'Barrato',
         squiggleLabel: 'Ondulato',
-        stickyNoteLabel: 'Nota adesiva',
-        popUpNoteLabel: 'Nota a comparsa',
-        inlineNoteLabel: 'Nota in linea',
+        stickyNoteLabel: 'Nota',
+        popUpNoteLabel: 'Nota',
+        inlineNoteLabel: 'Casella di testo',
         freehandLineLabel: 'Linea a mano libera',
         rectangleLabel: 'Rettangolo',
         circleLabel: 'Cerchio',
@@ -1227,6 +1228,7 @@ export default {
     },
     annotationProperties: {
         color: 'Colore',
+        customColor: 'Colore personalizzato',
         fill: 'Riempimento',
         opacity: 'Opacità',
         picker: {
@@ -1659,6 +1661,9 @@ export default {
         extractSelectedPages: 'Estrai pagine selezionate...',
         rotateClockwise: 'Ruota in senso orario',
         rotateCounterclockwise: 'Ruota in senso antiorario',
+        extractCurrentPage: 'Estrai pagina corrente...',
+        rotateCurrentPageClockwise: 'Ruota pagina corrente in senso orario',
+        rotateCurrentPageCounterclockwise: 'Ruota pagina corrente in senso antiorario',
         rotateViewClockwise: 'Ruota la vista in senso orario',
         rotateViewCounterclockwise: 'Ruota la vista in senso antiorario',
         navigateBack: 'Indietro',
@@ -2162,6 +2167,7 @@ export default {
         unavailableRemoved: 'I file non disponibili sono stati rimossi dai file recenti',
         searchRecentFiles: 'Cerca nei file recenti',
         noRecentFiles: 'Nessun file recente',
+        noRecentFilesHint: 'Apri un file o trascinane uno qui.',
         noSearchResults: 'Nessun file recente corrispondente',
         preparingBatch: 'Preparazione del documento...',
         preparingBatchEta: 'Tempo rimanente stimato: {eta}',
@@ -2190,13 +2196,21 @@ export default {
         outlineMenu: 'Azioni segnalibro',
         annotationMenu: 'Azioni annotazione',
         deleteAnnotation: 'Elimina annotazione',
+        deleteAnnotations: plural({
+            one: 'Elimina {count} annotazione',
+            other: 'Elimina {count} annotazioni',
+        }),
+        annotationsSelected: plural({
+            one: '{count} annotazione',
+            other: '{count} annotazioni',
+        }),
         deleteImage: 'Elimina immagine',
-        deleteStickyNote: 'Elimina nota adesiva',
+        deleteStickyNote: 'Elimina nota',
         deleteHighlight: 'Elimina evidenziazione',
         deleteUnderline: 'Elimina sottolineatura',
         deleteStrikethrough: 'Elimina barratura',
         deleteSquiggly: 'Elimina sottolineatura ondulata',
-        openPopUpNote: 'Apri nota a comparsa',
+        openPopUpNote: 'Apri nota',
         copyTextToClipboard: 'Copia testo negli appunti',
         copyWithPageNumber: 'Copia con numero di pagina',
         citedPage: '(p. {page})',
@@ -2482,7 +2496,7 @@ export default {
         general: 'Generale',
         author: 'Nome autore',
         authorPlaceholder: 'Il tuo nome per le annotazioni',
-        authorDescription: 'Mostrato come autore nelle note adesive e nei commenti.',
+        authorDescription: 'Mostrato come autore nelle note e nei commenti.',
         suppressUnencryptedSaveNotice: 'Non avvisare prima di rimuovere la protezione con password del PDF',
         suppressUnencryptedSaveNoticeDescription: 'Il PDF salvato non richiederà la password originale.',
         warnBeforeUnprotectedSave: 'Avvisa prima di salvare un PDF senza la sua password',
@@ -2879,11 +2893,17 @@ export default {
                 'EVB Viewer non può scrivere nella cartella di questo PDF, quindi non è stato salvato. Scegli «Salva con nome» per salvare le modifiche in un’altra cartella.',
             fileReadOnly:
                 'Questo PDF è di sola lettura o bloccato, quindi EVB Viewer non è riuscito a salvarlo. Togli al file l’attributo di sola lettura o il blocco e salva di nuovo, oppure scegli «Salva con nome» per salvare le modifiche in un nuovo file.',
+            takesLong:
+                'Il salvataggio di {fileName} sta richiedendo molto tempo. Forse la sua unità non risponde. Fino ad allora questa scheda non può salvare, nemmeno con un altro nome. Per continuare, chiudi l’app e riavviala: le tue modifiche sono conservate su questo computer e torneranno.',
+            driveSilent:
+                'L’unità di questo file non risponde, quindi non è stato scritto nulla. Le modifiche sono ancora aperte. Riprova quando risponde o usa «Salva con nome» su un altro disco.',
             fileBusy:
                 'Il file è in uso da un altro programma, quindi non è stato possibile scriverlo. Chiudi quel programma e riprova, oppure scegli «Salva con nome» per salvare le modifiche altrove.',
             diskFull: 'Il disco è pieno. Libera spazio o usa «Salva con nome» su un altro disco.',
             appDiskFull:
                 'Il disco con i dati dell’app è pieno, quindi l’app non può salvare né proteggere le modifiche. Lascia aperto il documento, libera spazio sul disco che contiene questa cartella e riprova: {path}',
+            otherUnknown:
+                'Non salvato: l’app non può verificare se un altro salvataggio può ancora modificare questo file. Le modifiche sono ancora aperte. Riprova o salva una copia con un nuovo nome in una cartella a tua scelta. In seguito il documento può risultare ancora non salvato. Se il problema resta, controlla i tuoi diritti di accesso a questa cartella: {path}',
             temporaryDiskFull:
                 'Il disco con i file temporanei dell’app è pieno, quindi non è stato possibile completare il salvataggio. Il file è invariato e le modifiche sono ancora aperte. Libera spazio sul disco che contiene questa cartella e salva di nuovo: {path}',
             writeFailed: 'Impossibile scrivere il file. Controlla i permessi di scrittura e lo spazio libero, oppure salvalo altrove.',
@@ -3117,6 +3137,13 @@ export default {
                 '{fileName} è cambiato mentre l’app era chiusa. Le modifiche non salvate sono mostrate sulla nuova versione. Controlla che siano nel punto giusto, poi usa «Salva con nome».',
             earlierVersionShownDescription:
                 '{fileName} è cambiato mentre l’app era chiusa. Vedi la versione precedente con le modifiche non salvate, non il nuovo file. Per conservare le modifiche, usa «Salva con nome».',
+            driveSilentDescription: '{fileName} si trova su un’unità che non risponde. Le tue modifiche non salvate sono conservate.',
+            driveSilentFileDescription: '{fileName} si trova su un’unità che non risponde.',
+            fileArrivesDescription:
+                '{fileName} sta ancora arrivando su questo computer. Si aprirà qui quando sarà arrivato. Le tue modifiche non salvate sono conservate.',
+            fileArrivesFileDescription: '{fileName} sta ancora arrivando su questo computer. Si aprirà qui quando sarà arrivato.',
+            driveSilentCopyShownDescription:
+                'L’unità di {fileName} non risponde. Vedi la copia su questo computer con le modifiche non salvate. Per salvarle ora, usa «Salva con nome».',
             changesDoNotFitDescription:
                 '{fileName} è cambiato mentre l’app era chiusa e non è stato possibile associare le modifiche non salvate alle sue pagine, quindi non sono mostrate. Sono conservate in {path}. Per recuperarle, rimetti al suo posto la versione precedente del file e riavvia l’app.',
         },
@@ -3145,7 +3172,8 @@ export default {
             startupDescription: 'L’app non è riuscita a completare l’avvio. Ricaricala e riprova.',
             startupFailed:
                 'Non è stato possibile avviare l’app. Avviala di nuovo. Se non basta, riavvia il computer. I tuoi documenti e il lavoro non salvato restano su questo computer.',
-            startupInUse: 'L’app è già aperta ma non risponde. Chiudila e avviala di nuovo. Se non la vedi, riavvia il computer.',
+            startupInUse:
+                'L’app è già aperta ma non risponde. Chiudila e avviala di nuovo. Se non la vedi, forse attende ancora l’unità di un file che stava salvando. Ricollega quell’unità o riavvia il computer.',
             startupDiskFull:
                 'Sul disco non c’è abbastanza spazio libero per avviare l’app. Libera spazio e avviala di nuovo. Il lavoro non salvato viene conservato.',
             startupNoAccess:
@@ -3226,6 +3254,7 @@ export default {
         scopeRange: 'Intervallo di pagine',
         rangePlaceholder: 'es. 3-12',
         scopeSelected: 'Pagine selezionate ({count})',
+        scopeSelectedPage: 'Pagina selezionata ({page})',
         apply: 'Applica ritaglio',
         removeCrop: 'Rimuovi ritaglio',
     },

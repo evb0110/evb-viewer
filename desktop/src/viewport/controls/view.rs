@@ -577,6 +577,18 @@ impl Viewer {
         ) {
             button = button.navigates();
         }
+        if action == Action::Reader(Command::NavigateBack)
+            && let Some(page) = self.back_target(cx)
+        {
+            let name = self
+                .document
+                .as_ref()
+                .and_then(|doc| doc.labels.label(page))
+                .unwrap_or_else(|| page.to_string());
+            let tip = text(cx, "toolbar.navigateBackTo")
+                .replace("{page}", &format!("\u{2068}{name}\u{2069}"));
+            button = button.aria_description(tip.clone()).tooltip_text(tip);
+        }
         if state.toggles {
             button = button.pressed(state.selected);
         }
@@ -889,22 +901,45 @@ impl Viewer {
                 - right
                 - task_chrome
                 - 2. * section_gap;
-            let style = gpui::TextStyle {
-                font_family: crate::ui::FONT.into(),
-                font_weight: gpui::FontWeight::MEDIUM,
-                ..Default::default()
+            let language = cx.global::<Settings>().active.strings.language;
+            let scale_bits = scale.to_bits();
+            let scale_factor_bits = window.scale_factor().to_bits();
+            let widths = match self.controls.task_label_widths.get() {
+                Some(cached)
+                    if cached.language == language
+                        && cached.scale_bits == scale_bits
+                        && cached.scale_factor_bits == scale_factor_bits =>
+                {
+                    cached.widths
+                }
+                _ => {
+                    let style = gpui::TextStyle {
+                        font_family: crate::ui::FONT.into(),
+                        font_weight: gpui::FontWeight::MEDIUM,
+                        ..Default::default()
+                    };
+                    let measured = ["mobile.annotate", "toolbar.scanAndOcr"].map(|key| {
+                        let label = text(cx, key);
+                        let run = style.to_run(label.len());
+                        f32::from(
+                            window
+                                .text_system()
+                                .shape_line(label.into(), px(13. * scale), &[run], None)
+                                .width
+                                .ceil(),
+                        )
+                    });
+                    self.controls
+                        .task_label_widths
+                        .set(Some(super::TaskLabelWidths {
+                            language,
+                            scale_bits,
+                            scale_factor_bits,
+                            widths: measured,
+                        }));
+                    measured
+                }
             };
-            let widths = ["mobile.annotate", "toolbar.scanAndOcr"].map(|key| {
-                let label = text(cx, key);
-                let run = style.to_run(label.len());
-                f32::from(
-                    window
-                        .text_system()
-                        .shape_line(label.into(), px(13. * scale), &[run], None)
-                        .width
-                        .ceil(),
-                )
-            });
             if widths.iter().sum::<f32>() <= available {
                 Some(TaskTriggers::Labels)
             } else {
@@ -1433,11 +1468,6 @@ impl Viewer {
             } else {
                 theme.muted
             };
-            let icon_name = if is_active {
-                icons::on(icon_name)
-            } else {
-                icon_name
-            };
             let icon_el = icons::svg(icon_name).map(|data| {
                 let glyph = svg()
                     .data(data)
@@ -1754,7 +1784,7 @@ impl Viewer {
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
             });
         if let Some(icon) = trigger.icon
-            && let Some(data) = icons::svg(if active_state { icons::on(icon) } else { icon })
+            && let Some(data) = icons::svg(icon)
         {
             btn = btn.child(
                 svg()
@@ -2276,6 +2306,42 @@ impl Viewer {
         let mut items = Vec::new();
         let weak = viewer.downgrade();
 
+        if let Some(silent) = self.silent() {
+            let key = match (silent.arrives, silent.unsaved) {
+                (true, true) => "errors.workspace.fileArrivesDescription",
+                (true, false) => "errors.workspace.fileArrivesFileDescription",
+                (false, true) => "errors.workspace.driveSilentDescription",
+                (false, false) => "errors.workspace.driveSilentFileDescription",
+            };
+            let tone = if silent.arrives {
+                ToastTone::Info
+            } else {
+                ToastTone::Warning
+            };
+            let notice = text(cx, key).replace("{fileName}", &self.title(cx));
+            let mut item = ToastItem::new(format!("viewer-drive-{tab_id}"), tone, notice)
+                .lifetime(ToastLifetime::Persistent)
+                .dismissible(false);
+            if !silent.asking && !silent.arrives {
+                let retry_viewer = weak.clone();
+                let retry = move |_: &mut Window, cx: &mut App| {
+                    if let Some(viewer) = retry_viewer.upgrade() {
+                        crate::workspace::session::ask_drive_again(&viewer, cx);
+                    }
+                };
+                let label = text(cx, "common.retry");
+                item = item.action(ToastAction::new("retry-drive", label, retry).primary());
+            }
+            items.push(item);
+        }
+
+        if self.save_hangs(cx) {
+            let notice = text(cx, "errors.save.takesLong").replace("{fileName}", &self.title(cx));
+            let id = format!("viewer-long-save-{tab_id}");
+            let item = ToastItem::new(id, ToastTone::Warning, notice);
+            items.push(item.lifetime(ToastLifetime::Persistent).dismissible(false));
+        }
+
         // Stable's XFA notice: it stays until closed or the document goes.
         if let Some(document) = &self.document
             && let Some(form) = document.xfa_form()
@@ -2753,8 +2819,9 @@ impl Viewer {
         };
         // Page failures use Unchanged and never offer a save action. A failed Save
         // always asks for a fresh choice, even if a linked view has since saved.
-        if let NoticeText::Key(key) | NoticeText::EditsOpen(key) = notice
-            && matches!(
+        let is_refused = matches!(
+            notice,
+            NoticeText::Key(key) | NoticeText::EditsOpen(key) if matches!(
                 *key,
                 "errors.file.onlineOnly"
                     | "errors.save.originalChanged"
@@ -2762,12 +2829,14 @@ impl Viewer {
                     | "errors.save.fileReadOnly"
                     | "errors.save.permissionDenied"
                     | "errors.save.fileBusy"
+                    | "errors.save.driveSilent"
                     | "errors.save.writeFailed"
                     | "errors.save.otherFailure"
             )
-            && !self.editor.busy()
-            && self.shared().is_some()
-        {
+        );
+        // A copy that failed is asked for once more, not a Save As.
+        let failed_copy = is_refused && self.editor.is_copy_refused();
+        if is_refused && !failed_copy && !self.editor.busy() && self.shared().is_some() {
             let save_viewer = weak.clone();
             let target = self.document.as_ref().map(|doc| doc.id);
             item = item.action(
@@ -2788,6 +2857,38 @@ impl Viewer {
                 )
                 .primary(),
             );
+        }
+        if (failed_copy || notice_key == Some("errors.save.otherUnknown")) && !self.editor.busy() {
+            let (copy, again) = (weak.clone(), weak.clone());
+            // The notice can outlast its document and the attempt it tells of.
+            let told = self.told_failure();
+            item = item
+                .lifetime(ToastLifetime::Persistent)
+                .action(
+                    ToastAction::new(
+                        "save-new-copy",
+                        text(cx, "localPdf.saveCopy"),
+                        move |window, cx| {
+                            let _ = copy.update(cx, |viewer, cx| {
+                                if viewer.told_failure() == told {
+                                    viewer.ask_new_copy(window, cx);
+                                }
+                            });
+                        },
+                    )
+                    .primary(),
+                )
+                .action(ToastAction::new(
+                    "save-again",
+                    text(cx, "common.retry"),
+                    move |window, cx| {
+                        let _ = again.update(cx, |viewer, cx| {
+                            if viewer.told_failure() == told {
+                                viewer.save_again(window, cx);
+                            }
+                        });
+                    },
+                ));
         }
         if item.tone == ToastTone::Error && self.missed_reopen(cx) {
             let retry_viewer = weak.clone();
@@ -3045,15 +3146,17 @@ impl Viewer {
             cx,
         )
         .neutral_small();
-        let search_wrapper = div()
-            .debug_selector(|| "recent-search-box".into())
-            .when(stacked_actions, |d| d.w_full())
-            .when(!stacked_actions, |d| {
-                d.flex_1()
-                    .min_w(px(tokens::START_SEARCH_MIN_WIDTH * scale))
-                    .max_w(px(tokens::START_SEARCH_WIDTH * scale))
-            })
-            .child(search_box);
+        let search_wrapper = (!entries.is_empty()).then(|| {
+            div()
+                .debug_selector(|| "recent-search-box".into())
+                .when(stacked_actions, |d| d.w_full())
+                .when(!stacked_actions, |d| {
+                    d.flex_1()
+                        .min_w(px(tokens::START_SEARCH_MIN_WIDTH * scale))
+                        .max_w(px(tokens::START_SEARCH_WIDTH * scale))
+                })
+                .child(search_box)
+        });
 
         let action_buttons = |row: gpui::Div| {
             row.when(any_gone, |row| {
@@ -3163,7 +3266,7 @@ impl Viewer {
                         .items_center()
                         .justify_end()
                         .gap(px(tokens::START_RECENT_CONTROLS_GAP * scale))
-                        .child(search_wrapper),
+                        .children(search_wrapper),
                 ))
         } else if !stacked_actions {
             div()
@@ -3181,7 +3284,7 @@ impl Viewer {
                         .items_center()
                         .justify_between()
                         .gap(px(tokens::START_RECENT_CONTROLS_GAP * scale))
-                        .child(search_wrapper)
+                        .children(search_wrapper)
                         .child(action_buttons(
                             div()
                                 .flex()
@@ -3198,7 +3301,7 @@ impl Viewer {
                 .gap(px(tokens::SPACE_MD * scale))
                 .pb(px(tokens::SPACE_MD * scale))
                 .child(title_el)
-                .child(search_wrapper)
+                .children(search_wrapper)
                 .when(!entries.is_empty(), |col| {
                     col.child(action_buttons(
                         div()
@@ -3251,6 +3354,9 @@ impl Viewer {
                 )
                 .into_any_element()
         } else if filtered.is_empty() {
+            let hint = entries
+                .is_empty()
+                .then(|| text(cx, "emptyState.noRecentFilesHint"));
             let (icon, empty_key) = if entries.is_empty() {
                 ("ph:folder-open", "emptyState.noRecentFiles")
             } else {
@@ -3277,6 +3383,15 @@ impl Viewer {
                         .text_color(theme.dimmed.opacity(0.7)),
                 )
                 .child(text(cx, empty_key))
+                .when_some(hint, |body, hint| {
+                    body.child(
+                        div()
+                            .debug_selector(|| "recent-empty-hint".into())
+                            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                            .text_center()
+                            .child(hint),
+                    )
+                })
                 .into_any_element()
         } else {
             let loc_width = (main_width * 0.28).clamp(112.0 * scale, 260.0 * scale);
@@ -4707,6 +4822,114 @@ mod tests {
             assert_eq!(annotate_widths[1] - annotate_widths[0], px(21.));
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn back_names_its_destination_and_returns_to_that_page(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("back-target", cx);
+        let handle = cx.update(|window, _| window.window_handle());
+        cx.simulate_accessibility_activation();
+        cx.simulate_window_resize(handle, gpui::size(px(1600.), px(820.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("navigate-back").is_none());
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.jump_edge(true, cx)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let back = cx.debug_bounds("navigate-back").expect("Back after a jump");
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("Back to page \u{2068}1\u{2069}"));
+        cx.simulate_click(back.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).page), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn back_skips_the_top_page_even_when_the_indicator_shows_the_next_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::workspace::navigation;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("back-anchor", cx);
+        let handle = cx.update(|window, _| window.window_handle());
+        cx.simulate_accessibility_activation();
+        cx.simulate_window_resize(handle, gpui::size(px(1600.), px(820.)));
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.executor().advance_clock(navigation::SETTLE);
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        settle(cx);
+        for earlier in [false, true] {
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.continuous = true;
+                    viewer.set_view_mode(crate::layout::ViewMode::Single);
+                    viewer.zoom_to(super::super::Zoom::Manual(2.), viewer.centre());
+                    viewer.tab.history = navigation::History::default();
+                    viewer.jump(if earlier { 1 } else { 2 });
+                    cx.notify();
+                })
+            });
+            settle(cx);
+            if earlier {
+                cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.sidebar_jump(2, cx)));
+                settle(cx);
+            }
+            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.sidebar_jump(3, cx)));
+            settle(cx);
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    // Leave just the bottom of page two above the visible part of page three.
+                    let rect = viewer.geometry.as_ref().unwrap().page_rects[1];
+                    viewer.scroll.top = rect.top + rect.height - 8.;
+                    cx.notify();
+                })
+            });
+            settle(cx);
+            cx.update(|window, cx| {
+                let viewer = view.read(cx);
+                assert_eq!((viewer.page, viewer.live_anchor().page), (3, 2));
+                let back = Action::Reader(Command::NavigateBack);
+                assert_eq!(back.state(viewer.focus_state(window, cx)).enabled, earlier);
+            });
+            if earlier {
+                let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+                assert!(tree.contains("Back to page \u{2068}1\u{2069}"));
+                let back = cx.debug_bounds("navigate-back").unwrap();
+                cx.simulate_click(back.center(), gpui::Modifiers::default());
+                cx.run_until_parked();
+                assert_eq!(cx.read(|cx| view.read(cx).page), 1);
+            } else {
+                assert!(cx.debug_bounds("navigate-back").is_none());
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn an_empty_recent_list_says_what_to_do_and_has_no_search(cx: &mut gpui::TestAppContext) {
+        use crate::viewport::{chrome::ChromeViewerHost, tab::tests::test_options};
+        use crate::workspace::recent::Recent;
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            crate::field::install(cx);
+            application::install_test_workspace(cx);
+            let recent = Recent::load(None, false).unwrap();
+            session::install(None, None, recent, test_options(), (1280., 800.), cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let viewer = cx.new(|cx| Viewer::new(test_options(), "start".into(), window, cx));
+            ChromeViewerHost::new(viewer, window, cx)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("recent-search").is_none());
+        assert!(cx.debug_bounds("recent-search-box").is_none());
+        assert!(cx.debug_bounds("recent-empty-hint").is_some());
     }
 
     #[gpui::test]

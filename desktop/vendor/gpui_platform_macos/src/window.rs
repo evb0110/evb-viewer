@@ -1928,6 +1928,11 @@ impl PlatformWindow for MacWindow {
             .spawn(async move {
                 if !closed.load(Ordering::Acquire) {
                     let window = unsafe { &*window.cast::<NSWindow>() };
+                    // EVB Viewer patch: `makeKeyAndOrderFront:` is a no-op on a
+                    // miniaturized window unless it is deminiaturized first.
+                    if window.isMiniaturized() {
+                        window.deminiaturize(None);
+                    }
                     if !window.isVisible() {
                         let view = unsafe { &*view.cast::<NSView>() };
                         view.setNeedsDisplay(true);
@@ -2703,6 +2708,86 @@ impl accesskit::ActionHandler for A11yActionHandler {
     fn do_action(&mut self, request: accesskit::ActionRequest) {
         (self.0)(request);
     }
+}
+
+/// EVB Viewer patch: whether `window` is visibly key in the frontmost, unhidden
+/// app on the active Space and not miniaturized.
+pub fn is_window_in_front(window: &gpui::Window) -> bool {
+    let Ok(handle) = rwh::HasWindowHandle::window_handle(window) else {
+        return window.is_window_active();
+    };
+    let rwh::RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return window.is_window_active();
+    };
+    let Some(marker) = crate::main_thread_marker() else {
+        return window.is_window_active();
+    };
+    let app = NSApplication::sharedApplication(marker);
+    // SAFETY: `window` is a live `MacWindow`, whose `AppKitWindowHandle` holds its
+    // `GPUIView` (`NSView`) with the `WINDOW_STATE_IVAR` pointer.
+    let state = unsafe { get_window_state(&*handle.ns_view.as_ptr().cast::<AnyObject>()) };
+    let lock = state.lock();
+    if lock.closed.load(Ordering::Acquire) {
+        return false;
+    }
+    let ns_window = lock.native_window();
+    app.isActive()
+        && !app.isHidden()
+        && ns_window.isKeyWindow()
+        && ns_window.isOnActiveSpace()
+        && !ns_window.isMiniaturized()
+}
+
+/// EVB Viewer patch: bring the app and `window` to the front in one main-thread
+/// turn, unhiding a hidden app and deminiaturizing a minimized window first so
+/// macOS switches to this window's Space or Full Screen Space. Returns `false`
+/// when `window` is not backed by an AppKit window (e.g. GPUI's test window).
+pub fn present_window(window: &gpui::Window) -> bool {
+    let Ok(handle) = rwh::HasWindowHandle::window_handle(window) else {
+        return false;
+    };
+    let rwh::RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return false;
+    };
+    // SAFETY: `window` is a live `MacWindow`, whose `AppKitWindowHandle` holds its
+    // `GPUIView` (`NSView`) with the `WINDOW_STATE_IVAR` pointer.
+    let state = unsafe { get_window_state(&*handle.ns_view.as_ptr().cast::<AnyObject>()) };
+    let lock = state.lock();
+    let native_window = lock.native_window;
+    let native_view = lock.native_view.as_ptr();
+    let closed = lock.closed.clone();
+    let executor = lock.foreground_executor.clone();
+    drop(lock);
+    executor
+        .spawn(async move {
+            if closed.load(Ordering::Acquire) {
+                return;
+            }
+            let Some(marker) = crate::main_thread_marker() else {
+                return;
+            };
+            let app = NSApplication::sharedApplication(marker);
+            if app.isHidden() {
+                app.unhideWithoutActivation();
+            }
+            // SAFETY: `closed` is false and we are on the AppKit main thread.
+            let window = unsafe { &*native_window.cast::<NSWindow>() };
+            if window.isMiniaturized() {
+                window.deminiaturize(None);
+            }
+            if !window.isVisible() {
+                let view = unsafe { &*native_view.cast::<NSView>() };
+                view.setNeedsDisplay(true);
+            }
+            // Order this window front inside our app first so activating the app
+            // targets this window's Space (including Full Screen), then make it key.
+            window.makeKeyAndOrderFront(None);
+            #[allow(deprecated)]
+            app.activateIgnoringOtherApps(true);
+            window.makeKeyAndOrderFront(None);
+        })
+        .detach();
+    true
 }
 
 impl rwh::HasWindowHandle for MacWindow {
@@ -3731,6 +3816,7 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
     // path is properly established. Without this guard, the focus state would remain unset until
     // the first mouse click, causing keybindings to be non-functional.
     if selector == sel!(windowDidBecomeKey:) && is_active {
+        crate::platform::clear_attention_on_activation();
         let window_state = unsafe { get_window_state(this) };
         let mut lock = window_state.lock();
 

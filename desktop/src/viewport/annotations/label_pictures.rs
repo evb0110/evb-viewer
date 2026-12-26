@@ -291,10 +291,11 @@ impl Viewer {
                 .asked = Some(look.clone());
             self.label_pictures.reading = true;
             cx.spawn(async move |this, cx| {
-                let read = cx
-                    .background_executor()
-                    .spawn(async move { read_label(path, revision, appearance, tile) })
-                    .await;
+                let place = path.clone();
+                let read = crate::jobs::files::run(place, cx.background_executor(), move || {
+                    read_label(path, revision, appearance, tile)
+                })
+                .await;
                 let picture = read.map(|pixels| Picture {
                     look,
                     offset: region.offset,

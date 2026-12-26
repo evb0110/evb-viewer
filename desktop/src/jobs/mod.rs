@@ -13,6 +13,7 @@
 //! removes it.
 pub mod checkpoint;
 pub mod eta;
+pub(crate) mod files;
 pub mod scratch;
 pub mod shutdown;
 

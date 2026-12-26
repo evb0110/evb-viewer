@@ -3435,7 +3435,6 @@ impl Viewer {
                     .text_size(px(crate::ui::tokens::SIDEBAR_ROW_FONT_SIZE * scale))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.text)
-                    .when(on, |b| b.font_weight(FontWeight::BLACK))
                     .control_states(theme.bar, on)
                     .keyboard_control(theme)
                     .child(glyph)

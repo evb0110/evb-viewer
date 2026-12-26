@@ -588,9 +588,9 @@ impl Viewer {
         } else {
             let previous = page.probing.take();
             let batch = previous.as_ref().map_or(1, |(id, _)| id + 1);
-            let work = cx
-                .background_executor()
-                .spawn(async move { prepare(paths) });
+            let place = paths.first().cloned().unwrap_or_default();
+            let work =
+                crate::jobs::files::run(place, cx.background_executor(), move || prepare(paths));
             page.probing = Some((
                 batch,
                 cx.spawn(async move |this, cx| {

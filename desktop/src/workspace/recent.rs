@@ -13,7 +13,7 @@
 use crate::{
     bounded_json,
     layout::Anchor,
-    store::{fsio, witness},
+    store::{fsio, gate, witness},
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -220,8 +220,11 @@ fn version_of(witness: &str) -> Option<Version> {
 
 fn version(path: &Path) -> Option<Version> {
     let meta = fs::metadata(path).ok()?;
-    let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-    Some((meta.len(), modified.as_nanos() as f64 / 1e6))
+    let nanos = match meta.modified().ok()?.duration_since(UNIX_EPOCH) {
+        Ok(after) => after.as_nanos() as f64,
+        Err(before) => -(before.duration().as_nanos() as f64),
+    };
+    Some((meta.len(), nanos / 1e6))
 }
 
 fn read(path: &Path) -> io::Result<Value> {
@@ -279,6 +282,7 @@ fn continues(entries: &[Entry], older: &Value) -> bool {
 }
 
 fn remove_list(path: &Path) -> io::Result<()> {
+    let _write = gate::write()?;
     match fs::remove_file(path) {
         Err(error) if !fsio::is_missing(&error) => Err(error),
         _ => Ok(()),
@@ -586,7 +590,8 @@ impl Recent {
                 backend: backend(),
                 timestamp: now_ms(),
                 file_size: size,
-                modified_at: Some(modified as i64),
+                // Electron drops a whole entry with a time before 1970 here.
+                modified_at: (modified >= 0.).then_some(modified as i64),
                 reading_view: previous
                     .as_ref()
                     .and_then(|entry| entry.reading_view.clone()),
@@ -641,15 +646,20 @@ impl Recent {
         self.save().map(|()| true)
     }
 
-    /// The view a reader left `path` at, when its bytes are the ones it was left on.
+    /// The view a reader left `path` at, when its bytes are the ones it was left on. Asks the drive.
     pub fn view(entries: &[Entry], path: &Path) -> Option<ReadingView> {
+        Self::view_at(entries, path, &witness::path_fact(path).ok()??)
+    }
+
+    /// As `view`, where `now` is the fact of the file at `path`.
+    pub fn view_at(entries: &[Entry], path: &Path, now: &str) -> Option<ReadingView> {
         let original = path.to_string_lossy();
         let stored = entries
             .iter()
             .find(|entry| entry.original_path == original)?
             .reading_view
             .as_ref()?;
-        let (size, modified) = version(path)?;
+        let (size, modified) = version_of(now)?;
         let read = stored.source_modified_at_ms;
         // The predecessor cuts the time of a DjVu to whole milliseconds.
         let cut = crate::djvu::is_djvu(path) && read == modified.trunc();
@@ -660,8 +670,7 @@ impl Recent {
         // may change when its drive is attached again, so that alone says nothing.
         let id = |fact: &str| witness::file_id(fact).map(|(_, id)| id);
         if let Some(left) = &stored.source_witness
-            && let Ok(Some(now)) = witness::path_fact(path)
-            && id(left) != id(&now)
+            && id(left) != id(now)
         {
             return None;
         }
@@ -1571,6 +1580,34 @@ pub(super) mod tests {
             assert!(Recent::view(&entries, &book).is_none(), "{name}");
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_dated_before_1970_is_listed_and_keeps_its_position() {
+        let dir = crate::store::testing::scratch("recent-before-1970");
+        let book = dir.join("book.pdf");
+        fs::write(&book, b"bytes").unwrap();
+        let date = |seconds| {
+            fs::File::options()
+                .write(true)
+                .open(&book)
+                .unwrap()
+                .set_modified(UNIX_EPOCH - std::time::Duration::from_secs(seconds))
+                .unwrap();
+        };
+        date(86_400);
+        let mut recent = Recent::load(Some(&dir), true).unwrap();
+        assert!(recent.opened(&book).unwrap());
+        assert!(recent.remember(&book, &left(&book), view(3)).unwrap());
+        let data: Value = serde_json::from_slice(&fs::read(dir.join(FILE)).unwrap()).unwrap();
+        assert!(data["files"][0].get("modifiedAt").is_none());
+        let recent = Recent::load(Some(&dir), true).unwrap();
+        assert_eq!(recent.entries().len(), 1);
+        assert_eq!(Recent::view(recent.entries(), &book), Some(view(3)));
+        // Another time before 1970 is another version of the file.
+        date(172_800);
+        assert_eq!(Recent::view(recent.entries(), &book), None);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

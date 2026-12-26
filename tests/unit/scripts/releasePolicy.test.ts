@@ -1,4 +1,5 @@
 import { cast } from '@tests/helpers/cast';
+import { getLaneById } from '@scripts/ci/lanes';
 import { describe, expect, it } from 'vitest';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -1020,6 +1021,34 @@ describe('release policy', () => {
                 },
             ),
         ).toThrow('tracked diff');
+    });
+
+    it('lets either macOS job prove a Mac Nightly because both run the same Clippy and tests', () => {
+        interface IDesktopJob {
+            name: string;
+            env: Record<string, string>;
+            steps: Array<IWorkflowStep & { env?: Record<string, string> }>;
+        }
+        const step = (file: string, id: string, name: string) => {
+            const job = cast<{ jobs: Record<string, IDesktopJob> }>(parseYaml(readFileSync(`.github/workflows/${file}`, 'utf8'))).jobs[id];
+            const found = job?.steps.find((item) => item.name === name);
+            const commands = (found?.run ?? '')
+                .replaceAll('"${pkg_args[@]}"', '--workspace')
+                .split('\n')
+                .map((line) => line.trim().replace(/ \|\| failed=1$/u, ''))
+                .filter((line) => /^cargo (?:build|clippy|test) /u.test(line));
+            return { commands, env: found?.env };
+        };
+        for (const name of ['Clippy', 'Tests']) {
+            const breakpoint = step('platform-breakpoint.yml', 'macos_desktop_native', name);
+            const push = step('ci.yml', 'desktop_native', name);
+            expect(breakpoint.commands).not.toEqual([]);
+            expect(push.commands).toEqual(expect.arrayContaining(breakpoint.commands));
+            // The gate reads this list in the push job's log.
+            expect(push.env).toHaveProperty('DESKTOP_CRATES');
+        }
+        const gate = readFileSync('scripts/release/cut-next.mjs', 'utf8');
+        expect(gate).toContain(`'${getLaneById('desktop_native_macos').matrix?.label}'`);
     });
 
     it('keeps ZIP generation for signed macOS arm64 builds with updater metadata', () => {

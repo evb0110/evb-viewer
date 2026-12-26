@@ -222,7 +222,7 @@ export async function addNote(
 ) {
     await page
         .getByRole('button', {
-            name: 'Place a sticky note on the page.',
+            name: 'Place a note on the page.',
             exact: true,
         })
         .click();

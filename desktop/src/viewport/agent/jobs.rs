@@ -4,6 +4,7 @@
 use super::{PageReceipt, Run, Viewer, Wait, completed, later};
 use crate::{
     assistant::limits::{CAPTURE_TIMEOUT, EXTRACTION_TIMEOUT, OCR_TIMEOUT, PAGE_OP_TIMEOUT},
+    jobs::files,
     ocr::{
         chooser::{
             PageRange, Policy, Preprocessing, Quality, Segmentation, Settings as OcrSettings,
@@ -594,8 +595,10 @@ impl Viewer {
         self.agent_go_to_page(number as u64, cx);
         let tile = self.options.tile;
         let (answer, wait) = later(CAPTURE_TIMEOUT);
-        cx.background_executor()
-            .spawn(async move {
+        files::run_detached(
+            source.destination.clone(),
+            cx.background_executor(),
+            move || {
                 let stop = crate::jobs::Stop::default();
                 let result = plan
                     .render(&source, tile, &stop)
@@ -608,8 +611,8 @@ impl Viewer {
                                 "data": base64::engine::general_purpose::STANDARD.encode(&png)}})
                     });
                 answer.send(result);
-            })
-            .detach();
+            },
+        );
         Ok(Run::Wait(wait))
     }
 

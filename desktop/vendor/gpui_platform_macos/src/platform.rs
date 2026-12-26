@@ -38,12 +38,12 @@ use objc2_app_kit::{
     NSAppearanceNameVibrantLight, NSApplication, NSApplicationActivationPolicy,
     NSApplicationOcclusionState, NSControlStateValueOn, NSCursor, NSDocumentController,
     NSEventModifierFlags, NSMenu, NSMenuItem, NSModalResponse, NSModalResponseOK, NSOpenPanel,
-    NSSavePanel, NSScroller, NSScrollerStyle, NSWorkspace, NSWorkspaceDidWakeNotification,
-    NSWorkspaceWillSleepNotification,
+    NSRequestUserAttentionType, NSSavePanel, NSScroller, NSScrollerStyle, NSWorkspace,
+    NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::{
-    NSActivityOptions, NSArray, NSBundle, NSError, NSObject, NSProcessInfo, NSString, NSUInteger,
-    NSURL, NSUTF8StringEncoding,
+    NSActivityOptions, NSArray, NSBundle, NSError, NSInteger, NSObject, NSProcessInfo, NSString,
+    NSUInteger, NSURL, NSUTF8StringEncoding,
 };
 use objc2_uniform_type_identifiers::UTType;
 use parking_lot::Mutex;
@@ -58,7 +58,7 @@ use std::{
     slice, str,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 use strum::IntoEnumIterator as _;
@@ -1546,6 +1546,92 @@ pub fn cancel_termination() {
     }
 }
 
+/// EVB Viewer patch: tracks at most one live AppKit critical attention request
+/// (Dock bounce until answered or activated) and guards against a queued request
+/// firing after cancellation.
+#[derive(Debug, Default)]
+struct AttentionState {
+    request: Option<NSInteger>,
+}
+
+impl AttentionState {
+    fn record_request(&mut self, active: bool, ask: impl FnOnce() -> NSInteger) -> bool {
+        if active {
+            self.request = None;
+            return false;
+        }
+        if self.request.is_some() {
+            return false;
+        }
+        let id = ask();
+        if id != 0 {
+            self.request = Some(id);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn take_cancel(&mut self) -> Option<NSInteger> {
+        self.request.take()
+    }
+}
+
+static ATTENTION_GEN: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    static ATTENTION: RefCell<AttentionState> = RefCell::default();
+}
+
+/// EVB Viewer patch: request critical user attention (continuous Dock bounce
+/// until the app becomes active or [`cancel_attention`] is called).
+pub fn request_critical_attention() {
+    let expected = ATTENTION_GEN.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+    let boxed = Box::into_raw(Box::new(expected)).cast::<c_void>();
+    unsafe {
+        DispatchQueue::main().exec_async_f(boxed, request_on_main);
+    }
+
+    extern "C" fn request_on_main(context: *mut c_void) {
+        let expected = unsafe { *Box::from_raw(context.cast::<u64>()) };
+        if ATTENTION_GEN.load(Ordering::Acquire) != expected {
+            return;
+        }
+        let Some(marker) = main_thread_marker() else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(marker);
+        ATTENTION.with_borrow_mut(|state| {
+            state.record_request(app.isActive(), || {
+                app.requestUserAttention(NSRequestUserAttentionType::CriticalRequest)
+            });
+        });
+    }
+}
+
+/// EVB Viewer patch: cancel any pending critical user attention request.
+pub fn cancel_attention() {
+    ATTENTION_GEN.fetch_add(1, Ordering::AcqRel);
+    unsafe {
+        DispatchQueue::main().exec_async_f(ptr::null_mut(), cancel_on_main);
+    }
+
+    extern "C" fn cancel_on_main(_: *mut c_void) {
+        let Some(id) = ATTENTION.with_borrow_mut(AttentionState::take_cancel) else {
+            return;
+        };
+        if let Some(marker) = main_thread_marker() {
+            NSApplication::sharedApplication(marker).cancelUserAttentionRequest(id);
+        }
+    }
+}
+
+/// EVB Viewer patch: clears any tracked attention id once AppKit activates our window.
+pub(crate) fn clear_attention_on_activation() {
+    ATTENTION_GEN.fetch_add(1, Ordering::AcqRel);
+    let _ = ATTENTION.with_borrow_mut(AttentionState::take_cancel);
+}
+
 /// EVB Viewer patch: show the standard macOS About panel (`orderFrontStandardAboutPanel:`).
 pub fn show_about_panel() {
     unsafe {
@@ -1931,5 +2017,21 @@ mod termination_tests {
         assert_eq!(state.quit(), QuitRoute::Terminate);
         assert_eq!(state.should_terminate(true), TerminateReply::Now);
         assert!(!state.cancel());
+    }
+
+    #[test]
+    fn attention_state_requests_once_and_cancels_cleanly() {
+        let mut state = super::AttentionState::default();
+        // Already active: never requests attention.
+        assert!(!state.record_request(true, || 42));
+        assert_eq!(state.take_cancel(), None);
+        // Inactive: records the first non-zero request id and ignores duplicates.
+        assert!(state.record_request(false, || 7));
+        assert!(!state.record_request(false, || 9));
+        // Cancelling returns the recorded id once; a later request can arm again.
+        assert_eq!(state.take_cancel(), Some(7));
+        assert_eq!(state.take_cancel(), None);
+        assert!(state.record_request(false, || 11));
+        assert_eq!(state.take_cancel(), Some(11));
     }
 }

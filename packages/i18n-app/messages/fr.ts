@@ -960,6 +960,7 @@ export default {
         undo: 'Annuler',
         redo: 'Rétablir',
         navigateBack: 'Précédent',
+        navigateBackTo: 'Revenir à la page {page}',
         navigateForward: 'Suivant',
         toggleSidebar: 'Panneau latéral',
         annotations: 'Annotations',
@@ -1129,7 +1130,7 @@ export default {
         penTabletModeHelp:
             'Les outils restent actifs après chaque marque. Dès que vous utilisez un stylet, il dessine et la souris sélectionne et déplace. Choisissez un outil avec la souris pour l’utiliser avec la souris. Le bouton latéral ou la gomme du stylet efface les traits.',
         draw: 'Dessin',
-        text: 'Texte',
+        text: 'Zone de texte',
         highlight: 'Surlignage',
         underline: 'Souligné',
         strikethrough: 'Barré',
@@ -1163,7 +1164,7 @@ export default {
         formFieldAction: 'Placer une zone de texte',
         page: 'Page',
         annotations: 'Annotations',
-        select: 'Sélectionner',
+        select: 'Sélectionner des annotations',
         searchAnnotations: 'Rechercher annotations, texte, auteur, page...',
         copyOrSave: 'Copier ou enregistrer les annotations',
         copyAll: 'Copier toutes les annotations',
@@ -1215,9 +1216,9 @@ export default {
         underlineLabel: 'Soulignement',
         strikeOutLabel: 'Barré',
         squiggleLabel: 'Ondulation',
-        stickyNoteLabel: 'Note autocollante',
-        popUpNoteLabel: 'Note contextuelle',
-        inlineNoteLabel: 'Note en ligne',
+        stickyNoteLabel: 'Note',
+        popUpNoteLabel: 'Note',
+        inlineNoteLabel: 'Zone de texte',
         freehandLineLabel: 'Ligne à main levée',
         rectangleLabel: 'Rectangle',
         circleLabel: 'Cercle',
@@ -1233,6 +1234,7 @@ export default {
     },
     annotationProperties: {
         color: 'Couleur',
+        customColor: 'Couleur personnalisée',
         fill: 'Remplissage',
         opacity: 'Opacité',
         picker: {
@@ -1665,6 +1667,9 @@ export default {
         extractSelectedPages: 'Extraire les pages sélectionnées...',
         rotateClockwise: 'Rotation horaire',
         rotateCounterclockwise: 'Rotation antihoraire',
+        extractCurrentPage: 'Extraire la page actuelle...',
+        rotateCurrentPageClockwise: 'Rotation horaire de la page actuelle',
+        rotateCurrentPageCounterclockwise: 'Rotation antihoraire de la page actuelle',
         rotateViewClockwise: 'Faire pivoter la vue dans le sens horaire',
         rotateViewCounterclockwise: 'Faire pivoter la vue dans le sens antihoraire',
         navigateBack: 'Précédent',
@@ -2169,6 +2174,7 @@ export default {
         unavailableRemoved: 'Les fichiers indisponibles ont été retirés des fichiers récents',
         searchRecentFiles: 'Rechercher dans les fichiers récents',
         noRecentFiles: 'Aucun fichier récent pour le moment',
+        noRecentFilesHint: 'Ouvrez un fichier ou déposez-en un ici.',
         noSearchResults: 'Aucun fichier récent correspondant',
         preparingBatch: 'Préparation du document...',
         preparingBatchEta: 'Temps restant estimé : {eta}',
@@ -2198,13 +2204,21 @@ export default {
         outlineMenu: 'Actions de signet',
         annotationMenu: 'Actions d’annotation',
         deleteAnnotation: 'Supprimer l’annotation',
+        deleteAnnotations: plural({
+            one: 'Supprimer {count} annotation',
+            other: 'Supprimer {count} annotations',
+        }),
+        annotationsSelected: plural({
+            one: '{count} annotation',
+            other: '{count} annotations',
+        }),
         deleteImage: 'Supprimer l’image',
-        deleteStickyNote: 'Supprimer la note autocollante',
+        deleteStickyNote: 'Supprimer la note',
         deleteHighlight: 'Supprimer le surlignage',
         deleteUnderline: 'Supprimer le soulignement',
         deleteStrikethrough: 'Supprimer le texte barré',
         deleteSquiggly: 'Supprimer le soulignement ondulé',
-        openPopUpNote: 'Ouvrir la note contextuelle',
+        openPopUpNote: 'Ouvrir la note',
         copyTextToClipboard: 'Copier le texte dans le presse-papiers',
         copyWithPageNumber: 'Copier avec le numéro de page',
         citedPage: '(p. {page})',
@@ -2896,11 +2910,17 @@ export default {
                 'EVB Viewer ne peut pas écrire dans le dossier de ce PDF, qui n’a donc pas été enregistré. Choisissez « Enregistrer sous » pour enregistrer vos modifications dans un autre dossier.',
             fileReadOnly:
                 'Ce PDF est en lecture seule ou verrouillé, EVB Viewer n’a donc pas pu l’enregistrer. Retirez au fichier l’attribut lecture seule ou le verrouillage et enregistrez de nouveau, ou choisissez « Enregistrer sous » pour enregistrer vos modifications dans un nouveau fichier.',
+            takesLong:
+                'L’enregistrement de {fileName} prend du temps. Son lecteur ne répond peut-être pas. En attendant, cet onglet ne peut rien enregistrer, même sous un autre nom. Pour continuer, quittez l’application et relancez-la : vos modifications sont conservées sur cet ordinateur et reviendront.',
+            driveSilent:
+                'Le lecteur de ce fichier ne répond pas ; rien n’a été écrit. Vos modifications sont toujours ouvertes. Réessayez lorsqu’il répondra, ou utilisez « Enregistrer sous » sur un autre disque.',
             fileBusy:
                 'Le fichier est utilisé par un autre programme, il n’a donc pas pu être écrit. Fermez ce programme et réessayez, ou choisissez « Enregistrer sous » pour enregistrer vos modifications ailleurs.',
             diskFull: 'Le disque est plein. Libérez de l’espace ou utilisez « Enregistrer sous » sur un autre disque.',
             appDiskFull:
                 'Le disque qui contient les données de l’application est plein. L’application ne peut donc ni enregistrer ni protéger vos modifications. Gardez le document ouvert, libérez de l’espace sur le disque où se trouve ce dossier, puis réessayez : {path}',
+            otherUnknown:
+                'Non enregistré : l’application ne peut pas vérifier si un autre enregistrement peut encore modifier ce fichier. Vos modifications sont toujours ouvertes. Réessayez ou enregistrez une copie sous un nouveau nom dans le dossier de votre choix. Le document peut ensuite rester indiqué comme non enregistré. Si cela persiste, vérifiez vos droits d’accès à ce dossier : {path}',
             temporaryDiskFull:
                 'Le disque qui contient les fichiers temporaires de l’application est plein. L’enregistrement n’a donc pas pu se terminer. Votre fichier est inchangé et vos modifications sont toujours ouvertes. Libérez de l’espace sur le disque où se trouve ce dossier, puis enregistrez à nouveau : {path}',
             writeFailed:
@@ -3136,6 +3156,15 @@ export default {
                 '{fileName} a été modifié pendant que l’application était fermée. Vos modifications non enregistrées sont affichées sur la nouvelle version. Vérifiez qu’elles sont au bon endroit, puis utilisez « Enregistrer sous ».',
             earlierVersionShownDescription:
                 '{fileName} a été modifié pendant que l’application était fermée. Vous voyez la version précédente avec vos modifications non enregistrées, pas le nouveau fichier. Pour conserver vos modifications, utilisez « Enregistrer sous ».',
+            driveSilentDescription:
+                '{fileName} se trouve sur un lecteur qui ne répond pas. Vos modifications non enregistrées sont conservées.',
+            driveSilentFileDescription: '{fileName} se trouve sur un lecteur qui ne répond pas.',
+            fileArrivesDescription:
+                '{fileName} est encore en cours de téléchargement vers cet ordinateur. Il s’ouvrira ici dès son arrivée. Vos modifications non enregistrées sont conservées.',
+            fileArrivesFileDescription:
+                '{fileName} est encore en cours de téléchargement vers cet ordinateur. Il s’ouvrira ici dès son arrivée.',
+            driveSilentCopyShownDescription:
+                'Le lecteur de {fileName} ne répond pas. Vous voyez la copie sur cet ordinateur avec vos modifications non enregistrées. Pour les enregistrer maintenant, utilisez « Enregistrer sous ».',
             changesDoNotFitDescription:
                 '{fileName} a été modifié pendant que l’application était fermée, et vos modifications non enregistrées n’ont pas pu être associées à ses pages ; elles ne sont donc pas affichées. Elles sont conservées dans {path}. Pour les retrouver, remettez la version précédente du fichier à sa place et redémarrez l’application.',
         },
@@ -3166,7 +3195,7 @@ export default {
             startupFailed:
                 'L’application n’a pas pu démarrer. Relancez-la. Si cela ne suffit pas, redémarrez l’ordinateur. Vos documents et votre travail non enregistré restent sur cet ordinateur.',
             startupInUse:
-                'L’application est déjà ouverte mais ne répond pas. Fermez-la, puis relancez-la. Si vous ne la voyez pas, redémarrez l’ordinateur.',
+                'L’application est déjà ouverte mais ne répond pas. Fermez-la, puis relancez-la. Si vous ne la voyez pas, elle attend peut-être encore le lecteur d’un fichier qu’elle enregistrait. Reconnectez ce lecteur ou redémarrez l’ordinateur.',
             startupDiskFull:
                 'L’espace libre sur le disque est insuffisant pour démarrer l’application. Libérez de l’espace, puis relancez-la. Votre travail non enregistré est conservé.',
             startupNoAccess:
@@ -3247,6 +3276,7 @@ export default {
         scopeRange: 'Plage de pages',
         rangePlaceholder: 'ex. 3-12',
         scopeSelected: 'Pages sélectionnées ({count})',
+        scopeSelectedPage: 'Page sélectionnée ({page})',
         apply: 'Appliquer le recadrage',
         removeCrop: 'Supprimer le recadrage',
     },

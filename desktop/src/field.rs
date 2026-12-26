@@ -3723,6 +3723,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn pasting_clipboard_with_text_and_image_inserts_text_into_field(cx: &mut TestAppContext) {
+        use gpui::{ClipboardEntry, ClipboardString, Image, ImageFormat};
+
+        cx.update(install);
+        let (field, cx) = cx.add_window_view(|_, cx| Field::note("", "Text".into(), cx));
+        cx.update(|window, cx| {
+            window.focus(&field.focus_handle(cx), cx);
+            cx.write_to_clipboard(ClipboardItem {
+                entries: vec![
+                    ClipboardEntry::String(ClipboardString::new(
+                        "https://example.com/figure.png".into(),
+                    )),
+                    ClipboardEntry::Image(Image::from_bytes(ImageFormat::Png, vec![1, 2, 3, 4])),
+                ],
+            });
+            field.update(cx, |field, cx| {
+                field.paste_from_clipboard(window, cx);
+                assert_eq!(field.text, "https://example.com/figure.png");
+            });
+        });
+    }
+
+    #[gpui::test]
     fn the_word_keys_tell_nothing_about_hidden_text(cx: &mut TestAppContext) {
         let (field, cx) = cx.add_window_view(|_, cx| Field::password("Password".to_owned(), cx));
         cx.update(|window, cx| {

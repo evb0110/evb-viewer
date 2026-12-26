@@ -53,8 +53,8 @@ mod tab;
 pub(crate) use tab::SIDEBAR_MIN_DOCUMENT_WIDTH;
 pub(crate) use tab::opening_state;
 pub use tab::{
-    LostWork, TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState, WorkspaceContext,
-    resolve_tab_lifecycle,
+    LostWork, Silent, TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState,
+    WorkspaceContext, resolve_tab_lifecycle,
 };
 pub(crate) mod pilot;
 mod thumbnails;
@@ -66,13 +66,14 @@ use crate::{
     djvu,
     engine::{self, Error, Reply},
     field,
+    jobs::files,
     layout::{
         self, Anchor, Geometry, PageBox, Scroll, page_transform, pixel_grid, read_edge_hold,
         step_zoom,
     },
     ledger::{Ledger, Pool, Tier},
     page_labels::PageLabels,
-    pilot_edit::PilotEdit,
+    pilot_edit::{OpenedFile, PilotEdit},
     selection::layer::{Layer, PageData, Placement, Press, paint_mark},
     session::{Session, TileRequest},
     shell::{settings::Settings, theme::Theme},
@@ -217,6 +218,7 @@ enum Status {
 
 struct Document {
     grant: Grant,
+    lease: Option<Arc<crate::store::lease::ReadLease>>,
     id: u64,
     name: String,
     /// The file the search worker reads (M16).
@@ -450,16 +452,33 @@ fn page_boxes_from_sizes(sizes: &engine::PageSizes) -> Vec<PageBox> {
 
 pub struct Opened {
     grant: Grant,
+    lease: Option<Arc<crate::store::lease::ReadLease>>,
     path: PathBuf,
     revision: String,
     pages: Vec<PageBox>,
     reader: Arc<reader::Reader>,
     source: Source,
+    /// For the edits of a PDF. None where the view shares those of another one.
+    file: Option<OpenedFile>,
+}
+
+impl Document {
+    /// The grant and working read lease of the exact revision this view opened.
+    pub(super) fn revision_authority(
+        &self,
+    ) -> (Grant, Option<Arc<crate::store::lease::ReadLease>>) {
+        (self.grant.clone(), self.lease.clone())
+    }
 }
 
 impl Opened {
     pub fn grant(&self) -> &Grant {
         &self.grant
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lease(&self) -> Option<&Arc<crate::store::lease::ReadLease>> {
+        self.lease.as_ref()
     }
 
     pub(crate) fn open(
@@ -477,6 +496,11 @@ impl Opened {
         readers: Readers,
         lease: Option<Arc<crate::store::lease::ReadLease>>,
     ) -> Result<Self, Error> {
+        if let Some(lease) = &lease
+            && lease.path != grant.path
+        {
+            return Err(Error::new("revision", "The working revision changed"));
+        }
         let path = grant.path.clone();
         if grant.is_empty() && !grant.is_djvu() {
             return Err(Error::new("empty-pdf", "PDF is empty"));
@@ -494,8 +518,9 @@ impl Opened {
                 serde_json::from_slice(&bytes).map_err(|error| Error::new("edits", error))?
             }
         };
-        let reader = if let Some(reader) = readers.find(&grant, &revision) {
-            reader
+        let (reader, lease) = if let Some(reader) = readers.find(&grant, &revision) {
+            let lease = lease.or_else(|| reader.lease().filter(|held| held.path == grant.path));
+            (reader, lease)
         } else {
             let (djvu, pages, viewport_pages, catalog, session) = if grant.is_djvu() {
                 let opened = djvu::open(path.clone(), revision.clone(), Duration::from_secs(60))?;
@@ -547,7 +572,7 @@ impl Opened {
                 (None, pages, viewport_pages, catalog, session)
             };
             grant.recheck()?;
-            readers.register(
+            let reader = readers.register(
                 grant.clone(),
                 revision.clone(),
                 pages,
@@ -555,19 +580,25 @@ impl Opened {
                 catalog,
                 djvu,
                 session,
-                lease,
-            )?
+                lease.clone(),
+            )?;
+            (reader, lease)
         };
         grant.recheck()?;
         let source = reader.djvu.clone().map_or(Source::Pdf(slice), Source::Djvu);
         let pages = reader.pages();
+        let file = matches!(source, Source::Pdf(_))
+            .then(|| OpenedFile::open(&path))
+            .flatten();
         Ok(Self {
             grant,
+            lease,
             path,
             revision,
             pages,
             reader,
             source,
+            file,
         })
     }
 }
@@ -1240,6 +1271,7 @@ impl Viewer {
             self.rested = false;
         }
         freed = freed.saturating_add(self.scan.clear_caches());
+        self.controls.clear_caches();
         cx.notify();
         freed
     }
@@ -1350,11 +1382,19 @@ impl Viewer {
             .global::<crate::workspace::session::Session>()
             .readers
             .clone();
-        let lease = self.owner().and_then(|owner| owner.read(cx).lease());
-        let task = cx
-            .background_executor()
-            .spawn(async move { Opened::open(path, edits, readers, lease) });
+        let lease = self
+            .owner()
+            .and_then(|owner| owner.read(cx).lease_for(&path));
+        #[cfg(test)]
+        let gate = readers.take_start_gate();
+        let task = files::run(path.clone(), cx.background_executor(), move || {
+            Opened::open(path, edits, readers, lease)
+        });
         cx.spawn(async move |this, cx| {
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
             let opened = task.await;
             let _ = this.update(cx, |viewer, cx| viewer.opened(id, opened, cx));
         })
@@ -1368,11 +1408,13 @@ impl Viewer {
         }
         let Opened {
             grant,
+            lease,
             path,
             revision,
             pages,
             reader,
             source,
+            file,
         } = match opened {
             Ok(opened) => opened,
             Err(error) => {
@@ -1440,11 +1482,12 @@ impl Viewer {
             && self.options.edits.is_none()
             && self.options.script.is_empty())
         .then(|| {
-            PilotEdit::new(
+            PilotEdit::on(
                 path,
                 cx.global::<crate::workspace::session::Session>()
                     .store
                     .clone(),
+                file,
             )
         });
         // The view joins its shared document only further down.
@@ -1465,18 +1508,16 @@ impl Viewer {
             let page_count = pages.len();
             let profile = crate::workspace::session::profile(cx);
             Some(cx.spawn(async move |this, cx| {
-                let opened = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let root = crate::preview_cache::cache_root(profile.as_deref())?;
-                        crate::preview_cache::open_document(
-                            &root,
-                            &doc_path,
-                            page_count,
-                            crate::preview_cache::now_ms(),
-                        )
-                    })
-                    .await;
+                let opened = files::run(doc_path.clone(), cx.background_executor(), move || {
+                    let root = crate::preview_cache::cache_root(profile.as_deref())?;
+                    crate::preview_cache::open_document(
+                        &root,
+                        &doc_path,
+                        page_count,
+                        crate::preview_cache::now_ms(),
+                    )
+                })
+                .await;
                 let Ok(opened) = opened else {
                     return;
                 };
@@ -1501,6 +1542,7 @@ impl Viewer {
         self.link_tip = Default::default();
         self.document = Some(Document {
             grant,
+            lease,
             id,
             name,
             path: search_path,
@@ -3302,7 +3344,13 @@ impl Viewer {
             return Frame::default();
         }
         self.sync_whiteboard_flow(cx);
+        let page_before = self.page;
         let geometry = self.fit(viewport, scale_factor, cx);
+        if self.page != page_before
+            && (self.tab.sidebar.as_ref().is_some_and(|s| s.open) || self.review_open())
+        {
+            cx.notify();
+        }
         let now = cx.background_executor().now();
         let moving = self.wheel.motion(now).moving;
         let driven = self.dragging_pages() || moving;
@@ -4955,11 +5003,13 @@ impl Viewer {
         let doc = self.document.as_ref()?;
         Some(Opened {
             grant: doc.grant.clone(),
+            lease: doc.lease.clone(),
             path: doc.path.clone(),
             revision: doc.revision.to_string(),
             pages: doc.pages.clone(),
             reader: Arc::clone(&doc.reader),
             source: doc.source.clone(),
+            file: None,
         })
     }
 
@@ -5280,6 +5330,9 @@ impl Render for Viewer {
         // Note windows and style groups contribute only the current frame's controls.
         self.edit_buttons.clear();
         self.style_buttons.clear();
+        // Keep `self.page` (and geometry on resize/Undo) current before sidebar/review elements
+        // prepaint, including in inactive split panes and fullscreen where SharedToolbar does not run.
+        self.fit_before_toolbar(window, cx);
         let (sidebar_docked, sidebar_overlay) = self.sidebar_elements(window, cx);
         let review_stacked = self.review_stacked(cx);
         let review = self.review_element(window, cx);
@@ -9322,6 +9375,11 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let options = tab::tests::test_options();
+        let earlier = tempfile::tempdir().unwrap();
+        let file = earlier.path().join("earlier.pdf");
+        std::fs::write(&file, b"%PDF-1.4\n").unwrap();
+        let mut recent = crate::workspace::recent::Recent::load(None, false).unwrap();
+        assert!(recent.opened(&file).unwrap());
         cx.update(|cx| {
             cx.set_global(Settings::load(None));
             crate::field::install(cx);
@@ -9330,7 +9388,7 @@ mod tests {
             crate::workspace::session::install(
                 None,
                 None,
-                crate::workspace::recent::Recent::load(None, false).unwrap(),
+                recent,
                 options.clone(),
                 (1000.0, 720.0),
                 cx,
@@ -9424,6 +9482,8 @@ mod tests {
             user_unit: 1.,
         };
         let options = tab::tests::test_options();
+        let mut recent = crate::workspace::recent::Recent::load(None, false).unwrap();
+        assert!(recent.opened(&path).unwrap());
         cx.update(|cx| {
             cx.set_global(Settings::load(None));
             crate::field::install(cx);
@@ -9432,7 +9492,7 @@ mod tests {
             crate::workspace::session::install(
                 None,
                 None,
-                crate::workspace::recent::Recent::load(None, false).unwrap(),
+                recent,
                 options.clone(),
                 (1000.0, 720.0),
                 cx,

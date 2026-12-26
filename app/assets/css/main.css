@@ -615,8 +615,8 @@
        surface; "row" is for a control inside a row that shows a state itself. */
     --app-state-bar-hover: color-mix(in srgb, var(--app-text) 5%, var(--app-toolbar-bg));
     --app-state-bar-pressed: color-mix(in srgb, var(--app-text) 14%, var(--app-toolbar-bg));
-    --app-state-bar-on: color-mix(in srgb, var(--app-color-brand-500) 20%, var(--app-toolbar-bg));
-    --app-state-bar-on-hover: color-mix(in srgb, var(--app-color-brand-500) 28%, var(--app-toolbar-bg));
+    --app-state-bar-on: var(--app-accent-soft-bg);
+    --app-state-bar-on-hover: color-mix(in oklab, var(--app-primary) 12%, var(--app-toolbar-bg));
     --app-state-strip-hover: color-mix(in srgb, var(--app-text) 5%, var(--app-tabbar-bg));
     --app-state-strip-pressed: color-mix(in srgb, var(--app-text) 14%, var(--app-tabbar-bg));
     --app-state-strip-on: color-mix(in srgb, var(--app-color-brand-300) 20%, var(--app-tabbar-bg));
@@ -805,8 +805,8 @@
     /* Control states of the desktop app, dark */
     --app-state-bar-hover: color-mix(in srgb, var(--app-text) 6%, var(--app-toolbar-bg));
     --app-state-bar-pressed: color-mix(in srgb, var(--app-text) 16%, var(--app-toolbar-bg));
-    --app-state-bar-on: color-mix(in srgb, var(--app-color-brand-300) 22%, var(--app-toolbar-bg));
-    --app-state-bar-on-hover: color-mix(in srgb, var(--app-color-brand-300) 28%, var(--app-toolbar-bg));
+    --app-state-bar-on: var(--app-accent-soft-bg);
+    --app-state-bar-on-hover: color-mix(in oklab, var(--app-primary) 18%, var(--app-toolbar-bg));
     --app-state-strip-hover: color-mix(in srgb, var(--app-text) 6%, var(--app-tabbar-bg));
     --app-state-strip-pressed: color-mix(in srgb, var(--app-text) 16%, var(--app-tabbar-bg));
     --app-state-strip-on: color-mix(in srgb, var(--app-color-brand-300) 22%, var(--app-tabbar-bg));

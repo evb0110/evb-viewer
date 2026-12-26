@@ -265,6 +265,8 @@ pub struct Focus {
     pub redo: bool,
     pub composition: Option<Composition>,
     pub busy: bool,
+    /// The file of this tab still opens, which a silent drive can make last.
+    pub loading: bool,
     pub modal: bool,
     pub fullscreen: bool,
     pub continuous: bool,
@@ -646,6 +648,15 @@ impl Action {
         )
     }
 
+    /// What stays available while the file of the tab still opens: leaving the tab, or closing it.
+    fn beside_open(self) -> bool {
+        use Action::*;
+        matches!(
+            self,
+            Close | CloseWindow | NewTab | ReopenClosedTab | NextTab | PreviousTab | Quit
+        )
+    }
+
     /// Commands that first commit an open note/label before running.
     /// Save, Save As, Repair and view/zoom controls keep the note open; local
     /// text-field commands (`Undo`, `Redo`, `Copy`, `SelectAll`) stay with the field.
@@ -901,6 +912,7 @@ impl Action {
                 && available
                 && !focus.modal
                 && !focus.busy
+                && (!focus.loading || self.beside_open())
                 && (!focus.scan || self.beside_scan()),
         }
     }
@@ -1569,6 +1581,10 @@ mod tests {
         );
         for state in [
             Focus { busy: true, ..pdf },
+            Focus {
+                loading: true,
+                ..pdf
+            },
             Focus {
                 composition: Some(Composition::Review),
                 ..pdf
@@ -2577,7 +2593,7 @@ mod tests {
         }
     }
 
-    /// On is not told by colour alone: the icon gets filled or heavier too.
+    /// Every command that stays on keeps a registered thin outline icon (no filled or bold swap).
     #[test]
     fn every_command_that_stays_on_has_an_icon_for_it() {
         use crate::shell::icons;
@@ -2593,8 +2609,11 @@ mod tests {
         assert!(toggles.len() > 10);
         for action in toggles {
             let (id, _, icon) = action.descriptor();
-            assert_ne!(icons::on(icon), icon, "{id}");
-            assert!(icons::svg(icons::on(icon)).is_some(), "{id}");
+            assert!(
+                !icon.ends_with("-fill") && !icon.ends_with("-bold"),
+                "{id}: {icon}"
+            );
+            assert!(icons::svg(icon).is_some(), "{id}: {icon}");
         }
     }
 }

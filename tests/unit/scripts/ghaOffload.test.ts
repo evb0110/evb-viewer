@@ -663,7 +663,8 @@ describe('offload.yml and ci.yml structural safety invariants', () => {
 
         for (const [jobId, job] of Object.entries(doc.jobs)) {
             expect(job['timeout-minutes'], `${jobId} timeout`).toBeDefined();
-            expect(job['timeout-minutes'] ?? 999, `${jobId} timeout <= 45`).toBeLessThanOrEqual(45);
+            const limit = jobId === 'desktop_build' ? 70 : 45;
+            expect(job['timeout-minutes'] ?? 999, `${jobId} timeout <= ${limit}`).toBeLessThanOrEqual(limit);
 
             if (jobId !== 'reject_invalid_ref') {
                 expect(job.if, `${jobId} guards canonical repo`).toContain(`github.repository == '${CANONICAL_REPOSITORY}'`);

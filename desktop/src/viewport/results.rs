@@ -83,11 +83,11 @@ pub(super) fn preview(excerpt: &search::Excerpt) -> (String, Range<usize>) {
     if excerpt.prefix {
         text.push('…');
     }
-    text.push_str(&excerpt.before);
+    text.push_str(&search::text::joined(&excerpt.before));
     let start = text.len();
-    text.push_str(&excerpt.matched);
+    text.push_str(&search::text::joined(&excerpt.matched));
     let matched = start..text.len();
-    text.push_str(&excerpt.after);
+    text.push_str(&search::text::joined(&excerpt.after));
     if excerpt.suffix {
         text.push('…');
     }

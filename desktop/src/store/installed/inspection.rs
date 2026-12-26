@@ -7,7 +7,7 @@ use crate::{
     store::{
         drill, fsio,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME, PendingPublish},
-        meanwhile, publication, replace, signed, witness,
+        meanwhile, publication, reach, replace, signed, witness,
     },
     workspace::checkpoint::{Stored, WORKSPACES_DIR},
 };
@@ -180,9 +180,23 @@ pub(super) fn is_only_copy(dir: &Path) -> io::Result<bool> {
     if manifest.has_no_user_edits() && !is_saved_open {
         return Ok(false);
     }
-    let Some(destination) = manifest.destination.as_deref().map(Path::new) else {
+    let Some(destination) = manifest.destination.as_deref().map(PathBuf::from) else {
         return Ok(true);
     };
+    let (dir, file) = (dir.to_owned(), destination.clone());
+    // Nothing tells what the file of a silent drive has.
+    reach::work(&[destination], move || {
+        is_out_of_reach(&dir, &manifest, &file)
+    })
+    .unwrap_or(Ok(true))
+}
+
+/// Whether `destination` cannot be read, or may have other bytes than the document in `dir`.
+fn is_out_of_reach(
+    dir: &Path,
+    manifest: &manifest::Manifest,
+    destination: &Path,
+) -> io::Result<bool> {
     // A file that cannot be read is as far away as a missing one.
     let Some(saved) = &manifest.current else {
         // The file itself was the last version, and only its witness is known here.
@@ -267,12 +281,38 @@ fn external(path: &Path) -> io::Result<Option<u64>> {
     }
 }
 
+/// Whether nothing of the document in `dir` can be shown before the drive of its file answers.
+pub(crate) fn waits_for_drive(dir: &Path) -> bool {
+    let manifest = read(&dir.join(MANIFEST_NAME))
+        .ok()
+        .and_then(|bytes| manifest::decode_bytes(&bytes).ok());
+    let Some(manifest) = manifest else {
+        return false;
+    };
+    let destination = manifest.destination.as_deref().map(Path::new);
+    if !destination.is_some_and(reach::is_known_silent) {
+        return false;
+    }
+    let is_here = manifest.current.is_some() || taken_copy(dir, &manifest).is_some();
+    // Before such a repaired copy opens, its original is looked at, to protect it.
+    let is_protected = || {
+        let root = dir.parent().and_then(Path::parent);
+        let id = dir.file_name().and_then(|name| name.to_str());
+        root.zip(id)
+            .is_some_and(|(root, id)| signed::read(root, id).is_some())
+    };
+    !is_here || manifest.pages_missing() && !is_protected()
+}
+
 /// The original of a document, which this pass only reads. The predecessor keeps the path as the user
 /// opened it, so a folder on the way can be a link. Where it cannot be reached the work still opens; a
 /// Save goes to the resolved path (`DocumentDirectory::open`) and refuses a link there.
 fn original(path: &Path) -> io::Result<()> {
     if !path.is_absolute() || path.file_name().is_none() {
         return Err(fsio::invalid("invalid document reference"));
+    }
+    if reach::is_known_silent(path) {
+        return Ok(());
     }
     match fs::metadata(path) {
         Ok(meta) if !meta.is_file() => Err(fsio::invalid("document reference is not a file")),
@@ -282,6 +322,10 @@ fn original(path: &Path) -> io::Result<()> {
 
 fn publication_files(record: &PendingPublish) -> io::Result<()> {
     let destination = Path::new(&record.destination);
+    // The save stays unsettled until its drive answers.
+    if reach::is_known_silent(destination) {
+        return Ok(());
+    }
     external(destination)?;
     external(&publication::displaced_path(destination))?;
     external(&replace::journal_path(destination))?;
@@ -302,6 +346,29 @@ fn publication_files(record: &PendingPublish) -> io::Result<()> {
     Ok(())
 }
 
+/// The user's files that the document in `dir` belongs to, for a look at their drives before anything
+/// here reads them. A manifest that cannot be read names none.
+pub(super) fn destinations(dir: &Path) -> Vec<PathBuf> {
+    let Some(manifest) = read(&dir.join(MANIFEST_NAME))
+        .ok()
+        .and_then(|bytes| manifest::decode_bytes(&bytes).ok())
+    else {
+        return Vec::new();
+    };
+    let pending = manifest
+        .pending_publish
+        .iter()
+        .chain(manifest.unsettled.iter().flatten())
+        .map(|record| &record.destination);
+    manifest
+        .destination
+        .iter()
+        .chain(pending)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .collect()
+}
+
 /// The whole copy of the opened bytes that a takeover left without its commit. The next one uses it, so the
 /// file it was made of can be gone or have other bytes.
 fn taken_copy(dir: &Path, manifest: &manifest::Manifest) -> Option<PathBuf> {
@@ -313,6 +380,7 @@ fn taken_copy(dir: &Path, manifest: &manifest::Manifest) -> Option<PathBuf> {
 
 /// Whether the PDF its drafts were made on is still there, as far as size and time tell. Only
 /// `PilotEdit::recover` decides whether they fit another one; when they do not, it leaves the directory as it is.
+/// What needs a drive that does not answer is not judged.
 pub(super) fn document(dir: &Path) -> io::Result<bool> {
     let names = files(dir)?;
     for name in &names {
@@ -365,6 +433,9 @@ pub(super) fn document(dir: &Path) -> io::Result<bool> {
         let copy = taken_copy(dir, &manifest);
         if current.is_none() && copy.is_none() {
             let path = destination.ok_or_else(|| fsio::invalid("draft has no source"))?;
+            if reach::is_known_silent(path) {
+                return Ok(true);
+            }
             // Reading all of it could hold up the first window, so nothing is compared here.
             fs::File::open(path)?;
             let fact = witness::path_fact(path)?;
@@ -441,6 +512,17 @@ pub(super) fn inspect(root: &Path) -> Checked {
     for name in strangers {
         checked.left_out.insert(name, Notice::Due);
     }
+    let files: BTreeMap<_, _> = candidates
+        .iter()
+        .map(|id| (id.clone(), destinations(&documents.join(id))))
+        .collect();
+    // All of them at once, with those that the tabs only show: they share the time that the start waits
+    // for silent drives.
+    let shown = windows
+        .iter()
+        .filter_map(|name| window(&root.join(WORKSPACES_DIR).join(name)).ok())
+        .flat_map(|(stored, _)| stored.sources());
+    reach::silent(files.values().flatten().cloned().chain(shown));
     let mut ids = BTreeSet::new();
     for id in candidates {
         let dir = documents.join(&id);
@@ -449,7 +531,11 @@ pub(super) fn inspect(root: &Path) -> Checked {
             stderr_line!("evb-viewer-next: recovery skips a file it does not know: {id:?}");
             continue;
         }
-        match document(&dir) {
+        let found = {
+            let dir = dir.clone();
+            reach::without_silent(&files[&id], move || document(&dir))
+        };
+        match found {
             Ok(true) => {}
             Ok(false) => {
                 checked.changed.insert(id.clone());

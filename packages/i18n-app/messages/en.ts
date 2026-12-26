@@ -344,6 +344,7 @@ export default {
         undo: 'Undo',
         redo: 'Redo',
         navigateBack: 'Back',
+        navigateBackTo: 'Back to page {page}',
         navigateForward: 'Forward',
         toggleSidebar: 'Toggle Sidebar',
         annotations: 'Annotations',
@@ -510,7 +511,7 @@ export default {
         penTabletModeHelp:
             "Tools stay on after each mark. Once you use a pen, it draws and the mouse selects and moves. Choose a tool with the mouse to use it with the mouse. The pen's side button or eraser removes strokes.",
         draw: 'Draw',
-        text: 'Text',
+        text: 'Text Box',
         highlight: 'Highlight',
         underline: 'Underline',
         strikethrough: 'Strike',
@@ -535,15 +536,15 @@ export default {
         pencil: 'Pencil',
         marker: 'Marker',
         createNotes: 'Add note',
-        stickyDescription: 'Place a sticky note on the page.',
-        placeHint: 'Click inside the document to place a sticky note.',
+        stickyDescription: 'Place a note on the page.',
+        placeHint: 'Click inside the document to place a note.',
         pressAgainToStop: 'Press again to stop.',
         formFieldTitle: 'This form cannot be filled in here yet.',
         formFieldDescription: 'You can place a text box instead.',
         formFieldAction: 'Place a text box',
         page: 'Page',
         annotations: 'Annotations',
-        select: 'Select Drawing',
+        select: 'Select Annotations',
         searchAnnotations: 'Search annotations, text, author, page...',
         copyOrSave: 'Copy or save annotations',
         copyAll: 'Copy all annotations',
@@ -594,9 +595,9 @@ export default {
         underlineLabel: 'Underline',
         strikeOutLabel: 'Strike Out',
         squiggleLabel: 'Squiggle',
-        stickyNoteLabel: 'Sticky Note',
-        popUpNoteLabel: 'Pop-up Note',
-        inlineNoteLabel: 'Inline Note',
+        stickyNoteLabel: 'Note',
+        popUpNoteLabel: 'Note',
+        inlineNoteLabel: 'Text Box',
         freehandLineLabel: 'Freehand Line',
         rectangleLabel: 'Rectangle',
         circleLabel: 'Circle',
@@ -612,6 +613,7 @@ export default {
     },
     annotationProperties: {
         color: 'Color',
+        customColor: 'Custom color',
         fill: 'Fill',
         opacity: 'Opacity',
         picker: {
@@ -1642,6 +1644,9 @@ export default {
         extractSelectedPages: 'Extract Selected Pages...',
         rotateClockwise: 'Rotate Clockwise',
         rotateCounterclockwise: 'Rotate Counterclockwise',
+        extractCurrentPage: 'Extract Current Page...',
+        rotateCurrentPageClockwise: 'Rotate Current Page Clockwise',
+        rotateCurrentPageCounterclockwise: 'Rotate Current Page Counterclockwise',
         rotateViewClockwise: 'Rotate View Clockwise',
         rotateViewCounterclockwise: 'Rotate View Counterclockwise',
         navigateBack: 'Back',
@@ -2133,6 +2138,7 @@ export default {
         unavailableRemoved: 'Unavailable files were removed from Recent Files',
         searchRecentFiles: 'Search recent files',
         noRecentFiles: 'No recent files yet',
+        noRecentFilesHint: 'Open a file, or drop one here.',
         noSearchResults: 'No matching recent files',
         preparingBatch: 'Preparing document...',
         preparingBatchEta: 'Estimated time left: {eta}',
@@ -2161,13 +2167,21 @@ export default {
         outlineMenu: 'Bookmark actions',
         annotationMenu: 'Annotation actions',
         deleteAnnotation: 'Delete annotation',
+        deleteAnnotations: plural({
+            one: 'Delete {count} annotation',
+            other: 'Delete {count} annotations',
+        }),
+        annotationsSelected: plural({
+            one: '{count} annotation',
+            other: '{count} annotations',
+        }),
         deleteImage: 'Delete image',
-        deleteStickyNote: 'Delete sticky note',
+        deleteStickyNote: 'Delete note',
         deleteHighlight: 'Delete highlight',
         deleteUnderline: 'Delete underline',
         deleteStrikethrough: 'Delete strikethrough',
         deleteSquiggly: 'Delete squiggly underline',
-        openPopUpNote: 'Open Pop-up Note',
+        openPopUpNote: 'Open Note',
         copyTextToClipboard: 'Copy Text to Clipboard',
         copyWithPageNumber: 'Copy with page number',
         citedPage: '(p. {page})',
@@ -2451,7 +2465,7 @@ export default {
         general: 'General',
         author: 'Author Name',
         authorPlaceholder: 'Your name for annotations',
-        authorDescription: 'Shown as the author on sticky notes and comments.',
+        authorDescription: 'Shown as the author on notes and comments.',
         suppressUnencryptedSaveNotice: 'Do not warn before removing PDF password protection',
         suppressUnencryptedSaveNoticeDescription: 'The saved PDF will not require the original password.',
         warnBeforeUnprotectedSave: 'Warn before saving a PDF without its password',
@@ -2834,11 +2848,17 @@ export default {
                 'EVB Viewer cannot write in the folder that holds this PDF, so it was not saved. Choose Save As to save your changes in another folder.',
             fileReadOnly:
                 "This PDF is read-only or locked, so EVB Viewer could not save it. Clear the file's read-only or locked setting and save again, or choose Save As to save your changes as a new file.",
+            takesLong:
+                'Saving {fileName} takes long. Its drive may not answer. Until it does, this tab cannot save, not even under another name. To go on, quit and start the app again: your changes are stored on this computer and come back.',
+            driveSilent:
+                'The drive of this file does not answer, so nothing was written. Your edits are still open. Try again when it answers, or use Save As on another disk.',
             fileBusy:
                 'The file is in use by another program, so it could not be written. Close that program and try again, or choose Save As to save your changes elsewhere.',
             diskFull: 'The disk is full. Free up space or use Save As on another disk.',
             appDiskFull:
                 'The disk with the app’s own data is full, so the app cannot save or protect your edits. Keep the document open, free up space on the disk with this folder, then try again: {path}',
+            otherUnknown:
+                'Not saved: the app cannot check whether another Save can still change this file. Your edits are still open. Try again, or save a copy under a new name in a folder you choose. The document may still count as unsaved after that. If this stays, check your access rights to this folder: {path}',
             temporaryDiskFull:
                 'The disk with the app’s temporary files is full, so this Save could not be finished. Your file is unchanged and your edits are still open. Free up space on the disk with this folder, then save again: {path}',
             writeFailed: 'The file could not be written. Check write permissions and free disk space, or use Save As elsewhere.',
@@ -3058,6 +3078,13 @@ export default {
                 '{fileName} changed while the app was closed. Your unsaved changes are shown on the new version. Check that they are in the right place, then use Save As.',
             earlierVersionShownDescription:
                 '{fileName} changed while the app was closed. You see the earlier version with your unsaved changes, not the new file. To keep your changes, use Save As.',
+            driveSilentDescription: '{fileName} is on a drive that does not answer. Your unsaved changes to it are kept.',
+            driveSilentFileDescription: '{fileName} is on a drive that does not answer.',
+            fileArrivesDescription:
+                '{fileName} is still on its way to this computer. It opens here when it has arrived. Your unsaved changes to it are kept.',
+            fileArrivesFileDescription: '{fileName} is still on its way to this computer. It opens here when it has arrived.',
+            driveSilentCopyShownDescription:
+                'The drive of {fileName} does not answer. You see the copy on this computer with your unsaved changes. To save them now, use Save As.',
             changesDoNotFitDescription:
                 '{fileName} changed while the app was closed, and your unsaved changes could not be matched to its pages, so they are not shown. They are kept in {path}. To get them back, put the earlier version of the file in its place and restart the app.',
         },
@@ -3086,7 +3113,7 @@ export default {
             startupFailed:
                 'The app could not start. Start it again. If that does not help, restart the computer. Your documents and your unsaved work stay on this computer.',
             startupInUse:
-                'The app is already open but does not answer. Close it, then start it again. If you cannot see it, restart the computer.',
+                'The app is already open but does not answer. Close it, then start it again. If you cannot see it, it may still wait for the drive of a file that it was saving. Connect that drive again or restart the computer.',
             startupDiskFull:
                 'There is not enough free space on the disk to start the app. Free some space, then start it again. Your unsaved work is kept.',
             startupNoAccess:
@@ -3167,6 +3194,7 @@ export default {
         scopeRange: 'Page range',
         rangePlaceholder: 'e.g. 3-12',
         scopeSelected: 'Selected pages ({count})',
+        scopeSelectedPage: 'Selected page ({page})',
         apply: 'Apply Crop',
         removeCrop: 'Remove Crop',
     },

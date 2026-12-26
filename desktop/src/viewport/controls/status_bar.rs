@@ -16,8 +16,7 @@ use crate::{
     ui::{TooltipExt as _, tokens},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, MouseButton, Role, SharedString, Window, div, prelude::*,
-    px,
+    AnyElement, ClickEvent, Context, MouseButton, Role, SharedString, Window, div, prelude::*, px,
 };
 use std::time::Duration;
 
@@ -65,7 +64,7 @@ pub(crate) fn format_bytes(bytes: u64, strings: &Strings) -> String {
     strings.format_bytes(bytes)
 }
 
-fn revision_file_bytes(revision: &str) -> Option<u64> {
+pub(in crate::viewport) fn revision_file_bytes(revision: &str) -> Option<u64> {
     revision.split('-').next()?.parse::<u64>().ok()
 }
 
@@ -88,9 +87,10 @@ pub(crate) fn status_folder_label(can_show_in_folder: bool, strings: &Strings) -
     }
 }
 
-fn status_save_action(failure: Option<SaveKind>) -> Action {
+pub(in crate::viewport) fn status_save_action(failure: Option<SaveKind>) -> Action {
     match failure {
-        Some(SaveKind::SaveAs) => Action::Reader(Command::SaveAs),
+        // A copy that failed needs a new name too, and never the document's own.
+        Some(SaveKind::SaveAs | SaveKind::NewCopy) => Action::Reader(Command::SaveAs),
         Some(SaveKind::Repair) => Action::RepairAndSave,
         Some(SaveKind::Save) | None => Action::Reader(Command::Save),
     }
@@ -118,7 +118,11 @@ pub(crate) fn status_save_copy(
         ),
         SaveDotState::Failed => {
             // Lead with the action so a narrow status bar never hides the destination choice.
-            let action = strings.text(status_save_action(failure).descriptor().1);
+            let action = strings.text(match failure {
+                // This one asks for a folder.
+                Some(SaveKind::NewCopy) => "localPdf.saveCopy",
+                _ => status_save_action(failure).descriptor().1,
+            });
             let text = format!("{action} · {}", strings.text("status.saveFailed"));
             return ("ph:warning-circle", text.clone(), text.clone(), text);
         }
@@ -189,14 +193,9 @@ impl Viewer {
         )
     }
 
-    pub(super) fn document_file_bytes(&self, cx: &App) -> Option<u64> {
-        if let Some(doc) = &self.document
-            && let Some(bytes) = revision_file_bytes(&doc.revision)
-        {
-            return Some(bytes);
-        }
-        let path = self.file(cx)?;
-        std::fs::metadata(path).ok().map(|meta| meta.len())
+    pub(super) fn document_file_bytes(&self) -> Option<u64> {
+        // While it draws, the window asks no drive.
+        revision_file_bytes(&self.document.as_ref()?.revision)
     }
 
     /// Renders Stable's 1.9 rem status bar at the bottom of the reader pane.
@@ -298,7 +297,7 @@ impl Viewer {
 
         let mut has_metric = false;
         if has_document && !visual_pending && !compact {
-            let size_text = match self.document_file_bytes(cx) {
+            let size_text = match self.document_file_bytes() {
                 Some(bytes) => strings
                     .text("status.fileSizeValue")
                     .replace("{size}", &format_bytes(bytes, &strings)),
@@ -625,6 +624,7 @@ mod tests {
             for (kind, key) in [
                 (SaveKind::Save, "toolbar.save"),
                 (SaveKind::SaveAs, "toolbar.saveAs"),
+                (SaveKind::NewCopy, "localPdf.saveCopy"),
                 (SaveKind::Repair, "menu.repairAndSave"),
             ] {
                 let (_, label, aria, tip) =

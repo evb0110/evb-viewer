@@ -417,6 +417,7 @@ pub mod double {
         pub applied: Mutex<Vec<Command>>,
         /// The text layer every page reads as.
         pub page_data: Mutex<Option<Value>>,
+        pub indexed_hits: Mutex<Option<Vec<crate::search::Hit>>>,
         /// Optional per-page text overrides for tests.
         pub page_texts: Mutex<std::collections::HashMap<u64, String>>,
         /// Pages whose text extraction declined (`{"kind":"unsupported"}`).
@@ -471,6 +472,7 @@ pub mod double {
                 after_page_read: Mutex::new(None),
                 applied: Mutex::new(Vec::new()),
                 page_data: Mutex::new(None),
+                indexed_hits: Mutex::new(None),
                 page_texts: Mutex::new(std::collections::HashMap::new()),
                 unavailable_pages: Mutex::new(std::collections::HashSet::new()),
                 incomplete_pages: Mutex::new(std::collections::HashSet::new()),
@@ -614,6 +616,14 @@ pub mod double {
         ) -> Result<SearchWindow, String> {
             if cancel.is_cancelled() {
                 return Err("MCP request cancelled.".into());
+            }
+            if let Some(hits) = self.indexed_hits.lock().unwrap().as_ref() {
+                return Ok(SearchWindow {
+                    results: hits.iter().skip(range.start).cloned().collect(),
+                    total_available: hits.len(),
+                    truncated: false,
+                    coverage: None,
+                });
             }
             let total_pages = tab.total_pages.unwrap_or(0) as u32;
             let scope: Vec<u32> = match pages {
