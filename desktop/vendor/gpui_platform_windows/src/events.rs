@@ -576,7 +576,7 @@ impl WindowsWindowInner {
 
     fn handle_destroy_msg(&self) -> Option<isize> {
         self.destroyed.set(true);
-        self.untrack_attention();
+        self.untrack_attention(true);
         // Windows also destroys owned windows when their owner is destroyed.
         self.unregister();
         let callback = { self.state.callbacks.close.take() };
@@ -1180,7 +1180,7 @@ impl WindowsWindowInner {
         // (especially the Alt key) because Windows doesn't always send key-up events to
         // windows that have lost focus.
         if activated {
-            this.untrack_attention();
+            this.on_window_activated();
             this.state.last_reported_modifiers.set(None);
             this.state.last_reported_capslock.set(None);
 
