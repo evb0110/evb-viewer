@@ -13,13 +13,18 @@ use crate::{
     workspace::window::WorkspaceHandle,
 };
 use futures::{StreamExt as _, channel::mpsc};
-use gpui::{App, Entity, WindowId};
+use gpui::{App, Entity, RenderImage, Window, WindowId};
 use std::{
     collections::{HashMap, HashSet},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 const MIB: u64 = 1 << 20;
+
+/// Maximum GPU textures retired synchronously per window-loop turn so large
+/// cache releases do not stall user clicks or repaints.
+pub(crate) const GPU_DROP_BATCH_SIZE: usize = 16;
 
 /// How long a window must remain hidden/minimized before releasing its
 /// non-visible tiles and backing engine caches.
@@ -40,10 +45,17 @@ const LOW_MEMORY_RECOVERY_HYSTERESIS: u64 = 128 * MIB;
 #[derive(Default)]
 pub(crate) struct MemoryReleaser {
     pending_hidden: HashMap<WindowId, gpui::Task<()>>,
+    /// One deferred low-memory re-check surviving the active cooldown so a
+    /// lasting pressure episode is not missed while the OS waits for recovery.
+    pending_deferred: Option<gpui::Task<()>>,
+    /// Per-window overflow GPU images awaiting bounded-batch `window.drop_image`.
+    pending_gpu_drops: HashMap<WindowId, (Vec<Arc<RenderImage>>, Option<gpui::Task<()>>)>,
     last_low_memory: Option<Instant>,
     consecutive_low_memory: u32,
     quit_registered: bool,
     _pressure: Option<(pressure::Watcher, gpui::Task<()>)>,
+    #[cfg(test)]
+    pressure_probe: Option<std::rc::Rc<std::cell::Cell<bool>>>,
 }
 
 /// Schedules a one-shot release for `window` once it stays hidden for
@@ -106,19 +118,22 @@ fn set_window_viewers_visible(window: WindowId, visible: bool, cx: &mut App) {
     }
 }
 
-/// Cancels any pending hidden-window release when `window` closes.
+/// Cancels any pending hidden-window release and GPU drop batch when `window` closes.
 pub(crate) fn window_closed(window: WindowId, cx: &mut App) {
     if cx.has_global::<Session>() {
-        cx.global_mut::<Session>()
-            .memory
-            .pending_hidden
-            .remove(&window);
+        let mem = &mut cx.global_mut::<Session>().memory;
+        mem.pending_hidden.remove(&window);
+        mem.pending_gpu_drops.remove(&window);
     }
 }
 
 /// Releases all off-screen tiles, preview caches, and engine caches across
 /// every tab in every window on an OS low-memory signal, keeping only visible
 /// pages and leaving unsaved work and running jobs untouched.
+///
+/// If a signal arrives during the active backoff cooldown, retains ONE
+/// deferred re-check that runs when the cooldown expires and acts only if
+/// real pressure persists AND newly releasable caches exist.
 pub(crate) fn notify_low_memory(cx: &mut App) -> u64 {
     if !cx.has_global::<Session>() {
         return 0;
@@ -128,11 +143,21 @@ pub(crate) fn notify_low_memory(cx: &mut App) -> u64 {
         let mem = &cx.global::<Session>().memory;
         (mem.last_low_memory, mem.consecutive_low_memory)
     };
-    if !should_trigger_low_memory_with_backoff(last, consecutive, now) {
+    if let Some(wait) = remaining_low_memory_cooldown(last, consecutive, now) {
+        if cx.global::<Session>().memory.pending_deferred.is_none() {
+            let task = cx.spawn(async move |cx| {
+                cx.background_executor().timer(wait).await;
+                cx.update(|cx| {
+                    let _ = run_deferred_low_memory(cx);
+                });
+            });
+            cx.global_mut::<Session>().memory.pending_deferred = Some(task);
+        }
         return 0;
     }
     {
         let mem = &mut cx.global_mut::<Session>().memory;
+        mem.pending_deferred = None;
         if last.is_some_and(|prev| now.saturating_duration_since(prev) >= LOW_MEMORY_RECOVERY_RESET)
         {
             mem.consecutive_low_memory = 0;
@@ -141,6 +166,59 @@ pub(crate) fn notify_low_memory(cx: &mut App) -> u64 {
         mem.consecutive_low_memory = mem.consecutive_low_memory.saturating_add(1);
     }
     release_all_windows(cx)
+}
+
+fn is_pressure_still_active(cx: &mut App) -> bool {
+    #[cfg(test)]
+    if let Some(probe) = cx.global::<Session>().memory.pressure_probe.clone() {
+        return probe.get();
+    }
+    let available = crate::ledger::host_available_memory();
+    let total = crate::ledger::host_memory();
+    let _ = viewport::refresh_memory_budget(cx);
+    if is_memory_low(available, total) {
+        true
+    } else {
+        if has_memory_recovered(available, total) {
+            cx.global_mut::<Session>().memory.consecutive_low_memory = 0;
+        }
+        false
+    }
+}
+
+fn has_releasable_caches(cx: &App) -> bool {
+    if crate::application::ahead::has_entries(cx) {
+        return true;
+    }
+    for handle in workspaces(cx) {
+        let Ok(ws) = handle.read(cx) else { continue };
+        for (_, _, shown, viewer) in ws.agent_tabs().1 {
+            let scope = if shown {
+                ReleaseScope::KeepVisiblePage
+            } else {
+                ReleaseScope::DropAll
+            };
+            let v = viewer.read(cx);
+            if v.has_releasable_caches(scope) || v.needs_engine_release() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn run_deferred_low_memory(cx: &mut App) -> u64 {
+    if !cx.has_global::<Session>() {
+        return 0;
+    }
+    cx.global_mut::<Session>().memory.pending_deferred = None;
+    if !is_pressure_still_active(cx) {
+        return 0;
+    }
+    if !has_releasable_caches(cx) {
+        return 0;
+    }
+    notify_low_memory(cx)
 }
 
 /// Explicit manual "Free memory" request from Task Manager.
@@ -177,7 +255,7 @@ pub(crate) fn release_memory_manual(cx: &mut App) -> u64 {
             }));
         }
     }
-    tiles::trim_allocator();
+    tiles::trim_allocator_async();
     freed
 }
 
@@ -187,6 +265,7 @@ pub(crate) fn maybe_release_on_low_available(cx: &mut App) -> u64 {
     if !cx.has_global::<Session>() {
         return 0;
     }
+    let _ = viewport::refresh_memory_budget(cx);
     let available = crate::ledger::host_available_memory();
     let total = crate::ledger::host_memory();
     if is_memory_low(available, total) {
@@ -228,13 +307,15 @@ pub(crate) fn start_memory_pressure_watcher(cx: &mut App) {
 }
 
 /// Stops the OS low-memory pressure watcher and cancels any pending
-/// hidden-window release timers cleanly on quit.
+/// hidden-window, deferred-pressure, and GPU-drop tasks cleanly on quit.
 pub(crate) fn stop_memory_pressure_watcher(cx: &mut App) {
     if !cx.has_global::<Session>() {
         return;
     }
     let mem = &mut cx.global_mut::<Session>().memory;
     mem.pending_hidden.clear();
+    mem.pending_deferred = None;
+    mem.pending_gpu_drops.clear();
     mem._pressure = None;
 }
 
@@ -276,19 +357,144 @@ pub(crate) fn should_trigger_low_memory(last: Option<Instant>, now: Instant) -> 
     should_trigger_low_memory_with_backoff(last, 1, now)
 }
 
+pub(crate) fn remaining_low_memory_cooldown(
+    last: Option<Instant>,
+    consecutive: u32,
+    now: Instant,
+) -> Option<Duration> {
+    let previous = last?;
+    let elapsed = now.saturating_duration_since(previous);
+    if elapsed >= LOW_MEMORY_RECOVERY_RESET {
+        return None;
+    }
+    let cooldown = low_memory_cooldown(consecutive);
+    cooldown.checked_sub(elapsed).filter(|wait| !wait.is_zero())
+}
+
 pub(crate) fn should_trigger_low_memory_with_backoff(
     last: Option<Instant>,
     consecutive: u32,
     now: Instant,
 ) -> bool {
-    let Some(previous) = last else {
-        return true;
-    };
-    let elapsed = now.saturating_duration_since(previous);
-    if elapsed >= LOW_MEMORY_RECOVERY_RESET {
-        return true;
+    remaining_low_memory_cooldown(last, consecutive, now).is_none()
+}
+
+async fn yield_to_window_loop() {
+    let mut yielded = false;
+    std::future::poll_fn(|cx| {
+        if yielded {
+            std::task::Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+}
+
+/// Retires up to `GPU_DROP_BATCH_SIZE` GPU images immediately on `window` and
+/// drains any remainder in bounded batches on subsequent window-loop turns.
+fn retire_window_images(
+    handle: WorkspaceHandle,
+    images: Vec<Arc<RenderImage>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if images.is_empty() {
+        return;
     }
-    elapsed >= low_memory_cooldown(consecutive)
+    let mut seen = HashSet::with_capacity(images.len());
+    let mut unique: Vec<Arc<RenderImage>> = images
+        .into_iter()
+        .filter(|img| seen.insert(Arc::as_ptr(img) as usize))
+        .collect();
+    let immediate = unique.len().min(GPU_DROP_BATCH_SIZE);
+    for image in unique.drain(..immediate) {
+        let _ = window.drop_image(image);
+    }
+    if unique.is_empty() || !cx.has_global::<Session>() {
+        return;
+    }
+    let window_id = handle.window_id();
+    let needs_spawn = {
+        let entry = cx
+            .global_mut::<Session>()
+            .memory
+            .pending_gpu_drops
+            .entry(window_id)
+            .or_insert_with(|| (Vec::new(), None));
+        entry.0.extend(unique);
+        entry.1.is_none()
+    };
+    if !needs_spawn {
+        return;
+    }
+    let task = cx.spawn(async move |cx| {
+        loop {
+            yield_to_window_loop().await;
+            let keep_going = cx.update(|cx| {
+                if !cx.has_global::<Session>() {
+                    return false;
+                }
+                let batch = {
+                    let Some((queue, _)) = cx
+                        .global_mut::<Session>()
+                        .memory
+                        .pending_gpu_drops
+                        .get_mut(&window_id)
+                    else {
+                        return false;
+                    };
+                    let take = queue.len().min(GPU_DROP_BATCH_SIZE);
+                    queue.drain(..take).collect::<Vec<_>>()
+                };
+                if batch.is_empty() {
+                    cx.global_mut::<Session>()
+                        .memory
+                        .pending_gpu_drops
+                        .remove(&window_id);
+                    return false;
+                }
+                let dropped = handle.update(cx, |_, window, _| {
+                    for image in batch {
+                        let _ = window.drop_image(image);
+                    }
+                });
+                if dropped.is_err() {
+                    cx.global_mut::<Session>()
+                        .memory
+                        .pending_gpu_drops
+                        .remove(&window_id);
+                    return false;
+                }
+                let remaining = cx
+                    .global::<Session>()
+                    .memory
+                    .pending_gpu_drops
+                    .get(&window_id)
+                    .is_some_and(|(queue, _)| !queue.is_empty());
+                if !remaining {
+                    cx.global_mut::<Session>()
+                        .memory
+                        .pending_gpu_drops
+                        .remove(&window_id);
+                }
+                remaining
+            });
+            if !keep_going {
+                break;
+            }
+        }
+    });
+    if let Some((_, slot)) = cx
+        .global_mut::<Session>()
+        .memory
+        .pending_gpu_drops
+        .get_mut(&window_id)
+    {
+        *slot = Some(task);
+    }
 }
 
 fn release_hidden_window(window_id: WindowId, cx: &mut App) -> u64 {
@@ -346,6 +552,7 @@ fn release_hidden_window(window_id: WindowId, cx: &mut App) -> u64 {
                 protected_readers.insert(key);
             }
         }
+        let mut gpu_to_drop = Vec::new();
         for (shown, viewer) in tabs {
             let scope = if shown {
                 ReleaseScope::KeepVisibleAndAhead
@@ -353,7 +560,8 @@ fn release_hidden_window(window_id: WindowId, cx: &mut App) -> u64 {
                 ReleaseScope::DropAll
             };
             freed = freed.saturating_add(viewer.update(cx, |v, _| {
-                let bytes = v.release_for_memory(scope, true, Some(window));
+                let (bytes, retired) = v.release_for_memory(scope, true, true);
+                gpu_to_drop.extend(retired);
                 if !shown
                     && let Some(key) = v.reader_key()
                     && !protected_readers.contains(&key)
@@ -365,9 +573,10 @@ fn release_hidden_window(window_id: WindowId, cx: &mut App) -> u64 {
                 bytes
             }));
         }
+        retire_window_images(target, gpu_to_drop, window, cx);
     });
     if freed > 0 || released_any_reader {
-        tiles::trim_allocator();
+        tiles::trim_allocator_async();
     }
     freed
 }
@@ -375,6 +584,7 @@ fn release_hidden_window(window_id: WindowId, cx: &mut App) -> u64 {
 fn release_all_windows(cx: &mut App) -> u64 {
     crate::application::ahead::clear(cx);
     let _ = viewport::refresh_memory_budget(cx);
+    let _ = viewport::note_low_memory_pressure(cx);
     let mut freed = 0u64;
     let mut released_any_reader = false;
     let mut released_readers = HashSet::new();
@@ -387,6 +597,7 @@ fn release_all_windows(cx: &mut App) -> u64 {
                 .into_iter()
                 .map(|(_, _, shown, viewer)| (shown, viewer.clone()))
                 .collect();
+            let mut gpu_to_drop = Vec::new();
             for (shown, viewer) in tabs {
                 let scope = if shown {
                     ReleaseScope::KeepVisiblePage
@@ -394,7 +605,8 @@ fn release_all_windows(cx: &mut App) -> u64 {
                     ReleaseScope::DropAll
                 };
                 freed = freed.saturating_add(viewer.update(cx, |v, _| {
-                    let bytes = v.release_for_memory(scope, hidden_window, Some(window));
+                    let (bytes, retired) = v.release_for_memory(scope, hidden_window, true);
+                    gpu_to_drop.extend(retired);
                     if let Some(key) = v.reader_key()
                         && released_readers.insert(key)
                         && v.request_engine_release_if_needed()
@@ -404,10 +616,11 @@ fn release_all_windows(cx: &mut App) -> u64 {
                     bytes
                 }));
             }
+            retire_window_images(handle, gpu_to_drop, window, cx);
         });
     }
     if freed > 0 || released_any_reader {
-        tiles::trim_allocator();
+        tiles::trim_allocator_async();
     }
     freed
 }
@@ -1086,6 +1299,177 @@ mod tests {
             cx.read(|cx| viewer.read(cx).reader_release_count_for_test()),
             0,
             "quit cleanup must cancel pending hidden-window release timers"
+        );
+    }
+
+    #[gpui::test]
+    fn deferred_low_memory_request_survives_cooldown_and_rechecks_pressure_and_caches(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let page = letter_page();
+        let path = dir.path().join("deferred.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n%deferred\n").unwrap();
+
+        let pressure = std::rc::Rc::new(std::cell::Cell::new(true));
+        cx.update(|cx| {
+            let options = test_session(cx);
+            cx.global_mut::<Session>().memory.pressure_probe = Some(pressure.clone());
+            let opened = cx
+                .global::<Session>()
+                .readers
+                .inert_pdf_pages(path.clone(), vec![page; 10]);
+            window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+        });
+        cx.run_until_parked();
+        let handle = cx.read(|cx| workspaces(cx)[0]);
+        draw_window(handle.window(), cx);
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(crate::workspace::navigation::SETTLE + Duration::from_millis(100));
+        cx.run_until_parked();
+
+        let viewer = cx.read(|cx| handle.read(cx).unwrap().active_viewer().cloned().unwrap());
+        cx.update(|cx| {
+            viewer.update(cx, |v, cx| {
+                v.seed_memory_test_tiles_for_test(&[3, 4], 64 * 1024, cx);
+            });
+        });
+
+        // First pressure signal fires immediately and starts the 5s cooldown.
+        assert!(cx.update(notify_low_memory) > 0);
+        assert_eq!(
+            cx.read(|cx| viewer.read(cx).reader_release_count_for_test()),
+            1
+        );
+
+        // Second pressure signal during cooldown schedules ONE deferred re-check.
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert_eq!(cx.update(notify_low_memory), 0);
+        assert!(cx.read(|cx| cx.global::<Session>().memory.pending_deferred.is_some()));
+
+        // Case A: pressure recovers before cooldown expires -> deferred check skips
+        // release even when new off-screen caches exist.
+        cx.update(|cx| {
+            viewer.update(cx, |v, cx| {
+                v.seed_memory_test_tiles_for_test(&[5, 6], 64 * 1024, cx);
+            });
+        });
+        let used_with_new_tiles = cx.read(|cx| viewer.read(cx).ledger_used_for_test());
+        pressure.set(false);
+        cx.executor().advance_clock(LOW_MEMORY_COOLDOWN);
+        cx.run_until_parked();
+        assert!(cx.read(|cx| cx.global::<Session>().memory.pending_deferred.is_none()));
+        assert_eq!(
+            cx.read(|cx| viewer.read(cx).ledger_used_for_test()),
+            used_with_new_tiles,
+            "recovered pressure must skip deferred release"
+        );
+
+        // Trigger a fresh immediate release (cooldown elapsed) to clear [5, 6].
+        pressure.set(true);
+        assert!(cx.update(notify_low_memory) > 0);
+        let used_clean = cx.read(|cx| viewer.read(cx).ledger_used_for_test());
+
+        // Case B: pressure persists during next cooldown (15s), NO new caches exist
+        // -> deferred check runs after 15s and skips because nothing is releasable.
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert_eq!(cx.update(notify_low_memory), 0);
+        assert!(cx.read(|cx| cx.global::<Session>().memory.pending_deferred.is_some()));
+        let consecutive_before = cx.read(|cx| cx.global::<Session>().memory.consecutive_low_memory);
+        cx.executor().advance_clock(Duration::from_secs(15));
+        cx.run_until_parked();
+        assert!(cx.read(|cx| cx.global::<Session>().memory.pending_deferred.is_none()));
+        assert_eq!(
+            cx.read(|cx| cx.global::<Session>().memory.consecutive_low_memory),
+            consecutive_before,
+            "deferred check with no newly releasable caches must not run a redundant release"
+        );
+        assert_eq!(
+            cx.read(|cx| viewer.read(cx).ledger_used_for_test()),
+            used_clean
+        );
+
+        // Case C: pressure persists during cooldown AND new off-screen tiles accumulate
+        // -> deferred check runs after cooldown and frees them while keeping visible page intact.
+        cx.update(|cx| {
+            viewer.update(cx, |v, cx| {
+                v.seed_memory_test_tiles_for_test(&[7, 8], 64 * 1024, cx);
+            });
+        });
+        assert!(cx.update(notify_low_memory) > 0);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert_eq!(cx.update(notify_low_memory), 0);
+        cx.update(|cx| {
+            viewer.update(cx, |v, cx| {
+                v.seed_memory_test_tiles_for_test(&[9, 10], 64 * 1024, cx);
+            });
+        });
+        let used_before_deferred = cx.read(|cx| viewer.read(cx).ledger_used_for_test());
+        assert!(used_before_deferred > used_clean);
+        cx.executor().advance_clock(Duration::from_secs(45));
+        cx.run_until_parked();
+        assert!(cx.read(|cx| cx.global::<Session>().memory.pending_deferred.is_none()));
+        assert!(
+            cx.read(|cx| viewer.read(cx).ledger_used_for_test()) < used_before_deferred,
+            "deferred check under lasting pressure must release newly accumulated caches"
+        );
+        assert!(
+            cx.read(|cx| viewer.read(cx).current_page_reveal_complete_for_test()),
+            "visible page must stay sharp and complete after deferred release"
+        );
+    }
+
+    #[gpui::test]
+    fn retired_gpu_images_drain_in_bounded_batches_on_window_thread(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let page = letter_page();
+        let path = dir.path().join("batches.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n%batches\n").unwrap();
+
+        cx.update(|cx| {
+            let options = test_session(cx);
+            let opened = cx
+                .global::<Session>()
+                .readers
+                .inert_pdf_pages(path.clone(), vec![page; 35]);
+            window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+        });
+        cx.run_until_parked();
+        let handle = cx.read(|cx| workspaces(cx)[0]);
+        draw_window(handle.window(), cx);
+        cx.run_until_parked();
+
+        let viewer = cx.read(|cx| handle.read(cx).unwrap().active_viewer().cloned().unwrap());
+        // Seed > GPU_DROP_BATCH_SIZE off-screen tiles (25 pages = 25 retired RenderImages).
+        let offscreen_pages: Vec<u32> = (3..=27).collect();
+        cx.update(|cx| {
+            viewer.update(cx, |v, cx| {
+                v.seed_memory_test_tiles_for_test(&offscreen_pages, 32 * 1024, cx);
+            });
+        });
+
+        let freed = cx.update(notify_low_memory);
+        assert!(freed > 0);
+        // Immediate synchronous drop is bounded to GPU_DROP_BATCH_SIZE (16); the
+        // overflow stays queued for bounded window-loop batches.
+        let queued_immediately = cx.read(|cx| {
+            cx.global::<Session>()
+                .memory
+                .pending_gpu_drops
+                .get(&handle.window_id())
+                .map_or(0, |(q, _)| q.len())
+        });
+        assert!(
+            queued_immediately >= offscreen_pages.len() - GPU_DROP_BATCH_SIZE,
+            "expected overflow GPU images queued for bounded batching, got {queued_immediately}"
+        );
+
+        // Window loop drains the remaining batches to zero cleanly.
+        cx.run_until_parked();
+        assert!(
+            cx.read(|cx| cx.global::<Session>().memory.pending_gpu_drops.is_empty()),
+            "bounded GPU drop queue must drain completely on the window loop"
         );
     }
 }

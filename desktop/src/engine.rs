@@ -477,25 +477,31 @@ pub enum RunEvent<R = Value> {
 
 /// Ceiling on the CPU threads one `evb-engine` process runs at once, matching
 /// `evb_native_support::MAX_WORKER_THREADS` and `evb_native_support::batch`.
-#[cfg(any(windows, test))]
 const ENGINE_MAX_WORKERS: u64 = 16;
-#[cfg(any(windows, test))]
 const ENGINE_MEMORY_RESERVE_MB: u64 = 256;
-#[cfg(any(windows, test))]
 const ENGINE_MEMORY_PER_WORKER_MB: u64 = 384;
 
 /// Per-job resource budget passed on `evb-engine run` requests (PR-P08).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JobBudget {
     pub cores: usize,
+    /// Live byte grant in MiB (controls input-size, pixel, batch, and cache limits).
     pub memory_mb: u64,
+    /// Sustained worker-count ceiling (separate from the live `memory_mb` byte
+    /// grant so a transient free-RAM dip does not lock workers to 1 forever
+    /// while never enlarging input-size or cache byte limits).
+    pub max_workers: Option<usize>,
 }
 
 impl JobBudget {
     /// Worker threads `evb-engine` derives from this budget. Single desktop
     /// owner of the engine's worker count formula.
-    #[cfg(any(windows, test))]
     pub(crate) fn workers(self) -> usize {
+        if let Some(ceiling) = self.max_workers {
+            return ceiling
+                .clamp(1, ENGINE_MAX_WORKERS as usize)
+                .min(self.cores.max(1));
+        }
         (self.memory_mb.saturating_sub(ENGINE_MEMORY_RESERVE_MB) / ENGINE_MEMORY_PER_WORKER_MB)
             .min(self.cores as u64)
             .clamp(1, ENGINE_MAX_WORKERS) as usize
@@ -525,6 +531,7 @@ pub fn job_budget_for(
         memory_mb: total.map_or(nominal, |cap| {
             nominal.min(share(available.unwrap_or(cap)).max(1))
         }),
+        max_workers: None,
     }
 }
 
@@ -577,6 +584,29 @@ pub(crate) fn sustained_job_memory(available: Option<u64>, total: Option<u64>) -
     }
 }
 
+/// Computes a background `evb-engine run` budget that separates the live
+/// `memoryMb` byte grant (input size, pixel, and cache limits follow actually
+/// free RAM) from the sustained `maxWorkers` ceiling (so worker concurrency can
+/// recover if free RAM rises later in the job without enlarging byte limits).
+pub(crate) fn background_budget_for(
+    host: crate::ledger::resources::Resources,
+    available: Option<u64>,
+    active_jobs: usize,
+    has_memory_override: bool,
+) -> JobBudget {
+    let (cpus, free) = host.worker(available);
+    let mut live = job_budget_for(cpus, free, host.total, active_jobs);
+    let sustained = if has_memory_override {
+        available
+    } else {
+        sustained_job_memory(available, host.total)
+    };
+    let (sustained_cpus, sustained_free) = host.worker(sustained);
+    let sustained_budget = job_budget_for(sustained_cpus, sustained_free, host.total, active_jobs);
+    live.max_workers = Some(sustained_budget.workers().min(live.cores.max(1)));
+    live
+}
+
 /// Memory for a persistent viewing session, not a background conversion.
 pub fn job_budget(active_jobs: usize) -> JobBudget {
     budget(active_jobs, false)
@@ -588,35 +618,34 @@ pub(crate) fn run_budget(active_jobs: usize) -> JobBudget {
 
 fn budget(active_jobs: usize, background: bool) -> JobBudget {
     let host = crate::ledger::resources::Resources::current();
-    let available =
-        crate::ledger::host_available_memory().or_else(crate::ledger::resources::memory_override);
-    let (cpus, free) = if background {
-        let ceiling = if crate::ledger::resources::memory_override().is_some() {
-            available
-        } else {
-            sustained_job_memory(available, host.total)
-        };
-        host.worker(ceiling)
+    let override_mem = crate::ledger::resources::memory_override();
+    let available = crate::ledger::host_available_memory().or(override_mem);
+    if background {
+        background_budget_for(host, available, active_jobs, override_mem.is_some())
     } else {
-        (host.cpus, available)
-    };
-    job_budget_for(cpus, free, host.total, active_jobs)
+        job_budget_for(host.cpus, available, host.total, active_jobs)
+    }
 }
 
-/// Builds the JSON payload sent to `evb-engine run` (always carrying `cores` and `memoryMb`).
+/// Builds the JSON payload sent to `evb-engine run` (always carrying `cores` and `memoryMb`,
+/// plus `maxWorkers` when a separate sustained worker ceiling is set).
 pub(crate) fn build_run_request(
     inputs: &[&Path],
     scratch: &Path,
     job: &Value,
     budget: JobBudget,
 ) -> Result<Value, Error> {
-    Ok(json!({
+    let mut payload = json!({
         "inputs": serde_json::to_value(inputs).map_err(|error| Error::new("request", error))?,
         "scratch": serde_json::to_value(scratch).map_err(|error| Error::new("request", error))?,
         "job": job,
         "cores": budget.cores,
         "memoryMb": budget.memory_mb,
-    }))
+    });
+    if let Some(max_workers) = budget.max_workers {
+        payload["maxWorkers"] = json!(max_workers);
+    }
+    Ok(payload)
 }
 
 /// One `evb-engine run` process for one durable job. A thread forwards its
@@ -2103,7 +2132,12 @@ mod tests {
             (8, 128, 1),
         ] {
             assert_eq!(
-                JobBudget { cores, memory_mb }.workers(),
+                JobBudget {
+                    cores,
+                    memory_mb,
+                    max_workers: None,
+                }
+                .workers(),
                 expected,
                 "cores={cores} memory_mb={memory_mb}"
             );
@@ -2167,6 +2201,51 @@ mod tests {
         let weak_sustained = sustained_job_memory(Some(256 * MIB), Some(GIB));
         let weak_budget = job_budget_for(2, weak_sustained, Some(GIB), 1);
         assert_eq!(weak_budget.workers(), 1);
+    }
+
+    #[test]
+    fn background_budget_parts_sustained_worker_ceiling_from_live_byte_grant() {
+        use crate::ledger::resources::Resources;
+        use crate::shell::settings::PerformanceMode;
+        const MIB: u64 = 1 << 20;
+        const GIB: u64 = 1 << 30;
+
+        // 4 GiB Auto PC with only 200 MiB currently free:
+        // - memoryMb MUST stay at the live 200 MiB grant (never enlarged to 2 GiB)
+        //   so Combine input/pixel/batch caps and Scan Cleanup mask cache stay safe;
+        // - maxWorkers carries the sustained worker ceiling so concurrency can
+        //   recover once RAM frees up.
+        let host_4g = Resources::for_test(4, Some(4 * GIB), PerformanceMode::Auto);
+        let budget = background_budget_for(host_4g, Some(200 * MIB), 1, false);
+        let main_live = job_budget_for(4, Some(200 * MIB), Some(4 * GIB), 1);
+        assert_eq!(budget.memory_mb, 200);
+        assert_eq!(budget.memory_mb, main_live.memory_mb);
+        assert_eq!(budget.cores, 4);
+        assert_eq!(budget.max_workers, Some(4));
+        assert_eq!(budget.workers(), 4);
+
+        let payload = build_run_request(
+            &[Path::new("/tmp/scan.jpg")],
+            Path::new("/tmp/scratch"),
+            &json!({"kind": "images-to-pdf", "options": {}}),
+            budget,
+        )
+        .unwrap();
+        assert_eq!(payload["cores"], 4);
+        assert_eq!(payload["memoryMb"], 200);
+        assert_eq!(payload["maxWorkers"], 4);
+
+        // Explicit EVB_MEMORY_MIB override keeps worker ceiling bound to live memory.
+        let overridden = background_budget_for(host_4g, Some(200 * MIB), 1, true);
+        assert_eq!(overridden.memory_mb, 200);
+        assert_eq!(overridden.max_workers, Some(1));
+
+        // Low performance mode keeps 1 worker regardless of host RAM.
+        let low_host = Resources::for_test(8, Some(16 * GIB), PerformanceMode::Low);
+        let low_budget = background_budget_for(low_host, Some(200 * MIB), 1, false);
+        assert_eq!(low_budget.cores, 1);
+        assert_eq!(low_budget.memory_mb, 200);
+        assert_eq!(low_budget.max_workers, Some(1));
     }
 
     #[test]

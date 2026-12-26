@@ -151,8 +151,22 @@ pub(crate) fn pool_tier(cx: &gpui::App) -> Tier {
 /// Refreshes the process-wide raster pool from live available RAM. Returns
 /// `true` when the active policy or tier changed.
 pub(crate) fn refresh_memory_budget(cx: &mut gpui::App) -> bool {
+    let now = cx.background_executor().now();
     cx.try_global::<MemoryPool>()
-        .is_some_and(|pool| pool.0.refresh_available())
+        .is_some_and(|pool| pool.0.refresh_available_at(now))
+}
+
+/// Suppresses speculative read-ahead/warming on the process-wide pool after an
+/// OS low-memory pressure signal until free RAM sustains recovery.
+pub(crate) fn note_low_memory_pressure(cx: &mut gpui::App) -> bool {
+    cx.try_global::<MemoryPool>()
+        .is_some_and(|pool| pool.0.note_low_memory_pressure())
+}
+
+/// Whether speculative admission (read-ahead, hover pre-open) is currently permitted.
+pub(crate) fn speculative_admission_allowed(cx: &gpui::App) -> bool {
+    cx.try_global::<MemoryPool>()
+        .is_none_or(|pool| pool.0.speculative_allowed())
 }
 
 /// How much of a viewer's retained tile cache a memory-release pass may drop.
@@ -1275,6 +1289,14 @@ impl Viewer {
         }
     }
 
+    /// Whether this view's backing reader has engine work not yet covered by a
+    /// completed or still-wanted `Release`.
+    pub(crate) fn needs_engine_release(&self) -> bool {
+        self.document
+            .as_ref()
+            .is_some_and(|document| document.session.needs_release())
+    }
+
     /// Like [`Self::request_engine_release`], skipping IPC when the backing
     /// reader has done no engine work since its last release (prevents release
     /// storms under lasting OS memory pressure).
@@ -1282,6 +1304,52 @@ impl Viewer {
         self.document
             .as_ref()
             .is_some_and(|document| document.session.release_if_needed().unwrap_or(false))
+    }
+
+    /// Whether `release_for_memory(scope, ...)` has any rebuildable tiles,
+    /// stand-ins, preview caches, or scan caches left to release.
+    pub(crate) fn has_releasable_caches(&self, scope: ReleaseScope) -> bool {
+        let keeps_visible = matches!(
+            scope,
+            ReleaseScope::KeepVisiblePage | ReleaseScope::KeepVisibleAndAhead
+        );
+        let keep_transition_stand_ins = keeps_visible
+            && self
+                .document
+                .as_ref()
+                .is_some_and(|doc| !doc.tiles.viewport_ready());
+        if !keep_transition_stand_ins
+            && (self.last_complete_frame.is_some()
+                || self.page_turn_hold.is_some()
+                || !self.stretched.is_empty())
+        {
+            return true;
+        }
+        if !self.rail.stretched.is_empty()
+            || !self.scan.rail.stretched.is_empty()
+            || !self.quiet.shown.is_empty()
+            || !self.retired_stand_ins.is_empty()
+            || !self.closing.is_empty()
+            || self.scan.has_releasable_caches(keeps_visible)
+        {
+            return true;
+        }
+        let Some(document) = &self.document else {
+            return false;
+        };
+        if (!keep_transition_stand_ins && !document.rotated_stand_ins.is_empty())
+            || !document.dropped_stand_ins.is_empty()
+            || document.preview_cached_jpeg_bytes > 0
+            || !document.preview_cached_jpegs.is_empty()
+            || !document.preview_cached_pages.is_empty()
+        {
+            return true;
+        }
+        match scope {
+            ReleaseScope::DropAll => document.tiles.has_releasable_hidden(),
+            ReleaseScope::KeepVisiblePage => document.tiles.has_releasable_non_visible(false),
+            ReleaseScope::KeepVisibleAndAhead => document.tiles.has_releasable_non_visible(true),
+        }
     }
 
     /// Updates visibility state, background timers, and ledger participation
@@ -1312,12 +1380,16 @@ impl Viewer {
     /// Releases rebuildable raster tiles, stand-ins, held frames, and preview
     /// caches according to `scope`, without disturbing page, zoom, running jobs,
     /// or unsaved edits. Does not trigger a repaint.
+    ///
+    /// Returns `(approximate_bytes_freed, sole_owner_gpu_images_to_drop)` so
+    /// the caller can retire GPU resources in bounded batches on the window
+    /// thread instead of stalling a click or repaint.
     pub(crate) fn release_for_memory(
         &mut self,
         scope: ReleaseScope,
         hidden_window: bool,
-        mut window: Option<&mut Window>,
-    ) -> u64 {
+        immediate_gpu_drop: bool,
+    ) -> (u64, Vec<Arc<RenderImage>>) {
         let mut freed = 0u64;
         let mut retired = Vec::new();
         // When keeping the visible page while a zoom, rotation, or page turn
@@ -1346,7 +1418,7 @@ impl Viewer {
         retired.extend(self.quiet.shown.take_all());
         retired.append(&mut self.retired_stand_ins);
 
-        let immediate_drain = hidden_window || window.is_some();
+        let immediate_drain = hidden_window || immediate_gpu_drop;
         if immediate_drain {
             let before_closing = self.ledger.used();
             for mut tiles in self.closing.drain(..) {
@@ -1416,22 +1488,21 @@ impl Viewer {
         let keep_scan_detail = keeps_visible;
         freed = freed.saturating_add(self.scan.clear_caches_for_scope(keep_scan_detail));
 
-        let mut unique: Vec<Arc<RenderImage>> = Vec::with_capacity(retired.len());
+        let mut seen_ptrs = std::collections::HashSet::with_capacity(retired.len());
+        let mut gpu_to_drop = Vec::new();
         for image in retired {
-            if !unique.iter().any(|seen| Arc::ptr_eq(seen, &image)) {
-                unique.push(image);
+            if !seen_ptrs.insert(Arc::as_ptr(&image) as usize) {
+                continue;
             }
-        }
-        for image in unique {
             if Arc::strong_count(&image) == 1 {
-                if let Some(window) = window.as_deref_mut() {
-                    let _ = window.drop_image(image);
+                if immediate_gpu_drop {
+                    gpu_to_drop.push(image);
                 } else if self.pane_visible && !hidden_window {
                     self.retired_stand_ins.push(image);
                 }
             }
         }
-        freed
+        (freed, gpu_to_drop)
     }
 
     /// Empties rebuildable page tiles, thumbnails, stand-ins, and preview caches without

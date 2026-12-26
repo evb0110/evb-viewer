@@ -3,7 +3,7 @@ use crate::{
     Result, DEFAULT_MAX_IMAGE_PIXELS,
 };
 use evb_native_support::{
-    batch::{decoded_batch_budget, run_ordered_batch, BatchOutput, BatchStep},
+    batch::{decoded_batch_budget, run_ordered_stream, BatchOutput, BatchStep},
     job::{Host, Input, InputProgress},
     NativeError, NativeErrorEnvelope,
 };
@@ -149,11 +149,13 @@ pub fn write_images(
         })
     };
     let mut count = 0;
+    let cancel = host.cancel_flag();
     let mut writer = pdf::write_pdf_to_writer(output, None, width, |pdf| {
-        run_ordered_batch(
+        run_ordered_stream(
             names.iter().enumerate(),
-            host.workers(),
+            || host.workers(),
             budget_bytes,
+            cancel.as_deref(),
             |(offset, name)| {
                 let index = first + offset;
                 Ok(read(index, name.as_str())
@@ -207,6 +209,13 @@ pub fn write_images(
                     }
                 })();
                 Ok::<_, NativeError>((index, res.map_err(sendable)))
+            },
+            |(_, res)| match res {
+                #[cfg(not(target_family = "wasm"))]
+                Ok(pages) => pages.iter().map(|(page, _)| page.payload_bytes()).sum(),
+                #[cfg(target_family = "wasm")]
+                Ok(_) => 0,
+                Err(_) => 0,
             },
             |out| {
                 match out {
@@ -343,4 +352,197 @@ fn desktop_combine_admits_96mp_image_within_memory_budget() {
     let pages = write_images(&desktop_host, &mut out, &["big.jpg".into()], 0, 1, None).unwrap();
     assert_eq!(pages, 1);
     assert!(out.starts_with(b"%PDF-"));
+}
+
+#[cfg(all(test, not(any(target_family = "wasm", target_os = "android"))))]
+#[test]
+fn combine_enforces_live_memory_input_ceiling_before_reading_file() {
+    use std::io;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct OversizedHost {
+        reported_len: u64,
+        memory_mb: Option<usize>,
+        read_called: AtomicBool,
+    }
+
+    impl Host for OversizedHost {
+        fn input_len(&self, index: usize) -> io::Result<u64> {
+            (index == 0)
+                .then_some(self.reported_len)
+                .ok_or_else(|| io::ErrorKind::NotFound.into())
+        }
+        fn read_at(&self, _index: usize, _offset: u64, _buffer: &mut [u8]) -> io::Result<()> {
+            self.read_called.store(true, Ordering::SeqCst);
+            Err(io::Error::other("must not read oversized input"))
+        }
+        fn create(&self, _name: &str) -> io::Result<Box<dyn Write + '_>> {
+            Ok(Box::new(io::sink()))
+        }
+        fn scratch(&self, _name: &str) -> io::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn scratch_len(&self, _name: &str) -> io::Result<Option<u64>> {
+            Ok(None)
+        }
+        fn read_scratch_at(&self, _name: &str, _offset: u64, _buffer: &mut [u8]) -> io::Result<()> {
+            Err(io::ErrorKind::NotFound.into())
+        }
+        fn rename(&self, _from: &str, _to: &str) -> io::Result<()> {
+            Ok(())
+        }
+        fn remove(&self, _name: &str) -> io::Result<()> {
+            Ok(())
+        }
+        fn progress(&self, _completed: u32, _total: u32) -> io::Result<()> {
+            Ok(())
+        }
+        fn workers(&self) -> usize {
+            4
+        }
+        fn memory_mb(&self) -> Option<usize> {
+            self.memory_mb
+        }
+    }
+
+    // On a 4 GiB PC with 200 MiB free, live memory_mb stays 200 MiB (512 MiB
+    // input ceiling) even if maxWorkers is 4; a 700 MiB non-TIFF image must be
+    // rejected before `host.input` reads any bytes into memory.
+    let host = OversizedHost {
+        reported_len: 700 * 1024 * 1024,
+        memory_mb: Some(200),
+        read_called: AtomicBool::new(false),
+    };
+    let (max_pixels, max_input_bytes) = combine_limits(&host);
+    assert_eq!(max_pixels, DEFAULT_MAX_IMAGE_PIXELS);
+    assert_eq!(max_input_bytes, 512 * 1024 * 1024);
+    assert_eq!(decoded_batch_budget(host.memory_mb()), 64 * 1024 * 1024);
+
+    let mut out = Vec::new();
+    let err = write_images(&host, &mut out, &["huge.jpg".into()], 0, 1, None).unwrap_err();
+    assert!(
+        err.to_string().contains("too large"),
+        "expected too-large rejection, got {err}"
+    );
+    assert!(
+        !host.read_called.load(Ordering::SeqCst),
+        "oversized input must be refused before reading file bytes"
+    );
+}
+
+#[cfg(all(test, not(any(target_family = "wasm", target_os = "android"))))]
+#[test]
+fn combine_polls_live_workers_in_admission_loop_and_drains_in_order() {
+    use std::io;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct DynamicWorkersHost {
+        images: Vec<Vec<u8>>,
+        live_workers: AtomicUsize,
+        worker_polls: AtomicUsize,
+    }
+
+    impl Host for DynamicWorkersHost {
+        fn input_len(&self, index: usize) -> io::Result<u64> {
+            self.images
+                .get(index)
+                .map(|img| img.len() as u64)
+                .ok_or_else(|| io::ErrorKind::NotFound.into())
+        }
+        fn read_at(&self, index: usize, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+            let img = self
+                .images
+                .get(index)
+                .ok_or_else(|| io::ErrorKind::NotFound.into())?;
+            let start = offset as usize;
+            let end = start
+                .checked_add(buffer.len())
+                .filter(|&e| e <= img.len())
+                .ok_or(io::ErrorKind::UnexpectedEof)?;
+            buffer.copy_from_slice(&img[start..end]);
+            Ok(())
+        }
+        fn create(&self, _name: &str) -> io::Result<Box<dyn Write + '_>> {
+            Ok(Box::new(io::sink()))
+        }
+        fn scratch(&self, _name: &str) -> io::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn scratch_len(&self, _name: &str) -> io::Result<Option<u64>> {
+            Ok(None)
+        }
+        fn read_scratch_at(&self, _name: &str, _offset: u64, _buffer: &mut [u8]) -> io::Result<()> {
+            Err(io::ErrorKind::NotFound.into())
+        }
+        fn rename(&self, _from: &str, _to: &str) -> io::Result<()> {
+            Ok(())
+        }
+        fn remove(&self, _name: &str) -> io::Result<()> {
+            Ok(())
+        }
+        fn progress(&self, completed: u32, _total: u32) -> io::Result<()> {
+            // Simulate memory recovering after page 1, then dipping again after page 5.
+            match completed {
+                1 => self.live_workers.store(3, Ordering::SeqCst),
+                5 => self.live_workers.store(1, Ordering::SeqCst),
+                _ => {}
+            }
+            Ok(())
+        }
+        fn workers(&self) -> usize {
+            self.worker_polls.fetch_add(1, Ordering::SeqCst);
+            self.live_workers.load(Ordering::SeqCst)
+        }
+        fn memory_mb(&self) -> Option<usize> {
+            Some(512)
+        }
+    }
+
+    let count = 10usize;
+    let mut images = Vec::with_capacity(count);
+    let mut names = Vec::with_capacity(count);
+    for i in 0..count {
+        let w = (100 + i * 10) as u16;
+        let h = 80u16;
+        let mut jpeg = Vec::new();
+        jpeg_encoder::Encoder::new(&mut jpeg, 60)
+            .encode(
+                &vec![(i * 20) as u8; usize::from(w) * usize::from(h)],
+                w,
+                h,
+                jpeg_encoder::ColorType::Luma,
+            )
+            .unwrap();
+        images.push(jpeg);
+        names.push(format!("page-{i:02}.jpg"));
+    }
+
+    let host = DynamicWorkersHost {
+        images,
+        live_workers: AtomicUsize::new(1),
+        worker_polls: AtomicUsize::new(0),
+    };
+    let mut out = Vec::new();
+    let written = write_images(&host, &mut out, &names, 0, count, None).unwrap();
+    assert_eq!(written, count);
+    assert!(out.starts_with(b"%PDF-"));
+    assert!(
+        host.worker_polls.load(Ordering::SeqCst) >= count,
+        "Combine must poll host.workers() in its admission loop (got {} polls for {count} images)",
+        host.worker_polls.load(Ordering::SeqCst)
+    );
+    // Verify every page MediaBox is written in exact input order across 1 -> 3 -> 1 transitions.
+    let pdf_text = String::from_utf8_lossy(&out);
+    let media_boxes: Vec<String> = pdf_text
+        .match_indices("/MediaBox [0 0 ")
+        .map(|(start, _)| {
+            let rest = &pdf_text[start..];
+            let end = rest.find(']').unwrap();
+            rest[..=end].to_owned()
+        })
+        .collect();
+    let expected: Vec<String> = (0..count)
+        .map(|i| format!("/MediaBox [0 0 {:.4} 80.0000]", (100 + i * 10) as f64))
+        .collect();
+    assert_eq!(media_boxes, expected);
 }

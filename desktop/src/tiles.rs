@@ -169,6 +169,44 @@ pub fn trim_allocator() {
 )))]
 pub fn trim_allocator() {}
 
+/// Runs [`trim_allocator`] off the window thread (coalescing overlapping calls)
+/// so heap compaction (`HeapCompact`, `malloc_trim`, `malloc_zone_pressure_relief`)
+/// never stalls UI clicks or repaints. Under `#[cfg(test)]`, runs inline so
+/// headless test schedulers do not leak detached OS threads.
+pub fn trim_allocator_async() {
+    #[cfg(test)]
+    {
+        trim_allocator();
+    }
+    #[cfg(not(test))]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+        if IN_FLIGHT
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                IN_FLIGHT.store(false, Ordering::Release);
+            }
+        }
+        if std::thread::Builder::new()
+            .name("evb-heap-trim".into())
+            .spawn(|| {
+                let _reset = Reset;
+                trim_allocator();
+            })
+            .is_err()
+        {
+            IN_FLIGHT.store(false, Ordering::Release);
+        }
+    }
+}
+
 /// Keeps glibc returning a freed pixel buffer to the system at once, whichever thread allocated
 /// it. By default the first large buffer freed raises the size up to which buffers share an
 /// arena, and `malloc_trim` leaves the free end of every arena but the first alone, so each
@@ -2837,18 +2875,7 @@ impl<I> Tiles<I> {
     /// page is not yet complete), dropping off-screen retained tiles,
     /// rail thumbnails, disk thumbnails, and unneeded bases.
     ///
-    /// When `keep_ahead` is true (normal window hide/minimize), already-rendered
-    /// read-ahead tiles (`self.ahead`) are kept too so turning to the next page
-    /// right after returning stays instant and never shows a rough page.
-    ///
-    /// When `immediate_drain` is true (hidden window or immediate GPU drop),
-    /// draining tiles release their leases and return their images right away.
-    pub fn release_non_visible(
-        &mut self,
-        ledger: &mut Ledger,
-        immediate_drain: bool,
-        keep_ahead: bool,
-    ) -> Vec<I> {
+    fn protected_release_keys(&self, keep_ahead: bool) -> std::collections::HashSet<TileKey> {
         let viewport_plan: Vec<TileKey> = self.plan[..self.viewport_plan_len].to_vec();
         let mut protected: std::collections::HashSet<TileKey> =
             viewport_plan.iter().cloned().collect();
@@ -2888,6 +2915,44 @@ impl<I> Tiles<I> {
                 }
             }
         }
+        protected
+    }
+
+    /// Whether `release_non_visible` would shed at least one tile, thumbnail, or draining entry.
+    pub fn has_releasable_non_visible(&self, keep_ahead: bool) -> bool {
+        if !self.draining.is_empty() || !self.disk_thumbnails.is_empty() {
+            return true;
+        }
+        let protected = self.protected_release_keys(keep_ahead);
+        self.entries
+            .iter()
+            .any(|(key, entry)| !protected.contains(key) && !matches!(entry.state, State::Decoding))
+    }
+
+    /// Whether `release_hidden` would shed at least one tile, thumbnail, or draining entry.
+    pub fn has_releasable_hidden(&self) -> bool {
+        !self.draining.is_empty()
+            || !self.disk_thumbnails.is_empty()
+            || self
+                .entries
+                .values()
+                .any(|entry| !matches!(entry.state, State::Decoding))
+    }
+
+    /// When `keep_ahead` is true (normal window hide/minimize), already-rendered
+    /// read-ahead tiles (`self.ahead`) are kept too so turning to the next page
+    /// right after returning stays instant and never shows a rough page.
+    ///
+    /// When `immediate_drain` is true (hidden window or immediate GPU drop),
+    /// draining tiles release their leases and return their images right away.
+    pub fn release_non_visible(
+        &mut self,
+        ledger: &mut Ledger,
+        immediate_drain: bool,
+        keep_ahead: bool,
+    ) -> Vec<I> {
+        let viewport_plan: Vec<TileKey> = self.plan[..self.viewport_plan_len].to_vec();
+        let protected = self.protected_release_keys(keep_ahead);
         let retire_keys: Vec<TileKey> = self
             .entries
             .iter()

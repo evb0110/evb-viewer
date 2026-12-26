@@ -74,6 +74,10 @@ impl<P> StretchedPictures<P> {
         }
     }
 
+    pub(super) fn is_empty(&self) -> bool {
+        self.pages.is_empty() && self.left.is_empty()
+    }
+
     pub(super) fn take_all(&mut self) -> Vec<Arc<RenderImage>> {
         self.clear();
         std::mem::take(&mut self.left)

@@ -30,6 +30,11 @@ pub(crate) struct Resources {
 }
 
 impl Resources {
+    #[cfg(test)]
+    pub(crate) fn for_test(cpus: usize, total: Option<u64>, mode: PerformanceMode) -> Self {
+        Self { cpus, total, mode }
+    }
+
     pub(crate) fn current() -> Self {
         static TOTAL: OnceLock<Option<u64>> = OnceLock::new();
         Self {
