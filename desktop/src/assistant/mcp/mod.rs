@@ -782,7 +782,7 @@ fn search_text_status(coverage: &crate::search::Coverage) -> Value {
     let scan_complete = !coverage.truncated && coverage.pages_scanned >= page_count;
     let status = if page_count == 0 {
         "unknown"
-    } else if with_text == page_count && !coverage.incomplete_text {
+    } else if scan_complete && with_text == page_count && !coverage.incomplete_text {
         "complete"
     } else if with_text == 0 {
         "none"
@@ -824,7 +824,9 @@ fn requested_pages_text_status(
         .iter()
         .any(|entry| entry.incomplete_text || entry.text_unavailable);
     let with_text = pages.len().saturating_sub(missing.len());
-    let status = if with_text == pages.len() && !has_incomplete {
+    let status = if pages.is_empty() {
+        "unknown"
+    } else if with_text == pages.len() && !has_incomplete {
         "complete"
     } else if with_text == 0 {
         "none"

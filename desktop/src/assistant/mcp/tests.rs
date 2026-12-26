@@ -1336,3 +1336,22 @@ fn unreadable_and_incomplete_pages_report_honest_search_and_read_status() {
             .contains("could not be read")
     );
 }
+
+#[test]
+fn truncated_coverage_and_empty_requested_pages_never_report_complete() {
+    let truncated_last_page = crate::search::Coverage {
+        page_count: 2,
+        pages_scanned: 2,
+        pages_written: 2,
+        truncated: true,
+        incomplete_text: false,
+        wordless: false,
+        missing_text_page_sample: Vec::new(),
+    };
+    let status = super::search_text_status(&truncated_last_page);
+    assert_eq!(status["status"], "partial");
+    assert_eq!(status["scanComplete"], false);
+
+    let empty_requested = super::requested_pages_text_status(&[], &[]);
+    assert_eq!(empty_requested["status"], "unknown");
+}

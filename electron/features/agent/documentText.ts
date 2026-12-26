@@ -87,7 +87,7 @@ function buildTextStatus(coverage: ISearchIndexCoverage) {
         status:
             pageCount === 0
                 ? ('unknown' as const)
-                : textPageCount === pageCount && !coverage.incompleteText
+                : scanComplete && textPageCount === pageCount && !coverage.incompleteText
                   ? ('complete' as const)
                   : textPageCount === 0
                     ? ('none' as const)
@@ -111,11 +111,13 @@ function buildRequestedPagesTextStatus(pageTexts: readonly IPageText[], requeste
     const textPageCount = pageTexts.length - missingTextPages.length;
     return {
         status:
-            textPageCount === pageTexts.length && !hasIncompleteText
-                ? ('complete' as const)
-                : textPageCount === 0
-                  ? ('none' as const)
-                  : ('partial' as const),
+            pageTexts.length === 0
+                ? ('unknown' as const)
+                : textPageCount === pageTexts.length && !hasIncompleteText
+                  ? ('complete' as const)
+                  : textPageCount === 0
+                    ? ('none' as const)
+                    : ('partial' as const),
         textPageCount,
         missingTextPages,
         missingTextPageSample: missingTextPages.slice(0, MAX_MISSING_PAGE_SAMPLE),

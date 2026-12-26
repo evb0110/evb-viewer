@@ -207,6 +207,29 @@ describe('agent documentText', () => {
         expect(result.recommendations).toEqual([]);
     });
 
+    it('never reports complete when truncated coverage hits the size cap on the last page', async () => {
+        const tab = createPdfTab({ totalPages: 2 });
+        mocks.ensureSearchIndex.mockResolvedValueOnce({
+            pageCount: 2,
+            pagesScanned: 2,
+            pagesWritten: 2,
+            truncated: true,
+            incompleteText: false,
+            missingTextPageSample: [],
+        });
+
+        const result = await inspectAgentDocumentText(fakeWindow, { tab, options: {} });
+
+        expect(result.textStatus).toMatchObject({
+            status: 'partial',
+            pageCount: 2,
+            pagesScanned: 2,
+            textPageCount: 2,
+            scanComplete: false,
+        });
+        expect(result.recommendations).toEqual([]);
+    });
+
     it('distinguishes unreadable and incomplete pages from blank pages while retaining available text', async () => {
         mocks.readPdfPageTexts.mockResolvedValueOnce([
             { pageNumber: 1, text: 'Search me' },

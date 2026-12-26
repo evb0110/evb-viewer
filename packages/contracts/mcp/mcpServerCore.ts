@@ -697,6 +697,9 @@ async function readMcpResource(params: unknown, options: IProcessMcpRequestOptio
         );
         const pages: unknown[] = Array.isArray(result.pages) ? result.pages : [];
         const pageResult = pages.find((candidate) => isRecord(candidate) && candidate.page === page);
+        if (isRecord(pageResult) && pageResult.textUnavailable === true) {
+            throw new Error(`Page ${page} text could not be read.`);
+        }
         const text = isRecord(pageResult) && typeof pageResult.text === 'string' ? pageResult.text : '';
         return { contents: [createTextResourceContent(parsed.uri, text, 'text/plain')] };
     }

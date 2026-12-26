@@ -517,21 +517,21 @@ fn parse_page_text(page: u64, data: Option<&serde_json::Value>) -> PageTextRead 
             text.push('\n');
         }
     }
-    let incomplete_text = content
+    let has_unmapped = content
         .get("hasUnmappedText")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let text_unavailable = has_unmapped && text.trim().is_empty();
     PageTextRead {
         page,
         text,
-        text_unavailable: false,
-        incomplete_text,
+        text_unavailable,
+        incomplete_text: has_unmapped && !text_unavailable,
     }
 }
 
 fn has_readable_page_content(data: &serde_json::Value) -> bool {
-    data.get("kind").and_then(Value::as_str) != Some("unsupported")
-        && data.get("content").and_then(Value::as_object).is_some()
+    !parse_page_text(0, Some(data)).text_unavailable
 }
 
 impl Workspace for Bridge {
@@ -993,6 +993,37 @@ mod tests {
                 incomplete_text: true,
             }
         );
+        assert!(super::has_readable_page_content(&unmapped));
+
+        let all_unmapped_empty = serde_json::json!({"kind": "text", "content": {
+            "items": [{"str": "  ", "hasEOL": true}],
+            "hasUnmappedText": true
+        }});
+        assert_eq!(
+            super::parse_page_text(4, Some(&all_unmapped_empty)),
+            PageTextRead {
+                page: 4,
+                text: "  \n".into(),
+                text_unavailable: true,
+                incomplete_text: false,
+            }
+        );
+        assert!(!super::has_readable_page_content(&all_unmapped_empty));
+
+        let blank_readable = serde_json::json!({"kind": "text", "content": {
+            "items": [],
+            "hasUnmappedText": false
+        }});
+        assert_eq!(
+            super::parse_page_text(5, Some(&blank_readable)),
+            PageTextRead {
+                page: 5,
+                text: String::new(),
+                text_unavailable: false,
+                incomplete_text: false,
+            }
+        );
+        assert!(super::has_readable_page_content(&blank_readable));
     }
 
     #[test]
