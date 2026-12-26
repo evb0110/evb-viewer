@@ -27,6 +27,11 @@ function fixture(t) {
     }
     writeFileSync(join(desktop, 'Cargo.toml'), '[package]\nname="build-inputs-test"\nversion="0.1.0"\nedition="2024"\n');
     writeFileSync(join(desktop, 'src/main.rs'), 'fn main() { println!("{}", env!("EVB_BUILD_COMMIT")); }\n');
+    // build.rs lists the sources of these folders. A file keeps each one in the linked Git worktree.
+    for (const folder of ['updater/src', 'vendor']) {
+        mkdirSync(join(desktop, folder), { recursive: true });
+        writeFileSync(join(desktop, folder, 'lib.rs'), '');
+    }
     const env = { ...process.env, CARGO_TARGET_DIR: join(dir, 'target') };
     delete env.EVB_BUILD_GIT_SHA;
     delete env.GITHUB_SHA;

@@ -762,8 +762,17 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           skip-install-scripts: 'true'
 
+      - name: Fetch the desktop crates for the notices
+        working-directory: desktop
+        run: cargo fetch --locked
+
       - name: Desktop packaging script tests
-        run: node --test desktop/scripts/package.test.mjs
+        run: >-
+          node --test
+          desktop/scripts/package.test.mjs
+          desktop/scripts/build-inputs.test.mjs
+          desktop/scripts/notices.test.mjs
+          desktop/scripts/pi-disconnect.test.mjs
 
   # The tests listed in scripts/ci/staged-wasm-tests.mjs. unit_app, unit and
   # native_pdf_integration run every other test and do not wait for build_wasm.
@@ -2050,6 +2059,12 @@ jobs:
           --program "$RUNNER_TEMP/test-program/desktop-tests"
           --tools .tmp/evb-engine --tools .tmp/windows-job-launcher
           --work "$RUNNER_TEMP/engine-tests"
+
+      - name: Zoom comparison of the hosted macOS check
+        if: ${{ runner.os == 'Linux' }}
+        env:
+          EVB_ENGINE_PATH: .tmp/evb-engine/linux-x64/bin/evb-engine
+        run: node --test desktop/scripts/hosted-macos/compare.test.mjs
 
       - name: Upload the logs of a red run
         if: ${{ failure() }}
