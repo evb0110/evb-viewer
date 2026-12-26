@@ -7,12 +7,18 @@ use super::{
     http::Cancel,
     limits::{JOB_DISPATCH_TIMEOUT as JOB_TIMEOUT, READ_TIMEOUT, SAVE_TIMEOUT},
     mcp::{DIALOG, PASSIVE, VISUAL},
+    scope::Turn,
     workspace::{
-        Command, Guard, Kind, Outcome, PaneView, SearchWindow, TabView, Workspace, WorkspaceView,
+        Command, Failure, Guard, Kind, Outcome, PaneView, SearchWindow, TabView, Workspace,
+        WorkspaceView,
     },
 };
 use crate::{
-    viewport::agent::{Poll, Run, Wait, saved_in_part},
+    pilot_edit::Commit,
+    viewport::{
+        AgentSaveAnswer,
+        agent::{Poll, Run, Wait, saved_in_part},
+    },
     workspace::{session, window::WorkspaceHandle},
 };
 use futures::channel::mpsc::UnboundedSender;
@@ -45,14 +51,45 @@ enum Follow {
         /// `TabView::partial_saves` before it.
         partial_saves: u64,
     },
-    /// An action that runs on: polled until it answers, then enveloped against `before`.
-    Wait {
-        window: u64,
-        id: String,
-        before: Guard,
-        wait: Wait,
-    },
+    /// An action that runs on: polled until it answers.
+    Wait(Started, Wait),
+    /// Nothing ran yet: the user is asked whether these removals may go into the file.
+    Ask(Vec<(u64, u32)>, AgentSaveAnswer),
 }
+
+const NOT_CONFIRMED: &str = "The user did not confirm this Save, which would take pages or the password protection from the file. Nothing was saved, and the edits are still open. Do not retry unless the user asks for it.";
+
+/// An action that goes on after its UI step, and what the document says of it.
+struct Started {
+    window: u64,
+    id: String,
+    /// What the document said after the step that started the action.
+    guard: Guard,
+    /// That step already changed the document.
+    changed: bool,
+    /// Where an action that changes the document records its commit.
+    commit: Option<Commit>,
+}
+
+impl Started {
+    /// What the document says by the action's own doing. Others may edit while it runs, so only its
+    /// recorded commit tells, and only when that came straight after what the turn knew.
+    fn successor(&self) -> Option<Guard> {
+        let content = |value: u64| Some(value.to_string());
+        self.commit
+            .as_ref()
+            .and_then(|commit| commit.get())
+            .filter(|change| content(change.before) == self.guard.content)
+            .map(|change| Guard {
+                content: content(change.after),
+                ..self.guard.clone()
+            })
+            .or_else(|| self.changed.then(|| self.guard.clone()))
+    }
+}
+
+/// The request went away: what it asked for may have been done.
+const CLOSED: &str = "Connection closed. Result unknown. Check the document before retrying.";
 
 pub struct Bridge {
     jobs: UnboundedSender<Job>,
@@ -69,9 +106,15 @@ impl Bridge {
         job: impl FnOnce(&mut App) -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
         let (send, receive) = mpsc::channel();
+        let ended = cancel.clone();
         self.jobs
             .unbounded_send(Box::new(move |cx| {
-                let _ = send.send(job(cx));
+                // The access can end while the job waits for its turn.
+                let _ = send.send(if ended.is_cancelled() {
+                    Err(CLOSED.into())
+                } else {
+                    job(cx)
+                });
             }))
             .map_err(|_| "EVB Viewer is closing.".to_owned())?;
         let deadline = Instant::now() + JOB_TIMEOUT;
@@ -83,7 +126,7 @@ impl Bridge {
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if cancel.is_cancelled() {
-                        return Err("Connection closed. Result unknown. Check the document before retrying.".into());
+                        return Err(CLOSED.into());
                     }
                     if Instant::now() > deadline {
                         return Err("EVB Viewer did not answer in time. Result unknown. Check the document before retrying.".into());
@@ -188,33 +231,16 @@ fn envelope(id: &str, tab: &str, value: Value, after: &WorkspaceView) -> Value {
     Value::Object(out)
 }
 
-/// The answer of an action that ended, and what the document says now if that changed.
-fn settle(
-    handle: WorkspaceHandle,
-    id: &str,
-    before: &Guard,
-    value: Value,
-    cx: &App,
-) -> Result<Outcome, String> {
-    let (after, _) = view_of(handle, cx)?;
-    let live = after.tab(&before.tab_id);
-    let successor = live
-        .filter(|t| t.instance != before.instance || t.content != before.content)
-        .map(TabView::guard);
-    Ok(Outcome {
-        result: envelope(id, &before.tab_id, value, &after),
-        successor,
-    })
-}
-
 /// Runs `command`, or answers `None` while a Save of the document lands: a change waits for it as the
-/// user's next change does.
+/// user's next change does. The user agreed to the removals in `confirmed`.
 fn run(
     window: Option<u64>,
     command: Command,
     guard: Option<Guard>,
+    turn: &Turn,
+    confirmed: &[(u64, u32)],
     cx: &mut App,
-) -> Result<Option<(Outcome, Option<Follow>)>, String> {
+) -> Result<Option<(Outcome, Option<Follow>)>, Failure> {
     let handle = target(window, cx)?;
     let (view, _) = view_of(handle, cx)?;
     let id = command
@@ -243,6 +269,47 @@ fn run(
         .find(|(t, ..)| **t == id)
         .map(|(.., v)| v.clone())
         .ok_or_else(|| format!("Tab {id} is not open."))?;
+    let shown = view
+        .panes
+        .iter()
+        .any(|p| p.active_tab.as_deref() == Some(id.as_str()));
+    let active = view.active_tab.as_deref() == Some(id.as_str());
+    if command.saves_over() {
+        if turn.over() {
+            return Err("The turn has ended. Nothing was saved.".into());
+        }
+        let writes = tab.dirty || !matches!(command, Command::Save { .. });
+        if writes && viewer.read(cx).ocr_reading(cx) {
+            return Err(format!(
+                "OCR is running in tab {id}, and saving now would make its result unusable. Wait for OCR to finish or cancel it first."
+            )
+            .into());
+        }
+        let removals = viewer.read(cx).agent_removals(cx);
+        let unprotected = viewer.read(cx).saves_unprotected(&command, cx);
+        if unprotected || (!removals.is_empty() && removals != confirmed) {
+            if turn.scoped() && !(active && shown) {
+                return Err(format!(
+                    "This Save would take pages or the password protection from the file, so the user is asked first. That requires tab {id} to be the active tab. Nothing was saved. Switch to this tab and retry."
+                )
+                .into());
+            }
+            let pages = removals.iter().map(|(_, pages)| *pages as usize).sum();
+            let answer = handle
+                .update(cx, |w, window, cx| {
+                    if !active {
+                        w.activate_tab(&id, window, cx);
+                    }
+                    viewer.update(cx, |v, cx| v.ask_agent_save(pages, unprotected, window, cx))
+                })
+                .map_err(|_| "The window has closed.".to_owned())??;
+            let nothing = Outcome {
+                result: Value::Null,
+                successor: None,
+            };
+            return Ok(Some((nothing, Some(Follow::Ask(removals, answer)))));
+        }
+    }
     let ran = match command {
         Command::Action {
             id: action,
@@ -252,21 +319,18 @@ fn run(
             ..
         } => {
             let passive = dry_run || PASSIVE.contains(&action.as_str());
-            let shown = view
-                .panes
-                .iter()
-                .any(|p| p.active_tab.as_deref() == Some(id.as_str()));
-            let active = view.active_tab.as_deref() == Some(id.as_str());
             if scoped && !passive {
                 if DIALOG.contains(&action.as_str()) && !(active && shown) {
                     return Err(format!(
                         "Action \"{action}\" requires tab {id} to be the active tab so its dialog can be presented. Switch to this tab and retry."
-                    ));
+                    )
+                    .into());
                 }
                 if VISUAL.contains(&action.as_str()) && !shown {
                     return Err(format!(
                         "Action \"{action}\" requires tab {id} to be visible. Switch to this tab and retry."
-                    ));
+                    )
+                    .into());
                 }
             }
             // An external client's action brings its tab to the front first (`activateTabForAgent`).
@@ -282,23 +346,37 @@ fn run(
                         v.agent_action(&action, &input, dry_run, window, cx)
                     })
                 })
-                .map_err(|_| "The window has closed.".to_owned())??;
-            let before = tab.guard();
-            match ran {
-                Run::Done(value) => Ok((settle(handle, &action, &before, value, cx)?, None)),
-                Run::Wait(wait) => Ok((
-                    Outcome {
-                        result: Value::Null,
-                        successor: None,
-                    },
-                    Some(Follow::Wait {
+                .map_err(|_| "The window has closed.".to_owned())?;
+            // Nothing else ran in this step: what changed in it is the action's own doing.
+            let (after, _) = view_of(handle, cx)?;
+            let guard = after.tab(&id).map_or_else(|| tab.guard(), TabView::guard);
+            let changed = guard != tab.guard();
+            let successor = changed.then(|| guard.clone());
+            let (wait, commit) = match ran {
+                Err(message) => return Err(Failure { message, successor }),
+                Ok(Run::Done(value)) => {
+                    let result = envelope(&action, &id, value, &after);
+                    return Ok(Some((Outcome { result, successor }, None)));
+                }
+                Ok(Run::Wait(wait)) => (wait, None),
+                Ok(Run::Change(wait, commit)) => (wait, Some(commit)),
+            };
+            Ok((
+                Outcome {
+                    result: Value::Null,
+                    successor: None,
+                },
+                Some(Follow::Wait(
+                    Started {
                         window: workspace,
                         id: action,
-                        before,
-                        wait,
-                    }),
+                        guard,
+                        changed,
+                        commit,
+                    },
+                    wait,
                 )),
-            }
+            ))
         }
         Command::ActivateTab { .. } => {
             handle
@@ -315,7 +393,7 @@ fn run(
         Command::GoToPage { page, .. } => {
             let moved = viewer.update(cx, |v, cx| v.agent_go_to_page(page, cx));
             if !moved {
-                return Err(format!("Page {page} is not in tab {id}."));
+                return Err(format!("Page {page} is not in tab {id}.").into());
             }
             Ok((
                 Outcome {
@@ -334,11 +412,6 @@ fn run(
                     },
                     None,
                 )));
-            }
-            if viewer.read(cx).ocr_reading(cx) {
-                return Err(format!(
-                    "OCR is running in tab {id}, and saving now would make its result unusable. Wait for OCR to finish or cancel it first."
-                ));
             }
             handle
                 .update(cx, |_, window, cx| {
@@ -362,35 +435,46 @@ fn run(
 }
 
 impl Bridge {
+    /// Waits for the user's answer. No answer, a turn that ended and a request that went away are a No;
+    /// the question then closes with `answer`.
+    fn confirmed(&self, mut answer: AgentSaveAnswer, turn: &Turn, cancel: &Cancel) -> bool {
+        let deadline = Instant::now() + SAVE_TIMEOUT;
+        while !turn.over() && !cancel.is_cancelled() && Instant::now() < deadline {
+            if let Some(yes) = answer.get() {
+                return yes;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
     /// Polls an action that runs on, on the UI thread, until it answers, the request goes away
     /// or the wait times out. Only an explicit stop command cancels the document work.
     fn wait(
         &self,
         window: u64,
-        id: String,
-        before: Guard,
+        id: &str,
+        tab: &str,
         wait: Wait,
         cancel: &Cancel,
-    ) -> Result<Outcome, String> {
+    ) -> Result<Value, String> {
         let Wait { mut poll, timeout } = wait;
         let deadline = Instant::now() + timeout;
         loop {
             if cancel.is_cancelled() {
-                return Err(
-                    "Connection closed. Result unknown. Check the document before retrying.".into(),
-                );
+                return Err(CLOSED.into());
             }
             if Instant::now() > deadline {
                 return Err(format!(
                     "Result unknown: {id} did not answer before the deadline. Check the document before retrying."
                 ));
             }
-            let (id_job, before_job) = (id.clone(), before.clone());
-            let (back, answer): (Poll, Option<Result<Outcome, String>>) =
+            let (id, tab) = (id.to_owned(), tab.to_owned());
+            let (back, answer): (Poll, Option<Result<Value, String>>) =
                 self.call(cancel, move |cx| {
                     let answer = poll(cx).map(|result| {
-                        let handle = target(Some(window), cx)?;
-                        settle(handle, &id_job, &before_job, result?, cx)
+                        let (after, _) = view_of(target(Some(window), cx)?, cx)?;
+                        Ok(envelope(&id, &tab, result?, &after))
                     });
                     Ok((poll, answer))
                 })?;
@@ -450,13 +534,31 @@ impl Workspace for Bridge {
         window: Option<u64>,
         command: Command,
         guard: Option<Guard>,
+        turn: &Turn,
         cancel: &Cancel,
-    ) -> Result<Outcome, String> {
-        let deadline = Instant::now() + SAVE_TIMEOUT;
+    ) -> Result<Outcome, Failure> {
+        let mut deadline = Instant::now() + SAVE_TIMEOUT;
+        let mut confirmed = Vec::new();
         let (outcome, follow) = loop {
-            let (command, guard) = (command.clone(), guard.clone());
-            if let Some(ran) = self.call(cancel, move |cx| run(window, command, guard, cx))? {
-                break ran;
+            let (command, guard, turn_now, agreed) = (
+                command.clone(),
+                guard.clone(),
+                turn.clone(),
+                confirmed.clone(),
+            );
+            match self.call(cancel, move |cx| {
+                Ok(run(window, command, guard, &turn_now, &agreed, cx))
+            })?? {
+                Some((_, Some(Follow::Ask(removals, answer)))) => {
+                    if !self.confirmed(answer, turn, cancel) {
+                        return Err(NOT_CONFIRMED.into());
+                    }
+                    confirmed = removals;
+                    deadline = Instant::now() + SAVE_TIMEOUT;
+                    continue;
+                }
+                Some(ran) => break ran,
+                None => {}
             }
             if Instant::now() > deadline {
                 return Err("The document is still being saved. Repeat the request later.".into());
@@ -465,17 +567,26 @@ impl Workspace for Bridge {
         };
         let (window, tab, partial_saves) = match follow {
             None => return Ok(outcome),
+            Some(Follow::Ask(..)) => unreachable!("answered above"),
             Some(Follow::Save {
                 window,
                 tab,
                 partial_saves,
             }) => (window, tab, partial_saves),
-            Some(Follow::Wait {
-                window,
-                id,
-                before,
-                wait,
-            }) => return self.wait(window, id, before, wait, cancel),
+            Some(Follow::Wait(started, wait)) => {
+                let answer = self.wait(
+                    started.window,
+                    &started.id,
+                    &started.guard.tab_id,
+                    wait,
+                    cancel,
+                );
+                let successor = started.successor();
+                return match answer {
+                    Ok(result) => Ok(Outcome { result, successor }),
+                    Err(message) => Err(Failure { message, successor }),
+                };
+            }
         };
         // A Save runs on its own, and changes nothing the document says.
         // Clean and idle: it landed. One more partial Save: it landed without the recovered metadata,
@@ -494,8 +605,8 @@ impl Workspace for Bridge {
             seen_saving |= current.saving;
             let stopped = seen_saving || begun.elapsed() > Duration::from_secs(1);
             if let Some(result) = save_ended(&outcome.result, &current, partial_saves, stopped) {
-                return result.map(|result| Outcome {
-                    result,
+                return Ok(Outcome {
+                    result: result?,
                     successor: None,
                 });
             }
@@ -847,7 +958,7 @@ impl Bridge {
 mod tests {
     use super::*;
     use crate::engine::{Error, Reply};
-    use crate::session::Session;
+    use crate::{pilot_edit::Committed, session::Session};
 
     #[test]
     fn page_text_keeps_engine_order_and_line_ends() {
@@ -1034,5 +1145,53 @@ mod tests {
         )
         .expect("regex search should succeed");
         assert!(!regex_hits.results.is_empty());
+    }
+
+    fn started(changed: bool, commit: Option<Commit>) -> Started {
+        Started {
+            window: 1,
+            id: "page_ops.delete_selected".into(),
+            guard: Guard {
+                tab_id: "tab-a".into(),
+                instance: Some(7),
+                content: Some("4".into()),
+            },
+            changed,
+            commit,
+        }
+    }
+
+    fn content(started: &Started) -> Option<String> {
+        started.successor().and_then(|guard| guard.content)
+    }
+
+    #[test]
+    fn a_turn_follows_only_the_commit_its_own_action_recorded() {
+        // An export, a Save As, an action that failed: the document may say anything by now.
+        assert_eq!(content(&started(false, None)), None);
+        let commit = Commit::default();
+        let running = started(false, Some(commit.clone()));
+        assert_eq!(content(&running), None, "nothing is committed yet");
+        commit
+            .set(Committed {
+                before: 4,
+                after: 5,
+            })
+            .unwrap();
+        assert_eq!(content(&running).as_deref(), Some("5"));
+    }
+
+    #[test]
+    fn a_commit_on_top_of_a_foreign_edit_is_not_followed() {
+        let commit = Commit::default();
+        commit
+            .set(Committed {
+                before: 5,
+                after: 6,
+            })
+            .unwrap();
+        assert_eq!(content(&started(false, Some(commit.clone()))), None);
+        // What the starting step itself changed still is.
+        assert_eq!(content(&started(true, Some(commit))).as_deref(), Some("4"));
     }
 }

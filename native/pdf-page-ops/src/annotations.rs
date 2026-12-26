@@ -275,11 +275,14 @@ pub(crate) fn update_note_geometry(
             marker_rect_to_pdf_rect(update.marker_rect, page_view, page_rotation)?
         };
 
+        let color = read_annotation_color(document, document.dictionary(target.annotation_id)?);
         let target_dict = document.dictionary_mut(target.annotation_id)?;
         let placement = (destination_page_id, pdf_rect, modified_at);
         let pdf_rect = place_note_target(target_dict, marker_form, placement, update);
         if marker_form {
             attach_pdf_2_0_note_appearance_to_object(document, target.annotation_id)?;
+        } else if target.annotation_subtype == "text" {
+            recolor_note_picture(document, target.annotation_id, color)?;
         }
         if let Some(popup_id) = target.popup_ref {
             let popup_dict = document.dictionary_mut(popup_id)?;
@@ -521,6 +524,7 @@ pub(crate) fn upsert_text_boxes_with_counter(
         let appearance =
             build_text_box_appearance(document, editor, rect, page_rotation, &mut fonts, frame)?;
         if let Some(annotation_ref) = target {
+            take_in_contents(document, annotation_ref)?;
             let dict = document.dictionary_mut(annotation_ref)?;
             set_text_box_fields(
                 dict,
@@ -734,6 +738,7 @@ pub(crate) fn set_text_box_fields(
         page_rotation,
         rect,
     );
+    drop_stale_rich_text(dict, &editor.text);
     dict.set("Contents", text_object(&editor.text));
     let effective_modified_at = shape_pdf_date(editor.modified_at, modified_at);
     dict.set(
@@ -861,6 +866,27 @@ fn attach_pdf_2_0_note_appearance_to_object(
             "N" => Object::Reference(appearance_ref),
         },
     );
+    Ok(())
+}
+
+/// A picture stored with a note shows the colour it was drawn in, and print and other programs draw
+/// the picture. A note that was `color` before an update gets a new picture when it is another now.
+fn recolor_note_picture(
+    document: &mut impl PdfObjectStore,
+    object_id: ObjectId,
+    color: Option<String>,
+) -> Result<()> {
+    let note = document.dictionary(object_id)?;
+    if !note.has(b"AP") || read_annotation_color(document, note) == color {
+        return Ok(());
+    }
+    let Some(stream) = synthesized_note_icon_stream(document, note) else {
+        return Ok(());
+    };
+    let picture = document.add_object(stream);
+    let note = document.dictionary_mut(object_id)?;
+    note.set("AP", dictionary! { "N" => Object::Reference(picture) });
+    note.remove(b"AS");
     Ok(())
 }
 
@@ -1382,6 +1408,7 @@ pub(crate) fn update_annotation_text_by_ref_with_listing(
     if target.target_is_popup {
         set_annotation_object_contents(document, target.annotation_id, text, modified_at)?;
     }
+    take_in_contents(document, target_id)?;
     {
         let target_dict = document.dictionary_mut(target_id)?;
         set_annotation_dict_contents(target_dict, text, modified_at);
@@ -1412,14 +1439,62 @@ pub(crate) fn set_annotation_object_contents(
         document.stored_object(object_id),
         Some(Object::Dictionary(_))
     ) {
+        take_in_contents(document, object_id)?;
         set_annotation_dict_contents(document.dictionary_mut(object_id)?, text, modified_at);
     }
     Ok(())
 }
 
 pub(crate) fn set_annotation_dict_contents(dict: &mut Dictionary, text: &str, modified_at: &str) {
+    drop_stale_rich_text(dict, text);
     dict.set("Contents", note_contents(text));
     set_annotation_modified_at(dict, modified_at);
+}
+
+/// Replaces the reference to a `/Contents` stored as an object of its own by the text there, so that a
+/// new text can be compared with it; also in a popup the annotation holds inline. The object itself
+/// stays as it is. A reference to a text that cannot be read stays, one to nothing becomes null.
+fn take_in_contents(document: &mut impl PdfObjectStore, object_id: ObjectId) -> Result<()> {
+    let taken_in = |dict: &Dictionary| {
+        dict.get(b"Contents").and_then(Object::as_reference).ok()?;
+        let text = resolve_optional(document, dict, b"Contents").ok()?;
+        Some(text.cloned().unwrap_or(Object::Null))
+    };
+    let dict = document.dictionary(object_id)?;
+    let own = taken_in(dict);
+    let popup = match dict.get(b"Popup") {
+        Ok(Object::Dictionary(popup)) => taken_in(popup),
+        _ => None,
+    };
+    if own.is_none() && popup.is_none() {
+        return Ok(());
+    }
+    let dict = document.dictionary_mut(object_id)?;
+    if let Some(contents) = own {
+        dict.set("Contents", contents);
+    }
+    if let (Some(contents), Ok(Object::Dictionary(inline))) = (popup, dict.get_mut(b"Popup")) {
+        inline.set("Contents", contents);
+    }
+    Ok(())
+}
+
+/// Drops the formatted copy (`/RC`) of an annotation's text when `text` replaces another one: a program
+/// that prefers it would go on showing the old text. The same text, as a move sends it, keeps the
+/// formatting. A text that cannot be read counts as another one.
+fn drop_stale_rich_text(dict: &mut Dictionary, text: &str) {
+    let old = match dict.get(b"Contents") {
+        Err(_) | Ok(Object::Null) => Some(String::new()),
+        Ok(contents) => pdf_string_to_text(contents),
+    };
+    let lines = |text: &str| {
+        text.trim_matches('\0')
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+    };
+    if old.is_none_or(|old| lines(&old) != lines(text)) {
+        dict.remove(b"RC");
+    }
 }
 
 pub(crate) fn parse_hex_digit(value: u8) -> Option<u8> {

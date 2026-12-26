@@ -192,9 +192,22 @@ pub(super) fn earlier_key(path: &Path) -> String {
     folded(&resolved.to_string_lossy())
 }
 
-/// The file in `folder` that a key is about which ends in `name`, in whatever case, and has the copy
+/// Whether an earlier build can have written `pdf`, from a key, without its case.
+fn is_lower(pdf: &str) -> bool {
+    cfg!(any(windows, target_os = "macos")) && folded(pdf) == pdf
+}
+
+/// The file that a key is about which names `folder` and `name`, both in whatever case, and has the copy
 /// `kept`. `None` where it can be one of several, or one that is gone.
 fn owner(folder: &Path, name: &str, kept: &str) -> Option<PathBuf> {
+    // A save keeps the copy beside its PDF, so the copy's folder has the case the key lacks.
+    let beside = fs::canonicalize(Path::new(kept).parent()?).ok()?;
+    let real = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_owned());
+    let spelling = |folder: &Path| folded(&plain(&folder.to_string_lossy()));
+    if spelling(&beside) != spelling(&real) {
+        return None;
+    }
+    let (folder, is_same) = (&beside, beside == real);
     let is_named = |other: &str| folded(other) == folded(name);
     // A save names the copy after its PDF.
     let copied = Path::new(kept)
@@ -215,7 +228,7 @@ fn owner(folder: &Path, name: &str, kept: &str) -> Option<PathBuf> {
         .filter_map(|entry| fs::canonicalize(entry.path()).ok())
         .collect();
     match (there.pop_first(), there.is_empty()) {
-        (None, _) => Some(folder.join(name)),
+        (None, _) => is_same.then(|| folder.join(name)),
         (one, true) if copied.is_none() => one,
         _ => None,
     }
@@ -262,7 +275,7 @@ impl Wanted {
             return Claim::No;
         }
         // A key with its case is exact. One without can be of an earlier build.
-        if folded(pdf) != pdf {
+        if !is_lower(pdf) {
             if pdf == self.key {
                 return Claim::Sure;
             }
@@ -340,10 +353,8 @@ fn read_to_change(file: &Path) -> io::Result<Notices> {
 
 /// Reads the notice map. Only a missing file is empty, and a damaged one is `InvalidData`.
 fn read_map(file: &Path) -> io::Result<Notices> {
-    let bytes = match fs::read(file) {
-        Ok(bytes) => bytes,
-        Err(error) if fsio::is_missing(&error) => return Ok(BTreeMap::new()),
-        Err(error) => return Err(error),
+    let Some(bytes) = super::replace::read_recovered(file, || fs::read(file))? else {
+        return Ok(BTreeMap::new());
     };
     let parsed: Value = crate::bounded_json::places_from_slice(&bytes)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
@@ -544,7 +555,7 @@ pub(super) fn merge(
         let mut pdf = rename(&copy.pdf);
         let kept = rename(&copy.kept);
         if Path::new(&pdf).is_absolute() {
-            pdf = key_here(&pdf, folded(&copy.pdf) == copy.pdf, &kept);
+            pdf = key_here(&pdf, is_lower(&copy.pdf), &kept);
         }
         let known = copies(&notices);
         if !known
@@ -770,5 +781,51 @@ mod tests {
         let listed = copies(&read_map(&path(&dir)).unwrap());
         assert_eq!(listed.len(), 3);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cut_01637_replace_recovers_kept_notices_and_refuses_unsettleable_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("book.pdf");
+        let kept = dir.path().join("book (original).pdf");
+        fs::write(&original, b"%PDF-1.4\n").unwrap();
+        fs::write(&kept, b"%PDF-1.4 old\n").unwrap();
+
+        // 1. No journal -> empty.
+        let empty = tempfile::tempdir().unwrap();
+        assert!(find(empty.path(), &original).is_empty());
+
+        // 2. Cut 0.1.637 replace -> kept notice restored and journal gone.
+        let recovered = tempfile::tempdir().unwrap();
+        let file = path(recovered.path());
+        let old = serde_json::json!({
+            normalize_key(&original): kept.to_string_lossy()
+        })
+        .to_string();
+        let (backup, journal) =
+            super::super::replace::write_cut_01637_replace(&file, old.as_bytes(), b"{}");
+        assert_eq!(
+            find(recovered.path(), &original),
+            [KeptOriginal::new(
+                &original,
+                kept.clone(),
+                KeptCause::OtherProgram
+            )]
+        );
+        assert_eq!(fs::read(&file).unwrap(), old.as_bytes());
+        assert!(!journal.exists());
+        assert!(!backup.exists());
+
+        // 3. Unsettleable journal (malformed JSON) -> remember refuses without quarantining or writing.
+        let blocked = tempfile::tempdir().unwrap();
+        let blocked_file = path(blocked.path());
+        let (backup, journal) =
+            super::super::replace::write_cut_01637_replace(&blocked_file, old.as_bytes(), b"{}");
+        fs::write(&journal, b"{broken").unwrap();
+        let notice = KeptOriginal::new(&original, kept, KeptCause::FailedSave);
+        assert!(remember(blocked.path(), &notice).is_err());
+        assert!(!blocked_file.exists());
+        assert_eq!(fs::read(&journal).unwrap(), b"{broken");
+        assert!(backup.exists());
     }
 }

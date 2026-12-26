@@ -466,7 +466,7 @@ fn review_corrections_apply_to_the_layer_and_undo() {
 }
 
 /// Writes `layer` (an `OcrStructuredPageLayer`) onto page 1 of `pdf` with the engine's `ocrTextLayer`.
-fn with_layer(pdf: &Path, layer: &serde_json::Value, out: &Path) {
+pub(crate) fn with_layer(pdf: &Path, layer: &serde_json::Value, out: &Path) {
     let dir = out.parent().unwrap();
     let json = dir.join(format!(
         "{}.layer.json",

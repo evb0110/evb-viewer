@@ -17,13 +17,13 @@ export default {
                 layoutMode: 'Indeling: {value}',
                 binarization: 'Binarisatie: {value}',
                 normalizeIllumination: 'Belichting: {value}',
-                readingOrder: 'Leesrichting: {value}',
+                readingOrder: 'Leesvolgorde: {value}',
                 thickness: 'Z/W-drempel: {value}',
                 crop: 'Bijsnijden: {value}',
                 matchPageSize: 'Paginagrootte: {value}',
                 pageAlignment: 'Uitlijning: {value}',
                 marginsMm: 'Marges: L {left} / B {top} / R {right} / O {bottom} mm',
-                despeckleLevel: 'Vlekken verwijderen: {value}',
+                despeckleLevel: 'Vlekjes verwijderen: {value}',
                 autoDewarp: 'Kromming: {value}',
                 skipBlankPages: 'Lege pagina’s: {value}',
                 outputMode: 'Uitvoer: {value}',
@@ -57,7 +57,7 @@ export default {
             contentPlacement: 'Plaatsing van inhoud',
             contentPlacementFixedHint: 'Of kies een vaste positie',
             inkNeedsContentBoxes:
-                'Automatisch rechttrekken vervangt de gedetecteerde inhoud, dus de inktplaatsing valt terug op ‘boven, gecentreerd’.',
+                'Automatisch rechttrekken vervangt de gedetecteerde inhoud, dus de inktplaatsing valt terug op ‘Boven midden’.',
             resetDocument: {
                 confirm: 'Alles terugzetten naar de standaardwaarden?',
                 body: 'Alle instellingen en de eigen instellingen van elke pagina worden teruggezet naar de standaardwaarden. Dit kan niet ongedaan worden gemaakt.',
@@ -1562,13 +1562,13 @@ export default {
         taskManager: 'Taakbeheer',
         showLog: 'Logboek tonen',
         saveLog: 'Logboek opslaan…',
-        logFileName: 'EVB Viewer Next-logboek',
+        logFileName: '{app}-logboek',
         guide: 'Handleiding voor EVB Viewer',
         searchCommands: 'Opdrachten zoeken…',
         reportProblem: 'Probleem melden…',
         troubleshooting: 'Probleemoplossing',
         services: 'Voorzieningen',
-        hideApp: 'Verberg EVB Viewer Next',
+        hideApp: 'Verberg {app}',
         hideOthers: 'Verberg andere',
         showAll: 'Toon alles',
         zoomWindow: 'Zoom',
@@ -1596,11 +1596,11 @@ export default {
         defaultViewer: {
             title: 'Standaardviewer',
             message: 'Wilt u EVB Viewer instellen als standaardtoepassing voor PDF- en DjVu-bestanden?',
-            messageNext: 'Wilt u EVB Viewer Next instellen als standaardtoepassing voor PDF- en DjVu-bestanden?',
+            messageNext: 'Wilt u {app} instellen als standaardtoepassing voor PDF- en DjVu-bestanden?',
             setDefault: 'Als standaard instellen',
             notNow: 'Niet nu',
             dontAskAgain: 'Niet meer vragen',
-            setFailed: 'Kan EVB Viewer Next niet instellen als standaardapp.',
+            setFailed: 'Kan {app} niet instellen als standaardapp.',
             instructionsTitle: 'Hoe in te stellen als standaard',
             instructionsMac:
                 '1. Klik met de rechtermuisknop op een PDF-bestand in Finder\n2. Selecteer ‘Toon info’\n3. Onder ‘Open met’ selecteer EVB Viewer\n4. Klik op ‘Wijzig alles’\n\nHerhaal indien nodig voor .djvu-bestanden.',
@@ -1667,7 +1667,7 @@ export default {
                 'Codex is niet binnen {seconds} seconden gestart. Het wacht misschien op het netwerk of op het vernieuwen van de aanmelding.',
             providerReported: '{provider} meldde: {detail}',
             statusTimeout: '{provider} heeft de statuscontrole niet binnen {seconds} seconden afgerond.',
-            providerFailureFallback: 'De aanbieder kon dit verzoek niet voltooien.',
+            providerFailureFallback: 'De provider kon dit verzoek niet voltooien.',
             modelListEmpty:
                 'De aanbieder heeft geen beschikbare modellen gemeld. Vernieuw de configuratie of controleer deze in Instellingen.',
             modelListUnavailable: 'Codex is gestart, maar de lijst met modellen is niet beschikbaar: {reason}',
@@ -2295,8 +2295,8 @@ export default {
         language: 'Taal',
         systemTitleBar: 'Systeemtitelbalk gebruiken voor nieuwe vensters',
         defaultViewer: 'Standaardapp',
-        defaultViewerDescription: 'Open PDF- en DjVu-bestanden standaard in EVB Viewer Next.',
-        defaultViewerAlreadyDefault: 'EVB Viewer Next is uw standaardapp voor PDF en DjVu.',
+        defaultViewerDescription: 'Open PDF- en DjVu-bestanden standaard in {app}.',
+        defaultViewerAlreadyDefault: '{app} is uw standaardapp voor PDF en DjVu.',
         uiScale: 'Interfacegrootte',
         uiScaleDescription:
             'Auto past zich aan op Windows-beeldschermen die boven 100% zijn geschaald. Kies een vooraf ingesteld profiel om te overschrijven.',
@@ -2329,7 +2329,7 @@ export default {
         checkForUpdates: 'Controleren op updates',
         assistantPanel: 'EVB Assistant',
         assistantPanelDescription:
-            'Stel vragen over het geopende document. Vereist Codex, Claude of Pi op deze computer en uw eigen account, dat voor het gebruik betaalt. Pagina’s die nodig zijn voor een antwoord worden naar die aanbieder gestuurd. Al het andere in EVB Viewer werkt zonder.',
+            'Stel vragen over het geopende document. Vereist Codex, Claude of Pi op deze computer en uw eigen account, dat voor het gebruik betaalt. Pagina’s die nodig zijn voor een antwoord worden naar die provider gestuurd. Al het andere in EVB Viewer werkt zonder.',
         assistantPanelToggle: 'Assistent tonen',
         assistantPanelStatusEnabled: 'Assistentpaneel is beschikbaar',
         assistantPanelStatusDisabled: 'Assistentpaneel is verborgen',
@@ -2367,6 +2367,9 @@ export default {
         agentMcpStatusServerStopped: 'De lokale MCP-server draait niet.',
         agentMcpStatusStarting: 'Status controleren',
         agentMcpStatusError: 'Status niet beschikbaar',
+        agentMcpEntryLeft: 'Externe MCP is uitgeschakeld, maar de vermelding staat nog in de Codex-instellingen: {error}',
+        agentMcpEntryKept:
+            'Externe MCP is uitgeschakeld, maar de vermelding ‘{name}’ in de Codex-instellingen is niet meer zoals EVB Viewer die heeft gemaakt en staat er daarom nog.',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Automatische Codex-configuratie',
@@ -2412,13 +2415,13 @@ export default {
             'Download EVB Viewer. Uw geopende documenten, niet-opgeslagen wijzigingen, whiteboards en instellingen gaan mee.',
         successorReadyDescription: 'EVB Viewer opent met al uw werk en vervangt EVB Viewer Next.',
         successorOccupied: 'EVB Viewer is geopend. Sluit het en probeer het opnieuw.',
-        upToDateTitle: 'Je bent up-to-date',
-        upToDateDescription: 'Je hebt al de nieuwste versie ({version}).',
+        upToDateTitle: 'U bent up-to-date',
+        upToDateDescription: 'U hebt al de nieuwste versie ({version}).',
         noNewerVersionTitle: 'Geen nieuwere versie beschikbaar',
         noNewerVersionDescription: 'Er is geen nieuwere versie beschikbaar.',
         noNewerVersionWithLatestDescription: 'Er is geen nieuwere versie beschikbaar. Nieuwste gepubliceerde versie: {version}.',
         errorTitle: 'Update mislukt',
-        errorDescription: 'Kan updates niet controleren: {message}',
+        errorDescription: 'Kan de update niet voltooien: {message}',
         checkFailed: 'Het zoeken naar updates is mislukt, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw.',
         checkTimedOut: 'Het zoeken naar updates duurde te lang. Probeer het later opnieuw.',
         networkUnavailable:
@@ -2428,7 +2431,8 @@ export default {
             'De update kon niet worden gedownload, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw.',
         downloadStorageFailed:
             'De update kon niet worden opgeslagen, maar uw huidige versie blijft werken: maak schijfruimte vrij en probeer het opnieuw.',
-        installFailed: 'De update kon niet worden geïnstalleerd. Download de versie handmatig.',
+        installFailed:
+            'De update kon niet worden geïnstalleerd, maar uw huidige versie blijft werken. Zoek naar updates en probeer het opnieuw. Lukt het weer niet, installeer de versie dan zelf vanaf de website.',
         installNotConfirmed:
             'Na het aanvragen van de update is een andere versie gestart. De installatie is niet bevestigd. Probeer opnieuw bij te werken of download de versie handmatig.',
         installPermissionDenied:
@@ -2438,12 +2442,39 @@ export default {
             'De update is niet geïnstalleerd omdat het wachtwoord niet is geaccepteerd of het venster ervan is gesloten. Uw huidige versie blijft werken: probeer het opnieuw, of download de versie en installeer deze zelf.',
         noPasswordDialog:
             'Dit systeem heeft geen venster dat om het beheerderswachtwoord kan vragen, maar uw huidige versie blijft werken: download de nieuwe versie en installeer deze zelf.',
+        stillInstalling:
+            'De laatste update is niet voltooid: uw systeem is deze nog aan het installeren. Wacht een paar minuten en open de app dan opnieuw. Als dit niet eindigt, start u de computer opnieuw op.',
+        installIncomplete:
+            'De update is halverwege gestopt, dus de app gaat misschien niet meer open. Maak ruimte vrij als de schijf vol is. Open daarna een terminal en voer “sudo dpkg --configure -a” uit. Gaat de app nog steeds niet open, installeer deze dan opnieuw vanaf de website.',
+        setupIncomplete:
+            'De laatste update is niet voltooid. Uw documenten zijn veilig. Download het installatieprogramma van de website en voer het uit om de update te voltooien.',
         packagesBusy:
             'Een ander programma is op dit moment software aan het installeren, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw, of download de versie en installeer deze zelf.',
         dependenciesMissing:
             'Het systeem kon de pakketten voor deze update niet leveren, maar uw huidige versie blijft werken: werk uw systeem bij en probeer het opnieuw, of download de versie en installeer deze zelf.',
         installNeedsAdministrator:
             'Alleen een beheerder kan de app in deze map wijzigen, maar uw huidige versie blijft werken: vraag een beheerder de update te installeren, of download de nieuwe versie en zet deze in de map Apps in uw thuismap, waar de app zichzelf kan bijwerken.',
+        installForMeDescription:
+            'Alleen een beheerder kan de app in deze map wijzigen, maar uw huidige versie blijft werken. U kunt de update zonder wachtwoord alleen voor uzelf installeren: deze komt in de map Apps in uw thuismap en werkt zichzelf daar bij. Het symbool in het Dock en de standaardapp voor pdf-bestanden openen mogelijk nog de oude kopie.',
+        installForEveryoneDescription:
+            'Met de naam en het wachtwoord van een beheerder kunt u in plaats daarvan de app voor iedereen vervangen.',
+        installInFolderDescription:
+            'Om de app voor iedereen bij te werken, moet een beheerder de nieuwe versie in deze map zetten: {folder}',
+        imageNotOpened:
+            'De schijfkopie met de nieuwe versie is niet geopend. Er is niets geïnstalleerd en uw huidige versie blijft werken: zoek naar updates en probeer het opnieuw. Helpt dat niet, open de schijfkopie dan zelf. In de details staat waar die is.',
+        installForMeAction: 'Alleen voor mij installeren',
+        installWithAdministratorAction: 'Installeren met een beheerder',
+        administratorReadyDescription:
+            'De app wordt gesloten, uw werk blijft bewaard en er wordt een venster met versie {version} geopend. Sleep de app naar de map Apps en kies ‘Vervang’. Uw Mac vraagt dan om de naam en het wachtwoord van een beheerder. Open de app daarna opnieuw.',
+        quitAndOpenAction: 'Stoppen en openen',
+        newerCopyTitle: 'Er is een nieuwere versie voor u geïnstalleerd',
+        newerCopyDescription:
+            'Versie {version} staat in de map Apps in uw thuismap. Uw geopende documenten en niet-opgeslagen wijzigingen gaan mee.',
+        openNewerCopyAction: 'Openen',
+        copyNotStartedTitle: 'De nieuwere versie is niet gestart',
+        copyNotStartedDescription:
+            'Uw nieuwere versie {version} is geopend, maar kwam niet zover dat ze een pagina toonde. Uw huidige versie blijft werken: open de nieuwere opnieuw, of download een versie en installeer die zelf. De nieuwere staat in deze map: {folder}',
+        openAgainAction: 'Opnieuw openen',
         installNeedsAdministratorWindows:
             'Alleen een beheerder kan deze app wijzigen, maar uw huidige versie blijft werken: vraag een beheerder de update te installeren, of download de nieuwe versie en installeer deze alleen voor uzelf.',
         installMisplaced:
@@ -2451,7 +2482,7 @@ export default {
         installUpdateFolder:
             'EVB Viewer mag niet schrijven in de map waarin updates worden bewaard, maar uw huidige versie blijft werken: vraag een beheerder om toegang tot die map, of download de nieuwe versie en installeer deze zelf.',
         installStillRunning:
-            'De app was nog niet helemaal afgesloten, dus de update is niet geïnstalleerd, maar uw huidige versie blijft werken: probeer het opnieuw en start uw computer opnieuw op als het nog een keer gebeurt.',
+            'Een ander programma gebruikte de bestanden van de app nog, dus de update is niet geïnstalleerd, maar uw huidige versie blijft werken: sluit programma’s die met EVB Viewer werken, zoals een AI-assistent, en probeer het opnieuw.',
         installUnverified:
             'De update kon niet worden gecontroleerd en is daarom niet geïnstalleerd, maar uw huidige versie blijft werken: zoek opnieuw naar updates.',
         installChanged:
@@ -2606,6 +2637,7 @@ export default {
             applyingOperation: 'Er worden nog wijzigingen toegepast. Probeer over een ogenblik opnieuw op te slaan.',
             signedOriginal: 'Dit bestand is een ondertekend origineel. Kies een andere naam.',
             incompleteOriginal: 'Dit bestand is beschadigd en bevat misschien nog pagina’s die hier ontbreken. Kies een andere naam.',
+            nameTaken: 'Er staat al een bestand met deze naam. Kies een andere naam.',
             reservedTarget: 'Het bestand kan daar niet worden opgeslagen. Kies een andere map.',
             chooseName: 'Kies een nieuwe bestandsnaam om een kopie op te slaan.',
             noPendingEdits: 'Er zijn geen wijzigingen die nog moeten worden opgeslagen.',
@@ -2640,6 +2672,10 @@ export default {
             fileBusy:
                 'Het bestand wordt gebruikt door een ander programma, daarom kon het niet worden geschreven. Sluit dat programma en probeer het opnieuw, of kies ‘Opslaan als’ om uw wijzigingen elders op te slaan.',
             diskFull: 'De schijf is vol. Maak ruimte vrij of gebruik ‘Opslaan als’ op een andere schijf.',
+            appDiskFull:
+                'De schijf met de eigen gegevens van de app is vol. De app kan uw wijzigingen daarom niet opslaan of beschermen. Houd het document open, maak ruimte vrij op de schijf met deze map en probeer het opnieuw: {path}',
+            temporaryDiskFull:
+                'De schijf met de tijdelijke bestanden van de app is vol, dus het opslaan kon niet worden voltooid. Uw bestand is ongewijzigd en uw wijzigingen staan nog open. Maak ruimte vrij op de schijf met deze map en sla opnieuw op: {path}',
             writeFailed:
                 'Het bestand kon niet worden geschreven. Controleer de schrijfrechten en vrije schijfruimte, of sla het elders op.',
             tooLarge: 'Deze PDF is te groot om door EVB Viewer te worden weggeschreven.',
@@ -2658,6 +2694,11 @@ export default {
             unencryptedDontShowAgain: 'Niet meer vragen',
             unencryptedContinue: 'Opslaan zonder wachtwoord',
             unencryptedSaveCopy: 'Kopie opslaan…',
+            assistantRemovedTitle: 'Opslaan zonder de verwijderde pagina’s?',
+            assistantRemovedDescription: plural({
+                one: 'De assistent heeft sinds de laatste keer opslaan {count} pagina uit dit document verwijderd. Als u nu opslaat, verdwijnt die pagina ook uit het bestand. Als u annuleert, blijven het bestand en uw niet-opgeslagen wijzigingen zoals ze zijn.',
+                other: 'De assistent heeft sinds de laatste keer opslaan {count} pagina’s uit dit document verwijderd. Als u nu opslaat, verdwijnen die pagina’s ook uit het bestand. Als u annuleert, blijven het bestand en uw niet-opgeslagen wijzigingen zoals ze zijn.',
+            }),
         },
         export: {
             documentChanged:
@@ -2666,6 +2707,7 @@ export default {
             multiPageTiff: 'Kan TIFF niet exporteren',
             alreadyRunning: 'Er wordt al geëxporteerd',
             permissionDenied: 'EVB Viewer mocht niet in die map schrijven. Kies een andere map of controleer de rechten van de map.',
+            whiteboardName: 'Zulke namen zijn gereserveerd voor whiteboards. Kies een andere naam.',
             fileBusy: 'Een bestand in die map wordt gebruikt door een ander programma. Sluit dat programma en exporteer opnieuw.',
             diskFull: 'De schijf is vol. Maak ruimte vrij of exporteer naar een andere schijf.',
             writeFailed: 'De bestanden konden niet worden geschreven. Controleer de map en de vrije schijfruimte en exporteer opnieuw.',
@@ -2751,6 +2793,7 @@ export default {
         },
         annotation: {
             gone: 'Deze annotatie is niet meer aanwezig.',
+            lockedNote: 'Deze opmerking is in het bestand vergrendeld. Ze kan hier worden gelezen, maar niet gewijzigd.',
             readOnlyLabel: 'De randstijl van dit tekstvak kan hier niet worden bewerkt. Het oorspronkelijke uiterlijk blijft behouden.',
             enterText: 'Voer tekst in voor dit tekstvak.',
             textBoxMoved: 'Het tekstvak is verplaatst. Uw concept is bewaard.',
@@ -2765,10 +2808,10 @@ export default {
             imageDamaged: 'Dit afbeeldingsbestand is beschadigd en kan niet worden geplaatst.',
             pictureUnwritable:
                 'De afbeelding op pagina {page} ({width} × {height} pixels) kan niet worden opgeslagen. Verwijder de afbeelding en sla opnieuw op. Uw andere wijzigingen blijven behouden.',
-            finishNote: 'Voltooi of annuleer eerst de notitie die je aan het schrijven bent.',
+            finishNote: 'Voltooi of annuleer eerst de notitie die u aan het schrijven bent.',
             finishPicture: 'Voltooi of annuleer eerst het plaatsen van de afbeelding.',
-            finishPageOperation: 'Rond de paginabewerking af voordat je een afbeelding plaatst.',
-            pictureKept: 'Het document is gewijzigd. Je afbeelding is bewaard.',
+            finishPageOperation: 'Rond de paginabewerking af voordat u een afbeelding plaatst.',
+            pictureKept: 'Het document is gewijzigd. Uw afbeelding is bewaard.',
             pictureLost:
                 'De herstelde afbeelding op pagina {page} staat niet meer in het bestand en er is geen kopie van over. Verwijder de afbeelding om de andere wijzigingen op te slaan.',
             documentNotEditable: 'Het document kan momenteel niet worden bewerkt.',
@@ -2795,6 +2838,11 @@ export default {
             convert: 'Conversie mislukt',
         },
         workspace: {
+            openTabsTitle: 'De geopende tabbladen konden niet worden vastgelegd',
+            openTabsDiskFull:
+                'Uw documenten en de wijzigingen daarin zijn veilig. De app kon de geopende tabbladen of uw laatste instellingen niet vastleggen, omdat de schijf met de eigen gegevens van de app vol is. Maak ruimte vrij op de schijf met deze map en sluit de app opnieuw af. Als u nu afsluit, worden uw tabbladen de volgende keer misschien niet geopend: {path}',
+            openTabsNotWritten:
+                'Uw documenten en de wijzigingen daarin zijn veilig. De app kon de geopende tabbladen of uw laatste instellingen niet vastleggen. Probeer opnieuw af te sluiten. Als u nu afsluit, worden uw tabbladen de volgende keer misschien niet geopend.',
             recoveryNoteTooLong: 'De open notitie is te lang om te herstellen.',
             recoveryProtectionHint: 'Sla {fileName} op om de laatste wijzigingen te beschermen. Er kon geen herstelkopie worden gemaakt.',
             revealInFolderFailed: 'Het bestand kon niet in de bijbehorende map worden getoond.',
@@ -2813,6 +2861,8 @@ export default {
                 'De tabbladen van uw vorige sessie konden niet opnieuw worden geopend. De herstelgegevens zijn bewaard.',
             hearNoMore: 'Niet meer melden',
             documentLeftOut: 'Eén document uit een eerdere sessie kon niet worden overgenomen. De bestanden staan nog in {path}.',
+            documentExposed:
+                'Eén document uit een eerdere sessie kon niet worden overgenomen. De bestanden staan in {path}. Start geen oudere versie van EVB Viewer totdat deze bestanden naar een andere map zijn verplaatst, want die zou ze verwijderen.',
             changesLeftOut:
                 'Sommige niet-opgeslagen wijzigingen konden niet worden gelezen. De andere zijn geopend en een volledige kopie is bewaard in {path}.',
             windowLeftOut: 'De tabbladen van een eerder venster konden niet opnieuw worden geopend. De gegevens zijn bewaard in {path}.',
@@ -2833,7 +2883,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} is beschadigd of onvolledig. Er is een herstelde kopie geopend waarin pagina’s kunnen ontbreken. Sla deze op onder een nieuwe naam. Het originele bestand blijft ongewijzigd.',
             documentNotReopenedDescription:
-                '{fileName} liet de viewer stoppen tijdens het openen en is daarom niet opnieuw geopend. Je kunt het opnieuw openen via Recente bestanden.',
+                'De viewer stopte terwijl {fileName} werd geopend. Daarom is het bestand niet opnieuw geopend. U kunt het opnieuw openen via Recente bestanden.',
             unsavedWorkKeptDescription:
                 'De niet-opgeslagen wijzigingen in {fileName} konden niet worden geopend. Ze zijn niet verwijderd. Ze staan in {path} en de app probeert het bij de volgende start opnieuw.',
             openedAsLastSaved: 'Het document is geopend zoals het het laatst is opgeslagen.',
@@ -2850,6 +2900,10 @@ export default {
         settings: {
             load: 'Instellingen konden niet worden geladen',
             save: 'De instellingen konden niet worden opgeslagen. Probeer het opnieuw.',
+            refusalNotKeptTitle: 'Een privacykeuze is niet opgeslagen',
+            refusalNotKept:
+                'U hebt foutrapporten, de gebruikstelling of externe MCP uitgeschakeld, maar dit kon niet worden opgeslagen. Bij de volgende start kan het weer ingeschakeld zijn. Controleer de schrijfrechten en de vrije schijfruimte en probeer het opnieuw.',
+            quitAnyway: 'Toch afsluiten',
             storageFull: 'De opslag is vol. Maak ruimte vrij en probeer het opnieuw.',
             storageUnavailable: 'Toegang tot de opslag is geblokkeerd. Sta toegang toe en probeer het opnieuw.',
             recovered:

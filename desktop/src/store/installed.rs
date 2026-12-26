@@ -219,6 +219,8 @@ pub(super) struct Prepared {
     pub(super) root: PathBuf,
     /// The documents this session must not open.
     pub(super) refused: BTreeSet<String>,
+    /// What the list on disk does not name.
+    pub(super) unrecorded: left_out::Untold,
     /// Still to record.
     pub(super) activation: Option<Activation>,
     pub(super) lock: Option<lock::StoreLock>,
@@ -329,9 +331,22 @@ fn private(namespace: &Path) -> io::Result<()> {
 /// A crash can leave a pending receipt, never authority to skip inspection.
 fn prepare_in(
     profile: &Path,
+    chosen: Chosen,
+    build: &ReleaseTag,
+    free: fn(&Path) -> io::Result<u64>,
+) -> io::Result<Prepared> {
+    let mut exposed = Vec::new();
+    prepare_store(profile, chosen, build, free, &mut exposed)
+        .map_err(|error| left_out::with_exposed(error, exposed))
+}
+
+/// `exposed` gets the folders the old app would delete, whether or not the start goes on.
+fn prepare_store(
+    profile: &Path,
     mut chosen: Chosen,
     build: &ReleaseTag,
     free: fn(&Path) -> io::Result<u64>,
+    exposed: &mut Vec<PathBuf>,
 ) -> io::Result<Prepared> {
     let root = chosen.root.clone();
     let namespace = root.parent().expect("namespace contains document-store");
@@ -369,11 +384,14 @@ fn prepare_in(
             (receipt, unusable)
         }
     };
-    let returned = left_out::take_back(&root);
+    let (returned, still_aside) = left_out::take_back(&root);
     let mut checked = inspection::inspect(&root);
+    checked.still_aside = still_aside;
     if returned {
         checked.settle_unclaimed();
     }
+    // First, because the reader can go back to the old app after any failure below. The store is locked.
+    *exposed = left_out::mark(&root, checked.left_out.keys());
     let free_bytes = free(profile)?.min(free(namespace).map_err(in_store)?);
     // Reserve room for a second set of the claimed checkpoints and
     // the two small atomic receipts. No document copies are required.
@@ -420,10 +438,11 @@ fn prepare_in(
     let activation = (written.is_ok() && receipt.restored_documents.is_none())
         .then_some(Activation { path, receipt });
     // The intent is on disk and everything was inspected, so records may move now.
-    let refused = left_out::keep(&root, checked, chosen.aside.as_deref());
+    let (refused, unrecorded) = left_out::keep(&root, checked, chosen.aside.as_deref());
     Ok(Prepared {
         root,
         refused,
+        unrecorded,
         activation,
         lock: chosen.lock,
     })

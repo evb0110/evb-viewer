@@ -5269,12 +5269,10 @@ mod tests {
                 toast.actions.len()
             };
             assert_eq!(
-                buttons(&|document, cx| document.end_ocr(
-                    Finish::Cancelled,
-                    1,
-                    &Pages::All { count: 8 },
-                    cx
-                )),
+                buttons(&|document, cx| {
+                    let run = document.admit_ocr_for_test(Pages::All { count: 8 });
+                    document.end_ocr(&run, Finish::Cancelled, 1, cx)
+                }),
                 2
             );
             let mut applied = |first, last, errors: &[&str]| {
@@ -5284,7 +5282,8 @@ mod tests {
                         ..Outline::default()
                     };
                     let pages = Pages::Ranges(vec![(first, last)]);
-                    document.ocr_committed(Adopted { after: 2 }, &pages, outline, cx);
+                    let run = document.admit_ocr_for_test(pages);
+                    document.ocr_committed(&run, Adopted { after: 2 }, outline, cx);
                 })
             };
             assert_eq!(applied(1, 1, &[]), 2, "seven pages are left");

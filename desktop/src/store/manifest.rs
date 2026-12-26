@@ -2,9 +2,10 @@
 //! directory. Decoding accepts exactly what `isManifest` accepts. Fields this version does not know are
 //! kept and written back, as the TypeScript store's object spreads keep them.
 
-use super::witness;
+use super::{fsio, signed, witness};
 use crate::bounded_json::is_place;
 use serde_json::{Map, Value};
+use std::{io, path::Path};
 
 /// The manifest key that marks a working revision an open made itself (M18): a protected PDF's decrypted
 /// copy or a damaged PDF's repaired one. The predecessor keeps unknown keys.
@@ -20,10 +21,21 @@ const TAKEN_CONTENT: &str = "evbTakenContent";
 const TAKING: &str = "evbTaking";
 const OPENED_PAGES: &str = "evbOpenedPages";
 const OPENED_MARKS: &str = "evbOpenedMarks";
+/// Edits show on another file only with proof that their pages are in it. Records of versions that did not
+/// describe the opened file lack the key: for them the same size and time are all there is.
+const NEEDS_PROOF: &str = "evbNeedsProof";
 /// The `witness::Seen::lasting` of the destination, from the look that made it the baseline.
 const BASELINE_APPROVAL: &str = "evbBaselineApproval";
+/// The last `meanwhile` number whose files later drafts replaced.
+const MEANWHILE_ENDED: &str = "evbMeanwhileEnded";
+/// How many pages the Assistant took out that the destination still has.
+const REMOVED_BY_ASSISTANT: &str = "evbRemovedByAssistant";
 /// The reader gave up the unsaved work in this revision, but an interrupted Save still needs the record.
 const DISCARDED: &str = "evbDiscarded";
+/// The `signed::mark` of the protection record that a Save As ended. The record itself can still be there.
+const PROTECTION_ENDED: &str = "evbProtectionEnded";
+/// In a publish record: its file is installed, and the staging name is a second name of it.
+const INSTALLED: &str = "evbInstalled";
 
 #[derive(Clone, Copy)]
 pub enum PreparedOpen {
@@ -35,6 +47,16 @@ pub enum PreparedOpen {
 
 pub const DOCUMENTS_DIR: &str = "documents";
 pub const MANIFEST_NAME: &str = "manifest.json";
+
+/// Whether the document directory `dir` has a manifest. An empty file is none: `installed::left_out`
+/// puts one where the manifest is missing.
+pub fn is_in(dir: &Path) -> io::Result<bool> {
+    match dir.join(MANIFEST_NAME).symlink_metadata() {
+        Ok(meta) => Ok(!meta.is_file() || meta.len() > 0),
+        Err(error) if fsio::is_missing(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
 
 pub fn is_store_id(id: &str) -> bool {
     (1..=128).contains(&id.len())
@@ -184,6 +206,21 @@ pub struct PendingPublish {
     pub extra: Map<String, Value>,
 }
 
+impl PendingPublish {
+    /// The record of a finished Save whose staging name could not be removed yet. The old app deletes a
+    /// staging file that has the recorded witness, or any where none is recorded, whatever the destination
+    /// holds by then. So the record gets a witness that no file has.
+    pub(super) fn installed(mut self) -> Self {
+        self.witness = Some(INSTALLED.into());
+        self.extra.insert(INSTALLED.into(), Value::Bool(true));
+        self
+    }
+
+    pub(super) fn is_installed(&self) -> bool {
+        self.extra.get(INSTALLED) == Some(&Value::Bool(true))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
     pub ext: String,
@@ -292,6 +329,17 @@ impl Manifest {
         self.extra.get(OPENED_PAGES)?.as_str()
     }
 
+    pub(super) fn meanwhile_ended(&self) -> u64 {
+        self.extra
+            .get(MEANWHILE_ENDED)
+            .and_then(Value::as_u64)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn end_meanwhile(&mut self, number: u64) {
+        self.extra.insert(MEANWHILE_ENDED.into(), number.into());
+    }
+
     pub fn opened_marks(&self) -> Option<&str> {
         self.extra.get(OPENED_MARKS)?.as_str()
     }
@@ -312,6 +360,16 @@ impl Manifest {
             .then_some(approval)
     }
 
+    /// Notes from the first commit on that the size and time of a file do not prove it: a crash can come
+    /// before the opened version is copied or described.
+    pub(super) fn require_proof(&mut self) {
+        self.extra.insert(NEEDS_PROOF.into(), Value::Bool(true));
+    }
+
+    pub fn needs_proof(&self) -> bool {
+        self.extra.get(NEEDS_PROOF) == Some(&Value::Bool(true))
+    }
+
     /// Record why the working copy was made before its first revision can be recovered.
     pub(super) fn mark_prepared_open(&mut self, kind: PreparedOpen) {
         self.extra.insert(PREPARED_OPEN.into(), Value::Bool(true));
@@ -322,6 +380,20 @@ impl Manifest {
             PreparedOpen::Incomplete => self.mark_pages_missing(),
             PreparedOpen::Repaired => self.mark_pages_complete(),
         }
+    }
+
+    /// Notes, in the commit that names the new file, that `record` protects nothing any more.
+    pub(super) fn end_protection(&mut self, record: &signed::Protected) {
+        self.extra
+            .insert(PROTECTION_ENDED.into(), signed::mark(record).into());
+    }
+
+    pub fn has_ended_protection(&self, record: &signed::Protected) -> bool {
+        self.extra.get(PROTECTION_ENDED).and_then(Value::as_str) == Some(&signed::mark(record))
+    }
+
+    pub(super) fn forget_ended_protection(&mut self) {
+        self.extra.remove(PROTECTION_ENDED);
     }
 
     fn mark_pages_complete(&mut self) {
@@ -345,11 +417,25 @@ impl Manifest {
         self.extra.get(DECRYPTED_OPEN) == Some(&Value::Bool(true))
     }
 
+    pub(super) fn note_removed_by_assistant(&mut self, pages: u32) {
+        if pages == 0 {
+            self.extra.remove(REMOVED_BY_ASSISTANT);
+        } else {
+            self.extra.insert(REMOVED_BY_ASSISTANT.into(), pages.into());
+        }
+    }
+
+    pub fn removed_by_assistant(&self) -> u32 {
+        let pages = self.extra.get(REMOVED_BY_ASSISTANT).and_then(Value::as_u64);
+        pages.map_or(0, |pages| pages.try_into().unwrap_or(u32::MAX))
+    }
+
     /// A confirmed publication makes the unprotected file the new baseline, even after a crash.
     pub(super) fn acknowledge_publication(&mut self, destination: String, witness: String) {
         self.destination = Some(destination);
         self.baseline = Some(witness);
         self.extra.remove(DECRYPTED_OPEN);
+        self.extra.remove(REMOVED_BY_ASSISTANT);
         self.extra.remove(TAKING);
         self.extra.remove(PAGES_MISSING);
         self.mark_pages_complete();
