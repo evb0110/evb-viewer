@@ -92,6 +92,13 @@ impl Selection {
         end
     }
 
+    /// Moves the keyboard cursor anchor to `page` without altering the ticked set, so a later
+    /// `Shift+Arrow` starts from the page the user moved to instead of jumping back to an older tick.
+    pub fn move_cursor(&mut self, page: usize) {
+        self.anchor = Some(page);
+        self.end = Some(page);
+    }
+
     /// Toggles one-based `page` via its checkbox without clearing other selected pages.
     pub fn toggle(&mut self, page: usize) {
         if !self.pages.remove(&page) {
@@ -1017,6 +1024,14 @@ mod tests {
         selection.select_all(9);
         assert_eq!(selection.extend(1, true, 9), 9);
         assert_eq!(selection.pages.len(), 9);
+        // Moving the keyboard cursor after toggling keeps the ticked page until Shift extends from
+        // the new cursor instead of jumping backward.
+        selection.clear();
+        selection.toggle(1);
+        selection.move_cursor(4);
+        assert_eq!(selection.pages, BTreeSet::from([1]));
+        assert_eq!(selection.extend_with(4, 6, |end| (end + 2).min(6)), 6);
+        assert_eq!(selection.pages, BTreeSet::from([4, 5, 6]));
     }
 
     /// SB-T9: Select All, Invert, Toggle and Clear operate across `1..=count`.

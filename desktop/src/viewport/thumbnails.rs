@@ -58,8 +58,6 @@ const CELL_LABEL_HEIGHT: f32 = 18.0;
 const MIN_GRID_THUMB_WIDTH: f64 = 96.0;
 /// Minimum picture height to place pages side by side in multiple columns (at 1x UI scale).
 const MIN_GRID_THUMB_HEIGHT: f64 = 72.0;
-/// Minimum picture width so ultra-narrow single-column rails never collapse to zero.
-const MIN_THUMB_WIDTH: f64 = 24.0;
 /// Minimum card height (at 1x UI scale).
 const CELL_MIN_HEIGHT: f32 = 84.0;
 /// Width/height of the tick-box click target overlaid on the picture corner.
@@ -427,7 +425,7 @@ impl GridLayout {
         let cell_w = ((avail_w - (columns - 1) as f64 * gap_x) / columns as f64)
             .floor()
             .max(1.0);
-        let slot_thumb_w = (cell_w - 2.0 * pad_x).max(MIN_THUMB_WIDTH);
+        let slot_thumb_w = (cell_w - 2.0 * pad_x).max(1.0).min(cell_w);
         let slot_thumb_h = (slot_thumb_w * aspect).max(1.0);
         let cell_h = (pad_top + slot_thumb_h + label_gap + label_h + pad_bottom)
             .ceil()
@@ -1609,7 +1607,9 @@ impl Viewer {
             "end" => count,
             _ => return,
         };
-        self.sidebar_jump(target.clamp(1, count), cx);
+        let target = target.clamp(1, count);
+        self.rail.selection.move_cursor(target);
+        self.sidebar_jump(target, cx);
         cx.stop_propagation();
     }
 
@@ -1920,10 +1920,6 @@ impl Viewer {
                         .map(|printed| page_label_tpl.replace("{label}", printed));
                     let section_detail = viewer.rail_section_title(page).map(str::to_owned);
                     let accessible_page = format!("{page_word} {page}");
-                    let visible_page = match printed_label.as_deref() {
-                        Some(printed) => format!("{printed} ({page})"),
-                        None => page.to_string(),
-                    };
                     let name = match &printed_detail {
                         Some(detail) => format!("{accessible_page}, {detail}"),
                         None => accessible_page.clone(),
@@ -1969,7 +1965,6 @@ impl Viewer {
                     let check_box = CHECKBOX_BOX_SIZE * ui_scale;
                     div()
                         .id(("thumbnail", page))
-                        .group(row_group.clone())
                         .role(Role::ListItem)
                         .aria_label(name)
                         .aria_selected(is_current)
@@ -1998,16 +1993,19 @@ impl Viewer {
                             |row| row.opacity(DRAG_SOURCE_OPACITY),
                         )
                         .when(drag_targets.is_none(), |row| {
-                            // Drawn under the picture, with the rest of the card's fill.
-                            row.on_hover(cx.listener(move |viewer, entered: &bool, _, cx| {
-                                let hovered = &mut viewer.rail.hovered;
-                                if *entered {
-                                    *hovered = Some(page);
-                                } else if *hovered == Some(page) {
-                                    *hovered = None;
-                                }
-                                cx.notify();
-                            }))
+                            // Drawn under the picture, with the rest of the card's fill; also
+                            // gate hover group and card tooltip so drags never flash tick boxes.
+                            row.group(row_group.clone())
+                                .when_some(label_tooltip, |row, tip| row.app_tooltip(tip, ""))
+                                .on_hover(cx.listener(move |viewer, entered: &bool, _, cx| {
+                                    let hovered = &mut viewer.rail.hovered;
+                                    if *entered {
+                                        *hovered = Some(page);
+                                    } else if *hovered == Some(page) {
+                                        *hovered = None;
+                                    }
+                                    cx.notify();
+                                }))
                         })
                         .aria_description(description)
                         // The rail takes the keys after a click.
@@ -2099,16 +2097,20 @@ impl Viewer {
                                         .justify_center()
                                         .cursor_default()
                                         .when(!show_check, |el| {
-                                            el.opacity(0.0)
-                                                .group_hover(row_group.clone(), |s| s.opacity(1.0))
+                                            el.opacity(0.0).when(drag_targets.is_none(), |el| {
+                                                el.group_hover(row_group.clone(), |s| {
+                                                    s.opacity(1.0)
+                                                })
+                                            })
                                         })
                                         .control_states(theme.row, false)
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                                        .on_mouse_down(MouseButton::Left, {
+                                            let check_focus = row_focus.clone();
+                                            cx.listener(move |_, _: &MouseDownEvent, window, cx| {
+                                                window.focus(&check_focus, cx);
                                                 cx.stop_propagation();
-                                            }),
-                                        )
+                                            })
+                                        })
                                         .on_click(cx.listener(
                                             move |viewer, _: &ClickEvent, _, cx| {
                                                 cx.stop_propagation();
@@ -2129,7 +2131,7 @@ impl Viewer {
                                                 .border_color(if is_selected {
                                                     theme.primary
                                                 } else {
-                                                    theme.strong_border
+                                                    theme.muted
                                                 })
                                                 .bg(if is_selected {
                                                     theme.primary
@@ -2201,8 +2203,57 @@ impl Viewer {
                                     )
                                 }),
                         )
-                        // Bottom: centered page number below the picture.
-                        .child(
+                        // Bottom: centered page number below the picture. Long printed labels
+                        // truncate while keeping the physical `({page})` suffix visible.
+                        .child({
+                            let label_weight = if is_current {
+                                gpui::FontWeight::BOLD
+                            } else {
+                                gpui::FontWeight::MEDIUM
+                            };
+                            let label_color = if is_current {
+                                theme.bar.on_ink
+                            } else {
+                                theme.text
+                            };
+                            let inner = match printed_label {
+                                Some(printed) => div()
+                                    .max_w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(2.0 * ui_scale))
+                                    .text_size(px(tokens::TEXT_SIZE_META * ui_scale))
+                                    .line_height(px(layout.label_h as f32))
+                                    .font_weight(label_weight)
+                                    .text_color(label_color)
+                                    .child(
+                                        div()
+                                            .debug_selector(move || {
+                                                format!("thumb-label-printed-{page}")
+                                            })
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(printed),
+                                    )
+                                    .child(
+                                        div()
+                                            .debug_selector(move || {
+                                                format!("thumb-label-page-{page}")
+                                            })
+                                            .flex_none()
+                                            .whitespace_nowrap()
+                                            .child(format!("({page})")),
+                                    ),
+                                None => div()
+                                    .max_w_full()
+                                    .text_size(px(tokens::TEXT_SIZE_META * ui_scale))
+                                    .line_height(px(layout.label_h as f32))
+                                    .font_weight(label_weight)
+                                    .text_color(label_color)
+                                    .truncate()
+                                    .child(page.to_string()),
+                            };
                             div()
                                 .id(("thumb-label", page))
                                 .debug_selector(move || format!("thumb-label-{page}"))
@@ -2211,26 +2262,8 @@ impl Viewer {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .when_some(label_tooltip, |el, tip| el.app_tooltip(tip, ""))
-                                .child(
-                                    div()
-                                        .max_w_full()
-                                        .text_size(px(tokens::TEXT_SIZE_META * ui_scale))
-                                        .line_height(px(layout.label_h as f32))
-                                        .font_weight(if is_current {
-                                            gpui::FontWeight::BOLD
-                                        } else {
-                                            gpui::FontWeight::MEDIUM
-                                        })
-                                        .text_color(if is_current {
-                                            theme.bar.on_ink
-                                        } else {
-                                            theme.text
-                                        })
-                                        .truncate()
-                                        .child(visible_page),
-                                ),
-                        )
+                                .child(inner)
+                        })
                         .into_any_element()
                 })
                 .collect()
@@ -2473,13 +2506,29 @@ impl Viewer {
                                 window,
                             );
                             if is_selected {
+                                // In high-contrast themes `theme.bar.paint` draws a 1 px solid
+                                // primary border on `row_bounds` for the current page, so selected
+                                // pages draw an inset 2 px dashed outline that stays distinct even
+                                // when a page is both current and selected.
+                                let (outline_bounds, outline_radius, border_style) =
+                                    if crate::ui::contrast::active() {
+                                        (
+                                            item.row_bounds.inset(px(2.0)),
+                                            Corners::all(px((crate::ui::tokens::CONTROL_RADIUS
+                                                - 2.0)
+                                                .max(0.0))),
+                                            gpui::BorderStyle::Dashed,
+                                        )
+                                    } else {
+                                        (item.row_bounds, row_radius, gpui::BorderStyle::Solid)
+                                    };
                                 window.paint_quad(gpui::quad(
-                                    item.row_bounds,
-                                    row_radius,
+                                    outline_bounds,
+                                    outline_radius,
                                     gpui::transparent_black(),
                                     px(2.0),
                                     theme.primary,
-                                    gpui::BorderStyle::Solid,
+                                    border_style,
                                 ));
                             }
                             // SB-T7 / calm reveal: only draw paper + shadow + bitmap once
@@ -2650,6 +2699,19 @@ mod tests {
         // 1.25x UI scale keeps the same column counts at scaled minimum/default widths.
         assert_eq!(GridLayout::compute(259.0, a4, 1.25).columns, 1);
         assert_eq!(GridLayout::compute(324.0, a4, 1.25).columns, 2);
+
+        // Tiny transient rail widths must never let slot_thumb_w overflow cell_w.
+        for (rail_w, scale) in [(36.0, 2.0), (24.0, 1.0), (10.0, 2.0)] {
+            let tiny = GridLayout::compute(rail_w, a4, scale);
+            assert_eq!(tiny.columns, 1);
+            assert!(tiny.slot_thumb_w >= 1.0);
+            assert!(
+                tiny.slot_thumb_w <= tiny.cell_w,
+                "tiny rail ({rail_w} @ {scale}x): slot_thumb_w {} > cell_w {}",
+                tiny.slot_thumb_w,
+                tiny.cell_w
+            );
+        }
     }
 
     /// SB-T4 / §7 Second review: thumbnail raster width rounds up to 32 px buckets.
@@ -4817,6 +4879,498 @@ mod tests {
             });
         });
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Hovering anywhere on a page card (not only the 18 px caption strip) reveals its
+    /// printed label and bookmark section tooltip, and long printed labels truncate without
+    /// clipping off the physical `({page})` suffix.
+    #[gpui::test]
+    fn whole_card_tooltip_and_non_clipping_printed_page_label(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            history::metadata::{LabelRange, Metadata},
+            layout::PageBox,
+            page_labels::PageLabels,
+            ui::tooltip::TOOLTIP_DELAY,
+        };
+        use gpui_component::ActiveTheme as _;
+        use serde_json::json;
+
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("rail-card-tooltip", cx);
+        cx.simulate_resize(size(px(1200.), px(760.)));
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..4 {
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+                cx.run_until_parked();
+            }
+        };
+        cx.update(|window, cx| {
+            let shared = view.read(cx).shared().expect("shared").clone();
+            shared.update(cx, |shared, cx| {
+                shared
+                    .edits
+                    .as_mut()
+                    .expect("edits")
+                    .import_metadata(Metadata {
+                        bookmarks: Some(vec![json!({
+                            "title": "Chapter 3",
+                            "pageIndex": 0,
+                            "items": []
+                        })]),
+                        ..Default::default()
+                    });
+                cx.notify();
+            });
+            view.update(cx, |viewer, cx| {
+                let a4 = PageBox {
+                    view_box: [0.0, 0.0, 595.0, 842.0],
+                    rotation: 0,
+                    user_unit: 1.0,
+                };
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![a4; 4];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                doc.labels = PageLabels::from_ranges(
+                    &[LabelRange {
+                        start_page: 1,
+                        style: Some("D".into()),
+                        prefix: "Appendix-Section-Long-".into(),
+                        start_number: 12,
+                    }],
+                    4,
+                );
+                viewer.page = 1;
+                viewer.toggle_sidebar(window, cx);
+                cx.notify();
+            });
+        });
+        settle(cx);
+
+        // Printed label truncates while the physical `(1)` suffix keeps its width inside the card.
+        let label_b = cx.debug_bounds("thumb-label-1").expect("label 1 bounds");
+        let printed_b = cx
+            .debug_bounds("thumb-label-printed-1")
+            .expect("printed prefix bounds");
+        let page_b = cx
+            .debug_bounds("thumb-label-page-1")
+            .expect("physical page suffix bounds");
+        assert!(
+            page_b.size.width > px(8.0),
+            "physical page suffix must keep visible width: {page_b:?}"
+        );
+        assert!(
+            page_b.right() <= label_b.right() + px(1.0),
+            "physical page suffix {page_b:?} must stay inside label {label_b:?}"
+        );
+        assert!(
+            printed_b.right() <= page_b.left() + px(1.0),
+            "printed prefix {printed_b:?} must truncate before suffix {page_b:?}"
+        );
+
+        let popover_quads = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let popover: gpui::Background = cx.theme().tokens.popover.into();
+                window
+                    .painted_quads()
+                    .iter()
+                    .filter(|q| q.background == popover)
+                    .count()
+            })
+        };
+        // Pointer away: no tooltip open yet.
+        cx.simulate_mouse_move(point(px(1100.), px(700.)), None, gpui::Modifiers::none());
+        settle(cx);
+        let baseline = popover_quads(cx);
+
+        // Hover the upper picture area of card 1 (well above the 18 px caption strip).
+        let picture_point = cx.update(|_, cx| {
+            let item = &view.read(cx).rail.items[0];
+            let p = item.bounds.center();
+            assert!(
+                p.y < label_b.top() - px(10.0),
+                "probe point {p:?} must lie over the picture above {label_b:?}"
+            );
+            p
+        });
+        cx.simulate_mouse_move(picture_point, None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(TOOLTIP_DELAY + Duration::from_millis(50));
+        cx.run_until_parked();
+        assert!(
+            popover_quads(cx) > baseline,
+            "hovering the page picture must show the card tooltip"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Dragging a page across other cards must not flash unchecked tick boxes via `group_hover`,
+    /// and clicking a tick box while the document viewport has focus must focus the Pages list.
+    #[gpui::test]
+    fn drag_suppresses_tick_box_hover_and_tick_click_focuses_rail(cx: &mut gpui::TestAppContext) {
+        use crate::layout::PageBox;
+
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("rail-drag-hover-focus", cx);
+        cx.simulate_resize(size(px(1200.), px(760.)));
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..4 {
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+                cx.run_until_parked();
+            }
+        };
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let a4 = PageBox {
+                    view_box: [0.0, 0.0, 595.0, 842.0],
+                    rotation: 0,
+                    user_unit: 1.0,
+                };
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![a4; 4];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                viewer.page = 1;
+                viewer.toggle_sidebar(window, cx);
+                cx.notify();
+            });
+        });
+        settle(cx);
+
+        // Start dragging page 1 over card 2: card 2's tick box must stay hidden while dragging.
+        let (card1_center, card2_center) = cx.update(|_, cx| {
+            let rail = &view.read(cx).rail;
+            (
+                rail.items[0].row_bounds.center(),
+                rail.items[1].row_bounds.center(),
+            )
+        });
+        let box2 = cx.debug_bounds("thumb-check-box-2").expect("box 2");
+        cx.simulate_mouse_down(card1_center, MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_move(
+            card2_center,
+            Some(MouseButton::Left),
+            gpui::Modifiers::none(),
+        );
+        settle(cx);
+        assert!(
+            cx.update(|_, cx| view.read(cx).rail.dropping_slot().is_some()),
+            "drag must be active over card 2"
+        );
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let theme = Theme::new(cx.global::<Settings>().active.dark);
+            let s2 = box2.scale(window.scale_factor());
+            let flashed = window.painted_quads().iter().any(|q| {
+                (q.bounds.origin.x - s2.origin.x).0.abs() < 1.5
+                    && (q.bounds.origin.y - s2.origin.y).0.abs() < 1.5
+                    && (q.bounds.size.width - s2.size.width).0.abs() < 1.5
+                    && (q.bounds.size.height - s2.size.height).0.abs() < 1.5
+                    && q.background == gpui::solid_background(theme.elevated)
+            });
+            assert!(
+                !flashed,
+                "dragging across card 2 must not flash its unchecked tick box"
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        cx.simulate_mouse_up(card2_center, MouseButton::Left, gpui::Modifiers::none());
+        settle(cx);
+
+        // Move focus back to the document viewport, then click page 2's tick box:
+        // focus must transfer to the Pages rail so Space acts on it immediately.
+        cx.update(|window, cx| {
+            let doc_focus = view.read(cx).focus.clone();
+            window.focus(&doc_focus, cx);
+        });
+        settle(cx);
+        assert!(
+            !cx.update(|window, cx| {
+                view.read(cx)
+                    .tab
+                    .sidebar
+                    .as_ref()
+                    .unwrap()
+                    .focuses
+                    .rail
+                    .is_focused(window)
+            }),
+            "document viewport should hold focus before clicking tick box"
+        );
+        let check2 = cx.debug_bounds("thumb-check-2").expect("check 2");
+        cx.simulate_click(check2.center(), gpui::Modifiers::none());
+        settle(cx);
+        assert!(
+            cx.update(|window, cx| {
+                view.read(cx)
+                    .tab
+                    .sidebar
+                    .as_ref()
+                    .unwrap()
+                    .focuses
+                    .rail
+                    .is_focused(window)
+            }),
+            "clicking a tick box must focus the Pages list"
+        );
+        cx.simulate_keystrokes("space");
+        settle(cx);
+        assert_eq!(
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .rail
+                    .selection
+                    .pages
+                    .iter()
+                    .copied()
+                    .collect::<Vec<_>>()
+            }),
+            vec![1, 2],
+            "Space right after clicking a tick box must toggle the current page"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Unchecked tick-box borders meet 3:1 contrast against white paper and elevated fill,
+    /// and Windows contrast themes draw current (1 px solid outer) and selected (2 px dashed
+    /// inset) outlines distinctly both separately and when combined on the same page.
+    #[gpui::test]
+    fn high_contrast_distinguishes_current_and_selected_cards_and_tick_border_meets_contrast(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::layout::PageBox;
+
+        let contrast_ratio = |a: u32, b: u32| -> f32 {
+            let lum = |hex: u32| {
+                let [r, g, b, _] = hex.to_be_bytes().map(|c| {
+                    let s = f32::from(c) / 255.0;
+                    if s <= 0.04045 {
+                        s / 12.92
+                    } else {
+                        ((s + 0.055) / 1.055).powf(2.4)
+                    }
+                });
+                0.2126 * r + 0.7152 * g + 0.0722 * b
+            };
+            let (la, lb) = (lum(a) + 0.05, lum(b) + 0.05);
+            la.max(lb) / la.min(lb)
+        };
+        assert!(
+            contrast_ratio(tokens::LIGHT.text_muted, 0xffffffff) >= 3.0,
+            "light unchecked tick-box border must reach 3:1 on white page paper"
+        );
+        assert!(
+            contrast_ratio(tokens::LIGHT.text_muted, tokens::LIGHT.bg_elevated) >= 3.0,
+            "light unchecked tick-box border must reach 3:1 against its opaque fill"
+        );
+        assert!(
+            contrast_ratio(tokens::DARK.text_muted, tokens::DARK.bg_elevated) >= 3.0,
+            "dark unchecked tick-box border must reach 3:1 against its opaque fill"
+        );
+
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("rail-contrast-states", cx);
+        cx.simulate_resize(size(px(1200.), px(760.)));
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..4 {
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+                cx.run_until_parked();
+            }
+        };
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let a4 = PageBox {
+                    view_box: [0.0, 0.0, 595.0, 842.0],
+                    rotation: 0,
+                    user_unit: 1.0,
+                };
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![a4; 4];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                viewer.page = 1;
+                viewer.toggle_sidebar(window, cx);
+                cx.notify();
+            });
+        });
+        settle(cx);
+
+        // Tick page 2 so unchecked box 1 is visible; verify its border uses high-contrast `theme.muted`.
+        let check2 = cx.debug_bounds("thumb-check-2").expect("check 2");
+        cx.simulate_click(check2.center(), gpui::Modifiers::none());
+        cx.simulate_mouse_move(point(px(1100.), px(700.)), None, gpui::Modifiers::none());
+        settle(cx);
+        let box1 = cx.debug_bounds("thumb-check-box-1").expect("box 1");
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let theme = Theme::new(cx.global::<Settings>().active.dark);
+            let s1 = box1.scale(window.scale_factor());
+            let has_muted_border = window.painted_quads().iter().any(|q| {
+                (q.bounds.origin.x - s1.origin.x).0.abs() < 1.5
+                    && (q.bounds.origin.y - s1.origin.y).0.abs() < 1.5
+                    && (q.bounds.size.width - s1.size.width).0.abs() < 1.5
+                    && (q.bounds.size.height - s1.size.height).0.abs() < 1.5
+                    && q.border_color == theme.muted
+            });
+            assert!(
+                has_muted_border,
+                "unchecked tick box must draw with high-contrast muted border"
+            );
+        });
+
+        // Switch to Windows High Contrast (Aquatic) and verify outer solid current frame vs
+        // inset dashed selected frame both separately and combined on page 1.
+        cx.update(|_, cx| {
+            crate::ui::contrast::set(Some(crate::ui::contrast::tests::AQUATIC), cx);
+        });
+        settle(cx);
+
+        let inspect = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let theme = Theme::new(cx.global::<Settings>().active.dark);
+                let scale = window.scale_factor();
+                let viewer = view.read(cx);
+                let card1 = viewer.rail.items[0].row_bounds;
+                let card2 = viewer.rail.items[1].row_bounds;
+                let approx = |a: Bounds<gpui::ScaledPixels>, b: Bounds<Pixels>| {
+                    let s = b.scale(scale);
+                    (a.origin.x - s.origin.x).0.abs() < 1.5
+                        && (a.origin.y - s.origin.y).0.abs() < 1.5
+                        && (a.size.width - s.size.width).0.abs() < 1.5
+                        && (a.size.height - s.size.height).0.abs() < 1.5
+                };
+                let quads = window.painted_quads();
+                let has_outer_solid = |card: Bounds<Pixels>| {
+                    quads.iter().any(|q| {
+                        approx(q.bounds, card)
+                            && q.border_color == theme.primary
+                            && q.border_style == gpui::BorderStyle::Solid
+                            && q.border_widths.top > gpui::ScaledPixels(0.5 * scale)
+                    })
+                };
+                let has_inset_dashed = |card: Bounds<Pixels>| {
+                    quads.iter().any(|q| {
+                        approx(q.bounds, card.inset(px(2.0)))
+                            && q.border_color == theme.primary
+                            && q.border_style == gpui::BorderStyle::Dashed
+                            && q.border_widths.top >= gpui::ScaledPixels(1.5 * scale)
+                    })
+                };
+                (
+                    has_outer_solid(card1),
+                    has_inset_dashed(card1),
+                    has_outer_solid(card2),
+                    has_inset_dashed(card2),
+                )
+            })
+        };
+        let before = inspect(cx);
+        cx.simulate_keystrokes("space");
+        settle(cx);
+        let after = inspect(cx);
+
+        // Restore normal theme before assertions so the thread-local state never leaks on failure.
+        cx.update(|_, cx| crate::ui::contrast::set(None, cx));
+
+        assert_eq!(
+            before,
+            (true, false, false, true),
+            "high contrast: current-only card 1 gets outer solid frame, selected-only card 2 gets inset dashed frame"
+        );
+        assert_eq!(
+            after,
+            (true, true, false, true),
+            "high contrast: current+selected card 1 must keep both outer solid and inner dashed frames"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Pressing Space to tick a page, arrowing to another page, and pressing Shift+Arrow
+    /// extends from the page the user moved to instead of jumping backward to the older tick.
+    #[gpui::test]
+    fn shift_arrow_after_space_and_plain_arrows_extends_from_current_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::layout::PageBox;
+
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("rail-space-arrow-shift", cx);
+        cx.simulate_resize(size(px(1200.), px(760.)));
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..4 {
+                cx.update(|window, cx| {
+                    window.refresh();
+                    let _ = window.draw(cx);
+                });
+                cx.run_until_parked();
+            }
+        };
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let a4 = PageBox {
+                    view_box: [0.0, 0.0, 595.0, 842.0],
+                    rotation: 0,
+                    user_unit: 1.0,
+                };
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![a4; 6];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                viewer.page = 1;
+                viewer.toggle_sidebar(window, cx);
+                cx.notify();
+            });
+        });
+        settle(cx);
+        assert_eq!(cx.update(|_, cx| view.read(cx).rail.columns()), 2);
+
+        cx.simulate_keystrokes("space");
+        for _ in 0..3 {
+            cx.simulate_keystrokes("right");
+        }
+        settle(cx);
+        assert_eq!(cx.update(|_, cx| view.read(cx).page), 4);
+        assert_eq!(
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .rail
+                    .selection
+                    .pages
+                    .iter()
+                    .copied()
+                    .collect::<Vec<_>>()
+            }),
+            vec![1],
+            "plain arrows after Space keep the ticked page while moving the cursor"
+        );
+
+        cx.simulate_keystrokes("shift-down");
+        settle(cx);
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).page),
+            6,
+            "Shift+Down at page 4 must extend forward to page 6, not jump back to page 3"
+        );
+        assert_eq!(
+            cx.update(|_, cx| {
+                view.read(cx)
+                    .rail
+                    .selection
+                    .pages
+                    .iter()
+                    .copied()
+                    .collect::<Vec<_>>()
+            }),
+            vec![4, 5, 6]
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }
