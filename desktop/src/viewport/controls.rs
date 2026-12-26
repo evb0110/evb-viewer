@@ -279,6 +279,13 @@ pub(super) struct Controls {
 }
 
 impl Controls {
+    /// Whether a close-confirmation dialog (which displays active job progress) is open.
+    pub(super) fn confirming_close(&self) -> bool {
+        self.dialog
+            .as_ref()
+            .is_some_and(|dialog| matches!(dialog.panel, Panel::ConfirmClose { .. }))
+    }
+
     /// After a copy of the words under a mark: a warning if words may be missing, else none.
     pub(super) fn say_marked_words_copied(&mut self, partial: bool) {
         self.copy_notice =

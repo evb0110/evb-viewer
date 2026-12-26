@@ -807,6 +807,10 @@ pub struct Viewer {
     hand: bool,
     #[cfg(test)]
     render_count: Rc<Cell<usize>>,
+    #[cfg(test)]
+    shared_changed_count: Rc<Cell<usize>>,
+    #[cfg(test)]
+    scan_progress_notify_count: Rc<Cell<usize>>,
     drag: Option<Drag>,
     /// A middle or Cmd/Ctrl press on a link, waiting to open it in a new tab on release.
     link_tab_press: Option<(
@@ -998,6 +1002,10 @@ impl Viewer {
             hand: false,
             #[cfg(test)]
             render_count: Rc::new(Cell::new(0)),
+            #[cfg(test)]
+            shared_changed_count: Rc::new(Cell::new(0)),
+            #[cfg(test)]
+            scan_progress_notify_count: Rc::new(Cell::new(0)),
             drag: None,
             link_tab_press: None,
             area_armed: false,
@@ -5101,6 +5109,7 @@ fn rotate_render_image(image: &RenderImage, delta_degrees: u16) -> Option<Arc<Re
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::ui::motion::note_window_renderer(window);
         #[cfg(test)]
         self.render_count.set(self.render_count.get() + 1);
         // Commit BEFORE building toolbar, status bar, and opening overlay on the
@@ -5666,6 +5675,16 @@ impl Viewer {
     #[cfg(test)]
     pub(crate) fn render_count(&self) -> usize {
         self.render_count.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shared_changed_count(&self) -> usize {
+        self.shared_changed_count.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scan_progress_notify_count(&self) -> usize {
+        self.scan_progress_notify_count.get()
     }
 
     /// Shows the open document as a DjVu file, which needs no engine here.
