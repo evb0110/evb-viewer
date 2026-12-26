@@ -172,6 +172,8 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         MenuItem::separator(),
         MenuItem::action(label("menu.newTab"), commands::NewTab)
             .disabled(ctx.has_window && !enabled(Action::NewTab)),
+        MenuItem::action(label("menu.newWhiteboard"), commands::NewWhiteboard)
+            .disabled(ctx.has_window && !enabled(Action::NewWhiteboard)),
         MenuItem::action(label("menu.reopenClosedTab"), commands::ReopenClosedTab)
             .disabled(!ctx.focus.can_reopen_closed_tab),
         MenuItem::action(label("menu.closeTab"), commands::Close)
@@ -374,8 +376,6 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         MenuItem::action(label("annotations.penTabletMode"), commands::PenTabletMode)
             .checked(focus.pen_tablet_mode)
             .disabled(ctx.has_window && !enabled(Action::PenTabletMode)),
-        MenuItem::action(label("menu.newWhiteboard"), commands::NewWhiteboard)
-            .disabled(!enabled(Action::NewWhiteboard)),
     ]);
     menus.push(Menu::new(label("menu.view")).items(view_items));
 
@@ -1296,6 +1296,54 @@ mod tests {
             }
             assert!(shown.contains(&strings.text("menu.services").to_owned()));
             assert!(shown.contains(&strings.text("menu.zoomWindow").to_owned()));
+        }
+    }
+
+    #[test]
+    fn new_whiteboard_lives_in_file_menu_below_new_tab_not_view_menu() {
+        let strings = Strings::default();
+        for is_mac in [true, false] {
+            for has_window in [true, false] {
+                let mut ctx = pdf_context(is_mac);
+                ctx.has_window = has_window;
+                if !has_window {
+                    ctx.focus = Focus::default();
+                }
+                let menus = build(ctx, &strings);
+                let file = menus
+                    .iter()
+                    .find(|m| m.name.as_ref() == strings.text("menu.file"))
+                    .expect("File menu present");
+                let mut file_actions = Vec::new();
+                collect_items(&file.items, &mut file_actions);
+                let new_tab = file_actions
+                    .iter()
+                    .position(|(_, a, _)| Action::from_gpui_action(*a) == Some(Action::NewTab))
+                    .expect("New Tab in File menu");
+                let (name, action, disabled) = file_actions[new_tab + 1];
+                assert_eq!(name, strings.text("menu.newWhiteboard"));
+                assert_eq!(
+                    Action::from_gpui_action(action),
+                    Some(Action::NewWhiteboard)
+                );
+                assert!(
+                    !disabled,
+                    "File > New Whiteboard must stay enabled (is_mac={is_mac}, has_window={has_window})"
+                );
+
+                let view = menus
+                    .iter()
+                    .find(|m| m.name.as_ref() == strings.text("menu.view"))
+                    .expect("View menu present");
+                let mut view_actions = Vec::new();
+                collect_items(&view.items, &mut view_actions);
+                assert!(
+                    view_actions.iter().all(
+                        |(_, a, _)| Action::from_gpui_action(*a) != Some(Action::NewWhiteboard)
+                    ),
+                    "View menu must not contain New Whiteboard (is_mac={is_mac})"
+                );
+            }
         }
     }
 

@@ -1092,7 +1092,11 @@ export default {
         styleDescription:
             'Scegli uno strumento qui sopra per impostarne colore e dimensione oppure fai clic su un’annotazione per modificarla.',
         styleDescriptionNoAnnotations: 'Scegli uno strumento qui sopra per impostarne colore e dimensione.',
-        keepActive: 'Mantieni lo strumento selezionato attivo',
+        keepActive: 'Mantieni strumento attivo',
+        moreOptions: 'Altre opzioni',
+        turnOffMode: 'Disattiva {mode}',
+        filteredCount: '{shown} di {total}',
+        removed: 'Annotazione rimossa',
         addWhiteboardPage: 'Aggiungi pagina',
         penTabletMode: 'Modalità tavoletta grafica',
         penTabletModeDescription:
@@ -1131,13 +1135,13 @@ export default {
         select: 'Seleziona disegno',
         searchAnnotations: 'Cerca annotazioni, testo, autore, pagina...',
         copyOrSave: 'Copia o salva le annotazioni',
-        copyAll: 'Copia tutto',
+        copyAll: 'Copia tutte le annotazioni',
         copyShown: plural({
-            one: 'Copia {count} mostrata',
-            other: 'Copia {count} mostrate',
+            one: 'Copia {count} annotazione mostrata',
+            other: 'Copia {count} annotazioni mostrate',
         }),
-        saveAsText: 'Salva come testo…',
-        saveAsWord: 'Salva come Word…',
+        saveAsText: 'Salva annotazioni come testo…',
+        saveAsWord: 'Salva annotazioni come Word…',
         copied: plural({
             one: '{count} annotazione copiata',
             other: '{count} annotazioni copiate',

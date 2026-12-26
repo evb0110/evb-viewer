@@ -2181,6 +2181,12 @@ impl Viewer {
         self.notice_toasts("test", &entity, cx).into_iter().next()
     }
 
+    fn can_undo_annotation_removal(&self, generation: u64, cx: &App) -> bool {
+        self.shared()
+            .and_then(|shared| shared.read(cx).edits.as_ref())
+            .is_some_and(|edits| edits.generation() == generation && edits.can_undo())
+    }
+
     pub(in crate::viewport) fn notice_toasts(
         &self,
         tab_id: &str,
@@ -2213,6 +2219,68 @@ impl Viewer {
                     let _ = dismiss_viewer.update(cx, |viewer, cx| {
                         viewer.controls.xfa_dismissed = Some(path.clone());
                         cx.notify();
+                    });
+                }),
+            );
+        }
+
+        if let Some(notice) = self.controls.annotation_removed
+            && self.can_undo_annotation_removal(notice.generation, cx)
+        {
+            let seq = notice.seq;
+            let undo_viewer = weak.clone();
+            let dismiss_viewer = weak.clone();
+            let expire_viewer = weak.clone();
+            items.push(
+                ToastItem::new(
+                    format!("viewer-annotation-removed-{tab_id}"),
+                    ToastTone::Info,
+                    text(cx, "annotations.removed"),
+                )
+                .revision(seq)
+                .lifetime(ToastLifetime::SavedFile)
+                .action(
+                    ToastAction::new("undo", text(cx, "menu.undo"), move |_, cx| {
+                        let _ = undo_viewer.update(cx, |viewer, cx| {
+                            if let Some(notice) = viewer.controls.annotation_removed
+                                && notice.seq == seq
+                            {
+                                // Another pane can advance shared history after this toast renders.
+                                if viewer.can_undo_annotation_removal(notice.generation, cx) {
+                                    viewer.history(false, cx);
+                                }
+                                // Keep the action if a busy editor temporarily blocked Undo.
+                                if !viewer.can_undo_annotation_removal(notice.generation, cx) {
+                                    viewer.controls.annotation_removed = None;
+                                    cx.notify();
+                                }
+                            }
+                        });
+                    })
+                    .primary(),
+                )
+                .on_dismiss(move |_, cx| {
+                    let _ = dismiss_viewer.update(cx, |viewer, cx| {
+                        if viewer
+                            .controls
+                            .annotation_removed
+                            .is_some_and(|n| n.seq == seq)
+                        {
+                            viewer.controls.annotation_removed = None;
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_expire(move |cx| {
+                    let _ = expire_viewer.update(cx, |viewer, cx| {
+                        if viewer
+                            .controls
+                            .annotation_removed
+                            .is_some_and(|n| n.seq == seq)
+                        {
+                            viewer.controls.annotation_removed = None;
+                            cx.notify();
+                        }
                     });
                 }),
             );
