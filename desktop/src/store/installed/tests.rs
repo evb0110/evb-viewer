@@ -2449,13 +2449,25 @@ fn recovery_copy_needs_a_durable_folder_even_after_a_restart() {
     let result = keep();
     hooks::clear();
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-    let kept = keep().unwrap();
     let due = || left_out::untold(&copy.root).take_copies(&copy.root);
-    hooks::on("full-sync", denied(usize::MAX));
+    assert!(due().is_empty());
+
+    // Refuse the directory sync once the copy has a visible name.
+    let kept = copy.root.join("left-out/book.drafts-1.json");
+    let watched = kept.clone();
+    hooks::on("full-sync", move || {
+        if watched.exists() {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        Ok(())
+    });
+    let result = keep();
     let promised = due();
     hooks::clear();
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::StorageFull);
     assert!(promised.is_empty());
     assert_eq!(due(), std::slice::from_ref(&kept));
+    assert_eq!(keep().unwrap(), kept);
     fs::remove_file(&kept).unwrap();
     fs::create_dir(&kept).unwrap();
     assert!(due().is_empty());
