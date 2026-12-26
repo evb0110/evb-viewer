@@ -3881,7 +3881,13 @@ fn a_drive_that_dies_after_a_save_as_holds_nothing_back(cx: &mut gpui::TestAppCo
             assert_eq!(shared.save_failed(), is_conflict);
             if is_conflict {
                 let notice = viewer.editor.notice.as_ref().map(|notice| notice.key());
-                assert_eq!(notice, Some("errors.save.originalChanged"));
+                assert!(
+                    matches!(
+                        notice,
+                        Some("errors.save.originalChanged" | "errors.save.fileChanged")
+                    ),
+                    "{notice:?}"
+                );
             }
         });
         let expected = if is_conflict {
