@@ -1857,12 +1857,14 @@ mod tests {
         cx.update(|_, cx| {
             cx.set_global(Settings::load(Some(&dir)));
             let viewer = view.read(cx);
+            assert!(!viewer.keep_tool_active(Tool::Draw, cx));
             assert!(!viewer.keep_tool_active(Tool::Shape(Figure::Rectangle), cx));
             assert!(!viewer.keep_tool_active(Tool::Text, cx));
             assert!(!viewer.keep_tool_active(Tool::Note, cx));
 
             Settings::set_preference(PreferenceEdit::AnnotationKeepActive(true), cx);
             let viewer = view.read(cx);
+            assert!(viewer.keep_tool_active(Tool::Draw, cx));
             assert!(viewer.keep_tool_active(Tool::Shape(Figure::Rectangle), cx));
             assert!(viewer.keep_tool_active(Tool::Highlight, cx));
             assert!(viewer.keep_tool_active(Tool::Text, cx));

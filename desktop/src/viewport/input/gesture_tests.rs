@@ -978,8 +978,12 @@ fn choosing_the_same_tool_without_moving_the_mouse_after_a_pen_touch(
 
 #[gpui::test]
 fn a_pen_changes_nothing_for_the_mouse_without_tablet_mode(cx: &mut gpui::TestAppContext) {
+    use crate::shell::settings::{PreferenceEdit, Settings};
     let (dir, view, cx) = editable_tab("tablet-off", cx);
-    view.update_in(cx, |viewer, _, cx| viewer.arm(Tool::Draw, cx));
+    cx.update(|_, cx| {
+        Settings::set_preference(PreferenceEdit::AnnotationKeepActive(true), cx);
+        view.update(cx, |viewer, cx| viewer.arm(Tool::Draw, cx));
+    });
     cx.run_until_parked();
     let blank = at(&view, cx, 0.45, 0.2);
     evb_pointer::PointerSample::new(evb_pointer::Source::Pen)
@@ -2622,9 +2626,13 @@ fn presets_and_figure_styles_survive_a_reload_independently(cx: &mut gpui::TestA
 
 #[gpui::test]
 fn the_three_draw_presets_set_the_next_stroke_width_and_opacity(cx: &mut gpui::TestAppContext) {
+    use crate::shell::settings::{PreferenceEdit, Settings};
     let (dir, view, cx) = editable_tab("draw-presets", cx);
     open_annotations_panel(&view, cx);
-    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Draw, cx)));
+    cx.update(|_, cx| {
+        Settings::set_preference(PreferenceEdit::AnnotationKeepActive(true), cx);
+        view.update(cx, |viewer, cx| viewer.arm(Tool::Draw, cx));
+    });
     cx.run_until_parked();
     for (id, width, opacity) in [
         ("style-pen", 2., 0.95),
@@ -2704,8 +2712,12 @@ fn zoomed_ink_keeps_visible_small_pointer_movements(cx: &mut gpui::TestAppContex
 
 #[gpui::test]
 fn a_tap_or_a_tiny_stroke_draws_a_dot_without_a_notice(cx: &mut gpui::TestAppContext) {
+    use crate::shell::settings::{PreferenceEdit, Settings};
     let (dir, view, cx) = editable_tab("ink-dot", cx);
-    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Draw, cx)));
+    cx.update(|_, cx| {
+        Settings::set_preference(PreferenceEdit::AnnotationKeepActive(true), cx);
+        view.update(cx, |viewer, cx| viewer.arm(Tool::Draw, cx));
+    });
     cx.run_until_parked();
     for (drawn, (x, moved)) in [(0.2, 0.), (0.4, 0.4), (0.9999, 0.)]
         .into_iter()
@@ -3444,4 +3456,154 @@ fn old_settings_with_distinct_ink_and_shape_colours_open_without_jump_then_join_
         Some("#22c55e")
     );
     let _ = fs::remove_dir_all(dir);
+}
+
+fn keep_active_menu_state(view: &Entity<Viewer>, cx: &mut VisualTestContext) -> (bool, bool) {
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer
+                .annotations_more_entries(cx)
+                .into_iter()
+                .find_map(|entry| match entry {
+                    crate::ui::MenuEntry::Item(item)
+                        if item.value
+                            == crate::viewport::controls::Choice::ToggleKeepToolActive =>
+                    {
+                        Some((item.checked == Some(true), item.disabled))
+                    }
+                    _ => None,
+                })
+                .expect("Keep selected tool active menu item")
+        })
+    })
+}
+
+#[gpui::test]
+fn pen_follows_keep_tool_active_off_selects_stroke_and_undoes_cleanly(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("pen-keep-active-off", cx);
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Draw, cx)));
+    cx.run_until_parked();
+    assert_eq!(
+        keep_active_menu_state(&view, cx),
+        (false, false),
+        "box is off and enabled for the pen by default"
+    );
+
+    let start = at(&view, cx, 0.2, 0.2);
+    let end = start + point(px(90.), px(25.));
+    cx.simulate_mouse_down(start, Left, Modifiers::none());
+    cx.simulate_mouse_move(end, Left, Modifiers::none());
+    cx.simulate_mouse_up(end, Left, Modifiers::none());
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let (_, edits) = viewer.edit_snapshot().unwrap();
+        let stroke = edits.live().next().expect("one stroke drawn");
+        assert_eq!(edits.live().count(), 1);
+        assert_eq!(
+            viewer.editor.tool, None,
+            "pen returns to the pointer when Keep tool on is off"
+        );
+        assert!(!viewer.hand);
+        assert_eq!(
+            viewer.editor.selected,
+            vec![stroke.identity.id.clone()],
+            "the drawn stroke is selected, matching a rectangle"
+        );
+    });
+
+    // Undo removes the single stroke and clears its selection.
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.history(false, cx)));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let (_, edits) = viewer.edit_snapshot().unwrap();
+        assert_eq!(edits.live().count(), 0);
+        assert!(!edits.dirty());
+        assert_eq!(viewer.editor.tool, None);
+        assert!(viewer.editor.selected.is_empty());
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn pen_stays_active_when_keep_tool_active_is_on_and_in_whiteboard_and_tablet_mode(
+    cx: &mut gpui::TestAppContext,
+) {
+    use evb_pointer::{PointerSample, Source};
+
+    let draw_two = |view: &Entity<Viewer>, cx: &mut VisualTestContext, source: Option<Source>| {
+        for y in [0.2, 0.35] {
+            let p = at(view, cx, 0.2, y);
+            let q = p + point(px(80.), px(15.));
+            let mut step = || {
+                cx.simulate_mouse_down(p, Left, Modifiers::none());
+                cx.simulate_mouse_move(q, Left, Modifiers::none());
+                cx.simulate_mouse_up(q, Left, Modifiers::none());
+            };
+            if let Some(src) = source {
+                PointerSample::new(src).dispatch(step);
+            } else {
+                step();
+            }
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                assert_eq!(viewer.editor.tool, Some(Tool::Draw));
+                assert!(viewer.editor.selected.is_empty());
+            });
+        }
+    };
+
+    // 1. Box on: pen stays active across strokes.
+    {
+        let (dir, view, wcx) = editable_tab("pen-keep-active-on", cx);
+        wcx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.set_keep_tool_active(true, cx));
+                viewer.arm(Tool::Draw, cx);
+            });
+        });
+        wcx.run_until_parked();
+        assert_eq!(keep_active_menu_state(&view, wcx), (true, false));
+        draw_two(&view, wcx, None);
+        wcx.read(|cx| assert_eq!(view.read(cx).edit_snapshot().unwrap().1.live().count(), 2));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    // 2. Whiteboard: box is ticked and disabled, pen stays active across strokes.
+    {
+        let (dir, view, wcx) = editable_tab("pen-keep-active-whiteboard", cx);
+        let board = crate::whiteboard::create_whiteboard_file(&dir).unwrap();
+        wcx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.shared()
+                    .unwrap()
+                    .clone()
+                    .update(cx, |shared, _| shared.set_test_destination(board.clone()));
+                v.document.as_mut().unwrap().grant =
+                    crate::application::grant::Grant::acquire(board).unwrap();
+                v.attach(cx);
+                cx.notify();
+            });
+        });
+        wcx.run_until_parked();
+        assert_eq!(keep_active_menu_state(&view, wcx), (true, true));
+        draw_two(&view, wcx, None);
+        wcx.read(|cx| assert_eq!(view.read(cx).edit_snapshot().unwrap().1.live().count(), 2));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    // 3. Pen tablet mode: box is ticked and disabled, pen stays active across strokes.
+    {
+        let (dir, view, wcx) = editable_tab("pen-keep-active-tablet", cx);
+        tablet_mode(&view, wcx, Tool::Draw);
+        assert_eq!(keep_active_menu_state(&view, wcx), (true, true));
+        draw_two(&view, wcx, Some(Source::Pen));
+        wcx.read(|cx| assert_eq!(view.read(cx).edit_snapshot().unwrap().1.live().count(), 2));
+        let _ = fs::remove_dir_all(dir);
+    }
 }
