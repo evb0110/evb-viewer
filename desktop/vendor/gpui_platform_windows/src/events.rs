@@ -456,6 +456,7 @@ impl WindowsWindowInner {
         // A minimized window draws no frames and keeps its swap chain. The frame callback waits
         // here until the next size, which need not be the one it was minimized with.
         if wparam.0 == SIZE_MINIMIZED as usize {
+            self.state.frame_requested.store(false, Ordering::Release);
             self.state
                 .restore_from_minimized
                 .set(self.state.callbacks.request_frame.take());
@@ -487,6 +488,7 @@ impl WindowsWindowInner {
             callback(new_logical_size, scale_factor);
             self.state.callbacks.resize.set(Some(callback));
         }
+        self.request_frame();
     }
 
     fn handle_size_move_loop(&self, handle: HWND) -> Option<isize> {
@@ -1688,6 +1690,7 @@ impl WindowsWindowInner {
         if let Err(err) = graphics.recover_renderer(&mut self.state.renderer.borrow_mut()) {
             // The window stays open and blank, and the frame thread tries again.
             log::error!("Device lost: {err:#}");
+            self.request_frame();
         }
         // Make sure the first `draw_window` after recovery (whether it comes
         // from the forced WM_GPUI_FORCE_UPDATE_WINDOW or a stray WM_PAINT in
@@ -1698,7 +1701,9 @@ impl WindowsWindowInner {
     }
 
     fn handle_dm_pointer_hit_test(&self, wparam: WPARAM) -> Option<isize> {
-        self.state.direct_manipulation.on_pointer_hit_test(wparam);
+        if self.state.direct_manipulation.on_pointer_hit_test(wparam) {
+            self.request_frame();
+        }
         None
     }
 
@@ -1711,12 +1716,10 @@ impl WindowsWindowInner {
             }
             // Validate the region so a nested message pump doesn't keep
             // re-dispatching WM_PAINT for the still-invalid region in a busy
-            // loop until the in-progress draw unwinds. A presentable window is
-            // re-invalidated on each vsync (see `begin_vsync_thread`), so the
-            // deferred frame still gets drawn, at most one vsync late. A window
-            // that stops being presentable is not drawn again until it is
-            // shown, at which point the next vsync invalidates it.
+            // loop until the in-progress draw unwinds, and ask the vsync thread
+            // for one follow-up pass once this draw finishes.
             unsafe { ValidateRect(Some(handle), None).ok().log_err() };
+            self.request_frame();
             return Some(0);
         };
         let mut request_frame = self.state.callbacks.request_frame.take()?;
@@ -1732,6 +1735,9 @@ impl WindowsWindowInner {
                 self.state.callbacks.input.set(Some(func));
             }
         }
+        if self.state.direct_manipulation.is_active() {
+            self.request_frame();
+        }
 
         let force_render = force_render || self.state.force_render_pending.take();
         if force_render {
@@ -1743,6 +1749,7 @@ impl WindowsWindowInner {
             (None, FrameRequestSource::NativeCallback),
             |(at, source)| (Some(at), source),
         );
+        self.state.presented_in_frame.set(false);
         request_frame(RequestFrameOptions {
             require_presentation: false,
             force_render,
@@ -1751,6 +1758,9 @@ impl WindowsWindowInner {
         });
 
         self.state.callbacks.request_frame.set(Some(request_frame));
+        if force_render && !self.state.presented_in_frame.get() && !self.destroyed.get() {
+            self.request_frame();
+        }
         self.update_ime_enabled(handle);
         unsafe { ValidateRect(Some(handle), None).ok().log_err() };
 

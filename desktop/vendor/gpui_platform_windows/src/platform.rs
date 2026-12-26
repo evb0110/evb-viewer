@@ -51,6 +51,9 @@ pub fn defer_end_session() {
 struct TrackedWindow {
     handle: SafeHwnd,
     frame_signal: Arc<PlatformFrameSignal>,
+    /// Shared with [`WindowsWindowState::frame_requested`]. Set whenever this
+    /// window needs a frame; consumed by the vsync thread before invalidating.
+    frame_requested: Arc<AtomicBool>,
     /// Whether the window was presentable at the last vsync. Only the vsync
     /// thread uses it.
     presentable: AtomicBool,
@@ -67,8 +70,6 @@ pub struct WindowsPlatform {
     raw_window_handles: Arc<RwLock<SmallVec<[TrackedWindow; 4]>>>,
     /// The windowing mode to start in, applied when `run` starts. Windowed when unset.
     initial_windowing: RefCell<Option<WindowingRequest>>,
-    /// Set to stop the current `VSyncProvider` thread, which runs while windowed.
-    vsync_stop: RefCell<Option<Arc<AtomicBool>>>,
     // The below members will never change throughout the entire lifecycle of the app.
     /// Created with `headless()`: never windowed, and without a real text system.
     headless: bool,
@@ -109,6 +110,8 @@ pub(crate) struct WindowsPlatformState {
     /// thread; see [`DrawCoordinator`].
     pub(crate) draw_coordinator: Rc<DrawCoordinator>,
     graphics: RefCell<Option<GraphicsSession>>,
+    /// Wakes and stops the `VSyncProvider` thread while windowed.
+    vsync_waker: RefCell<Option<Arc<VSyncWaker>>>,
     low_power_mode_enabled: Cell<bool>,
 }
 
@@ -140,6 +143,7 @@ impl WindowsPlatformState {
             cursor_visible: Arc::new(AtomicBool::new(true)),
             draw_coordinator: Rc::new(DrawCoordinator::new()),
             graphics: RefCell::new(None),
+            vsync_waker: RefCell::new(None),
             low_power_mode_enabled: Cell::new(false),
             menus: RefCell::new(Vec::new()),
         }
@@ -287,7 +291,6 @@ impl WindowsPlatform {
             handle,
             raw_window_handles,
             initial_windowing: RefCell::new(None),
-            vsync_stop: RefCell::new(None),
             headless,
             icon,
             background_executor,
@@ -326,6 +329,13 @@ impl WindowsPlatform {
             .borrow()
             .clone()
             .context("cannot open windows while headless")?;
+        let vsync_waker = self
+            .inner
+            .state
+            .vsync_waker
+            .borrow()
+            .clone()
+            .context("cannot open windows while headless")?;
         Ok(WindowCreationInfo {
             icon: self.icon,
             executor: self.foreground_executor.clone(),
@@ -342,6 +352,7 @@ impl WindowsPlatform {
             windows_build_number: self.windows_build_number,
             graphics,
             draw_coordinator: self.inner.state.draw_coordinator.clone(),
+            vsync_waker,
         })
     }
 
@@ -465,17 +476,17 @@ impl WindowsPlatform {
 
     /// Stops vsync and releases the graphics session. No window may be open.
     fn detach_gpu(&self) {
-        if let Some(stop) = self.vsync_stop.borrow_mut().take() {
-            // Not joined: the thread can be sending this thread a message. It exits after its
-            // next vsync, and drops its reference to the devices then.
-            stop.store(true, Ordering::Release);
+        if let Some(waker) = self.inner.state.vsync_waker.borrow_mut().take() {
+            // Not joined: the thread can be sending this thread a message. Stopping
+            // wakes it if parked; it exits promptly and drops its device references.
+            waker.stop();
         }
         self.inner.state.graphics.borrow_mut().take();
     }
 
     fn begin_vsync_thread(&self, mut device_monitor: impl FnMut() -> Result<()> + Send + 'static) {
-        let stop = Arc::new(AtomicBool::new(false));
-        *self.vsync_stop.borrow_mut() = Some(stop.clone());
+        let waker = Arc::new(VSyncWaker::new());
+        *self.inner.state.vsync_waker.borrow_mut() = Some(waker.clone());
         let validation_number = self.inner.validation_number;
         let all_windows = Arc::downgrade(&self.raw_window_handles);
 
@@ -484,15 +495,25 @@ impl WindowsPlatform {
             .spawn(move || {
                 let vsync_provider = VSyncProvider::new();
                 loop {
-                    let signal_source = vsync_provider.wait_for_vsync();
-                    let signal_at = PlatformFrameSignal::capture(gpui_scheduler::Instant::now);
-                    if stop.load(Ordering::Acquire) {
+                    if !waker.wait_until_requested() {
                         break;
                     }
+                    let signal_source = vsync_provider.wait_for_vsync();
+                    let signal_at = PlatformFrameSignal::capture(gpui_scheduler::Instant::now);
+                    if waker.is_stopped() {
+                        break;
+                    }
+                    // Consume the wakeup before `device_monitor` and before clearing
+                    // per-window `frame_requested` flags: any UI thread calling
+                    // `frame_requested.store(true, Release)` then `waker.wake()`
+                    // during recovery or scanning will either be seen below or keep
+                    // `waker` armed for the next pass.
+                    waker.take_request();
                     if let Err(err) = device_monitor() {
                         // A driver update can take longer than the monitor's own
-                        // retries. The device stays lost, so the next pass tries again.
+                        // retries. Keep the thread armed so the next pass tries again.
                         log::error!("Device lost: {err:#}");
+                        waker.wake();
                         std::thread::sleep(std::time::Duration::from_secs(1));
                         continue;
                     }
@@ -516,8 +537,11 @@ impl WindowsPlatform {
                             // A hidden, minimized or cloaked window gets no
                             // frames until it can be seen, as `WindowVisibility::Hidden`
                             // promises, so don't latch a signal or invalidate it.
-                            // The first vsync that finds it presentable does both.
                             hwnd.frame_signal.take();
+                            hwnd.frame_requested.store(false, Ordering::Release);
+                            continue;
+                        }
+                        if !hwnd.frame_requested.swap(false, Ordering::AcqRel) {
                             continue;
                         }
                         if let Some(signal_at) = signal_at {
@@ -798,6 +822,7 @@ impl Platform for WindowsPlatform {
         self.raw_window_handles.write().push(TrackedWindow {
             handle: handle.into(),
             frame_signal: window.state.frame_signal.clone(),
+            frame_requested: window.state.frame_requested.clone(),
             presentable: AtomicBool::new(false),
         });
 
@@ -1299,6 +1324,9 @@ impl WindowsPlatformInner {
     }
 
     fn handle_display_change(self: &Rc<Self>) -> Option<isize> {
+        if let Some(waker) = self.state.vsync_waker.borrow().as_ref() {
+            waker.wake();
+        }
         // Broadcasts can be delivered while the app is mid-update, e.g. inside a
         // COM call, so run the callback from a foreground task instead.
         let this = self.clone();
@@ -1436,6 +1464,11 @@ impl WindowsPlatformInner {
 
     fn handle_power_broadcast(self: &Rc<Self>, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
         let event = wparam.0 as u32;
+        if event == PBT_APMRESUMEAUTOMATIC
+            && let Some(waker) = self.state.vsync_waker.borrow().as_ref()
+        {
+            waker.wake();
+        }
         let project: fn(&PlatformCallbacks) -> &Cell<Option<Box<dyn FnMut()>>> = match event {
             PBT_APMSUSPEND => |callbacks| &callbacks.system_sleep,
             PBT_APMRESUMEAUTOMATIC => |callbacks| &callbacks.system_wake,
@@ -1526,8 +1559,8 @@ unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
 
 impl Drop for WindowsPlatform {
     fn drop(&mut self) {
-        if let Some(stop) = self.vsync_stop.borrow_mut().take() {
-            stop.store(true, Ordering::Release);
+        if let Some(waker) = self.inner.state.vsync_waker.borrow_mut().take() {
+            waker.stop();
         }
         unsafe {
             if let Some(notification) = self.suspend_resume_notification.borrow_mut().take() {
@@ -1559,6 +1592,8 @@ pub(crate) struct WindowCreationInfo {
     pub(crate) graphics: GraphicsSession,
     /// Shared with [`WindowsPlatformState::draw_coordinator`] and every other window.
     pub(crate) draw_coordinator: Rc<DrawCoordinator>,
+    /// Shared with [`WindowsPlatformState::vsync_waker`] to wake the demand-driven vsync thread.
+    pub(crate) vsync_waker: Arc<VSyncWaker>,
 }
 
 struct PlatformWindowCreateContext {

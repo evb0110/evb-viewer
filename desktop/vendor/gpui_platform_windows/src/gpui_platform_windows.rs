@@ -16,6 +16,7 @@ mod system_notifications;
 mod system_settings;
 mod util;
 mod vsync;
+mod vsync_wake;
 mod window;
 #[cfg(test)]
 mod window_tests;
@@ -33,6 +34,7 @@ pub(crate) use system_notifications::*;
 pub(crate) use system_settings::*;
 pub(crate) use util::*;
 pub(crate) use vsync::*;
+pub(crate) use vsync_wake::*;
 pub(crate) use window::*;
 pub(crate) use wrapper::*;
 
