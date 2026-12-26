@@ -320,6 +320,99 @@ fn cleanup_writes_a_checked_output_and_leaves_the_source() {
     assert_eq!(refused.flatten().map(|e| e.code), Some("stale".into()));
 }
 
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn cleanup_keeps_the_checked_scan_when_its_path_is_replaced() {
+    use crate::{engine, layout::PageBox, pilot_edit::PilotEdit, store::drill::testing};
+    use std::fs;
+
+    // The same page size, byte count and timestamp, but a horizontal bar instead of a vertical one.
+    let scan = |horizontal| {
+        let mut pixels = vec![255; 256 * 256];
+        for y in 48..208 {
+            for x in 112..144 {
+                pixels[if horizontal { x * 256 + y } else { y * 256 + x }] = 0;
+            }
+        }
+        minimal_spread_pdf(&[(256, 256, &pixels)])
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("scan.pdf");
+    let other = dir.path().join("other.pdf");
+    fs::write(&input, scan(false)).unwrap();
+    let replacement = scan(true);
+    fs::write(&other, &replacement).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&other)
+        .unwrap()
+        .set_modified(fs::metadata(&input).unwrap().modified().unwrap())
+        .unwrap();
+    let basis = Basis {
+        file_revision: Some(engine::file_revision(&input).unwrap()),
+        input: input.clone(),
+        generation: 0,
+        copy_of: None,
+    };
+    let edits = PilotEdit::new(input.clone(), None).output_edits(
+        [PageBox {
+            view_box: [0., 0., 256., 256.],
+            rotation: 0,
+            user_unit: 1.,
+        }]
+        .into(),
+    );
+    let mut options = Options {
+        crop: true,
+        ..whole_pages()
+    };
+    let records = detect(&basis, &options);
+    options.edit_page(1, |page| {
+        page.manual_content_boxes.full = Some(Rect {
+            rotation_degrees: 0,
+            x_normalized: 0.25,
+            y_normalized: 0.25,
+            width_normalized: 0.5,
+            height_normalized: 0.5,
+        });
+    });
+    testing::on("scan-input-checked", move || fs::rename(&other, &input));
+    let cleaned = job::convert(
+        &jobs::app().unwrap(),
+        1,
+        job::Cleanup {
+            basis: &basis,
+            output_edits: Some(&edits),
+            options: &options,
+            records: &records,
+            pages: None,
+        },
+        &Stop::default(),
+        &mut |_| {},
+    )
+    .unwrap();
+    testing::clear();
+    assert!(fs::read(&basis.input).unwrap() == replacement);
+    assert_eq!(
+        engine::file_revision(&basis.input).unwrap(),
+        basis.file_revision.unwrap()
+    );
+    let sizes = engine::read_page_sizes(&cleaned.output.path).unwrap();
+    assert_eq!(sizes.page_count, 1);
+    assert!(sizes.pages[0].width_points < 256. && sizes.pages[0].height_points < 256.);
+    let written = Basis {
+        input: cleaned.output.path.clone(),
+        file_revision: None,
+        ..basis
+    };
+    let rendered = preview(&written, &whole_pages(), None, 1).original;
+    let (left, right, top, bottom) = normalized_ink_bbox(&rendered);
+    assert!(
+        bottom - top > right - left,
+        "expected the original vertical bar, got ink at {left}..{right} by {top}..{bottom}"
+    );
+}
+
 /// A stop ends a run with nothing and no engine; the source keeps its bytes (G08).
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_SCAN_CHECK_DIR"]

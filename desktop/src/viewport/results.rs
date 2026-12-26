@@ -302,6 +302,24 @@ fn empty_state(
         .into_any_element()
 }
 
+/// Where the current match stands in the whole document: its number, the
+/// matches known so far, and whether there can be more. None while searching.
+fn position(found: &Found) -> Option<(usize, usize, bool)> {
+    let hit = found
+        .current
+        .and_then(|index| found.results.get(index))
+        .filter(|_| !found.searching)?;
+    let known = found.results.last()?.match_index + 1;
+    Some(match found.total {
+        Some(total) => (hit.match_index + 1, total, false),
+        None => (
+            hit.match_index + 1,
+            known,
+            found.truncated || found.cancelled,
+        ),
+    })
+}
+
 /// Opens OCR for the document, in line with the text above it.
 fn recognize_text_button(
     label: String,
@@ -429,18 +447,45 @@ impl Viewer {
             );
         }
 
-        let summary = if found.searching && found.results.is_empty() {
-            strings.text("searchResults.searching").to_owned()
+        // The number never shortens in a narrow panel, only the query after it.
+        let (count, query) = if found.searching && found.results.is_empty() {
+            (strings.text("searchResults.searching").to_owned(), None)
         } else if found.cancelled && found.results.is_empty() {
-            strings.text("searchResults.noResultsInCoverage").to_owned()
+            let text = strings.text("searchResults.noResultsInCoverage");
+            (text.to_owned(), None)
         } else {
-            format!(
-                "{} {}",
-                strings.count("searchResults.resultCount", found.results.len()),
-                strings
-                    .text("searchResults.forQuery")
-                    .replace("{query}", &found.query.text)
-            )
+            let count = match position(found) {
+                Some((current, total, partial)) => strings
+                    .text(if partial {
+                        "searchResults.positionPartial"
+                    } else {
+                        "searchResults.position"
+                    })
+                    .replace("{current}", &current.to_string())
+                    .replace("{total}", &total.to_string()),
+                None => strings.count("searchResults.resultCount", found.results.len()),
+            };
+            let query = strings
+                .text("searchResults.forQuery")
+                .replace("{query}", &format!("\u{2068}{}\u{2069}", found.query.text));
+            (count, Some(query))
+        };
+        let summary = match &query {
+            Some(query) => format!("{count} {query}"),
+            None => count.clone(),
+        };
+        let wrapped = found.wrapped.filter(|_| !found.searching).map(|forward| {
+            strings
+                .text(if forward {
+                    "searchResults.wrappedToFirst"
+                } else {
+                    "searchResults.wrappedToLast"
+                })
+                .to_owned()
+        });
+        let spoken = match &wrapped {
+            Some(wrapped) => format!("{summary}. {wrapped}"),
+            None => summary.clone(),
         };
         let progress = found
             .progress
@@ -476,7 +521,7 @@ impl Viewer {
         };
         let header = div()
             .id(id)
-            .message(voice, summary.clone())
+            .message(voice, spoken)
             .flex()
             .flex_none()
             .items_center()
@@ -492,17 +537,34 @@ impl Viewer {
                     .relative()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .flex()
+                    .gap(px(tokens::SPACE_XS * scale))
                     .when(found.cut.contains("summary"), |d| {
-                        d.app_tooltip(summary.clone(), "")
+                        d.app_tooltip(summary, "")
                     })
-                    .child(cut_probe(
-                        cx.entity(),
-                        "summary".into(),
-                        vec![(summary.clone().into(), 0..0)],
-                        1,
-                    ))
-                    .child(summary),
+                    .child(
+                        div()
+                            .debug_selector(|| "search-position".into())
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .child(count),
+                    )
+                    .when_some(query, |d, query| {
+                        d.child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(cut_probe(
+                                    cx.entity(),
+                                    "summary".into(),
+                                    vec![(query.clone().into(), 0..0)],
+                                    1,
+                                ))
+                                .child(query),
+                        )
+                    }),
             )
             .when_some(progress, |header, (scanned, total)| {
                 header.child(
@@ -529,6 +591,11 @@ impl Viewer {
                 .flex_1()
                 .min_h_0()
                 .child(header)
+                .when_some(wrapped, |panel, text| {
+                    panel.child(
+                        caption(text, theme.muted).debug_selector(|| "search-wrapped".into()),
+                    )
+                })
                 .when_some(range, |panel, range| {
                     panel.child(caption(range, theme.dimmed))
                 })

@@ -151,9 +151,6 @@ pub fn seeds(
                     // A recovered working copy supplies its owner explicitly.
                     // A plain source tab must not inherit its unsaved edits.
                     from_disk: document.is_none(),
-                    note: document
-                        .as_ref()
-                        .and_then(|d| d.read(cx).note(&tab.tab_id).cloned()),
                     lost_work: directory
                         .or(tab.lost_directory.as_ref())
                         .filter(|_| document.is_none())
