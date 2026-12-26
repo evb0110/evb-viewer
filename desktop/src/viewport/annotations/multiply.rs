@@ -80,38 +80,47 @@ impl PageMark {
     }
 }
 
+type OverlaidMap = HashMap<String, Vec<usize>>;
+
 /// Highlight lines painted in the overlay pass rather than multiplied into page tiles.
 #[derive(Clone, Default)]
 pub(in crate::viewport) struct OverlaidHighlights {
-    lines: HashMap<String, Vec<usize>>,
+    shared: Vec<Arc<OverlaidMap>>,
 }
 
 impl OverlaidHighlights {
-    fn insert(&mut self, id: &str, line: usize) {
-        let entry = self.lines.entry(id.to_owned()).or_default();
-        if !entry.contains(&line) {
-            entry.push(line);
+    fn push_shared(&mut self, map: Arc<OverlaidMap>) {
+        if !map.is_empty() {
+            self.shared.push(map);
         }
     }
 
     pub(super) fn contains(&self, id: &str, line: usize) -> bool {
-        self.lines
-            .get(id)
-            .is_some_and(|lines| lines.contains(&line))
+        self.shared
+            .iter()
+            .any(|map| map.get(id).is_some_and(|lines| lines.contains(&line)))
     }
 
     pub(super) fn contains_any(&self, id: &str) -> bool {
-        self.lines.get(id).is_some_and(|lines| !lines.is_empty())
+        self.shared
+            .iter()
+            .any(|map| map.get(id).is_some_and(|lines| !lines.is_empty()))
     }
 
     #[cfg(test)]
     fn is_empty(&self) -> bool {
-        self.lines.values().all(Vec::is_empty)
+        self.shared
+            .iter()
+            .all(|map| map.values().all(Vec::is_empty))
     }
 
     #[cfg(test)]
     fn line_count(&self) -> usize {
-        self.lines.values().map(Vec::len).sum()
+        self.shared
+            .iter()
+            .flat_map(|map| map.values())
+            .map(Vec::len)
+            .sum()
     }
 }
 
@@ -223,6 +232,23 @@ struct LocalMark {
 }
 
 impl LocalMark {
+    fn to_full_page_mark(&self, page: Bounds<Pixels>, alpha: f32) -> PageMark {
+        let (ox, oy) = (f32::from(page.origin.x), f32::from(page.origin.y));
+        let lines = self
+            .lines
+            .iter()
+            .map(|line| line.corners.map(|[x, y]| [x + ox, y + oy]))
+            .collect();
+        PageMark {
+            page,
+            mark: Mark {
+                lines,
+                ink: self.ink,
+                opacity: self.opacity * alpha,
+            },
+        }
+    }
+
     fn to_page_mark(
         &self,
         page: Bounds<Pixels>,
@@ -295,15 +321,19 @@ impl PageKey {
 
 struct CachedPage {
     key: PageKey,
+    /// All highlights on the page (used during active gestures for erasing/carried lookup).
     highlights: Vec<LocalMark>,
-    resting_overlaid: OverlaidHighlights,
+    /// Pre-filtered resting multiplied marks (only lines not in `resting_overlaid`).
+    resting_multiplied: Vec<LocalMark>,
+    /// Resting overlaid lines, shared by `Arc` across steady and scroll frames.
+    resting_overlaid: Arc<OverlaidMap>,
 }
 
 /// Per-gesture frozen highlight classification so moving, resizing, rotating, or erasing
 /// never flips any highlight line between multiply and overlay mid-gesture.
 struct GestureState {
     doc_id: u64,
-    frozen: HashMap<u32, OverlaidHighlights>,
+    frozen: HashMap<u32, Arc<OverlaidMap>>,
 }
 
 struct PageContext<'a> {
@@ -669,7 +699,8 @@ fn build_page_cache(
         return CachedPage {
             key,
             highlights: Vec::new(),
-            resting_overlaid: OverlaidHighlights::default(),
+            resting_multiplied: Vec::new(),
+            resting_overlaid: Arc::new(OverlaidMap::new()),
         };
     };
     #[cfg(test)]
@@ -678,7 +709,8 @@ fn build_page_cache(
     }
     let mut bands = OverlayBands::new(f32::from(ctx.placement.bounds.size.height));
     let mut highlights = Vec::new();
-    let mut resting_overlaid = OverlaidHighlights::default();
+    let mut resting_multiplied = Vec::new();
+    let mut resting_overlaid = OverlaidMap::new();
     for (idx, entity) in doc.painted_on(page_index).enumerate() {
         if idx > last_highlight {
             break;
@@ -688,11 +720,25 @@ fn build_page_cache(
         }
         if is_highlight(entity) {
             if let Some(mark) = local_mark(doc, entity, ctx.placement) {
+                let mut multiplied_lines = Vec::new();
                 for line in &mark.lines {
                     if bands.touches(line.bounds) {
-                        resting_overlaid.insert(&mark.id, line.index);
+                        resting_overlaid
+                            .entry(mark.id.clone())
+                            .or_default()
+                            .push(line.index);
                         bands.push(line.bounds);
+                    } else {
+                        multiplied_lines.push(line.clone());
                     }
+                }
+                if !multiplied_lines.is_empty() {
+                    resting_multiplied.push(LocalMark {
+                        id: mark.id.clone(),
+                        lines: multiplied_lines,
+                        ink: mark.ink,
+                        opacity: mark.opacity,
+                    });
                 }
                 highlights.push(mark);
             }
@@ -703,7 +749,8 @@ fn build_page_cache(
     CachedPage {
         key,
         highlights,
-        resting_overlaid,
+        resting_multiplied,
+        resting_overlaid: Arc::new(resting_overlaid),
     }
 }
 
@@ -774,19 +821,12 @@ impl Viewer {
                     #[cfg(test)]
                     &mut held_overlay_builds,
                 );
-                for mark in &page.highlights {
+                overlaid.push_shared(Arc::clone(&page.resting_overlaid));
+                for mark in &page.resting_multiplied {
                     if erasing.contains(&mark.id) {
                         continue;
                     }
-                    if let Some(page_mark) = mark.to_page_mark(place.bounds, 1.0, |line| {
-                        let is_over = page.resting_overlaid.contains(&mark.id, line);
-                        if is_over {
-                            overlaid.insert(&mark.id, line);
-                        }
-                        is_over
-                    }) {
-                        marks.push(page_mark);
-                    }
+                    marks.push(mark.to_full_page_mark(place.bounds, 1.0));
                 }
             }
             return (marks, overlaid);
@@ -884,7 +924,28 @@ impl Viewer {
         let mut marks = Vec::new();
         let mut overlaid = OverlaidHighlights::default();
 
-        // 1) Resting highlights: use the per-page resting classification, frozen for any active gesture.
+        // Fast steady/scroll path when no gesture is active: O(1) Arc share for overlaid lines
+        // and direct translation of only the pre-filtered resting multiplied marks.
+        if !gesture_active {
+            for &(page_index, placement) in &shown {
+                let Some(cached) = self.multiplied.pages.get(&page_index) else {
+                    continue;
+                };
+                overlaid.push_shared(Arc::clone(&cached.resting_overlaid));
+                for mark in &cached.resting_multiplied {
+                    marks.push(mark.to_full_page_mark(placement.bounds, 1.0));
+                }
+            }
+            return (marks, overlaid);
+        }
+
+        // Active gesture path: keep gesture-start per-line classification frozen for resting,
+        // erasing, and carried highlights so no line jumps blend mode mid-gesture.
+        let frozen_map = |map: Option<&Arc<OverlaidMap>>, id: &str, line: usize| {
+            map.is_some_and(|m| m.get(id).is_some_and(|lines| lines.contains(&line)))
+        };
+
+        // 1) Resting highlights.
         for &(page_index, placement) in &shown {
             let Some(cached) = self.multiplied.pages.get(&page_index) else {
                 continue;
@@ -893,18 +954,16 @@ impl Viewer {
                 .multiplied
                 .gesture
                 .as_ref()
-                .and_then(|g| g.frozen.get(&page_index))
-                .unwrap_or(&cached.resting_overlaid);
+                .and_then(|g| g.frozen.get(&page_index));
+            if let Some(frozen) = page_overlaid {
+                overlaid.push_shared(Arc::clone(frozen));
+            }
             for mark in &cached.highlights {
                 if erasing.contains(&mark.id) || (carry.is_some() && selected.contains(&mark.id)) {
                     continue;
                 }
                 if let Some(page_mark) = mark.to_page_mark(placement.bounds, 1.0, |line| {
-                    let is_over = page_overlaid.contains(&mark.id, line);
-                    if is_over {
-                        overlaid.insert(&mark.id, line);
-                    }
-                    is_over
+                    frozen_map(page_overlaid, &mark.id, line)
                 }) {
                     marks.push(page_mark);
                 }
@@ -942,18 +1001,13 @@ impl Viewer {
                 }
             };
             if let Some(page_mark) = mark.to_page_mark(placement.bounds, 0.25, |line| {
-                let is_over = page_overlaid.is_some_and(|frozen| frozen.contains(id, line));
-                if is_over {
-                    overlaid.insert(id, line);
-                }
-                is_over
+                frozen_map(page_overlaid, id, line)
             }) {
                 marks.push(page_mark);
             }
         }
 
-        // 3) Carried highlights: keep each line's gesture-start blend mode at 0.7 preview opacity
-        // so moving a highlight never flips blend modes mid-gesture.
+        // 3) Carried highlights: keep each line's gesture-start blend mode at 0.7 preview opacity.
         if let Some(carry) = carry {
             for entity in selected
                 .iter()
@@ -981,12 +1035,7 @@ impl Viewer {
                     continue;
                 };
                 if let Some(page_mark) = mark.to_page_mark(placement.bounds, 0.7, |line| {
-                    let is_over = page_overlaid
-                        .is_some_and(|frozen| frozen.contains(&moved.identity.id, line));
-                    if is_over {
-                        overlaid.insert(&moved.identity.id, line);
-                    }
-                    is_over
+                    frozen_map(page_overlaid, &moved.identity.id, line)
                 }) {
                     marks.push(page_mark);
                 }
@@ -1193,33 +1242,21 @@ mod tests {
             .unwrap();
         let data_base64 = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
 
-        let (highlight_id, picture_id, picture_bounds_in_page, highlight_start) =
-            view.update(cx, |viewer, cx| {
-                let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                let line = [72., 720., 300., 720., 72., 680., 300., 680.];
-                let highlight_id = edits
-                    .markup("Highlight", 0, PAGE, &[line], "#ffdf40", 0.5)
-                    .unwrap();
-                let picture = serde_json::json!({
-                    "rect": {"left": 0.1, "top": 0.3, "width": 0.4, "height": 0.18},
-                    "rotation": 0,
-                    "image": {"sha256": "blue-square", "byteLength": 64, "dataBase64": data_base64},
-                });
-                let picture_id = edits.create(Kind::PlacedImage, 0, picture).unwrap();
-                viewer.commit_edits(edits, cx);
-                let page = viewer.document.as_ref().unwrap().text.placement(1).unwrap();
-                let b = page.bounds;
-                let pic_rect = Bounds::new(
-                    b.origin + point(b.size.width * 0.1, b.size.height * 0.3),
-                    size(b.size.width * 0.4, b.size.height * 0.18),
-                );
-                let hl_center = b.origin + point(b.size.width * 0.30, b.size.height * 0.116);
-                (highlight_id, picture_id, pic_rect, hl_center)
-            });
-        draw_and_deliver(&view, cx, [255, 255, 255, 255]);
-
-        let (label_id, label_bounds) = view.update(cx, |viewer, cx| {
+        let (
+            picture_id,
+            label_id,
+            highlight_id,
+            picture_bounds_in_page,
+            label_bounds,
+            highlight_start,
+        ) = view.update(cx, |viewer, cx| {
             let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            let picture = serde_json::json!({
+                "rect": {"left": 0.1, "top": 0.3, "width": 0.4, "height": 0.18},
+                "rotation": 0,
+                "image": {"sha256": "blue-square", "byteLength": 64, "dataBase64": data_base64},
+            });
+            let picture_id = edits.create(Kind::PlacedImage, 0, picture).unwrap();
             let label = serde_json::json!({
                 "text": "Painted label",
                 "fontSize": 14,
@@ -1228,19 +1265,35 @@ mod tests {
                 "rect": {"left": 0.6, "top": 0.3, "width": 0.25, "height": 0.08},
             });
             let label_id = edits.create(Kind::TextBox, 0, label).unwrap();
+            let line = [72., 720., 300., 720., 72., 680., 300., 680.];
+            let highlight_id = edits
+                .markup("Highlight", 0, PAGE, &[line], "#ffdf40", 0.5)
+                .unwrap();
             viewer.commit_edits(edits, cx);
             let doc = viewer.document.as_ref().unwrap();
             let entity = doc.edits.as_ref().unwrap().get(&label_id).unwrap().clone();
             viewer.label_pictures.insert_for_test(doc, &entity);
-            let page = doc.text.placement(1).unwrap().bounds;
+            let page = doc.text.placement(1).unwrap();
+            let b = page.bounds;
+            let pic_rect = Bounds::new(
+                b.origin + point(b.size.width * 0.1, b.size.height * 0.3),
+                size(b.size.width * 0.4, b.size.height * 0.18),
+            );
+            let label_bounds = Bounds::new(
+                b.origin + point(b.size.width * 0.6, b.size.height * 0.3),
+                size(px(20.), px(20.)),
+            );
+            let hl_center = b.origin + point(b.size.width * 0.30, b.size.height * 0.116);
             (
+                picture_id,
                 label_id,
-                Bounds::new(
-                    page.origin + point(page.size.width * 0.6, page.size.height * 0.3),
-                    size(px(20.), px(20.)),
-                ),
+                highlight_id,
+                pic_rect,
+                label_bounds,
+                hl_center,
             )
         });
+        draw_and_deliver(&view, cx, [255, 255, 255, 255]);
 
         let pos = |items: &[PaintedItem], needle: &PaintedItem| {
             items.iter().position(|item| item == needle)
@@ -1262,7 +1315,9 @@ mod tests {
             "disjoint highlight must not paint as an overlay: {order:?}"
         );
 
-        // Drag the highlight across the unsaved picture: carried highlight must paint AFTER the picture.
+        // Drag the highlight across the picture and onto the label: during the drag it keeps its
+        // gesture-start blend mode (multiplied, no mid-gesture jump); on drop onto the label it
+        // switches to painting AFTER the label picture.
         view.update(cx, |viewer, cx| {
             viewer.editor.select(Some(highlight_id.clone()));
             cx.notify();
@@ -1273,30 +1328,28 @@ mod tests {
         cx.simulate_mouse_move(drag_to, MouseButton::Left, Modifiers::none());
         cx.run_until_parked();
         let order = draw_order(&view, cx);
-        let pic_at = pos(&order, &PaintedItem::Picture(picture_id.clone()));
-        let hl_at = overlay_pos(&order, &highlight_id);
         assert!(
-            matches!((pic_at, hl_at), (Some(p), Some(h)) if h > p),
-            "carried highlight must paint after the picture: {order:?}"
-        );
-        assert!(
-            !order.contains(&PaintedItem::PageTile { multiplied: true }),
-            "overlaid highlight must not also be multiplied into the page tile: {order:?}"
+            overlay_pos(&order, &highlight_id).is_none(),
+            "carried highlight that started multiplied must not flip mid-drag: {order:?}"
         );
 
-        // Continue dragging the highlight onto the label drawn as a picture: must paint AFTER the label.
         let onto_label = label_bounds.center();
         cx.simulate_mouse_move(onto_label, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        let order = draw_order(&view, cx);
+        assert!(
+            overlay_pos(&order, &highlight_id).is_none(),
+            "carried highlight must stay in its gesture-start blend mode until drop: {order:?}"
+        );
+        cx.simulate_mouse_up(onto_label, MouseButton::Left, Modifiers::none());
         cx.run_until_parked();
         let order = draw_order(&view, cx);
         let label_at = pos(&order, &PaintedItem::LabelPicture(label_id));
         let hl_at = overlay_pos(&order, &highlight_id);
         assert!(
             matches!((label_at, hl_at), (Some(l), Some(h)) if h > l),
-            "carried highlight must paint after the label picture: {order:?}"
+            "after dropping onto the label picture, highlight must paint after it: {order:?}"
         );
-        cx.simulate_mouse_up(onto_label, MouseButton::Left, Modifiers::none());
-        cx.run_until_parked();
 
         // A second highlight created after the picture and overlapping it must also paint after it at rest.
         let resting_id = view.update(cx, |viewer, cx| {
@@ -1890,13 +1943,14 @@ mod tests {
         use gpui::{Modifiers, MouseButton};
 
         let (dir, view, cx) = editable_tab("multiline-per-line-and-gesture-stable", cx);
-        let (shape_id, hl_id, shape_center, shape_br, onto_line2, resize_target) =
+        let (shape_id, hl_id, shape_grab, shape_br, onto_line2, resize_target) =
             view.update(cx, |viewer, cx| {
                 let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                // Earlier filled rectangle overlapping ONLY line 0 of the 3-line highlight.
+                // Earlier filled rectangle overlapping ONLY line 0 of the 3-line highlight,
+                // with its top strip exposed above line 0 so a pointer drag grabs the shape.
                 let shape = serde_json::json!({
                     "tool": "rectangle",
-                    "rect": {"left": 0.12, "top": 0.10, "width": 0.20, "height": 0.06},
+                    "rect": {"left": 0.12, "top": 0.06, "width": 0.20, "height": 0.08},
                     "strokeColor": "#1e3a8a",
                     "strokeWidth": 2.0,
                     "fill": "#3b82f6",
@@ -1923,14 +1977,14 @@ mod tests {
                     .placement(1)
                     .unwrap()
                     .bounds;
-                let shape_center = b.origin + point(b.size.width * 0.22, b.size.height * 0.13);
-                let shape_br = b.origin + point(b.size.width * 0.32, b.size.height * 0.16);
-                let onto_line2 = b.origin + point(b.size.width * 0.22, b.size.height * 0.39);
+                let shape_grab = b.origin + point(b.size.width * 0.22, b.size.height * 0.08);
+                let shape_br = b.origin + point(b.size.width * 0.32, b.size.height * 0.14);
+                let onto_line2 = b.origin + point(b.size.width * 0.22, b.size.height * 0.35);
                 let resize_target = b.origin + point(b.size.width * 0.32, b.size.height * 0.27);
                 (
                     shape_id,
                     hl_id,
-                    shape_center,
+                    shape_grab,
                     shape_br,
                     onto_line2,
                     resize_target,
@@ -1979,9 +2033,15 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
-        cx.simulate_mouse_down(shape_center, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_down(shape_grab, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_move(onto_line2, MouseButton::Left, Modifiers::none());
         cx.run_until_parked();
+        view.read_with(cx, |viewer, _| {
+            assert!(
+                viewer.editor.carry.is_some(),
+                "move drag on shape must be active"
+            );
+        });
         let mid_move = draw_order(&view, cx);
         assert!(
             mid_move.contains(&PaintedItem::HighlightOverlay {
@@ -2033,6 +2093,12 @@ mod tests {
         cx.simulate_mouse_down(shape_br, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_move(resize_target, MouseButton::Left, Modifiers::none());
         cx.run_until_parked();
+        view.read_with(cx, |viewer, _| {
+            assert!(
+                viewer.editor.carry.is_some(),
+                "resize drag on shape must be active"
+            );
+        });
         let mid_resize = draw_order(&view, cx);
         assert!(
             mid_resize.contains(&PaintedItem::HighlightOverlay {
@@ -2120,7 +2186,8 @@ mod tests {
         });
 
         // Add a highlight + label: invalidates edits_generation and builds once.
-        let label_id = view.update(cx, |viewer, cx| {
+        let (label_id, before_builds) = view.update(cx, |viewer, cx| {
+            let before_builds = viewer.multiplied.cache_builds;
             let (_, mut edits) = viewer.edit_snapshot().unwrap();
             let label = serde_json::json!({
                 "text": "Caption",
@@ -2135,12 +2202,11 @@ mod tests {
                 .markup("Highlight", 0, PAGE, &[line], "#ffdf40", 0.5)
                 .unwrap();
             viewer.commit_edits(edits, cx);
-            label_id
+            (label_id, before_builds)
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
             view.update(cx, |viewer, _| {
-                let before_builds = viewer.multiplied.cache_builds;
                 let _ = viewer.highlights(false, window);
                 assert_eq!(viewer.multiplied.cache_builds, before_builds + 1);
                 assert_eq!(viewer.multiplied.overlay_builds, 1);
@@ -2274,6 +2340,9 @@ mod tests {
         let (mixed_cold_us, mixed_scroll60_us, mixed_marks, mixed_overlaid) =
             cx1.update(|window, cx| {
                 view1.update(cx, |viewer, _| {
+                    viewer.multiplied.pages.clear();
+                    viewer.multiplied.cache_builds = 0;
+                    viewer.multiplied.overlay_builds = 0;
                     let t0 = Instant::now();
                     let (marks, overlaid) = viewer.highlights(false, window);
                     let cold = t0.elapsed().as_micros();
@@ -2343,6 +2412,9 @@ mod tests {
         cx2.run_until_parked();
         let (nohl_cold_us, nohl_scroll60_us) = cx2.update(|window, cx| {
             view2.update(cx, |viewer, _| {
+                viewer.multiplied.pages.clear();
+                viewer.multiplied.cache_builds = 0;
+                viewer.multiplied.overlay_builds = 0;
                 let t0 = Instant::now();
                 let (marks, overlaid) = viewer.highlights(false, window);
                 let cold = t0.elapsed().as_micros();
