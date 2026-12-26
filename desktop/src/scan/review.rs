@@ -576,6 +576,8 @@ struct StoredState {
     /// `(general, loaded)` recorded once a background load catches up after a pre-load flush,
     /// so any still-queued pre-load write rebases into the loaded frame instead of erasing it.
     rebase: Option<(Options, Options)>,
+    /// Exact raw JSON of this file's `documentOverrides` entry as last read from or written to disk.
+    raw_entry: Option<String>,
     submitted: u64,
     written: u64,
     replaced: bool,
@@ -603,11 +605,34 @@ impl StoredChoices {
         self.id
     }
 
+    pub fn base(&self) -> Option<Options> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .base
+            .clone()
+    }
+
     pub fn set_base(&self, base: Option<Options>) {
         self.state
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .base = base;
+    }
+
+    pub fn raw_entry(&self) -> Option<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .raw_entry
+            .clone()
+    }
+
+    pub fn set_raw_entry(&self, raw_entry: Option<String>) {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .raw_entry = raw_entry;
     }
 
     pub fn rebase_loaded(&self, general: Options, loaded: Options) {
@@ -668,7 +693,14 @@ impl StoredChoices {
     }
 
     /// Advances the stored base only once a write actually succeeded durably on disk.
-    pub fn mark_stored(&self, seq: u64, written: Options, pre_load: bool, rebased: bool) {
+    pub fn mark_stored(
+        &self,
+        seq: u64,
+        written: Options,
+        pre_load: bool,
+        rebased: bool,
+        raw_entry: Option<String>,
+    ) {
         let mut state = self
             .state
             .lock()
@@ -678,6 +710,7 @@ impl StoredChoices {
             _ => written,
         };
         state.base = Some(stored);
+        state.raw_entry = raw_entry;
         state.uncertain.clear();
         state.written = state.written.max(seq);
     }

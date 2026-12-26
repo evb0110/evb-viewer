@@ -813,12 +813,26 @@ impl DocumentChoices {
     }
 }
 
+/// One candidate source entry for moving raw unreadable choices across a Save.
+#[derive(Clone, Debug)]
+pub struct CarryUnreadableSource {
+    pub sha256: String,
+    pub changes: Vec<(PageMap, super::review::Carried)>,
+    /// Exact raw JSON of the source entry observed when this transfer was prepared.
+    /// The source entry is removed only if its locked raw JSON still matches this value.
+    pub expected_raw: Option<String>,
+    /// Last readable choices known for this source when Scan Cleanup was already loaded,
+    /// used to merge newer readable choices written by another copy on the shared hash.
+    pub source_base: Option<Options>,
+}
+
 /// Candidate source document entries (ordered newest-first) from which a write for a saved PDF
 /// should move any raw unreadable choices, mapping page numbers through the Save's page changes
-/// under the `WRITE` lock and removing the superseded source entry in the same atomic write.
+/// under the `WRITE` lock and removing the superseded source entry only if it is unchanged and
+/// every raw value of it is accounted for at the destination.
 #[derive(Clone, Debug)]
 pub struct CarryUnreadableFrom {
-    pub sources: Vec<(String, Vec<(PageMap, super::review::Carried)>)>,
+    pub sources: Vec<CarryUnreadableSource>,
 }
 
 /// Raw unreadable parts extracted from a source document entry, already mapped to a destination
@@ -841,6 +855,15 @@ impl CarriedUnreadable {
 fn raw_unmapped_page(page: u32, raw_page: &RawValue) -> Option<Box<RawValue>> {
     RawValue::from_string(format!(
         "{{\"page\":{page},\"override\":{}}}",
+        raw_page.get()
+    ))
+    .ok()
+}
+
+fn raw_unmapped_override_key(key: &str, raw_page: &RawValue) -> Option<Box<RawValue>> {
+    let encoded_key = serde_json::to_string(key).ok()?;
+    RawValue::from_string(format!(
+        "{{\"key\":{encoded_key},\"override\":{}}}",
         raw_page.get()
     ))
     .ok()
@@ -965,6 +988,9 @@ enum RecordResult {
     TooManyPages,
     Unreadable,
     NoRoom,
+    /// Destination could not account for every raw value carried from a superseded source
+    /// (for example because the destination already holds a malformed `unreadableOverrides`).
+    CarryIncomplete,
 }
 
 fn last_used(entry: &RawValue) -> Option<f64> {
@@ -1132,6 +1158,7 @@ impl Saved {
             }
         };
         let mut own = false;
+        let mut all_carried_accounted_for = true;
         let mut extra_unmapped: Vec<Box<RawValue>> = Vec::new();
         let mut next_overrides = Unknown::new();
         if let Some(raw_overrides) = entry.get("overrides")
@@ -1158,19 +1185,27 @@ impl Saved {
                             continue;
                         }
                         if let Some(existing_raw) = next_overrides.get(key) {
-                            if existing_raw.get() != raw_page.get()
-                                && let Some(item) = raw_unmapped_page(page, raw_page)
-                            {
-                                push_unique_raw(&mut extra_unmapped, item);
+                            if existing_raw.get() != raw_page.get() {
+                                match raw_unmapped_page(page, raw_page) {
+                                    Some(item) => push_unique_raw(&mut extra_unmapped, item),
+                                    None => all_carried_accounted_for = false,
+                                }
                             }
                         } else {
                             next_overrides.insert(key.clone(), raw_page.clone());
                         }
                     }
                     None => {
-                        next_overrides
-                            .entry(key.clone())
-                            .or_insert_with(|| raw_page.clone());
+                        if let Some(existing_raw) = next_overrides.get(key) {
+                            if existing_raw.get() != raw_page.get() {
+                                match raw_unmapped_override_key(key, raw_page) {
+                                    Some(item) => push_unique_raw(&mut extra_unmapped, item),
+                                    None => all_carried_accounted_for = false,
+                                }
+                            }
+                        } else {
+                            next_overrides.insert(key.clone(), raw_page.clone());
+                        }
                     }
                 }
             }
@@ -1199,11 +1234,20 @@ impl Saved {
             };
             own = true;
             entry.insert("pageOverrideDefaults".into(), raw);
-        } else if entry
+        } else if let Some(existing_defaults) = entry
             .get("pageOverrideDefaults")
-            .is_some_and(|raw| !raw_page_is_readable(raw))
+            .filter(|raw| !raw_page_is_readable(raw))
         {
             own = true;
+            if let Some(raw_defaults) =
+                carried.and_then(|carried| carried.page_override_defaults.as_ref())
+                && existing_defaults.get() != raw_defaults.get()
+            {
+                match raw_unmapped_field("pageOverrideDefaults", raw_defaults) {
+                    Some(item) => push_unique_raw(&mut extra_unmapped, item),
+                    None => all_carried_accounted_for = false,
+                }
+            }
         } else if let Some(raw_defaults) =
             carried.and_then(|carried| carried.page_override_defaults.as_ref())
         {
@@ -1238,7 +1282,12 @@ impl Saved {
                         }
                     }
                     Err(_) => {
-                        // Preserve an unreadable `unreadableOverrides` field untouched.
+                        // Preserve an unreadable `unreadableOverrides` field untouched; if the
+                        // move needed to store unmapped source values here, abort the move so
+                        // the source stays intact instead of dropping them.
+                        if has_new_unmapped {
+                            all_carried_accounted_for = false;
+                        }
                         own = true;
                     }
                 }
@@ -1262,6 +1311,9 @@ impl Saved {
                 }
             }
             None => {}
+        }
+        if carried.is_some() && !all_carried_accounted_for {
+            return RecordResult::CarryIncomplete;
         }
         for (key, value) in [
             (
@@ -1340,6 +1392,16 @@ impl Saved {
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(sha256))?;
         serde_json::from_str(entry.get()).ok()
+    }
+
+    /// Exact raw JSON of the document entry for `sha256`, if present.
+    pub fn raw_document_entry(&self, sha256: &str) -> Option<String> {
+        let entries: Unknown =
+            serde_json::from_str(self.other_blocks.get(DOCUMENTS)?.get()).ok()?;
+        entries
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(sha256))
+            .map(|(_, raw)| raw.get().to_owned())
     }
 
     /// Whether the old app left choices for any document, so that hashing one can find something.
@@ -1541,6 +1603,10 @@ pub struct DocumentStored {
     pub file: FileId,
     pub sha256: String,
     pub previous: Option<Options>,
+    /// Exact raw JSON stored for `sha256` after this write, if an entry exists.
+    pub raw_entry: Option<String>,
+    /// Whether the stored entry for `sha256` holds any unreadable parts.
+    pub has_unreadable: bool,
 }
 
 /// Prepared choices and reconciliation inputs built under `WRITE` once the actual on-disk entry
@@ -1552,10 +1618,17 @@ pub struct PreparedDocumentWrite {
     pub carry_unreadable: Option<CarryUnreadableFrom>,
 }
 
+/// Result of preparing a document write from the locked `Saved` snapshot.
+pub enum PrepareDocumentWrite<T> {
+    Write(PreparedDocumentWrite, T),
+    Skip,
+}
+
 /// Outcome of `write_document_with`, distinguishing a failure before replacing the settings file
 /// from a directory-flush failure after replacement.
 pub enum DocumentWriteOutcome {
     Stored(DocumentStored),
+    Skipped,
     Refused(NotStored),
     /// The settings file was replaced on disk, then its directory flush failed.
     Uncertain {
@@ -1578,7 +1651,7 @@ pub fn write_document_with<T>(
     sha256: Option<&String>,
     content: Option<&OpenedContent>,
     now_ms: f64,
-    prepare: impl FnOnce(Option<&Options>) -> (PreparedDocumentWrite, T),
+    prepare: impl FnOnce(&Saved, Option<&Options>) -> PrepareDocumentWrite<T>,
     settle: impl FnOnce(T, &DocumentWriteOutcome),
 ) -> DocumentWriteOutcome {
     // Hashing can take long. Other documents may write meanwhile.
@@ -1592,19 +1665,28 @@ pub fn write_document_with<T>(
         Err(error) => return DocumentWriteOutcome::Failed(error),
     };
     let previous = saved.document_read(&sha256);
-    let (prepared, context) = prepare(previous.options.as_ref());
+    let (prepared, context) = match prepare(&saved, previous.options.as_ref()) {
+        PrepareDocumentWrite::Write(prepared, context) => (prepared, context),
+        PrepareDocumentWrite::Skip => return DocumentWriteOutcome::Skipped,
+    };
     if previous.is_whole_unreadable() {
         let outcome = DocumentWriteOutcome::Refused(NotStored::Failed);
         settle(context, &outcome);
         return outcome;
     }
     let carried = prepared.carry_unreadable.as_ref().and_then(|carry| {
-        carry.sources.iter().find_map(|(source_sha256, changes)| {
-            if source_sha256.eq_ignore_ascii_case(&sha256) {
+        carry.sources.iter().find_map(|source| {
+            if source.sha256.eq_ignore_ascii_case(&sha256) {
                 return None;
             }
-            let carried = saved.extract_carried_unreadable(source_sha256, changes);
-            (!carried.is_empty()).then_some((source_sha256.as_str(), carried))
+            let carried = saved.extract_carried_unreadable(&source.sha256, &source.changes);
+            if carried.is_empty() {
+                return None;
+            }
+            let current_raw = saved.raw_document_entry(&source.sha256);
+            let source_unchanged =
+                source.expected_raw.is_some() && source.expected_raw == current_raw;
+            Some((source.sha256.as_str(), carried, source_unchanged))
         })
     });
     let options = match (&prepared.base, &previous.options) {
@@ -1613,19 +1695,39 @@ pub fn write_document_with<T>(
         }
         _ => prepared.options,
     };
-    let outcome = match saved.record_document(
-        &sha256,
-        &options,
-        carried.as_ref().map(|(_, carried)| carried),
-        carried.as_ref().map(|(source_sha256, _)| *source_sha256),
-        now_ms,
-    ) {
+    let record_result = match &carried {
+        Some((source_sha256, carried, true)) => {
+            match saved.record_document(
+                &sha256,
+                &options,
+                Some(carried),
+                Some(*source_sha256),
+                now_ms,
+            ) {
+                RecordResult::CarryIncomplete => {
+                    // Destination cannot account for every raw value of the source: keep the
+                    // source untouched and write only the destination's readable choices without
+                    // creating a second copy of the source's raw values.
+                    saved.record_document(&sha256, &options, None, None, now_ms)
+                }
+                other => other,
+            }
+        }
+        _ => saved.record_document(&sha256, &options, None, None, now_ms),
+    };
+    let outcome = match record_result {
         RecordResult::Stored => match save_checked(profile, &saved) {
-            Ok(()) => DocumentWriteOutcome::Stored(DocumentStored {
-                file,
-                sha256,
-                previous: previous.options,
-            }),
+            Ok(()) => {
+                let raw_entry = saved.raw_document_entry(&sha256);
+                let has_unreadable = !saved.document_read(&sha256).unreadable.is_empty();
+                DocumentWriteOutcome::Stored(DocumentStored {
+                    file,
+                    sha256,
+                    previous: previous.options,
+                    raw_entry,
+                    has_unreadable,
+                })
+            }
             Err(fsio::AtomicWriteError::AfterReplace(error)) => DocumentWriteOutcome::Uncertain {
                 previous: previous.options,
                 error,
@@ -1635,7 +1737,7 @@ pub fn write_document_with<T>(
             }
         },
         RecordResult::TooManyPages => DocumentWriteOutcome::Refused(NotStored::TooManyPages),
-        RecordResult::Unreadable | RecordResult::NoRoom => {
+        RecordResult::Unreadable | RecordResult::NoRoom | RecordResult::CarryIncomplete => {
             DocumentWriteOutcome::Refused(NotStored::Failed)
         }
     };
@@ -1659,8 +1761,8 @@ pub fn write_document(
         document.sha256.as_ref(),
         document.content.as_ref(),
         now_ms,
-        |_| {
-            (
+        |_, _| {
+            PrepareDocumentWrite::Write(
                 PreparedDocumentWrite {
                     options: document.options.clone(),
                     base: document.base.clone(),
@@ -1673,6 +1775,7 @@ pub fn write_document(
         |(), _| {},
     ) {
         DocumentWriteOutcome::Stored(saved) => Ok(Ok(saved)),
+        DocumentWriteOutcome::Skipped => unreachable!("write_document always writes"),
         DocumentWriteOutcome::Refused(reason) => Ok(Err(reason)),
         DocumentWriteOutcome::Uncertain { error, .. } | DocumentWriteOutcome::Failed(error) => {
             Err(error)
@@ -2718,11 +2821,17 @@ mod tests {
 
         let mut options = Options::default();
         options.edit_page(1, |p| p.excluded = true);
+        let mut expected_raw = load(&dir, 5.0).unwrap().raw_document_entry(&prev_hash);
         for step in 1..=60usize {
             std::fs::write(&pdf, format!("save-{step}")).unwrap();
             let file_id = FileId::of(&pdf).unwrap();
             let carry = CarryUnreadableFrom {
-                sources: vec![(prev_hash.clone(), Vec::new())],
+                sources: vec![CarryUnreadableSource {
+                    sha256: prev_hash.clone(),
+                    changes: Vec::new(),
+                    expected_raw: expected_raw.clone(),
+                    source_base: None,
+                }],
             };
             let outcome = write_document_with(
                 &dir,
@@ -2731,8 +2840,8 @@ mod tests {
                 None,
                 None,
                 10.0 + step as f64,
-                |_| {
-                    (
+                |_, _| {
+                    PrepareDocumentWrite::Write(
                         PreparedDocumentWrite {
                             options: options.clone(),
                             base: None,
@@ -2747,7 +2856,9 @@ mod tests {
             let DocumentWriteOutcome::Stored(stored) = outcome else {
                 panic!("save {step} must store cleanly");
             };
+            assert!(stored.has_unreadable);
             prev_hash = stored.sha256;
+            expected_raw = stored.raw_entry;
         }
 
         let text = std::fs::read_to_string(path(&dir)).unwrap();
@@ -2829,6 +2940,241 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn destination_with_own_damaged_field_keeps_all_raw_values_without_duplicates() {
+        let dir = scratch("dest-own-damaged");
+        let raw_bad_page_2 = r#"{ "rotationDegrees": 45,  "future": [1e2] }"#;
+        let raw_src_defaults = r#"{ "rotationDegrees": 15 }"#;
+        let raw_dst_defaults = r#"{ "rotationDegrees": 30 }"#;
+        let raw_src_extra = r#"{ "custom": "from-source" }"#;
+        let raw_dst_extra = r#"{ "custom": "from-dest" }"#;
+
+        // 1. Destination has malformed non-array `unreadableOverrides`, while source needs to
+        // store a deleted unreadable page as unmapped: source stays untouched and raw data exists
+        // once (never duplicated into destination).
+        let src_pdf = dir.join("src.pdf");
+        let dst_pdf = dir.join("dst.pdf");
+        std::fs::write(&src_pdf, b"source-bytes").unwrap();
+        std::fs::write(&dst_pdf, b"dest-bytes-malformed").unwrap();
+        let src_hash = crate::preview_cache::hash_file(&src_pdf).unwrap();
+        let dst_hash = crate::preview_cache::hash_file(&dst_pdf).unwrap();
+        std::fs::write(
+            path(&dir),
+            format!(
+                r#"{{"schemaVersion":2,"settings":{{}},"documentOverrides":{{"{src_hash}":{{"lastUsedAtMs":5,"overrides":{{"1":{{"rotationDegrees":0,"layoutOverride":"auto","excluded":true,"manualSplit":null}},"2":{raw_bad_page_2}}}}},"{dst_hash}":{{"lastUsedAtMs":6,"unreadableOverrides":"not-an-array"}}}}}}"#
+            ),
+        )
+        .unwrap();
+        let expected_raw = load(&dir, 10.0).unwrap().raw_document_entry(&src_hash);
+        let mut dst_options = Options::default();
+        dst_options.edit_page(1, |p| p.excluded = true);
+        let delete_p2 = vec![(
+            PageMap::delete(3, &[1]).unwrap(),
+            super::review::Carried::default(),
+        )];
+        let outcome = write_document_with(
+            &dir,
+            &dst_pdf,
+            &FileId::of(&dst_pdf).unwrap(),
+            None,
+            None,
+            20.0,
+            |_, _| {
+                PrepareDocumentWrite::Write(
+                    PreparedDocumentWrite {
+                        options: dst_options.clone(),
+                        base: None,
+                        uncertain: Vec::new(),
+                        carry_unreadable: Some(CarryUnreadableFrom {
+                            sources: vec![CarryUnreadableSource {
+                                sha256: src_hash.clone(),
+                                changes: delete_p2.clone(),
+                                expected_raw: expected_raw.clone(),
+                                source_base: None,
+                            }],
+                        }),
+                    },
+                    (),
+                )
+            },
+            |(), _| {},
+        );
+        assert!(matches!(outcome, DocumentWriteOutcome::Stored(_)));
+        let text = std::fs::read_to_string(path(&dir)).unwrap();
+        let parsed: Value = serde_json::from_str(&text).unwrap();
+        let docs = parsed["documentOverrides"].as_object().unwrap();
+        assert!(docs.contains_key(&src_hash), "source must stay: {text}");
+        assert_eq!(
+            docs[&dst_hash]["unreadableOverrides"],
+            json!("not-an-array")
+        );
+        assert!(docs[&dst_hash]["overrides"]["1"]["excluded"] == json!(true));
+        assert_eq!(
+            text.matches(raw_bad_page_2).count(),
+            1,
+            "raw value must exist once: {text}"
+        );
+
+        // 2. Destination has conflicting unreadable `pageOverrideDefaults` and conflicting
+        // non-page override key `"extra"`, with no malformed `unreadableOverrides`: both source
+        // and destination raw values are accounted for separately in destination and source moves.
+        std::fs::write(&dst_pdf, b"dest-bytes-conflict").unwrap();
+        let dst2_hash = crate::preview_cache::hash_file(&dst_pdf).unwrap();
+        std::fs::write(
+            path(&dir),
+            format!(
+                r#"{{"schemaVersion":2,"settings":{{}},"documentOverrides":{{"{src_hash}":{{"lastUsedAtMs":5,"pageOverrideDefaults":{raw_src_defaults},"overrides":{{"extra":{raw_src_extra}}}}},"{dst2_hash}":{{"lastUsedAtMs":6,"pageOverrideDefaults":{raw_dst_defaults},"overrides":{{"extra":{raw_dst_extra}}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+        let expected_raw = load(&dir, 30.0).unwrap().raw_document_entry(&src_hash);
+        let outcome = write_document_with(
+            &dir,
+            &dst_pdf,
+            &FileId::of(&dst_pdf).unwrap(),
+            None,
+            None,
+            40.0,
+            |_, _| {
+                PrepareDocumentWrite::Write(
+                    PreparedDocumentWrite {
+                        options: Options::default(),
+                        base: None,
+                        uncertain: Vec::new(),
+                        carry_unreadable: Some(CarryUnreadableFrom {
+                            sources: vec![CarryUnreadableSource {
+                                sha256: src_hash.clone(),
+                                changes: Vec::new(),
+                                expected_raw: expected_raw.clone(),
+                                source_base: None,
+                            }],
+                        }),
+                    },
+                    (),
+                )
+            },
+            |(), _| {},
+        );
+        assert!(matches!(outcome, DocumentWriteOutcome::Stored(_)));
+        let text = std::fs::read_to_string(path(&dir)).unwrap();
+        let parsed: Value = serde_json::from_str(&text).unwrap();
+        let docs = parsed["documentOverrides"].as_object().unwrap();
+        assert!(
+            !docs.contains_key(&src_hash),
+            "moved when all accounted: {text}"
+        );
+        for raw in [
+            raw_src_defaults,
+            raw_dst_defaults,
+            raw_src_extra,
+            raw_dst_extra,
+        ] {
+            assert_eq!(text.matches(raw).count(), 1, "missing/dup {raw} in {text}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn second_copy_changing_source_between_prepare_and_lock_keeps_source_and_newer_choice() {
+        let dir = scratch("second-copy-race");
+        let raw_bad_page_2 = r#"{ "rotationDegrees": 45,  "future": [1e2] }"#;
+        let copy_a = dir.join("copy-a.pdf");
+        let copy_b = dir.join("copy-b.pdf");
+        let saved_a = dir.join("saved-a.pdf");
+        std::fs::write(&copy_a, b"identical-book").unwrap();
+        std::fs::write(&copy_b, b"identical-book").unwrap();
+        std::fs::write(&saved_a, b"identical-book-saved").unwrap();
+        let shared_hash = crate::preview_cache::hash_file(&copy_a).unwrap();
+        let saved_hash = crate::preview_cache::hash_file(&saved_a).unwrap();
+
+        std::fs::write(
+            path(&dir),
+            format!(
+                r#"{{"schemaVersion":2,"settings":{{}},"documentOverrides":{{"{shared_hash}":{{"lastUsedAtMs":5,"overrides":{{"1":{{"rotationDegrees":0,"layoutOverride":"auto","excluded":true,"manualSplit":null}},"2":{raw_bad_page_2}}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+
+        // Copy A prepares its transfer snapshot before lock.
+        let expected_raw = load(&dir, 10.0).unwrap().raw_document_entry(&shared_hash);
+
+        // Before Copy A acquires WRITE, Copy B changes a readable choice (excludes page 3) on the
+        // shared hash.
+        let mut copy_b_options = load(&dir, 11.0)
+            .unwrap()
+            .document_options(&shared_hash)
+            .unwrap();
+        copy_b_options.edit_page(3, |p| p.excluded = true);
+        let b_write = DocumentWrite {
+            path: copy_b.clone(),
+            file: FileId::of(&copy_b).unwrap(),
+            sha256: Some(shared_hash.clone()),
+            content: None,
+            options: copy_b_options,
+            base: None,
+        };
+        assert!(write_document(&dir, &b_write, 12.0).unwrap().is_ok());
+
+        // Copy A now acquires WRITE, reads the source entry again from the locked snapshot, and
+        // attempts the move with its earlier `expected_raw`.
+        let outcome = write_document_with(
+            &dir,
+            &saved_a,
+            &FileId::of(&saved_a).unwrap(),
+            None,
+            None,
+            20.0,
+            |locked, _| {
+                let latest = locked
+                    .document_read(&shared_hash)
+                    .options
+                    .unwrap_or_else(|| locked.preferences.clone());
+                PrepareDocumentWrite::Write(
+                    PreparedDocumentWrite {
+                        options: latest,
+                        base: None,
+                        uncertain: Vec::new(),
+                        carry_unreadable: Some(CarryUnreadableFrom {
+                            sources: vec![CarryUnreadableSource {
+                                sha256: shared_hash.clone(),
+                                changes: Vec::new(),
+                                expected_raw: expected_raw.clone(),
+                                source_base: None,
+                            }],
+                        }),
+                    },
+                    (),
+                )
+            },
+            |(), _| {},
+        );
+        let DocumentWriteOutcome::Stored(stored) = outcome else {
+            panic!("write must store cleanly");
+        };
+        assert!(!stored.has_unreadable);
+
+        // Source stays on disk with Copy B's newer page 3 choice + the single raw unreadable page;
+        // destination gets Copy B's newer readable choice from the locked snapshot and no duplicate
+        // raw recovery data.
+        let text = std::fs::read_to_string(path(&dir)).unwrap();
+        let reloaded = load(&dir, 30.0).unwrap();
+        let src_read = reloaded.document_read(&shared_hash);
+        assert!(src_read.options.as_ref().unwrap().page(1).excluded);
+        assert!(src_read.options.as_ref().unwrap().page(3).excluded);
+        assert_eq!(src_read.unreadable.pages, BTreeSet::from([2]));
+
+        let dst_read = reloaded.document_read(&saved_hash);
+        assert!(dst_read.options.as_ref().unwrap().page(1).excluded);
+        assert!(dst_read.options.as_ref().unwrap().page(3).excluded);
+        assert!(dst_read.unreadable.is_empty());
+        assert_eq!(
+            text.matches(raw_bad_page_2).count(),
+            1,
+            "raw recovery data must exist once: {text}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The file 0.1.637 wrote, and the same one with a `settings` it takes for the defaults.

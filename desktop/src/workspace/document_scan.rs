@@ -859,10 +859,13 @@ impl SharedDocument {
                         None => (None, crate::preview_cache::hash_file(&bytes).ok()?),
                     };
                     let own = saved.document_read(&sha256);
-                    Some((own, file.map(|file| (file, sha256))))
+                    let raw_entry = saved.raw_document_entry(&sha256);
+                    Some(((own, raw_entry), file.map(|file| (file, sha256))))
                 });
             drop(lease);
             let (own, found) = found.unzip();
+            let (own, raw_entry) = own.unzip();
+            let raw_entry = raw_entry.flatten();
             let unreadable = own
                 .as_ref()
                 .map(|read| read.unreadable.clone())
@@ -870,7 +873,7 @@ impl SharedDocument {
             let own = own.and_then(|read| read.options);
             let hashed = on_disk.map(|known| (known.file.revision, found.flatten()));
             let general = saved.map(|saved| saved.preferences);
-            Ok::<_, std::io::Error>((general, own, unreadable, hashed))
+            Ok::<_, std::io::Error>((general, own, unreadable, raw_entry, hashed))
         };
         cx.spawn(async move |this, cx| {
             if let Some(storing) = storing {
@@ -897,12 +900,13 @@ impl SharedDocument {
                 if due.is_none() && document.scan.load_state != LoadState::Loading {
                     return;
                 }
-                let read = read.map(|(general, own, mut unreadable, hashed)| {
+                let read = read.map(|(general, own, mut unreadable, raw_entry, hashed)| {
                     let mut original = None;
                     if let Some((revision, found)) = hashed {
                         if let Some(on_disk) = &mut document.scan.on_disk {
                             if found.is_some() {
                                 original = std::mem::take(&mut on_disk.before_edits).get().cloned();
+                                on_disk.stored.set_raw_entry(raw_entry);
                                 if !unreadable.is_empty() {
                                     on_disk.has_unreadable = true;
                                 }
@@ -1074,12 +1078,31 @@ impl SharedDocument {
                 own.sha256.as_ref(),
                 own.content.as_ref(),
                 preferences::now_ms(),
-                |previous| {
-                    let (base, uncertain, options, rebased) =
+                |saved, previous| {
+                    let (base, uncertain, mut options, rebased) =
                         own.stored
                             .prepare(&own.options, &own.preserved, own.pre_load, previous);
+                    if let Some(carry) = &own.carry_unreadable
+                        && let Some(source) = carry
+                            .sources
+                            .iter()
+                            .find(|source| saved.raw_document_entry(&source.sha256).is_some())
+                        && saved.raw_document_entry(&source.sha256) != source.expected_raw
+                        && let Some(latest_source) = saved.document_read(&source.sha256).options
+                    {
+                        let maps = || source.changes.iter().map(|(map, carried)| (map, carried));
+                        let source_base = source
+                            .source_base
+                            .clone()
+                            .unwrap_or_else(|| saved.preferences.clone());
+                        let (base_replayed, _) = review::replay((source_base, Gone::new()), maps());
+                        let (latest_replayed, _) =
+                            review::replay((latest_source, Gone::new()), maps());
+                        options =
+                            preferences::merge_edits(&base_replayed, &latest_replayed, &options);
+                    }
                     let frame = options.clone();
-                    (
+                    preferences::PrepareDocumentWrite::Write(
                         preferences::PreparedDocumentWrite {
                             options,
                             base,
@@ -1091,8 +1114,13 @@ impl SharedDocument {
                 },
                 |(frame, rebased), outcome| match outcome {
                     preferences::DocumentWriteOutcome::Stored(saved) => {
-                        own.stored
-                            .mark_stored(own.seq, frame, own.pre_load, rebased);
+                        own.stored.mark_stored(
+                            own.seq,
+                            frame,
+                            own.pre_load,
+                            rebased,
+                            saved.raw_entry.clone(),
+                        );
                         if let Some((original, general)) = &reading {
                             original.get_or_init(|| {
                                 (
@@ -1113,14 +1141,16 @@ impl SharedDocument {
                             });
                         }
                     }
-                    preferences::DocumentWriteOutcome::Refused(_)
+                    preferences::DocumentWriteOutcome::Skipped
+                    | preferences::DocumentWriteOutcome::Refused(_)
                     | preferences::DocumentWriteOutcome::Failed(_) => {}
                 },
             );
             match outcome {
                 preferences::DocumentWriteOutcome::Stored(saved) => {
-                    Ok(Some(Ok((saved.file, saved.sha256))))
+                    Ok(Some(Ok((saved.file, saved.sha256, saved.has_unreadable))))
                 }
+                preferences::DocumentWriteOutcome::Skipped => Ok(None),
                 preferences::DocumentWriteOutcome::Refused(reason) => Ok(Some(Err(reason))),
                 preferences::DocumentWriteOutcome::Uncertain { error, .. }
                 | preferences::DocumentWriteOutcome::Failed(error) => Err(error),
@@ -1135,7 +1165,7 @@ impl SharedDocument {
         path: std::path::PathBuf,
         file: FileId,
         tracking: Option<(StoredChoices, u64)>,
-        write: impl Fn() -> std::io::Result<Option<Result<(FileId, String), NotStored>>>
+        write: impl Fn() -> std::io::Result<Option<Result<(FileId, String, bool), NotStored>>>
         + Send
         + Sync
         + 'static,
@@ -1217,10 +1247,14 @@ impl SharedDocument {
                         document.scan.document_dirty |= written.is_err();
                         document.scan.not_stored = reason;
                     }
-                    if written.is_ok() {
+                    if let Ok((_, _, has_unreadable)) = &written {
+                        on_disk.has_unreadable = *has_unreadable;
                         on_disk.carry_unreadable = None;
                     }
-                    document.know_file_hash(&revision, written.ok());
+                    document.know_file_hash(
+                        &revision,
+                        written.ok().map(|(file, sha256, _)| (file, sha256)),
+                    );
                     cx.notify();
                     !latest || document.views() > 0
                 })
@@ -1275,17 +1309,27 @@ impl SharedDocument {
             if source.has_unreadable
                 && let Some(source_sha256) = source.sha256.clone()
             {
-                carry_sources.push((source_sha256, tail.clone()));
+                carry_sources.push(preferences::CarryUnreadableSource {
+                    sha256: source_sha256,
+                    changes: tail.clone(),
+                    expected_raw: source.stored.raw_entry(),
+                    source_base: source.stored.base(),
+                });
             }
             if let Some(prev) = &source.carry_unreadable {
-                for (prev_sha256, prev_changes) in &prev.sources {
+                for prev_source in &prev.sources {
                     if !carry_sources
                         .iter()
-                        .any(|(sha256, _)| sha256.eq_ignore_ascii_case(prev_sha256))
+                        .any(|seen| seen.sha256.eq_ignore_ascii_case(&prev_source.sha256))
                     {
-                        let mut combined = prev_changes.clone();
+                        let mut combined = prev_source.changes.clone();
                         combined.extend(tail.iter().cloned());
-                        carry_sources.push((prev_sha256.clone(), combined));
+                        carry_sources.push(preferences::CarryUnreadableSource {
+                            sha256: prev_source.sha256.clone(),
+                            changes: combined,
+                            expected_raw: prev_source.expected_raw.clone(),
+                            source_base: prev_source.source_base.clone(),
+                        });
                     }
                 }
             }
@@ -1335,14 +1379,20 @@ impl SharedDocument {
             return;
         }
         let read = edits.sha256_beside_save();
-        let (revision, known) = (on_disk.file.revision.clone(), on_disk.before_save.clone());
+        let (revision, known, stored) = (
+            on_disk.file.revision.clone(),
+            on_disk.before_save.clone(),
+            on_disk.stored.clone(),
+        );
         files::run_detached(self.destination(), cx.background_executor(), move || {
-            let has_choices = preferences::load(&profile, preferences::now_ms())
-                .is_ok_and(|saved| saved.has_documents());
-            if has_choices
+            let Ok(saved) = preferences::load(&profile, preferences::now_ms()) else {
+                return;
+            };
+            if saved.has_documents()
                 && known.get().is_none()
                 && let Some(sha256) = read(&revision)
             {
+                stored.set_raw_entry(saved.raw_document_entry(&sha256));
                 let _ = known.set(sha256);
             }
         });
@@ -1371,6 +1421,7 @@ impl SharedDocument {
         }
         let file = destination.file.clone();
         let original = destination.before_edits.clone();
+        let destination_stored = destination.stored.clone();
         self.scan.carried_from = sources;
         let opened = self.edits.as_ref().map(PilotEdit::opened_sha256);
         let path = self.destination();
@@ -1379,15 +1430,14 @@ impl SharedDocument {
         let write_sha256 = destination.sha256.clone();
         let write = move || {
             let now = preferences::now_ms();
-            let saved = preferences::load(&profile, now)?;
-            let has_documents = saved.has_documents();
-            // Resolve candidate hashes newest-first: if an earlier Save already moved the entry
-            // onto an intermediate hash, read and move from there; otherwise fall back to the
-            // earlier source hash.
-            let mut resolved = Vec::new();
-            let mut selected = None;
+            let pre_saved = preferences::load(&profile, now)?;
+            let has_documents = pre_saved.has_documents();
+            // Resolve candidate hashes and pre-lock receipts outside `WRITE` so file hashing never
+            // holds the lock; reading and replaying the source entry then happens under `WRITE`
+            // from the single locked settings snapshot.
+            let mut prepared_candidates = Vec::new();
+            let mut any_work = false;
             for (source, changes) in candidates.iter().rev() {
-                // Only hash a large file when there is a document entry to find.
                 let source_sha256 = if has_documents {
                     source
                         .sha256
@@ -1398,49 +1448,20 @@ impl SharedDocument {
                 } else {
                     None
                 };
-                let read = source_sha256
-                    .as_deref()
-                    .map(|sha256| saved.document_read(sha256))
-                    .unwrap_or_default();
-                let has_entry = read.options.is_some() || !read.unreadable.is_empty();
-                if let Some(sha256) = source_sha256
-                    && !resolved
-                        .iter()
-                        .any(|(seen, _): &(String, _)| seen.eq_ignore_ascii_case(&sha256))
-                {
-                    resolved.push((sha256, changes.clone()));
+                let expected_raw = source.stored.raw_entry().or_else(|| {
+                    source_sha256
+                        .as_deref()
+                        .and_then(|sha256| pre_saved.raw_document_entry(sha256))
+                });
+                let prior = source.before_edits.get().cloned();
+                if source_sha256.is_some() || prior.is_some() {
+                    any_work = true;
                 }
-                if selected.is_none() && (has_entry || source.before_edits.get().is_some()) {
-                    selected = Some((source, changes, read));
-                }
+                prepared_candidates.push((source_sha256, changes.clone(), expected_raw, prior));
             }
-            let Some((source, changes, read)) = selected else {
-                return Ok(None);
-            };
-            let prior = source.before_edits.get();
-            let carry_unreadable = (!read.unreadable.is_empty() && !resolved.is_empty())
-                .then(|| preferences::CarryUnreadableFrom { sources: resolved });
-            let stored = read.options.filter(|options| {
-                preferences::document_choices_differ(options, &saved.preferences)
-            });
-            let current = stored.or_else(|| prior.map(|(options, _)| options.clone()));
-            if current.is_none() && carry_unreadable.is_none() {
+            if !any_work {
                 return Ok(None);
             }
-            // Replay the persisted copy for the file, and keep the unedited
-            // comparison separately if an earlier flush already wrote edits.
-            let maps = || changes.iter().map(|(map, carried)| (map, carried));
-            let (options, pending) = match current {
-                Some(current) => {
-                    let gone = prior.map(|(_, gone)| gone.clone()).unwrap_or_default();
-                    let (options, missing) = review::replay((current, gone), maps());
-                    let pending = prior
-                        .map(|choices| review::replay(choices.clone(), maps()))
-                        .unwrap_or_else(|| (options.clone(), missing));
-                    (options, Some(pending))
-                }
-                None => (saved.preferences.clone(), None),
-            };
             match preferences::write_document_with(
                 &profile,
                 &write_path,
@@ -1448,25 +1469,90 @@ impl SharedDocument {
                 write_sha256.as_ref(),
                 None,
                 now,
-                |_| {
-                    (
+                |saved, _| {
+                    let mut carry_sources = Vec::new();
+                    let mut selected = None;
+                    for (source_sha256, changes, expected_raw, prior) in &prepared_candidates {
+                        let read = source_sha256
+                            .as_deref()
+                            .map(|sha256| saved.document_read(sha256))
+                            .unwrap_or_default();
+                        let has_entry = read.options.is_some() || !read.unreadable.is_empty();
+                        if let Some(sha256) = source_sha256
+                            && !carry_sources.iter().any(
+                                |seen: &preferences::CarryUnreadableSource| {
+                                    seen.sha256.eq_ignore_ascii_case(sha256)
+                                },
+                            )
+                        {
+                            carry_sources.push(preferences::CarryUnreadableSource {
+                                sha256: sha256.clone(),
+                                changes: changes.clone(),
+                                expected_raw: expected_raw.clone(),
+                                source_base: None,
+                            });
+                        }
+                        if selected.is_none() && (has_entry || prior.is_some()) {
+                            selected = Some((changes, prior, read));
+                        }
+                    }
+                    let Some((changes, prior, read)) = selected else {
+                        return preferences::PrepareDocumentWrite::Skip;
+                    };
+                    let carry_unreadable = (!read.unreadable.is_empty()
+                        && !carry_sources.is_empty())
+                    .then(|| preferences::CarryUnreadableFrom {
+                        sources: carry_sources,
+                    });
+                    let stored = read.options.filter(|options| {
+                        preferences::document_choices_differ(options, &saved.preferences)
+                    });
+                    let current =
+                        stored.or_else(|| prior.as_ref().map(|(options, _)| options.clone()));
+                    if current.is_none() && carry_unreadable.is_none() {
+                        return preferences::PrepareDocumentWrite::Skip;
+                    }
+                    let maps = || changes.iter().map(|(map, carried)| (map, carried));
+                    let (options, pending) = match current {
+                        Some(current) => {
+                            let gone = prior
+                                .as_ref()
+                                .map(|(_, gone)| gone.clone())
+                                .unwrap_or_default();
+                            let (options, missing) = review::replay((current, gone), maps());
+                            let pending = prior
+                                .as_ref()
+                                .map(|choices| review::replay(choices.clone(), maps()))
+                                .unwrap_or_else(|| (options.clone(), missing));
+                            (options, Some(pending))
+                        }
+                        None => (saved.preferences.clone(), None),
+                    };
+                    preferences::PrepareDocumentWrite::Write(
                         preferences::PreparedDocumentWrite {
-                            options: options.clone(),
+                            options,
                             base: None,
                             uncertain: Vec::new(),
-                            carry_unreadable: carry_unreadable.clone(),
+                            carry_unreadable,
                         },
-                        (),
+                        pending,
                     )
                 },
-                |(), _| {},
-            ) {
-                preferences::DocumentWriteOutcome::Stored(stored) => {
-                    if let Some(pending) = pending {
-                        let _ = original.set(pending);
+                |pending, outcome| {
+                    if let preferences::DocumentWriteOutcome::Stored(stored) = outcome {
+                        destination_stored.set_raw_entry(stored.raw_entry.clone());
+                        if let Some(pending) = pending {
+                            let _ = original.set(pending);
+                        }
                     }
-                    Ok(Some(Ok((stored.file, stored.sha256))))
-                }
+                },
+            ) {
+                preferences::DocumentWriteOutcome::Stored(stored) => Ok(Some(Ok((
+                    stored.file,
+                    stored.sha256,
+                    stored.has_unreadable,
+                )))),
+                preferences::DocumentWriteOutcome::Skipped => Ok(None),
                 preferences::DocumentWriteOutcome::Refused(reason) => Ok(Some(Err(reason))),
                 preferences::DocumentWriteOutcome::Uncertain { error, .. }
                 | preferences::DocumentWriteOutcome::Failed(error) => Err(error),
@@ -6750,6 +6836,198 @@ mod tests {
                     "open_scan_first={open_scan_first}"
                 );
             });
+        }
+    }
+
+    #[gpui::test]
+    fn save_onto_destination_with_own_damaged_field_keeps_source_once(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::history::pages::PageMap;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        let pdf = dir.path().join("scan.pdf");
+        fs::create_dir_all(&profile).unwrap();
+        let base_bytes = crate::whiteboard::build_blank_pdf(3);
+        let dest_bytes = [base_bytes.as_slice(), b"% dest malformed"].concat();
+        let tmp_dest = dir.path().join("dest-probe.pdf");
+        fs::write(&pdf, &base_bytes).unwrap();
+        fs::write(&tmp_dest, &dest_bytes).unwrap();
+        let old_hash = crate::preview_cache::hash_file(&pdf).unwrap();
+        let dest_hash = crate::preview_cache::hash_file(&tmp_dest).unwrap();
+        let raw_bad_page_2 = r#"{ "rotationDegrees": 45,  "future": [1e2] }"#;
+        fs::write(
+            preferences::path(&profile),
+            format!(
+                r#"{{"schemaVersion":2,"settings":{{}},"documentOverrides":{{"{old_hash}":{{"lastUsedAtMs":5,"overrides":{{"1":{{"rotationDegrees":0,"layoutOverride":"auto","excluded":true,"manualSplit":null}},"2":{raw_bad_page_2}}}}},"{dest_hash}":{{"lastUsedAtMs":6,"unreadableOverrides":"not-an-array"}}}}}}"#
+            ),
+        )
+        .unwrap();
+
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let document = cx.update(|cx| {
+            install_test_session(profile.clone(), cx);
+            let grant = Grant::acquire(pdf.clone()).unwrap();
+            let edits = PilotEdit::new(pdf.clone(), None);
+            cx.new(|cx| {
+                let mut document = SharedDocument::new(pdf.clone(), revision, Some(edits), cx);
+                document.adopt_grant(&grant);
+                document
+            })
+        });
+
+        fs::rename(&tmp_dest, &pdf).unwrap();
+        let receipt = Receipt {
+            witness: witness::path_fact(&pdf).unwrap().unwrap(),
+            sha256: crate::preview_cache::hash_file(&pdf).ok(),
+        };
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.commit_moved(PageMap::delete(3, &[1]).unwrap(), cx);
+                doc.advance_generation(None);
+                doc.scan_file_saved(receipt, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let text = fs::read_to_string(preferences::path(&profile)).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let docs = parsed["documentOverrides"].as_object().unwrap();
+        assert!(docs.contains_key(&old_hash), "source must stay: {text}");
+        assert_eq!(
+            docs[&dest_hash]["unreadableOverrides"],
+            json!("not-an-array")
+        );
+        assert_eq!(stored_exclusions(&profile, &pdf), [1]);
+        assert_eq!(
+            text.matches(raw_bad_page_2).count(),
+            1,
+            "raw recovery data must exist once: {text}"
+        );
+    }
+
+    #[gpui::test]
+    fn second_copy_changing_choice_between_prepare_and_lock_preserves_source_and_newer_choice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::workspace::document::FailedSave;
+        let raw_bad_page_2 = r#"{ "rotationDegrees": 45,  "future": [1e2] }"#;
+
+        for open_scan_first in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let profile = dir.path().join("profile");
+            let copy_a = dir.path().join("copy-a.pdf");
+            let copy_b = dir.path().join("copy-b.pdf");
+            let (document, revision, page) = annotated(&profile, &copy_a, cx);
+            let base_bytes = fs::read(&copy_a).unwrap();
+            fs::write(&copy_b, &base_bytes).unwrap();
+            let shared_hash = crate::preview_cache::hash_file(&copy_a).unwrap();
+            fs::write(
+                preferences::path(&profile),
+                format!(
+                    r#"{{"schemaVersion":2,"settings":{{}},"documentOverrides":{{"{shared_hash}":{{"lastUsedAtMs":5,"overrides":{{"1":{{"rotationDegrees":0,"layoutOverride":"auto","excluded":true,"manualSplit":null}},"2":{raw_bad_page_2}}}}}}}}}"#
+                ),
+            )
+            .unwrap();
+
+            let ticket = if open_scan_first {
+                cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+                cx.run_until_parked();
+                None
+            } else {
+                // begin_save runs know_scan_source, preparing Copy A's source hash + raw receipt.
+                let ticket = cx.update(|cx| {
+                    document.update(cx, |doc, cx| {
+                        doc.begin_save(FailedSave::Save, &revision, Arc::from([page]), cx)
+                            .unwrap()
+                            .unwrap()
+                    })
+                });
+                cx.run_until_parked();
+                Some(ticket)
+            };
+
+            // Between prepare and Copy A's write lock, Copy B (identical bytes) excludes page 3.
+            let now = preferences::now_ms();
+            let mut copy_b_options = preferences::load(&profile, now)
+                .unwrap()
+                .document_options(&shared_hash)
+                .unwrap();
+            copy_b_options.edit_page(3, |p| p.excluded = true);
+            let b_write = preferences::DocumentWrite {
+                path: copy_b.clone(),
+                file: FileId::of(&copy_b).unwrap(),
+                sha256: Some(shared_hash.clone()),
+                content: None,
+                options: copy_b_options,
+                base: None,
+            };
+            assert!(
+                preferences::write_document(&profile, &b_write, now)
+                    .unwrap()
+                    .is_ok()
+            );
+
+            // Copy A finishes saving its modified PDF bytes.
+            let saved_bytes = [base_bytes.as_slice(), b"% copy-a saved"].concat();
+            let tmp = dir.path().join("next.pdf");
+            fs::write(&tmp, saved_bytes).unwrap();
+            fs::rename(&tmp, &copy_a).unwrap();
+            if let Some(ticket) = ticket {
+                cx.update(|cx| {
+                    document.update(cx, |doc, cx| doc.finish_save(ticket.run(), cx).unwrap());
+                });
+            } else {
+                let receipt = Receipt {
+                    witness: witness::path_fact(&copy_a).unwrap().unwrap(),
+                    sha256: crate::preview_cache::hash_file(&copy_a).ok(),
+                };
+                cx.update(|cx| {
+                    document.update(cx, |doc, cx| {
+                        doc.advance_generation(None);
+                        doc.scan_file_saved(receipt, cx);
+                        doc.flush_scan_preferences_sync(cx);
+                    });
+                });
+            }
+            cx.run_until_parked();
+
+            let new_hash = crate::preview_cache::hash_file(&copy_a).unwrap();
+            let text = fs::read_to_string(preferences::path(&profile)).unwrap();
+            let reloaded = preferences::load(&profile, preferences::now_ms()).unwrap();
+            let src_read = reloaded.document_read(&shared_hash);
+            assert!(
+                src_read.options.as_ref().unwrap().page(1).excluded,
+                "open_scan_first={open_scan_first}"
+            );
+            assert!(
+                src_read.options.as_ref().unwrap().page(3).excluded,
+                "source must keep Copy B's newer choice, open_scan_first={open_scan_first}"
+            );
+            assert_eq!(
+                src_read.unreadable.pages,
+                std::collections::BTreeSet::from([2]),
+                "source must keep its unreadable page, open_scan_first={open_scan_first}"
+            );
+
+            let dst_read = reloaded.document_read(&new_hash);
+            assert!(
+                dst_read.options.as_ref().unwrap().page(1).excluded,
+                "open_scan_first={open_scan_first}"
+            );
+            assert!(
+                dst_read.options.as_ref().unwrap().page(3).excluded,
+                "destination must pick up Copy B's newer choice from the locked snapshot, open_scan_first={open_scan_first}"
+            );
+            assert!(
+                dst_read.unreadable.is_empty(),
+                "destination must not duplicate raw unreadable data when source stays, open_scan_first={open_scan_first}"
+            );
+            assert_eq!(
+                text.matches(raw_bad_page_2).count(),
+                1,
+                "raw recovery data must exist once, open_scan_first={open_scan_first}: {text}"
+            );
         }
     }
 }
