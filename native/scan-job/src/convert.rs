@@ -732,26 +732,16 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         None => inspect(&mut source)?,
     };
     let review = options.review.as_ref().unwrap_or(&V::Null);
-    if options.detection != Some(true) {
-        match options.preview {
-            None => crate::resolution::resolve_document(&mut source, &mut sheets)?,
-            Some(number) => {
-                let key = number.to_string();
-                let has_review_scan_dpi = review["sourcePageMetadataByPage"]
-                    .get(&key)
-                    .and_then(|meta| meta["scanDpi"].as_f64())
-                    .is_some_and(|dpi| dpi.is_finite() && dpi > 0.);
-                if !has_review_scan_dpi {
-                    crate::resolution::resolve_single(
-                        &mut source,
-                        &mut sheets[number as usize - 1],
-                        number,
-                    )?;
-                }
-            }
-        }
+    let raw_only = options.preview.is_some() && options.preview_stage == Some(PreviewStage::Raw);
+    if !raw_only {
+        crate::resolution::settle(
+            &mut sheets,
+            &options.settings,
+            |i| load_record(host, options, review, count, i as u32 + 1),
+            (options.preview.is_none() && options.detection != Some(true)).then_some(&mut source),
+        )?;
     }
-    let anchor_summary = if crate::anchors::uses_ink_alignment(&options.settings) {
+    let anchor_summary = if !raw_only && crate::anchors::uses_ink_alignment(&options.settings) {
         match supplied_summary(review)? {
             Some(summary) => Some(summary),
             None => Some(crate::anchors::calibrate(&options.settings, |visit| {
@@ -768,7 +758,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         None
     };
     let selected: BTreeSet<u32> = numbers.iter().copied().collect();
-    let match_page_size = options.settings["matchPageSize"] == true;
+    let match_page_size = !raw_only && options.settings["matchPageSize"] == true;
     let mut records = vec![V::Null; count as usize];
     let mut pages = Vec::with_capacity(numbers.len());
     // Only a preview says detection is still running. A run always has
@@ -806,7 +796,9 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         {
             return Err(format!("Page {n} has incomplete source raster inventory").into());
         }
-        canvas_acc.add(&page, &record);
+        if !raw_only {
+            canvas_acc.add(&page, &record);
+        }
         if keep {
             records[index] = record;
             pages.push(page);
@@ -830,13 +822,10 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
             }
         }
     }
-    let (mut canvas, matched_size_review) = canvas_acc.finish_with_review(review_settled);
-    if let Some(c) = canvas {
-        let canvas_scale =
-            crate::resolution::canvas_placement_scale(&sheets, c, matched_size_review.as_ref());
-        for page in &mut pages {
-            page.options.canvas_placement_scale = Some(canvas_scale);
-        }
+    let (mut canvas, matched_size_review, paper_scale) =
+        canvas_acc.finish_with_review(review_settled);
+    for page in &mut pages {
+        page.options.canvas_placement_scale = paper_scale;
     }
     if canvas.is_none() && detection_open {
         // Open detection has classified no sheet yet. Pages keep their own
@@ -946,8 +935,6 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         } else {
             vec![]
         };
-        let raw_only =
-            options.preview.is_some() && options.preview_stage == Some(PreviewStage::Raw);
         let mut samples = Vec::with_capacity(window.len());
         let mut cached_masks: Vec<Option<TrustedMask>> = Vec::with_capacity(window.len());
         for p in window {

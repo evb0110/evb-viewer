@@ -1273,25 +1273,6 @@ fn make_text_pgm(
     pgm
 }
 
-fn make_graphic_poster_pgm(w_px: usize, h_px: usize) -> Vec<u8> {
-    let mut pixels = vec![242u8; w_px * h_px];
-    for y in (h_px / 8)..(h_px / 3) {
-        let row = y * w_px;
-        for x in (w_px / 8)..(w_px * 7 / 8) {
-            pixels[row + x] = 38;
-        }
-    }
-    for y in (h_px / 2)..(h_px * 3 / 4) {
-        let row = y * w_px;
-        for x in (w_px / 6)..(w_px * 5 / 6) {
-            pixels[row + x] = 52;
-        }
-    }
-    let mut pgm = format!("P5\n{w_px} {h_px}\n255\n").into_bytes();
-    pgm.extend_from_slice(&pixels);
-    pgm
-}
-
 #[test]
 fn matched_page_size_is_independent_of_narrow_minority_crop_position(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -2824,15 +2805,9 @@ fn a_preview_reads_the_content_of_no_other_page() -> Result<(), Box<dyn std::err
 #[test]
 fn a_preview_scales_the_margins_of_an_oversized_72_dpi_sheet(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let text = make_text_pgm(1000, 1500, 12, 18, 3, 46, 20);
-    check_preview_margins(&text, 300.)?;
-    // Three rules alone give no evidence that this is a book scan.
-    check_preview_margins(&make_lined_pgm(1000, 1500), 72.)
-}
-
-fn check_preview_margins(oversized: &[u8], dpi: f64) -> Result<(), Box<dyn std::error::Error>> {
     use evb_pdf_image_combine::*;
     let small = make_lined_pgm(200, 300);
+    let oversized = make_lined_pgm(1000, 1500);
     let page = |data, width_points, height_points| PageSpec::Image {
         page_size: Some(PdfPageSize {
             width_points,
@@ -2859,10 +2834,7 @@ fn check_preview_margins(oversized: &[u8], dpi: f64) -> Result<(), Box<dyn std::
         &src,
         write_pdf(
             Vec::new(),
-            [
-                page(small.as_slice(), 48., 72.),
-                page(oversized, 1000., 1500.),
-            ],
+            [page(&small, 48., 72.), page(&oversized, 1000., 1500.)],
             &PdfBuildOptions::default(),
             |_| {},
         )?,
@@ -2871,7 +2843,9 @@ fn check_preview_margins(oversized: &[u8], dpi: f64) -> Result<(), Box<dyn std::
         dir: dir.clone(),
         src,
     };
-    // Without a detection record only the sheet itself can establish the scale.
+    // Margins on an oversized 72 dpi scan are drawn at 300 dpi, so the 5 mm on
+    // each side of the 800x1200 box count for 300/72 as much. There is no record
+    // of the sheet, only its own content says what it was scanned at.
     let review = convert(
         &host,
         &ConvertOptions {
@@ -2899,7 +2873,7 @@ fn check_preview_margins(oversized: &[u8], dpi: f64) -> Result<(), Box<dyn std::
         review["targetWidthPoints"].as_f64().unwrap(),
         review["targetHeightPoints"].as_f64().unwrap(),
     );
-    let margins = 10. * dpi / 25.4;
+    let margins = 10. * 300. / 25.4;
     assert!(
         (w - 800. - margins).abs() < 0.5 && (h - 1200. - margins).abs() < 0.5,
         "{w}x{h}"
@@ -3424,125 +3398,6 @@ fn image_page_spec<'a>(
 }
 
 #[test]
-fn genuine_72_dpi_posters_keep_true_72_dpi_margins_in_detect_and_convert(
-) -> Result<(), Box<dyn std::error::Error>> {
-    use evb_pdf_image_combine::*;
-    // A2 graphic poster (1191x1684 pt) and large 72 DPI poster with 14 pt labels (2000x2800 pt).
-    let a2_graphic = make_graphic_poster_pgm(1191, 1684);
-    let big_labeled = make_text_pgm(2000, 2800, 6, 8, 1, 20, 20);
-    for (label, data, w_pt, h_pt) in [
-        ("a2-graphic", &a2_graphic, 1191., 1684.),
-        ("big-labeled", &big_labeled, 2000., 2800.),
-    ] {
-        let dir =
-            std::env::temp_dir().join(format!("scan-res-poster-{label}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir(&dir)?;
-        let src = dir.join("poster.pdf");
-        fs::write(
-            &src,
-            write_pdf(
-                Vec::new(),
-                [image_page_spec(data, w_pt, h_pt)],
-                &PdfBuildOptions::default(),
-                |_| {},
-            )?,
-        )?;
-        let host = Files {
-            dir: dir.clone(),
-            src,
-        };
-        let settings = serde_json::json!({
-            "layoutMode": "force-single",
-            "outputMode": "grayscale",
-            "crop": true,
-            "matchPageSize": true,
-            "marginsMm": { "leftMm": 10, "topMm": 10, "rightMm": 10, "bottomMm": 10 },
-            "pageOverrides": {
-                "1": { "manualContentBoxes": { "full": {
-                    "xNormalized": 0.1, "yNormalized": 0.1,
-                    "widthNormalized": 0.8, "heightNormalized": 0.8,
-                    "rotationDegrees": 0
-                } } }
-            }
-        });
-        let det = detect(
-            &host,
-            &DetectOptions {
-                settings: settings.clone(),
-            },
-        )?;
-        host.rename("output", "records")?;
-        let recs = read_all_records(&host)?;
-        assert_eq!(
-            recs[0]["sourcePageMetadata"]["scanDpi"].as_f64(),
-            Some(72.0),
-            "{label}: poster must remain at 72 DPI"
-        );
-        // 10 mm on each side at 72 DPI = 56.69 pt total (NOT 236.22 pt at 300 DPI).
-        let review = det.matched_size_review.expect("matched review");
-        let expected_w = w_pt * 0.8 + 20.0 * 72.0 / 25.4;
-        let expected_h = h_pt * 0.8 + 20.0 * 72.0 / 25.4;
-        let target_w = review["targetWidthPoints"].as_f64().unwrap();
-        let target_h = review["targetHeightPoints"].as_f64().unwrap();
-        assert!(
-            (target_w - expected_w).abs() < 1.5 && (target_h - expected_h).abs() < 1.5,
-            "{label}: expected {expected_w:.1}x{expected_h:.1}, got {target_w:.1}x{target_h:.1}"
-        );
-        // The four-megapixel preview limit reduces the larger poster to 60 dpi.
-        let preview = convert(
-            &host,
-            &ConvertOptions {
-                settings: settings.clone(),
-                detection: Some(true),
-                preview: Some(1),
-                preview_stage: Some(PreviewStage::Cleaned),
-                preview_dpi: Some(72),
-                ..Default::default()
-            },
-        )?;
-        let out_meta = &preview.preview.unwrap()["outputs"][0]["metadata"];
-        let offset_y = out_meta["placementOffsetYPx"].as_f64().unwrap();
-        let render_dpi = out_meta["renderDpi"].as_f64().unwrap();
-        let expected_top = 10.0 * render_dpi / 25.4;
-        assert!(
-            (offset_y - expected_top).abs() <= 1.0,
-            "{label}: expected {expected_top:.1} px at {render_dpi} dpi, got {offset_y}"
-        );
-        // Also verify unmatched margins (`matchPageSize: false`, R10.1) stay at 10 mm (72 DPI).
-        let mut unmatched_settings = settings;
-        unmatched_settings["matchPageSize"] = serde_json::json!(false);
-        let unmatched_preview = convert(
-            &host,
-            &ConvertOptions {
-                settings: unmatched_settings,
-                detection: Some(true),
-                preview: Some(1),
-                preview_stage: Some(PreviewStage::Cleaned),
-                preview_dpi: Some(72),
-                ..Default::default()
-            },
-        )?;
-        let unmatched_meta = &unmatched_preview.preview.unwrap()["outputs"][0]["metadata"];
-        let unmatched_render_dpi = unmatched_meta["renderDpi"].as_f64().unwrap();
-        let applied_top_px = unmatched_meta["appliedMargins"]["topPx"].as_f64().unwrap();
-        let expected_top_px = 10.0 * unmatched_render_dpi / 25.4;
-        assert!(
-            (applied_top_px - expected_top_px).abs() <= 2.0,
-            "{label}: expected ~{expected_top_px:.1} px unmatched top margin at 72 DPI (render_dpi={unmatched_render_dpi}), got {applied_top_px}"
-        );
-        let unmatched_canvas_h = unmatched_meta["canvasHeightPx"].as_f64().unwrap();
-        let expected_unmatched_h = expected_h * (unmatched_render_dpi / 72.0);
-        assert!(
-            (unmatched_canvas_h - expected_unmatched_h).abs() <= 3.0,
-            "{label}: expected ~{expected_unmatched_h:.1} px unmatched canvas height at 72 DPI, got {unmatched_canvas_h}"
-        );
-        fs::remove_dir_all(dir)?;
-    }
-    Ok(())
-}
-
-#[test]
 fn compact_600_dpi_scans_below_5905_px_resolve_to_600_dpi_without_false_review(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use evb_pdf_image_combine::*;
@@ -3551,15 +3406,14 @@ fn compact_600_dpi_scans_below_5905_px_resolve_to_600_dpi_without_false_review(
     fs::create_dir(&dir)?;
     let src = dir.join("octavo-600.pdf");
     // 3500x5200 px (<= 5905 px!): genuine 600 DPI octavo book placed at 72 DPI.
-    let page_data = make_text_pgm(3500, 5200, 26, 42, 6, 104, 28);
+    let pages: Vec<_> = (26..29)
+        .map(|lines| make_text_pgm(3500, 5200, 26, 42, 6, 104, lines))
+        .collect();
     fs::write(
         &src,
         write_pdf(
             Vec::new(),
-            [
-                image_page_spec(&page_data, 3500., 5200.),
-                image_page_spec(&page_data, 3500., 5200.),
-            ],
+            pages.iter().map(|data| image_page_spec(data, 3500., 5200.)),
             &PdfBuildOptions::default(),
             |_| {},
         )?,
@@ -3568,25 +3422,20 @@ fn compact_600_dpi_scans_below_5905_px_resolve_to_600_dpi_without_false_review(
         dir: dir.clone(),
         src,
     };
-    let settings = serde_json::json!({
-        "layoutMode": "force-single",
-        "outputMode": "bw",
-        "crop": true,
-        "matchPageSize": true,
-        "marginsMm": { "leftMm": 10, "topMm": 10, "rightMm": 10, "bottomMm": 10 },
-        "pageOverrides": {
-            "1": { "manualContentBoxes": { "full": {
-                "xNormalized": 0.1, "yNormalized": 0.1,
-                "widthNormalized": 0.8, "heightNormalized": 0.8,
-                "rotationDegrees": 0
-            } } },
-            "2": { "manualContentBoxes": { "full": {
-                "xNormalized": 0.1, "yNormalized": 0.1,
-                "widthNormalized": 0.8, "heightNormalized": 0.8,
-                "rotationDegrees": 0
-            } } }
-        }
-    });
+    let mut settings = book_settings(3);
+    settings["pageOverrides"]["3"]["excluded"] = serde_json::json!(true);
+    let provisional = detect(
+        &host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
+    let w = provisional.matched_size_review.unwrap()["targetWidthPoints"]
+        .as_f64()
+        .unwrap();
+    assert!((w - 2800. - 20. * 300. / 25.4).abs() < 1.5, "{w}");
+    // Reuse the measurements, including the previously excluded third leaf.
+    settings["pageOverrides"]["3"]["excluded"] = serde_json::json!(false);
     let det = detect(
         &host,
         &DetectOptions {
@@ -3652,7 +3501,7 @@ fn straddling_600_dpi_book_gets_uniform_resolution_and_no_false_review(
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir(&dir)?;
     let src = dir.join("straddle-600.pdf");
-    // 4 pages at 3400x5800 (below old 5905 px cutoff), 1 blank flyleaf at 3400x5800,
+    // Three short text pages, a blank flyleaf at 3400x5800,
     // and 1 page at 3400x6000 (above old 5905 px cutoff).
     let p_short = make_text_pgm(3400, 5800, 26, 42, 6, 104, 24);
     let p_tall = make_text_pgm(3400, 6000, 26, 42, 6, 104, 24);
@@ -3680,28 +3529,13 @@ fn straddling_600_dpi_book_gets_uniform_resolution_and_no_false_review(
         dir: dir.clone(),
         src,
     };
-    let box_spec = serde_json::json!({
-        "manualContentBoxes": { "full": {
-            "xNormalized": 0.1, "yNormalized": 0.1,
-            "widthNormalized": 0.8, "heightNormalized": 0.8,
-            "rotationDegrees": 0
-        } }
-    });
-    let settings = serde_json::json!({
-        "layoutMode": "force-single",
-        "outputMode": "bw",
-        "crop": true,
-        "matchPageSize": true,
-        "marginsMm": { "leftMm": 10, "topMm": 10, "rightMm": 10, "bottomMm": 10 },
-        "pageOverrides": {
-            "1": box_spec,
-            "2": box_spec,
-            "3": box_spec,
-            "4": box_spec,
-            "5": box_spec,
-        }
-    });
-    let det = detect(&host, &DetectOptions { settings })?;
+    let settings = book_settings(5);
+    let det = detect(
+        &host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
     host.rename("output", "records")?;
     let recs = read_all_records(&host)?;
     for (idx, rec) in recs.iter().enumerate() {
@@ -3718,72 +3552,62 @@ fn straddling_600_dpi_book_gets_uniform_resolution_and_no_false_review(
         Some(0),
         "straddling 600 DPI book must not flag false matched-size review: {review}"
     );
+    let expected_width = 3400. * 0.8 + 20. * 600. / 25.4;
+    let width = review["targetWidthPoints"].as_f64().unwrap();
+    assert!((width - expected_width).abs() < 1.5, "{width}");
+    // Export one of the short leaves without matching so the tall leaf
+    // cannot mask a wrong margin. Check the actual PDF width.
+    let mut settings = settings;
+    settings["matchPageSize"] = serde_json::json!(false);
+    let options = ConvertOptions {
+        settings,
+        detection: Some(true),
+        pages: Some(vec![2]),
+        ..Default::default()
+    };
+    let preview = convert(
+        &host,
+        &ConvertOptions {
+            preview: Some(2),
+            preview_stage: Some(PreviewStage::Cleaned),
+            ..options.clone()
+        },
+    )?;
+    let preview = preview.preview.unwrap();
+    // Intrinsic crop margins are in the input raster grid. The bilevel
+    // output can be resampled independently after cropping.
+    let meta = &preview["outputs"][0]["metadata"];
+    let margin = meta["appliedMargins"]["topPx"].as_f64().unwrap();
+    let expected = 10. * 600. / 25.4 * preview["rawHeightPx"].as_f64().unwrap() / 5800.;
+    assert!((margin - expected).abs() < 2., "{margin} vs {expected}");
+    convert(&host, &options)?;
+    let pdf = fs::read(host.dir.join("output"))?;
+    let outline = evb_pdf_page_ops::ScanSource::open(&pdf)?.outline()?;
+    let actual = outline[0]["widthPoints"].as_f64().unwrap();
+    assert!(
+        (actual - expected_width).abs() < 3.,
+        "{actual} vs {expected_width}"
+    );
     fs::remove_dir_all(dir)?;
     Ok(())
 }
 
-#[test]
-fn mixed_book_preserves_explicit_300_dpi_and_genuine_72_dpi_pages(
-) -> Result<(), Box<dyn std::error::Error>> {
-    use evb_pdf_image_combine::*;
-    let dir = std::env::temp_dir().join(format!("scan-res-mixed-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir(&dir)?;
-    let src = dir.join("mixed.pdf");
-    // Page 1: explicit 300 DPI page (527x748 pt, 2196x3117 px)
-    // Page 2: placeholder 300 DPI scan (1800x2600 pt at 72 DPI)
-    // Page 3: genuine 72 DPI Letter appendix (612x792 pt with 10 pt 72 DPI text)
-    // Page 4: genuine 72 DPI A2 graphic foldout (1191x1684 pt)
-    let explicit_300 = make_text_pgm(2196, 3117, 13, 20, 3, 52, 24);
-    let placeholder_300 = make_text_pgm(1800, 2600, 13, 20, 3, 52, 24);
-    let letter_72 = make_text_pgm(612, 792, 4, 6, 1, 14, 24);
-    let poster_a2 = make_graphic_poster_pgm(1191, 1684);
-    fs::write(
-        &src,
-        write_pdf(
-            Vec::new(),
-            [
-                image_page_spec(&explicit_300, 527., 748.),
-                image_page_spec(&placeholder_300, 1800., 2600.),
-                image_page_spec(&letter_72, 612., 792.),
-                image_page_spec(&poster_a2, 1191., 1684.),
-            ],
-            &PdfBuildOptions::default(),
-            |_| {},
-        )?,
-    )?;
-    let host = Files {
-        dir: dir.clone(),
-        src,
-    };
-    let settings = serde_json::json!({
-        "layoutMode": "force-single",
-        "outputMode": "grayscale",
-        "crop": false,
-        "matchPageSize": false,
+fn book_settings(count: usize) -> serde_json::Value {
+    let mut settings = serde_json::json!({
+        "layoutMode": "force-single", "outputMode": "bw", "crop": true,
+        "matchPageSize": true,
+        "marginsMm": { "leftMm": 10, "topMm": 10, "rightMm": 10, "bottomMm": 10 },
         "pageOverrides": {}
     });
-    detect(&host, &DetectOptions { settings })?;
-    host.rename("output", "records")?;
-    let recs = read_all_records(&host)?;
-    assert!(
-        recs[0]["sourcePageMetadata"]["scanDpi"].is_null(),
-        "explicit 300 DPI page should not carry placeholder scanDpi"
-    );
-    assert_eq!(
-        recs[1]["sourcePageMetadata"]["scanDpi"].as_f64(),
-        Some(300.0)
-    );
-    assert_eq!(
-        recs[2]["sourcePageMetadata"]["scanDpi"].as_f64(),
-        Some(72.0)
-    );
-    assert_eq!(
-        recs[3]["sourcePageMetadata"]["scanDpi"].as_f64(),
-        Some(72.0)
-    );
-    fs::remove_dir_all(dir)?;
-    Ok(())
+    for i in 1..=count {
+        settings["pageOverrides"][i.to_string()] = serde_json::json!({
+            "manualContentBoxes": { "full": {
+                "xNormalized": 0.1, "yNormalized": 0.1,
+                "widthNormalized": 0.8, "heightNormalized": 0.8, "rotationDegrees": 0
+            }}
+        });
+    }
+    settings
 }
 
 #[test]

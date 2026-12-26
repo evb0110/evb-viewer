@@ -22,7 +22,6 @@ pub struct Sheet {
     pub background: Option<f64>,
     pub detected: bool,
     pub dpi: f64,
-    /// Document-resolved physical scan DPI when `dpi` is a ~72 DPI placeholder.
     pub scan_dpi: Option<f64>,
 }
 /// Match the inventory reducer's area-first ordering. A mask belongs to the
@@ -328,13 +327,6 @@ impl Sheet {
             scan_dpi: None,
         })
     }
-    pub fn placement_scale(&self) -> f64 {
-        self.scan_dpi
-            .filter(|&dpi| {
-                dpi.is_finite() && self.dpi.is_finite() && self.dpi > 0. && dpi > self.dpi + 0.5
-            })
-            .map_or(1., |dpi| dpi / self.dpi)
-    }
     fn inspect(&mut self, source: &mut ScanSource<'_>, number: u32) -> Result<()> {
         let facing = self.facing;
         *self = inspect_range(source, number, number)?
@@ -343,9 +335,9 @@ impl Sheet {
         self.facing = facing;
         Ok(())
     }
-    /// The page as the matched page size counts it. Only a cropped output
-    /// depends on the page's resolution. Detection recorded it, and without a
-    /// record the page's content is read.
+    /// The page as the matched page size counts it. Only a cropped output on an
+    /// oversized sheet depends on the resolution. Detection recorded it, and
+    /// without a record the page's content is read.
     pub fn counted_page(
         &mut self,
         source: &mut ScanSource<'_>,
@@ -354,20 +346,11 @@ impl Sheet {
         record: &V,
         canvas: &CanvasAccumulator,
     ) -> Result<Page> {
-        if self.scan_dpi.is_none() {
-            if let Some(scan_dpi) = record["sourcePageMetadata"]["scanDpi"]
-                .as_f64()
-                .filter(|dpi| dpi.is_finite() && *dpi > 0.)
-            {
-                self.scan_dpi = Some(scan_dpi);
-            }
-        }
         if !self.inspected {
             if let Some(dpi) = record["sourcePageMetadata"]["sourceDpi"].as_f64() {
                 self.dpi = dpi;
             } else if canvas.needs_resolution(&self.page(index, settings, record, false)?, record) {
                 self.inspect(source, index as u32 + 1)?;
-                crate::resolution::resolve_single(source, self, index as u32 + 1)?;
             }
         }
         self.page(index, settings, record, false)
@@ -446,14 +429,9 @@ impl Sheet {
         }
         let mut options: evb_scan_cleanup::CleanupOptions =
             serde_json::from_value(effective(&input))?;
-        let resolved_scan_dpi = self.scan_dpi.or_else(|| {
-            record["sourcePageMetadata"]["scanDpi"]
-                .as_f64()
-                .filter(|dpi| dpi.is_finite() && *dpi > 0.)
+        options.resolved_scan_dpi = self.scan_dpi.or_else(|| {
+            evb_scan_cleanup::placeholder_scan_dpi(self.dpi, size.0.max(size.1) * 25.4 / 72.)
         });
-        if let Some(scan_dpi) = resolved_scan_dpi {
-            options.resolved_scan_dpi = Some(scan_dpi);
-        }
         let alternate = self.media.as_ref().filter(|_| detect).map(|media| {
             let (w, h) = physical(media);
             let mut alt = options.clone();
@@ -514,57 +492,59 @@ fn is_larger_rect(candidate: Size, current: Size) -> bool {
 #[derive(Default)]
 struct PaperTally {
     total: usize,
-    cohorts: std::collections::BTreeMap<Cell, (usize, Size)>,
+    cohorts: std::collections::BTreeMap<Cell, (usize, Size, f64)>,
 }
 impl PaperTally {
-    fn add(&mut self, key: Cell, size: Size, weight: usize) {
+    fn add(&mut self, key: Cell, size: Size, weight: usize, scale: f64) {
         self.total += weight;
-        if let Some((n, largest)) = self.cohorts.get_mut(&key) {
+        if let Some((n, largest, paper_scale)) = self.cohorts.get_mut(&key) {
             *n += weight;
             if is_larger_rect(size, *largest) {
                 *largest = size;
+                *paper_scale = scale;
             }
             return;
         }
-        self.cohorts.insert(key, (weight, size));
+        self.cohorts.insert(key, (weight, size, scale));
         if self.cohorts.len() > MAX_COHORTS {
-            let mut counts: Vec<usize> = self.cohorts.values().map(|(c, _)| *c).collect();
+            let mut counts: Vec<usize> = self.cohorts.values().map(|(c, _, _)| *c).collect();
             counts.sort_unstable_by(|a, b| b.cmp(a));
             let cut = counts[MAX_COHORTS];
-            self.cohorts.retain(|_, (c, _)| {
+            self.cohorts.retain(|_, (c, _, _)| {
                 *c = c.saturating_sub(cut);
                 *c > 0
             });
         }
     }
-    fn dominant(&self) -> Option<(Cell, Size)> {
+    fn dominant(&self) -> Option<(Cell, Size, f64)> {
         if self.total == 0 {
             return None;
         }
-        let mut best: Option<(usize, Cell, Size)> = None;
+        let mut best: Option<(usize, Cell, Size, f64)> = None;
         for &key in self.cohorts.keys() {
             let mut n = 0usize;
             let mut size = (0., 0.);
-            for (&other, &(count, rect)) in &self.cohorts {
+            let mut scale = 1.;
+            for (&other, &(count, rect, candidate_scale)) in &self.cohorts {
                 if near(key, other) {
                     n += count;
                     if is_larger_rect(rect, size) {
                         size = rect;
+                        scale = candidate_scale;
                     }
                 }
             }
             if n * 4 >= self.total * 3
-                && best.is_none_or(|(count, _, best_size)| {
+                && best.is_none_or(|(count, _, best_size, _)| {
                     n > count || (n == count && is_larger_rect(size, best_size))
                 })
             {
-                best = Some((n, key, size));
+                best = Some((n, key, size, scale));
             }
         }
-        best.map(|(_, k, s)| (k, s))
+        best.map(|(_, k, s, scale)| (k, s, scale))
     }
 }
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum CanvasHalf {
     Full,
@@ -622,6 +602,7 @@ impl ReviewRole {
 
 #[derive(Clone, Copy, Debug)]
 struct CroppedOutput {
+    scale: f64,
     page_number: u32,
     half: CanvasHalf,
     width_points: f64,
@@ -662,6 +643,7 @@ impl CroppedCohort {
 }
 
 struct ClassifiedPage {
+    scale: f64,
     key: Cell,
     size: Size,
     produced_count: usize,
@@ -971,6 +953,10 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
         return None;
     }
     let key = cell((x, y));
+    let scale = p
+        .options
+        .resolved_scan_dpi
+        .map_or(1., |dpi| dpi / g.source_dpi);
     let produced_count = halves.len().max(1);
     let mut crop_vote_weight = 0;
     let mut outputs = Vec::new();
@@ -978,7 +964,6 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
         let margins = p.options.margins_mm.unwrap_or_default();
         let dx = (margins.left_mm + margins.right_mm) * 72. / 25.4;
         let dy = (margins.top_mm + margins.bottom_mm) * 72. / 25.4;
-        let scale = p.options.effective_placement_scale();
         let measured = p.options.skip_blank_pages
             && evidence_compatible
             && !p.options.experimental.auto_dewarp;
@@ -990,6 +975,7 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
                 let ch = y * bh + dy * scale;
                 if cw.is_finite() && ch.is_finite() && cw > 0. && ch > 0. {
                     outputs.push(CroppedOutput {
+                        scale,
                         page_number: (p.index + 1) as u32,
                         half,
                         width_points: cw,
@@ -1003,6 +989,7 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
         crop_vote_weight = produced_count.saturating_sub(skipped_blank);
     }
     Some(ClassifiedPage {
+        scale,
         key,
         size: (x, y),
         produced_count,
@@ -1012,6 +999,7 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
 }
 
 pub struct CanvasAccumulator {
+    paper_scale: f64,
     w: f64,
     h: f64,
     votes: PaperTally,
@@ -1026,6 +1014,7 @@ impl CanvasAccumulator {
     /// The canvas is then measured from the sheets whose layout is known.
     pub fn new(detection_open: bool) -> Self {
         Self {
+            paper_scale: 1.,
             w: 0.,
             h: 0.,
             votes: PaperTally::default(),
@@ -1038,21 +1027,23 @@ impl CanvasAccumulator {
     }
     fn needs_resolution(&self, p: &Page, record: &V) -> bool {
         let g = p.geometry;
-        let unit = g.user_unit.unwrap_or(1.);
-        evb_scan_cleanup::resolution::may_infer_placeholder_scan(
-            g.width_points * unit,
-            g.height_points * unit,
-        ) && classify_page(p, record, self.detection_open)
-            .is_some_and(|page| !page.outputs.is_empty())
+        evb_scan_cleanup::placeholder_scan_dpi(
+            72.,
+            g.width_points.max(g.height_points) * g.user_unit.unwrap_or(1.) * 25.4 / 72.,
+        )
+        .is_some()
+            && classify_page(p, record, self.detection_open)
+                .is_some_and(|page| !page.outputs.is_empty())
     }
     pub fn add(&mut self, p: &Page, record: &V) {
         let Some(page) = classify_page(p, record, self.detection_open) else {
             return;
         };
-        self.votes.add(page.key, page.size, page.produced_count);
+        self.votes
+            .add(page.key, page.size, page.produced_count, page.scale);
         if page.crop_vote_weight > 0 {
             self.cropped_votes
-                .add(page.key, page.size, page.crop_vote_weight);
+                .add(page.key, page.size, page.crop_vote_weight, page.scale);
         }
         for output in page.outputs {
             let cohort_key = if self.cropped_cohorts.contains_key(&Some(page.key))
@@ -1069,6 +1060,7 @@ impl CanvasAccumulator {
         }
         if is_larger_rect(page.size, (self.w, self.h)) {
             (self.w, self.h) = page.size;
+            self.paper_scale = page.scale;
         }
         self.dpi = self.dpi.max(p.options.dpi);
     }
@@ -1079,7 +1071,7 @@ impl CanvasAccumulator {
         if self.cropped_cohorts.is_empty() {
             return false;
         }
-        let dom_key = self.cropped_votes.dominant().map(|(k, _)| k);
+        let dom_key = self.cropped_votes.dominant().map(|(k, _, _)| k);
         let is_dominant =
             |k: &Option<Cell>| dom_key.is_some_and(|dk| k.is_some_and(|ck| near(ck, dk)));
         let has_dominant = self.cropped_cohorts.keys().any(is_dominant);
@@ -1129,9 +1121,12 @@ impl CanvasAccumulator {
     }
     /// Finalizes the matched canvas using exact pass-1 cohort aggregates and
     /// pass-2 streaming review state prepared by `begin_review` / `add_review`.
-    pub fn finish_with_review(mut self, settled: bool) -> (Option<DocumentCanvas>, Option<V>) {
+    pub fn finish_with_review(
+        mut self,
+        settled: bool,
+    ) -> (Option<DocumentCanvas>, Option<V>, Option<f64>) {
         if self.votes.total == 0 {
-            return (None, None);
+            return (None, None, None);
         }
         debug_assert!(self.cropped_cohorts.is_empty() || self.review.is_some());
         let (applied_policy, reference, named, total_count, width_driver, height_driver) =
@@ -1139,6 +1134,9 @@ impl CanvasAccumulator {
                 let ref_size = tracker.ref_size;
                 let (canvas_size, entries, count, width_driver, height_driver) = tracker.finish();
                 (self.w, self.h) = canvas_size;
+                if let Some(driver) = height_driver.or(width_driver) {
+                    self.paper_scale = driver.scale;
+                }
                 (
                     "cropped-matched",
                     Some(ref_size),
@@ -1148,13 +1146,14 @@ impl CanvasAccumulator {
                     height_driver,
                 )
             } else {
-                if let Some((_, size)) = self.votes.dominant() {
+                if let Some((_, size, scale)) = self.votes.dominant() {
+                    self.paper_scale = scale;
                     (self.w, self.h) = size;
                 }
                 ("paper-matched", None, Vec::new(), 0, None, None)
             };
         if self.w <= 0. || self.h <= 0. {
-            return (None, None);
+            return (None, None, None);
         }
         let dpi = bounded((self.w, self.h), self.dpi, 80_000_000);
         let (width, height) = dimensions((self.w, self.h), dpi);
@@ -1199,7 +1198,7 @@ impl CanvasAccumulator {
                 review["referenceHeightPoints"] = json!(rh);
             }
         }
-        (Some(canvas), Some(review))
+        (Some(canvas), Some(review), Some(self.paper_scale))
     }
 }
 
@@ -1314,18 +1313,21 @@ mod tests {
         };
         let outputs = [
             CroppedOutput {
+                scale: 1.,
                 page_number: 1,
                 half: CanvasHalf::Full,
                 width_points: 400.0,
                 height_points: 600.0,
             },
             CroppedOutput {
+                scale: 1.,
                 page_number: 2,
                 half: CanvasHalf::Left,
                 width_points: 440.0, // within 1.2x of ref_size, widest
                 height_points: 610.0,
             },
             CroppedOutput {
+                scale: 1.,
                 page_number: 3,
                 half: CanvasHalf::Right,
                 width_points: 410.0,
@@ -1339,7 +1341,7 @@ mod tests {
         acc.dpi = 150.0;
         acc.votes.total = 3;
         acc.review = Some(tracker);
-        let (_canvas, review) = acc.finish_with_review(true);
+        let (_canvas, review, _) = acc.finish_with_review(true);
         let review = review.expect("expected matchedSizeReview JSON");
         assert_eq!(review["entries"].as_array().map(Vec::len), Some(0));
         assert_eq!(review["totalCount"], 0);

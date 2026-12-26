@@ -47,7 +47,7 @@ pub(crate) fn metadata(
         tier1_confidence: confidence,
         calibration_stroke_width_px: None,
         calibration_x_height_px: None,
-        resolved_scan_dpi: None,
+        fine_scan_evidence: None,
     }
 }
 

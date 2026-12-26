@@ -12,11 +12,12 @@ or the shared raster cap), single pages and two-page spreads, and Latin, Hebrew,
 text represented in the reference corpus. Moderate skew, uneven paper tone,
 book-gutter shadow, marginal notes, stamps, sparse front matter, and occasional
 illustrations embedded in otherwise textual pages are supported conditions.
-A scan whose PDF places one pixel per point (72 DPI) declares no real
-resolution; the cleanup engine judges whether the document was scanned at
-300 DPI or 600 DPI from aligned text typography and single-leaf dimensions
-across the document, keeping genuine 72 DPI posters and graphics at 72 DPI
-while preserving each cleaned page's source page size.
+When a PDF places one pixel per point, Scan Cleanup treats pages longer
+than half a metre as 300 dpi scans, or 600 dpi if they would still exceed
+half a metre at 300 dpi. Consistent text spacing on at least three similar
+pages can identify a 600 dpi book even when its pages are smaller.
+A genuine large 72 dpi poster can therefore get wider margins than requested.
+The cleaned pages keep the source page size.
 
 The feature may preserve original PDF content when the lossless path can prove
 that the requested crop, canvas, and placement are source-preserving. Other

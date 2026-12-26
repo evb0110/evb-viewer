@@ -670,24 +670,41 @@ pub struct CleanupOptions {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub explicitly_requested_bw: bool,
     /// Scan pixels per inch for each placement pixel per inch: above 1 only
-    /// after `at_scan_resolution_for_image` or `at_resolved_scan_dpi` scaled a
-    /// placeholder placement. Runtime state, never caller-authored manifest input.
+    /// after `at_scan_resolution` recognized a placeholder placement. Runtime
+    /// state, never caller-authored manifest input.
     #[serde(skip, default = "unit_scale")]
     pub placement_scale: f64,
-    /// Document-resolved physical scan DPI for a 72 DPI placeholder placement.
-    /// When `Some`, supersedes single-page estimation while keeping `dpi` in
-    /// placement units until the raster is decoded. Runtime state only.
+    /// Physical density and output paper scale settled by the document job.
     #[serde(skip)]
     pub resolved_scan_dpi: Option<f64>,
-    /// Placement scale of the matched document canvas (`canvas_scan_dpi /
-    /// canvas_source_dpi`), derived from the sheets that size the canvas.
-    /// Runtime state only.
     #[serde(skip)]
     pub canvas_placement_scale: Option<f64>,
 }
 
 fn unit_scale() -> f64 {
     1.0
+}
+
+/// A PDF that places a scan at one pixel per point says nothing about the
+/// scan's resolution. Keep the release estimate for standalone pages and
+/// documents without enough evidence for a finer scan.
+const PLACEHOLDER_DPI: f64 = 72.0;
+const PLAUSIBLE_PAGE_LONG_SIDE_MM: f64 = 500.0;
+/// The resolution a placeholder scan is taken at: the archival default, or
+/// the finer one when even that leaves the page longer than half a metre.
+const PLACEHOLDER_SCAN_DPI: [f64; 2] = [300.0, 600.0];
+
+pub fn placeholder_scan_dpi(source_dpi: f64, long_side_mm: f64) -> Option<f64> {
+    if (source_dpi - PLACEHOLDER_DPI).abs() > 0.5 || long_side_mm <= PLAUSIBLE_PAGE_LONG_SIDE_MM {
+        return None;
+    }
+    let pixels = long_side_mm / 25.4 * source_dpi;
+    Some(
+        PLACEHOLDER_SCAN_DPI
+            .into_iter()
+            .find(|dpi| pixels / dpi * 25.4 <= PLAUSIBLE_PAGE_LONG_SIDE_MM)
+            .unwrap_or(PLACEHOLDER_SCAN_DPI[1]),
+    )
 }
 
 impl Default for CleanupOptions {
@@ -824,17 +841,8 @@ impl CleanupOptions {
             || self
                 .requested_render_dpi
                 .is_some_and(|dpi| !dpi.is_finite() || dpi <= 0.0)
-            || self
-                .resolved_scan_dpi
-                .is_some_and(|dpi| !dpi.is_finite() || dpi <= 0.0)
         {
             return Err("Source and requested render DPI must be positive and finite".into());
-        }
-        if self
-            .canvas_placement_scale
-            .is_some_and(|scale| !scale.is_finite() || scale < 1.0)
-        {
-            return Err("Canvas placement scale must be finite and at least 1.0".into());
         }
         if !(MIN_THICKNESS..=MAX_THICKNESS).contains(&self.thickness) {
             return Err(format!(
@@ -1084,74 +1092,33 @@ impl CleanupOptions {
         self.dpi / self.placement_scale
     }
 
-    /// Scan pixels per placement pixel for this page, whether `options` is
-    /// still in placement units (carrying `resolved_scan_dpi`) or has already
-    /// been scaled into scan units (`placement_scale > 1.0`).
-    pub fn effective_placement_scale(&self) -> f64 {
-        if self.placement_scale > 1.0 {
-            self.placement_scale
-        } else if let Some(scan_dpi) = self.resolved_scan_dpi {
-            let source_dpi = self.source_dpi();
-            if source_dpi.is_finite() && source_dpi > 0.0 && scan_dpi > source_dpi + 0.5 {
-                scan_dpi / source_dpi
-            } else {
-                1.0
-            }
-        } else {
-            1.0
-        }
-    }
-
-    /// Records the whole-document resolved scan DPI while keeping `dpi` in
-    /// placement units so rasterizers still render at placement DPI.
-    pub fn with_resolved_scan_dpi(mut self, scan_dpi: f64) -> Self {
-        self.resolved_scan_dpi = Some(scan_dpi);
-        self
-    }
-
     /// Margins belong to the output paper. A scan stored at one pixel per
-    /// point may be fitted onto an ordinary sheet alongside other pages, or an
-    /// ordinary page may be fitted onto a placeholder canvas. When the owning
-    /// document job sets `canvas_placement_scale`, use it directly. Direct
-    /// `evb-scan-cleanup` callers fall back to distinguishing ordinary vs
-    /// placeholder canvas points at their smooth geometric midpoint without
-    /// hard 500 mm or 5905 px cliffs.
+    /// point may be fitted onto an ordinary sheet alongside other pages.
+    /// Only a canvas that itself uses placeholder units needs the correction.
     pub(crate) fn matched_margin_scale(&self, width_points: f64, height_points: f64) -> f64 {
         if let Some(scale) = self.canvas_placement_scale {
-            if scale.is_finite() && scale >= 1.0 {
-                return scale;
-            }
+            return scale;
         }
-        let scale = self.effective_placement_scale();
-        if scale <= 1.0 {
-            return 1.0;
-        }
+        let source_dpi = self.source_dpi() / self.placement_scale;
         let long_side_mm = width_points.max(height_points) / 72.0 * 25.4;
-        if long_side_mm > 220.0 * scale.sqrt() {
-            scale
-        } else {
-            1.0
-        }
+        placeholder_scan_dpi(source_dpi, long_side_mm).map_or(1.0, |dpi| dpi / source_dpi)
     }
 
-    /// Applies an already-judged `scan_dpi` to these options, scaling physical
-    /// DPI fields into scan units while preserving placement units through
-    /// `placement_scale`.
-    pub(crate) fn at_resolved_scan_dpi(&self, scan_dpi: f64) -> CleanupOptions {
-        if self.placement_scale > 1.0 {
-            return self.clone();
-        }
+    /// These options measured at the scan's own resolution, for a page raster
+    /// of `width` by `height` pixels at `dpi`. A placeholder placement (see
+    /// `PLACEHOLDER_DPI`) would make every physical window, from millimetre
+    /// margins to text-line gaps, four times too small for its glyphs; the
+    /// scan is measured at `PLACEHOLDER_SCAN_DPI` instead, while points stay
+    /// in placement units through `placement_dpi`.
+    pub(crate) fn at_scan_resolution(&self, width: usize, height: usize) -> CleanupOptions {
         let source_dpi = self.source_dpi();
-        if !(scan_dpi.is_finite()
-            && source_dpi.is_finite()
-            && source_dpi > 0.0
-            && scan_dpi > source_dpi + 0.5)
-        {
-            return CleanupOptions {
-                resolved_scan_dpi: Some(source_dpi),
-                ..self.clone()
-            };
-        }
+        let page_long_side_mm = width.max(height) as f64 / self.dpi * 25.4;
+        let Some(scan_dpi) = self
+            .resolved_scan_dpi
+            .or_else(|| placeholder_scan_dpi(source_dpi, page_long_side_mm))
+        else {
+            return self.clone();
+        };
         // Ratios to the source resolution first, so a raster rendered at it
         // measures at exactly the scan resolution.
         let at_scan = |dpi: f64| dpi / source_dpi * scan_dpi;
@@ -1161,37 +1128,8 @@ impl CleanupOptions {
             source_background_dpi: self.source_background_dpi.map(at_scan),
             requested_render_dpi: self.requested_render_dpi.map(at_scan),
             placement_scale: scan_dpi / source_dpi,
-            resolved_scan_dpi: Some(scan_dpi),
             ..self.clone()
         }
-    }
-
-    /// These options measured at the scan's own resolution, using either the
-    /// whole-document `resolved_scan_dpi` or single-page typography judgement
-    /// on `gray` when no document decision was supplied.
-    pub(crate) fn at_scan_resolution_for_image(
-        &self,
-        gray: &scan_primitives::GrayImage,
-    ) -> CleanupOptions {
-        self.at_scan_resolution_for_image_at_dpi(gray, self.dpi)
-    }
-
-    pub(crate) fn at_scan_resolution_for_image_at_dpi(
-        &self,
-        gray: &scan_primitives::GrayImage,
-        image_render_dpi: f64,
-    ) -> CleanupOptions {
-        if self.placement_scale > 1.0 {
-            return self.clone();
-        }
-        let source_dpi = self.source_dpi();
-        if !crate::resolution::is_placeholder_candidate(source_dpi) {
-            return self.clone();
-        }
-        let scan_dpi = self.resolved_scan_dpi.unwrap_or_else(|| {
-            crate::resolution::resolve_single_page(gray, image_render_dpi, source_dpi)
-        });
-        self.at_resolved_scan_dpi(scan_dpi)
     }
 
     pub fn resolved_render_crop(&self, width: usize, height: usize) -> Option<Rect> {

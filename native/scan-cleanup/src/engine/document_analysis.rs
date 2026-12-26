@@ -337,19 +337,11 @@ pub(crate) fn next_analysis_step(
     }
     for (metadata, page) in finished.iter_mut().zip(&document.pages) {
         if let Some((pdf_page, options)) = page.placement {
-            let resolved;
-            let effective_options = match metadata.resolved_scan_dpi {
-                Some(scan_dpi) if options.resolved_scan_dpi.is_none() => {
-                    resolved = options.clone().with_resolved_scan_dpi(scan_dpi);
-                    &resolved
-                }
-                _ => options,
-            };
             plan_lossless_page(
                 &mut metadata.outputs,
                 pdf_page,
                 metadata.rotation_degrees,
-                effective_options,
+                options,
                 document.document_canvas,
                 document.preview,
             );

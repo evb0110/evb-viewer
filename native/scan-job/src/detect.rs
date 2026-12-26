@@ -14,8 +14,9 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
     let swap = rotation == 90 || rotation == 270;
     let mut page = s.view(m["alternateView"] == true).clone();
     page["sourceDpi"] = json!(s.dpi);
-    if let Some(scan_dpi) = s.scan_dpi {
-        page["scanDpi"] = json!(scan_dpi);
+    if let Some(fine) = m["fineScanEvidence"].as_bool() {
+        page["fineScanEvidence"] = json!(fine);
+        page["scanDpi"] = json!(s.scan_dpi.unwrap_or(s.dpi));
     }
     page["renderBox"] = json!(if m["alternateView"] == true {
         "mediabox"
@@ -104,18 +105,23 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
     record
 }
 
-fn preserved_record_len(host: &impl Host, index: usize) -> Result<Option<u64>> {
+fn preserved(host: &impl Host, index: usize, sheet: &Sheet) -> Result<bool> {
     let Some(bytes) = host.scratch(&format!("record-{index}"))? else {
-        return Ok(None);
+        return Ok(false);
     };
     let Ok(record) = serde_json::from_slice::<V>(&bytes) else {
-        return Ok(None);
+        return Ok(false);
     };
-    if record["pageNumber"] == index + 1 {
-        Ok(Some(bytes.len() as u64))
-    } else {
-        Ok(None)
-    }
+    let meta = &record["sourcePageMetadata"];
+    Ok(record["pageNumber"] == index + 1
+        && ((sheet.dpi - 72.).abs() > 0.5
+            || (meta["scanDpi"].is_number() && meta["fineScanEvidence"].is_boolean())))
+}
+
+fn saved_record(host: &impl Host, i: usize) -> Result<Vec<u8>> {
+    Ok(host
+        .scratch(&format!("record-{i}"))?
+        .ok_or("Missing record")?)
 }
 
 /// A little-endian u64 offset table followed by UTF-8 records. The first
@@ -125,33 +131,16 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
     let count = source.page_count();
     host.progress(0, count)?;
     let mut sheets = inspect(&mut source)?;
-    let mut needs_detection = false;
-    for i in 0..count as usize {
-        if preserved_record_len(host, i)?.is_none() {
-            needs_detection = true;
-            break;
-        }
-    }
-    if needs_detection {
-        crate::resolution::resolve_document(&mut source, &mut sheets)?;
-    }
-    let mut offsets = vec![(count as u64 + 1) * 8];
     for (window, chunk) in sheets.chunks(WINDOW).enumerate() {
         let base = window * WINDOW;
-        let mut preserved = Vec::with_capacity(chunk.len());
-        let mut all_preserved = true;
-        for i in 0..chunk.len() {
-            if let Some(len) = preserved_record_len(host, base + i)? {
-                preserved.push(len);
-            } else {
-                all_preserved = false;
+        let mut complete = true;
+        for (i, sheet) in chunk.iter().enumerate() {
+            if !preserved(host, base + i, sheet)? {
+                complete = false;
                 break;
             }
         }
-        if all_preserved {
-            for len in preserved {
-                offsets.push(offsets.last().ok_or("Missing index")? + len);
-            }
+        if complete {
             host.progress((base + chunk.len()) as u32, count)?;
             continue;
         }
@@ -187,9 +176,7 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
         )?;
         for (i, m) in metadata.iter().enumerate() {
             let index = base + i;
-            let len = if let Some(existing_len) = preserved_record_len(host, index)? {
-                existing_len
-            } else {
+            if !preserved(host, index, &chunk[i])? {
                 let record = project(
                     m,
                     &chunk[i],
@@ -198,10 +185,28 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
                 );
                 let data = serde_json::to_vec(&record)?;
                 host.checkpoint(&format!("record-{index}"), &data)?;
-                data.len() as u64
-            };
-            offsets.push(offsets.last().ok_or("Missing index")? + len);
+            }
         }
+    }
+    crate::resolution::settle(
+        &mut sheets,
+        &options.settings,
+        |i| Ok(serde_json::from_slice(&saved_record(host, i)?)?),
+        None,
+    )?;
+    let mut offsets = vec![(count as u64 + 1) * 8];
+    for (i, sheet) in sheets.iter().enumerate() {
+        let mut data = saved_record(host, i)?;
+        if let Some(dpi) = sheet.scan_dpi {
+            let mut record: V = serde_json::from_slice(&data)?;
+            let value = &mut record["sourcePageMetadata"]["scanDpi"];
+            if value.as_f64() != Some(dpi) {
+                *value = json!(dpi);
+                data = serde_json::to_vec(&record)?;
+                host.checkpoint(&format!("record-{i}"), &data)?;
+            }
+        }
+        offsets.push(offsets.last().ok_or("Missing index")? + data.len() as u64);
     }
     let mut file = host.create("output")?;
     for offset in offsets {
@@ -240,7 +245,7 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
         collect_sizes = false;
         Ok(())
     })?;
-    let (_, matched_size_review) = canvas_acc.finish_with_review(true);
+    let (_, matched_size_review, _) = canvas_acc.finish_with_review(true);
     Ok(Report {
         page_count: count,
         placement_anchor_summary: Some(serde_json::to_value(&summary)?),
