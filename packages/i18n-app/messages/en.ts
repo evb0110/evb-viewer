@@ -1435,6 +1435,7 @@ export default {
         preparing: 'Preparing print...',
         waitingForSystem: 'Waiting for the print service…',
         submitted: 'Print job submitted.',
+        reducedResolution: 'Sheets at reduced resolution: {count}. Lowest resolution: {dpi} dpi.',
         unconfirmed: 'The print service did not confirm whether it accepted the job. Check the queue before retrying.',
         cancelled: 'Printing cancelled.',
         noService: 'No print dialog or available printer was found.',

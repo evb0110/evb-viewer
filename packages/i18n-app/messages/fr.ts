@@ -1456,6 +1456,7 @@ export default {
         preparing: 'Préparation de l’impression...',
         waitingForSystem: 'En attente du service d’impression…',
         submitted: 'Tâche d’impression envoyée.',
+        reducedResolution: 'Feuilles à résolution réduite : {count}. Résolution minimale : {dpi} ppp.',
         unconfirmed: 'Le service d’impression n’a pas confirmé la réception de la tâche. Vérifiez la file d’attente avant de réessayer.',
         cancelled: 'Impression annulée.',
         noService: 'Aucune boîte de dialogue d’impression ni imprimante disponible.',

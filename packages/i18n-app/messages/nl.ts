@@ -1450,6 +1450,7 @@ export default {
         preparing: 'Afdruk voorbereiden...',
         waitingForSystem: 'Wachten op de afdrukservice…',
         submitted: 'Afdruktaak verzonden.',
+        reducedResolution: 'Vellen met lagere resolutie: {count}. Laagste resolutie: {dpi} dpi.',
         unconfirmed:
             'De afdrukservice heeft de ontvangst van de taak niet bevestigd. Controleer de wachtrij voordat u het opnieuw probeert.',
         cancelled: 'Afdrukken geannuleerd.',

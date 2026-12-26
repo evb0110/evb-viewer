@@ -617,18 +617,22 @@ mod platform {
         if unsafe { StartDocW(printer.0, &info) } <= 0 {
             return Err(Error::new("printer", std::io::Error::last_os_error()));
         }
-        raster::draw(
+        let reduction = raster::draw(
             sheets,
             raster::resolution(&printer.paper()),
             &request.stop,
             |scratch, job| engine::run(&[path], scratch, job),
             |png, size, dpi| printer.page(png, size, dpi),
         )
-        .and_then(|()| printer.finish())
+        .and_then(|reduction| printer.finish().map(|()| reduction))
         .inspect_err(|_| unsafe {
             AbortDoc(printer.0);
         })?;
-        Ok(json!({ "route": "gdi", "pages": sheets, "device": device }))
+        let mut receipt = json!({ "route": "gdi", "pages": sheets, "device": device });
+        if let Some(reduction) = reduction {
+            receipt["reducedResolution"] = json!(reduction);
+        }
+        Ok(receipt)
     }
 
     /// A `BITMAPINFO` with room for all greys.
