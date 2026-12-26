@@ -601,6 +601,9 @@ pub(crate) fn equalize_error_key(error: &crate::engine::Error) -> &'static str {
     }
     match error.code.as_str() {
         "busy" if error.message == "errors.pageOps.prepare" => "errors.pageOps.prepare",
+        "busy" if error.message == "annotations.inventoryIncompleteDocumentParseFailure" => {
+            "annotations.inventoryIncompleteDocumentParseFailure"
+        }
         "busy" => "pageOps.operationInProgress",
         "stale" | "revision" => "errors.pageOps.changed",
         _ => "errors.pageOps.equalizeSizes",

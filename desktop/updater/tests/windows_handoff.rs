@@ -121,6 +121,10 @@ struct FakePlatform {
     app: AppExit,
     /// Processes reported inside the installation, one list per poll.
     residual: RefCell<Vec<Vec<PathBuf>>>,
+    /// MCP proxies of the app, and how many more a client starts after that.
+    proxies: Cell<(usize, usize)>,
+    /// How long the launcher last gave them to end.
+    proxy_time: Cell<Duration>,
     locked: Cell<Option<&'static str>>,
     scope: Result<Scope, Blocked>,
     installer_exit: InstallerExit,
@@ -134,6 +138,9 @@ struct FakePlatform {
     events: RefCell<Vec<String>>,
     installer_args: RefCell<Vec<[String; 4]>>,
     launches: RefCell<Vec<PathBuf>>,
+    notices: RefCell<Vec<String>>,
+    /// A file that a failed setup takes away.
+    loses: Option<&'static str>,
     verified: RefCell<Vec<PathBuf>>,
 }
 
@@ -143,6 +150,8 @@ impl FakePlatform {
             attempts: RefCell::new(Vec::new()),
             app: AppExit::Exited,
             residual: RefCell::new(Vec::new()),
+            proxies: Cell::new((0, 0)),
+            proxy_time: Cell::new(Duration::MAX),
             locked: Cell::new(None),
             scope: Ok(Scope::ThisUser),
             installer_exit: InstallerExit::Code(0),
@@ -155,6 +164,8 @@ impl FakePlatform {
             events: RefCell::new(Vec::new()),
             installer_args: RefCell::new(Vec::new()),
             launches: RefCell::new(Vec::new()),
+            notices: RefCell::new(Vec::new()),
+            loses: None,
             verified: RefCell::new(Vec::new()),
         }
     }
@@ -181,13 +192,37 @@ impl Platform for FakePlatform {
         Ok(self.app)
     }
 
-    fn processes_inside(&self, _dir: &Path) -> io::Result<Vec<PathBuf>> {
+    fn processes_inside(&self, dir: &Path) -> io::Result<Vec<PathBuf>> {
+        if self.proxies.get().0 > 0 {
+            return Ok(vec![dir.join(APP_EXECUTABLE)]);
+        }
         let mut residual = self.residual.borrow_mut();
         Ok(if residual.is_empty() {
             Vec::new()
         } else {
             residual.remove(0)
         })
+    }
+
+    fn app_runs(&self, app_exe: &Path) -> io::Result<bool> {
+        if self.proxies.get().0 > 0 {
+            return Ok(false);
+        }
+        let mut residual = self.residual.borrow_mut();
+        Ok(!residual.is_empty()
+            && residual
+                .remove(0)
+                .iter()
+                .any(|image| image.file_name() == app_exe.file_name()))
+    }
+
+    fn end_proxies(&self, app_exe: &Path, timeout: Duration) {
+        // What is left of the one wait, not a limit of its own.
+        let last = self.proxy_time.replace(timeout);
+        assert!(timeout < last, "{timeout:?} after {last:?}");
+        assert!(app_exe.ends_with(APP_EXECUTABLE));
+        let (_, more) = self.proxies.get();
+        self.proxies.set((more.min(1), more.saturating_sub(1)));
     }
 
     fn is_locked(&self, path: &Path) -> io::Result<bool> {
@@ -259,6 +294,10 @@ impl Platform for FakePlatform {
                 fs::remove_file(dir.join(LAUNCHER_EXECUTABLE)).unwrap();
             }
         }
+        if let Some(name) = self.loses {
+            let dir = Path::new(args[3].strip_prefix("/D=").unwrap());
+            fs::remove_file(dir.join(name)).unwrap();
+        }
         Ok(self.installer_exit)
     }
 
@@ -280,6 +319,10 @@ impl Platform for FakePlatform {
         self.event("launch");
         self.launches.borrow_mut().push(app_exe.to_owned());
         Ok(())
+    }
+
+    fn notify(&self, text: &str) {
+        self.notices.borrow_mut().push(text.to_owned());
     }
 
     fn sleep(&self, duration: Duration) {
@@ -554,15 +597,13 @@ fn failed_or_noop_install_never_starts_the_wrong_binary() {
                 "{outcome:?}"
             );
         } else {
-            assert_eq!(
-                outcome,
-                Outcome::InstallerFailed {
-                    code,
-                    relaunched: false
-                }
+            assert!(
+                matches!(outcome, Outcome::RecoveryRequired { .. }),
+                "{outcome:?}"
             );
         }
         assert!(platform.launches.borrow().is_empty());
+        assert_eq!(platform.notices.borrow().len(), 1);
     }
 }
 
@@ -980,6 +1021,21 @@ fn worker_that_exits_within_the_wait_lets_the_install_proceed() {
 }
 
 #[test]
+fn an_update_ends_the_mcp_proxies_that_hold_the_folder() {
+    // Also when a client starts its proxy anew each time: setup ends that one.
+    for more in [0, 1, 1000] {
+        let fixture = Fixture::new();
+        let platform = FakePlatform::new();
+        platform.proxies.set((2, more));
+
+        let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+        assert_eq!(outcome, Outcome::Installed, "{more}");
+        assert!(platform.ran_installer());
+    }
+}
+
+#[test]
 fn locked_executable_defers_installation() {
     let fixture = Fixture::new();
     let platform = FakePlatform::new();
@@ -1019,6 +1075,69 @@ fn failed_installer_starts_the_working_version_again() {
         *platform.events.borrow(),
         ["wait-app", "run-installer", "launch"]
     );
+}
+
+/// The app is closed by then, so a window of the launcher is all the user can see.
+#[test]
+fn an_update_that_leaves_the_app_closed_says_so() {
+    let with_exit = |installer_exit| FakePlatform {
+        installer_exit,
+        ..FakePlatform::new()
+    };
+    for (platform, notice) in [
+        (FakePlatform::new(), None),
+        // The old version is back and shows its own notice.
+        (with_exit(InstallerExit::Code(32)), None),
+        (
+            FakePlatform {
+                loses: Some("worker.dll"),
+                ..with_exit(InstallerExit::Code(2))
+            },
+            Some("The update was interrupted."),
+        ),
+        // Setup may still replace files.
+        (
+            with_exit(InstallerExit::TreeUnconfirmed(2)),
+            Some("The setup of the update has not finished yet."),
+        ),
+        (
+            with_exit(InstallerExit::TimedOut),
+            Some("The setup of the update has not finished yet."),
+        ),
+        (
+            with_exit(InstallerExit::Code(3010)),
+            Some("The update is only complete after a restart."),
+        ),
+        (
+            FakePlatform {
+                fail_launch: true,
+                ..FakePlatform::new()
+            },
+            Some("The update was installed, but the new version did not start."),
+        ),
+        (
+            FakePlatform {
+                fail_launch: true,
+                ..with_exit(InstallerExit::Code(32))
+            },
+            Some("The update was not installed."),
+        ),
+    ] {
+        let fixture = Fixture::new();
+        fs::write(fixture.install.join("worker.dll"), b"worker").unwrap();
+
+        let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+        let notices = platform.notices.borrow();
+        assert_eq!(notices.is_empty(), notice.is_none(), "{outcome:?}");
+        assert_eq!(
+            platform.launches.borrow().len(),
+            usize::from(notice.is_none())
+        );
+        if let Some(notice) = notice {
+            assert!(notices[0].starts_with(notice), "{notices:?}");
+        }
+    }
 }
 
 #[test]
@@ -1281,6 +1400,7 @@ fn a_locked_worker_resource_or_another_app_instance_prevents_install() {
     ));
     assert!(!platform.ran_installer());
     assert!(platform.launches.borrow().is_empty());
+    assert!(platform.notices.borrow().is_empty(), "the app is open");
 }
 
 #[cfg(feature = "fixture")]

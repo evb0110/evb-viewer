@@ -2335,6 +2335,7 @@ export default {
         agentMcpStatusServerStopped: 'The local MCP server is not running.',
         agentMcpStatusStarting: 'Checking status',
         agentMcpStatusError: 'Status unavailable',
+        agentMcpEntryLeft: 'External MCP is off, but its entry is still in the Codex settings: {error}',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Codex auto setup',
@@ -2420,7 +2421,7 @@ export default {
         installUpdateFolder:
             'EVB Viewer may not write to the folder where it keeps updates, but your current version keeps working: ask an administrator to give you access to that folder, or download the new version and install it yourself.',
         installStillRunning:
-            'The app had not closed completely, so the update was not installed, but your current version keeps working: try again, and restart your computer if it happens again.',
+            'Another program was still using the app’s files, so the update was not installed, but your current version keeps working: close programs that work with EVB Viewer, such as an AI assistant, then try again.',
         installUnverified:
             'The update could not be verified, so it was not installed, but your current version keeps working: check for updates again.',
         installChanged:
@@ -2629,6 +2630,7 @@ export default {
             multiPageTiff: 'Could not export the TIFF',
             alreadyRunning: 'An export is already running',
             permissionDenied: 'EVB Viewer was not allowed to write in that folder. Choose another folder or check its permissions.',
+            whiteboardName: 'Names like this are kept for whiteboards. Choose a different name.',
             fileBusy: 'A file in that folder is in use by another program. Close that program and export again.',
             diskFull: 'The disk is full. Free up space or export to another disk.',
             writeFailed: 'The files could not be written. Check the folder and the free disk space, then export again.',
@@ -2711,6 +2713,7 @@ export default {
         },
         annotation: {
             gone: 'That annotation is no longer here.',
+            lockedNote: 'This comment is locked in the file. It can be read here, but not changed.',
             readOnlyLabel: 'This text box’s border style cannot be edited here. Its original appearance is kept.',
             enterText: 'Enter text for this text box.',
             textBoxMoved: 'The text box moved. Your draft was kept.',
@@ -2788,7 +2791,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} is damaged or incomplete. A repaired copy is open, and pages may be missing from it. Save it under a new name; the original file stays as it is.',
             documentNotReopenedDescription:
-                '{fileName} stopped the viewer while it was opening, so it was not reopened. You can open it again from Recent Files.',
+                'The viewer stopped while {fileName} was opening, so it was not reopened. You can open it again from Recent Files.',
             unsavedWorkKeptDescription:
                 'The unsaved changes to {fileName} could not be opened. They were not deleted. They are kept in {path}, and the app tries again at the next start.',
             openedAsLastSaved: 'The document opened as last saved.',
@@ -2807,7 +2810,7 @@ export default {
             save: 'Settings could not be written to storage. Try again.',
             refusalNotKeptTitle: 'A privacy choice is not saved',
             refusalNotKept:
-                'You turned off error reports or the usage count, but this could not be saved. At the next start it may be on again. Check write permissions and free disk space, then try again.',
+                'You turned off error reports, the usage count or External MCP, but this could not be saved. At the next start it may be on again. Check write permissions and free disk space, then try again.',
             quitAnyway: 'Quit anyway',
             storageFull: 'Storage is full. Free some space and try again.',
             storageUnavailable: 'Access to storage is blocked. Allow access and try again.',

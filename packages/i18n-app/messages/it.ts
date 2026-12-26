@@ -2364,6 +2364,7 @@ export default {
         agentMcpStatusServerStopped: 'Il server MCP locale non è in esecuzione.',
         agentMcpStatusStarting: 'Verifica stato',
         agentMcpStatusError: 'Stato non disponibile',
+        agentMcpEntryLeft: 'L’MCP esterno è disattivato, ma la sua voce è ancora nelle impostazioni di Codex: {error}',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Configurazione automatica di Codex',
@@ -2452,7 +2453,7 @@ export default {
         installUpdateFolder:
             'EVB Viewer non può scrivere nella cartella in cui conserva gli aggiornamenti, ma la versione attuale continua a funzionare: chiedi a un amministratore di darti accesso a quella cartella, oppure scarica la nuova versione e installala manualmente.',
         installStillRunning:
-            'L’app non si era chiusa del tutto, quindi l’aggiornamento non è stato installato, ma la versione attuale continua a funzionare: riprova, e riavvia il computer se succede di nuovo.',
+            'Un altro programma stava ancora usando i file dell’app, quindi l’aggiornamento non è stato installato, ma la versione attuale continua a funzionare: chiudi i programmi che lavorano con EVB Viewer, come un assistente IA, e riprova.',
         installUnverified:
             'Non è stato possibile verificare l’aggiornamento, quindi non è stato installato, ma la versione attuale continua a funzionare: cerca di nuovo gli aggiornamenti.',
         installChanged:
@@ -2670,6 +2671,7 @@ export default {
             alreadyRunning: 'Un’esportazione è già in corso',
             permissionDenied:
                 'EVB Viewer non ha il permesso di scrivere in quella cartella. Scegli un’altra cartella o controllane i permessi.',
+            whiteboardName: 'I nomi come questo sono riservati alle lavagne. Scegli un altro nome.',
             fileBusy: 'Un file in quella cartella è in uso da un altro programma. Chiudi quel programma ed esporta di nuovo.',
             diskFull: 'Il disco è pieno. Libera spazio o esporta su un altro disco.',
             writeFailed: 'Impossibile scrivere i file. Controlla la cartella e lo spazio libero, poi esporta di nuovo.',
@@ -2755,6 +2757,7 @@ export default {
         },
         annotation: {
             gone: 'Questa annotazione non è più presente.',
+            lockedNote: 'Questo commento è bloccato nel file. Qui può essere letto, ma non modificato.',
             readOnlyLabel:
                 'Lo stile del bordo di questa casella di testo non può essere modificato qui. L’aspetto originale viene mantenuto.',
             enterText: 'Inserisci il testo per questa casella di testo.',
@@ -2841,7 +2844,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} è danneggiato o incompleto. È aperta una copia riparata in cui potrebbero mancare delle pagine. Salvala con un nuovo nome. Il file originale resta invariato.',
             documentNotReopenedDescription:
-                '{fileName} ha arrestato il visualizzatore durante l’apertura, quindi non è stato riaperto. Puoi riaprirlo da File recenti.',
+                'Il visualizzatore si è arrestato durante l’apertura di {fileName}, quindi il file non è stato riaperto. Puoi riaprirlo da File recenti.',
             unsavedWorkKeptDescription:
                 'Non è stato possibile aprire le modifiche non salvate a {fileName}. Non sono state eliminate. Sono conservate in {path} e l’app riproverà al prossimo avvio.',
             openedAsLastSaved: 'Il documento è stato aperto com’era all’ultimo salvataggio.',
@@ -2860,7 +2863,7 @@ export default {
             save: 'Non è stato possibile salvare le impostazioni. Riprova.',
             refusalNotKeptTitle: 'Una scelta sulla privacy non è stata salvata',
             refusalNotKept:
-                'Hai disattivato le segnalazioni di errore o il conteggio di utilizzo, ma non è stato possibile salvare la scelta. Al prossimo avvio potrebbe essere di nuovo attivo. Controlla i permessi di scrittura e lo spazio libero su disco, poi riprova.',
+                'Hai disattivato le segnalazioni di errore, il conteggio di utilizzo o l’MCP esterno, ma non è stato possibile salvare la scelta. Al prossimo avvio potrebbe essere di nuovo attivo. Controlla i permessi di scrittura e lo spazio libero su disco, poi riprova.',
             quitAnyway: 'Esci comunque',
             storageFull: 'Lo spazio di archiviazione è esaurito. Libera spazio e riprova.',
             storageUnavailable: 'L’accesso allo spazio di archiviazione è bloccato. Consenti l’accesso e riprova.',

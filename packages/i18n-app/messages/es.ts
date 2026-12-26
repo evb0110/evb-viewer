@@ -2357,6 +2357,7 @@ export default {
         agentMcpStatusServerStopped: 'El servidor MCP local no está en ejecución.',
         agentMcpStatusStarting: 'Comprobando estado',
         agentMcpStatusError: 'Estado no disponible',
+        agentMcpEntryLeft: 'El MCP externo está desactivado, pero su entrada sigue en la configuración de Codex: {error}',
         agentMcpServerName: 'Servidor',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Configuración automática de Codex',
@@ -2445,7 +2446,7 @@ export default {
         installUpdateFolder:
             'EVB Viewer no puede escribir en la carpeta donde guarda las actualizaciones, pero tu versión actual sigue funcionando: pide a un administrador que te dé acceso a esa carpeta, o descarga la nueva versión e instálala manualmente.',
         installStillRunning:
-            'La aplicación no se había cerrado por completo, por lo que la actualización no se instaló, pero tu versión actual sigue funcionando: inténtalo de nuevo y reinicia el equipo si vuelve a ocurrir.',
+            'Otro programa seguía usando los archivos de la aplicación, por lo que la actualización no se instaló, pero tu versión actual sigue funcionando: cierra los programas que trabajan con EVB Viewer, como un asistente de IA, y vuelve a intentarlo.',
         installUnverified:
             'No se pudo verificar la actualización, por lo que no se instaló, pero tu versión actual sigue funcionando: busca actualizaciones de nuevo.',
         installChanged:
@@ -2662,6 +2663,7 @@ export default {
             multiPageTiff: 'No se pudo exportar el TIFF',
             alreadyRunning: 'Ya hay una exportación en curso',
             permissionDenied: 'EVB Viewer no tiene permiso para escribir en esa carpeta. Elige otra carpeta o revisa sus permisos.',
+            whiteboardName: 'Los nombres como este se reservan para las pizarras. Elige otro nombre.',
             fileBusy: 'Otro programa está usando un archivo de esa carpeta. Cierra ese programa y vuelve a exportar.',
             diskFull: 'El disco está lleno. Libera espacio o exporta a otro disco.',
             writeFailed: 'No se pudieron escribir los archivos. Comprueba la carpeta y el espacio libre, y vuelve a exportar.',
@@ -2747,6 +2749,7 @@ export default {
         },
         annotation: {
             gone: 'Esa anotación ya no está disponible.',
+            lockedNote: 'Este comentario está bloqueado en el archivo. Aquí se puede leer, pero no modificar.',
             readOnlyLabel: 'Aquí no se puede editar el estilo del borde de este cuadro de texto. Se conserva su aspecto original.',
             enterText: 'Introduce texto en este cuadro de texto.',
             textBoxMoved: 'El cuadro de texto se ha movido. Se ha conservado tu borrador.',
@@ -2828,7 +2831,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} está dañado o incompleto. Se ha abierto una copia reparada en la que pueden faltar páginas. Guárdala con un nombre nuevo. El archivo original no cambia.',
             documentNotReopenedDescription:
-                '{fileName} detuvo el visor mientras se abría, así que no se volvió a abrir. Puedes abrirlo de nuevo desde Archivos recientes.',
+                'El visor se detuvo mientras se abría {fileName}, así que no se volvió a abrir. Puedes abrirlo de nuevo desde Archivos recientes.',
             unsavedWorkKeptDescription:
                 'No se pudieron abrir los cambios sin guardar de {fileName}. No se han eliminado. Se conservan en {path} y la aplicación lo intentará de nuevo en el próximo inicio.',
             openedAsLastSaved: 'El documento se abrió tal como se guardó por última vez.',
@@ -2847,7 +2850,7 @@ export default {
             save: 'No se han podido guardar los ajustes. Inténtalo de nuevo.',
             refusalNotKeptTitle: 'Una opción de privacidad no se ha guardado',
             refusalNotKept:
-                'Has desactivado los informes de errores o el recuento de uso, pero no se ha podido guardar. En el próximo inicio puede volver a estar activado. Comprueba los permisos de escritura y el espacio libre en disco e inténtalo de nuevo.',
+                'Has desactivado los informes de errores, el recuento de uso o el MCP externo, pero no se ha podido guardar. En el próximo inicio puede volver a estar activado. Comprueba los permisos de escritura y el espacio libre en disco e inténtalo de nuevo.',
             quitAnyway: 'Salir de todos modos',
             storageFull: 'El almacenamiento está lleno. Libera espacio e inténtalo de nuevo.',
             storageUnavailable: 'El acceso al almacenamiento está bloqueado. Permite el acceso e inténtalo de nuevo.',

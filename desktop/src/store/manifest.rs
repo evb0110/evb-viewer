@@ -25,6 +25,8 @@ const OPENED_MARKS: &str = "evbOpenedMarks";
 const NEEDS_PROOF: &str = "evbNeedsProof";
 /// The `witness::Seen::lasting` of the destination, from the look that made it the baseline.
 const BASELINE_APPROVAL: &str = "evbBaselineApproval";
+/// The last `meanwhile` number whose files later drafts replaced.
+const MEANWHILE_ENDED: &str = "evbMeanwhileEnded";
 /// How many pages the Assistant took out that the destination still has.
 const REMOVED_BY_ASSISTANT: &str = "evbRemovedByAssistant";
 /// The reader gave up the unsaved work in this revision, but an interrupted Save still needs the record.
@@ -295,6 +297,17 @@ impl Manifest {
 
     pub fn opened_pages(&self) -> Option<&str> {
         self.extra.get(OPENED_PAGES)?.as_str()
+    }
+
+    pub(super) fn meanwhile_ended(&self) -> u64 {
+        self.extra
+            .get(MEANWHILE_ENDED)
+            .and_then(Value::as_u64)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn end_meanwhile(&mut self, number: u64) {
+        self.extra.insert(MEANWHILE_ENDED.into(), number.into());
     }
 
     pub fn opened_marks(&self) -> Option<&str> {

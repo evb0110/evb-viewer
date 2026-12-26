@@ -212,6 +212,15 @@ fn matches_whiteboard_file_name(name: &str) -> bool {
     !inner.is_empty() && inner.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// Whether a file system can take the name of `path` for one of a whiteboard: some know no letter case,
+/// and Windows drops dots and spaces at the end.
+pub fn has_whiteboard_name(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let name = name.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    name.strip_prefix("whiteboard ")
+        .is_some_and(|rest| matches_whiteboard_file_name(&format!("Whiteboard {rest}")))
+}
+
 /// True when `path` is a whiteboard in a `Whiteboards` folder with a generated
 /// whiteboard filename (`isWhiteboardDocument`). A copy saved elsewhere is an ordinary PDF.
 pub fn is_whiteboard_path(path: &Path) -> bool {

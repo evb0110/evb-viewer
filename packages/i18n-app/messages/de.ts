@@ -2385,6 +2385,7 @@ export default {
         agentMcpStatusServerStopped: 'Der lokale MCP-Server läuft nicht.',
         agentMcpStatusStarting: 'Status wird geprüft',
         agentMcpStatusError: 'Status nicht verfügbar',
+        agentMcpEntryLeft: 'Externes MCP ist ausgeschaltet, aber der Eintrag steht noch in den Codex-Einstellungen: {error}',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Automatische Codex-Einrichtung',
@@ -2475,7 +2476,7 @@ export default {
         installUpdateFolder:
             'EVB Viewer darf nicht in den Ordner schreiben, in dem es Updates ablegt, Ihre aktuelle Version funktioniert aber weiter: Bitten Sie einen Administrator um Zugriff auf diesen Ordner, oder laden Sie die neue Version herunter und installieren Sie sie selbst.',
         installStillRunning:
-            'Die App war noch nicht vollständig beendet, deshalb wurde das Update nicht installiert. Ihre aktuelle Version funktioniert weiter: Versuchen Sie es erneut und starten Sie den Computer neu, falls es wieder passiert.',
+            'Ein anderes Programm hat die Dateien der App noch verwendet, deshalb wurde das Update nicht installiert. Ihre aktuelle Version funktioniert weiter: Schließen Sie Programme, die mit EVB Viewer arbeiten, zum Beispiel einen KI-Assistenten, und versuchen Sie es erneut.',
         installUnverified:
             'Das Update konnte nicht überprüft werden und wurde deshalb nicht installiert, Ihre aktuelle Version funktioniert aber weiter: Suchen Sie erneut nach Updates.',
         installChanged:
@@ -2706,6 +2707,7 @@ export default {
             alreadyRunning: 'Ein Export läuft bereits',
             permissionDenied:
                 'EVB Viewer durfte in diesem Ordner nicht schreiben. Wählen Sie einen anderen Ordner oder prüfen Sie dessen Berechtigungen.',
+            whiteboardName: 'Solche Namen sind Whiteboards vorbehalten. Wählen Sie einen anderen Namen.',
             fileBusy:
                 'Eine Datei in diesem Ordner wird von einem anderen Programm verwendet. Schließen Sie das Programm und exportieren Sie erneut.',
             diskFull: 'Der Datenträger ist voll. Geben Sie Speicherplatz frei oder exportieren Sie auf einen anderen Datenträger.',
@@ -2797,6 +2799,7 @@ export default {
         },
         annotation: {
             gone: 'Diese Anmerkung ist nicht mehr vorhanden.',
+            lockedNote: 'Dieser Kommentar ist in der Datei gesperrt. Er kann hier gelesen, aber nicht geändert werden.',
             readOnlyLabel:
                 'Der Rahmenstil dieses Textfelds kann hier nicht bearbeitet werden. Sein ursprüngliches Aussehen bleibt erhalten.',
             enterText: 'Geben Sie Text für dieses Textfeld ein.',
@@ -2884,7 +2887,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} ist beschädigt oder unvollständig. Geöffnet ist eine reparierte Kopie, in der Seiten fehlen können. Speichern Sie sie unter einem neuen Namen. Die Originaldatei bleibt unverändert.',
             documentNotReopenedDescription:
-                '{fileName} hat die Anzeige beim Öffnen beendet und wurde deshalb nicht wieder geöffnet. Sie können es über „Zuletzt verwendete Dateien“ erneut öffnen.',
+                'Die Anzeige wurde beendet, während {fileName} geöffnet wurde. Deshalb wurde die Datei nicht wieder geöffnet. Sie können sie über „Zuletzt verwendete Dateien“ erneut öffnen.',
             unsavedWorkKeptDescription:
                 'Die ungespeicherten Änderungen an {fileName} konnten nicht geöffnet werden. Sie wurden nicht gelöscht. Sie liegen in {path}, und die App versucht es beim nächsten Start erneut.',
             openedAsLastSaved: 'Das Dokument wurde im zuletzt gespeicherten Stand geöffnet.',
@@ -2903,7 +2906,7 @@ export default {
             save: 'Die Einstellungen konnten nicht gespeichert werden. Versuchen Sie es erneut.',
             refusalNotKeptTitle: 'Eine Datenschutzauswahl ist nicht gespeichert',
             refusalNotKept:
-                'Sie haben Fehlerberichte oder die Nutzungszählung ausgeschaltet, aber das konnte nicht gespeichert werden. Beim nächsten Start kann beides wieder eingeschaltet sein. Prüfen Sie die Schreibrechte und den freien Speicherplatz und versuchen Sie es erneut.',
+                'Sie haben Fehlerberichte, die Nutzungszählung oder externes MCP ausgeschaltet, aber das konnte nicht gespeichert werden. Beim nächsten Start kann das wieder eingeschaltet sein. Prüfen Sie die Schreibrechte und den freien Speicherplatz und versuchen Sie es erneut.',
             quitAnyway: 'Trotzdem beenden',
             storageFull: 'Der Speicher ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
             storageUnavailable: 'Der Speicherzugriff ist blockiert. Erlauben Sie den Zugriff und versuchen Sie es erneut.',

@@ -182,7 +182,13 @@ pub(crate) fn read_inventory_in(
     };
     // A failure can pass. A catalog that stays unreadable must remain unavailable for editing.
     let metadata = catalog().or_else(|_| catalog()).unwrap_or_default();
-    let (output, _) = run(annotation_job())?;
+    let (output, _) = run(annotation_job()).or_else(|error| {
+        if stop.stopped() {
+            Err(error)
+        } else {
+            run(annotation_job())
+        }
+    })?;
     let output = output.ok_or_else(|| Error::new("protocol", "Missing annotation parse"))?;
     let (entities, inventory) = parse_bounded_stream(
         BufReader::new(File::open(&output.path)?),
@@ -289,6 +295,9 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
         Kind::Note => {
             for key in ["contents", "position", "color", "open"] {
                 put(key, take(key));
+            }
+            if entry.get("readOnly") == Some(&Value::Bool(true)) {
+                put("readOnly", Value::Bool(true));
             }
             if let Some(value) = entry.get("recoveryData") {
                 put("recoveryData", value.clone());
@@ -1627,6 +1636,14 @@ mod tests {
         assert_eq!(line.identity.pdf_ref.as_deref(), Some("17 0 R"));
         assert_eq!(line.fields["tool"], "draw");
         assert!(line.fields["strokes"].is_array());
+        // Locked in the file: kept as such, so nothing changes it.
+        let mut locked = parsed()
+            .into_iter()
+            .find(|entry| entry["kind"] == "note")
+            .unwrap();
+        locked["readOnly"] = json!(true);
+        let locked = from_parse(&locked).unwrap();
+        assert!(crate::pilot_edit::locked(&locked) && !movable(&locked));
         // A foreign record is not taken.
         assert!(
             from_parse(&json!({"kind": "foreign", "name": "x", "objectNumber": 3,

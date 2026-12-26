@@ -1120,7 +1120,7 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_sidebar(window, cx);
                 viewer.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx);
-                viewer.add_top_level_bookmark(cx);
+                viewer.add_top_level_bookmark(window, cx);
             });
         });
         cx.run_until_parked();

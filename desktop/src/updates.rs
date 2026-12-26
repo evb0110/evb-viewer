@@ -287,6 +287,11 @@ trait Installer: Send + Sync {
     fn confirm(&self, _running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
         Ok(None)
     }
+    /// The part of [`Self::confirm`] that an app can still do while it quits:
+    /// it leaves the word, and an installer that waits or the next start acts on it.
+    fn report(&self, _running: &ReleaseTag) -> Result<(), String> {
+        Ok(())
+    }
     fn prepare(
         &self,
         stage: VerifiedStage,
@@ -1323,6 +1328,14 @@ impl Updates {
         self.usable = true;
         let (installer, running) = self.unconfirmed.clone()?;
         Some(Box::new(move || installer.confirm(&running)))
+    }
+
+    /// Instead of [`Self::confirm_start`] in an app that quits before a usable page.
+    pub fn report_start(&self) -> Result<(), String> {
+        match &self.unconfirmed {
+            Some((installer, running)) => installer.report(running),
+            None => Ok(()),
+        }
     }
 
     pub fn record_launch(&self) -> Option<Result<LaunchReport, HealthError>> {

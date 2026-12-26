@@ -204,6 +204,15 @@ pub struct AnnotationCommand {
 }
 
 impl AnnotationCommand {
+    /// Makes one command of this one and the one made after it. Returns the annotations of both.
+    pub(super) fn join(&mut self, next: Self) -> BTreeSet<String> {
+        let shared = self.ids.intersection(&next.ids).cloned().collect();
+        self.changes.extend(next.changes);
+        self.ids.extend(next.ids);
+        self.bytes = estimate_changes(&self.changes);
+        shared
+    }
+
     /// Folds a single-entity follow-up edit for `id` into this command,
     /// preserving the original `before` snapshot so repeated Saves stay one Undo step.
     pub(super) fn coalesce_single(&mut self, id: &str, next: &Self) -> bool {
@@ -241,7 +250,7 @@ impl AnnotationCommand {
 }
 
 /// The revisions one Save writes. Only the store that issued it can acknowledge it, once.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Frontier {
     key: u64,
     pub token: Option<String>,

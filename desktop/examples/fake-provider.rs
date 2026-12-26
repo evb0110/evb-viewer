@@ -3,7 +3,7 @@
 //! user message it calls EVB's embedded MCP server with the conversation's
 //! token, as a real provider would, and answers with what it saw.
 //! `FAKE_PROVIDER_BEHAVIOR` adds failures: login, malformed, exit, slow,
-//! expose, user-mcp, refuse-resume, child. `FAKE_PROVIDER_RECORD` receives one line per
+//! expose, user-mcp, refuse-resume, child, keep-entry. `FAKE_PROVIDER_RECORD` receives one line per
 //! launch with the argument list and the names of the environment variables,
 //! and one line per request that shapes a turn (model, effort, speed tier,
 //! images as type, size and digest, text digest), so a lane can read what
@@ -759,6 +759,10 @@ fn codex_mcp(args: &[String]) -> i32 {
         Some("remove") => {
             if ours.is_empty() {
                 eprintln!("No MCP server named '{name}' found.");
+                return 1;
+            }
+            if behavior("keep-entry") {
+                eprintln!("config.toml is locked");
                 return 1;
             }
             let _ = std::fs::write(&config, kept.join("\n") + "\n");

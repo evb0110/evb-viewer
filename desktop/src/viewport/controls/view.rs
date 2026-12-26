@@ -2764,6 +2764,10 @@ impl Viewer {
                         move |_, cx| update::perform(command, cx),
                     ));
                 }
+                // The app may have been away for minutes, so the reader need not be there.
+                if step == update::UpdateStep::Install {
+                    err = err.lifetime(ToastLifetime::Persistent);
+                }
                 err
             }
         };
@@ -5465,6 +5469,22 @@ mod tests {
             assert!(check_copy.contains("release metadata refused: bad checksum"));
             assert_eq!(check_err.actions.len(), 1);
 
+            // An update that was not installed says so until the reader closes it.
+            test_support::emit_toast(
+                UpdateToastKind::Error {
+                    key: "updates.installStillRunning",
+                    version: Some("0.1.639".into()),
+                    reason: "worker.dll is still in use".into(),
+                    step: crate::application::update::UpdateStep::Install,
+                    occurred_at: "2026-12-23 11:05:00".into(),
+                    retry: Some(crate::application::update::Command::Check),
+                },
+                cx,
+            );
+            let blocked = Viewer::update_toast(false, cx).expect("blocked update toast");
+            assert_eq!(blocked.lifetime, ToastLifetime::Persistent);
+            assert_eq!(blocked.actions.len(), 1);
+
             test_support::set_state(
                 StateSummary::Available {
                     version: "0.1.638".into(),
@@ -5902,7 +5922,7 @@ mod tests {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("markup-errors", cx);
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                // 1. Real two-page selection -> selectionSpansPages, no redundant details/copy_text.
+                // 1. A selection over a page break marks each page, as one Undo step.
                 {
                     let doc = viewer.document.as_mut().unwrap();
                     let p0 = doc.pages[0];
@@ -5949,27 +5969,22 @@ mod tests {
                     assert!(doc.text.select_all());
                     assert_eq!(doc.text.selected().len(), 2);
                 }
-                assert!(viewer.mark_selection(Action::Underline, cx).is_none());
-                let toasts = viewer.notice_toasts("tab-1", &cx.entity(), cx);
-                let span_toast = toasts
-                    .iter()
-                    .find(|t| t.id.as_ref() == "viewer-editor-tab-1")
-                    .expect("two-page selection error toast");
-                assert_eq!(
-                    span_toast.title.as_ref(),
-                    text(cx, "errors.annotation.selectionSpansPages")
-                );
-                assert!(
-                    span_toast.details.is_none(),
-                    "Technical details must be hidden when it only repeats the title"
-                );
-                assert!(
-                    span_toast.copy_text.is_none(),
-                    "Copy details must be hidden when it only repeats the title"
-                );
+                assert!(viewer.mark_selection(Action::Underline, cx).is_some());
+                let underlined = |viewer: &Viewer| -> Vec<u32> {
+                    let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+                    let mut pages: Vec<_> = edits.live().map(|entry| entry.page_index).collect();
+                    pages.sort_unstable();
+                    pages
+                };
+                assert_eq!(underlined(viewer), [0, 1], "one mark on each page");
+                viewer.history(false, cx);
+                assert!(underlined(viewer).is_empty(), "one Undo takes both");
+                viewer.history(true, cx);
+                assert_eq!(underlined(viewer), [0, 1]);
+                viewer.history(false, cx);
 
                 // 2. Single-page selection whose only glyph sits fully outside the crop box ->
-                //    separate errors.annotation.create message (NOT selectionSpansPages) and no
+                //    errors.annotation.create message and no
                 //    redundant Technical details / Copy details.
                 {
                     let doc = viewer.document.as_mut().unwrap();
