@@ -2,7 +2,7 @@
 //! A probe never writes. Only a request for this usable Stable can arm a receipt.
 use super::*;
 use crate::{
-    application::{Workspace, file_url, submit_with, update},
+    application::{Workspace, file_url, shutdown, submit_with, update},
     workspace::session,
 };
 use serde::{Deserialize, Serialize};
@@ -109,7 +109,7 @@ impl Server {
         let server = self.clone();
         let sender = sender.clone();
         // Neither waiting for the foreground nor syncing the receipt stalls
-        // ordinary activations. No worker lives past its request deadline.
+        // ordinary activations. Storage itself can outlast the socket deadline.
         thread::Builder::new()
             .name("evb-handover".into())
             .spawn(move || {
@@ -221,21 +221,16 @@ pub(in crate::application) struct Request {
 
 impl Request {
     pub(in crate::application) fn admit(self, cx: &mut gpui::App) -> Answer {
-        let answer = if let Some((_, answer)) = cx
-            .global::<Workspace>()
-            .recent
-            .iter()
-            .find(|(id, _)| *id == self.id)
-        {
-            *answer
+        // Only an admission survives the attempt. A lost refusal must not
+        // prevent the same request from succeeding once the obstruction clears.
+        let answer = if cx.global::<Workspace>().admitted.contains(&self.id) {
+            Ok(())
+        } else if shutdown::system_exiting() || session::is_quitting(cx) || !update::accepting(cx) {
+            Err(Refusal::Closing)
         } else if Instant::now() >= self.until {
-            // A withdrawn attempt has no outcome to replay on a fresh retry.
             Err(Refusal::Expired)
         } else {
             let answer = self.inputs.and_then(|inputs| {
-                if session::is_quitting(cx) || !update::accepting(cx) {
-                    return Err(Refusal::Closing);
-                }
                 if session::front(cx).is_none() {
                     return Err(Refusal::Window);
                 }
@@ -251,11 +246,13 @@ impl Request {
                     }
                 }
             });
-            let recent = &mut cx.global_mut::<Workspace>().recent;
-            if recent.len() == MAX_FILES {
-                recent.pop_front();
+            if answer.is_ok() {
+                let admitted = &mut cx.global_mut::<Workspace>().admitted;
+                if admitted.len() == MAX_FILES {
+                    admitted.pop_front();
+                }
+                admitted.push_back(self.id);
             }
-            recent.push_back((self.id, answer));
             answer
         };
         let _ = self.reply.send(answer);

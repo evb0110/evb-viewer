@@ -18,7 +18,7 @@ fn next_waits_for_admission_and_retries_the_same_batch(cx: &mut gpui::TestAppCon
     let options = cx.update(session::tests::test_session);
     let picture = profile.join("a #1.jpg");
     fs::write(&picture, "picture").unwrap();
-    let batch = Batch::new(std::slice::from_ref(&picture), true);
+    let missing = Batch::new(std::slice::from_ref(&picture), true);
     instance.startup(true).unwrap().confirm();
     assert_eq!(probe(&id).unwrap().phase, Phase::Ready);
     assert!(!receipt.exists());
@@ -29,7 +29,7 @@ fn next_waits_for_admission_and_retries_the_same_batch(cx: &mut gpui::TestAppCon
     wrong.version.push_str(".1");
     assert!(wrong.confirm(profile).is_err());
     assert_eq!(
-        wrong.send(&batch, TIMEOUT).unwrap(),
+        wrong.send(&missing, TIMEOUT).unwrap(),
         Err(Refusal::Unavailable)
     );
     assert!(!receipt.exists());
@@ -55,8 +55,11 @@ fn next_waits_for_admission_and_retries_the_same_batch(cx: &mut gpui::TestAppCon
             sent.join().unwrap().unwrap()
         })
     };
-    let missing = Batch::new(std::slice::from_ref(&picture), true);
     assert_eq!(deliver(&missing, cx, &mut rx), Err(Refusal::Window));
+    let lost = peer.submit(&missing, TIMEOUT).unwrap();
+    let refused = receive(&mut rx);
+    drop(lost);
+    assert_eq!(cx.update(|cx| refused.admit(cx)), Err(Refusal::Window));
     cx.spawn(async move |mut cx| session::start(options, None, &mut cx).await)
         .detach();
     cx.run_until_parked();
@@ -79,15 +82,20 @@ fn next_waits_for_admission_and_retries_the_same_batch(cx: &mut gpui::TestAppCon
     assert_eq!(cx.read(crate::application::pending), MAX_FILES);
 
     // Leave a timed-out request pending on the real activation channel.
-    let late = peer.submit(&batch, Duration::ZERO).unwrap();
+    let late = peer
+        .submit(
+            &Batch::new(std::slice::from_ref(&picture), true),
+            Duration::ZERO,
+        )
+        .unwrap();
     drop(late);
     let expired = receive(&mut rx);
     assert_eq!(cx.update(|cx| expired.admit(cx)), Err(Refusal::Expired));
-    let lost = peer.submit(&batch, TIMEOUT).unwrap();
+    let lost = peer.submit(&missing, TIMEOUT).unwrap();
     let pending = receive(&mut rx);
     drop(lost);
     assert_eq!(cx.update(|cx| pending.admit(cx)), Ok(()));
-    assert_eq!(deliver(&batch, cx, &mut rx), Ok(()));
+    assert_eq!(deliver(&missing, cx, &mut rx), Ok(()));
     cx.run_until_parked();
     cx.read(|cx| {
         let lists: Vec<_> = session::front(cx)
@@ -123,4 +131,58 @@ fn a_postponed_import_never_gets_a_receipt() {
     assert_eq!(status.phase, Phase::Postponed);
     assert!(status.owner.confirm(profile).is_err());
     assert!(!profile.join("native-usable").exists());
+}
+
+#[gpui::test]
+fn system_exit_refuses_new_batches_but_replays_success(cx: &mut gpui::TestAppContext) {
+    // The shutdown owner is process-wide. Keep its irreversible exit in a child.
+    const CHILD: &str = "EVB_TEST_HANDOVER_EXIT";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "application::instance::paired::system_exit_refuses_new_batches_but_replays_success"])
+            .env(CHILD, "1")
+            .output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path();
+    let (tx, mut rx) = mpsc::unbounded();
+    let instance = Instance::claim(profile, &[], false, tx).unwrap().unwrap();
+    instance.startup(true).unwrap().confirm();
+    let id = fs::read_to_string(profile.join("native-instance")).unwrap();
+    let peer = probe(&id).unwrap().owner;
+    let options = cx.update(session::tests::test_session);
+    cx.spawn(async move |mut cx| session::start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    let picture = profile.join("photo.jpg");
+    fs::write(&picture, "picture").unwrap();
+    let admitted = Batch::new(std::slice::from_ref(&picture), true);
+    let fresh = Batch::new(&[picture], true);
+    let mut receive = |batch| {
+        let socket = peer.submit(batch, TIMEOUT).unwrap();
+        let Some(Activation::Handoff(request)) = block_on(rx.next()) else {
+            panic!("missing handover")
+        };
+        (socket, request)
+    };
+    let (_first, request) = receive(&admitted);
+    assert_eq!(cx.update(|cx| request.admit(cx)), Ok(()));
+    let (_new, request) = receive(&fresh);
+    let resume = crate::application::shutdown::test_support::pause_system_exit();
+    assert_eq!(cx.update(|cx| request.admit(cx)), Err(Refusal::Closing));
+    let (_retry, replay) = receive(&admitted);
+    assert_eq!(cx.update(|cx| replay.admit(cx)), Ok(()));
+    cx.read(|cx| {
+        let tabs = session::front(cx).unwrap().read(cx).unwrap().agent_tabs().1;
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].3.read(cx).combine_names_for_test(), ["photo.jpg"]);
+    });
+    resume.send(()).unwrap();
 }
