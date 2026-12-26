@@ -500,6 +500,7 @@ export default {
         completedTitle: 'Scanopschoning voltooid',
         completedPartialTitle: 'Geselecteerde pagina’s opgeschoond',
         choicesNotStored: {
+            close: 'Als u ‘{name}’ sluit, gaan de niet-opgeslagen instellingen voor opschonen verloren.',
             title: 'Deze opschooninstellingen worden niet opgeslagen',
             fileChanged: 'Het bestand is na het openen gewijzigd. Uw instellingen gelden totdat u het sluit.',
             tooManyPages: 'Instellingen voor meer dan {max} pagina’s kunnen niet worden opgeslagen. Ze gelden totdat u het bestand sluit.',
@@ -2530,6 +2531,8 @@ export default {
             'De app kan zichzelf niet bijwerken vanaf de plek waar deze nu staat, maar uw huidige versie blijft werken: sluit de app, verplaats deze naar de map Apps en open de app daar.',
         installUpdateFolder:
             'EVB Viewer mag niet schrijven in de map waarin updates worden bewaard, maar uw huidige versie blijft werken: vraag een beheerder om toegang tot die map, of download de nieuwe versie en installeer deze zelf.',
+        installSignInWindows:
+            'Windows kon het account waarmee u bent aangemeld niet herkennen of openen. Meld u af en meld u opnieuw aan. Neem contact op met uw beheerder als het probleem aanhoudt.',
         installStillRunning:
             'Een ander programma gebruikte de bestanden van de app nog, dus de update is niet geïnstalleerd, maar uw huidige versie blijft werken: sluit programma’s die met EVB Viewer werken, zoals een AI-assistent, en probeer het opnieuw.',
         installUnverified:
