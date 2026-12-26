@@ -1357,6 +1357,11 @@ export default {
         completedTitle: 'Scan cleanup complete',
         completedPartialTitle: 'Selected pages cleaned',
         settingsReset: 'We could not read the saved cleanup settings. We used the defaults.',
+        unreadableChoices: {
+            page: 'The saved cleanup settings for page {pages} could not be read and were set to automatic.',
+            pages: 'The saved cleanup settings for pages {pages} could not be read and were set to automatic.',
+            document: 'Some saved cleanup settings for this document could not be read and were set to automatic.',
+        },
         choicesNotStored: {
             close: 'Closing “{name}” will discard its unsaved cleanup settings.',
             title: 'These cleanup settings are not saved',

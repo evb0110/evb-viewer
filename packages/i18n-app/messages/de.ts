@@ -506,6 +506,12 @@ export default {
         completedPartialTitle: 'Ausgewählte Seiten bereinigt',
         settingsReset:
             'Die gespeicherten Einstellungen für die Bereinigung konnten nicht gelesen werden. Die Standardeinstellungen wurden verwendet.',
+        unreadableChoices: {
+            page: 'Die gespeicherten Einstellungen für die Bereinigung von Seite {pages} konnten nicht gelesen werden und wurden auf Automatisch gesetzt.',
+            pages: 'Die gespeicherten Einstellungen für die Bereinigung der Seiten {pages} konnten nicht gelesen werden und wurden auf Automatisch gesetzt.',
+            document:
+                'Einige gespeicherte Einstellungen für die Bereinigung dieses Dokuments konnten nicht gelesen werden und wurden auf Automatisch gesetzt.',
+        },
         choicesNotStored: {
             close: 'Beim Schließen von „{name}“ gehen die nicht gespeicherten Bereinigungseinstellungen verloren.',
             title: 'Diese Bereinigungseinstellungen werden nicht gespeichert',

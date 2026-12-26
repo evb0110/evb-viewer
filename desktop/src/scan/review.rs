@@ -809,6 +809,10 @@ pub struct Review {
     pub pending_prefs_patch: preferences::GeneralPatch,
     /// Why the last write left the document's own choices out, until one stores them.
     pub not_stored: Option<preferences::NotStored>,
+    /// Unreadable choices skipped on open, kept with `page_ops` until shown once or a page op runs.
+    pub unreadable_choices: Option<(u64, preferences::UnreadableChoices)>,
+    unreadable_choices_noted: bool,
+    pub page_ops: u64,
     /// Highest `prefs_dirty` generation confirmed written to disk.
     pub prefs_saved: u64,
     /// Whether a background preference write is currently in flight.
@@ -825,6 +829,13 @@ impl Review {
         self.made = None;
         self.made_partial = false;
         self.ocr_offer = None;
+    }
+
+    pub fn note_unreadable_choices(&mut self, unreadable: preferences::UnreadableChoices) {
+        if !unreadable.is_empty() && !self.unreadable_choices_noted {
+            self.unreadable_choices_noted = true;
+            self.unreadable_choices = Some((self.page_ops, unreadable));
+        }
     }
 
     /// The review of a document whose pages `on_disk` holds, `None` when no file does.
@@ -974,6 +985,8 @@ impl Review {
                 self.forget(&forgotten.into_values().collect());
             }
         }
+        self.page_ops += 1;
+        self.unreadable_choices = None;
         self.invalidate_processed();
         self.matched_size_reviews.clear();
         self.acknowledged_size_keys.clear();

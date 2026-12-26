@@ -36,6 +36,9 @@ const MAX_DETECTIONS: usize = 3;
 /// More than this and the old app refuses the whole file. Only this number makes an entry go, never
 /// its age: a clock that runs ahead once would make every other entry too old.
 const MAX_DOCUMENTS: usize = 50;
+pub const RECOVERY_DIR: &str = "scan-cleanup-recovery";
+const RECOVERY_MAX_BYTES: usize = 1024 * 1024;
+const RECOVERY_MAX_FILES: usize = 20;
 /// The old app's limits for one entry.
 pub const DOCUMENT_MAX_PAGES: usize = 20_000;
 const PAGE_MAX_ZONES: usize = 256;
@@ -759,6 +762,19 @@ fn last_used(entry: &RawValue) -> Option<f64> {
     serde_json::from_str::<Value>(entry.get()).ok()?["lastUsedAtMs"].as_f64()
 }
 
+/// Unreadable parts skipped when reading one document's stored choices.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UnreadableChoices {
+    pub pages: BTreeSet<u32>,
+    pub other: bool,
+}
+
+impl UnreadableChoices {
+    pub fn is_empty(&self) -> bool {
+        self.pages.is_empty() && !self.other
+    }
+}
+
 impl Saved {
     /// Replaces the entry of the document with this SHA-256; one without choices of its own keeps
     /// none. Beyond 50 the entry written longest ago makes room. An entry that cannot be read is
@@ -855,12 +871,17 @@ impl Saved {
 
     /// The old app's entry for the document with this SHA-256.
     fn document_entry(&self, sha256: &str) -> Option<Value> {
+        let raw = self.raw_document_entry(sha256)?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    fn raw_document_entry(&self, sha256: &str) -> Option<String> {
         let entries: Unknown =
             serde_json::from_str(self.other_blocks.get(DOCUMENTS)?.get()).ok()?;
-        let (_, entry) = entries
+        entries
             .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(sha256))?;
-        serde_json::from_str(entry.get()).ok()
+            .find(|(key, _)| key.eq_ignore_ascii_case(sha256))
+            .map(|(_, entry)| entry.get().to_owned())
     }
 
     /// Whether the old app left choices for any document, so that hashing one can find something.
@@ -871,43 +892,69 @@ impl Saved {
             .is_some_and(|entries| !entries.is_empty())
     }
 
-    /// The preferences with what the old app saved for the document with this SHA-256. `None`: it
-    /// saved nothing for it, or part of the entry is damaged; the old app too drops such an entry as
-    /// a whole.
-    pub fn document_options(&self, sha256: &str) -> Option<Options> {
-        let entry = self.document_entry(sha256)?;
-        if detection_only(&entry) {
-            return None;
+    /// Reads the stored choices for `sha256`, skipping only unreadable page entries or blocks while
+    /// keeping all valid choices. A wholly unreadable entry returns `None` as on `main`.
+    pub fn document_read(&self, sha256: &str) -> (Option<Options>, UnreadableChoices) {
+        let none = || (None, UnreadableChoices::default());
+        let Some(entry) = self.document_entry(sha256) else {
+            return none();
+        };
+        let valid_ts = entry["lastUsedAtMs"]
+            .as_f64()
+            .is_some_and(|u| u.is_finite() && u >= 0.0);
+        if detection_only(&entry) || !entry.is_object() || !valid_ts {
+            return none();
         }
-        entry["lastUsedAtMs"].as_f64().filter(|used| *used >= 0.0)?;
+        let pages = match entry.get("overrides") {
+            None => None,
+            Some(v) => match v.as_object().filter(|m| m.len() <= DOCUMENT_MAX_PAGES) {
+                Some(m) => Some(m),
+                None => return none(),
+            },
+        };
         let mut options = self.preferences.clone();
-        if entry["marginsMm"].is_object() {
-            options.margins_mm = margins(&entry["marginsMm"], Margins::default());
+        let mut unreadable = UnreadableChoices::default();
+        if let Some(m) = entry.get("marginsMm") {
+            if m.is_object() {
+                options.margins_mm = margins(m, Margins::default());
+            } else {
+                unreadable.other = true;
+            }
         }
         options.layout_mode = choice(&entry["layoutMode"], LayoutMode::Auto);
         options.output_mode = match choice(&entry["outputMode"], OutputMode::Auto) {
-            // The old app opens a stored `mixed` as Auto.
             OutputMode::Mixed => OutputMode::Auto,
             mode => mode,
         };
-        if let Some(defaults) = entry.get("pageOverrideDefaults") {
-            let mut defaults = stored_page(defaults)?;
-            if defaults.margins_mm == Some(options.margins_mm) {
-                defaults.margins_mm = None;
+        if let Some(raw) = entry.get("pageOverrideDefaults") {
+            if let Some(mut defaults) = stored_page(raw) {
+                if defaults.margins_mm == Some(options.margins_mm) {
+                    defaults.margins_mm = None;
+                }
+                options.page_override_defaults = defaults;
+            } else {
+                unreadable.other = true;
             }
-            options.page_override_defaults = defaults;
         }
-        if let Some(pages) = entry.get("overrides") {
-            let pages = pages.as_object()?;
-            if pages.len() > DOCUMENT_MAX_PAGES {
-                return None;
-            }
+        if let Some(pages) = pages {
             for (key, value) in pages {
-                let page: u32 = key.parse().ok().filter(|page| *page > 0)?;
-                options.set_page(page, stored_page(value)?);
+                match key.parse::<u32>().ok().filter(|p| *p > 0) {
+                    Some(page) => match stored_page(value) {
+                        Some(choice) => options.set_page(page, choice),
+                        None => {
+                            unreadable.pages.insert(page);
+                        }
+                    },
+                    None => unreadable.other = true,
+                }
             }
         }
-        Some(options)
+        (Some(options), unreadable)
+    }
+
+    /// The preferences with what the old app saved for the document with this SHA-256.
+    pub fn document_options(&self, sha256: &str) -> Option<Options> {
+        self.document_read(sha256).0
     }
 
     /// Records `options`' document-wide preferences for every document. Per-document choices
@@ -1109,6 +1156,47 @@ pub enum DocumentWriteOutcome {
     Failed(std::io::Error),
 }
 
+fn write_recovery_copy(profile: &Path, sha256: &str, raw: &[u8]) -> std::io::Result<()> {
+    use sha2::{Digest, Sha256};
+    if raw.len() > RECOVERY_MAX_BYTES {
+        return Err(std::io::Error::other("recovery entry exceeds 1 MiB"));
+    }
+    let short: String = Sha256::digest(raw)[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let dir = profile.join(RECOVERY_DIR);
+    std::fs::create_dir_all(&dir)?;
+    let target = dir.join(format!("{}-{short}.json", sha256.to_ascii_lowercase()));
+    if std::fs::read(&target).is_ok_and(|existing| existing == raw) {
+        return Ok(());
+    }
+    fsio::write_atomic_checked(&target, raw).map_err(fsio::AtomicWriteError::into_io)?;
+    let mut others: Vec<_> = std::fs::read_dir(&dir)?
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| *p != target && p.extension().is_some_and(|ext| ext == "json"))
+        .map(|p| {
+            let mtime = p
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            (mtime, p)
+        })
+        .collect();
+    let excess = (others.len() + 1).saturating_sub(RECOVERY_MAX_FILES);
+    if excess > 0 {
+        others.sort();
+        for (_, old) in others.into_iter().take(excess) {
+            if let Err(err) = std::fs::remove_file(old)
+                && !fsio::is_missing(&err)
+            {
+                return Err(err);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Puts the changes prepared under `WRITE` on the document's stored entry and settles the caller's
 /// state before releasing `WRITE`, distinguishing a failure before replacement from one after it.
 #[expect(
@@ -1135,7 +1223,7 @@ pub fn write_document_with<T>(
         Ok(saved) => saved,
         Err(error) => return DocumentWriteOutcome::Failed(error),
     };
-    let previous = saved.document_options(&sha256);
+    let (previous, unreadable) = saved.document_read(&sha256);
     let (prepared, context) = prepare(previous.as_ref());
     let options = match (&prepared.base, &previous) {
         (Some(base), Some(stored)) => {
@@ -1146,6 +1234,14 @@ pub fn write_document_with<T>(
     // A later read would refuse the whole entry, so the one before stays.
     if options.page_overrides.len() > DOCUMENT_MAX_PAGES {
         let outcome = DocumentWriteOutcome::Refused(NotStored::TooManyPages);
+        settle(context, &outcome);
+        return outcome;
+    }
+    if !unreadable.is_empty()
+        && let Some(raw) = saved.raw_document_entry(&sha256)
+        && write_recovery_copy(profile, &sha256, raw.as_bytes()).is_err()
+    {
+        let outcome = DocumentWriteOutcome::Refused(NotStored::Failed);
         settle(context, &outcome);
         return outcome;
     }
@@ -1625,15 +1721,24 @@ mod tests {
         let good = page(json!({}));
         let used = |entry: Value| saved_with(entry).document_options(BOOK).is_some();
         assert!(used(json!({"lastUsedAtMs": 5, "overrides": {"1": good}})));
+        // Wholly unreadable entries still return None as on main.
         for bad in [
             json!("text"),
             json!({"overrides": {"1": good}}),
             json!({"lastUsedAtMs": 5, "overrides": []}),
-            json!({"lastUsedAtMs": 5, "overrides": {"0": good}}),
-            json!({"lastUsedAtMs": 5, "overrides": {"1": good, "x": good}}),
         ] {
-            assert!(!used(bad.clone()), "{bad}");
+            let (opts, unreadable) = saved_with(bad.clone()).document_read(BOOK);
+            assert!(opts.is_none() && unreadable.is_empty(), "{bad}");
         }
+        // Invalid override keys skip only those keys and keep valid pages.
+        let (opts, unreadable) =
+            saved_with(json!({"lastUsedAtMs": 5, "overrides": {"0": good}})).document_read(BOOK);
+        assert!(opts.is_some() && unreadable.other && unreadable.pages.is_empty());
+        let (opts, unreadable) =
+            saved_with(json!({"lastUsedAtMs": 5, "overrides": {"1": good, "x": good}}))
+                .document_read(BOOK);
+        assert!(opts.unwrap().page(1).excluded && unreadable.other && unreadable.pages.is_empty());
+        // One unreadable page among good ones skips only that page and reports its page number.
         for changed in [
             json!({"rotationDegrees": 45}),
             json!({"manualSkewDegrees": 40}),
@@ -1645,8 +1750,22 @@ mod tests {
             json!({"marginsMm": {"leftMm": -1, "topMm": 0, "rightMm": 0, "bottomMm": 0}}),
         ] {
             let entry = json!({"lastUsedAtMs": 5, "overrides": {"1": good, "2": page(changed)}});
-            assert!(!used(entry.clone()), "{entry}");
+            let (opts, unreadable) = saved_with(entry.clone()).document_read(BOOK);
+            let opts = opts.expect("good page 1 must be read");
+            assert!(opts.page(1).excluded, "{entry}");
+            assert!(!opts.page(2).excluded, "{entry}");
+            assert_eq!(unreadable.pages, BTreeSet::from([2]), "{entry}");
+            assert!(!unreadable.other, "{entry}");
         }
+        // Bad pageOverrideDefaults or marginsMm block is skipped while pages survive.
+        let (opts, unreadable) = saved_with(json!({
+            "lastUsedAtMs": 5,
+            "pageOverrideDefaults": {"rotationDegrees": 45},
+            "marginsMm": "bad",
+            "overrides": {"1": good}
+        }))
+        .document_read(BOOK);
+        assert!(opts.unwrap().page(1).excluded && unreadable.other && unreadable.pages.is_empty());
         assert!(!Saved::default().has_documents());
     }
 
@@ -2032,5 +2151,190 @@ mod tests {
         );
         assert!(!blocked_file.exists());
         assert_eq!(std::fs::read(&journal).unwrap(), journal_before);
+    }
+
+    #[test]
+    fn partial_unreadable_page_saves_byte_for_byte_recovery_copy_and_becomes_ordinary() {
+        let dir = scratch("partial-recovery");
+        let pdf = dir.join("book.pdf");
+        std::fs::write(&pdf, b"book-bytes").unwrap();
+        let sha256 = crate::preview_cache::hash_file(&pdf).unwrap();
+        let raw_entry = r#"{ "lastUsedAtMs": 5, "overrides": { "1": {"rotationDegrees":0,"layoutOverride":"auto","excluded":true,"manualSplit":null}, "2": { "rotationDegrees": 45,  "future": [1e2] } } }"#;
+        std::fs::write(
+            path(&dir),
+            format!(
+                r#"{{"schemaVersion":2,"settings":{{}},"documentOverrides":{{"{sha256}":{raw_entry}}}}}"#
+            ),
+        )
+        .unwrap();
+
+        // Read keeps page 1, skips page 2, and reports page 2.
+        let loaded = load(&dir, 10.0).unwrap();
+        let (opts, unreadable) = loaded.document_read(&sha256);
+        let mut opts = opts.unwrap();
+        assert!(opts.page(1).excluded);
+        assert!(!opts.page(2).excluded);
+        assert_eq!(unreadable.pages, BTreeSet::from([2]));
+        assert!(!unreadable.other);
+        assert!(!dir.join(RECOVERY_DIR).exists(), "read must not write");
+
+        // First write that drops page 2 saves the raw entry byte-for-byte, then writes ordinary entry.
+        opts.edit_page(3, |p| p.excluded = true);
+        let doc = DocumentWrite {
+            path: pdf.clone(),
+            file: FileId::of(&pdf).unwrap(),
+            sha256: Some(sha256.clone()),
+            content: None,
+            options: opts.clone(),
+            base: None,
+        };
+        assert!(write_document(&dir, &doc, 20.0).unwrap().is_ok());
+
+        let copies: Vec<_> = std::fs::read_dir(dir.join(RECOVERY_DIR))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(copies.len(), 1);
+        let name = copies[0].file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with(&format!("{sha256}-")), "{name}");
+        assert!(name.ends_with(".json"), "{name}");
+        assert_eq!(std::fs::read(&copies[0]).unwrap(), raw_entry.as_bytes());
+
+        // Reopen sees an ordinary readable entry with page 1 and page 3.
+        let (reopened, unreadable) = load(&dir, 30.0).unwrap().document_read(&sha256);
+        let mut reopened = reopened.unwrap();
+        assert!(reopened.page(1).excluded && reopened.page(3).excluded);
+        assert!(unreadable.is_empty());
+
+        // A later write creates no second recovery file.
+        reopened.edit_page(2, |p| p.rotate_to(90));
+        let doc2 = DocumentWrite {
+            options: reopened,
+            ..doc
+        };
+        assert!(write_document(&dir, &doc2, 40.0).unwrap().is_ok());
+        assert_eq!(
+            std::fs::read_dir(dir.join(RECOVERY_DIR)).unwrap().count(),
+            1
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failed_recovery_copy_refuses_write_and_keeps_entry_untouched() {
+        let dir = scratch("recovery-failed");
+        let pdf = dir.join("book.pdf");
+        std::fs::write(&pdf, b"book-bytes").unwrap();
+        let sha256 = crate::preview_cache::hash_file(&pdf).unwrap();
+        let raw_entry = r#"{"lastUsedAtMs":5,"overrides":{"1":{"rotationDegrees":0,"layoutOverride":"auto","excluded":true,"manualSplit":null},"2":{"rotationDegrees":45}}}"#;
+        let original = format!(
+            r#"{{"schemaVersion":2,"settings":{{}},"documentOverrides":{{"{sha256}":{raw_entry}}}}}"#
+        );
+        std::fs::write(path(&dir), &original).unwrap();
+        // A regular file at scan-cleanup-recovery blocks directory creation on every OS.
+        std::fs::write(dir.join(RECOVERY_DIR), b"not-a-dir").unwrap();
+
+        let mut opts = Options::default();
+        opts.edit_page(1, |p| p.excluded = true);
+        opts.edit_page(3, |p| p.excluded = true);
+        let doc = DocumentWrite {
+            path: pdf.clone(),
+            file: FileId::of(&pdf).unwrap(),
+            sha256: Some(sha256.clone()),
+            content: None,
+            options: opts,
+            base: None,
+        };
+        assert_eq!(
+            write_document(&dir, &doc, 20.0).unwrap(),
+            Err(NotStored::Failed)
+        );
+        assert_eq!(std::fs::read_to_string(path(&dir)).unwrap(), original);
+
+        // Entries larger than 1 MiB also refuse the write and keep the settings file untouched.
+        std::fs::remove_file(dir.join(RECOVERY_DIR)).unwrap();
+        let pad = "a".repeat(RECOVERY_MAX_BYTES + 64);
+        let huge = format!(
+            r#"{{"schemaVersion":2,"settings":{{}},"documentOverrides":{{"{sha256}":{{"lastUsedAtMs":5,"extra":"{pad}","overrides":{{"1":{{"rotationDegrees":0,"layoutOverride":"auto","excluded":true,"manualSplit":null}},"2":{{"rotationDegrees":45}}}}}}}}}}"#
+        );
+        std::fs::write(path(&dir), &huge).unwrap();
+        assert_eq!(
+            write_document(&dir, &doc, 30.0).unwrap(),
+            Err(NotStored::Failed)
+        );
+        assert_eq!(std::fs::read_to_string(path(&dir)).unwrap(), huge);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn recovery_folder_keeps_at_most_twenty_files_evicting_oldest_first() {
+        let dir = scratch("recovery-cap");
+        let recovery = dir.join(RECOVERY_DIR);
+        let mut expected_kept = Vec::new();
+        for i in 0..22usize {
+            let hash = format!("{i:064x}");
+            let raw =
+                format!(r#"{{"lastUsedAtMs":{i},"overrides":{{"2":{{"rotationDegrees":45}}}}}}"#);
+            write_recovery_copy(&dir, &hash, raw.as_bytes()).unwrap();
+            // Sleep briefly only if needed? Instead set explicit deterministic mtimes via file names
+            // or step mtime forward via touch? Even simpler: check oldest-first using explicit mtime.
+            let files: Vec<_> = std::fs::read_dir(&recovery)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with(&format!("{hash}-")))
+                })
+                .collect();
+            assert_eq!(files.len(), 1);
+            let ts = std::time::SystemTime::UNIX_EPOCH
+                + std::time::Duration::from_secs(1_700_000_000 + i as u64 * 10);
+            let f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&files[0])
+                .unwrap();
+            f.set_modified(ts).unwrap();
+            if i >= 2 {
+                expected_kept.push((files[0].clone(), raw));
+            }
+        }
+        let present: Vec<_> = std::fs::read_dir(&recovery)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(present.len(), RECOVERY_MAX_FILES);
+        for (file, raw) in expected_kept {
+            assert!(file.exists(), "must keep newer recovery file {:?}", file);
+            assert_eq!(std::fs::read(&file).unwrap(), raw.as_bytes());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn wholly_unreadable_entry_behaves_as_on_main() {
+        let dir = scratch("wholly-unreadable");
+        let pdf = dir.join("book.pdf");
+        std::fs::write(&pdf, b"wholly-bad").unwrap();
+        let sha256 = crate::preview_cache::hash_file(&pdf).unwrap();
+        for raw in [
+            r#""not-an-object""#,
+            r#"{"overrides":{"1":{"rotationDegrees":0,"layoutOverride":"auto","excluded":true,"manualSplit":null}}}"#,
+            r#"{"lastUsedAtMs":5,"overrides":[]}"#,
+        ] {
+            std::fs::write(
+                path(&dir),
+                format!(
+                    r#"{{"schemaVersion":2,"settings":{{}},"documentOverrides":{{"{sha256}":{raw}}}}}"#
+                ),
+            )
+            .unwrap();
+            let loaded = load(&dir, 10.0).unwrap();
+            let (opts, unreadable) = loaded.document_read(&sha256);
+            assert!(opts.is_none() && unreadable.is_empty(), "{raw}");
+            assert!(loaded.document_options(&sha256).is_none(), "{raw}");
+            assert!(!dir.join(RECOVERY_DIR).exists());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

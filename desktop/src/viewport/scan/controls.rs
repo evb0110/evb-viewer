@@ -49,6 +49,43 @@ pub(super) const SKEW_STEP_DEGREES: f64 = 0.5;
 /// Step for auto-dewarp depth (PR-S09).
 pub(super) const DEWARP_DEPTH_STEP: f64 = 0.5;
 
+fn unreadable_choices_notice(
+    u: &crate::scan::preferences::UnreadableChoices,
+    strings: &Strings,
+) -> String {
+    let mut parts = Vec::new();
+    if !u.pages.is_empty() {
+        let listed = u
+            .pages
+            .iter()
+            .take(6)
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let pages = match u.pages.len().checked_sub(7) {
+            Some(extra) => fill(
+                strings.text("scanCleanup.sourceTextOmittedMorePages"),
+                &[("pages", listed), ("remaining", (extra + 1).to_string())],
+            ),
+            None => listed,
+        };
+        let key = if u.pages.len() == 1 {
+            "scanCleanup.unreadableChoices.page"
+        } else {
+            "scanCleanup.unreadableChoices.pages"
+        };
+        parts.push(fill(strings.text(key), &[("pages", pages)]));
+    }
+    if u.other {
+        parts.push(
+            strings
+                .text("scanCleanup.unreadableChoices.document")
+                .to_owned(),
+        );
+    }
+    parts.join(" ")
+}
+
 const DESPECKLE_ORDER: [Despeckle; 4] = [
     Despeckle::Off,
     Despeckle::Cautious,
@@ -2710,6 +2747,25 @@ impl Viewer {
             self.scan.settings_reset_shown = crate::scan::preferences::take_reset(&profile);
         }
 
+        if let Some(shared) = self.shared().cloned() {
+            let page_ops = shared.read(cx).scan.page_ops;
+            if self
+                .scan
+                .unreadable_choices_shown
+                .as_ref()
+                .is_some_and(|(shown_ops, _)| *shown_ops != page_ops)
+            {
+                self.scan.unreadable_choices_shown = None;
+            }
+            if self.pane_visible
+                && self.scan.unreadable_choices_shown.is_none()
+                && shared.read(cx).scan.unreadable_choices.is_some()
+            {
+                self.scan.unreadable_choices_shown =
+                    shared.update(cx, |document, _| document.scan.unreadable_choices.take());
+            }
+        }
+
         let scroll_body = div()
             .id("scan-settings-scroll")
             .flex()
@@ -2738,6 +2794,25 @@ impl Viewer {
             &handles.scroll,
         );
 
+        let banner = |id: &'static str, notice: String| {
+            div()
+                .id(id)
+                .flex_none()
+                .px(s(tokens::SPACE_12XL))
+                .pt(s(tokens::SPACE_3XL))
+                .message(Voice::Status, notice.clone())
+                .text_color(theme.warning)
+                .text_size(s(tokens::TEXT_SIZE_BODY_SM))
+                .whitespace_normal()
+                .child(notice)
+        };
+        let unreadable_notice = self
+            .scan
+            .unreadable_choices_shown
+            .as_ref()
+            .filter(|(_, u)| !u.is_empty())
+            .map(|(_, u)| unreadable_choices_notice(u, &strings));
+
         div()
             .id("scan-settings")
             .debug_selector(|| "scan-settings".into())
@@ -2762,19 +2837,13 @@ impl Viewer {
             })
             .child(tab_bar)
             .when(self.scan.settings_reset_shown, |el| {
-                let notice = strings.text("scanCleanup.settingsReset").to_owned();
-                el.child(
-                    div()
-                        .id("scan-settings-reset")
-                        .flex_none()
-                        .px(s(tokens::SPACE_12XL))
-                        .pt(s(tokens::SPACE_3XL))
-                        .message(Voice::Status, notice.clone())
-                        .text_color(theme.warning)
-                        .text_size(s(tokens::TEXT_SIZE_BODY_SM))
-                        .whitespace_normal()
-                        .child(notice),
-                )
+                el.child(banner(
+                    "scan-settings-reset",
+                    strings.text("scanCleanup.settingsReset").to_owned(),
+                ))
+            })
+            .when_some(unreadable_notice, |el, notice| {
+                el.child(banner("scan-unreadable-choices", notice))
             })
             .child(scroll_body)
             // A narrow pane has it below everything, where nothing scrolls it away.
@@ -6686,5 +6755,97 @@ mod reset_tests {
             }
         }
         assert!(!preferences::path(dir.path()).exists());
+    }
+
+    #[gpui::test]
+    fn unreadable_page_choice_warns_once_drops_on_page_op_and_saves_recovery_copy(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::history::pages::PageMap;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.pdf");
+        std::fs::write(&path, crate::whiteboard::build_blank_pdf(3)).unwrap();
+        let sha256 = crate::preview_cache::hash_file(&path).unwrap();
+        let raw_entry = r#"{ "lastUsedAtMs": 5, "overrides": { "1": {"rotationDegrees":0,"layoutOverride":"auto","excluded":true,"manualSplit":null}, "2": { "rotationDegrees": 45,  "future": [1e2] } } }"#;
+        std::fs::write(
+            preferences::path(dir.path()),
+            format!(
+                r#"{{"schemaVersion":2,"settings":{{}},"documentOverrides":{{"{sha256}":{raw_entry}}}}}"#
+            ),
+        )
+        .unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let grant = Grant::acquire(path.clone()).unwrap();
+        install(cx, Some(dir.path().to_owned()), None);
+        cx.update(crate::field::install);
+        let shared = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut document = SharedDocument::new(path.clone(), revision, None, cx);
+                document.adopt_grant(&grant);
+                document
+            })
+        });
+        let expected_notice =
+            "The saved cleanup settings for page 2 could not be read and were set to automatic.";
+        let (view, window_cx) =
+            cx.add_window_view(|window, cx| test_tab("first", shared.clone(), &grant, window, cx));
+        window_cx.simulate_accessibility_activation();
+        window_cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(1000.)));
+
+        // First opening shows the notice naming page 2 and keeps good page 1.
+        window_cx.update(|window, cx| view.update(cx, |v, cx| v.toggle_scan(window, cx)));
+        window_cx.run_until_parked();
+        window_cx.refresh().unwrap();
+        let tree = window_cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains(expected_notice), "{tree}");
+        window_cx.update(|_, cx| {
+            let opts = &shared.read(cx).scan.options;
+            assert!(opts.page(1).excluded, "good page 1 must survive");
+            assert!(!opts.page(2).excluded, "damaged page 2 must be automatic");
+        });
+
+        // Changing page 3 writes a byte-for-byte recovery copy before storing the ordinary entry.
+        let mut flush = window_cx.update(|_, cx| {
+            shared.update(cx, |document, cx| {
+                document.edit_scan(3, |opts| opts.edit_page(3, |p| p.excluded = true), cx);
+                document.flush_scan_preferences(cx)
+            })
+        });
+        window_cx.run_until_parked();
+        assert_eq!(flush.try_recv().unwrap(), Some(true));
+        let recovery: Vec<_> = std::fs::read_dir(dir.path().join(preferences::RECOVERY_DIR))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(recovery.len(), 1);
+        assert_eq!(std::fs::read(&recovery[0]).unwrap(), raw_entry.as_bytes());
+        let (reloaded, unreadable) = preferences::load(dir.path(), 10.0)
+            .unwrap()
+            .document_read(&sha256);
+        let reloaded = reloaded.unwrap();
+        assert!(reloaded.page(1).excluded && reloaded.page(3).excluded);
+        assert!(unreadable.is_empty());
+
+        // Any page operation drops the notice immediately so stale page numbers are never kept.
+        window_cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.commit_moved(PageMap::move_pages(3, &[0], 3).unwrap(), cx);
+            });
+        });
+        window_cx.run_until_parked();
+        window_cx.refresh().unwrap();
+        let tree = window_cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        assert!(
+            !tree.contains(expected_notice),
+            "notice must drop on page op: {tree}"
+        );
+
+        // Closing and reopening Scan Cleanup does not show the notice again.
+        window_cx.update(|window, cx| view.update(cx, |v, cx| v.toggle_scan(window, cx)));
+        window_cx.update(|window, cx| view.update(cx, |v, cx| v.toggle_scan(window, cx)));
+        window_cx.run_until_parked();
+        window_cx.refresh().unwrap();
+        let tree = window_cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        assert!(!tree.contains(expected_notice), "{tree}");
     }
 }

@@ -857,14 +857,15 @@ impl SharedDocument {
                         }
                         None => (None, crate::preview_cache::hash_file(&bytes).ok()?),
                     };
-                    let own = saved.document_options(&sha256);
+                    let own = saved.document_read(&sha256);
                     Some((own, file.map(|file| (file, sha256))))
                 });
             drop(lease);
             let (own, found) = found.unzip();
+            let (own, unreadable) = own.unwrap_or_default();
             let hashed = on_disk.map(|known| (known.file.revision, found.flatten()));
             let general = saved.map(|saved| saved.preferences);
-            Ok::<_, std::io::Error>((general, own.flatten(), hashed))
+            Ok::<_, std::io::Error>((general, own, unreadable, hashed))
         };
         cx.spawn(async move |this, cx| {
             if let Some(storing) = storing {
@@ -891,7 +892,7 @@ impl SharedDocument {
                 if due.is_none() && document.scan.load_state != LoadState::Loading {
                     return;
                 }
-                let read = read.map(|(general, own, hashed)| {
+                let read = read.map(|(general, own, unreadable, hashed)| {
                     let mut original = None;
                     if let Some((revision, found)) = hashed {
                         if let Some(on_disk) = &mut document.scan.on_disk {
@@ -912,6 +913,13 @@ impl SharedDocument {
                             }
                         }
                         document.know_file_hash(&revision, found);
+                    }
+                    if !unreadable.is_empty()
+                        && document
+                            .changes_since(generation)
+                            .is_ok_and(|mut changes| changes.next().is_none())
+                    {
+                        document.scan.note_unreadable_choices(unreadable);
                     }
                     original
                         .or_else(|| own.map(|own| (own, Gone::new())))
@@ -6239,5 +6247,100 @@ mod tests {
         assert!(preserve_now(cx));
         let _ = second.update(cx, |_, window, _| window.remove_window());
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn save_as_with_damaged_page_keeps_original_entry_untouched_and_carries_good_pages(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            store::{
+                Store,
+                directory::{Change, DocumentDirectory, Init, Mutation, MutationResult, Name},
+            },
+            workspace::document::FailedSave,
+        };
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        let original = dir.path().join("original.pdf");
+        let copy = dir.path().join("copy.pdf");
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(&original, crate::whiteboard::build_blank_pdf(3)).unwrap();
+        let old_hash = crate::preview_cache::hash_file(&original).unwrap();
+        let raw_entry = r#"{ "lastUsedAtMs": 5, "overrides": { "1": {"rotationDegrees":0,"layoutOverride":"auto","excluded":true,"manualSplit":null}, "2": { "rotationDegrees": 45,  "future": [1e2] } } }"#;
+        fs::write(
+            preferences::path(&profile),
+            format!(
+                r#"{{"schemaVersion":2,"settings":{{}},"documentOverrides":{{"{old_hash}":{raw_entry}}}}}"#
+            ),
+        )
+        .unwrap();
+
+        let store = Store::open(&profile.join("store")).unwrap();
+        let mut doc_dir = DocumentDirectory::create(
+            &store,
+            Name::File("original.pdf"),
+            Some("save-as-damaged".into()),
+            Init::Destination(&original),
+        )
+        .unwrap();
+        assert!(matches!(
+            doc_dir
+                .mutate(None, Mutation::new(Change::Append(b"\n% save as\n%%EOF\n")))
+                .unwrap(),
+            MutationResult::Committed(_)
+        ));
+        drop(doc_dir);
+        let doc_dir = DocumentDirectory::open(&store, "save-as-damaged").unwrap();
+        let (edits, _) =
+            PilotEdit::recover(original.clone(), &store, doc_dir, "tab", |_| None).unwrap();
+        let revision = crate::engine::file_revision(&original).unwrap();
+        let document = cx.update(|cx| {
+            install_test_session(profile.clone(), cx);
+            let grant = Grant::acquire(original.clone()).unwrap();
+            cx.new(|cx| {
+                let mut document =
+                    SharedDocument::new(original.clone(), revision.clone(), Some(edits), cx);
+                document.adopt_grant(&grant);
+                document
+            })
+        });
+
+        let ticket = cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.begin_save(
+                    FailedSave::SaveAs {
+                        path: copy.clone(),
+                        fact: None,
+                    },
+                    &revision,
+                    Arc::from([]),
+                    cx,
+                )
+                .unwrap()
+                .unwrap()
+            })
+        });
+        cx.run_until_parked();
+        let done = ticket.run();
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| doc.finish_save(done, cx).unwrap());
+        });
+        cx.run_until_parked();
+
+        // Original book A's entry stays untouched byte-for-byte; book B carries good page 1.
+        let text = fs::read_to_string(preferences::path(&profile)).unwrap();
+        assert!(text.contains(raw_entry), "original entry must stay: {text}");
+        let loaded = preferences::load(&profile, 20.0).unwrap();
+        let (orig_opts, orig_unreadable) = loaded.document_read(&old_hash);
+        assert!(orig_opts.unwrap().page(1).excluded);
+        assert_eq!(orig_unreadable.pages, std::collections::BTreeSet::from([2]));
+        assert_ne!(crate::preview_cache::hash_file(&copy).unwrap(), old_hash);
+        assert_eq!(stored_exclusions(&profile, &copy), [1]);
+        assert!(
+            !profile.join(preferences::RECOVERY_DIR).exists(),
+            "Save As must not overwrite or archive the untouched original entry"
+        );
     }
 }

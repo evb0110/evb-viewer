@@ -501,6 +501,12 @@ export default {
         completedTitle: 'Limpeza de digitalização concluída',
         completedPartialTitle: 'Páginas selecionadas limpas',
         settingsReset: 'Não foi possível ler as configurações de limpeza salvas. Foram usadas as configurações padrão.',
+        unreadableChoices: {
+            page: 'Não foi possível ler as configurações de limpeza salvas para a página {pages} e elas foram definidas como automáticas.',
+            pages: 'Não foi possível ler as configurações de limpeza salvas para as páginas {pages} e elas foram definidas como automáticas.',
+            document:
+                'Não foi possível ler algumas configurações de limpeza salvas para este documento e elas foram definidas como automáticas.',
+        },
         choicesNotStored: {
             close: 'Ao fechar “{name}”, você perderá as configurações de limpeza não salvas.',
             title: 'Estas configurações de limpeza não são salvas',

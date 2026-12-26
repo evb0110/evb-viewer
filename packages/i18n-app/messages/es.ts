@@ -500,6 +500,11 @@ export default {
         completedTitle: 'Limpieza del escaneo completada',
         completedPartialTitle: 'Páginas seleccionadas limpiadas',
         settingsReset: 'No se pudieron leer los ajustes de limpieza guardados. Se usaron los valores predeterminados.',
+        unreadableChoices: {
+            page: 'No se pudieron leer los ajustes de limpieza guardados de la página {pages} y se cambiaron a automático.',
+            pages: 'No se pudieron leer los ajustes de limpieza guardados de las páginas {pages} y se cambiaron a automático.',
+            document: 'No se pudieron leer algunos ajustes de limpieza guardados de este documento y se cambiaron a automático.',
+        },
         choicesNotStored: {
             close: 'Al cerrar «{name}» se perderán los ajustes de limpieza sin guardar.',
             title: 'Estos ajustes de limpieza no se guardan',

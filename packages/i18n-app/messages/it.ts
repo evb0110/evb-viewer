@@ -502,6 +502,12 @@ export default {
         completedTitle: 'Pulizia delle scansioni completata',
         completedPartialTitle: 'Pagine selezionate pulite',
         settingsReset: 'Impossibile leggere le impostazioni di pulizia salvate. Sono state usate quelle predefinite.',
+        unreadableChoices: {
+            page: 'Impossibile leggere le impostazioni di pulizia salvate per la pagina {pages}; sono state impostate su automatico.',
+            pages: 'Impossibile leggere le impostazioni di pulizia salvate per le pagine {pages}; sono state impostate su automatico.',
+            document:
+                'Impossibile leggere alcune impostazioni di pulizia salvate per questo documento; sono state impostate su automatico.',
+        },
         choicesNotStored: {
             close: 'Se chiudi «{name}», perderai le impostazioni di pulizia non salvate.',
             title: 'Queste impostazioni di pulizia non vengono salvate',
