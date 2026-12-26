@@ -4,7 +4,7 @@
 use crate::{
     bounded_json::{is_place, shown},
     engine::Error,
-    store::witness,
+    store::{fsio, held, witness},
 };
 use std::{
     fs::{self, File},
@@ -18,12 +18,16 @@ pub struct Grant {
     pub path: PathBuf,
     handle: Arc<File>,
     source: witness::Stat,
+    /// `path` as the store spells a destination.
+    real: PathBuf,
     /// The `witness::approval` of the file as it was granted.
     version: String,
     /// The `content-v2` fact of the bytes, if this app has just written the file. Nothing that is already
     /// open serves such a grant: it can hold other bytes, and no name, size, time or file id proves that it
     /// does not. A later open of the name has an ordinary grant and joins the last reader again.
     written: Option<Arc<str>>,
+    /// The kind of this open file, even if its name has no recognized ending.
+    pub(crate) format: Option<&'static str>,
 }
 
 impl Grant {
@@ -47,12 +51,21 @@ impl Grant {
         {
             return Err(Error::new("invalid-source", "Choose a document file"));
         }
-        let handle = Arc::new(File::open(&path).map_err(|error| acquire_error(&path, error))?);
+        #[cfg(test)]
+        crate::store::drill::point("grant-acquired")?;
+        let handle = File::open(&path).map_err(|error| acquire_error(&path, error))?;
         let source = witness::stat(&handle)?;
         let version = witness::approval_of(&handle, &source);
+        let real = fsio::resolve_destination(&path)?;
+        let format = match super::ending(&path) {
+            Some(ending) => Some(ending),
+            None => super::read_format(&handle).map_err(|error| acquire_error(&path, error))?,
+        };
         Ok(Self {
+            format,
             path,
-            handle,
+            real,
+            handle: Arc::new(held::held(handle)),
             source,
             version,
             written: None,
@@ -67,6 +80,10 @@ impl Grant {
 
     pub(crate) fn written(&self) -> Option<&str> {
         self.written.as_deref()
+    }
+
+    pub(crate) fn is_djvu(&self) -> bool {
+        matches!(self.format, Some("djvu" | "djv"))
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -89,15 +106,22 @@ impl Grant {
         (self.source.dev, own) == (other.source.dev, new)
     }
 
-    /// Match an unpinned destination against the file selected by this grant.
-    pub fn names(&self, path: &Path) -> bool {
-        witness::path_stat(path).ok().flatten().is_some_and(|stat| {
-            if self.source.told_ino() == 0 || stat.told_ino() == 0 {
-                self.path == path
-            } else {
-                (self.source.dev, self.source.told_ino()) == (stat.dev, stat.told_ino())
-            }
-        })
+    /// Whether this file is the one an unpinned document at `path` has in `version`. The window thread
+    /// asks for every open document, so no file is touched: the drive of any of them can hang.
+    pub fn names(&self, path: &Path, version: Option<&str>) -> bool {
+        let fact = self.fact();
+        [&self.path, &self.real]
+            .into_iter()
+            .any(|own| one_file(own, Some(&fact), path, version))
+    }
+
+    /// Whether `version` is known to be of another file, whatever their names. Some volumes give a file a new id
+    /// when it is renamed.
+    pub(crate) fn is_another_file(&self, version: Option<&str>) -> bool {
+        let fact = self.fact();
+        let ids = (witness::file_id(&fact), version.and_then(witness::file_id));
+        matches!(ids, (Some(own), Some(other)) if own != other)
+            && !witness::renumbered(Some(&fact), version)
     }
 
     pub fn recheck(&self) -> Result<(), Error> {
@@ -111,6 +135,24 @@ impl Grant {
         }
         Ok(())
     }
+}
+
+/// Whether two names are known to lead to one file: they are the same name, or were found to lead to the same
+/// version. A file with the id alone may have taken it over from a deleted one.
+pub(crate) fn one_file(
+    path: &Path,
+    version: Option<&str>,
+    other: &Path,
+    other_version: Option<&str>,
+) -> bool {
+    if path == other {
+        return true;
+    }
+    let id = |version: Option<&str>| witness::file_id(version?);
+    let named = path.file_name().is_some() && path.file_name() == other.file_name();
+    id(version).is_some()
+        && id(version) == id(other_version)
+        && (named || witness::same(version, other_version))
 }
 
 // Classify only failures to acquire the selected file. A missing helper

@@ -373,3 +373,119 @@ fn a_double_click_on_remove_unavailable_does_not_ask_to_clear_the_list(cx: &mut 
     }
     drop(readers);
 }
+
+/// "Remove unavailable" and "Clear History" have matching height, never overlap the heading or
+/// each other, stay inside the viewport, and Clear History never moves when "Remove unavailable"
+/// disappears — across wide and narrow German and Dutch windows.
+#[gpui::test]
+fn recent_buttons_match_and_clear_history_never_moves_in_narrow_german_window(
+    cx: &mut TestAppContext,
+) {
+    use crate::shell::{
+        catalog,
+        settings::{PreferenceEdit, Settings},
+    };
+    let (mut start, readers) = start(cx);
+
+    let draw = |start: &mut Start| {
+        start.view.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    let overlaps = |a: gpui::Bounds<gpui::Pixels>, b: gpui::Bounds<gpui::Pixels>| {
+        a.origin.x < b.right()
+            && b.origin.x < a.right()
+            && a.origin.y < b.bottom()
+            && b.origin.y < a.bottom()
+    };
+
+    // Keep files[0] on disk and remove files[1] so "Remove unavailable" is active.
+    std::fs::write(&start.files[0], b"%PDF-1.4\n").unwrap();
+    let _ = std::fs::remove_file(&start.files[1]);
+
+    for locale in ["de", "nl"] {
+        start.view.update(|_, cx| {
+            Settings::set_preference(PreferenceEdit::Locale(catalog::language(locale)), cx);
+        });
+        start.view.run_until_parked();
+
+        for width in [
+            400.0_f32, 460.0, 480.0, 540.0, 660.0, 820.0, 870.0, 960.0, 1150.0, 1160.0, 1280.0,
+        ] {
+            start.view.simulate_resize(gpui::size(px(width), px(672.)));
+            start.view.update(|_, cx| retry_recent(cx));
+            start.until(
+                &format!("{locale} Remove unavailable appears at width {width}"),
+                |start| {
+                    draw(start);
+                    start
+                        .view
+                        .debug_bounds("recent-remove-unavailable")
+                        .is_some()
+                },
+            );
+
+            let title_bounds = start.view.debug_bounds("recent-title").unwrap();
+            let remove_bounds = start
+                .view
+                .debug_bounds("recent-remove-unavailable")
+                .unwrap();
+            let clear_before = start.view.debug_bounds("clear-history").unwrap();
+            assert!(
+                (remove_bounds.size.height - clear_before.size.height).abs() <= px(0.5),
+                "at width {width} ({locale}): Remove unavailable ({:?}) and Clear History ({:?}) must have the same height",
+                remove_bounds.size.height,
+                clear_before.size.height
+            );
+            assert!(
+                !overlaps(remove_bounds, clear_before),
+                "at width {width} ({locale}): Remove unavailable ({remove_bounds:?}) overlaps Clear History ({clear_before:?})"
+            );
+            assert!(
+                !overlaps(title_bounds, remove_bounds) && !overlaps(title_bounds, clear_before),
+                "at width {width} ({locale}): heading ({title_bounds:?}) overlaps action buttons ({remove_bounds:?}, {clear_before:?})"
+            );
+            for (name, rect) in [
+                ("recent-title", title_bounds),
+                ("recent-remove-unavailable", remove_bounds),
+                ("clear-history", clear_before),
+            ] {
+                assert!(
+                    rect.origin.x >= px(-0.5) && rect.right() <= px(width + 0.5),
+                    "at width {width} ({locale}): {name} ({rect:?}) overflows viewport"
+                );
+            }
+
+            start
+                .view
+                .simulate_click(remove_bounds.center(), Modifiers::default());
+            let kept = [start.files[0].clone()];
+            start.until(
+                &format!("unavailable file leaves at width {width} ({locale})"),
+                |start| {
+                    draw(start);
+                    start.recent() == kept
+                        && start
+                            .view
+                            .debug_bounds("recent-remove-unavailable")
+                            .is_none()
+                },
+            );
+            draw(&mut start);
+            let clear_after = start.view.debug_bounds("clear-history").unwrap();
+            assert!(
+                (clear_before.origin.x - clear_after.origin.x).abs() <= px(0.5)
+                    && (clear_before.origin.y - clear_after.origin.y).abs() <= px(0.5)
+                    && (clear_before.size.width - clear_after.size.width).abs() <= px(0.5)
+                    && (clear_before.size.height - clear_after.size.height).abs() <= px(0.5),
+                "at width {width} ({locale}): Clear History moved when Remove unavailable disappeared: before={clear_before:?} after={clear_after:?}"
+            );
+
+            // Restore the removed entry for the next width iteration.
+            start.view.update(|_, cx| restore_removed_recent(cx));
+            start.until(
+                &format!("removed entry restored after width {width} ({locale})"),
+                |start| start.recent().len() == 2,
+            );
+        }
+    }
+    drop(readers);
+}

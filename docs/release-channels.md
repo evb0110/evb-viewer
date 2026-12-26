@@ -308,15 +308,40 @@ the platform breakpoint. Resume app merges at `APP MERGES OK` after tag
 reservation. Keep `.github/` frozen and the shared release lock in place
 through draft creation (`FREEZE OVER`).
 
+At `FREEZE OVER`, give the tester the draft at once, with the tests known to
+fail on its commit. Do not wait for push CI:
+`gh release download native-v<version> -p '*.dmg' -D ~/Downloads`.
 Test the signed, notarized Mac installer from the draft, including opening
 existing documents and checking the profile. Leave a rejected draft private
 and cut a fresh number. To publish an accepted build, run
 `node scripts/release/cut-next.mjs --native-nightly --publish <version>`
 with the version printed by the build, for example `0.2.1-nightly.20261226.10`.
-Publication requires successful push CI and a green platform breakpoint on
-the tagged commit. It checks the selected platforms, release ID, commit,
-version, names, sizes and SHA-256 digests against that build's 30-day
-`native-release-<version>` artifact and respects `NUXT_RELEASE_WITHDRAWN_TAGS`.
+
+A Mac-only build (`platforms=mac`) publishes on evidence from its exact commit:
+
+- One of two macOS jobs is green: the breakpoint's
+  `Desktop Native & Package Dry-Run (macOS)`, or push CI's
+  `Desktop Native (aarch64-apple-darwin)` if it tested the whole workspace.
+  Both run the same Clippy and the desktop tests that need no engine; tests with
+  the real engine run on Linux and Windows only. When little has changed since
+  the last green run on `main`, push CI tests only `evb-desktop`
+  (`DESKTOP_CRATES` in its log). The gate then waits for the breakpoint job. The
+  rest of both runs may be red or unfinished.
+- `Start, open and save in the signed Nightly` is green. It runs in
+  `release.yml` after the draft, on a clean hosted Mac. If it fails by chance,
+  rerun it with `gh run rerun <run-id> --failed`.
+- No save or recovery test has failed on any system and no save lane is red. A
+  desktop or Rust lane also blocks when its tests crashed or its log counts more
+  failures than it names.
+
+Every other red or missing lane, including all of push CI, goes into the release
+notes under "Failed on this commit" or "Not run on this commit".
+
+A build of all platforms requires successful push CI and a green platform
+breakpoint on the tagged commit. For both kinds, publication checks the selected
+platforms, release ID, commit, version, names, sizes and SHA-256 digests against
+that build's 30-day `native-release-<version>` artifact and respects
+`NUXT_RELEASE_WITHDRAWN_TAGS`.
 
 Tags use `native-v<next-patch>-nightly.YYYYMMDD.N`. Slots 1 through 99 reset
 each UTC day, independently of Electron and Next. GitHub marks the release as

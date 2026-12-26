@@ -17,7 +17,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -35,7 +35,8 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 const COMBINE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct Instance {
-    predecessor: Option<predecessor::Claim>,
+    predecessor: Mutex<Option<predecessor::Claim>>,
+    is_released: AtomicBool,
     lock: File,
     stopping: Arc<AtomicBool>,
     endpoint: PathBuf,
@@ -212,7 +213,45 @@ impl Instance {
     /// Only an installed owner also holds the predecessor's claim. Use its
     /// own profile path as the sole input to installed store selection.
     pub(crate) fn installed_profile(&self) -> Option<&Path> {
-        self.predecessor.as_ref().and(self.ready.parent())
+        let predecessor = self
+            .predecessor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        predecessor.as_ref().and(self.ready.parent())
+    }
+
+    /// Lets the next start have the profile. Only once: afterwards these files are that start's.
+    pub(crate) fn release(&self) {
+        if self.is_released.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let predecessor = self
+            .predecessor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        drop(predecessor);
+        self.stopping.store(true, Ordering::Release);
+        let _ = fs::remove_file(&self.ready);
+        // Wakes the thread that listens, unless its queue is full: then it is awake or it hangs.
+        let _ = connect(&self.endpoint, Duration::from_millis(250));
+        let _ = fs::remove_file(&self.endpoint);
+        let _ = fs::remove_dir(self.endpoint.parent().unwrap());
+        // A fork in another thread, or a thread that hangs in a drive while the process ends, keeps the
+        // file open. Release the profile here, after removing the old endpoint, even then.
+        let _ = self.lock.unlock();
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn claim_for_test(profile: &Path) -> io::Result<Option<Self>> {
+        let (sender, _) = futures::channel::mpsc::unbounded();
+        Self::claim(profile, &[], false, sender)
+    }
+
+    /// Lets a child process keep the lock's file open, as a thread that hangs does.
+    #[cfg(all(test, unix))]
+    pub(crate) fn share_lock_for_test(&self) {
+        crate::store::testing::share_with_children(&self.lock);
     }
 
     /// None if the running app took the files, or the user chose to quit.
@@ -271,7 +310,8 @@ impl Instance {
         let endpoint = activation_path(&id);
         let stopping = Arc::new(AtomicBool::new(false));
         let mut owner = Self {
-            predecessor: None,
+            predecessor: Mutex::default(),
+            is_released: AtomicBool::new(false),
             lock,
             endpoint,
             ready,
@@ -300,7 +340,7 @@ impl Instance {
             if claim.is_none() {
                 return Ok(None);
             }
-            owner.predecessor = claim;
+            owner.predecessor = Mutex::new(claim);
         }
         let Some(listener) = listener else {
             return Ok(Some(owner));
@@ -314,6 +354,7 @@ impl Instance {
                 },
                 claim: owner.ready.clone(),
                 phase: Arc::default(),
+                admitted: Default::default(),
             }));
         }
         let server = owner.server.clone();
@@ -338,16 +379,7 @@ impl Instance {
 
 impl Drop for Instance {
     fn drop(&mut self) {
-        drop(self.predecessor.take());
-        self.stopping.store(true, Ordering::Release);
-        let _ = fs::remove_file(&self.ready);
-        // Wakes the thread that listens, unless its queue is full: then it is awake or it hangs.
-        let _ = connect(&self.endpoint, Duration::from_millis(250));
-        let _ = fs::remove_file(&self.endpoint);
-        let _ = fs::remove_dir(self.endpoint.parent().unwrap());
-        // A fork in another thread can keep the file open until exec. Release
-        // the profile here, after removing the old endpoint, even in that case.
-        let _ = self.lock.unlock();
+        self.release();
     }
 }
 
@@ -510,7 +542,8 @@ mod tests {
         let endpoint = activation_path(&fsio::random_hex(16));
         let hung = full_queue(&endpoint);
         let owner = Instance {
-            predecessor: None,
+            predecessor: Mutex::default(),
+            is_released: AtomicBool::new(false),
             lock: File::create(profile.join("native-instance.lock")).unwrap(),
             stopping: Arc::default(),
             ready: profile.join("native-instance"),

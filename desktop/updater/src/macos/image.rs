@@ -62,10 +62,9 @@ impl Image {
 /// In the caches of the user, because an image can be on any volume.
 fn staging() -> Option<PathBuf> {
     let caches = std::env::home_dir()?.join("Library/Caches");
-    caches.is_absolute().then(|| {
-        // `successor::NEXT_CACHES` names it too.
-        caches.join(format!("{}.image", Identity::THIS_BUILD.bundle_id()))
-    })
+    caches
+        .is_absolute()
+        .then(|| caches.join(format!("{}.image", Identity::THIS_BUILD.bundle_id())))
 }
 
 /// Removes the image once `bundle` is no older than it. The person did the

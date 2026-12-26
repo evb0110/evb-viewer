@@ -65,7 +65,9 @@ pub fn read_page(path: &Path, number: u32) -> Result<Read, Error> {
 
 /// Builds a review `Page` from a pure EVB OCR layer's decoded lines.
 pub(crate) fn from_evb_ocr_lines(number: u32, lines: &[layout::Line]) -> Read {
-    let text = search::text::ocr_lines_text(lines.iter().map(|line| line.text.as_str()));
+    let text = search::text::joined(&search::text::ocr_lines_text(
+        lines.iter().map(|line| line.text.as_str()),
+    ));
     if text.trim().is_empty() {
         Read::Empty
     } else {
@@ -146,6 +148,7 @@ pub fn read_pages(path: &Path, numbers: &[u32]) -> Result<Vec<(u32, Read)>, Erro
                 number,
                 match text {
                     PageText::Text { text, incomplete } if !text.trim().is_empty() => {
+                        let text = search::text::joined(&text);
                         Read::Page(Page {
                             number,
                             incomplete,

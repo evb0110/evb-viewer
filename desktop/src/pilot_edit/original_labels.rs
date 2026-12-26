@@ -37,7 +37,7 @@ impl PilotEdit {
 }
 
 impl Slot {
-    /// Only a return to the imported values requests the original appearance.
+    /// A translation keeps the original paint, as does Undo back to its values.
     /// Patching the text or style must keep the newly generated appearance.
     pub(super) fn restore_labels<'a>(
         &self,
@@ -52,7 +52,7 @@ impl Slot {
         for (request, entity) in boxes {
             let rounding = page(entity.page_index).map(PageRounding::for_page);
             if let Some((object, original)) = originals.labels.get(&entity.identity.id)
-                && original.matches_entity_within(entity, rounding)
+                && original.matches_label_paint(entity, rounding)
             {
                 request["originalAppearance"] = json!({"sourceAnnotationId": object});
                 restore = true;

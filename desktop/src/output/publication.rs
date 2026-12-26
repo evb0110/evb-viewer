@@ -9,7 +9,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -23,7 +23,7 @@ const TOLD: &str = "told";
 const MAX_PLAN_BYTES: u64 = 64 * 1024 * 1024;
 
 /// A place the reader approved, with the file that was there then. Only `select` makes one, and it is
-/// called when the chooser closes, so a worker cannot approve what it finds later.
+/// called once the chooser has closed. `output::in_time` refuses what came before that call.
 pub struct Destination {
     path: PathBuf,
     /// The `witness::choice` of the file the export may replace.
@@ -108,6 +108,7 @@ impl Destination {
     /// Only the exact path returned by the chooser can replace a file. A name that appears
     /// or changes while the engine renders has never been approved for replacement.
     pub(super) fn select(path: &Path, inputs: &[&Path], store: &Path) -> io::Result<Self> {
+        drill::point("chooser-closed")?;
         let path = fsio::resolve_destination(path)?;
         check_target(&path, store)?;
         // The one who asked for an earlier write may have stopped waiting for it, but it can still change
@@ -222,7 +223,7 @@ impl Destination {
         check: &dyn Fn() -> io::Result<()>,
         mut stage: impl FnMut(&mut Entry, usize) -> io::Result<()>,
     ) -> Result<Vec<PathBuf>, Failure> {
-        let _locks = targets_in_order(&targets);
+        let _locks = targets_in_order(&targets)?;
         let journal = OwnedScratch::create(&store.join("export-recovery"))?;
         let mut files = Vec::with_capacity(targets.len());
         let result = (|| -> io::Result<()> {
@@ -249,14 +250,12 @@ impl Destination {
 }
 
 // Lock in lookup-key order across windows, including case-insensitive volumes.
-fn targets_in_order(targets: &[Destination]) -> Vec<lease::DestinationLock> {
-    targets
+fn targets_in_order(targets: &[Destination]) -> io::Result<lease::DestinationLock> {
+    let targets = targets
         .iter()
-        .map(|target| lease::lookup_key(&target.path))
-        .collect::<BTreeSet<_>>()
-        .iter()
-        .map(|key| lease::lock_destination(Path::new(key)))
-        .collect()
+        .map(|target| (lease::lookup_key(&target.path), &target.path))
+        .collect::<BTreeMap<_, _>>();
+    lease::lock_destinations(targets.values().map(|path| path.as_path()))
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -479,7 +478,7 @@ impl Entry {
             )?;
         } else {
             current()?;
-            fsio::move_to_missing(&self.temp, &self.target, false)?;
+            fsio::move_to_new(&self.temp, &self.target)?;
             fsio::sync_parent(&self.target);
         }
         // A volume that lost the replaced file left no backup. The export is all there is.
@@ -741,6 +740,8 @@ fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<
 #[derive(Debug, Default)]
 pub(crate) struct Recovered {
     pub kept: Vec<Kept>,
+    /// Nonempty files left at reservation names without proof of ownership.
+    unfinished: Vec<PathBuf>,
     pub problems: Vec<Problem>,
     /// A record is settled that the reader was told is waiting.
     pub is_wait_over: bool,
@@ -797,6 +798,12 @@ impl From<io::Error> for Problem {
 impl Recovered {
     pub fn notices(&self, strings: &crate::shell::catalog::Strings) -> Vec<String> {
         let mut notices: Vec<_> = self.kept.iter().map(|file| file.notice(strings)).collect();
+        notices.extend(self.unfinished.iter().map(|path| {
+            crate::ocr::session::fill(
+                strings.text("errors.export.unfinishedFile"),
+                &[("path", path.display().to_string())],
+            )
+        }));
         // The reader's own file is out of sight, so this one comes at every start.
         let hidden = self.problems.iter().filter_map(|it| it.notice(strings));
         notices.extend(hidden);
@@ -829,6 +836,7 @@ impl Recovered {
 
     pub fn extend(&mut self, other: Self) {
         self.kept.extend(other.kept);
+        self.unfinished.extend(other.unfinished);
         self.problems.extend(other.problems);
         self.is_wait_over |= other.is_wait_over;
     }
@@ -876,11 +884,14 @@ fn recover_root(store: &Path, recovered: &mut Recovered) -> io::Result<()> {
         let folder = entry.path();
         let told = fs::read(folder.join(TOLD)).ok();
         let kept = recovered.kept.len();
-        match recover_one(store, &folder, &mut recovered.kept) {
+        let unfinished = recovered.unfinished.len();
+        match recover_one(store, &folder, recovered) {
             // A kept original has a notice of its own.
             Ok(()) => {
-                recovered.is_wait_over |=
-                    told.is_some() && !folder.try_exists()? && recovered.kept.len() == kept;
+                recovered.is_wait_over |= told.is_some()
+                    && !folder.try_exists()?
+                    && recovered.kept.len() == kept
+                    && recovered.unfinished.len() == unfinished;
             }
             Err(problem) => recovered.problems.push(Problem {
                 is_told: problem.is_told
@@ -893,7 +904,7 @@ fn recover_root(store: &Path, recovered: &mut Recovered) -> io::Result<()> {
     Ok(())
 }
 
-fn recover_one(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> Result<(), Problem> {
+fn recover_one(store: &Path, folder: &Path, recovered: &mut Recovered) -> Result<(), Problem> {
     let owner = folder.join(scratch::OWNER_FILE);
     let plan = folder.join(PLAN);
     for path in [&owner, &plan, &folder.join(COMMIT)] {
@@ -905,7 +916,7 @@ fn recover_one(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> Result<(), 
     let Some(lock) = scratch::lock_owner(folder)? else {
         return Ok(());
     };
-    let settled = settle_record(store, folder, kept);
+    let settled = settle_record(store, folder, recovered);
     // A record that waits has no owner either.
     scratch::release(lock);
     settled?;
@@ -915,7 +926,7 @@ fn recover_one(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> Result<(), 
 }
 
 /// Settles the files of a record that this process has locked, and removes the record itself.
-fn settle_record(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> Result<(), Problem> {
+fn settle_record(store: &Path, folder: &Path, recovered: &mut Recovered) -> Result<(), Problem> {
     let input = File::open(folder.join(PLAN))?;
     if input.metadata()?.len() > MAX_PLAN_BYTES {
         return Err(fsio::invalid("Export recovery record is too large").into());
@@ -986,8 +997,17 @@ fn settle_record(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> Result<()
     for group in groups(&files) {
         let looks = Looks::at(&group);
         for file in group {
-            let result =
-                drill::point("export-settle").and_then(|()| file.settle(&looks, committed, kept));
+            let result = drill::point("export-settle")
+                .and_then(|()| file.settle(&looks, committed, &mut recovered.kept));
+            // FAT on macOS can give the first write a new file number before
+            // the plan records the staged bytes. A different file could also
+            // have taken the name. Name what remains, never claim or remove it.
+            if file.staged.is_none()
+                && result.is_ok()
+                && fs::symlink_metadata(&file.temp).is_ok_and(|m| m.is_file() && m.len() > 0)
+            {
+                recovered.unfinished.push(file.temp.clone());
+            }
             settled = settled.and(result.map(drop));
         }
     }

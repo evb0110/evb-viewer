@@ -11,6 +11,7 @@ use super::{
 use crate::{
     application::{self, update},
     field::Field,
+    jobs::files,
     shell::{
         self,
         catalog::{Command, NoticeText},
@@ -29,6 +30,16 @@ use gpui::{
 };
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static ANNOTATION_REMOVED_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Transient Undo notice emitted after removing an annotation from the list.
+#[derive(Clone, Copy)]
+pub(super) struct AnnotationRemovedNotice {
+    pub(super) seq: u64,
+    pub(super) generation: u64,
+}
 
 #[cfg(test)]
 mod a11y_tests;
@@ -43,9 +54,10 @@ mod ocr;
 mod optimize;
 mod output;
 mod protected;
+mod save_log;
 mod settings_page;
 pub(crate) use settings_page::AboutFrom;
-mod status_bar;
+pub(super) mod status_bar;
 mod stop_ocr;
 mod task_manager_page;
 mod view;
@@ -100,6 +112,8 @@ pub(super) enum Choice {
     Bookmark(RowTarget, BookmarkChoice),
     SelectAllPages,
     InvertPageSelection,
+    /// Toggle "Keep tool on" from the Annotations panel's `"…"` menu.
+    ToggleKeepToolActive,
     /// Copy or save the annotations the list shows.
     TakeOut(TakeOut),
 }
@@ -193,6 +207,8 @@ enum Panel {
     Optimize(Box<optimize::OptimizeDialog>),
     /// Searchable "More tools" directory sheet (`CompactTaskMenu.vue`).
     MoreTools(Box<more_tools::MoreToolsDialog>),
+    /// Save diagnostic log for a chosen period.
+    SaveLog(Box<save_log::SaveLogDialog>),
 }
 
 struct Dialog {
@@ -261,8 +277,11 @@ pub(super) struct Controls {
     zoom_button_focus: FocusHandle,
     /// The view's one anchored menu: the application, tab and page menus (C3).
     menu: Option<(Entity<ui::Menu<Choice>>, gpui::Subscription)>,
+    /// Notifies `Viewer` (and therefore `SharedToolbar`) whenever the menu closes via
+    /// Escape, Tab, or an outside click, including in fullscreen.
+    menu_closed: Option<gpui::Subscription>,
     /// The button the open menu belongs to, so a second press on it only closes the menu.
-    menu_trigger: Option<&'static str>,
+    pub(super) menu_trigger: Option<&'static str>,
     /// Focus captured before opening the anchored menu, restored before dispatching OS text actions.
     menu_focus: Option<FocusHandle>,
     /// Set when the document's page set changes while a menu may be open; cleared and closed on
@@ -288,6 +307,8 @@ pub(super) struct Controls {
     task_manager_page: Option<task_manager_page::TaskManagerPage>,
     /// Completion toast state for D49 Make Pages the Same Size.
     equalize_notice: Option<equalize::EqualizeNotice>,
+    /// Transient Undo toast state after deleting an annotation from the list.
+    pub(super) annotation_removed: Option<AnnotationRemovedNotice>,
     /// Start page recent-files search input (C8, W10).
     recent_search: Option<(Entity<ui::SearchField>, Subscription)>,
     recent_scroll: gpui::ScrollHandle,
@@ -296,10 +317,24 @@ pub(super) struct Controls {
     /// Persistent focus handle for the status-bar update control so keyboard
     /// focus is preserved across idle/checking/available/ready swaps.
     update_status_focus: FocusHandle,
+    /// Cached shaped widths for the two toolbar task triggers ("Annotate", "Scan & OCR").
+    /// Owner: `Controls`; limit: 1 entry (24 bytes), keyed by `(language, scale, display_scale)`
+    /// and cleared by `Controls::clear_caches` on Free Memory.
+    pub(super) task_label_widths: std::cell::Cell<Option<TaskLabelWidths>>,
     /// The document whose XFA notice the reader closed: it is told once per open.
     pub(super) xfa_dismissed: Option<PathBuf>,
+    /// The open document showing the form-field notice.
+    pub(super) form_notice: Option<u64>,
     #[cfg(test)]
     pub(super) submitted_print_queue: Option<Option<String>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TaskLabelWidths {
+    pub(super) language: usize,
+    pub(super) scale_bits: u32,
+    pub(super) scale_factor_bits: u32,
+    pub(super) widths: [f32; 2],
 }
 
 impl Controls {
@@ -338,6 +373,7 @@ impl Controls {
             zoom_popover: None,
             zoom_button_focus: cx.focus_handle().tab_stop(true),
             menu: None,
+            menu_closed: None,
             menu_focus: None,
             menu_trigger: None,
             menu_stale: false,
@@ -352,12 +388,15 @@ impl Controls {
             combine_page: None,
             task_manager_page: None,
             equalize_notice: None,
+            annotation_removed: None,
             recent_search: None,
             recent_scroll: gpui::ScrollHandle::new(),
             start_page_shown: false,
             recent_click: None,
             update_status_focus: cx.focus_handle(),
+            task_label_widths: std::cell::Cell::new(None),
             xfa_dismissed: None,
+            form_notice: None,
             #[cfg(test)]
             submitted_print_queue: None,
         }
@@ -369,6 +408,15 @@ impl Controls {
 
     pub(super) fn zoom_popover_field(&self) -> Option<&Entity<Field>> {
         self.zoom_popover.as_ref().map(|popover| &popover.field)
+    }
+
+    pub(super) fn menu_stale(&self) -> bool {
+        self.menu_stale
+    }
+
+    /// Clears rebuildable toolbar layout caches (called on Free Memory).
+    pub(super) fn clear_caches(&mut self) {
+        self.task_label_widths.set(None);
     }
     /// A file picker of this view is open (M18's insert and extract pickers).
     pub(super) fn set_picker(&mut self, open: bool) {
@@ -401,6 +449,7 @@ impl Controls {
             Panel::Unprotected(_) => "unprotected",
             Panel::Optimize(_) => "optimize",
             Panel::MoreTools(_) => "more-tools",
+            Panel::SaveLog(_) => "save-log",
             Panel::ConfirmClose { .. } => "confirm-close",
             Panel::AgentSave(_) => "assistant-save",
             Panel::StopOcr(_) => "stop-ocr",
@@ -505,6 +554,7 @@ impl Choice {
             Self::Bookmark(_, choice) => choice.name(),
             Self::SelectAllPages => "select-all-pages",
             Self::InvertPageSelection => "invert-page-selection",
+            Self::ToggleKeepToolActive => "annotation-keep-active",
             Self::TakeOut(form) => form.name(),
         }
     }
@@ -626,6 +676,7 @@ impl Viewer {
         self.document.is_none()
             && !self.is_cold()
             && self.shared().is_none()
+            && self.silent().is_none()
             && !self.controls.picker
             && self.controls.dialog.is_none()
             && !self.is_tool_page()
@@ -672,10 +723,18 @@ impl Viewer {
         self.vacant() && !matches!(self.status, Status::Opening)
     }
 
+    pub(super) fn record_annotation_removed(&mut self, generation: u64) {
+        self.controls.annotation_removed = Some(AnnotationRemovedNotice {
+            seq: ANNOTATION_REMOVED_SEQ.fetch_add(1, Ordering::Relaxed),
+            generation,
+        });
+    }
+
     pub(crate) fn accept(&mut self, opened: Opened, cx: &mut Context<Self>) {
         self.controls.error = None;
         self.controls.copy_notice = None;
         self.controls.copy_task = None;
+        self.controls.annotation_removed = None;
         self.controls.settings_page = None;
         self.controls.combine_page = None;
         self.controls.task_manager_page = None;
@@ -781,12 +840,13 @@ impl Viewer {
                     return;
                 };
                 let document_id = document.id;
+                let place = document.grant.path.clone();
                 let generation = self.shown_generation();
                 self.controls.copy_task = Some(cx.spawn(async move |this, cx| {
-                    let result = cx
-                        .background_executor()
-                        .spawn(async move { copy_file(source, &request, collapse_paragraphs) })
-                        .await;
+                    let result = files::run(place, cx.background_executor(), move || {
+                        copy_file(source, &request, collapse_paragraphs)
+                    })
+                    .await;
                     let _ = this.update(cx, |viewer, cx| {
                         viewer.controls.copy_task = None;
                         if viewer.document.as_ref().map(|document| document.id) != Some(document_id)
@@ -928,11 +988,20 @@ impl Viewer {
         let mut focus = self.focus_state(window, cx);
         if !self.visual_busy_shown(cx) {
             focus.saving = false;
-            focus.busy =
-                matches!(self.status, Status::Opening) && !self.keeping_start_while_opening(cx);
+            focus.busy = false;
         }
         focus.modal = false;
         focus
+    }
+
+    fn modal_open(&self, cx: &App) -> bool {
+        self.controls.dialog.is_some()
+            || self.converting()
+            || self
+                .controls
+                .settings_page
+                .as_ref()
+                .is_some_and(|page| page.provider_modal_open(cx))
     }
 
     pub(super) fn focus_state(&self, window: &Window, cx: &App) -> Focus {
@@ -951,7 +1020,7 @@ impl Viewer {
             can_step_match: self.can_step_match(cx),
             has_path: !kept && self.saved_path(cx).is_some(),
             annotation: self.editor.selected().is_some(),
-            tool: self.editor.tool.map(super::editor::Tool::action),
+            tool: self.tool_in_hand(cx).map(super::editor::Tool::action),
             dirty: self.unsaved(cx),
             // Undo applies a picture being placed, then takes it back.
             undo: self.editor.image.is_some() || edits.is_some_and(PilotEdit::can_undo),
@@ -973,10 +1042,9 @@ impl Viewer {
             opening: edits.and_then(|edits| edits.metadata().opening.map(|opening| opening.0)),
             here: self.page.saturating_sub(1) as u32,
             labels: edits.is_some_and(|edits| edits.metadata().labels.is_some()),
-            busy: self.editor.busy_non_save()
-                || self.controls.picker
-                || (!kept && matches!(self.status, Status::Opening)),
-            modal: self.controls.dialog.is_some() || self.converting(),
+            busy: self.editor.busy_non_save() || self.controls.picker,
+            loading: !kept && matches!(self.status, Status::Opening),
+            modal: self.modal_open(cx),
             fullscreen: shell::fullscreen(window),
             continuous: self.continuous,
             actual_size: matches!(self.zoom, Zoom::Manual(scale) if (scale - 1.0).abs() < 0.0001),
@@ -1022,7 +1090,7 @@ impl Viewer {
 
     pub(crate) fn menu_focus(&self, window: &Window, cx: &App) -> (Focus, bool, bool) {
         let mut focus = self.visual_focus_state(window, cx);
-        focus.modal = self.controls.dialog.is_some() || self.converting();
+        focus.modal = self.modal_open(cx);
         let (scan_undo, scan_redo) = if self.scan_focused(window) {
             self.scan_history_available(cx)
         } else {
@@ -1065,7 +1133,11 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Decision {
         self.commit_inline_editors(window, cx);
-        if self
+        let leaves_save = scope == Scope::Quit && self.save_hangs(cx);
+        if leaves_save {
+            // An earlier close waits for this Save.
+            self.controls.closing = None;
+        } else if self
             .controls
             .closing
             .as_ref()
@@ -1077,7 +1149,11 @@ impl Viewer {
             !self.can_restart(cx) || cx.global::<Settings>().saving
         } else {
             !update::accepting(cx)
-                || self.editor.busy()
+                || (if leaves_save {
+                    self.editor.busy_non_save()
+                } else {
+                    self.editor.busy()
+                })
                 || self.controls.picker
                 || self.converting()
                 || self.dialog_holds_close(cx)
@@ -1085,7 +1161,11 @@ impl Viewer {
                 || cx.global::<Settings>().saving
                 || self.shared().is_some_and(|shared| {
                     let doc = shared.read(cx);
-                    !survives && (doc.saving || doc.paging || doc.correcting || doc.ocr.applying())
+                    !survives
+                        && (doc.saving && !leaves_save
+                            || doc.paging
+                            || doc.correcting
+                            || doc.ocr.applying())
                 })
         };
         if blocked || !self.finish_image(true, cx) {
@@ -1114,11 +1194,12 @@ impl Viewer {
                 let edits = shared.edits.as_ref()?;
                 // The next start brings back what was read back from the disk, still unsaved.
                 let kept = scope == Scope::UpdateRestart && shared.unsaved_work_proven();
-                (!survives && !kept && edits.dirty() && !shared.leaves_waiting())
+                (!survives && !kept && !leaves_save && edits.dirty() && !shared.leaves_waiting())
                     .then_some((shared.key, edits.generation()))
             }),
             note: self
                 .unsaved_note_draft(cx)
+                .filter(|_| !leaves_save)
                 .map(|note| (self.tab.id.clone(), note)),
             jobs: self
                 .running_jobs(survives, cx)
@@ -1176,6 +1257,12 @@ impl Viewer {
         Decision::Prompted
     }
 
+    /// Whether the document's Save has waited so long for its drive that a Quit leaves it behind.
+    pub(crate) fn save_hangs(&self, cx: &App) -> bool {
+        self.shared()
+            .is_some_and(|shared| shared.read(cx).save_hangs())
+    }
+
     /// The long jobs that closing this view would stop, and the pages each has done of how many
     /// once it counts them. A document's own jobs go on while another view `survives`.
     pub(super) fn running_jobs(&self, survives: bool, cx: &App) -> Vec<(Job, Option<(u32, u32)>)> {
@@ -1215,8 +1302,54 @@ impl Viewer {
                 | Panel::Unprotected(_)
                 | Panel::AgentSave(_)
                 | Panel::StopOcr(_)
-                | Panel::MoreTools(_) => false,
+                | Panel::MoreTools(_)
+                | Panel::SaveLog(_) => false,
             }
+    }
+
+    /// Whether the open dialog, native picker, or conversion banner visibly explains
+    /// why this view cannot close right now.
+    pub(crate) fn holds_close_visibly(&self, cx: &App) -> bool {
+        self.dialog_holds_close(cx) || self.controls.picker || self.converting()
+    }
+
+    /// Whether this view currently blocks closing without opening a new confirmation dialog.
+    pub(crate) fn is_close_blocked(&self, scope: Scope, survives: bool, cx: &App) -> bool {
+        if self
+            .controls
+            .closing
+            .as_ref()
+            .is_some_and(|(pending, _)| *pending == scope)
+        {
+            return false;
+        }
+        if scope == Scope::UpdateRestart {
+            !self.can_restart(cx) || cx.global::<Settings>().saving
+        } else {
+            !update::accepting(cx)
+                || self.editor.busy()
+                || self.controls.picker
+                || self.converting()
+                || self.controls.closing.is_some()
+                || self.dialog_holds_close(cx)
+                || self.review_applying()
+                || cx.global::<Settings>().saving
+                || self.shared().is_some_and(|shared| {
+                    let doc = shared.read(cx);
+                    !survives && (doc.saving || doc.paging || doc.correcting || doc.ocr.applying())
+                })
+        }
+    }
+
+    /// The keyboard focus handle of any open modal dialog, so restoring focus to an
+    /// active tab keeps keyboard input inside `ConfirmClose` or another active dialog.
+    pub(in crate::viewport) fn dialog_focus(&self, cx: &App) -> Option<gpui::FocusHandle> {
+        let dialog = self.controls.dialog.as_ref()?;
+        match &dialog.panel {
+            Panel::Password(_) => self.password_focus(cx),
+            Panel::Ocr(ocr) => Some(ocr.focus(cx).unwrap_or_else(|| dialog.focus.clone())),
+            _ => Some(dialog.focus.clone()),
+        }
     }
 
     pub(super) fn confirm_print(
@@ -1412,7 +1545,6 @@ impl Viewer {
         self.controls.menu_open(cx) && self.controls.menu_trigger == Some(trigger)
     }
 
-    #[cfg(test)]
     pub(crate) fn menu_open(&self, cx: &App) -> bool {
         self.controls.menu_open(cx)
     }
@@ -1602,7 +1734,9 @@ impl Viewer {
                 viewer.chosen(choice.clone(), window, cx)
             },
         );
+        let closed = cx.subscribe(&menu, |_, _, _: &ui::menu::MenuClosed, cx| cx.notify());
         self.controls.menu = Some((menu.clone(), chosen));
+        self.controls.menu_closed = Some(closed);
         menu
     }
 
@@ -1654,6 +1788,13 @@ impl Viewer {
                 }
                 self.rested = false;
                 cx.notify();
+            }
+            Choice::ToggleKeepToolActive => {
+                if let Some(previous) = previous {
+                    window.focus(&previous, cx);
+                }
+                let next = !cx.global::<Settings>().active.annotation_keep_active;
+                self.set_keep_tool_active(next, cx);
             }
             Choice::TakeOut(form) => {
                 if let Some(previous) = previous {
@@ -1777,6 +1918,7 @@ impl Viewer {
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dialog) = self.controls.dialog.take() {
+            crate::workspace::attention::cancel_for(window.window_handle().window_id(), cx);
             window.focus(&dialog.previous, cx);
             match dialog.panel {
                 Panel::ConfirmClose { scope, .. } => {
@@ -2219,6 +2361,7 @@ impl Viewer {
             Panel::AgentSave(_) => ("assistant-save", vec!["cancel".into(), "save".into()]),
             Panel::Optimize(_) => ("optimize", self.optimize_rows()),
             Panel::MoreTools(sheet) => ("more-tools", sheet.row_ids()),
+            Panel::SaveLog(_) => ("save-log", Vec::new()),
             Panel::ConfirmClose { .. } => ("confirm-close", Vec::new()),
             Panel::StopOcr(_) => ("stop-ocr", Vec::new()),
             _ => ("other", Vec::new()),
@@ -2235,6 +2378,12 @@ impl Viewer {
         pages: Targets,
         cx: &App,
     ) -> ui::MenuItem<Choice> {
+        // With no page selected a crop is for the page it is drawn on, not for the current page.
+        let pages = if action == Action::Reader(Command::Crop) {
+            self.selected_page_targets()
+        } else {
+            pages
+        };
         let item = ui::MenuItem::new(
             Choice::Command {
                 action,
@@ -2325,15 +2474,9 @@ impl Viewer {
         self.controls.page_editor = None;
         let target = if last { count } else { 1 };
         if target != self.page {
-            self.input(
-                "command",
-                json!({"id": if last { "last-page" } else { "first-page" }, "source": "Toolbar"}),
-            );
             self.reveal_at(target, 0.0, cx);
-            cx.notify();
-        } else {
-            cx.notify();
         }
+        cx.notify();
     }
 
     pub(crate) fn run_action(
@@ -2510,7 +2653,10 @@ impl Viewer {
             return;
         }
         self.commit_inline_editors_except(
-            matches!(action, Reader(PageNavigation) | PreviousPage | NextPage),
+            matches!(
+                action,
+                Reader(PageNavigation) | FirstPage | LastPage | PreviousPage | NextPage
+            ),
             window,
             cx,
         );
@@ -2543,6 +2689,19 @@ impl Viewer {
         }
         let state = action.state(focus);
         if !state.enabled || state.target != target {
+            return;
+        }
+        if action == DeleteAnnotation
+            && self.editor.composing()
+            && let Some((_, edits)) = self.edit_snapshot()
+            && self
+                .editor
+                .selected
+                .iter()
+                .any(|id| edits.has_locked_reply_id(id))
+        {
+            self.editor.feedback_key("errors.annotation.lockedReply");
+            cx.notify();
             return;
         }
         if (self.editor.composing() && action.finishes_note())
@@ -2600,6 +2759,10 @@ impl Viewer {
                 self.close_zoom_popover(FocusReturn::None, window, cx);
                 shell::toggle_fullscreen(window);
             }
+            FirstPage | LastPage => {
+                self.jump_edge(action == LastPage, cx);
+                self.sync_page_editor_text(Some(window), cx);
+            }
             PreviousPage | NextPage => {
                 self.turn(action == NextPage);
                 self.sync_page_editor_text(Some(window), cx);
@@ -2637,17 +2800,14 @@ impl Viewer {
                     crate::shell::settings::PreferenceEdit::PenTabletMode(next),
                     cx,
                 );
+                self.record(json!({
+                    "event": "pen-tablet-mode",
+                    "enabled": next,
+                }));
+                cx.notify();
             }
             Reader(DragMode | TextSelect) => {
-                self.hand = action == Reader(DragMode);
-                self.drag = None;
-                self.area_armed = false;
-                self.editor.disarm();
-                if self.hand
-                    && let Some(doc) = &mut self.document
-                {
-                    doc.text.clear();
-                }
+                self.choose_pointer(action == Reader(DragMode), cx);
             }
             SelectAll => {
                 // In the query field, Select All is the field's own.
@@ -2674,7 +2834,7 @@ impl Viewer {
             }
             Find if source == Origin::Agent => self.focus_search(window, cx),
             Find => self.find(window, cx),
-            ZoomToArea => self.area_armed = !self.area_armed,
+            ZoomToArea => self.toggle_area(cx),
             Reader(Zoom) | ZoomOut => {
                 let delta = if action == ZoomOut { -1 } else { 1 };
                 self.command_zoom(
@@ -2724,7 +2884,7 @@ impl Viewer {
                 use protected::Saving;
                 let saving = if action == Reader(SaveAs) {
                     self.disarm_save_retry(cx);
-                    Saving::SaveAs
+                    Saving::another_copy(retry)
                 } else if let Some(failure) = retry {
                     Saving::Retry(failure)
                 } else if action == RepairAndSave {
@@ -2810,7 +2970,8 @@ impl Viewer {
             }
             Reader(OptimizePdfForInteraction) => self.optimize_open(window, cx),
             Reader(Crop) => {
-                let targets = pages.unwrap_or_else(|| self.page_targets());
+                self.end_tool();
+                let targets = pages.unwrap_or_else(|| self.selected_page_targets());
                 let dialog = crop::CropDialog::new(targets, self.page, self.pages());
                 self.show_panel(Panel::Crop(dialog), window, cx);
             }
@@ -2819,7 +2980,7 @@ impl Viewer {
                 self.equalize_open(targets, window, cx);
             }
             RotatePagesClockwise | RotatePagesCounterclockwise => {
-                let targets = pages.unwrap_or_else(|| self.selected_page_targets());
+                let targets = pages.unwrap_or_else(|| self.menu_page_targets(source));
                 if !targets.pages.is_empty() {
                     self.rotate_pages(action == RotatePagesClockwise, targets, None, cx);
                 }
@@ -2831,7 +2992,7 @@ impl Viewer {
                 }
             }
             ExtractPages => {
-                let targets = pages.unwrap_or_else(|| self.selected_page_targets());
+                let targets = pages.unwrap_or_else(|| self.menu_page_targets(source));
                 if !targets.pages.is_empty() {
                     self.request_extract_pages(targets, None, window, cx);
                 }
@@ -2907,6 +3068,19 @@ impl Viewer {
                     );
                 }
             }
+            SearchCommands => {
+                // Choosing this item from an open menu runs inside `RichMenuPanel::choose_and_close`,
+                // which borrows `Entity<Menu>` and immediately closes that menu on return. Defer
+                // opening command search until the triggering menu finishes closing.
+                if matches!(source, Origin::Menu) {
+                    let viewer = cx.entity();
+                    window.defer(cx, move |window, cx| {
+                        viewer.update(cx, |viewer, cx| viewer.open_more_tools(window, cx));
+                    });
+                } else {
+                    self.open_more_tools(window, cx);
+                }
+            }
             Close => cx.emit(super::TabEvent::CloseRequested),
         }
         cx.notify();
@@ -2919,12 +3093,13 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let failed = (self.shared()).and_then(|shared| shared.read(cx).failed_save);
         let Some(dialog) = &mut self.controls.dialog else {
             return;
         };
         dialog.selected = index;
         match &dialog.panel {
-            Panel::Updates { .. } | Panel::PrintConfirm { .. } => {}
+            Panel::Updates { .. } | Panel::PrintConfirm { .. } | Panel::SaveLog(_) => {}
             Panel::ClearRecent => {
                 self.dismiss(window, cx);
                 if index == 1 {
@@ -2965,7 +3140,7 @@ impl Viewer {
                         CloseSave::Copy {
                             original: Some(path),
                         } if index == 2 => protected::Saving::Original(path.clone()),
-                        CloseSave::Copy { .. } => protected::Saving::SaveAs,
+                        CloseSave::Copy { .. } => protected::Saving::another_copy(failed),
                     };
                     let (scope, mut changes) = (*scope, changes.clone());
                     // Saving the PDF never confirms discarding its separate review draft.
@@ -2973,6 +3148,7 @@ impl Viewer {
                     if let Some(dialog) = self.controls.dialog.take() {
                         window.focus(&dialog.previous, cx);
                     }
+                    crate::workspace::attention::cancel_for(window.window_handle().window_id(), cx);
                     self.save_and_close(scope, changes, saving, window, cx);
                 } else if index == close && current {
                     let event = super::TabEvent::Discarded {
@@ -3062,6 +3238,7 @@ impl Viewer {
                 Panel::Unprotected(notice) => notice.len(),
                 Panel::Optimize(_) => return self.optimize_key(event, window, cx),
                 Panel::MoreTools(_) => return self.more_tools_key(event, window, cx),
+                Panel::SaveLog(_) => return self.save_log_key(event, window, cx),
                 Panel::Ocr(_) => unreachable!("handled above"),
             };
             let selected = dialog.selected;
@@ -3314,10 +3491,6 @@ fn menu_rows(
                 disabled,
                 ..
             } => {
-                // Quick Note stays in the native menu and the toolbar tools list.
-                if action.as_any().is::<shell::commands::QuickNote>() {
-                    continue;
-                }
                 let (choice, shortcut, icon) = if let Some(os_action) = os_action {
                     let shortcut = os_action_hint(os_action);
                     let icon = shell::menu_icons::os_action(os_action);
@@ -3346,10 +3519,14 @@ fn menu_rows(
                             {
                                 "F1"
                             } else if action.as_any().is::<crate::field::NextMatch>() {
-                                "F3"
+                                if cfg!(target_os = "macos") {
+                                    "⌘G"
+                                } else {
+                                    "F3"
+                                }
                             } else if action.as_any().is::<crate::field::PreviousMatch>() {
                                 if cfg!(target_os = "macos") {
-                                    "⇧F3"
+                                    "⇧⌘G"
                                 } else {
                                     "Shift+F3"
                                 }
@@ -3542,7 +3719,9 @@ fn a_quotation_is_copied_with_the_printed_page_it_comes_from(cx: &mut gpui::Test
 
 #[cfg(test)]
 #[gpui::test]
-fn window_annotate_menu_shows_panel_and_image_commands(cx: &mut gpui::TestAppContext) {
+fn window_annotate_menu_shows_the_panel_every_tool_and_image_commands(
+    cx: &mut gpui::TestAppContext,
+) {
     use crate::viewport::tab::tests::editable_tab;
     use ui::MenuEntry::{Item, Separator, Submenu};
 
@@ -3550,24 +3729,47 @@ fn window_annotate_menu_shows_panel_and_image_commands(cx: &mut gpui::TestAppCon
     cx.update(|window, cx| {
         let strings = &cx.global::<Settings>().active.strings;
         let entries = view.read(cx).app_menu_entries(window, cx);
-        let annotate = entries.iter().find_map(|entry| match entry {
-            Submenu { label, entries, .. } if label.as_ref() == strings.text("mobile.annotate") => {
-                Some(entries.as_slice())
-            }
-            _ => None,
-        });
-        let Some([Item(panel), Separator, Item(insert), Item(paste)]) = annotate else {
-            panic!("expected Annotations, separator, Insert Image and Paste Image");
-        };
-        assert_eq!(panel.label.as_ref(), strings.text("toolbar.annotations"));
-        assert_eq!(
-            insert.label.as_ref(),
-            strings.text("menu.insertImageFromFile")
-        );
-        assert_eq!(
-            paste.label.as_ref(),
-            strings.text("menu.pasteImageFromClipboard")
-        );
+        let annotate = entries
+            .iter()
+            .find_map(|entry| match entry {
+                Submenu { label, entries, .. }
+                    if label.as_ref() == strings.text("mobile.annotate") =>
+                {
+                    Some(entries)
+                }
+                _ => None,
+            })
+            .expect("Annotate menu");
+        let rows: Vec<&str> = annotate
+            .iter()
+            .map(|entry| match entry {
+                Item(item) => item.label.as_ref(),
+                Separator => "",
+                _ => panic!("the Annotate menu has only commands and separators"),
+            })
+            .collect();
+        let expected = [
+            "toolbar.annotations",
+            "",
+            "annotations.draw",
+            "annotations.text",
+            "annotations.createNotes",
+            "",
+            "annotations.highlight",
+            "annotations.underline",
+            "annotations.strikethrough",
+            "annotations.squiggly",
+            "",
+            "annotations.rectangle",
+            "annotations.circle",
+            "annotations.line",
+            "annotations.arrow",
+            "",
+            "menu.insertImageFromFile",
+            "menu.pasteImageFromClipboard",
+        ]
+        .map(|key| strings.text(key));
+        assert_eq!(rows, expected);
     });
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -3686,7 +3888,14 @@ fn annotation_parity_tooltip_description_and_one_active_button_after_a_click(
                 .expect("named toolbar button")
         };
         let note = control("annotations.createNotes");
-        assert_eq!(note["description"], text(cx, "annotations.placeHint"));
+        assert_eq!(
+            note["description"],
+            format!(
+                "{}\n{}",
+                text(cx, "annotations.placeHint"),
+                text(cx, "annotations.pressAgainToStop")
+            )
+        );
         assert_eq!(note["toggled"], "True");
         assert!(note["selected"].is_null());
         for button in ["zoom.handTool", "zoom.textSelect"] {

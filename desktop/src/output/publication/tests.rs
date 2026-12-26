@@ -337,6 +337,34 @@ fn an_export_never_takes_the_place_of_a_whiteboard() {
 }
 
 #[test]
+fn an_interrupted_export_names_a_renumbered_partial_file_without_removing_it() {
+    let b = Batch::new();
+    let folder = b.store.join("export-recovery/evb-job-abandoned");
+    fs::create_dir_all(&folder).unwrap();
+    File::create_new(folder.join(scratch::OWNER_FILE)).unwrap();
+    let mut entry = Entry::reserve(b.select("new.png")).unwrap();
+    fs::write(&entry.temp, b"partial or unrelated").unwrap();
+    // The plan was written for an empty file. FAT may renumber it on first write.
+    entry.inode = witness::path_stat(&entry.temp)
+        .unwrap()
+        .unwrap()
+        .ino
+        .wrapping_add(1);
+    record(&folder, std::slice::from_ref(&entry)).unwrap();
+    let recovered = recover([b.store.as_path()]);
+    let notices = recovered.notices(&crate::shell::catalog::Strings::default());
+    assert_eq!(fs::read(&entry.temp).unwrap(), b"partial or unrelated");
+    assert!(!entry.target.exists());
+    let hidden = entry.temp.file_name().unwrap().to_string_lossy();
+    assert!(
+        notices
+            .iter()
+            .any(|notice| notice.contains(hidden.as_ref())),
+        "{notices:?}"
+    );
+}
+
+#[test]
 fn a_recovery_record_cannot_adopt_an_unrelated_staging_file_as_the_original() {
     let b = Batch::new();
     let (journal, files) = b.prepare();
@@ -2024,4 +2052,27 @@ fn a_share_without_a_full_sync_takes_an_export_and_a_disk_error_stops_it() {
     let written = batch.publish(&|| Ok(())).unwrap();
     assert_eq!(fs::read(&written[0]).unwrap(), b"first");
     assert_eq!(fs::read(&written[1]).unwrap(), b"second");
+}
+
+/// Without the locks of the names it takes the common one. Without that nobody can tell who else writes.
+#[test]
+fn an_export_needs_the_common_lock_and_not_those_of_the_names() {
+    use crate::store::name_locks::{self, COMMON, FOLDER};
+    let b = Batch::new();
+    let state = b.dir.path().join("state");
+    fs::create_dir(&state).unwrap();
+    name_locks::begin(&state);
+    fs::create_dir(state.join(COMMON)).unwrap();
+    let Err(Failure::Failed(refused)) = b.publish(&|| Ok(())) else {
+        panic!("an export went on without a lock");
+    };
+    assert_eq!(name_locks::unknown(&refused), Some(&*state));
+    assert!(!b.path("out-001.png").exists() && !b.path("out-002.png").exists());
+    fs::remove_dir(state.join(COMMON)).unwrap();
+
+    fs::write(state.join(FOLDER), b"in the way").unwrap();
+    let outputs = b.publish(&|| Ok(())).unwrap();
+    assert_eq!(fs::read(&outputs[0]).unwrap(), b"first");
+    assert_eq!(fs::read(&outputs[1]).unwrap(), b"second");
+    assert_eq!(fs::read(state.join(FOLDER)).unwrap(), b"in the way");
 }

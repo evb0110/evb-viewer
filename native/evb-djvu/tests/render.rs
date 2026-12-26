@@ -396,3 +396,82 @@ fn downscaled_compound_mrc_preserves_ink_rotation_and_crop_alignment() {
         }
     }
 }
+
+fn minimal_djvu(width: u16, height: u16, extra_chunk: Option<(&[u8; 4], &[u8])>) -> Vec<u8> {
+    let mut info = Vec::with_capacity(10);
+    info.extend_from_slice(&width.to_be_bytes());
+    info.extend_from_slice(&height.to_be_bytes());
+    info.extend_from_slice(&[26, 0]);
+    info.extend_from_slice(&300u16.to_le_bytes());
+    info.extend_from_slice(&[22, 1]);
+
+    let mut form = b"DJVUINFO".to_vec();
+    form.extend_from_slice(&(info.len() as u32).to_be_bytes());
+    form.extend_from_slice(&info);
+    if let Some((id, payload)) = extra_chunk {
+        form.extend_from_slice(id);
+        form.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        form.extend_from_slice(payload);
+        if payload.len() % 2 != 0 {
+            form.push(0);
+        }
+    }
+
+    let mut file = b"AT&TFORM".to_vec();
+    file.extend_from_slice(&(form.len() as u32).to_be_bytes());
+    file.extend_from_slice(&form);
+    file
+}
+
+#[test]
+fn oversized_page_without_fast_path_returns_error_instead_of_panicking() {
+    let input = minimal_djvu(10_000, 8_001, None);
+    let mut doc = Document::open(&input).unwrap();
+    let page = doc.page(1, |_| unreachable!()).unwrap();
+    let err = render(page, &RenderOptions::default()).err().unwrap();
+    assert!(
+        matches!(err, Error::Invalid(msg) if msg.contains("dimensions exceed limit")),
+        "unexpected error: {err:?}"
+    );
+}
+
+#[test]
+fn djvu_jpeg_layers_reject_zero_height_dnl_and_oversized_headers() {
+    // Minimal 3-component baseline JPEG with SOF0 height = 0 (DNL) and width = 16384.
+    let dnl_jpeg: &[u8] = &[
+        0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x00, 0x40, 0x00, 0x03, 0x01, 0x11, 0x00,
+        0x02, 0x11, 0x00, 0x03, 0x11, 0x00, 0xFF, 0xDA, 0x00, 0x0C, 0x03, 0x01, 0x00, 0x02, 0x00,
+        0x03, 0x00, 0x00, 0x3F, 0x00, 0x00, 0xFF, 0xD9,
+    ];
+    // Minimal 3-component baseline JPEG with 10000x10000 (> Pixmap::MAX_PIXELS).
+    let oversized_jpeg: &[u8] = &[
+        0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x27, 0x10, 0x27, 0x10, 0x03, 0x01, 0x11, 0x00,
+        0x02, 0x11, 0x00, 0x03, 0x11, 0x00, 0xFF, 0xDA, 0x00, 0x0C, 0x03, 0x01, 0x00, 0x02, 0x00,
+        0x03, 0x00, 0x00, 0x3F, 0x00, 0x00, 0xFF, 0xD9,
+    ];
+
+    for (chunk_id, mode, jpeg) in [
+        (b"FGjp", Mode::Foreground, dnl_jpeg),
+        (b"BGjp", Mode::Color, dnl_jpeg),
+        (b"BGjp", Mode::Color, oversized_jpeg),
+    ] {
+        let input = minimal_djvu(16, 16, Some((chunk_id, jpeg)));
+        let mut doc = Document::open(&input).unwrap();
+        let page = doc.page(1, |_| unreachable!()).unwrap();
+        let err = render(
+            page,
+            &RenderOptions {
+                mode,
+                ..Default::default()
+            },
+        )
+        .err()
+        .unwrap();
+        assert!(
+            matches!(err, Error::Invalid(msg) if msg.contains("dimensions exceed limit")),
+            "expected limit error for {:?}/{:?}, got: {err:?}",
+            std::str::from_utf8(chunk_id),
+            mode,
+        );
+    }
+}

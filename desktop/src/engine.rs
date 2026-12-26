@@ -57,6 +57,7 @@ pub enum UserReason {
     AnnotationGone,
     ReadOnlyLabel,
     LockedNote,
+    LockedReply,
     IncompleteThread,
     FreeTextEmpty,
     TextBoxMoved,
@@ -90,11 +91,14 @@ pub enum UserReason {
     SaveApplyingOcr,
     BookmarkDepth(usize),
     RecoveryNoteTooLong,
+    OutputNameTaken,
     PublicationUncertain,
     /// The disk with the app's own data has no room. Another place for the file does not help.
     AppDiskFull(PathBuf),
     /// The disk with the temporary files has no room for a Save. The app may still protect the edits.
     TemporaryDiskFull(PathBuf),
+    /// Another Save may still change this file, and the lock in this folder that would tell cannot be used.
+    SaveUnknown(PathBuf),
     /// Nobody can say whether the working copy took the change.
     ChangeUncertain,
     CapturePixels(usize),
@@ -233,6 +237,12 @@ pub fn file_revision(path: &Path) -> Result<String, Error> {
 /// `file_revision` of the file an open handle reads, wherever its name now is.
 pub fn handle_revision(file: &fs::File) -> Result<String, Error> {
     revision_of(&file.metadata()?)
+}
+
+/// `file_revision` of the file version that a store witness names.
+pub fn witness_revision(witness: &str) -> Option<String> {
+    let (size, modified) = crate::store::witness::size_and_mtime(witness)?;
+    Some(format!("{size}-{modified}"))
 }
 
 fn revision_of(metadata: &fs::Metadata) -> Result<String, Error> {
@@ -463,11 +473,31 @@ pub enum RunEvent<R = Value> {
     Finished(Result<JobResult<R>, Error>),
 }
 
+/// Ceiling on the CPU threads one `evb-engine` process runs at once, matching
+/// `evb_native_support::MAX_WORKER_THREADS` and `evb_native_support::batch`.
+#[cfg(any(windows, test))]
+const ENGINE_MAX_WORKERS: u64 = 16;
+#[cfg(any(windows, test))]
+const ENGINE_MEMORY_RESERVE_MB: u64 = 256;
+#[cfg(any(windows, test))]
+const ENGINE_MEMORY_PER_WORKER_MB: u64 = 384;
+
 /// Per-job resource budget passed on `evb-engine run` requests (PR-P08).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JobBudget {
     pub cores: usize,
     pub memory_mb: u64,
+}
+
+impl JobBudget {
+    /// Worker threads `evb-engine` derives from this budget. Single desktop
+    /// owner of the engine's worker count formula.
+    #[cfg(any(windows, test))]
+    pub(crate) fn workers(self) -> usize {
+        (self.memory_mb.saturating_sub(ENGINE_MEMORY_RESERVE_MB) / ENGINE_MEMORY_PER_WORKER_MB)
+            .min(self.cores as u64)
+            .clamp(1, ENGINE_MAX_WORKERS) as usize
+    }
 }
 
 /// Computes a per-job `cores` and `memoryMb` budget from live host availability
@@ -797,12 +827,15 @@ fn validate_page_sizes(mut sizes: PageSizes) -> Result<PageSizes, Error> {
     Ok(sizes)
 }
 
+#[cfg(test)]
+pub(crate) const NO_TEST_ENGINE: &str = "no-evb-engine-in-this-test";
+
 pub fn engine_path() -> io::Result<PathBuf> {
     // An earlier job can leave an engine in a reused build folder. Only the ignored
     // tests require one, so any other test finds none, whatever lies there.
     #[cfg(test)]
     if !env::args().any(|arg| arg == "--ignored" || arg == "--include-ignored") {
-        return Ok(env::current_exe()?.with_file_name("no-evb-engine-in-this-test"));
+        return Ok(env::current_exe()?.with_file_name(NO_TEST_ENGINE));
     }
     Ok(env::current_exe()?.with_file_name(format!("evb-engine{}", env::consts::EXE_SUFFIX)))
 }
@@ -1975,6 +2008,25 @@ mod tests {
         .unwrap();
         assert_eq!(payload["cores"], 4);
         assert_eq!(payload["memoryMb"], 4096);
+    }
+
+    #[test]
+    fn job_budget_workers_matches_engine_formula() {
+        for (cores, memory_mb, expected) in [
+            (1, 4096, 1),
+            (4, 4096, 4),
+            (8, 1024, 2),
+            (8, 512, 1),
+            (64, 16384, 16),
+            (0, 4096, 1),
+            (8, 128, 1),
+        ] {
+            assert_eq!(
+                JobBudget { cores, memory_mb }.workers(),
+                expected,
+                "cores={cores} memory_mb={memory_mb}"
+            );
+        }
     }
 }
 

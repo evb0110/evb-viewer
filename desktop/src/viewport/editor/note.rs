@@ -9,7 +9,7 @@ use crate::{
     viewport::comments::{display_timestamp_ms, time_label},
 };
 use gpui::{
-    AnyElement, Bounds, Context, CursorStyle, Focusable as _, FontWeight, MouseButton,
+    AnyElement, Bounds, BoxShadow, Context, CursorStyle, Focusable as _, FontWeight, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Role, SharedString,
     Size, Window, canvas, container_query, div, point, prelude::*, px, size, svg,
 };
@@ -197,53 +197,63 @@ impl Editor {
         let draft = self.draft.as_ref()?;
         (draft.note.annotation().kind == Kind::Note).then_some(&draft.note)
     }
+
+    /// The open comment attached to a text markup (`Kind::TextMarkup`).
+    pub(in crate::viewport) fn markup_comment_draft(&self) -> Option<&NoteDraft> {
+        let draft = self.draft.as_ref()?;
+        draft.note.markup_comment().then_some(&draft.note)
+    }
 }
 
 impl Viewer {
-    /// Recolours the open sticky note draft live (header, pin, and saved entity if existing).
-    pub(super) fn recolor_sticky_draft(&mut self, color: &str, cx: &mut Context<Self>) {
-        if self.editor.busy() || self.note_waits_for_pages(cx) {
-            return;
+    /// Recolours a sticky note or the markup that owns an open comment.
+    /// Returns whether the colour change was accepted. Each colour change on a saved note is
+    /// its own Undo step and does not coalesce with text edits or earlier colour changes.
+    pub(super) fn recolor_sticky_draft(&mut self, color: &str, cx: &mut Context<Self>) -> bool {
+        if self.editor_busy(cx) || self.note_waits_for_pages(cx) {
+            return false;
         }
-        let Some((id, read_only)) = self.editor.sticky_draft().map(|note| {
-            (
-                note.id().to_owned(),
-                note.annotation().fields.get("readOnly") == Some(&serde_json::Value::Bool(true)),
-            )
-        }) else {
-            return;
+        let Some(draft) = &self.editor.draft else {
+            return false;
         };
+        let id = draft.note.id().to_owned();
+        let read_only = crate::pilot_edit::locked(draft.note.annotation());
         if read_only {
-            return;
+            return false;
         }
         let existing = self
             .edit_snapshot()
             .filter(|(_, edits)| edits.get(&id).is_some());
         if let Some((_, mut edits)) = existing {
-            let session_key = self
-                .editor
-                .draft
-                .as_ref()
-                .and_then(|draft| draft.session_undo_key);
-            let mut patch = serde_json::Map::new();
-            patch.insert("color".into(), serde_json::json!(color));
-            match edits.update_session(&id, patch, session_key) {
-                Ok(next_key) => {
+            match edits.recolor(&id, color) {
+                Ok(true) => {
                     if let Some(draft) = &mut self.editor.draft {
                         draft.note.set_color(color);
-                        draft.session_undo_key = next_key;
+                        draft.session_undo_key = None;
                     }
                     self.commit_edits(edits, cx);
+                    self.sync_note(cx);
+                    cx.notify();
+                    true
                 }
-                Err(error) => self
-                    .editor
-                    .feedback_error("errors.annotation.updateNote", &error),
+                Ok(false) => false,
+                Err(error) => {
+                    self.editor
+                        .feedback_error("errors.annotation.updateNote", &error);
+                    cx.notify();
+                    false
+                }
             }
-        } else if let Some(draft) = &mut self.editor.draft {
+        } else if let Some(draft) = &mut self.editor.draft
+            && !draft.in_history
+        {
             draft.note.set_color(color);
+            self.sync_note(cx);
+            cx.notify();
+            true
+        } else {
+            false
         }
-        self.sync_note(cx);
-        cx.notify();
     }
 
     /// Layout after the page canvas prepaints, with this very frame's placement.
@@ -419,7 +429,13 @@ impl Viewer {
             .strings
             .text("annotations.emptyNote");
         let label = SharedString::from(format_note_tooltip_text(contents, empty_label));
-        ui::note_tooltip_overlay(label, marker_bounds, window.viewport_size().width, cx)
+        ui::note_tooltip_overlay(
+            "note-marker-tooltip",
+            label,
+            marker_bounds,
+            window.viewport_size().width,
+            cx,
+        )
     }
 
     pub(in crate::viewport) fn delete_open_note(
@@ -435,6 +451,14 @@ impl Viewer {
         };
         if draft.note.markup_comment() {
             self.finish_note(super::FinishNote::DeleteComment, window, cx);
+            return;
+        }
+        if self
+            .edit_snapshot()
+            .is_some_and(|(_, edits)| edits.has_locked_reply(draft.note.annotation()))
+        {
+            self.editor.feedback_key("errors.annotation.lockedReply");
+            cx.notify();
             return;
         }
         let id = draft.note.id().to_owned();
@@ -563,7 +587,7 @@ impl Viewer {
                             .icon_color(note_theme.delete_fg)
                             .bg(note_theme.delete_bg)
                             .border_color(note_theme.delete_border)
-                            .states(theme.row)
+                            .states(note_theme.button_states)
                             .hover_fg(note_theme.delete_fg)
                             .on_click(move |_, window, cx| {
                                 delete_view.update(cx, |viewer, cx| {
@@ -582,7 +606,7 @@ impl Viewer {
                         .icon_color(note_theme.button_fg)
                         .bg(note_theme.button_bg)
                         .border_color(note_theme.button_border)
-                        .states(theme.row)
+                        .states(note_theme.button_states)
                         .hover_fg(note_theme.button_fg)
                         .on_click(move |_, window, cx| {
                             minimize_view.update(cx, |viewer, cx| {
@@ -726,7 +750,12 @@ impl Viewer {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .shadow_lg()
+            .map(|el| match note_theme.card_outer_border {
+                Some(outer) => el.shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), outer).spread_radius(px(1.)),
+                ]),
+                None => el.shadow_lg(),
+            })
             .bg(note_theme.bg)
             .border_1()
             .border_color(note_theme.border)
@@ -772,7 +801,7 @@ impl Viewer {
                         canvas(
                             |_, _, _| {},
                             move |_, _, window, _| {
-                                paint_dashed_connector(window, edge, target, note_theme.border);
+                                paint_dashed_connector(window, edge, target, note_theme.pin_border);
                             },
                         )
                         .absolute()
@@ -849,6 +878,14 @@ impl Viewer {
                 .child(resize_grip)
                 .into_any_element(),
         )
+    }
+
+    /// Lets go of a held note window. It stays where it is shown.
+    pub(in crate::viewport) fn release_note_window(&mut self) {
+        if let Some(draft) = &mut self.editor.draft {
+            draft.window.grab = None;
+            draft.window.resize = None;
+        }
     }
 
     fn drag_note_window(
@@ -1473,7 +1510,7 @@ mod tests {
                 window.draw(cx).clear(cx);
             });
             assert_eq!(
-                cx.read(|cx| view.read(cx).page_cursor_at(pin)),
+                cx.read(|cx| view.read(cx).page_cursor_at(pin, cx)),
                 CursorStyle::PointingHand,
                 "hand={hand} cursor over note marker must be PointingHand"
             );
@@ -1779,7 +1816,7 @@ mod tests {
                 window.draw(cx).clear(cx);
             });
             assert_eq!(
-                cx.read(|cx| view.read(cx).page_cursor_at(pt)),
+                cx.read(|cx| view.read(cx).page_cursor_at(pt, cx)),
                 CursorStyle::OpenHand,
                 "Hand mode cursor over {name} must stay OpenHand"
             );
@@ -2165,6 +2202,22 @@ mod tests {
             shrunk.size
         );
 
+        // 4. A grip held while the window loses activation is let go: the box stays as shown.
+        let grip4 = cx.debug_bounds("note-resize-grip").unwrap().center();
+        let held_to = grip4 + point(px(60.), px(40.));
+        cx.simulate_mouse_down(grip4, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(held_to, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let held = cx.debug_bounds("note-window").unwrap();
+        assert!(held.size.width > shrunk.size.width);
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_mouse_move(held_to + point(px(90.), px(90.)), None, Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.debug_bounds("note-window").unwrap(), held);
+
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -2430,6 +2483,359 @@ mod tests {
                 && (f32::from(reopened.origin.y - dragged.origin.y)).abs() <= 2.0,
             "reopened note must keep its dragged position: dragged={dragged:?} reopened={reopened:?}"
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn recoloring_open_sticky_note_gives_one_undo_step_per_colour_apart_from_text(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::{
+            catalog::Command,
+            commands::{Action, Origin},
+        };
+
+        let (dir, view, cx) = editable_tab("note-recolor-undo", cx);
+        let note_id = cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits.set_fake_publish_for_test();
+                let id = edits
+                    .create(
+                        Kind::Note,
+                        0,
+                        serde_json::json!({
+                            "position": { "left": 0.2, "top": 0.2, "width": 0.04, "height": 0.04 },
+                            "contents": "Initial",
+                            "color": "#f59e0b",
+                        }),
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                let entity = viewer.edit_snapshot().unwrap().1.get(&id).unwrap().clone();
+                viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+                id
+            })
+        });
+        cx.run_until_parked();
+
+        let state = |cx: &mut VisualTestContext| {
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                let entity = viewer
+                    .edit_snapshot()
+                    .unwrap()
+                    .1
+                    .get(&note_id)
+                    .unwrap()
+                    .clone();
+                let color = entity.fields["color"].as_str().unwrap().to_owned();
+                let contents = entity.fields["contents"].as_str().unwrap().to_owned();
+                let draft_color = viewer
+                    .editor
+                    .sticky_draft()
+                    .and_then(|d| d.annotation().fields["color"].as_str().map(str::to_owned));
+                (color, contents, draft_color)
+            })
+        };
+
+        // 1. Two consecutive colour changes on an open note produce two separate Undo steps.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.pick_color("#22c55e", cx));
+                assert!(viewer.pick_color("#3b82f6", cx));
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            state(cx),
+            ("#3b82f6".into(), "Initial".into(), Some("#3b82f6".into()))
+        );
+
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.history(false, cx)));
+        cx.run_until_parked();
+        assert_eq!(
+            state(cx),
+            ("#22c55e".into(), "Initial".into(), Some("#22c55e".into())),
+            "first Undo must step back only the second colour change"
+        );
+
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.history(false, cx)));
+        cx.run_until_parked();
+        assert_eq!(
+            state(cx),
+            ("#f59e0b".into(), "Initial".into(), Some("#f59e0b".into())),
+            "second Undo must return to the original colour"
+        );
+
+        // 2. Colour change followed by typing and closing keeps text and colour in separate Undo steps.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.pick_color("#22c55e", cx));
+                let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+                field.update(cx, |f, cx| f.set_text("Initial + more", window, cx));
+                viewer.escape_note(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(state(cx), ("#22c55e".into(), "Initial + more".into(), None));
+
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.history(false, cx)));
+        cx.run_until_parked();
+        assert_eq!(
+            state(cx),
+            ("#22c55e".into(), "Initial".into(), None),
+            "Undo after closing must revert typed text without undoing the colour change"
+        );
+
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.history(false, cx)));
+        cx.run_until_parked();
+        assert_eq!(
+            state(cx),
+            ("#f59e0b".into(), "Initial".into(), None),
+            "next Undo must revert the colour change"
+        );
+
+        // 3. Committed text edit (populating session_undo_key) followed by colour change stays separate.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let entity = viewer
+                    .edit_snapshot()
+                    .unwrap()
+                    .1
+                    .get(&note_id)
+                    .unwrap()
+                    .clone();
+                viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+                let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+                field.update(cx, |f, cx| f.set_text("Saved text", window, cx));
+                viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(
+                    viewer
+                        .editor
+                        .draft
+                        .as_ref()
+                        .unwrap()
+                        .session_undo_key
+                        .is_some(),
+                    "Save on open note should establish a text session_undo_key"
+                );
+                assert!(viewer.pick_color("#3b82f6", cx));
+                assert_eq!(
+                    viewer.editor.draft.as_ref().unwrap().session_undo_key,
+                    None,
+                    "recolouring must break the text session_undo_key"
+                );
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            state(cx),
+            (
+                "#3b82f6".into(),
+                "Saved text".into(),
+                Some("#3b82f6".into())
+            )
+        );
+
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.history(false, cx)));
+        cx.run_until_parked();
+        assert_eq!(
+            state(cx),
+            (
+                "#f59e0b".into(),
+                "Saved text".into(),
+                Some("#f59e0b".into())
+            ),
+            "Undo must revert only the colour change and keep the saved text edit"
+        );
+
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.history(false, cx)));
+        cx.run_until_parked();
+        assert_eq!(
+            state(cx),
+            ("#f59e0b".into(), "Initial".into(), Some("#f59e0b".into())),
+            "second Undo must revert the text edit"
+        );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn delete_open_note_with_locked_reply_keeps_draft_and_explains(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("note-locked-reply", cx);
+        let note_id = cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let mut edits = viewer.document.as_ref().unwrap().edits.clone().unwrap();
+                let parent = crate::history::annotations::Entity {
+                    kind: Kind::Note,
+                    identity: crate::history::annotations::Identity {
+                        id: "note-locked-reply".into(),
+                        pdf_ref: Some("11R0".into()),
+                    },
+                    page_index: 0,
+                    revision: 0,
+                    persisted_revision: 0,
+                    deleted: false,
+                    author: None,
+                    materialized: true,
+                    image_data: None,
+                    fields: serde_json::json!({
+                        "contents": "Parent note",
+                        "position": {"left": 0.2, "top": 0.2, "width": 0.05, "height": 0.05},
+                        "color": "#f59e0b",
+                        "replies": [{
+                            "objectNumber": 12,
+                            "generationNumber": 0,
+                            "contents": "Locked reviewer reply",
+                            "author": "Reviewer",
+                            "createdAt": null,
+                            "modifiedAt": null
+                        }]
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                };
+                let id = parent.identity.id.clone();
+                edits.import(vec![parent], "rev-1").unwrap();
+                edits
+                    .set_locked_reply_refs(std::collections::BTreeSet::from(["11 0 R".to_owned()]));
+                let entity = edits.get(&id).unwrap().clone();
+                viewer.commit_edits(edits, cx);
+                viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+                id
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_input(" edited");
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.delete_open_note(window, cx);
+                let draft = viewer
+                    .editor
+                    .draft
+                    .as_ref()
+                    .expect("refused delete must keep the open note draft intact");
+                assert!(
+                    draft.field.read(cx).text().contains("edited"),
+                    "refused delete must preserve unsaved edits in the note draft"
+                );
+                assert_eq!(
+                    viewer
+                        .editor
+                        .feedback_state()
+                        .map(crate::shell::catalog::NoticeText::key),
+                    Some("errors.annotation.lockedReply")
+                );
+                let edits = viewer.edit_snapshot().unwrap().1;
+                assert!(edits.get(&note_id).is_some());
+            });
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn delete_annotation_action_while_composing_note_with_locked_reply_keeps_open_draft(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("note-locked-reply-action", cx);
+        let note_id = cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let mut edits = viewer.document.as_ref().unwrap().edits.clone().unwrap();
+                let parent = crate::history::annotations::Entity {
+                    kind: Kind::Note,
+                    identity: crate::history::annotations::Identity {
+                        id: "note-locked-reply-action".into(),
+                        pdf_ref: Some("11 0 R".into()),
+                    },
+                    page_index: 0,
+                    revision: 0,
+                    persisted_revision: 0,
+                    deleted: false,
+                    author: None,
+                    materialized: true,
+                    image_data: None,
+                    fields: serde_json::json!({
+                        "contents": "Parent note",
+                        "position": {"left": 0.2, "top": 0.2, "width": 0.05, "height": 0.05},
+                        "color": "#f59e0b",
+                        "replies": [{
+                            "objectNumber": 12,
+                            "generationNumber": 0,
+                            "contents": "Locked reviewer reply",
+                            "author": "Reviewer",
+                            "createdAt": null,
+                            "modifiedAt": null
+                        }]
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                };
+                let id = parent.identity.id.clone();
+                edits.import(vec![parent], "rev-1").unwrap();
+                edits
+                    .set_locked_reply_refs(std::collections::BTreeSet::from(["11 0 R".to_owned()]));
+                let entity = edits.get(&id).unwrap().clone();
+                viewer.commit_edits(edits, cx);
+                viewer.editor.select(Some(id.clone()));
+                viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+                id
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_input(" unsaved draft");
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|d| d.id);
+                viewer.dispatch(
+                    crate::shell::commands::Action::DeleteAnnotation,
+                    crate::shell::commands::Origin::Menu,
+                    target,
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            let draft = viewer.editor.draft.as_ref().expect(
+                "Action::DeleteAnnotation must keep open draft when locked reply refuses delete",
+            );
+            assert!(
+                draft.field.read(cx).text().contains("unsaved draft"),
+                "unsaved draft text must stay open and editable"
+            );
+            let edits = viewer.edit_snapshot().unwrap().1;
+            let entity = edits.get(&note_id).expect("parent note must remain");
+            assert_eq!(
+                entity.fields.get("contents").and_then(|v| v.as_str()),
+                Some("Parent note"),
+                "refused Action::DeleteAnnotation must not commit the half-typed draft"
+            );
+            assert_eq!(
+                viewer
+                    .editor
+                    .feedback_state()
+                    .map(crate::shell::catalog::NoticeText::key),
+                Some("errors.annotation.lockedReply")
+            );
+        });
         let _ = fs::remove_dir_all(dir);
     }
 }

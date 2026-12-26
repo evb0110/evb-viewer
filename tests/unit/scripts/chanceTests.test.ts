@@ -14,10 +14,16 @@ interface IFinding {
 interface IChanceTestsExports {
     findChanceTests: (file: string, source: string) => IFinding[];
     findNewChanceTests: (base: string, cwd?: string) => Array<IFinding & { file: string }>;
+    findRustSleepAllowlistViolations: (
+        cwd?: string,
+        allowlist?: Record<string, number>,
+    ) => Array<{ file: string; allowed: number; actual: number; findings: IFinding[] }>;
 }
 
 const script = fileURLToPath(new URL('../../../scripts/check-chance-tests.mjs', import.meta.url));
-const { findChanceTests, findNewChanceTests } = (await import(pathToFileURL(script).href)) as IChanceTestsExports;
+const { findChanceTests, findNewChanceTests, findRustSleepAllowlistViolations } = (await import(
+    pathToFileURL(script).href
+)) as IChanceTestsExports;
 
 const kinds = (file: string, source: string) => findChanceTests(file, source).map(({ kind }) => kind);
 const inTypeScript = (line: string) => kinds('tests/unit/a.test.ts', `it('works', async () => {\n    ${line}\n});\n`);
@@ -39,6 +45,10 @@ describe('findChanceTests', () => {
 
     it.each([
         ['sleep', 'std::thread::sleep(Duration::from_secs(4));'],
+        ['sleep', 'tokio::time::sleep(Duration::from_millis(50)).await;'],
+        ['sleep', 'smol::Timer::after(Duration::from_millis(50)).await;'],
+        ['sleep', 'Timer::after(Duration::from_millis(50)).await;'],
+        ['sleep', 'for case in [1, 2] {\n        std::thread::sleep(Duration::from_millis(20));\n    }'],
         ['port', 'let listener = TcpListener::bind("127.0.0.1:8080").unwrap();'],
         ['port', 'let listener = TcpListener::bind(("127.0.0.1", 8080)).unwrap();'],
         ['temp', 'let path = std::env::temp_dir().join("shared.pdf");'],
@@ -46,6 +56,20 @@ describe('findChanceTests', () => {
         ['clock', 'assert!(\n        start.elapsed().as_secs() < 5,\n        "too slow"\n    );'],
     ])('refuses a %s in Rust: %s', (kind, line) => {
         expect(inRust(line)).toEqual([kind]);
+    });
+
+    it('catches imported bare sleep() and standalone #[test] / #[gpui::test] functions in Rust', () => {
+        const source = [
+            'use std::thread::sleep;',
+            'fn app() {',
+            '    sleep(PAUSE);',
+            '}',
+            '#[gpui::test]',
+            'fn standalone() {',
+            '    sleep(PAUSE);',
+            '}',
+        ].join('\n');
+        expect(findChanceTests('desktop/src/a.rs', source).map(({ line, kind }) => `${line}:${kind}`)).toEqual(['7:sleep']);
     });
 
     it.each([
@@ -116,4 +140,43 @@ it('refuses only what a change adds', () => {
         'tests/old.test.ts:2',
         'tests/new.test.ts:1',
     ]);
+});
+
+describe('findRustSleepAllowlistViolations', () => {
+    it('enforces the allow-list ceiling while letting counts shrink or use chance-ok', () => {
+        const root = mkdtempSync(path.join(tmpdir(), 'rust-sleep-allowlist-'));
+        onTestFinished(() => removeTemporaryDirectorySync(root));
+        const write = (file: string, content: string) => {
+            mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+            writeFileSync(path.join(root, file), content);
+        };
+        const testWithSleeps = (count: number) =>
+            `#[test]\nfn works() {\n${'    std::thread::sleep(Duration::from_millis(10));\n'.repeat(count)}}\n`;
+
+        write('desktop/src/legacy_tests.rs', testWithSleeps(1));
+        write('desktop/src/ok_tests.rs', '#[test]\nfn ok() {\n    std::thread::sleep(PAUSE); // chance-ok: intentional\n}\n');
+        write('native/crate/src/added_tests.rs', testWithSleeps(1));
+
+        // Existing allow-listed file may shrink (2 -> 1); unlisted file with 1 sleep fails.
+        expect(
+            findRustSleepAllowlistViolations(root, { 'desktop/src/legacy_tests.rs': 2 }).map(({ file, allowed, actual }) => ({
+                file,
+                allowed,
+                actual,
+            })),
+        ).toEqual([{ file: 'native/crate/src/added_tests.rs', allowed: 0, actual: 1 }]);
+
+        // Exceeding an allow-listed file's count also fails.
+        write('desktop/src/legacy_tests.rs', testWithSleeps(3));
+        expect(
+            findRustSleepAllowlistViolations(root, {
+                'desktop/src/legacy_tests.rs': 2,
+                'native/crate/src/added_tests.rs': 1,
+            }).map(({ file, allowed, actual }) => ({ file, allowed, actual })),
+        ).toEqual([{ file: 'desktop/src/legacy_tests.rs', allowed: 2, actual: 3 }]);
+    });
+
+    it('matches the repository baseline allow-list with zero violations', () => {
+        expect(findRustSleepAllowlistViolations()).toEqual([]);
+    });
 });

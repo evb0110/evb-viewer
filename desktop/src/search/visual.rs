@@ -1,7 +1,7 @@
 //! One result window projected onto the text the reader actually placed.
 //! OCR decoding can give the index different separators or extra text.
 //! A connected search rematches drifted pages on its existing engine worker.
-use super::{Event, Hit, PageText, Query, Search, Window, Work, text::space as is_space};
+use super::{Event, Hit, PageText, Query, Search, Window, Work, text, text::space as is_space};
 use futures::channel::mpsc::UnboundedSender;
 use regex::{Regex, RegexBuilder};
 use std::sync::{
@@ -74,21 +74,10 @@ impl Visuals {
             return None;
         }
         let units: Vec<_> = text.encode_utf16().collect();
-        let ranges = if hits.iter().all(|hit| {
-            let excerpt = &hit.excerpt;
-            units
-                .get(hit.start_offset..hit.end_offset)
-                .is_some_and(|span| span.iter().copied().eq(excerpt.matched.encode_utf16()))
-                && (self.worker.is_none() || {
-                    // An inserted copy can have the same spelling at the old
-                    // offset. Let the engine compare uncertain excerpts.
-                    let left = excerpt.before.encode_utf16().collect::<Vec<_>>();
-                    reads(
-                        units[..hit.start_offset].iter().rev(),
-                        left.into_iter().rev(),
-                    ) && reads(units[hit.end_offset..].iter(), excerpt.after.encode_utf16())
-                })
-        }) {
+        let ranges = if hits
+            .iter()
+            .all(|hit| exact_hit(&units, hit, self.worker.is_some()))
+        {
             hits.iter()
                 .map(|hit| (hit.page_match_index, (hit.start_offset, hit.end_offset)))
                 .collect()
@@ -242,6 +231,21 @@ impl Placement {
     }
 }
 
+/// The indexed span must still identify this occurrence on the displayed text layer.
+pub(crate) fn exact_hit(units: &[u16], hit: &Hit, check_context: bool) -> bool {
+    let excerpt = &hit.excerpt;
+    units
+        .get(hit.start_offset..hit.end_offset)
+        .is_some_and(|span| span.iter().copied().eq(excerpt.matched.encode_utf16()))
+        && (!check_context || {
+            let left = excerpt.before.encode_utf16().collect::<Vec<_>>();
+            reads(
+                units[..hit.start_offset].iter().rev(),
+                left.into_iter().rev(),
+            ) && reads(units[hit.end_offset..].iter(), excerpt.after.encode_utf16())
+        })
+}
+
 /// Whether the page's units, walked away from a match, spell this side of an
 /// excerpt. The engine writes a whitespace run as one space and trims the
 /// outer end, so a side with no text means only whitespace is left.
@@ -280,7 +284,7 @@ fn pattern(query: &Query) -> Option<Regex> {
         .ok()
 }
 
-/// Same presentation-ligature, long-s, and apostrophe folds as `native/pdf-search`.
+/// Same presentation-ligature, long-s, apostrophe and broken-line folds as `native/pdf-search`.
 fn fold_search_ligature(character: char) -> Option<&'static str> {
     match character {
         '\u{fb00}' => Some("ff"),
@@ -291,6 +295,7 @@ fn fold_search_ligature(character: char) -> Option<&'static str> {
         '\u{fb05}' | '\u{fb06}' => Some("st"),
         '\u{17f}' => Some("s"),
         '\u{2019}' => Some("'"),
+        text::BROKEN_LINE => Some(""),
         _ => None,
     }
 }
@@ -384,9 +389,11 @@ mod tests {
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| crate::engine::engine_path().unwrap());
         let scratch = Scratch::create().unwrap();
+        let path = scratch.path().join("unused.pdf");
+        std::fs::write(&path, b"").unwrap();
         let index = Index {
             source: Source::Pdf {
-                path: scratch.path().join("unused.pdf"),
+                grant: crate::application::grant::Grant::acquire(path).unwrap(),
                 pages: 1,
             },
             revision: "placed-test".into(),

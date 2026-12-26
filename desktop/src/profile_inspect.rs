@@ -388,6 +388,12 @@ fn list(dir: &Path) -> io::Result<Vec<OsString>> {
 fn classify(scope: &Scope, name: &str, path: &Path, meta: &Metadata) -> Found {
     match scope {
         Scope::Profile => profile_entry(name, path, meta),
+        Scope::AppState
+            if (name == crate::store::name_locks::FOLDER && meta.is_dir())
+                || (name == crate::store::name_locks::COMMON && meta.is_file()) =>
+        {
+            known("evb", "locks of the names that a Save can still change")
+        }
         Scope::AppState => match name.strip_prefix("evb-viewer-") {
             Some(namespace) if meta.is_dir() && is_namespace(namespace) => within(
                 "app state namespace of one profile (appTempNamespace.ts)",

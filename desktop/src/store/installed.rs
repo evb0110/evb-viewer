@@ -307,6 +307,13 @@ impl Activation {
     }
 }
 
+/// The user's files that the document in `dir` belongs to.
+pub(super) fn files_of(dir: &Path) -> Vec<PathBuf> {
+    inspection::destinations(dir)
+}
+
+pub(super) use inspection::waits_for_drive;
+
 /// Creates the namespace if needed and keeps other users out of it.
 fn private(namespace: &Path) -> io::Result<()> {
     fsio::ensure_dir(namespace)?;
@@ -392,9 +399,9 @@ fn prepare_store(
     }
     // First, because the reader can go back to the old app after any failure below. The store is locked.
     *exposed = left_out::mark(&root, checked.left_out.keys());
-    let free_bytes = free(profile)?.min(free(namespace).map_err(in_store)?);
-    // Reserve room for a second set of the claimed checkpoints and
-    // the two small atomic receipts. No document copies are required.
+    // Checkpoints live in the store. The profile can be on another volume
+    // and its activation receipt is optional, as on a failed write below.
+    let free_bytes = free(namespace).map_err(in_store)?;
     if free_bytes < checked.write_budget {
         return Err(io::Error::new(
             io::ErrorKind::StorageFull,

@@ -9,6 +9,8 @@
 //!
 //! A stop ends a job with nothing: no records, no preview. The caller leases working revisions.
 //! Conversion takes a private copy when the input is still the file the reader opened.
+mod cache;
+
 use super::settings::{Half, Options, OutputMode, PageOverride, PerHalf, Rect};
 use crate::{
     engine,
@@ -504,6 +506,17 @@ impl Records {
         }
     }
 
+    fn size_from_report(
+        report: &Value,
+        signature: String,
+    ) -> Mutex<Option<(String, MatchedSizeReview)>> {
+        Mutex::new(
+            MatchedSizeReview::from_value(&report["matchedSizeReview"])
+                .filter(|review| review.settled)
+                .map(|review| (signature, review)),
+        )
+    }
+
     /// The settled matched-size review of these records and its signature.
     pub fn matched_size(&self) -> Option<(String, MatchedSizeReview)> {
         self.matched_size.lock().unwrap().clone()
@@ -565,6 +578,14 @@ fn read_records(path: &Path, count: u32) -> Result<Vec<PageRecord>, engine::Erro
     Ok(pages)
 }
 
+/// Only an unprotected, published file can back a persistent analysis.
+pub struct DetectionSource {
+    pub profile: PathBuf,
+    pub count: u32,
+    pub file: super::preferences::FileId,
+    pub sha256: Option<String>,
+}
+
 /// Runs detection of every page of `basis` under `options`. `progress` hears pages done of all.
 pub fn detect(
     supervisor: &Supervisor,
@@ -572,8 +593,27 @@ pub fn detect(
     basis: Basis,
     options: &Options,
     stop: &Stop,
+    saved: Option<DetectionSource>,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<Records, Option<engine::Error>> {
+    if stop.stopped() {
+        return Err(None);
+    }
+    let cache = saved
+        .as_ref()
+        .and_then(|source| cache::Cache::open(source, &basis, supervisor));
+    if let Some(records) = cache
+        .as_ref()
+        .and_then(|cache| cache.restore(supervisor, &basis, options))
+    {
+        let count = records.pages.len() as u32;
+        progress(count, count);
+        return if stop.stopped() {
+            Err(None)
+        } else {
+            Ok(records)
+        };
+    }
     let settings = options.engine_settings();
     let (output, report) = supervisor.run(
         Spec {
@@ -599,19 +639,26 @@ pub fn detect(
     if stop.stopped() {
         return Err(None);
     }
-    Ok(Records {
+    // The report belongs to detection's settings. A later preview can replace
+    // the live size, but the saved report must keep its original signature.
+    let size_signature = matched_size_signature(options);
+    let records = Records {
         output,
         basis,
         detection: options.detection_signature(),
         calibration: options.calibration_signature(),
         summary: report["placementAnchorSummary"].clone(),
-        matched_size: Mutex::new(
-            MatchedSizeReview::from_value(&report["matchedSizeReview"])
-                .filter(|review| review.settled)
-                .map(|review| (matched_size_signature(options), review)),
-        ),
+        matched_size: Records::size_from_report(&report, size_signature.clone()),
         pages,
-    })
+    };
+    if let Some(cache) = cache {
+        cache.keep(&records, report, size_signature);
+    }
+    if stop.stopped() {
+        Err(None)
+    } else {
+        Ok(records)
+    }
 }
 
 /// How a preview's intrinsic cleaned raster maps onto its output canvas

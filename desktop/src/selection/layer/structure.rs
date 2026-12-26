@@ -711,14 +711,11 @@ impl TaggedPlan {
                 if l.is_finite() && bt.is_finite() && r.is_finite() && t.is_finite() {
                     bounds = Some([l.min(r), bt.min(t), l.max(r), bt.max(t)]);
                 }
-                if let Target::Ready(target) = &link.target {
+                if matches!(link.target, Target::Ready(_)) {
                     link_action = Some(LinkKey {
                         page: page_number,
                         index: link_index,
                     });
-                    if description.is_none() {
-                        description = Some(target.label());
-                    }
                 }
             }
 
@@ -861,6 +858,7 @@ impl TaggedPlan {
         selection: &mut Option<reading::Reading>,
         actions: &mut Vec<PageAction>,
         top_children: &mut Vec<accesskit::NodeId>,
+        link_name: impl Fn(LinkKey) -> Option<String>,
     ) {
         if self.roots.is_empty() {
             return;
@@ -878,7 +876,15 @@ impl TaggedPlan {
             if let Some(value) = planned.value.as_deref() {
                 node.set_value(value);
             }
-            if let Some(description) = planned.description.as_deref() {
+            // A cached tag outlives the current language and printed page labels.
+            // Keep the author's name and summary alongside the live destination.
+            if let Some(destination) = planned.link_action.and_then(&link_name) {
+                if let Some(summary) = planned.description.as_deref() {
+                    node.set_description(format!("{summary}\n{destination}"));
+                } else {
+                    node.set_description(destination);
+                }
+            } else if let Some(description) = planned.description.as_deref() {
                 node.set_description(description);
             }
             if let Some(lang) = planned.lang.as_deref() {

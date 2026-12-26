@@ -12,6 +12,7 @@ import {
     nextVersion,
     planNext,
     publishNextRelease,
+    readFailedTests,
 } from '@scripts/release/cut-next.mjs';
 import { compareSemverTags, parseNightlyTag } from '@scripts/release/releaseTag.mjs';
 import { nativeInstallerNames, nativeMatrix, nativeTargets, stageNativeLeg, type TNativePlatforms } from '@scripts/release/nativeArtifacts';
@@ -175,6 +176,17 @@ function makeManifestFiles(targetVersion: string, platforms?: TNativePlatforms) 
     }));
 }
 
+interface IJobFixture {
+    id?: number;
+    name: string;
+    status: string;
+    conclusion: string | null;
+}
+
+const macJob = 'Desktop Native & Package Dry-Run (macOS)';
+const greenMac: IJobFixture = { id: 1, name: macJob, status: 'completed', conclusion: 'success' };
+const greenCheck: IJobFixture = { name: 'Start, open and save in the signed Nightly', status: 'completed', conclusion: 'success' };
+
 interface IPublishFixtureOptions {
     platforms?: TNativePlatforms;
     targetVersion?: string;
@@ -216,7 +228,9 @@ interface IPublishFixtureOptions {
         conclusion: string | null;
         html_url: string;
     }>;
-    breakpointJobs?: Array<{ name: string; status: string; conclusion: string | null }>;
+    breakpointJobs?: IJobFixture[];
+    ciJobs?: IJobFixture[];
+    buildJobs?: IJobFixture[];
     remoteReleaseFault?:
         'commit' | 'name' | 'size' | 'digest' | 'missing' | 'state' | 'draft-after-patch' | 'prerelease-after-patch' | 'tag-moved';
 }
@@ -245,6 +259,7 @@ function createPublishFixture(options: IPublishFixtureOptions = {}) {
     let draftState = currentRelease ? currentRelease.draft : true;
     let prereleaseState = currentRelease ? currentRelease.prerelease : true;
     let patchCalls = 0;
+    let body = '';
     let tagReads = 0;
 
     const execute = (command: string, args: string[]) => {
@@ -316,7 +331,12 @@ function createPublishFixture(options: IPublishFixtureOptions = {}) {
             });
         }
         if (line.includes('/actions/runs/85/jobs?')) {
-            return options.ciGatesOk ?? 'success';
+            return line.includes('--jq')
+                ? (options.ciGatesOk ?? 'success')
+                : JSON.stringify({ jobs: options.ciJobs ?? [{ name: 'gates_ok', status: 'completed', conclusion: 'success' }] });
+        }
+        if (line.includes('/actions/runs/51257974696/jobs?')) {
+            return JSON.stringify({ jobs: options.buildJobs ?? [greenCheck] });
         }
         if (line.includes('workflows/platform-breakpoint.yml/runs?head_sha=')) {
             return JSON.stringify({
@@ -334,12 +354,13 @@ function createPublishFixture(options: IPublishFixtureOptions = {}) {
         }
         if (line.includes('/actions/runs/505/jobs?')) {
             return JSON.stringify({
-                jobs: options.breakpointJobs ?? [{ name: 'breakpoint_ok', status: 'completed', conclusion: 'success' }],
+                jobs: options.breakpointJobs ?? [greenMac, { name: 'breakpoint_ok', status: 'completed', conclusion: 'success' }],
             });
         }
         if (args.includes('PATCH') && args.includes('repos/{owner}/{repo}/releases/' + releaseId)) {
             expect(args).toEqual(expect.arrayContaining(['draft=false', 'prerelease=true', 'make_latest=false']));
             patchCalls++;
+            body = args.find((arg) => arg.startsWith('body=')) ?? '';
             draftState = options.remoteReleaseFault === 'draft-after-patch';
             prereleaseState = options.remoteReleaseFault !== 'prerelease-after-patch';
             return '';
@@ -376,6 +397,7 @@ function createPublishFixture(options: IPublishFixtureOptions = {}) {
         defaultManifest,
         execute,
         state: () => ({ patchCalls, draftState, prereleaseState }),
+        body: () => body,
     };
 }
 
@@ -417,8 +439,8 @@ describe('EVB Viewer native Nightly', () => {
     it('never makes a changed, withdrawn or unverified draft public', () => {
         const { defaultManifest } = createPublishFixture({ platforms: 'mac' });
         const faults: IPublishFixtureOptions[] = [
-            { ciGatesOk: 'failure' },
             { breakpointRuns: [] },
+            { buildJobs: [] },
             { withdrawnVar: defaultManifest.tag },
             { manifestOverride: { ...defaultManifest, platforms: 'all' } },
             { manifestOverride: { ...defaultManifest, version: '0.2.1-nightly.20261226.1' } },
@@ -435,6 +457,200 @@ describe('EVB Viewer native Nightly', () => {
             expect(() => publishNextRelease(fixture.targetVersion, { product: 'native', execute: fixture.execute })).toThrow();
             expect(fixture.state().patchCalls).toBe(0);
         }
+    });
+
+    const job = (id: number, name: string, conclusion: string | null = 'failure'): IJobFixture => ({
+        id,
+        name,
+        status: conclusion ? 'completed' : 'in_progress',
+        conclusion,
+    });
+    const publishMac = (options: IPublishFixtureOptions, logs: Readonly<Record<number, string>> = {}) => {
+        const fixture = createPublishFixture({ platforms: 'mac', ...options });
+        const publish = () =>
+            publishNextRelease(fixture.targetVersion, {
+                product: 'native',
+                execute: fixture.execute,
+                stderr: { write: () => {} },
+                readLog: (id) => {
+                    const log = logs[id];
+                    if (log === undefined) {
+                        throw new Error('No log for job ' + id);
+                    }
+                    return log;
+                },
+            });
+        return { ...fixture, publish };
+    };
+    const windows = 'Desktop Native (x86_64-pc-windows-msvc)';
+
+    it('publishes a Mac-only build on the macOS job and names every other red or missing lane', () => {
+        const mac = publishMac(
+            {
+                breakpointRuns: [
+                    {
+                        id: 505,
+                        head_branch: 'main',
+                        head_sha: sha,
+                        status: 'in_progress',
+                        conclusion: null,
+                        html_url: 'https://example/505',
+                    },
+                ],
+                breakpointJobs: [greenMac, job(2, 'Desktop Native (Windows)', null)],
+                ciJobs: [job(3, windows), job(4, 'Lint'), job(5, 'Android Build', 'cancelled'), job(6, 'gates_ok')],
+            },
+            { 3: 'running 1 test\ntest updates::tests::real_selector ... FAILED\n', 4: 'error: unused variable' },
+        );
+        expect(mac.publish().published).toBe(true);
+        expect(mac.body()).toContain('Back up your work before installing.');
+        expect(mac.body()).toContain(`Failed on this commit:\n- ${windows}: updates::tests::real_selector\n- Lint`);
+        expect(mac.body()).toContain('Not run on this commit:\n- Desktop Native (Windows)\n- Android Build');
+        expect(mac.body()).not.toContain('gates_ok');
+
+        const withoutPush = publishMac({ ciRuns: [] });
+        expect(withoutPush.publish().published).toBe(true);
+        expect(withoutPush.body()).toContain("Not run on this commit:\n- main's full checks");
+    });
+
+    const pushMac = 'Desktop Native (aarch64-apple-darwin)';
+    const desktopCrates = (...lists: string[]) => lists.map((list) => `2026-12-26T20:19:33.0384040Z   DESKTOP_CRATES: ${list}\n`).join('');
+
+    it.for([
+        ['stopped at its time limit', { breakpointJobs: [job(1, macJob, 'cancelled')] }],
+        ['still running', { breakpointJobs: [job(1, macJob, null)] }],
+    ] as const)('publishes on the macOS job of push CI when the breakpoint job is %s', ([, options]) => {
+        const mac = publishMac(
+            { breakpointJobs: [...options.breakpointJobs], ciJobs: [job(7, pushMac, 'success')] },
+            { 7: desktopCrates('[]', '[]') },
+        );
+        expect(mac.publish().published).toBe(true);
+        expect(mac.body()).not.toContain('Not run on this commit');
+    });
+
+    it('names a breakpoint that never started', () => {
+        const mac = publishMac({ breakpointRuns: [], ciJobs: [job(7, pushMac, 'success')] }, { 7: desktopCrates('[]') });
+        expect(mac.publish().published).toBe(true);
+        expect(mac.body()).toContain('Not run on this commit:\n- the platform breakpoint');
+    });
+
+    const refusals: ReadonlyArray<readonly [string, IPublishFixtureOptions, Readonly<Record<number, string>>, RegExp]> = [
+        ['an unchecked signed app', { buildJobs: [{ ...greenCheck, conclusion: 'skipped' }] }, {}, /no green job 'Start, open and save/u],
+        ['a red macOS job', { breakpointJobs: [job(1, macJob)] }, {}, /No green .*macOS/u],
+        ['an unfinished macOS job', { breakpointJobs: [job(1, macJob, null)] }, {}, /No green .*macOS/u],
+        [
+            'a push job that tested only some crates',
+            { breakpointJobs: [job(1, macJob, null)], ciJobs: [job(7, pushMac, 'success')] },
+            { 7: desktopCrates('[]', '["evb-desktop"]') },
+            /whole desktop workspace/u,
+        ],
+        [
+            'a push job that does not say what it tested',
+            { breakpointJobs: [job(1, macJob, null)], ciJobs: [job(7, pushMac, 'success')] },
+            { 7: 'done < <(jq -er \'.[]\' <<< "${DESKTOP_CRATES:-[]}")\n' },
+            /whole desktop workspace/u,
+        ],
+        [
+            'a red push job beside an unfinished breakpoint job',
+            { breakpointJobs: [job(1, macJob, null)], ciJobs: [job(7, pushMac)] },
+            { 7: desktopCrates('[]') },
+            /No green .*macOS/u,
+        ],
+        [
+            'a recovery failure on Windows',
+            { ciJobs: [job(3, windows)] },
+            { 3: 'test workspace::session::tests::recovery::reopens ... FAILED' },
+            /recovery::reopens/u,
+        ],
+        [
+            'a save failure in an engine lane',
+            { ciJobs: [job(3, 'Rust (other)')] },
+            { 3: 'test tests::saves_twice ... FAILED' },
+            /saves_twice/u,
+        ],
+        ['a red save lane', { ciJobs: [job(3, 'Native PDF Save Integration')] }, { 3: '' }, /Native PDF Save/u],
+        ['tests that stop without a name', { ciJobs: [job(3, windows)] }, { 3: 'running 3155 tests\n' }, /without naming every test/u],
+        ['a red lane without a log', { ciJobs: [job(3, windows)] }, {}, /No log/u],
+    ];
+    it.for(refusals)('refuses a Mac-only build with %s', ([, options, logs, error]) => {
+        const mac = publishMac(options, logs);
+        expect(mac.publish).toThrow(error);
+        expect(mac.state().patchCalls).toBe(0);
+    });
+
+    it('keeps the full gates for a build of all platforms', () => {
+        const faults: IPublishFixtureOptions[] = [{ ciGatesOk: 'failure' }, { breakpointJobs: [greenMac] }];
+        for (const fault of faults) {
+            const all = publishMac({ ...fault, platforms: 'all' });
+            expect(all.publish).toThrow();
+            expect(all.state().patchCalls).toBe(0);
+        }
+    });
+
+    describe('failed tests in a job log', () => {
+        const recovery = 'workspace::session::tests::recovery::linked_review_paragraphs_reopen_with_both_corrections';
+        const slice = 'pdf_source::viewer::slice_tests::shared_scans_keep_resources_for_selected_appearances_and_live_edits';
+        // From run 51981755075: one test printed before the verdict of another.
+        const interleaved = [
+            '2026-12-26T17:43:21.0000000Z running 3159 tests',
+            `2026-12-26T17:43:53.0237164Z test workspace::session::tests::recovery::move_drill_child ... test ${recovery} ... FAILED`,
+            '2026-12-26T17:47:27.2576718Z failures:',
+            '2026-12-26T17:47:27.2577362Z ---- ' + recovery + ' stdout ----',
+            '2026-12-26T17:47:27.2586056Z failures:',
+            '2026-12-26T17:47:27.2586781Z     ' + recovery,
+            '2026-12-26T17:47:27.2587425Z ',
+            '2026-12-26T17:47:27.2588061Z test result: FAILED. 2975 passed; 1 failed; 183 ignored; 0 measured; 0 filtered out; finished in 777.71s',
+        ];
+        // From job 160638533479. Nextest repeats the libtest output of the test.
+        const nextest = [
+            '2026-12-26T13:48:52.0000000Z     Starting 1295 tests across 14 binaries (1 test skipped)',
+            `2026-12-26T13:49:06.6613782Z         FAIL [   0.016s] ( 328/1295) evb-pdf-page-ops ${slice}`,
+            '2026-12-26T13:49:06.6615225Z     running 1 test',
+            `2026-12-26T13:49:06.6615890Z     test ${slice} ... FAILED`,
+            '2026-12-26T13:49:06.6617026Z     failures:',
+            '2026-12-26T13:49:06.6617551Z         ' + slice,
+            '2026-12-26T13:49:06.6618442Z     test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 931 filtered out; finished in 0.01s',
+            '2026-12-26T13:49:17.8837216Z      Summary [  25.508s] 331/1295 tests run: 330 passed, 1 failed, 1 skipped',
+            `2026-12-26T13:49:17.8838178Z         FAIL [   0.016s] ( 328/1295) evb-pdf-page-ops ${slice}`,
+        ];
+
+        it('names a failure behind the output of another test', () => {
+            expect(readFailedTests(interleaved.join('\n'))).toEqual({ failed: [recovery], stopped: false, unfinished: '' });
+            const torn = interleaved.with(1, `test ${recovery} ... test a::b ... ok`).toSpliced(2, 0, 'FAILED');
+            expect(readFailedTests(torn.join('\n')).failed).toEqual([recovery]);
+        });
+
+        it('reports more counted than named failures as stopped', () => {
+            const two = interleaved.map((line) => line.replace('1 failed', '2 failed')).join('\n');
+            expect(readFailedTests(two)).toMatchObject({ failed: [recovery], stopped: true });
+        });
+
+        it('reads nextest and says how many tests ran', () => {
+            const expected = { failed: ['evb-pdf-page-ops ' + slice], stopped: false, unfinished: '331 of 1295 tests ran' };
+            expect(readFailedTests(nextest.join('\n'))).toEqual(expected);
+            expect(readFailedTests(nextest.slice(0, 2).join('\n')).stopped).toBe(true);
+        });
+
+        it.for(['SIGABRT', 'TIMEOUT'])('blocks a save test that ended with %s', (status) => {
+            const log = `Starting 2 tests across 1 binary\n     ${status} [   1.200s] (2/2) evb-pdf-page-ops tests::saves_twice\n`;
+            const summary = `Summary [   1.300s] 2 tests run: 1 passed, 1 ${status === 'TIMEOUT' ? 'timed out' : 'failed'}, 0 skipped\n`;
+            expect(readFailedTests(log + summary)).toEqual({
+                failed: ['evb-pdf-page-ops tests::saves_twice'],
+                stopped: false,
+                unfinished: '',
+            });
+            expect(publishMac({ ciJobs: [job(3, 'Rust (pdf-page-ops)')] }, { 3: log + summary }).publish).toThrow(/saves_twice/u);
+        });
+
+        it('blocks a Rust lane that was killed', () => {
+            const log = 'Starting 1295 tests across 14 binaries\n';
+            expect(publishMac({ ciJobs: [job(3, 'Rust (engine)')] }, { 3: log }).publish).toThrow(/without naming every test/u);
+        });
+
+        it('sees a crashed test program beside a named failure', () => {
+            const crash = "process didn't exit successfully: `x.exe` (exit code: 0xc0000409, STATUS_STACK_BUFFER_OVERRUN)";
+            expect(readFailedTests([...interleaved, crash].join('\n'))).toMatchObject({ failed: [recovery], stopped: true });
+        });
     });
 });
 

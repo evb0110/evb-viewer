@@ -12,6 +12,7 @@ use std::{
     fs::File,
     io,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 /// An approved destination for a new PDF.
@@ -30,6 +31,20 @@ pub struct Written {
 }
 
 impl PdfCopy {
+    /// As `select`, for a worker that begins after the chooser `closed`.
+    pub fn select_since(
+        closed: SystemTime,
+        path: PathBuf,
+        inputs: &[&Path],
+        store: &Path,
+        strings: &Strings,
+    ) -> Result<Self, Error> {
+        let copy = Self::select(path, inputs, store, strings)?;
+        super::in_time(&copy.path, closed, strings)
+            .map_err(|notice| Error::new("destination", notice.line))?;
+        Ok(copy)
+    }
+
     /// Captures the destination's state. A name without `.pdf` gets it, but never replaces a file.
     pub fn select(
         mut path: PathBuf,
@@ -51,10 +66,10 @@ impl PdfCopy {
         })?;
         // Appending a suffix cannot grant permission to overwrite the resulting name.
         if !chosen && destination.existed() {
-            return Err(Error::new(
-                "destination",
-                strings.text("errors.export.writeFailed"),
-            ));
+            return Err(
+                Error::new("destination", strings.text("errors.export.nameTaken"))
+                    .with_reason(UserReason::OutputNameTaken),
+            );
         }
         Ok(Self {
             destination,
@@ -222,6 +237,36 @@ mod tests {
         testing::clear();
         assert_eq!(asked.get(), 2);
         assert!(select().is_ok());
+    }
+
+    /// A volume without a step that replaces nothing first gets an empty file, which can stay. The next write to
+    /// that name replaces it.
+    #[test]
+    fn an_empty_file_that_a_write_left_refuses_no_other_write() {
+        let _clear = ClearHooks;
+        let strings = Strings::default();
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        let candidate = dir.path().join("candidate.pdf");
+        let target = dir.path().join("copy.pdf");
+        fs::write(&candidate, b"new-bytes").unwrap();
+        let cut = || Err(io::Error::other("the process ends"));
+        for point in [
+            "move-write-through",
+            "move-hard-link",
+            "move-exclusive-rename",
+        ] {
+            testing::on(point, cut);
+        }
+        testing::on("move-reserved", cut);
+        let select = || PdfCopy::select(target.clone(), &[], &store, &strings).unwrap();
+        select().write(&candidate, &strings).unwrap_err();
+        testing::clear();
+        assert_eq!(fs::read(&target).unwrap(), b"");
+        select().write(&candidate, &strings).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new-bytes");
+        let names = fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(names, 2 + usize::from(store.exists()));
     }
 
     /// The new file is there, or the replaced one is not back yet: the write did not simply fail.
@@ -393,6 +438,21 @@ mod tests {
         }
         assert_eq!(fs::read(&source).unwrap(), b"source-bytes");
         assert_no_stage_files(dir.path());
+    }
+
+    /// The reader typed "taken" and never saw that "taken.pdf" is there.
+    #[test]
+    fn a_name_completed_to_that_of_a_file_asks_for_another_name() {
+        let strings = Strings::default();
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        let taken = dir.path().join("taken.pdf");
+        fs::write(&taken, b"taken-bytes").unwrap();
+        let error = PdfCopy::select(dir.path().join("taken"), &[], &store, &strings)
+            .err()
+            .expect("the file was never chosen");
+        assert_eq!(error.message, strings.text("errors.export.nameTaken"));
+        assert_eq!(fs::read(&taken).unwrap(), b"taken-bytes");
     }
 
     #[cfg(unix)]

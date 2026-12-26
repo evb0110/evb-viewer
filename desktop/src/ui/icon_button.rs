@@ -9,7 +9,6 @@
 
 use crate::{
     shell::{
-        icons,
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
@@ -61,6 +60,7 @@ pub struct IconButton {
     hover_fg: Option<Hsla>,
     border_color: Option<Hsla>,
     focus: Option<FocusHandle>,
+    hover_group: Option<SharedString>,
     on_click: Option<ClickHandler>,
 }
 
@@ -123,6 +123,7 @@ impl IconButton {
             hover_fg: None,
             border_color: None,
             focus: None,
+            hover_group: None,
             on_click: None,
         }
     }
@@ -269,6 +270,12 @@ impl IconButton {
         self
     }
 
+    /// Also draws the button as hovered while the pointer is anywhere in the element group `name`.
+    pub fn hover_group(mut self, name: impl Into<SharedString>) -> Self {
+        self.hover_group = Some(name.into());
+        self
+    }
+
     /// Tracks `focus` so keyboard focus shows the tooltip and Escape hides it.
     #[allow(dead_code)]
     pub fn focus_handle(mut self, focus: FocusHandle) -> Self {
@@ -409,7 +416,7 @@ impl RenderOnce for IconButton {
         } else {
             button = button
                 .keyboard_control(theme)
-                .control_states(states.lifting(hover_fg), held)
+                .control_states_in_group(states.lifting(hover_fg), held, self.hover_group)
                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                     window.prevent_default();
                 });
@@ -421,10 +428,7 @@ impl RenderOnce for IconButton {
         }
 
         let visual = match self.content {
-            Content::Icon(icon) => {
-                let icon = if selected { icons::on(icon) } else { icon };
-                super::motion::icon(icon, icon_size, ink).into_any_element()
-            }
+            Content::Icon(icon) => super::motion::icon(icon, icon_size, ink).into_any_element(),
             Content::Custom(element) => element,
         };
         button = button.child(visual);
@@ -533,6 +537,106 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         assert_eq!(clicks.get(), 0);
+    }
+
+    struct ToggleHost;
+
+    impl Render for ToggleHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                IconButton::new("scroll-toggle", "ph:scroll", "Continuous scrolling").pressed(true),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn pressed_toolbar_button_uses_quiet_accent_soft_fill_and_outline_icon(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::shell::icons;
+        use crate::ui::contrast;
+        use gpui::rgba;
+
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            cx.set_global(crate::shell::settings::Settings::load(None));
+            crate::ui::install(cx);
+            ToggleHost
+        });
+        let mut cx = VisualTestContext::from_window(cx.window_handle(), cx);
+        let away = gpui::point(px(400.), px(400.));
+
+        for dark in [false, true] {
+            cx.simulate_mouse_move(away, None, gpui::Modifiers::none());
+            cx.update(|window, cx| {
+                contrast::set(None, cx);
+                cx.global_mut::<Settings>().active.dark = dark;
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            let bounds = cx
+                .debug_bounds("icon-button:scroll-toggle")
+                .expect("scroll-toggle bounds");
+            cx.update(|window, _| {
+                let palette = contrast::palette(dark);
+                let theme = Theme::new(dark);
+                assert_eq!(
+                    theme.bar.on,
+                    rgba(palette.accent_soft_bg).into(),
+                    "bar.on must match quiet accent_soft_bg (dark={dark})"
+                );
+                let scaled = bounds.scale(window.scale_factor());
+                let fill: gpui::Background = theme.bar.on.into();
+                assert!(
+                    window
+                        .painted_quads()
+                        .iter()
+                        .any(|q| q.bounds == scaled && q.background == fill),
+                    "active button must paint quiet bar.on fill (dark={dark})"
+                );
+            });
+            cx.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::none());
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let scaled = bounds.scale(window.scale_factor());
+                let hover_fill: gpui::Background = Theme::new(dark).bar.on_hover.into();
+                assert!(
+                    window
+                        .painted_quads()
+                        .iter()
+                        .any(|q| q.bounds == scaled && q.background == hover_fill),
+                    "hovered active button must paint bar.on_hover fill (dark={dark})"
+                );
+            });
+        }
+
+        // Contrast themes keep their own active fill and inset frame (tested in ui::state).
+        cx.simulate_mouse_move(away, None, gpui::Modifiers::none());
+        cx.update(|window, cx| {
+            contrast::set(Some(contrast::tests::AQUATIC), cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let bounds = cx
+            .debug_bounds("icon-button:scroll-toggle")
+            .expect("scroll-toggle bounds");
+        cx.update(|window, cx| {
+            let scaled = bounds.scale(window.scale_factor());
+            let fill: gpui::Background = Theme::new(true).bar.on.into();
+            assert!(
+                window
+                    .painted_quads()
+                    .iter()
+                    .any(|q| q.bounds == scaled && q.background == fill),
+                "active button must paint contrast theme bar.on fill"
+            );
+            contrast::set(None, cx);
+        });
+
+        // Ordinary toggle icons keep their outline form; icons whose shape carries meaning stay.
+        assert!(icons::svg("ph:scroll").is_some());
+        assert!(icons::svg(concat!("ph:", "scroll-fill")).is_none());
+        assert!(icons::svg("ph:star-fill").is_some());
+        assert!(icons::svg("ph:eye-slash").is_some());
     }
 
     #[test]

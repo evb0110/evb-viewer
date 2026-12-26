@@ -3,7 +3,7 @@
 use super::{Error, Source, Viewer};
 use crate::shell::status::{Message as _, Voice};
 use crate::{
-    jobs::Stop,
+    jobs::{Stop, files},
     layout::page_transform,
     output::capture::{Captured, Page, Plan},
     pilot_edit::PilotEdit,
@@ -161,8 +161,7 @@ pub(super) fn keyboard(bounds: Rect, area: Option<Rect>, key: &str, resize: bool
 
 impl Viewer {
     pub(super) fn arm_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.drag = None;
-        self.area_armed = false;
+        self.end_tool();
         window.focus(&self.focus, cx);
         self.capture = Capture::Select {
             start: None,
@@ -453,13 +452,15 @@ impl Viewer {
         let stop = Stop::default();
         let cancel = stop.clone();
         let work = cx.spawn_in(window, async move |viewer, cx| {
-            let (plan, result) = cx
-                .background_executor()
-                .spawn(async move {
+            let (plan, result) = files::run(
+                source.destination.clone(),
+                cx.background_executor(),
+                move || {
                     let result = plan.render(&source, tile, &cancel);
                     (plan, result)
-                })
-                .await;
+                },
+            )
+            .await;
             let _ = viewer.update_in(cx, |viewer, window, cx| {
                 if !matches!(viewer.capture, Capture::Reading { .. }) {
                     return;

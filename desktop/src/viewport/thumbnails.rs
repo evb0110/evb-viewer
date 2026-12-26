@@ -592,6 +592,12 @@ impl Rail {
         Some((page, slot))
     }
 
+    /// Ends a held reorder or scrollbar drag; no page moves.
+    pub(super) fn cancel_drag(&mut self) {
+        self.thumb_drag = None;
+        self.finish_reorder();
+    }
+
     pub(super) fn clear(&mut self) {
         // The next painted frame releases these.
         let mut stretched = std::mem::take(&mut self.stretched);
@@ -1026,7 +1032,7 @@ impl Viewer {
 
         // Hydrate visible thumbnails from the #2926 preview cache on Frame 1 so a
         // sidebar opened at rest paints the pre-warmed first screen immediately.
-        let mut ram_decodes: Vec<(TileKey, Arc<[u8]>)> = Vec::new();
+        let mut ram_decodes: Vec<(u32, TileKey, Arc<[u8]>)> = Vec::new();
         let mut disk_loads: Vec<(u64, u32, TileKey, Arc<crate::preview_cache::DocCache>)> =
             Vec::new();
         if let Some(document) = self.document.as_ref()
@@ -1052,11 +1058,27 @@ impl Viewer {
                     continue;
                 };
                 if let Some(jpeg) = document.preview_cached_jpegs.get(&page_num) {
-                    ram_decodes.push((disk_key, Arc::clone(jpeg)));
+                    ram_decodes.push((page_num, disk_key, Arc::clone(jpeg)));
                 } else if let Some(cache) = document.preview_cache.as_ref()
                     && document.preview_cached_pages.contains(&page_num)
                 {
-                    disk_loads.push((document.id, page_num, disk_key, Arc::clone(cache)));
+                    let needed = document
+                        .preview_refused_bytes
+                        .get(&page_num)
+                        .copied()
+                        .or_else(|| {
+                            document
+                                .pages
+                                .get(item.page - 1)
+                                .copied()
+                                .and_then(super::idle_preview_bytes)
+                        })
+                        .unwrap_or_else(|| disk_key.bytes());
+                    if !document.tiles.has_exact_or_larger_thumbnail(&disk_key)
+                        && self.ledger.can_reserve(needed)
+                    {
+                        disk_loads.push((document.id, page_num, disk_key, Arc::clone(cache)));
+                    }
                 }
             }
         }
@@ -1064,24 +1086,53 @@ impl Viewer {
         if !ram_decodes.is_empty()
             && let Some(document) = self.document.as_mut()
         {
-            for (disk_key, jpeg) in ram_decodes {
-                if let Some((w, h, bgra)) = crate::preview_cache::decode_jpeg_to_bgra(&jpeg)
-                    && let Some(buffer) = image::RgbaImage::from_raw(w, h, bgra)
-                {
-                    let key = TileKey {
-                        raster: (w, h),
-                        rect: [0, 0, w, h],
-                        ..disk_key
-                    };
-                    let Some(img) = super::page_picture(buffer) else {
-                        continue;
-                    };
-                    if document
-                        .tiles
-                        .insert_cached_thumbnail(key, img, &mut self.ledger)
-                    {
-                        hydrated = true;
+            for (page_num, disk_key, jpeg) in ram_decodes {
+                let Some((w, h)) = crate::preview_cache::jpeg_dimensions(&jpeg) else {
+                    if let Some(removed) = document.preview_cached_jpegs.remove(&page_num) {
+                        document.preview_cached_jpeg_bytes = document
+                            .preview_cached_jpeg_bytes
+                            .saturating_sub(removed.len());
                     }
+                    continue;
+                };
+                let key = TileKey {
+                    raster: (w, h),
+                    rect: [0, 0, w, h],
+                    ..disk_key
+                };
+                if document.tiles.has_exact_or_larger_thumbnail(&key)
+                    || !self.ledger.can_reserve(key.bytes())
+                {
+                    continue;
+                }
+                #[cfg(test)]
+                self.preview_ram_decodes
+                    .set(self.preview_ram_decodes.get() + 1);
+                let Some((dw, dh, bgra)) = crate::preview_cache::decode_jpeg_to_bgra(&jpeg) else {
+                    if let Some(removed) = document.preview_cached_jpegs.remove(&page_num) {
+                        document.preview_cached_jpeg_bytes = document
+                            .preview_cached_jpeg_bytes
+                            .saturating_sub(removed.len());
+                    }
+                    continue;
+                };
+                let key = TileKey {
+                    raster: (dw, dh),
+                    rect: [0, 0, dw, dh],
+                    ..key
+                };
+                let Some(buffer) = image::RgbaImage::from_raw(dw, dh, bgra) else {
+                    continue;
+                };
+                let Some(img) = super::page_picture(buffer) else {
+                    continue;
+                };
+                if document
+                    .tiles
+                    .insert_cached_thumbnail(key, img, &mut self.ledger)
+                {
+                    document.preview_refused_bytes.remove(&page_num);
+                    hydrated = true;
                 }
             }
         }
@@ -1549,6 +1600,16 @@ impl Viewer {
             .and_then(|edits| edits.metadata().opening.as_ref().and_then(|o| o.0))
             .map(|zero_based| zero_based as usize + 1)
             .filter(|page| *page >= 1 && *page <= count)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rail_followed_for_test(&self) -> usize {
+        self.rail.followed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rail_scroll_for_test(&self) -> f32 {
+        self.rail.scroll
     }
 
     /// The thumbnails of the open document, as the sidebar's page list.
@@ -3930,6 +3991,171 @@ mod tests {
                         .is_some()
                 );
             });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn rail_full_ledger_does_not_redecode_ram_or_disk_previews_and_recovers_after_free(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::layout::PageBox;
+
+        // 1. RAM previews: full ledger -> 0 decodes across 20 frames; partial room -> exact fit only;
+        //    after releasing memory -> hydrates all visible thumbnails cleanly.
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let page = PageBox {
+                view_box: [0.0, 0.0, 612.0, 792.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![page; 30];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            let raw = vec![235u8; 128 * 166 * 4];
+            let jpeg: Arc<[u8]> =
+                Arc::from(crate::preview_cache::encode_bgra_to_jpeg(&raw, 128, 166).unwrap());
+            for p in 1..=12u32 {
+                doc.preview_cached_pages.insert(p);
+                doc.preview_cached_jpeg_bytes += jpeg.len();
+                doc.preview_cached_jpegs.insert(p, Arc::clone(&jpeg));
+            }
+            let bounds = Bounds::new(point(px(0.), px(100.)), size(px(272.), px(900.)));
+
+            let share = viewer.ledger.share();
+            let held = viewer.ledger.reserve_required(share);
+            viewer.preview_ram_decodes.set(0);
+            for _ in 0..20 {
+                viewer.prepare_rail(bounds, 2.0, cx);
+            }
+            assert_eq!(
+                viewer.preview_ram_decodes.get(),
+                0,
+                "full ledger must not decode RAM preview JPEGs every frame"
+            );
+            viewer.ledger.release(held);
+
+            // Partial headroom: room for exactly 2 thumbnails of size (128+2)*(166+2)*4.
+            let one_bytes = super::super::idle_preview_bytes(page).unwrap();
+            let available = share.saturating_sub(viewer.ledger.used());
+            let partial = viewer
+                .ledger
+                .reserve_required(available.saturating_sub(one_bytes * 2));
+            viewer.preview_ram_decodes.set(0);
+            for _ in 0..20 {
+                viewer.prepare_rail(bounds, 2.0, cx);
+            }
+            assert_eq!(
+                viewer.preview_ram_decodes.get(),
+                2,
+                "partial ledger must decode only previews that fit"
+            );
+            viewer.ledger.release(partial);
+
+            // Once headroom returns, remaining visible thumbnails hydrate cleanly.
+            viewer.prepare_rail(bounds, 2.0, cx);
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(
+                viewer
+                    .rail
+                    .items
+                    .iter()
+                    .filter(|item| item.visible)
+                    .all(|item| {
+                        item.key
+                            .as_ref()
+                            .is_some_and(|key| doc.tiles.thumbnail_image(key).is_some())
+                    }),
+                "visible thumbnails must hydrate once ledger memory frees up"
+            );
+        });
+
+        // 2. Corrupt RAM JPEG is pruned on first frame without repeated decode work.
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let page = PageBox {
+                view_box: [0.0, 0.0, 612.0, 792.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![page; 8];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            let bad: Arc<[u8]> = Arc::from(vec![0xffu8, 0xd8, 0x00, 0x11, 0x22, 0x33]);
+            for p in 1..=4u32 {
+                doc.preview_cached_pages.insert(p);
+                doc.preview_cached_jpeg_bytes += bad.len();
+                doc.preview_cached_jpegs.insert(p, Arc::clone(&bad));
+            }
+            let bounds = Bounds::new(point(px(0.), px(100.)), size(px(272.), px(900.)));
+            viewer.preview_ram_decodes.set(0);
+            for _ in 0..20 {
+                viewer.prepare_rail(bounds, 2.0, cx);
+            }
+            assert_eq!(viewer.preview_ram_decodes.get(), 0);
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(doc.preview_cached_jpegs.is_empty());
+            assert_eq!(doc.preview_cached_jpeg_bytes, 0);
+        });
+
+        // 3. Disk previews (not preloaded in RAM): full ledger -> 0 background decodes across 20
+        //    frames; once room returns, disk previews hydrate normally.
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("rail-full-disk", cx);
+        let hash = format!("{:064x}", 9);
+        let cache = Arc::new(
+            crate::preview_cache::open_document_with_hash(&dir, &hash, 8, 1_000_000)
+                .unwrap()
+                .cache,
+        );
+        let bgra = vec![220u8; 128 * 166 * 4];
+        let mut held_lease = None;
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                let page = PageBox {
+                    view_box: [0.0, 0.0, 612.0, 792.0],
+                    rotation: 0,
+                    user_unit: 1.0,
+                };
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![page; 8];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                doc.preview_cache = Some(cache.clone());
+                for p in 1..=6u32 {
+                    let _ = cache.write_page_bgra(p, 128, 166, &bgra).unwrap();
+                    doc.preview_cached_pages.insert(p);
+                }
+                let share = viewer.ledger.share();
+                held_lease = Some(viewer.ledger.reserve_required(share));
+            });
+        });
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(272.), px(900.)));
+        for _ in 0..20 {
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.prepare_rail(bounds, 1.0, cx);
+                });
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            cache.disk_decode_count(),
+            0,
+            "full ledger must not spawn disk preview decodes every frame"
+        );
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                if let Some(lease) = held_lease.take() {
+                    viewer.ledger.release(lease);
+                }
+                viewer.prepare_rail(bounds, 1.0, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert!(cache.disk_decode_count() > 0);
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            let doc = viewer.document.as_ref().unwrap();
+            let key = viewer.thumbnail_key_for(0, 128).unwrap();
+            assert!(doc.tiles.has_exact_or_larger_thumbnail(&key));
         });
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -4,6 +4,7 @@
 use super::{PageReceipt, Run, Viewer, Wait, completed, later};
 use crate::{
     assistant::limits::{CAPTURE_TIMEOUT, EXTRACTION_TIMEOUT, OCR_TIMEOUT, PAGE_OP_TIMEOUT},
+    jobs::files,
     ocr::{
         chooser::{
             PageRange, Policy, Preprocessing, Quality, Segmentation, Settings as OcrSettings,
@@ -250,9 +251,9 @@ fn ocr_snapshot(
             (Value::from("no-pages-to-process"), Value::Null)
         }
         Status::Finished(Outcome::Cancelled) => (Value::from("cancelled"), Value::Null),
-        Status::Finished(Outcome::Changed) => (
+        Status::Finished(changed @ (Outcome::Changed | Outcome::FileChanged)) => (
             Value::from("document-changed"),
-            strings.text("errors.ocr.incomplete").into(),
+            ocr_session::outcome(changed, strings).0.into(),
         ),
         Status::Finished(Outcome::Failed { code, .. }) => {
             (Value::from("failed"), code.clone().into())
@@ -518,8 +519,8 @@ impl Viewer {
                     Outcome::NothingToDo { .. } => {
                         json!({"ok": true, "warning": strings.text("ocr.noPagesToProcess"), "ocr": ocr})
                     }
-                    Outcome::Failed { code, .. } => {
-                        json!({"ok": false, "error": code, "ocr": ocr})
+                    Outcome::Failed { .. } | Outcome::Changed | Outcome::FileChanged => {
+                        json!({"ok": false, "error": ocr["error"], "ocr": ocr})
                     }
                     _ => {
                         json!({"ok": false, "error": strings.text("errors.ocr.incomplete"), "ocr": ocr})
@@ -594,8 +595,10 @@ impl Viewer {
         self.agent_go_to_page(number as u64, cx);
         let tile = self.options.tile;
         let (answer, wait) = later(CAPTURE_TIMEOUT);
-        cx.background_executor()
-            .spawn(async move {
+        files::run_detached(
+            source.destination.clone(),
+            cx.background_executor(),
+            move || {
                 let stop = crate::jobs::Stop::default();
                 let result = plan
                     .render(&source, tile, &stop)
@@ -608,8 +611,8 @@ impl Viewer {
                                 "data": base64::engine::general_purpose::STANDARD.encode(&png)}})
                     });
                 answer.send(result);
-            })
-            .detach();
+            },
+        );
         Ok(Run::Wait(wait))
     }
 
@@ -842,6 +845,26 @@ mod tests {
         .unwrap();
         assert_eq!(options.languages.unwrap(), ["eng", "deu"]);
         assert!(!options.open);
+    }
+
+    #[gpui::test]
+    fn ocr_status_shares_the_readers_advice_for_each_conflict(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |_, _, cx| {
+            for (conflict, key) in [
+                (Outcome::Changed, "errors.ocr.documentChanged"),
+                (Outcome::FileChanged, "errors.ocr.fileChanged"),
+            ] {
+                let status = ocr_snapshot(
+                    &Status::Finished(conflict),
+                    &OcrSettings::default(),
+                    None,
+                    (1, 1),
+                    cx,
+                );
+                assert_eq!(status["outcome"], "document-changed");
+                assert_eq!(status["error"], strings(cx).text(key));
+            }
+        });
     }
 
     #[gpui::test]

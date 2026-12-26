@@ -601,15 +601,38 @@ fn named_destination(source: &Document, name: &[u8]) -> Option<Object> {
     None
 }
 
-/// Walks a `/Names /Dests` name tree in document order, remapping each
-/// destination through `remap_dest` and skipping malformed or cyclic branches
-/// while still enforcing catalog traversal and collection limits.
+/// Collects a `/Names /Dests` name tree in document order, remapping each
+/// destination through `remap_dest`.
 pub(crate) fn collect_remapped_name_tree_dests(
     source: &Document,
     tree: &Object,
     remap_dest: &mut impl FnMut(&Object) -> Result<Option<Object>>,
 ) -> Result<Vec<Object>> {
     let mut pairs = Vec::new();
+    walk_name_tree(source, tree, &mut |key, destination| {
+        if pairs.len() >= MAX_COLLECTION_ITEMS * 2 {
+            return Err(domain_error(
+                NativeErrorCode::TooLarge,
+                "Destination name tree exceeds catalog entry limit",
+            ));
+        }
+        if let Some(destination) = remap_dest(destination)? {
+            pairs.extend([key.clone(), destination]);
+        }
+        Ok(())
+    })?;
+    Ok(pairs)
+}
+
+/// Visits the entries of a name tree in document order as (name, value),
+/// skipping malformed or cyclic branches while still enforcing the catalog
+/// traversal limits. Returns whether nothing had to be skipped.
+pub(crate) fn walk_name_tree<'a>(
+    source: &'a Document,
+    tree: &'a Object,
+    visit: &mut impl FnMut(&'a Object, &'a Object) -> Result<()>,
+) -> Result<bool> {
+    let mut whole = true;
     let mut visited = HashSet::new();
     let mut visited_nodes = 0usize;
     let mut stack = vec![(tree, 0usize)];
@@ -617,57 +640,38 @@ pub(crate) fn collect_remapped_name_tree_dests(
         if depth >= CATALOG_WALK_DEPTH_LIMIT || visited_nodes >= CATALOG_WALK_NODE_LIMIT {
             return Err(domain_error(
                 NativeErrorCode::TooLarge,
-                "Destination name tree exceeds catalog traversal limits",
+                "Name tree exceeds catalog traversal limits",
             ));
         }
         visited_nodes += 1;
-        let Some((node_id, node_val)) = deref_local_with_id(source, node_obj) else {
+        let node = deref_local_with_id(source, node_obj)
+            .filter(|(id, _)| id.is_none_or(|id| visited.insert(id)))
+            .and_then(|(_, node)| node.as_dict().ok());
+        let Some(node) = node else {
+            whole = false;
             continue;
         };
-        if let Some(id) = node_id {
-            if !visited.insert(id) {
-                continue;
-            }
-        }
-        let Ok(node) = node_val.as_dict() else {
-            continue;
+        let mut array = |key: &[u8]| -> &'a [Object] {
+            let Ok(value) = node.get(key) else {
+                return &[];
+            };
+            let items = deref_local(source, value).and_then(|value| value.as_array().ok());
+            whole &= items.is_some();
+            items.map_or(&[], Vec::as_slice)
         };
-        if let Some(names) = node
-            .get(b"Names")
-            .ok()
-            .and_then(|names| deref_local(source, names))
-            .and_then(|names| names.as_array().ok())
-        {
-            for pair in names.chunks_exact(2) {
-                if pairs.len() >= MAX_COLLECTION_ITEMS * 2 {
-                    return Err(domain_error(
-                        NativeErrorCode::TooLarge,
-                        "Destination name tree exceeds catalog entry limit",
-                    ));
-                }
-                let Some(key_obj) = deref_local(source, &pair[0]) else {
-                    continue;
-                };
-                if !matches!(key_obj, Object::String(_, _)) {
-                    continue;
-                }
-                if let Some(destination) = remap_dest(&pair[1])? {
-                    pairs.extend([key_obj.clone(), destination]);
-                }
+        let (names, kids) = (array(b"Names"), array(b"Kids"));
+        whole &= names.len() % 2 == 0;
+        for pair in names.chunks_exact(2) {
+            match deref_local(source, &pair[0]) {
+                Some(key @ Object::String(_, _)) => visit(key, &pair[1])?,
+                _ => whole = false,
             }
         }
-        if let Some(kids) = node
-            .get(b"Kids")
-            .ok()
-            .and_then(|kids| deref_local(source, kids))
-            .and_then(|kids| kids.as_array().ok())
-        {
-            for kid in kids.iter().rev() {
-                stack.push((kid, depth + 1));
-            }
+        for kid in kids.iter().rev() {
+            stack.push((kid, depth + 1));
         }
     }
-    Ok(pairs)
+    Ok(whole)
 }
 
 /// Shared action-chain remapper for `/A`, `/AA`, and `/OpenAction`.

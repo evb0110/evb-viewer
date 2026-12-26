@@ -176,6 +176,33 @@ impl Drop for Copy {
 }
 
 #[test]
+fn a_full_profile_does_not_refuse_a_session_on_a_roomy_store() {
+    let copy = Copy::new();
+    copy.document("book");
+    copy.window("session", &["book"]);
+    let before = copy.files();
+    let chosen = Chosen::find_in(&copy.profile, None, &copy.state).unwrap();
+    let build = ReleaseTag::parse_version(VERSION).unwrap();
+    // The optional activation receipt cannot be written either.
+    hooks::on("manifest-temp-written", || {
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    let result = prepare_in(&copy.profile, chosen, &build, |path| {
+        if path.ends_with("EVB Viewer") {
+            Ok(0)
+        } else {
+            plenty(path)
+        }
+    });
+    hooks::clear();
+    let prepared = result.unwrap();
+    assert_eq!(prepared.root, copy.root);
+    assert!(prepared.activation.is_none());
+    assert!(prepared.refused.is_empty());
+    assert_eq!(copy.files(), before);
+}
+
+#[test]
 fn no_space_or_unavailable_volume_prevents_an_intent_and_state_creation() {
     let copy = Copy::new();
     let build = ReleaseTag::parse_version(VERSION).unwrap();
@@ -1077,12 +1104,19 @@ fn an_interrupted_save_to_a_name_with_half_a_character_touches_nothing_beside_it
 /// A crash between the exchange and its cleanup leaves the version before the Save only in a hidden file.
 #[test]
 fn a_hidden_file_of_an_interrupted_save_to_an_unknown_place_is_named_once() {
-    for (folder, hidden, named) in [
-        ("files", Some(".half \u{fffd}.pdf.evb-replaced"), true),
-        ("files", Some(".0123456789abcdef.tmp"), true),
-        ("files", None, false),
-        // Nothing can tell what is in this one.
-        ("half \u{fffd}", None, true),
+    use crate::store::reach::drills;
+    for (folder, hidden, is_silent, named) in [
+        (
+            "files",
+            Some(".half \u{fffd}.pdf.evb-replaced"),
+            false,
+            true,
+        ),
+        ("files", Some(".0123456789abcdef.tmp"), false, true),
+        ("files", None, false, false),
+        // Nothing can tell what is in these. The second one does not hold the start.
+        ("half \u{fffd}", None, false, true),
+        ("files", None, true, true),
     ] {
         let copy = Copy::new();
         let dir = copy.document("book");
@@ -1101,7 +1135,10 @@ fn a_hidden_file_of_an_interrupted_save_to_an_unknown_place_is_named_once() {
         });
         let text = String::from_utf8(manifest::encode_bytes(&manifest)).unwrap();
         fs::write(&original, text.replace('\u{fffd}', r"\ud83d")).unwrap();
+        let drive = is_silent.then(|| drills::Dead::new(&files));
         assert!(copy.start().unwrap().0.is_empty());
+        drop(drive);
+        drills::next_start(&files);
         // Nothing of the document is left when the reader is told.
         let store = Store {
             root: copy.root.clone(),
@@ -1296,6 +1333,94 @@ fn a_refused_document_is_not_a_leftover() {
     let before = copy.files();
     checkpoints(&copy, refused).remove_leftovers();
     assert_eq!(copy.files(), before);
+}
+
+/// The bytes of two documents are only on drives that do not answer: one never tells whether the file is
+/// there, the other opens it and never delivers it. Those of the third are in the store, though its drive
+/// does not answer either.
+#[test]
+fn work_on_a_silent_drive_waits_untouched_and_the_other_work_is_offered() {
+    use crate::store::reach::drills::{Dead, next_start};
+    let copy = Copy::new();
+    let ids = ["far", "gone", "here", "near"];
+    let file = |id: &str| copy.base.join(id).join("same.pdf");
+    for id in ids {
+        let dir = copy.document(id);
+        fs::create_dir_all(file(id).parent().unwrap()).unwrap();
+        fs::write(file(id), b"first bytes").unwrap();
+        if ["far", "gone"].contains(&id) {
+            let record = dir.join("manifest.json");
+            let mut manifest = manifest::decode_bytes(&fs::read(&record).unwrap()).unwrap();
+            manifest.current = None;
+            fs::write(&record, manifest::encode_bytes(&manifest)).unwrap();
+        }
+    }
+    copy.window("one", &ids);
+    let drives = [
+        Dead::new(&file("far")),
+        Dead::in_reads(&file("gone")),
+        Dead::in_reads(&file("here")),
+    ];
+    let waiting_files = || {
+        let mut files = copy.files();
+        let is_open = |part: std::path::Component| {
+            ["here", "near"]
+                .map(std::ffi::OsStr::new)
+                .contains(&part.as_os_str())
+        };
+        files.retain(|path, _| !path.components().any(is_open));
+        files
+    };
+    let before = waiting_files();
+
+    let since = Instant::now();
+    let prepared = copy.prepare(None).unwrap();
+    // chance-ok: the limit is what is tested, and three drives that never answer cost only one
+    assert!(since.elapsed() < Duration::from_secs(20));
+    // Nothing says that they are damaged.
+    assert!(prepared.refused.is_empty(), "{:?}", prepared.refused);
+    assert!(left_out::untold(&copy.root).is_empty());
+    let store = Store {
+        root: copy.root.clone(),
+        refused: prepared.refused.into(),
+        owner: None,
+    };
+    assert_eq!(
+        ids.map(|id| store.waits_for_drive(id)),
+        [true, true, false, false]
+    );
+    let checkpoints = Checkpoints::new(store.clone());
+    assert_eq!(checkpoints.plan_claim().unwrap().windows.len(), 1);
+    checkpoints.remove_leftovers();
+    for id in ["far", "gone"] {
+        assert!(DocumentDirectory::open(&store, id).is_err());
+    }
+    for id in ["here", "near"] {
+        let document = DocumentDirectory::open(&store, id).unwrap();
+        assert!(document.state().dirty && document.lease_current().is_some());
+        assert_eq!(document.is_away(), id == "here");
+    }
+    assert_eq!(waiting_files(), before);
+
+    // The drives answer late. Those who still asked them change nothing.
+    for drive in drives {
+        drive.answer();
+    }
+    // chance-ok: nothing tells that a late thread changes nothing; a short pause can only miss it
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(waiting_files(), before);
+    assert!(DocumentDirectory::open(&store, "far").is_err());
+
+    for id in ids {
+        next_start(&file(id));
+    }
+    // The first start is over.
+    drop(prepared.lock);
+    assert!(copy.prepare(None).unwrap().refused.is_empty());
+    for id in ids {
+        assert!(!store.waits_for_drive(id));
+        DocumentDirectory::open(&store, id).unwrap();
+    }
 }
 
 #[test]
@@ -2532,4 +2657,100 @@ fn a_share_without_a_full_sync_gets_no_second_copy_of_left_out_changes() {
     testing::clear();
     assert_eq!(first, second);
     assert_eq!(fs::read(first).unwrap(), b"unsaved");
+}
+
+#[test]
+fn an_unreadable_recovery_copy_is_named_as_unchecked_and_verified_later() {
+    let (copy, source, kept) = recovery_copy();
+    fs::write(&source, b"second draft").unwrap();
+    let readable = left_out::keep_changes(&copy.root, "book", "drafts-2.json", &source).unwrap();
+
+    // Every shipped language distinguishes unchecked copies from verified ones and names {path}.
+    for language in 0..crate::shell::catalog::LANGUAGES.len() {
+        let strings = crate::shell::catalog::Strings::new(language);
+        let checked_text = left_out::notice(&strings, "errors.workspace.changesLeftOut", &kept);
+        let unchecked_text =
+            left_out::notice(&strings, "errors.workspace.changesLeftOutUnchecked", &kept);
+        let place = format!("\u{2068}{}\u{2069}", kept.display());
+        assert!(
+            unchecked_text.contains(&place),
+            "{language}: {unchecked_text}"
+        );
+        assert_ne!(unchecked_text, checked_text, "{language}");
+    }
+
+    // A copy whose flush fails stays out of checked copies, is named in the unchecked group,
+    // is not marked told by `Untold::told`, and promotes once the check succeeds.
+    hooks::on("full-sync", || Err(io::ErrorKind::StorageFull.into()));
+    let mut untold = left_out::untold(&copy.root);
+    assert!(!untold.is_empty());
+    let notices = untold.notices(&copy.root, &crate::shell::catalog::Strings::new(0));
+    let expected_unchecked = left_out::notice(
+        &crate::shell::catalog::Strings::new(0),
+        "errors.workspace.changesLeftOutUnchecked",
+        &kept,
+    );
+    assert!(notices.contains(&expected_unchecked), "{notices:?}");
+    assert!(untold.take_copies(&copy.root).is_empty());
+    let mut unchecked = untold.take_unchecked_copies(&copy.root);
+    unchecked.sort();
+    let mut both = vec![kept.clone(), readable.clone()];
+    both.sort();
+    assert_eq!(unchecked, both);
+    assert_eq!(
+        left_out::verify_copies(&copy.root, &both),
+        (Vec::new(), both.clone())
+    );
+    hooks::clear();
+    assert_eq!(
+        left_out::verify_copies(&copy.root, &both),
+        (both.clone(), Vec::new())
+    );
+
+    // Real unreadable permissions on one copy split the two groups: the readable copy is checked
+    // while the unreadable one is named as unchecked and verified separately once readable again.
+    #[cfg(unix)]
+    {
+        mode(&kept, 0o000);
+        if fs::File::open(&kept).is_ok() {
+            // Running as root bypasses 0o000 file mode; restore and skip only the chmod check.
+            mode(&kept, 0o600);
+        } else {
+            let mut untold = left_out::untold(&copy.root);
+            let checked = untold.take_copies(&copy.root);
+            let unchecked = untold.take_unchecked_copies(&copy.root);
+            assert_eq!(checked, std::slice::from_ref(&readable));
+            assert_eq!(unchecked, std::slice::from_ref(&kept));
+            // Calling `told` must not settle an unchecked copy.
+            let raw_untold = left_out::untold(&copy.root);
+            raw_untold.told(&copy.root).unwrap();
+            assert_eq!(
+                left_out::untold(&copy.root).take_unchecked_copies(&copy.root),
+                std::slice::from_ref(&kept)
+            );
+            assert_eq!(
+                left_out::verify_copies(&copy.root, std::slice::from_ref(&kept)),
+                (Vec::new(), vec![kept.clone()])
+            );
+
+            mode(&kept, 0o600);
+            assert_eq!(
+                left_out::verify_copies(&copy.root, std::slice::from_ref(&kept)),
+                (vec![kept.clone()], Vec::new())
+            );
+            left_out::seen(&kept).unwrap();
+            assert_eq!(
+                left_out::verify_copies(&copy.root, std::slice::from_ref(&kept)),
+                (Vec::new(), Vec::new())
+            );
+        }
+    }
+
+    // A non-regular entry at the copy name is dropped from both groups.
+    fs::remove_file(&kept).unwrap();
+    fs::create_dir(&kept).unwrap();
+    assert_eq!(
+        left_out::verify_copies(&copy.root, std::slice::from_ref(&kept)),
+        (Vec::new(), Vec::new())
+    );
 }

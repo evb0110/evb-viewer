@@ -169,6 +169,7 @@ impl NoticeText {
             UserReason::ReadOnlyLabel => Self::Key("errors.annotation.readOnlyLabel"),
             UserReason::IncompleteThread => Self::Key("annotations.incompleteThread"),
             UserReason::LockedNote => Self::Key("errors.annotation.lockedNote"),
+            UserReason::LockedReply => Self::Key("errors.annotation.lockedReply"),
             UserReason::FreeTextEmpty => Self::Key("errors.annotation.enterText"),
             UserReason::TextBoxMoved => Self::Key("errors.annotation.textBoxMoved"),
             UserReason::FreeTextDraftKept => Self::Key("errors.annotation.draftKept"),
@@ -210,12 +211,16 @@ impl NoticeText {
                 Self::Limit("errors.annotation.bookmarkDepth", *limit)
             }
             UserReason::RecoveryNoteTooLong => Self::Key("errors.workspace.recoveryNoteTooLong"),
+            UserReason::OutputNameTaken => Self::Key("errors.export.nameTaken"),
             UserReason::PublicationUncertain => Self::Key("errors.save.publicationUncertain"),
             UserReason::AppDiskFull(folder) => {
                 Self::Path("errors.save.appDiskFull", folder.clone())
             }
             UserReason::TemporaryDiskFull(folder) => {
                 Self::Path("errors.save.temporaryDiskFull", folder.clone())
+            }
+            UserReason::SaveUnknown(folder) => {
+                Self::Path("errors.save.otherUnknown", folder.clone())
             }
             UserReason::ChangeUncertain => Self::Key("errors.pageOps.uncertain"),
             UserReason::CapturePixels(limit) => Self::Limit("errors.capture.smallerPixels", *limit),
@@ -408,13 +413,22 @@ impl Strings {
     /// (`app/utils/formatters.ts`): localized units (`common.unit*`), localized
     /// decimal separator, and `Intl.NumberFormat`-matching thousands grouping.
     pub fn format_bytes(&self, bytes: u64) -> String {
+        self.format_bytes_with_base(bytes, 1024)
+    }
+
+    /// The log export limit is expressed in decimal MB.
+    pub fn format_log_bytes(&self, bytes: u64) -> String {
+        self.format_bytes_with_base(bytes, 1000)
+    }
+
+    fn format_bytes_with_base(&self, bytes: u64, base: u64) -> String {
         const UNITS: [&str; 4] = [
             "common.unitKilobyte",
             "common.unitMegabyte",
             "common.unitGigabyte",
             "common.unitTerabyte",
         ];
-        if bytes < 1024 {
+        if bytes < base {
             return format!(
                 "{} {}",
                 self.format_uint(bytes),
@@ -424,8 +438,8 @@ impl Strings {
         let mut value = bytes as f64;
         let mut unit_index = 0usize;
         loop {
-            value /= 1024.0;
-            if value < 1024.0 || unit_index + 1 >= UNITS.len() {
+            value /= base as f64;
+            if value < base as f64 || unit_index + 1 >= UNITS.len() {
                 break;
             }
             unit_index += 1;
@@ -610,6 +624,7 @@ mod tests {
                 // These are about both apps, whichever of them shows them.
                 for key in [
                     "nextImport.movedTitle",
+                    "nextImport.completeTitle",
                     "nextImport.sharedDescription",
                     "nextImport.linkedDescription",
                     "nextImport.unfinishedDescription",
@@ -620,7 +635,13 @@ mod tests {
                     assert!(text.contains(NEXT), "{code} {key}: {text}");
                     assert_eq!(others.matches(STABLE).count(), 1, "{code} {key}: {text}");
                 }
-                for key in ["nextImport.laterTitle", "nextImport.appKeptTitle"] {
+                for key in [
+                    "nextImport.laterTitle",
+                    "nextImport.completeDescription",
+                    "nextImport.checkFolder",
+                    "nextImport.unreadable",
+                    "nextImport.hiddenCopy",
+                ] {
                     let text = strings.text(key);
                     assert!(text.contains(NEXT), "{code} {key}: {text}");
                 }
@@ -709,6 +730,7 @@ mod tests {
             UserReason::AnnotationGone,
             UserReason::ReadOnlyLabel,
             UserReason::LockedNote,
+            UserReason::LockedReply,
             UserReason::IncompleteThread,
             UserReason::FreeTextEmpty,
             UserReason::TextBoxMoved,
@@ -740,9 +762,11 @@ mod tests {
             UserReason::SaveApplyingOcr,
             UserReason::BookmarkDepth(128),
             UserReason::RecoveryNoteTooLong,
+            UserReason::OutputNameTaken,
             UserReason::PublicationUncertain,
             UserReason::AppDiskFull("/app/data".into()),
             UserReason::TemporaryDiskFull("/tmp".into()),
+            UserReason::SaveUnknown("/app/data".into()),
             UserReason::ChangeUncertain,
             UserReason::CapturePixels(4096),
             UserReason::CaptureMiB(16),

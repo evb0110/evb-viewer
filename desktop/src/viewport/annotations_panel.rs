@@ -1,17 +1,16 @@
-//! The Annotations sidebar panel (`PdfAnnotationsPanel.vue`): tool grid,
-//! Keep active / Pen tablet mode / whiteboard actions above Track A's
+//! The Annotations sidebar panel (`PdfAnnotationsPanel.vue`): three stacked
+//! parts — tools (with active-mode chips only when a mode is on), the
 //! `Viewer::notes_element(cx)` list, and the inline style inspector below it.
 //!
 //! All style calculations, steppers, sliders, colour pickers, and numeric
 //! editors are shared directly with `viewport/styles.rs` (single owner).
 use super::{
     Viewer,
-    editor::{SWATCHES, Tool},
+    editor::{SWATCHES, Tool, color_name},
     figures::Figure,
     styles::{
         Controls, DRAW_PRESETS, Property, Stepper, TURN_LEFT, TURN_RIGHT, Target, draw_preset,
     },
-    tab::TabEvent,
 };
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
@@ -19,7 +18,7 @@ use crate::ui::swatch;
 use crate::{
     shell::{
         commands::{Action, Origin},
-        settings::{PreferenceEdit, Settings},
+        settings::Settings,
         theme::{KeyboardControl, Theme},
     },
     ui::{self, TooltipExt as _, tokens},
@@ -183,6 +182,12 @@ fn fill_well_state_canvas(
 /// inspector yields this much first and scrolls, whatever tool is chosen.
 const LIST_FLOOR: f32 = 126.0;
 
+/// Steady height of the Tool defaults / Style inspector across tools at 100%
+/// scale so the divider never jumps when switching tools, tall enough to show
+/// Draw's two-row 24 px colour swatches, sliders, and Pen/Pencil/Marker presets
+/// without clipping at the default sidebar width.
+const INSPECTOR_HEIGHT: f32 = 280.0;
+
 impl Viewer {
     pub(super) fn annotations_panel(
         &mut self,
@@ -203,8 +208,7 @@ impl Viewer {
         let scale = active.scale();
         let labels = active.strings.clone();
 
-        let tools =
-            self.annotations_tools_section(sidebar_width, scale, theme, palette, &labels, cx);
+        let tools = self.annotations_tools_section(sidebar_width, scale, theme, &labels, cx);
         let list = self.notes_element(cx);
         let inspector = self.annotations_inspector_section(
             sidebar_width,
@@ -247,7 +251,6 @@ impl Viewer {
         sidebar_width: f32,
         scale: f32,
         theme: Theme,
-        palette: tokens::Palette,
         labels: &crate::shell::catalog::Strings,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -257,8 +260,7 @@ impl Viewer {
         let cols: usize = if inner_width <= 192.0 * scale { 4 } else { 6 };
         let visual_busy = self.visual_busy_shown(cx);
         let can_annotate = self.can_annotate() && !visual_busy;
-        let can_edit = self.editable() && !visual_busy;
-        let current_tool = self.editor.tool;
+        let current_tool = self.tool_in_hand(cx);
         // Measured from `PdfAnnotationToolbar.vue`: width 100% of column, height --app-control-height-md (36 px),
         // icon --app-space-14xl (17.6 px), gap --app-space-sm (4 px).
         let grid_gap = tokens::SPACE_SM * scale;
@@ -275,10 +277,11 @@ impl Viewer {
                 let is_active = if let Some(tool) = tool {
                     current_tool == Some(tool)
                 } else {
-                    current_tool.is_none() && self.editor.annotation_select
+                    current_tool.is_none() && !self.hand && !self.area_armed
                 };
                 let disabled = tool.is_some() && !can_annotate;
                 let label = labels.text(label_key).to_owned();
+                let stop_tip = format!("{label}\n{}", labels.text("annotations.pressAgainToStop"));
                 let entity = cx.entity();
                 let btn = ui::IconButton::new(id, icon, label)
                     .width(px(cell_width))
@@ -287,6 +290,9 @@ impl Viewer {
                     .radius(button_radius)
                     .pressed(is_active)
                     .disabled(disabled)
+                    .when(tool.is_some() && is_active, |btn| {
+                        btn.tooltip_text(stop_tip)
+                    })
                     .on_click(move |_, window, cx| {
                         entity.update(cx, |viewer, cx| {
                             viewer.after_note(window, cx, move |viewer, window, cx| {
@@ -300,13 +306,8 @@ impl Viewer {
                                     }
                                     viewer.arm(t, cx);
                                 } else {
-                                    viewer.hand = false;
-                                    viewer.drag = None;
-                                    viewer.area_armed = false;
-                                    viewer.editor.disarm();
-                                    viewer.editor.annotation_select = true;
+                                    viewer.choose_pointer(false, cx);
                                     viewer.record(json!({"event": "tool", "tool": "None"}));
-                                    cx.notify();
                                 }
                                 let target = viewer.focus_handle(cx);
                                 window.focus(&target, cx);
@@ -336,89 +337,88 @@ impl Viewer {
             .gap(px(grid_gap))
             .children(rows);
 
-        let keeps_every_tool = self.keep_every_tool(cx);
-        let keep_active_checked = active.annotation_keep_active || keeps_every_tool;
-        let keep_active_disabled = current_tool == Some(Tool::Note) || keeps_every_tool;
-        let keep_active_next = !active.annotation_keep_active;
-        let keep_active_row = self.panel_checkbox(
-            "annotation-keep-active",
-            labels.text("annotations.keepActive").to_owned(),
-            None,
-            keep_active_checked,
-            keep_active_disabled,
-            scale,
-            theme,
-            palette,
-            cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                if !keep_active_disabled {
-                    Settings::set_preference(
-                        PreferenceEdit::AnnotationKeepActive(keep_active_next),
-                        cx,
-                    );
-                    viewer.record(json!({
-                        "event": "annotation-keep-active",
-                        "enabled": keep_active_next,
-                    }));
-                    cx.notify();
-                }
-            }),
-        );
-
-        let pen_tablet_checked = active.pen_tablet_mode;
-        let pen_tablet_next = !pen_tablet_checked;
-        let pen_tablet_row = self.panel_checkbox(
-            "annotation-pen-tablet-mode",
-            labels.text("annotations.penTabletMode").to_owned(),
-            Some(
-                labels
-                    .text("annotations.penTabletModeDescription")
-                    .to_owned(),
-            ),
-            pen_tablet_checked,
-            false,
-            scale,
-            theme,
-            palette,
-            cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                Settings::set_preference(PreferenceEdit::PenTabletMode(pen_tablet_next), cx);
-                viewer.record(json!({
-                    "event": "pen-tablet-mode",
-                    "enabled": pen_tablet_next,
-                }));
-                cx.notify();
-            }),
-        );
-
-        let mut whiteboard_actions = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(tokens::SPACE_XS * scale))
-            .ml(px(-tokens::SPACE_SM * scale));
-        whiteboard_actions = whiteboard_actions.child(self.panel_action_button(
-            "annotation-new-whiteboard",
-            "ph:chalkboard-simple",
-            labels.text("menu.newWhiteboard").to_owned(),
-            false,
-            scale,
-            theme,
-            cx.listener(|_, _: &ClickEvent, _, cx| {
-                cx.emit(TabEvent::Workspace(Action::NewWhiteboard));
-            }),
-        ));
-        if self.is_whiteboard(cx) {
-            whiteboard_actions = whiteboard_actions.child(self.panel_action_button(
-                "annotation-whiteboard-add-page",
-                "ph:plus",
-                labels.text("annotations.addWhiteboardPage").to_owned(),
-                !can_edit,
-                scale,
-                theme,
-                cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                    viewer.run_action(Action::AddWhiteboardPage, Origin::Toolbar, window, cx);
-                }),
-            ));
-        }
+        let show_keep_active =
+            self.can_toggle_keep_tool_active(cx) && active.annotation_keep_active;
+        let show_pen_tablet = active.pen_tablet_mode;
+        let keep_chip_focus = self.tab.sidebar.as_ref().map(|s| s.keep_tool_chip.clone());
+        let pen_chip_focus = self.tab.sidebar.as_ref().map(|s| s.pen_tablet_chip.clone());
+        let active_modes = (show_keep_active || show_pen_tablet).then(|| {
+            let mut chips = div()
+                .debug_selector(|| "annotations-active-modes".into())
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(tokens::SPACE_XS * scale));
+            if show_keep_active {
+                let mode_label = labels.text("annotations.keepActive").to_owned();
+                let turn_off = labels
+                    .text("annotations.turnOffMode")
+                    .replace("{mode}", &mode_label);
+                chips = chips.child(self.active_mode_chip(
+                    "annotation-active-keep-tool",
+                    mode_label,
+                    turn_off,
+                    keep_chip_focus,
+                    scale,
+                    theme,
+                    cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                        let chip_had_focus = viewer
+                            .tab
+                            .sidebar
+                            .as_ref()
+                            .is_some_and(|s| s.keep_tool_chip.is_focused(window));
+                        if viewer.set_keep_tool_active(false, cx)
+                            && chip_had_focus
+                            && let Some(more) = viewer
+                                .tab
+                                .sidebar
+                                .as_ref()
+                                .map(|s| s.annotations_more.clone())
+                        {
+                            window.focus(&more, cx);
+                        }
+                    }),
+                ));
+            }
+            if show_pen_tablet {
+                let mode_label = labels.text("annotations.penTabletMode").to_owned();
+                let turn_off = labels
+                    .text("annotations.turnOffMode")
+                    .replace("{mode}", &mode_label);
+                chips = chips.child(self.active_mode_chip(
+                    "annotation-active-pen-tablet",
+                    mode_label,
+                    turn_off,
+                    pen_chip_focus,
+                    scale,
+                    theme,
+                    cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                        let chip_had_focus = viewer
+                            .tab
+                            .sidebar
+                            .as_ref()
+                            .is_some_and(|s| s.pen_tablet_chip.is_focused(window));
+                        if cx.global::<Settings>().active.pen_tablet_mode {
+                            viewer.run_action(Action::PenTabletMode, Origin::Toolbar, window, cx);
+                        }
+                        if chip_had_focus
+                            && !cx.global::<Settings>().active.pen_tablet_mode
+                            && let Some(sidebar) = viewer.tab.sidebar.as_ref()
+                        {
+                            let next = if viewer.can_toggle_keep_tool_active(cx)
+                                && cx.global::<Settings>().active.annotation_keep_active
+                            {
+                                sidebar.keep_tool_chip.clone()
+                            } else {
+                                sidebar.annotations_more.clone()
+                            };
+                            window.focus(&next, cx);
+                        }
+                    }),
+                ));
+            }
+            chips
+        });
 
         div()
             .debug_selector(|| "annotations-tools".into())
@@ -428,141 +428,52 @@ impl Viewer {
             .gap(px(tokens::SIDEBAR_ROW_GAP * scale))
             .pb(px(tokens::SPACE_SM * scale))
             .child(tool_grid)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .px(px(tokens::SIDEBAR_CONTENT_PADDING * scale))
-                    .child(keep_active_row)
-                    .child(pen_tablet_row)
-                    .child(whiteboard_actions),
-            )
+            .children(active_modes)
             .into_any_element()
     }
 
     #[expect(clippy::too_many_arguments)]
-    fn panel_checkbox(
+    fn active_mode_chip(
         &self,
         id: &'static str,
         label: String,
-        tooltip_text: Option<String>,
-        checked: bool,
-        disabled: bool,
-        scale: f32,
-        theme: Theme,
-        palette: tokens::Palette,
-        on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
-    ) -> AnyElement {
-        let box_size = px(tokens::ICON_SIZE_XS * scale);
-        let check_size = px(tokens::CONTROL_ICON_XS * scale);
-        let unchecked_border: Hsla = gpui::rgba(palette.border_accented).into();
-        div()
-            .id(id)
-            .role(Role::CheckBox)
-            .aria_label(label.clone())
-            .aria_selected(checked)
-            .aria_toggled(if checked {
-                accesskit::Toggled::True
-            } else {
-                accesskit::Toggled::False
-            })
-            .when_some(tooltip_text, |el, tip| el.app_tooltip(tip, ""))
-            .flex()
-            .items_center()
-            .gap(px(tokens::SPACE_3XL * scale))
-            .min_w_0()
-            .min_h(px(tokens::CONTROL_ICON_SM * scale))
-            .line_height(gpui::relative(tokens::LINE_HEIGHT_XS))
-            .rounded_sm()
-            .text_size(px(tokens::SIDEBAR_ROW_FONT_SIZE * scale))
-            .font_weight(FontWeight::MEDIUM)
-            .when(!disabled, |el| {
-                el.keyboard_control(theme)
-                    .text_color(theme.text)
-                    .control_states(theme.bar, false)
-            })
-            .when(disabled, |el| {
-                el.opacity(0.5)
-                    .text_color(theme.muted)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            })
-            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                window.prevent_default()
-            })
-            .on_click(on_click)
-            .child(
-                div()
-                    .flex_none()
-                    .size(box_size)
-                    .rounded(px(tokens::RADIUS_XS * scale))
-                    .border_1()
-                    .border_color(if checked {
-                        theme.primary
-                    } else {
-                        unchecked_border
-                    })
-                    .when(checked, |b| b.bg(theme.primary))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(checked, |b| {
-                        b.child(
-                            svg()
-                                .path("ph:check")
-                                .size(check_size)
-                                .text_color(crate::ui::contrast::on_fill(theme.page)),
-                        )
-                    }),
-            )
-            .child(div().flex_1().min_w_0().truncate().child(label))
-            .into_any_element()
-    }
-
-    #[expect(clippy::too_many_arguments)]
-    fn panel_action_button(
-        &self,
-        id: &'static str,
-        icon: &'static str,
-        label: String,
-        disabled: bool,
+        turn_off_label: String,
+        focus: Option<gpui::FocusHandle>,
         scale: f32,
         theme: Theme,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
     ) -> AnyElement {
         div()
             .id(id)
+            .debug_selector(move || id.into())
+            .when_some(focus, |el, handle| el.track_focus(&handle))
             .role(Role::Button)
-            .aria_label(label.clone())
+            .keyboard_control(theme)
+            .aria_label(turn_off_label.clone())
+            .app_tooltip(turn_off_label, "")
             .flex()
             .items_center()
-            .gap(px(tokens::SPACE_SM * scale))
-            .px(px(tokens::SPACE_3XL * scale))
+            .gap(px(tokens::SPACE_XS * scale))
+            .max_w_full()
             .h(px(tokens::CONTROL_HEIGHT_XS * scale))
+            .px(px(tokens::SPACE_SM * scale))
             .rounded(px(tokens::CONTROL_RADIUS * scale))
-            .text_size(px(tokens::FONT_SIZE_XS * scale))
-            .font_weight(FontWeight::MEDIUM)
-            .when(!disabled, |el| {
-                el.keyboard_control(theme)
-                    .text_color(theme.text)
-                    .control_states(theme.bar, false)
-            })
-            .when(disabled, |el| {
-                el.opacity(0.45)
-                    .text_color(theme.muted)
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            })
+            .text_size(px(tokens::TEXT_SIZE_META * scale))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.bar.on_ink)
+            .control_states(theme.bar, true)
             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                 window.prevent_default()
             })
             .on_click(on_click)
+            .child(div().min_w_0().truncate().child(label))
             .child(
                 svg()
-                    .path(icon)
+                    .path("ph:x")
                     .flex_none()
-                    .size(px(tokens::ICON_SIZE_SM * scale))
-                    .text_color(if disabled { theme.muted } else { theme.text }),
+                    .size(px(tokens::CONTROL_ICON_XS * scale))
+                    .text_color(theme.bar.on_ink),
             )
-            .child(label)
             .into_any_element()
     }
 
@@ -650,7 +561,7 @@ impl Viewer {
             .debug_selector(|| "annotation-inspector".into())
             .role(Role::Region)
             .aria_label(heading.clone())
-            .flex_basis(px(244. * scale))
+            .flex_basis(px(INSPECTOR_HEIGHT * scale))
             .flex_shrink_1()
             .min_h(px(68. * scale))
             .flex()
@@ -722,36 +633,44 @@ impl Viewer {
         if controls.has_color {
             let current = self.current_color(cx).map(str::to_owned);
             let color_prefix = labels.text("annotationProperties.color").to_owned();
-            // Measured from `PdfAnnotationStyleEditor.vue`:
-            // 10 rounded-square cells (`--app-annotation-color-control-size` = 24 px max),
-            // `gap: --app-space-xs` (3.2 px); below `14.5rem` (232 px) wraps at fixed 24 px with 4 px gap.
+            // Swatches stay at least 24×24; narrow panels show two balanced rows of 5
+            // sized against the actual interior width inside `tab.rs`'s `.px_2()` + overlay border.
             let inspector_inner =
-                (sidebar_width - 2.0 * tokens::SIDEBAR_CONTENT_PADDING * scale).max(0.0);
-            let narrow = inspector_inner <= 232.0 * scale;
-            let swatch_gap = if narrow {
+                (sidebar_width - 2.0 * tokens::SIDEBAR_CONTENT_PADDING - 1.0).max(0.0);
+            let desired_size = tokens::ANNOTATION_COLOR_CONTROL_SIZE * scale;
+            let single_row_gap = tokens::SPACE_XS * scale;
+            let two_rows = inspector_inner < 10.0 * desired_size + 9.0 * single_row_gap;
+            let swatch_gap = if two_rows {
                 tokens::SPACE_SM * scale
             } else {
-                tokens::SPACE_XS * scale
+                single_row_gap
             };
-            let swatch_size = if narrow {
-                tokens::ANNOTATION_COLOR_CONTROL_SIZE * scale
+            let swatch_size = if two_rows {
+                let max_five = ((inspector_inner - 4.0 * swatch_gap) / 5.0).floor();
+                desired_size
+                    .min(max_five)
+                    .max(tokens::ANNOTATION_COLOR_CONTROL_SIZE)
             } else {
-                ((inspector_inner - 9.0 * swatch_gap) / 10.0)
-                    .clamp(18.0 * scale, tokens::ANNOTATION_COLOR_CONTROL_SIZE * scale)
+                desired_size
             };
             let swatch_radius = tokens::CONTROL_RADIUS * scale;
-            let mut swatch_row = div().flex().flex_wrap().items_center().gap(px(swatch_gap));
-            for color in SWATCHES {
+            let mut swatch_cells: Vec<AnyElement> = Vec::with_capacity(SWATCHES.len() + 1);
+            for (index, color) in SWATCHES.iter().copied().enumerate() {
                 let rgb = u32::from_str_radix(&color[1..], 16).unwrap_or_default();
                 let picked = current
                     .as_deref()
                     .is_some_and(|c| c.eq_ignore_ascii_case(color));
-                let swatch_label = format!("{color_prefix} {color}");
+                let swatch_label = color_name(color)
+                    .map_or(color, |key| labels.text(key))
+                    .to_owned();
                 let id = SharedString::from(format!("panel-swatch-{color}"));
                 let fill = Some(gpui::rgb(rgb).into());
                 let swatch_el = swatch::swatch(id, fill, picked, px(swatch_size), theme)
-                    .when(color == SWATCHES[0], |el| {
+                    .when(index == 0, |el| {
                         el.debug_selector(|| "panel-swatch-first".into())
+                    })
+                    .when(index == 5, |el| {
+                        el.debug_selector(|| "panel-swatch-sixth".into())
                     })
                     .role(Role::Button)
                     .focusable()
@@ -766,7 +685,7 @@ impl Viewer {
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                         viewer.pick_color(color, cx);
                     }));
-                swatch_row = swatch_row.child(swatch_el);
+                swatch_cells.push(swatch_el.into_any_element());
             }
             // Reserved 10th cell: when the active colour is outside the 9 presets,
             // Stable shows it filled and selected at the end; clicking opens ColorPicker.
@@ -775,7 +694,11 @@ impl Viewer {
                 .filter(|c| !SWATCHES.iter().any(|s| s.eq_ignore_ascii_case(c)));
             let custom_rgb = custom_active.and_then(crate::shell::settings::parse_hex_rrggbb);
             let initial_custom = current.clone().unwrap_or_default();
-            let custom_label = format!("{color_prefix} {}", custom_active.unwrap_or("#rrggbb"));
+            let custom_label = {
+                let custom = labels.text("annotationProperties.customColor");
+                custom_active
+                    .map_or_else(|| format!("{custom}…"), |color| format!("{custom} {color}"))
+            };
             let custom_el = match custom_rgb {
                 Some(rgb) => {
                     let fill = Some(gpui::rgb(rgb).into());
@@ -784,6 +707,7 @@ impl Viewer {
                 }
                 None => div()
                     .id("style-color-custom")
+                    .debug_selector(|| "style-color-custom".into())
                     .flex_none()
                     .size(px(swatch_size))
                     .border_1()
@@ -794,12 +718,13 @@ impl Viewer {
                     .justify_center()
                     .text_xs()
                     .text_color(theme.muted)
-                    .hover(|s| s.bg(theme.bar.pressed))
+                    .control_states(theme.bar, false)
                     .child("…"),
             };
+            let color_trigger_focus = self.ensure_style_trigger_focus(Property::Color, cx);
             let custom_el = custom_el
                 .role(Role::Button)
-                .keyboard_swatch(theme)
+                .keyboard_swatch(&color_trigger_focus, theme)
                 .aria_label(custom_label.clone())
                 .aria_toggled(gpui::Toggled::from(custom_rgb.is_some()))
                 .app_tooltip(custom_label, "")
@@ -822,7 +747,8 @@ impl Viewer {
                     }
                 }));
             let color_popover = self.ensure_style_popover(Property::Color, cx);
-            let color_popover_content = self.style_color_popover_content(Property::Color, cx);
+            let color_popover_content =
+                self.style_color_popover_content(Property::Color, window, cx);
             let custom_trigger = ui::popover(
                 &color_popover,
                 "style-color-popover",
@@ -833,17 +759,52 @@ impl Viewer {
             )
             .side(ui::PopoverSide::Bottom)
             .align(ui::PopoverAlign::End);
+            swatch_cells.push(custom_trigger.into_any_element());
             let viewer_swatch = cx.entity();
-            swatch_row = swatch_row
-                .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, cx| {
-                    if let Some(&custom) = bounds.last() {
-                        viewer_swatch.update(cx, |v, _| {
-                            v.style_buttons.push(("style-color-custom", custom));
-                        });
-                    }
-                })
-                .child(custom_trigger);
-            rows.push(swatch_row.into_any_element());
+            let swatch_grid = if two_rows {
+                let second_cells = swatch_cells.split_off(5);
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(swatch_gap))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(swatch_gap))
+                            .children(swatch_cells),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(swatch_gap))
+                            .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, cx| {
+                                if let Some(&custom) = bounds.last() {
+                                    viewer_swatch.update(cx, |v, _| {
+                                        v.style_buttons.push(("style-color-custom", custom));
+                                    });
+                                }
+                            })
+                            .children(second_cells),
+                    )
+            } else {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(swatch_gap))
+                    .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, cx| {
+                        if let Some(&custom) = bounds.last() {
+                            viewer_swatch.update(cx, |v, _| {
+                                v.style_buttons.push(("style-color-custom", custom));
+                            });
+                        }
+                    })
+                    .children(swatch_cells)
+            };
+            rows.push(swatch_grid.into_any_element());
         }
 
         let mixed_label = labels.text("annotations.mixedValues").to_owned();
@@ -988,10 +949,15 @@ impl Viewer {
                 if current.mixed {
                     num_el = num_el.placeholder(mixed_label.clone());
                 }
+                let commit_number = number_entity.clone();
+                let cancel_number = number_entity.clone();
                 let field_slot = div()
                     .debug_selector(move || debug_id.into())
                     .capture_action(cx.listener(
-                        |viewer, _: &crate::field::CommitSearch, window, cx| {
+                        move |viewer, _: &crate::field::CommitSearch, window, cx| {
+                            if commit_number.read(cx).field().read(cx).is_composing() {
+                                return;
+                            }
                             let target = viewer.focus_handle(cx);
                             cx.defer_in(window, move |_, window, cx| {
                                 window.focus(&target, cx);
@@ -999,7 +965,10 @@ impl Viewer {
                         },
                     ))
                     .capture_action(cx.listener(
-                        |viewer, _: &crate::field::CancelSearch, window, cx| {
+                        move |viewer, _: &crate::field::CancelSearch, window, cx| {
+                            if cancel_number.read(cx).field().read(cx).is_composing() {
+                                return;
+                            }
                             let target = viewer.focus_handle(cx);
                             cx.defer_in(window, move |_, window, cx| {
                                 window.focus(&target, cx);
@@ -1063,11 +1032,12 @@ impl Viewer {
             let rgb = selected.and_then(crate::shell::settings::parse_hex_rrggbb);
             let bg_muted: Hsla = rgba(palette.bg_muted).into();
             let bg_accented: Hsla = rgba(palette.bg_accented).into();
+            let fill_trigger_focus = self.ensure_style_trigger_focus(Property::Fill, cx);
             let fill_well = div()
                 .id("annotation-fill-well")
                 .debug_selector(|| "annotation-fill-well".into())
                 .role(Role::Button)
-                .keyboard_swatch(theme)
+                .keyboard_swatch(&fill_trigger_focus, theme)
                 .aria_label(fill_label.clone())
                 .app_tooltip(
                     if well_tip.is_empty() {
@@ -1125,7 +1095,7 @@ impl Viewer {
                     }
                 }));
             let fill_popover = self.ensure_style_popover(Property::Fill, cx);
-            let fill_popover_content = self.style_color_popover_content(Property::Fill, cx);
+            let fill_popover_content = self.style_color_popover_content(Property::Fill, window, cx);
             let fill_trigger = ui::popover(
                 &fill_popover,
                 "style-fill-popover",
@@ -1156,7 +1126,9 @@ impl Viewer {
                 .text_size(meta_size)
                 .child(no_fill_label)
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| viewer.pick_fill(None, cx)));
+                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                    viewer.pick_fill(None, cx);
+                }));
 
             let fill_bounds_entity = cx.entity();
             let mut fill_controls = div()
@@ -1662,11 +1634,28 @@ mod tests {
         cx.run_until_parked();
 
         let idle = cx.debug_bounds("annotation-inspector").unwrap();
-        assert_eq!(idle.size.height, px(244.));
+        assert_eq!(idle.size.height, px(super::INSPECTOR_HEIGHT));
         for tool in [Tool::Draw, Tool::Note] {
             cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(tool, cx)));
             cx.run_until_parked();
             assert_eq!(cx.debug_bounds("annotation-inspector"), Some(idle));
+            if tool == Tool::Draw {
+                let body = cx.debug_bounds("annotation-inspector-body").unwrap();
+                for (id, _, _, _) in super::DRAW_PRESETS {
+                    let bounds = cx.read(|cx| {
+                        view.read(cx)
+                            .style_buttons
+                            .iter()
+                            .find(|(name, _)| *name == id)
+                            .map(|(_, rect)| *rect)
+                            .unwrap_or_else(|| panic!("missing {id}"))
+                    });
+                    assert!(
+                        bounds.bottom() <= body.bottom() + px(1.0),
+                        "{id} clipped below annotation-inspector-body: {bounds:?} vs {body:?}"
+                    );
+                }
+            }
         }
         let _ = fs::remove_dir_all(dir);
     }
@@ -1810,17 +1799,72 @@ mod tests {
     }
 
     #[gpui::test]
+    fn colour_buttons_are_called_by_name_and_only_a_custom_colour_by_code(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("annotations-colour-names", cx);
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(1024.0), px(700.0)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                viewer.arm(Tool::Draw, cx);
+                viewer.pick_color("#ef4444", cx);
+            });
+        });
+        cx.run_until_parked();
+        let labels = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                crate::ui::a11y_nodes(window)
+                    .values()
+                    .filter_map(|node| node["aria"]["label"].as_str().map(str::to_owned))
+                    .collect()
+            })
+        };
+        let shown = labels(cx);
+        for name in [
+            "Black",
+            "Red",
+            "Orange",
+            "Yellow",
+            "Green",
+            "Cyan",
+            "Blue",
+            "Purple",
+            "Pink",
+            "Custom color…",
+        ] {
+            assert!(shown.iter().any(|label| label == name), "{name}: {shown:?}");
+        }
+        assert!(!shown.iter().any(|label| label.contains('#')), "{shown:?}");
+
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.pick_color("#09a570", cx)));
+        cx.run_until_parked();
+        let shown = labels(cx);
+        assert!(
+            shown.iter().any(|label| label == "Custom color #09a570"),
+            "{shown:?}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn keep_active_persists_and_controls_tool_auto_reset(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("annotations-keep-active", cx);
         cx.update(|_, cx| {
             cx.set_global(Settings::load(Some(&dir)));
             let viewer = view.read(cx);
+            assert!(!viewer.keep_tool_active(Tool::Draw, cx));
             assert!(!viewer.keep_tool_active(Tool::Shape(Figure::Rectangle), cx));
             assert!(!viewer.keep_tool_active(Tool::Text, cx));
             assert!(!viewer.keep_tool_active(Tool::Note, cx));
 
             Settings::set_preference(PreferenceEdit::AnnotationKeepActive(true), cx);
             let viewer = view.read(cx);
+            assert!(viewer.keep_tool_active(Tool::Draw, cx));
             assert!(viewer.keep_tool_active(Tool::Shape(Figure::Rectangle), cx));
             assert!(viewer.keep_tool_active(Tool::Highlight, cx));
             assert!(viewer.keep_tool_active(Tool::Text, cx));
@@ -1835,6 +1879,18 @@ mod tests {
         let reloaded = Settings::load(Some(&dir));
         assert!(reloaded.active.annotation_keep_active);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    fn focus_style_number_input(selector: &'static str, cx: &mut gpui::VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let pt = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} must be visible in the inspector"))
+            .center();
+        cx.simulate_mouse_down(pt, gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_up(pt, gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked();
     }
 
     #[gpui::test]
@@ -1999,15 +2055,13 @@ mod tests {
         );
 
         // Numeric StyleEntry Escape restores original width; Enter commits as one undo step.
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.editor.select(Some(rect_id.clone()));
-                let controls = viewer.style_controls(cx).expect("rect controls");
-                let (stepper, current, _) = controls.steppers[0];
-                viewer.edit_style_number(stepper, current, window, cx);
+                cx.notify();
             });
         });
-        cx.run_until_parked();
+        focus_style_number_input("panel-selected-width-input", cx);
         cx.simulate_input("9");
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
@@ -2019,14 +2073,7 @@ mod tests {
                 "Escape on numeric style input must keep original strokeWidth"
             );
         });
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                let controls = viewer.style_controls(cx).expect("rect controls");
-                let (stepper, current, _) = controls.steppers[0];
-                viewer.edit_style_number(stepper, current, window, cx);
-            });
-        });
-        cx.run_until_parked();
+        focus_style_number_input("panel-selected-width-input", cx);
         cx.simulate_input("7.5");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
@@ -2087,14 +2134,7 @@ mod tests {
             .debug_bounds("annotation-fill-well")
             .expect("fill well visible");
 
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                let controls = viewer.style_controls(cx).expect("rect controls");
-                let (stepper, current, _) = controls.steppers[0];
-                viewer.edit_style_number(stepper, current, window, cx);
-            });
-        });
-        cx.run_until_parked();
+        focus_style_number_input("panel-selected-width-input", cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(
             cx.debug_bounds("panel-swatch-first"),
@@ -2153,7 +2193,7 @@ mod tests {
         cx.update(|_, cx| {
             let mut edits = PilotEdit::new(board.clone(), None);
             edits.import(Vec::new(), "rev-1").unwrap();
-            let shared = crate::workspace::document::prepared(board, edits, cx);
+            let shared = crate::workspace::document::prepared(board, None, edits, cx);
             for (view, width) in [(a, 350.), (b, 800.)] {
                 view.update(cx, |viewer, cx| {
                     viewer.continuous = true;
@@ -2203,7 +2243,7 @@ mod tests {
             a.update(cx, |viewer, cx| {
                 let mut edits = PilotEdit::new(board.clone(), None);
                 edits.import(Vec::new(), "rev-1").unwrap();
-                let shared = crate::workspace::document::prepared(board.clone(), edits, cx);
+                let shared = crate::workspace::document::prepared(board.clone(), None, edits, cx);
                 viewer.set_owner(shared);
                 viewer.add_whiteboard_page(cx);
                 viewer.add_whiteboard_page(cx); // immediate second press is a no-op
@@ -2257,13 +2297,13 @@ mod tests {
             tool_slot.size.height
         );
 
-        // Colour swatches are Stable-sized (~22-24 px), not tiny 16 px circles.
+        // Colour swatches stay at least 24×24.
         let swatch = cx
             .debug_bounds("panel-swatch-first")
             .expect("first swatch bounds");
         assert!(
-            f32::from(swatch.size.width) >= 20.0 && f32::from(swatch.size.height) >= 20.0,
-            "colour swatch must match Stable ~22-24 px rounded square, got {:?}",
+            f32::from(swatch.size.width) >= 24.0 && f32::from(swatch.size.height) >= 24.0,
+            "colour swatch must be at least 24×24, got {:?}",
             swatch.size
         );
 
@@ -2492,19 +2532,7 @@ mod tests {
         let on_rect_b = page_pt(0.55, 0.16, cx);
 
         // 1. Type opacity 50 on rect_a, then click empty paper -> commits 0.5 and closes entry.
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                let controls = viewer.style_controls(cx).unwrap();
-                let (stepper, current, _) = controls
-                    .steppers
-                    .iter()
-                    .copied()
-                    .find(|(s, _, _)| s.field == "opacity")
-                    .unwrap();
-                viewer.edit_style_number(stepper, current, window, cx);
-            });
-        });
-        cx.run_until_parked();
+        focus_style_number_input("panel-selected-opacity-input", cx);
         cx.simulate_input("50");
         cx.simulate_mouse_down(empty_paper, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(empty_paper, MouseButton::Left, Modifiers::none());
@@ -2533,20 +2561,13 @@ mod tests {
         });
 
         // 2. Type strokeWidth 6.5 on rect_a, then click directly on rect_b -> commits ONLY to rect_a!
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.editor.select(Some(rect_a.clone()));
-                let controls = viewer.style_controls(cx).unwrap();
-                let (stepper, current, _) = controls
-                    .steppers
-                    .iter()
-                    .copied()
-                    .find(|(s, _, _)| s.field == "strokeWidth")
-                    .unwrap();
-                viewer.edit_style_number(stepper, current, window, cx);
+                cx.notify();
             });
         });
-        cx.run_until_parked();
+        focus_style_number_input("panel-selected-width-input", cx);
         cx.simulate_input("6.5");
         cx.simulate_mouse_down(on_rect_b, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(on_rect_b, MouseButton::Left, Modifiers::none());
@@ -2566,15 +2587,13 @@ mod tests {
 
         // 3. Type fontSize 22 on selected label, then switch directly to another entry or blur -> commits 22.
         //    Escape still cancels, and invalid text on blur closes without changing the value.
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.editor.select(Some(label_id.clone()));
-                let controls = viewer.style_controls(cx).unwrap();
-                let (stepper, current, _) = controls.steppers[0];
-                viewer.edit_style_number(stepper, current, window, cx);
+                cx.notify();
             });
         });
-        cx.run_until_parked();
+        focus_style_number_input("panel-selected-width-input", cx);
         cx.simulate_input("22");
         cx.simulate_mouse_down(empty_paper, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(empty_paper, MouseButton::Left, Modifiers::none());
@@ -2585,15 +2604,13 @@ mod tests {
         });
 
         // Escape still cancels.
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.editor.select(Some(label_id.clone()));
-                let controls = viewer.style_controls(cx).unwrap();
-                let (stepper, current, _) = controls.steppers[0];
-                viewer.edit_style_number(stepper, current, window, cx);
+                cx.notify();
             });
         });
-        cx.run_until_parked();
+        focus_style_number_input("panel-selected-width-input", cx);
         cx.simulate_input("40");
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
@@ -2603,15 +2620,13 @@ mod tests {
         });
 
         // Invalid text on blur closes cleanly without corrupting the value.
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.editor.select(Some(label_id.clone()));
-                let controls = viewer.style_controls(cx).unwrap();
-                let (stepper, current, _) = controls.steppers[0];
-                viewer.edit_style_number(stepper, current, window, cx);
+                cx.notify();
             });
         });
-        cx.run_until_parked();
+        focus_style_number_input("panel-selected-width-input", cx);
         cx.simulate_input("not-a-number");
         cx.simulate_mouse_down(empty_paper, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(empty_paper, MouseButton::Left, Modifiers::none());
@@ -2661,20 +2676,13 @@ mod tests {
         });
         cx.run_until_parked();
         let type_width = |text: &str, cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, cx| {
+            cx.update(|_, cx| {
                 view.update(cx, |viewer, cx| {
                     viewer.editor.select(Some(rect.clone()));
-                    let controls = viewer.style_controls(cx).unwrap();
-                    let (stepper, current, _) = controls
-                        .steppers
-                        .iter()
-                        .copied()
-                        .find(|(s, _, _)| s.field == "strokeWidth")
-                        .unwrap();
-                    viewer.edit_style_number(stepper, current, window, cx);
+                    cx.notify();
                 });
             });
-            cx.run_until_parked();
+            focus_style_number_input("panel-selected-width-input", cx);
             cx.simulate_input(text);
         };
         let type_color = |text: &str, cx: &mut gpui::VisualTestContext| {
@@ -2737,7 +2745,7 @@ mod tests {
         type_color("#22c55e", cx);
         // Beside the open picker: a press on the picker itself chooses nothing yet.
         let picker = cx.debug_bounds("style-color-popover-content").unwrap();
-        let beside = gpui::point(px(8.), px(700.));
+        let beside = cx.debug_bounds("sidebar-header-title").unwrap().center();
         assert!(!picker.contains(&beside));
         press(beside, cx);
         assert_eq!(field("strokeColor", cx), "#22c55e");
@@ -2795,6 +2803,494 @@ mod tests {
         assert_eq!(field("strokeWidth", cx), 9.5);
         cx.read(|cx| assert!(!view.read(cx).unsaved(cx)));
 
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn annotations_panel_hides_modes_when_off_shows_removable_chips_and_one_more_menu(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("annotations-three-parts", cx);
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(1024.0), px(700.0)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // When both modes are off, neither checkboxes nor active-mode chips nor New Whiteboard
+        // nor a separate export button appear in the panel.
+        assert!(cx.debug_bounds("annotations-active-modes").is_none());
+        assert!(cx.debug_bounds("annotation-active-keep-tool").is_none());
+        assert!(cx.debug_bounds("annotation-active-pen-tablet").is_none());
+        assert!(cx.debug_bounds("icon-button:notes-take-out").is_none());
+        assert!(cx.debug_bounds("icon-button:annotations-more").is_some());
+        cx.update(|window, _| {
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(!tree.contains("New Whiteboard"));
+            assert!(!tree.contains("\"CheckBox\""));
+        });
+
+        // The single "…" menu validates cleanly, lists modes + copy/save annotations,
+        // omits Add page on a regular PDF, holds open state, and toggles closed on second click.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let entries = viewer.annotations_more_entries(cx);
+                assert_eq!(crate::ui::menu::validate_section_icons(&entries), Ok(()));
+                let labels: Vec<String> = entries
+                    .iter()
+                    .filter_map(|e| match e {
+                        crate::ui::MenuEntry::Item(item) => Some(item.label.to_string()),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    labels,
+                    vec![
+                        "Keep tool on",
+                        "Pen tablet mode",
+                        "Copy all annotations",
+                        "Save annotations as Text…",
+                        "Save annotations as Word…",
+                    ]
+                );
+            });
+        });
+
+        let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+            cx.refresh().unwrap();
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds(selector).expect(selector);
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+
+        click("icon-button:annotations-more", cx);
+        cx.read(|cx| assert!(view.read(cx).menu_opened_by("annotations-more", cx)));
+        click("icon-button:annotations-more", cx);
+        cx.read(|cx| assert!(!view.read(cx).menu_open(cx)));
+
+        // Turning on Keep tool on from "…" shows the active-mode chip with "on" state fill;
+        // clicking it once turns the mode off and hides the chip strip completely.
+        click("icon-button:annotations-more", cx);
+        click("menu-row-Keep tool on", cx);
+        cx.read(|cx| assert!(cx.global::<Settings>().active.annotation_keep_active));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let chip = cx
+            .debug_bounds("annotation-active-keep-tool")
+            .expect("Keep tool on chip visible");
+        let tools = cx
+            .debug_bounds("annotations-tools")
+            .expect("tools section visible");
+        assert!(chip.bottom() <= tools.bottom() + px(1.0));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let center = chip.scale(window.scale_factor()).center();
+            let theme = crate::shell::theme::Theme::new(cx.global::<Settings>().active.dark);
+            let on_fill = window.painted_quads().iter().any(|quad| {
+                quad.background == gpui::solid_background(theme.bar.on)
+                    && quad.bounds.contains(&center)
+            });
+            assert!(on_fill, "active mode chip must paint with theme.bar.on");
+        });
+        click("annotation-active-keep-tool", cx);
+        cx.read(|cx| assert!(!cx.global::<Settings>().active.annotation_keep_active));
+        assert!(cx.debug_bounds("annotations-active-modes").is_none());
+
+        // Turning on Pen tablet mode from "…" shows its chip; one click turns it off.
+        click("icon-button:annotations-more", cx);
+        click("menu-row-Pen tablet mode", cx);
+        cx.read(|cx| assert!(cx.global::<Settings>().active.pen_tablet_mode));
+        assert!(cx.debug_bounds("annotation-active-pen-tablet").is_some());
+        click("annotation-active-pen-tablet", cx);
+        cx.read(|cx| assert!(!cx.global::<Settings>().active.pen_tablet_mode));
+        assert!(cx.debug_bounds("annotations-active-modes").is_none());
+
+        // On a whiteboard, "…" adds "Add page" (still icon-uniform) and does not show a
+        // non-removable Keep tool on chip.
+        let board = crate::whiteboard::create_whiteboard_file(&dir).unwrap();
+        cx.update(|_, cx| {
+            Settings::set_preference(PreferenceEdit::AnnotationKeepActive(true), cx);
+            let mut edits = crate::pilot_edit::PilotEdit::new(board.clone(), None);
+            edits.import(Vec::new(), "rev-1").unwrap();
+            let shared = crate::workspace::document::prepared(board, None, edits, cx);
+            view.update(cx, |viewer, cx| {
+                viewer.set_owner(shared);
+                let entries = viewer.annotations_more_entries(cx);
+                assert_eq!(crate::ui::menu::validate_section_icons(&entries), Ok(()));
+                let has_add_page = entries.iter().any(|e| match e {
+                    crate::ui::MenuEntry::Item(item) => item.label.as_ref() == "Add page",
+                    _ => false,
+                });
+                assert!(has_add_page, "whiteboard more menu must offer Add page");
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("annotation-active-keep-tool").is_none(),
+            "whiteboard must not show a non-removable Keep tool on chip"
+        );
+        cx.update(|_, cx| {
+            Settings::set_preference(PreferenceEdit::AnnotationKeepActive(false), cx);
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn color_swatches_stay_at_least_24px_and_wrap_into_two_rows_when_narrow(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("annotations-swatch-rows", cx);
+        cx.simulate_resize(size(px(1200.0), px(760.0)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                viewer.arm(Tool::Highlight, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        // Narrow and default sidebar widths keep swatches >= 24×24 in two balanced rows of 5.
+        for width in [
+            crate::shell::settings::SIDEBAR_WIDTH_MIN,
+            crate::shell::settings::SIDEBAR_WIDTH_DEFAULT,
+        ] {
+            cx.update(|window, cx| {
+                Settings::set_preference(PreferenceEdit::SidebarWidth(width), cx);
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+
+            let first = cx.debug_bounds("panel-swatch-first").expect("first swatch");
+            let sixth = cx.debug_bounds("panel-swatch-sixth").expect("sixth swatch");
+            let custom = cx.read(|cx| {
+                view.read(cx)
+                    .style_buttons
+                    .iter()
+                    .find(|(id, _)| *id == "style-color-custom")
+                    .map(|(_, b)| *b)
+                    .expect("custom swatch bounds")
+            });
+            for (name, b) in [("first", first), ("sixth", sixth), ("custom", custom)] {
+                assert!(
+                    f32::from(b.size.width) >= 24.0 && f32::from(b.size.height) >= 24.0,
+                    "{name} swatch at width {width} must be >= 24×24, got {:?}",
+                    b.size
+                );
+            }
+            assert!(
+                sixth.top() >= first.bottom(),
+                "width {width} must place 6th swatch on row 2: first={first:?} sixth={sixth:?}"
+            );
+            assert!(
+                (f32::from(sixth.left()) - f32::from(first.left())).abs() <= 1.0,
+                "row 2 must align with row 1: first={first:?} sixth={sixth:?}"
+            );
+            assert!(
+                (f32::from(custom.top()) - f32::from(sixth.top())).abs() <= 1.0,
+                "custom swatch must share row 2 with 6th swatch: sixth={sixth:?} custom={custom:?}"
+            );
+        }
+
+        // Wide sidebar fits all 10 swatches in a single row while staying >= 24×24.
+        cx.update(|window, cx| {
+            Settings::set_preference(PreferenceEdit::SidebarWidth(360.0), cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let first = cx.debug_bounds("panel-swatch-first").expect("first swatch");
+        let sixth = cx.debug_bounds("panel-swatch-sixth").expect("sixth swatch");
+        let custom = cx.read(|cx| {
+            view.read(cx)
+                .style_buttons
+                .iter()
+                .find(|(id, _)| *id == "style-color-custom")
+                .map(|(_, b)| *b)
+                .expect("custom swatch bounds")
+        });
+        assert!(f32::from(first.size.width) >= 24.0 && f32::from(first.size.height) >= 24.0);
+        assert!(
+            (f32::from(sixth.top()) - f32::from(first.top())).abs() <= 1.0
+                && (f32::from(custom.top()) - f32::from(first.top())).abs() <= 1.0,
+            "wide sidebar must keep all 10 swatches on one row"
+        );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn annotations_panel_new_strings_are_localized_across_all_nine_locales() {
+        let english = crate::shell::catalog::Strings::default();
+        for (index, (code, _)) in LANGUAGES.iter().enumerate() {
+            let strings = crate::shell::catalog::Strings::new(index);
+            for key in [
+                "annotations.keepActive",
+                "annotations.moreOptions",
+                "annotations.turnOffMode",
+                "annotations.filteredCount",
+                "annotations.removed",
+                "annotations.copyAll",
+                "annotations.saveAsText",
+                "annotations.saveAsWord",
+            ] {
+                let value = strings.text(key);
+                assert_ne!(value, key, "{code} missing {key}");
+                if *code != "en" {
+                    assert_ne!(value, english.text(key), "{code} {key} stayed English");
+                }
+            }
+            let one = strings.count("annotations.copyShown", 1);
+            let many = strings.count("annotations.copyShown", 3);
+            assert!(one.contains('1'), "{code} copyShown(1): {one}");
+            assert!(many.contains('3'), "{code} copyShown(3): {many}");
+            if *code != "en" {
+                assert_ne!(one, english.count("annotations.copyShown", 1), "{code}");
+            }
+            assert!(
+                strings
+                    .text("annotations.filteredCount")
+                    .contains("{shown}")
+                    && strings
+                        .text("annotations.filteredCount")
+                        .contains("{total}"),
+                "{code} filteredCount must contain {{shown}} and {{total}}"
+            );
+            assert!(
+                strings.text("annotations.turnOffMode").contains("{mode}"),
+                "{code} turnOffMode must contain {{mode}}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn keep_tool_on_follows_one_rule_when_note_tool_is_selected(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("keep-tool-note-rule", cx);
+        cx.simulate_resize(size(px(1200.0), px(760.0)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            Settings::set_preference(PreferenceEdit::AnnotationKeepActive(true), cx);
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                viewer.arm(Tool::Highlight, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let keep_menu_disabled = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer
+                        .annotations_more_entries(cx)
+                        .into_iter()
+                        .find_map(|entry| match entry {
+                            crate::ui::MenuEntry::Item(item)
+                                if item.label.as_ref() == "Keep tool on" =>
+                            {
+                                Some(item.disabled)
+                            }
+                            _ => None,
+                        })
+                        .expect("Keep tool on menu item")
+                })
+            })
+        };
+
+        assert!(!keep_menu_disabled(cx), "Highlight allows Keep tool on");
+        assert!(
+            cx.debug_bounds("annotation-active-keep-tool").is_some(),
+            "Keep tool on chip must appear for Highlight"
+        );
+
+        // Switching to Sticky Note disables Keep tool on in "…" and hides the chip too:
+        // one rule everywhere instead of letting the chip bypass the Note guard.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| viewer.arm(Tool::Note, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(keep_menu_disabled(cx), "Note disables Keep tool on in menu");
+        assert!(
+            cx.debug_bounds("annotation-active-keep-tool").is_none(),
+            "Keep tool on chip must not appear while Note tool is active"
+        );
+        cx.read(|cx| {
+            assert!(
+                cx.global::<Settings>().active.annotation_keep_active,
+                "switching to Note must preserve the stored Keep tool on preference"
+            );
+        });
+
+        // Switching back to Highlight brings the chip back; clicking it turns the mode off.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| viewer.arm(Tool::Highlight, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let chip = cx
+            .debug_bounds("annotation-active-keep-tool")
+            .expect("Keep tool on chip returns on Highlight");
+        cx.simulate_click(chip.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.read(|cx| assert!(!cx.global::<Settings>().active.annotation_keep_active));
+        assert!(cx.debug_bounds("annotation-active-keep-tool").is_none());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn keyboard_focus_is_kept_when_dismissing_mode_chips_and_using_more_menu(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("annotations-chip-focus", cx);
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(1200.0), px(760.0)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            Settings::set_preference(PreferenceEdit::AnnotationKeepActive(true), cx);
+            Settings::set_preference(PreferenceEdit::PenTabletMode(true), cx);
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                viewer.arm(Tool::Highlight, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let focused_label = |cx: &mut gpui::VisualTestContext| -> Option<String> {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let tree = window.debug_a11y_tree_json()?;
+                let tree: serde_json::Value = serde_json::from_str(&tree).ok()?;
+                let focus = tree["gpui_focus"].as_str()?;
+                Some(tree["nodes"][focus]["aria"]["label"].as_str()?.to_owned())
+            })
+        };
+        let tab_to = |label: &str, cx: &mut gpui::VisualTestContext| {
+            let mut reached = std::collections::BTreeSet::new();
+            for _ in 0..200 {
+                cx.update(|window, cx| window.focus_next(cx));
+                cx.run_until_parked();
+                let current = focused_label(cx);
+                if current.as_deref() == Some(label) {
+                    return;
+                }
+                reached.extend(current);
+            }
+            panic!("Tab did not reach {label:?}; saw {reached:?}");
+        };
+
+        let press_enter = |cx: &mut gpui::VisualTestContext| {
+            cx.simulate_keystrokes("enter");
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            });
+            cx.run_until_parked();
+        };
+
+        // Dismiss Pen tablet mode via keyboard: Keep tool on chip appears and receives focus.
+        tab_to("Turn off Pen tablet mode", cx);
+        press_enter(cx);
+        cx.read(|cx| assert!(!cx.global::<Settings>().active.pen_tablet_mode));
+        assert_eq!(
+            focused_label(cx).as_deref(),
+            Some("Turn off Keep tool on"),
+            "dismissing Pen tablet mode chip must move focus to the revealed Keep tool on chip"
+        );
+
+        // Dismiss Keep tool on via keyboard: no chip remains, so focus moves to "More options".
+        press_enter(cx);
+        cx.read(|cx| assert!(!cx.global::<Settings>().active.annotation_keep_active));
+        assert_eq!(
+            focused_label(cx).as_deref(),
+            Some("More options"),
+            "dismissing the last active-mode chip must move focus to More options"
+        );
+
+        // Open "…" from keyboard and close with Escape: focus returns to "More options".
+        press_enter(cx);
+        cx.read(|cx| assert!(view.read(cx).menu_opened_by("annotations-more", cx)));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.read(|cx| assert!(!view.read(cx).menu_open(cx)));
+        assert_eq!(
+            focused_label(cx).as_deref(),
+            Some("More options"),
+            "closing the More options menu with Escape must return focus to More options"
+        );
+        cx.update(|window, cx| {
+            let more = view
+                .read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .unwrap()
+                .annotations_more
+                .clone();
+            assert!(
+                more.is_focused(window),
+                "annotations-more must use its persisted FocusHandle"
+            );
+        });
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn color_swatches_do_not_clip_at_150_percent_scale_in_narrow_overlay(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("annotations-swatch-narrow-150", cx);
+        cx.simulate_resize(size(px(230.0), px(760.0)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            cx.global_mut::<Settings>()
+                .active
+                .set_scale_override_for_test(Some(1.5));
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                viewer.arm(Tool::Highlight, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let inspector = cx
+            .debug_bounds("annotation-inspector")
+            .expect("inspector bounds");
+        let custom = cx.read(|cx| {
+            view.read(cx)
+                .style_buttons
+                .iter()
+                .find(|(id, _)| *id == "style-color-custom")
+                .map(|(_, b)| *b)
+                .expect("custom swatch bounds")
+        });
+        cx.update(|_, cx| {
+            cx.global_mut::<Settings>()
+                .active
+                .set_scale_override_for_test(None);
+        });
+        assert!(
+            f32::from(custom.size.width) >= 24.0 && f32::from(custom.size.height) >= 24.0,
+            "swatch must stay >= 24x24, got {:?}",
+            custom.size
+        );
+        assert!(
+            custom.right() <= inspector.right() + px(1.0),
+            "5th/custom swatch clipped past narrow overlay inspector: custom={custom:?}, inspector={inspector:?}"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 }
