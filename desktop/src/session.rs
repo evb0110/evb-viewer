@@ -65,6 +65,22 @@ pub struct Session {
     on_cancel: Option<mpsc::Sender<u64>>,
 }
 
+/// Processes count from 1, so a reply of epoch 0 only ends a wait early.
+const WAKE: u64 = 0;
+
+/// Ends the worker's wait for a reply at once, so that a withdrawal or a new
+/// request is seen without waiting for the next poll.
+#[derive(Clone)]
+pub struct Waker(mpsc::Sender<(u64, Result<Reply, Error>)>);
+
+impl Waker {
+    pub fn wake(&self) {
+        let _ = self
+            .0
+            .send((WAKE, Err(Error::new("wake", "Look at the queue"))));
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Intern {
     Pending,
@@ -377,10 +393,29 @@ impl Session {
     /// Waits up to `timeout` for the next reply the session still wants. An
     /// error means the process ended or broke the protocol, and it is gone.
     pub fn next(&mut self, timeout: Duration) -> Option<Result<Reply, Error>> {
+        self.receive(timeout, false)
+    }
+
+    /// Like `next`, but `None` as soon as a `Waker` asks the worker to look at its queue again.
+    pub fn next_or_wake(&mut self, timeout: Duration) -> Option<Result<Reply, Error>> {
+        self.receive(timeout, true)
+    }
+
+    pub fn waker(&self) -> Waker {
+        Waker(self.sender.clone())
+    }
+
+    fn receive(&mut self, timeout: Duration, wakes: bool) -> Option<Result<Reply, Error>> {
         let deadline = Instant::now() + timeout;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             let (epoch, reply) = self.replies.recv_timeout(left).ok()?;
+            if epoch == WAKE {
+                if wakes {
+                    return None;
+                }
+                continue;
+            }
             if let Some(reply) = self.accept(epoch, reply) {
                 return Some(reply);
             }

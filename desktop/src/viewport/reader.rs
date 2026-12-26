@@ -87,6 +87,7 @@ impl Drop for Reader {
     fn drop(&mut self) {
         if let Ok(mut queue) = self.queue.lock() {
             queue.closed = true;
+            queue.wake_active();
         }
     }
 }
@@ -247,7 +248,10 @@ impl Readers {
             return Ok(reader);
         }
         let (wake, receiver) = mpsc::sync_channel(1);
-        let queue = Arc::new(Mutex::new(Queue::default()));
+        let queue = Arc::new(Mutex::new(Queue {
+            waker: Some(session.waker()),
+            ..Queue::default()
+        }));
         let pid = Arc::new(AtomicU32::new(session.process_id().unwrap_or_default()));
         let restart_requested = Arc::new(AtomicBool::new(false));
         let page_count = pages.len();
@@ -536,9 +540,29 @@ struct Queue {
     pending: VecDeque<Batch>,
     /// The reader or its worker is gone, so nobody waits for a reply or none will come.
     closed: bool,
+    /// Ends the worker's wait for the engine when the active work changes.
+    waker: Option<crate::session::Waker>,
 }
 
 impl Queue {
+    /// The worker waits for the engine only while something is active. Then
+    /// it looks at the queue again at once instead of at its next poll.
+    fn wake_active(&self) {
+        if !self.active.is_empty()
+            && let Some(waker) = &self.waker
+        {
+            waker.wake();
+        }
+    }
+
+    /// Whether the next request can join the pipe behind the active ones.
+    fn ready_to_pipeline(&self, session: &Session) -> bool {
+        self.ready().is_some_and(|index| {
+            let batch = &self.pending[index];
+            batch.failures == 0 && can_pipeline(&batch.demand, session)
+        })
+    }
+
     fn submit(&mut self, demand: Demand, view: Interest) {
         // No ordinary demand joins or waits behind an optional base that has not
         // started. A running base gets the existing cumulative cancellation.
@@ -568,6 +592,7 @@ impl Queue {
             self.pending.push_back(Batch::new(demand, view));
         }
         self.yield_prepared();
+        self.wake_active();
     }
 
     /// Optional whole-page work is admitted only on an idle shared reader.
@@ -712,6 +737,7 @@ impl Queue {
             });
             !batch.views.is_empty()
         });
+        self.wake_active();
     }
 }
 
@@ -1113,11 +1139,7 @@ fn run(
                 let next_demand = {
                     let mut guard = queue.lock().unwrap();
                     // A request that lost a process goes alone, so the next loss is its own.
-                    let eligible = guard.ready().is_some_and(|index| {
-                        let batch = &guard.pending[index];
-                        batch.failures == 0 && can_pipeline(&batch.demand, &session)
-                    });
-                    if max_in_flight > 1 && eligible {
+                    if max_in_flight > 1 && guard.ready_to_pipeline(&session) {
                         guard.next()
                     } else {
                         None
@@ -1146,12 +1168,16 @@ fn run(
             if !in_flight.is_empty() {
                 let front_serial = in_flight.front().unwrap().serial;
                 session.set_generation_floor(front_serial);
-                let result = if let Some(error) = send_error {
+                let mut result = if let Some(error) = send_error {
                     Err(error)
                 } else {
-                    wait_pipelined(&mut session, &mut in_flight, queue)
+                    match wait_pipelined(&mut session, &mut in_flight, queue) {
+                        // Room in the pipe for a request that came meanwhile.
+                        Ok(None) => continue,
+                        Ok(Some(reply)) => Ok(reply),
+                        Err(error) => Err(error),
+                    }
                 };
-                let mut result = result;
                 if let (Some(djvu), Ok(Reply::DjvuTile(tile))) = (&djvu_restart, &mut result) {
                     tile.counters.epoch = djvu.epoch;
                 }
@@ -1254,15 +1280,15 @@ fn wait_pipelined(
     session: &mut Session,
     in_flight: &mut VecDeque<InFlight>,
     queue: &Mutex<Queue>,
-) -> Result<Reply, Error> {
+) -> Result<Option<Reply>, Error> {
     loop {
-        if let Some(result) = session.next(POLL_STEP) {
+        if let Some(result) = session.next_or_wake(POLL_STEP) {
             match result? {
                 Reply::Opened | Reply::DjvuOpened(_) | Reply::Released => continue,
                 answer => {
                     let front = in_flight.front().expect("non-empty pipeline");
                     if reply_matches(&front.demand, front.serial, &answer) {
-                        return Ok(answer);
+                        return Ok(Some(answer));
                     }
                     return Err(Error::new(
                         "protocol",
@@ -1271,17 +1297,21 @@ fn wait_pipelined(
                 }
             }
         }
-        let (to_cancel, drain) = {
+        let (to_cancel, drain, room) = {
             let guard = queue.lock().unwrap();
             if guard.closed {
                 return Err(closed());
             }
             let front = in_flight.front().expect("non-empty pipeline");
             let drain = guard.cancel_drain(&front.demand);
-            (pipelined_cancel_serials(in_flight, &guard), drain)
+            let room = in_flight.len() < PIPELINE_DEPTH && guard.ready_to_pipeline(session);
+            (pipelined_cancel_serials(in_flight, &guard), drain, room)
         };
         for serial in to_cancel {
             let _ = session.cancel(serial);
+        }
+        if room {
+            return Ok(None);
         }
         let front = in_flight.front().expect("non-empty pipeline");
         if front
@@ -1309,7 +1339,7 @@ fn execute(
     let cancellable = matches!(demand.work, Work::Pdf(..) | Work::Djvu);
     let mut cancel_sent: Option<Instant> = None;
     let mut next = |session: &mut Session| loop {
-        if let Some(result) = session.next(POLL_STEP) {
+        if let Some(result) = session.next_or_wake(POLL_STEP) {
             match result? {
                 Reply::Opened | Reply::DjvuOpened(_) => continue,
                 Reply::Released if !matches!(demand.work, Work::Release) => continue,
@@ -1962,7 +1992,10 @@ mod tests {
             engine.send((1, Ok(Reply::Tile(tile)))).unwrap();
         });
         // An error here makes the reader kill the process and its prepared pages.
-        assert!(wait_pipelined(&mut session, &mut in_flight, &Mutex::new(queue)).is_ok());
+        assert!(matches!(
+            wait_pipelined(&mut session, &mut in_flight, &Mutex::new(queue)),
+            Ok(Some(_))
+        ));
         decode.join().unwrap();
     }
 
@@ -2020,6 +2053,42 @@ mod tests {
         let mut session = Session::from_replies(Vec::new());
         let ended = wait_pipelined(&mut session, &mut in_flight, &Mutex::new(queue));
         assert_eq!(ended.unwrap_err().code, "closed");
+    }
+
+    /// The worker waiting for the engine sees a withdrawal or a new page at
+    /// once. Without the wake each wait below would last an hour.
+    #[test]
+    fn a_withdrawal_or_a_new_page_ends_the_wait_for_the_engine_at_once() {
+        let mut session = Session::from_replies(Vec::new());
+        let queue = Mutex::new(Queue {
+            waker: Some(session.waker()),
+            ..Queue::default()
+        });
+        let hour = Duration::from_secs(3600);
+        let (view, _replies) = interest(1);
+        let sender = view.sender.clone();
+        queue.lock().unwrap().submit(demand_for(1, false), view);
+        let mut in_flight = VecDeque::from([InFlight {
+            serial: 1,
+            demand: queue.lock().unwrap().next().unwrap(),
+            started: Instant::now(),
+            cancel_sent: None,
+        }]);
+        queue.lock().unwrap().withdraw(&sender, Some(&[]));
+        assert!(session.next_or_wake(hour).is_none(), "a withdrawal wakes");
+        // The next page joins the pipe without waiting for the answer in front.
+        queue
+            .lock()
+            .unwrap()
+            .submit(demand_for(2, false), interest(2).0);
+        assert!(matches!(
+            wait_pipelined(&mut session, &mut in_flight, &queue),
+            Ok(None)
+        ));
+        // A wait for a restarted process is never cut short by a wake.
+        session.waker().wake();
+        session.replies_for_test().send((1, raster())).unwrap();
+        assert!(matches!(session.next(hour), Some(Ok(Reply::Tile(_)))));
     }
 
     #[test]
