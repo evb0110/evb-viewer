@@ -155,12 +155,6 @@ pub(crate) fn validate_bookmark_items(items: &[BookmarkEntry], depth: usize) -> 
         ));
     }
     for item in items {
-        if item.title.len() > 4_096 {
-            return Err(domain_error(
-                NativeErrorCode::TooLarge,
-                "Bookmark title exceeds the 4096-byte admission ceiling",
-            ));
-        }
         if let Some(color) = item.color.as_deref() {
             if parse_pdf_color(Some(color)).is_none() {
                 return Err("Invalid bookmark color".into());
@@ -206,19 +200,76 @@ pub(crate) fn is_unit_number(value: f64) -> bool {
     value.is_finite() && (0.0..=1.0).contains(&value)
 }
 
-pub(crate) fn validate_shape_point(point: &ShapePoint) -> Result<()> {
-    if !is_unit_number(point.x) || !is_unit_number(point.y) {
+/// The app stops a drag at the page edge only to within rounding.
+const PAGE_EDGE_SLACK: f64 = 1e-6;
+
+fn is_on_page(value: f64) -> bool {
+    (-PAGE_EDGE_SLACK..=1.0 + PAGE_EDGE_SLACK).contains(&value)
+}
+
+/// A note or highlight that rounding alone took past the page edge ends at it.
+pub(crate) fn deserialize_mark_on_page<'de, D>(
+    deserializer: D,
+) -> std::result::Result<MarkerRect, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    serde::Deserialize::deserialize(deserializer).map(mark_on_page)
+}
+
+pub(crate) fn mark_on_page(rect: MarkerRect) -> MarkerRect {
+    let along = |start: f64, size: f64| {
+        let start = if (-PAGE_EDGE_SLACK..0.0).contains(&start) {
+            0.0
+        } else {
+            start
+        };
+        let end = start + size;
+        if end > 1.0 && is_on_page(end) {
+            (start, 1.0 - start - f64::EPSILON)
+        } else {
+            (start, size)
+        }
+    };
+    let (left, width) = along(rect.left, rect.width);
+    let (top, height) = along(rect.top, rect.height);
+    MarkerRect {
+        left,
+        top,
+        width,
+        height,
+    }
+}
+
+/// How far a line or drawing may reach, in page sizes. A finite number can still be too large for a
+/// PDF, and one in a content stream takes a character for each digit.
+const SHAPE_REACH: f64 = 10_000.0;
+/// The reader stops earlier, as a move can take the far end of a mark to twice its distance.
+pub(crate) const READ_SHAPE_REACH: f64 = SHAPE_REACH / 4.0;
+/// The widest stroke of a shape, in points.
+pub(crate) const MAX_SHAPE_STROKE_WIDTH: f64 = 1_000_000.0;
+
+fn is_in_reach(value: f64) -> bool {
+    value.abs() <= SHAPE_REACH
+}
+
+fn validate_shape_point(point: &ShapePoint, coordinate: fn(f64) -> bool) -> Result<()> {
+    if !coordinate(point.x) || !coordinate(point.y) {
         return Err("Invalid shape point".into());
     }
     Ok(())
 }
 
-pub(crate) fn validate_shape_points(points: &[ShapePoint], min_len: usize) -> Result<()> {
+fn validate_shape_points(
+    points: &[ShapePoint],
+    min_len: usize,
+    coordinate: fn(f64) -> bool,
+) -> Result<()> {
     if points.len() < min_len {
         return Err("Shape has too few points".into());
     }
     for point in points {
-        validate_shape_point(point)?;
+        validate_shape_point(point, coordinate)?;
     }
     Ok(())
 }
@@ -230,14 +281,19 @@ pub(crate) fn validate_shape_geometry(shape: &ShapeAnnotation) -> Result<()> {
     ) {
         return Err("Invalid shape type".into());
     }
-    if !is_unit_number(shape.x)
-        || !is_unit_number(shape.y)
+    // A line or drawing may reach past the page edge: the reader hands out the points of a file as they
+    // are, and Undo can bring such a mark back as a new one. Only rectangles are brought onto the page.
+    let coordinate: fn(f64) -> bool = match shape.shape_type.as_str() {
+        "rectangle" | "circle" => is_on_page,
+        _ => is_in_reach,
+    };
+    if !coordinate(shape.x)
+        || !coordinate(shape.y)
         || !shape.width.is_finite()
         || shape.width < 0.0
         || !shape.height.is_finite()
         || shape.height < 0.0
-        || !shape.stroke_width.is_finite()
-        || shape.stroke_width < 0.0
+        || !(0.0..=MAX_SHAPE_STROKE_WIDTH).contains(&shape.stroke_width)
         || !is_unit_number(shape.opacity)
     {
         return Err("Invalid shape style or bounds".into());
@@ -282,27 +338,27 @@ pub(crate) fn validate_shape_geometry(shape: &ShapeAnnotation) -> Result<()> {
         "rectangle" | "circle" => {
             if shape.width <= 0.0
                 || shape.height <= 0.0
-                || shape.x + shape.width > 1.0
-                || shape.y + shape.height > 1.0
+                || !is_on_page(shape.x + shape.width)
+                || !is_on_page(shape.y + shape.height)
             {
                 return Err("Invalid rectangular shape geometry".into());
             }
         }
         "line" | "arrow" => {
-            if !shape.x2.is_some_and(is_unit_number) || !shape.y2.is_some_and(is_unit_number) {
+            if !shape.x2.is_some_and(coordinate) || !shape.y2.is_some_and(coordinate) {
                 return Err("Invalid line shape geometry".into());
             }
         }
         "polyline" if shape.pdf_subtype.as_deref() == Some("Ink") => {
             if shape.strokes.is_empty() {
-                validate_shape_points(&shape.points, 2)?;
+                validate_shape_points(&shape.points, 2, coordinate)?;
             } else {
                 for stroke in &shape.strokes {
-                    validate_shape_points(stroke, 2)?;
+                    validate_shape_points(stroke, 2, coordinate)?;
                 }
             }
         }
-        "polyline" | "polygon" => validate_shape_points(&shape.points, 2)?,
+        "polyline" | "polygon" => validate_shape_points(&shape.points, 2, coordinate)?,
         _ => {}
     }
     Ok(())
@@ -411,16 +467,6 @@ pub(crate) fn validate_markup_mutation(markup: &MarkupMutation) -> Result<()> {
             for rect in rects {
                 validate_marker_rect(*rect)?;
             }
-        }
-        if hint
-            .contents
-            .as_ref()
-            .is_some_and(|value| value.len() > 3 * 65_536)
-        {
-            return Err(domain_error(
-                NativeErrorCode::TooLarge,
-                "Text-markup hint string is too long",
-            ));
         }
         for value in [
             hint.annotation_id.as_deref(),
@@ -1356,6 +1402,15 @@ mod bounded_input_tests {
     }
 
     #[test]
+    fn a_long_bookmark_title_of_the_file_does_not_stop_a_save() {
+        let source = format!(
+            r#"{{"bookmarks":{{"totalPages":1,"untitledLabel":"Untitled","items":[{{"title":"{}","pageIndex":0,"items":[]}}]}}}}"#,
+            "a".repeat(100_000)
+        );
+        read_native_mutations_bytes(source.as_bytes()).unwrap();
+    }
+
+    #[test]
     fn typescript_save_packets_cross_native_admission() {
         use crate::placed_images::sha256_hex;
 
@@ -1722,7 +1777,8 @@ mod bounded_input_tests {
                     annotation_id: None,
                     author: None,
                     color: Some("#ffdf40".to_string()),
-                    contents: Some("x".repeat(4_096)),
+                    // Far more than a text field of 65,536 characters: a comment is saved whole.
+                    contents: Some("x".repeat(300_000)),
                     created_at: None,
                     modified_at: None,
                     id: None,
@@ -1734,7 +1790,7 @@ mod bounded_input_tests {
             ..NativeMutationsFile::default()
         };
         validate_native_mutations(dense_highlight)
-            .expect("2,000-quad highlight with 4 KiB comment must pass save admission");
+            .expect("2,000-quad highlight with a long comment must pass save admission");
 
         // Hostile oversized ink (MAX_SHAPE_MUTATION_POINTS + 1) and highlight (MAX_MARKUP_GEOMETRY_ITEMS + 1)
         // must still be refused with TooLarge.

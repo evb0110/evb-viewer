@@ -1,6 +1,8 @@
 //! Which product this binary is. Packaging pins it at build time; every name
 //! and identifier another program knows us by follows from it here.
 
+use crate::version::Channel;
+
 /// `EVB_APP_DISTRIBUTION` as `desktop/scripts/package-plan.mjs` sets it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Identity {
@@ -77,9 +79,28 @@ impl Identity {
         }
     }
 
+    /// The name of the registry key where setup keeps the folder of the
+    /// installation. The builder derives it from the bundle identifier.
+    pub const fn windows_setup_key(self) -> &'static str {
+        match self {
+            Self::Development | Self::Next => "3cc8c0d2-7487-5a55-b3c4-c8048b406968",
+            Self::Stable | Self::Store => "b68c769c-a90b-5bb3-99a0-27aba9c7c4f1",
+        }
+    }
+
+    /// The releases this app replaces itself with. `None` when a store or
+    /// nobody updates it.
+    pub const fn update_channel(self) -> Option<Channel> {
+        match self {
+            Self::Next => Some(Channel::Nightly),
+            Self::Stable => Some(Channel::Stable),
+            Self::Development | Self::Store => None,
+        }
+    }
+
     /// Whether the app replaces its own files, rather than a store or nobody.
     pub const fn updates_itself(self) -> bool {
-        matches!(self, Self::Next | Self::Stable)
+        self.update_channel().is_some()
     }
 }
 
@@ -116,7 +137,13 @@ mod tests {
         assert_eq!(stable.package_name(), "evb-viewer");
         assert_eq!(stable.bundle_id(), "com.evb.viewer");
         assert_eq!(stable.windows_executable(), "EVB Viewer.exe");
-        assert!(stable.updates_itself());
+        // The same key as in setup-test.ps1, which checks the real setup.
+        assert_eq!(
+            stable.windows_setup_key(),
+            "b68c769c-a90b-5bb3-99a0-27aba9c7c4f1"
+        );
+        assert_eq!(stable.update_channel(), Some(Channel::Stable));
+        assert_eq!(Identity::Next.update_channel(), Some(Channel::Nightly));
         assert!(!Identity::Store.updates_itself());
         assert!(!Identity::Development.updates_itself());
     }

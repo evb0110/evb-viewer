@@ -875,6 +875,8 @@ impl AxisRange {
 pub enum Affinity {
     Start,
     Center,
+    /// The bottom of a page at the bottom of the viewport. Only the old app writes it.
+    End,
 }
 
 /// A point on a page held at a point of the viewport.

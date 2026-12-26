@@ -496,7 +496,7 @@ fn ocr_checkpoint_resume_writer_and_supersession_roundtrip() {
     assert!(
         texts
             .get(&1)
-            .is_some_and(|t| t.contains("CheckpointTextWitness")),
+            .is_some_and(|t| t.text.contains("CheckpointTextWitness")),
         "extracted texts: {texts:?}"
     );
     let vis = session.inspect_text_visibility(&[1]).unwrap();
@@ -676,7 +676,7 @@ fn ocr_real_smoke_and_multilingual_scan_samples() {
     let verify_host = MemoryHost::new(vec![written.clone()], 1);
     let mut session = OcrPdfSession::open(&verify_host).unwrap();
     let extracted = session.probe_page_texts(&[1]).unwrap();
-    let page1_text = extracted.get(&1).map(String::as_str).unwrap_or("");
+    let page1_text = extracted.get(&1).map(|t| t.text.as_str()).unwrap_or("");
     assert!(
         page1_text.split_whitespace().count() >= 3,
         "unexpected extracted text: {page1_text:?}"
@@ -708,7 +708,8 @@ fn ocr_real_smoke_and_multilingual_scan_samples() {
         .probe_page_texts(&[1])
         .unwrap()
         .remove(&1)
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .text;
     assert_eq!(resumed_text, page1_text);
     eprintln!(
         "[perf] packaged-core-ocr-smoke (eng, polarity-only): full={first_ms}ms, d7-resume={resume_ms}ms, words={}, mean_conf={:.1}",
@@ -779,12 +780,12 @@ fn ocr_real_smoke_and_multilingual_scan_samples() {
         let check_host = MemoryHost::new(vec![out_pdf], 1);
         let mut check_session = OcrPdfSession::open(&check_host).unwrap();
         let texts = check_session.probe_page_texts(&[1, 2]).unwrap();
-        assert!(texts.get(&1).is_some_and(|t| t.chars().count() > 50));
-        assert!(texts.get(&2).is_some_and(|t| t.chars().count() > 50));
+        assert!(texts.get(&1).is_some_and(|t| t.text.chars().count() > 50));
+        assert!(texts.get(&2).is_some_and(|t| t.text.chars().count() > 50));
         eprintln!(
             "[perf] reckendorf-1895-scan-2-pages (deu+ara, 2 workers): {scan_ms}ms, p1_chars={}, p2_chars={}",
-            texts[&1].chars().count(),
-            texts[&2].chars().count()
+            texts[&1].text.chars().count(),
+            texts[&2].text.chars().count()
         );
     }
 
@@ -945,5 +946,269 @@ fn ocr_admits_new_pages_under_a_lowered_worker_limit() {
             in_flight, 0,
             "admitted a page beside {in_flight} running pages under a one-worker limit: {progress:?}"
         );
+    }
+}
+
+/// One page of 24 pt lines. `/F1` is an ordinary Helvetica; `/F2` is the same
+/// font with `second` in its dictionary.
+fn page_with_two_fonts(content: &[u8], second: &str, objects: &[Vec<u8>]) -> Vec<u8> {
+    let stream = |data: &[u8]| {
+        [
+            format!("<< /Length {} >>\nstream\n", data.len()).as_bytes(),
+            data,
+            b"\nendstream",
+        ]
+        .concat()
+    };
+    let mut bodies: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources \
+          << /Font << /F1 5 0 R /F2 6 0 R >> >> >>"
+            .to_vec(),
+        stream(content),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_vec(),
+        format!("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica {second} >>").into_bytes(),
+    ];
+    bodies.extend(objects.iter().map(|data| {
+        if data.starts_with(b"<<") {
+            data.clone()
+        } else {
+            stream(data)
+        }
+    }));
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, body) in bodies.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend(format!("{} 0 obj\n", index + 1).bytes());
+        pdf.extend(body);
+        pdf.extend(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).bytes());
+    for offset in &offsets {
+        pdf.extend(format!("{offset:010} 00000 n \n").bytes());
+    }
+    pdf.extend(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            offsets.len() + 1
+        )
+        .bytes(),
+    );
+    pdf
+}
+
+fn to_unicode(entries: &str) -> Vec<u8> {
+    format!("begincmap 1 begincodespacerange <00> <FF> endcodespacerange {entries} endcmap")
+        .into_bytes()
+}
+
+/// Lower-case letters of `/F2` have no known meaning.
+fn letters_without_unicode(content: &[u8]) -> Vec<u8> {
+    let map = to_unicode("1 beginbfrange <61> <7A> <D800> endbfrange");
+    page_with_two_fonts(
+        content,
+        "/Encoding /WinAnsiEncoding /ToUnicode 7 0 R",
+        &[map],
+    )
+}
+
+fn incomplete_text_options(policy: OcrSupersessionPolicy, select_only: bool) -> OcrOptions {
+    OcrOptions {
+        pages: OcrPageSelection::All {
+            page_count: Some(1),
+            languages: vec!["eng".into()],
+        },
+        models: if select_only {
+            vec![]
+        } else {
+            vec!["eng".into()]
+        },
+        render_dpi: None,
+        quality_profile: None,
+        preprocessing_mode: None,
+        page_segmentation_mode: None,
+        supersession_policy: Some(policy),
+        replace_all_acknowledged: (policy == OcrSupersessionPolicy::ReplaceAll).then_some(true),
+        select_only: Some(select_only),
+    }
+}
+
+const PARTLY_READABLE: &[u8] = b"BT /F1 24 Tf 72 700 Td (Readable harvest notes) Tj \
+    /F2 24 Tf 0 -60 Td (forgotten mountain village) Tj ET";
+
+#[test]
+fn replace_all_recognizes_partly_readable_text_and_repeats_no_word() {
+    let Some(eng) = read_model("eng") else {
+        eprintln!("skipping: resources/tesseract/tessdata/eng.traineddata missing");
+        return;
+    };
+    let all = [
+        "Readable",
+        "harvest",
+        "notes",
+        "forgotten",
+        "mountain",
+        "village",
+    ];
+    let without_encoding = "/FirstChar 97 /LastChar 122 /Widths [556 556 500 556 556 278 556 556 \
+        222 222 500 222 833 556 556 556 556 333 500 278 556 500 722 500 500 500] \
+        /FontDescriptor 7 0 R";
+    let symbolic = b"<< /Type /FontDescriptor /FontName /Helvetica /Flags 4 /ItalicAngle 0 \
+        /Ascent 718 /Descent -207 /MissingWidth 278 /CapHeight 718 /StemV 88 /FontBBox [-166 -225 1000 931] >>";
+    let damaged = |damage: &str| {
+        let content = format!(
+            "BT /F1 24 Tf 72 700 Td (Readable harvest notes) Tj {damage} \
+             /F2 24 Tf 0 -60 Td (forgotten mountain village) Tj ET"
+        );
+        letters_without_unicode(content.as_bytes())
+    };
+    let cases = [
+        (
+            "no Unicode",
+            letters_without_unicode(PARTLY_READABLE),
+            &all[..],
+        ),
+        (
+            "no encoding",
+            page_with_two_fonts(PARTLY_READABLE, without_encoding, &[symbolic.to_vec()]),
+            &all,
+        ),
+        ("unknown operator", damaged("BOGUS"), &all),
+        ("operator without operands", damaged("12 Tj"), &all),
+        ("stray bracket", damaged("] 0 0 0 rg"), &all),
+        (
+            // Nothing after the open string is drawn or read.
+            "cut content",
+            letters_without_unicode(
+                b"BT /F1 24 Tf 72 700 Td (Readable harvest notes) Tj 0 -60 Td (forgotten ET",
+            ),
+            &all[..3],
+        ),
+    ];
+    std::thread::scope(|scope| {
+        for (cause, pdf, words) in &cases {
+            let eng = eng.clone();
+            scope.spawn(move || {
+                let host = MemoryHost::new(vec![pdf.clone(), eng], 1);
+                let options = incomplete_text_options(OcrSupersessionPolicy::ReplaceAll, false);
+                let report = run(&host, &options).unwrap();
+                assert!(report.errors.is_empty(), "{cause}: {report:?}");
+                // The page is read, also where OCR has no word to add.
+                let expected = if words.len() < all.len() {
+                    OcrOutcome::NoTextRecognized
+                } else {
+                    OcrOutcome::Written
+                };
+                assert_eq!(report.outcome, expected, "{cause}: {report:?}");
+                let pdf = host.output().unwrap_or_else(|| pdf.clone());
+                let written = MemoryHost::new(vec![pdf], 1);
+                let mut session = OcrPdfSession::open(&written).unwrap();
+                let text = session.probe_page_texts(&[1]).unwrap()[&1].text.clone();
+                let mut found: Vec<_> = text.split_whitespace().collect();
+                found.sort_unstable();
+                let mut expected = words.to_vec();
+                expected.sort_unstable();
+                assert_eq!(found, expected, "{cause}");
+            });
+        }
+    });
+}
+
+#[test]
+fn a_word_read_in_part_is_not_added_a_second_time() {
+    let Some(eng) = read_model("eng") else {
+        eprintln!("skipping: resources/tesseract/tessdata/eng.traineddata missing");
+        return;
+    };
+    // Only the capital of "Mountain" and the comma can be read.
+    let pdf =
+        letters_without_unicode(b"BT /F2 24 Tf 72 700 Td (Mountain village, forgotten) Tj ET");
+    let host = MemoryHost::new(vec![pdf, eng], 1);
+    let options = incomplete_text_options(OcrSupersessionPolicy::ReplaceAll, false);
+    let report = run(&host, &options).unwrap();
+    assert_eq!(report.outcome, OcrOutcome::Written, "{report:?}");
+    let written = MemoryHost::new(vec![host.output().unwrap()], 1);
+    let mut session = OcrPdfSession::open(&written).unwrap();
+    let text = session.probe_page_texts(&[1]).unwrap()[&1].text.clone();
+    assert!(!text.contains("ountain"), "{text}");
+    assert_eq!(text.matches('M').count(), 1, "{text}");
+    assert_eq!(text.matches("village").count(), 1, "{text}");
+    assert_eq!(text.matches("forgotten").count(), 1, "{text}");
+}
+
+#[test]
+fn good_incomplete_text_is_kept_with_a_warning_that_names_the_page() {
+    use OcrSupersessionPolicy::{MissingOnly, ReplaceAll, ReplaceEvb};
+    let select = |pdf: &[u8], policy| {
+        let host = MemoryHost::new(vec![pdf.to_vec()], 1);
+        run(&host, &incomplete_text_options(policy, true)).unwrap()
+    };
+    // One unreadable word beside good text.
+    let good = letters_without_unicode(
+        b"BT /F1 24 Tf 72 700 Td (Readable harvest notes of this year) Tj \
+          /F2 24 Tf 0 -60 Td (village) Tj ET",
+    );
+    // More unreadable than readable text, and no readable text at all.
+    let mostly_lost = letters_without_unicode(PARTLY_READABLE);
+    let lost = letters_without_unicode(b"BT /F2 24 Tf 72 700 Td (forgotten village) Tj ET");
+    for (policy, keeps_good) in [(MissingOnly, true), (ReplaceEvb, true), (ReplaceAll, false)] {
+        let report = select(&good, policy);
+        if keeps_good {
+            // As for every page OCR leaves with a warning, the run says so.
+            assert_eq!(report.outcome, OcrOutcome::Failed, "{policy:?}");
+            let skipped = &report.diagnostics[0];
+            assert_eq!(skipped.severity, OcrDiagnosticSeverity::Warning);
+            assert_eq!(skipped.page_number, Some(1));
+            assert!(
+                skipped.message.starts_with("Skipped page 1: part of its"),
+                "{}",
+                skipped.message
+            );
+        } else {
+            assert_eq!(report.outcome, OcrOutcome::Selected, "{policy:?}");
+        }
+        for pdf in [&mostly_lost, &lost] {
+            assert_eq!(
+                select(pdf, policy).outcome,
+                OcrOutcome::Selected,
+                "{policy:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn text_that_only_strict_readers_refused_counts_as_existing_text() {
+    // The standard Helvetica has no width for Omega; and a table of more than
+    // 4,096 ranges.
+    let many = (0..42)
+        .map(|_| {
+            let ranges = "<41> <41> <0041>\n".repeat(100);
+            format!("100 beginbfrange\n{ranges}endbfrange\n")
+        })
+        .collect::<String>();
+    let line: &[u8] = b"BT /F2 24 Tf 72 700 Td (Readable harvest notes \x01) Tj ET";
+    let no_width = "/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [1 /Omega] >>";
+    for pdf in [
+        page_with_two_fonts(line, no_width, &[]),
+        page_with_two_fonts(
+            b"BT /F2 24 Tf 72 700 Td (Readable harvest notes) Tj ET",
+            "/Encoding /WinAnsiEncoding /ToUnicode 7 0 R",
+            &[to_unicode(&many)],
+        ),
+    ] {
+        let host = MemoryHost::new(vec![pdf], 1);
+        let mut session = OcrPdfSession::open(&host).unwrap();
+        let text = session.probe_page_texts(&[1]).unwrap()[&1].clone();
+        assert!(text.text.starts_with("Readable harvest notes"), "{text:?}");
+        assert_eq!(text.unreadable, None);
+        let options = incomplete_text_options(OcrSupersessionPolicy::MissingOnly, true);
+        let report = run(&host, &options).unwrap();
+        assert_eq!(report.outcome, OcrOutcome::NoPagesToProcess);
+        assert_eq!(report.diagnostics[0].severity, OcrDiagnosticSeverity::Info);
     }
 }

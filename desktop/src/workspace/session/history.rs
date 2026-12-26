@@ -14,7 +14,8 @@ const CHECK_LIMIT: Duration = Duration::from_secs(3);
 
 enum Request {
     Opened(PathBuf),
-    Position(PathBuf, ReadingView),
+    /// Where the reader left the version of a file this store witness names.
+    Position(PathBuf, String, ReadingView),
     /// A recent file was chosen and is gone.
     Missing(PathBuf),
     Remove(PathBuf),
@@ -24,6 +25,8 @@ enum Request {
     Reload,
     Clear,
     Flush(oneshot::Sender<()>),
+    #[cfg(test)]
+    Barrier(oneshot::Sender<()>),
 }
 
 enum Update {
@@ -34,6 +37,8 @@ enum Update {
     Error(&'static str, Option<PathBuf>),
     /// Whether gone files were just removed and Undo can bring them back.
     CanRestore(bool),
+    #[cfg(test)]
+    Barrier(oneshot::Sender<()>),
 }
 
 pub(super) struct History {
@@ -110,13 +115,15 @@ impl History {
                                 continue;
                             }
                         },
-                        Request::Position(path, view) => match recent.remember(&path, view) {
-                            Ok(false) => continue,
-                            Ok(true) => {}
-                            Err(error) => {
-                                stderr_line!("Cannot save recent reading position: {error}")
+                        Request::Position(path, left, view) => {
+                            match recent.remember(&path, &left, view) {
+                                Ok(false) => continue,
+                                Ok(true) => {}
+                                Err(error) => {
+                                    stderr_line!("Cannot save recent reading position: {error}")
+                                }
                             }
-                        },
+                        }
                         Request::Missing(path) => {
                             let answer = match recent.remove(&path) {
                                 // Cleared or removed since the click.
@@ -187,6 +194,11 @@ impl History {
                             let _ = done.send(());
                             break;
                         }
+                        #[cfg(test)]
+                        Request::Barrier(done) => {
+                            let _ = updates.unbounded_send(Update::Barrier(done));
+                            continue;
+                        }
                     }
                     publish(&recent);
                 }
@@ -228,6 +240,10 @@ impl History {
                     }
                     Update::Error(key, path) => super::show_error(key, path, cx),
                     Update::CanRestore(can) => super::offer_recent_restore(can, cx),
+                    #[cfg(test)]
+                    Update::Barrier(done) => {
+                        let _ = done.send(());
+                    }
                 })
             }
         })
@@ -326,6 +342,18 @@ pub(super) fn stop_writer_for_test(cx: &App) {
     enqueue(Request::Flush(done), cx);
 }
 
+/// Waits until every previously queued history request has run and published to the UI state.
+#[cfg(test)]
+pub(super) fn drain_recent_for_test(cx: &mut gpui::TestAppContext) {
+    let (tx, mut rx) = oneshot::channel();
+    cx.update(|cx| enqueue(Request::Barrier(tx), cx));
+    cx.run_until_parked();
+    assert!(
+        matches!(rx.try_recv(), Ok(Some(()))),
+        "recent history worker did not settle"
+    );
+}
+
 pub fn clear_recent(cx: &App) {
     enqueue(Request::Clear, cx);
 }
@@ -407,12 +435,16 @@ pub fn reading_views(cx: &App) -> Option<Arc<[Entry]>> {
         .then(|| cx.global::<Session>().recent.entries.clone())
 }
 
-pub fn remember_view(path: &Path, view: ReadingView, cx: &App) {
+/// Remembers where the reader left `path`. `witness` names the version of it the view showed.
+pub fn remember_view(path: &Path, witness: &str, view: ReadingView, cx: &App) {
     if cx
         .global::<crate::shell::settings::Settings>()
         .active
         .remember_view
     {
-        enqueue(Request::Position(path.to_owned(), view), cx);
+        enqueue(
+            Request::Position(path.to_owned(), witness.to_owned(), view),
+            cx,
+        );
     }
 }

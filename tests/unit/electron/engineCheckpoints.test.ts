@@ -252,7 +252,7 @@ describe('desktop persistent engine checkpoints (D1 / R02-4 / R05-2)', () => {
         const runDesktopEngine = vi.fn().mockImplementation(async (_job, _inputs, opts: { outputPath?: string; scratch?: string }) => {
             return {
                 output: opts.outputPath ?? null,
-                report: { pageCount: 2, strategy: 'direct', sourceTextNotPreserved: false },
+                report: { pageCount: 2, strategy: 'direct', sourceTextNotPreserved: false, sourceTextLostPages: [] },
             };
         });
         vi.resetModules();
