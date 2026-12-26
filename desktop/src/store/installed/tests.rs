@@ -2361,10 +2361,10 @@ fn a_copy_of_unsaved_changes_is_whole_and_named_until_the_reader_closes_it() {
     // The first Save names it once more, and only the first.
     assert_eq!(
         left_out::name_again(&copy.root, "book").unwrap(),
-        Some(third.clone())
+        [third.clone()]
     );
     assert_eq!(due(), [third]);
-    assert_eq!(left_out::name_again(&copy.root, "book").unwrap(), None);
+    assert!(left_out::name_again(&copy.root, "book").unwrap().is_empty());
 }
 
 /// A Mac share that knows no full sync: the copy of an earlier start is found again, not made once more.

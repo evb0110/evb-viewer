@@ -2765,11 +2765,13 @@ fn partial_recovery_keeps_both_the_earlier_note_and_the_record_of_the_save() {
         left_out::seen(copy).unwrap();
     }
     assert!(due().is_empty());
-    left_out::name_again(store, &case.id).unwrap();
+    let named = left_out::name_again(store, &case.id).unwrap();
     assert_eq!(
-        due().into_iter().collect::<BTreeSet<_>>(),
-        copies.into_iter().collect()
+        named.iter().collect::<BTreeSet<_>>(),
+        copies.iter().collect()
     );
+    assert_eq!(due().len(), copies.len());
+    assert!(left_out::name_again(store, &case.id).unwrap().is_empty());
 }
 
 #[test]
@@ -2814,13 +2816,13 @@ fn partial_recovery_reports_a_missing_earlier_draft_and_shows_the_readable_note(
     assert_eq!(std::fs::read(case.copy(&case.side)).unwrap(), damaged);
     let store = case.store.root();
     let strings = crate::shell::catalog::Strings::new(0);
-    let notices = left_out::untold(store).notices(store, &strings);
-    assert!(
-        notices
-            .iter()
-            .any(|text| text.contains(&*case.earlier.to_string_lossy())),
-        "{notices:?}"
-    );
+    let mut untold = left_out::untold(store);
+    assert_eq!(untold.take_copies(store), [case.copy(&case.side)]);
+    let notices = untold.notices(store, &strings);
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].contains(&*case.earlier.to_string_lossy()));
+    untold.told(store).unwrap();
+    assert_eq!(left_out::untold(store).notices(store, &strings).len(), 1);
 }
 
 #[test]

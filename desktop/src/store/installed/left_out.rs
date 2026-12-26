@@ -63,8 +63,11 @@ pub(super) enum Notice {
 struct LeftOut {
     documents: BTreeMap<String, Notice>,
     told_windows: BTreeSet<String>,
-    /// The copy of unsaved changes of each document that was not saved since, by its file name.
+    /// Keep the first name in the format earlier versions read. Later recoveries can add others.
     unsaved: BTreeMap<String, String>,
+    additional_unsaved: BTreeMap<String, BTreeSet<String>>,
+    /// Earlier drafts already missing when a combined draft was read, relative to documents.
+    missing_drafts: BTreeSet<PathBuf>,
     /// Unreadable folders, by their path from the folder that holds the store, and other stores of
     /// this profile with work in them, by their whole path.
     folders: BTreeMap<String, Notice>,
@@ -744,7 +747,8 @@ fn change<T>(root: &Path, change: impl FnOnce(&mut LeftOut) -> T) -> io::Result<
 
 /// Whether `target` is a regular file with exactly `bytes`. If so, it is durable.
 fn holds(target: &Path, bytes: &[u8]) -> io::Result<bool> {
-    if !target.symlink_metadata()?.is_file() || std::fs::read(target)? != bytes {
+    let meta = target.symlink_metadata()?;
+    if !meta.is_file() || meta.len() != bytes.len() as u64 || std::fs::read(target)? != bytes {
         return Ok(false);
     }
     // Windows flushes only through a handle that may write.
@@ -755,6 +759,37 @@ fn holds(target: &Path, bytes: &[u8]) -> io::Result<bool> {
     fsio::sync_file(&file)?;
     target.parent().map_or(Ok(()), fsio::sync_dir)?;
     Ok(true)
+}
+
+impl LeftOut {
+    fn take_unsaved(&mut self, document: &str) -> impl Iterator<Item = String> + use<> {
+        self.unsaved.remove(document).into_iter().chain(
+            self.additional_unsaved
+                .remove(document)
+                .into_iter()
+                .flatten(),
+        )
+    }
+}
+
+/// The combined draft has already been kept. Only a genuinely absent earlier source can be
+/// skipped. A link, a refused name or a file the directory still lists is not proof of absence.
+pub(crate) fn keep_earlier(root: &Path, document: &str, name: &str) -> io::Result<()> {
+    let folder = document_place(root, document);
+    let path = folder.join(name);
+    match fsio::entry(&path) {
+        Ok(meta) if meta.is_file() => keep_changes(root, document, name, &path).map(drop),
+        Ok(_) => Err(fsio::invalid("the earlier draft is not a regular file")),
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                && !fsio::list(&folder)?.iter().any(|entry| entry == name) =>
+        {
+            change(root, |left| {
+                left.missing_drafts.insert(Path::new(document).join(name));
+            })
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Keeps a copy of the unsaved changes `drafts` of `document` and returns its place. By then the copy is
@@ -770,9 +805,8 @@ pub(crate) fn keep_changes(
     fsio::assert_no_symlink(&dir)?;
     // A start that stopped before the next edit left the same copy. Whatever else has its name stays.
     let usual = format!("{document}.{name}");
-    let earlier = load(root)?.unsaved.remove(document);
-    let kept = earlier
-        .into_iter()
+    let kept = load(root)?
+        .take_unsaved(document)
         .chain([usual.clone()])
         .find(|name| holds(&dir.join(name), &bytes).unwrap_or(false));
     let copy = match kept {
@@ -795,20 +829,36 @@ pub(crate) fn keep_changes(
     let place = dir.join(&copy);
     change(root, |left| {
         let documents = root.join(DOCUMENTS_DIR);
-        left.unsaved.retain(|id, _| documents.join(id).exists());
-        left.unsaved.insert(document.to_owned(), copy);
+        left.unsaved
+            .retain(|id, _| !matches!(documents.join(id).try_exists(), Ok(false)));
+        left.additional_unsaved
+            .retain(|id, _| left.unsaved.contains_key(id));
+        let first = left
+            .unsaved
+            .entry(document.to_owned())
+            .or_insert_with(|| copy.clone());
+        if *first != copy {
+            left.additional_unsaved
+                .entry(document.to_owned())
+                .or_default()
+                .insert(copy);
+        }
     })?;
     Ok(place)
 }
 
-/// After the first Save of a document that lacks some recovered changes: the place of their copy. From
-/// then on it is named until the reader closes the notice.
-pub(crate) fn name_again(root: &Path, document: &str) -> io::Result<Option<PathBuf>> {
+/// The first successful Save names every kept copy again, even after its startup notice was closed.
+pub(crate) fn name_again(root: &Path, document: &str) -> io::Result<Vec<PathBuf>> {
     change(root, |left| {
-        let name = left.unsaved.remove(document)?;
-        let copy = dir(root).join(&name);
-        left.told_windows.remove(&name);
-        copy.symlink_metadata().is_ok().then_some(copy)
+        left.take_unsaved(document)
+            .filter_map(|name| {
+                let copy = dir(root).join(&name);
+                left.told_windows.remove(&name);
+                copy.symlink_metadata()
+                    .is_ok_and(|meta| meta.is_file())
+                    .then_some(copy)
+            })
+            .collect()
     })
 }
 
@@ -856,6 +906,7 @@ pub(crate) fn notice(strings: &Strings, key: &'static str, place: &Path) -> Stri
 /// What the reader has not been told yet.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Untold {
+    missing_drafts: BTreeSet<PathBuf>,
     documents: Vec<String>,
     /// The files of the folder: window records and copies of unsaved changes.
     files: Vec<String>,
@@ -917,6 +968,7 @@ pub(crate) fn untold(root: &Path) -> Untold {
 fn listed(root: &Path) -> io::Result<Untold> {
     let left = load(root)?;
     Ok(Untold {
+        missing_drafts: left.missing_drafts,
         files: fsio::list(&dir(root))?
             .into_iter()
             .filter(|name| {
@@ -980,7 +1032,8 @@ impl Untold {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.documents.is_empty()
+        self.missing_drafts.is_empty()
+            && self.documents.is_empty()
             && self.files.is_empty()
             && self.folders.is_empty()
             && self.originals.is_empty()
@@ -1028,7 +1081,14 @@ impl Untold {
             .lists
             .iter()
             .map(|list| text("errors.workspace.keptOriginalsLeftOut", list.clone()));
+        let missing = self.missing_drafts.iter().map(|path| {
+            text(
+                "errors.workspace.earlierDraftMissing",
+                root.join(DOCUMENTS_DIR).join(path),
+            )
+        });
         folders
+            .chain(missing)
             .chain(documents)
             .chain(files)
             .chain(originals)
@@ -1045,6 +1105,9 @@ impl Untold {
                 if let Some(notice) = left.documents.get_mut(&id) {
                     *notice = Notice::Settled;
                 }
+            }
+            for path in self.missing_drafts {
+                left.missing_drafts.remove(&path);
             }
             left.told_windows.extend(self.files);
             for name in self.folders {
