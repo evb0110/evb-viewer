@@ -2175,24 +2175,30 @@ fn kept_original_notice_shows_on_open_until_dismissed(cx: &mut gpui::TestAppCont
     });
     assert_eq!(crate::store::kept_notices::find(&root, &pdf), [failed]);
 
-    // The copy of recovered changes a Save did not write is named until its notice is closed.
+    // The Save names all the copies, each until its own notice is closed.
     let store = root.join("document-store");
-    let drafts = root.join("drafts-1.json");
     std::fs::create_dir_all(store.join("documents/book")).unwrap();
-    std::fs::write(&drafts, b"{}").unwrap();
-    left_out::keep_changes(&store, "book", "drafts-1.json", &drafts).unwrap();
-    let copy = left_out::name_again(&store, "book").unwrap().unwrap();
-    let place = copy.to_string_lossy().into_owned();
-    cx.update(|cx| add_unsaved_copy_notice(copy.clone(), cx));
+    let mut places = Vec::new();
+    for name in ["drafts-1.json", "drafts-meanwhile-1.json"] {
+        let drafts = root.join(name);
+        std::fs::write(&drafts, name).unwrap();
+        let copy = left_out::keep_changes(&store, "book", name, &drafts).unwrap();
+        left_out::seen(&copy).unwrap();
+        places.push(copy.to_string_lossy().into_owned());
+    }
+    let copies = left_out::name_again(&store, "book").unwrap();
+    cx.update(|cx| add_unsaved_copy_notices(copies, cx));
     cx.run_until_parked();
-    let notices = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
-    let index = notices.iter().position(|n| n.contains(&place)).unwrap();
-    assert!(!left_out::untold(&store).is_empty());
-    cx.update(|cx| {
-        workspaces(cx)[0]
-            .update(cx, |workspace, _, cx| workspace.dismiss_notice(index, cx))
-            .unwrap();
-    });
+    for place in places {
+        let notices = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
+        let index = notices.iter().position(|n| n.contains(&place)).unwrap();
+        assert!(!left_out::untold(&store).is_empty());
+        cx.update(|cx| {
+            workspaces(cx)[0]
+                .update(cx, |workspace, _, cx| workspace.dismiss_notice(index, cx))
+                .unwrap();
+        });
+    }
     assert!(left_out::untold(&store).is_empty());
     std::fs::remove_dir_all(root).unwrap();
 }
