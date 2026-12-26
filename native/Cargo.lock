@@ -691,6 +691,7 @@ dependencies = [
  "evb-pdf-page-ops",
  "evb-pdf-tile",
  "evb-scan-cleanup",
+ "lopdf",
  "serde",
  "serde_json",
  "sha2",

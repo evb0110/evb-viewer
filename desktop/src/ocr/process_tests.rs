@@ -271,9 +271,9 @@ fn a_result_for_bytes_that_changed_is_refused() {
         fs::read(edits.working().unwrap().path.clone()).unwrap(),
         before
     );
-    // A file changed by another program before the first commit is refused the same way.
+    // A file changed by another program before the first commit is refused too, and told apart.
     let external = check_external();
-    assert_eq!(external, "revision");
+    assert_eq!(external, "file-changed");
 }
 
 fn check_external() -> String {
