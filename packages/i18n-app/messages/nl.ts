@@ -709,6 +709,9 @@ export default {
         dismissStatus: 'Deze status verbergen',
         documentPending: 'Document voorbereiden…',
         checkingInstance: '{label} controleren…',
+        checking: 'Controleren…',
+        tryAgain: 'Opnieuw proberen',
+        openSettings: 'Assistentinstellingen',
         instanceDisabled: 'Deze instantie is uitgeschakeld in Instellingen.',
         instanceMissing: 'Selecteer of configureer een providerinstantie in Instellingen.',
         signInRequired: 'Meld u aan bij deze instantie om een bericht te versturen.',
@@ -911,6 +914,8 @@ export default {
         presetAddBookmarks: 'Bladwijzers toevoegen',
         presetNumberPages: 'Pagina’s nummeren',
         presetCheckOcr: 'Controleren of OCR klaar is',
+        presetDoBoth: 'Allebei doen',
+        presetDoBothDescription: 'Pagina’s nummeren en bladwijzers toevoegen',
     },
     seo: {
         title: 'EVB Viewer Web',

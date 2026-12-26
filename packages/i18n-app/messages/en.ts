@@ -103,6 +103,9 @@ export default {
         dismissStatus: 'Hide this status',
         documentPending: 'Preparing document…',
         checkingInstance: 'Checking {label}…',
+        checking: 'Checking…',
+        tryAgain: 'Try again',
+        openSettings: 'Assistant settings',
         instanceDisabled: 'This instance is disabled in Settings.',
         instanceMissing: 'Select or configure a provider instance in Settings.',
         signInRequired: 'Sign in to this instance to send a message.',
@@ -305,6 +308,8 @@ export default {
         presetAddBookmarks: 'Add bookmarks',
         presetNumberPages: 'Number pages',
         presetCheckOcr: 'Check OCR readiness',
+        presetDoBoth: 'Do both',
+        presetDoBothDescription: 'Number pages and add bookmarks',
     },
     seo: {
         title: 'EVB Viewer Web',

@@ -104,6 +104,9 @@ export default {
         dismissStatus: 'Скрыть это состояние',
         documentPending: 'Подготовка документа…',
         checkingInstance: 'Проверка {label}…',
+        checking: 'Проверка…',
+        tryAgain: 'Попробовать снова',
+        openSettings: 'Настройки ассистента',
         instanceDisabled: 'Этот экземпляр отключён в настройках.',
         instanceMissing: 'Выберите или настройте экземпляр провайдера в настройках.',
         signInRequired: 'Войдите в этот экземпляр, чтобы отправить сообщение.',
@@ -312,6 +315,8 @@ export default {
         presetAddBookmarks: 'Добавить закладки',
         presetNumberPages: 'Пронумеровать страницы',
         presetCheckOcr: 'Проверить готовность OCR',
+        presetDoBoth: 'Сделать оба',
+        presetDoBothDescription: 'Пронумеровать страницы и добавить закладки',
     },
     seo: {
         title: 'EVB Viewer Web',
