@@ -1119,7 +1119,7 @@ impl Viewer {
         if !visible {
             self.pause_task_manager_sampling();
             self.scan_clear_compare_original();
-            self.scan.clear_caches();
+            let _ = self.scan.clear_caches();
         }
         if visible && !self.rested {
             // Reset the stall clock when a hidden tab returns to screen so time
@@ -1200,7 +1200,7 @@ impl Viewer {
             self.planned.clear();
             self.rested = false;
         }
-        self.scan.clear_caches();
+        freed = freed.saturating_add(self.scan.clear_caches());
         cx.notify();
         freed
     }

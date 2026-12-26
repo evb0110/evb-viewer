@@ -410,20 +410,37 @@ fn turned_image(image: &Arc<RenderImage>, rotation: u16) -> Arc<RenderImage> {
     Arc::new(RenderImage::new([image::Frame::new(turned)]))
 }
 
+/// Resolves the turned original for `rotation`, reusing a cached turned copy when present and
+/// otherwise rotating `raw` (called on the preview worker thread so UI never blocks on rotation).
+pub(super) fn resolve_turned_original(
+    cached_turned: &[(u16, Arc<RenderImage>)],
+    raw: Option<&Arc<RenderImage>>,
+    rotation: u16,
+) -> Option<Arc<RenderImage>> {
+    let rotation = rotation % 360;
+    if rotation == 0 {
+        return raw.cloned();
+    }
+    if let Some((_, existing)) = cached_turned.iter().find(|(deg, _)| *deg == rotation) {
+        return Some(existing.clone());
+    }
+    raw.map(|raw| turned_image(raw, rotation))
+}
+
 pub(super) fn image_bytes(image: &RenderImage) -> u64 {
     image.as_bytes(0).map_or(0, |bytes| bytes.len() as u64)
 }
 
 impl Rendered {
-    pub(super) fn from_parts(
+    pub(super) fn from_turned_parts(
         key: Key,
-        original: &Arc<RenderImage>,
+        original: Arc<RenderImage>,
+        rotation: u16,
         page_metadata: &Value,
         outputs: Vec<job::PreviewOutput>,
         detected: bool,
     ) -> Self {
-        let rotation = page_metadata["rotationDegrees"].as_u64().unwrap_or(0) as u16 % 360;
-        let original = turned_image(original, rotation);
+        let rotation = rotation % 360;
         let size = original.size(0);
         let turned = (size.width.0 as u32, size.height.0 as u32);
         let old_options =
@@ -1038,7 +1055,9 @@ impl Viewer {
                 document.generation,
             )
         };
-        self.scan.raw_cache.retain(|k| k.generation == generation);
+        self.scan
+            .raw_cache
+            .retain(|(k, _)| k.generation == generation);
         self.scan
             .preview_cache
             .retain(|k| k.generation == generation);
@@ -1078,11 +1097,18 @@ impl Viewer {
                 let page = key.page;
                 let raw_key =
                     raw_cache_key(&basis, &options_prepare, records_prepare.as_deref(), page);
-                let cached_raw = viewer.scan.raw_cache.get(&raw_key);
-                crate::ui::kept::Stage::Read((basis, lease, raw_key, cached_raw, page))
+                let (cached_raw, cached_turned) = viewer.scan.raw_candidates(&raw_key);
+                crate::ui::kept::Stage::Read((
+                    basis,
+                    lease,
+                    raw_key,
+                    cached_raw,
+                    cached_turned,
+                    page,
+                ))
             },
-            move |(basis, lease, raw_key, cached_raw, page)| {
-                let reused_raw = cached_raw.is_some();
+            move |(basis, lease, raw_key, cached_raw, cached_turned, page)| {
+                let mut reused_raw = cached_raw.is_some();
                 let res = (|| {
                     let supervisor = jobs::app().map_err(|error| {
                         Some(crate::engine::Error::new("start", error.to_string()))
@@ -1094,28 +1120,40 @@ impl Viewer {
                         page,
                         detail: None,
                     };
-                    let raw = match cached_raw {
-                        Some(raw) => raw,
-                        None => image_of(job::preview_raw(&supervisor, owner, &request, &run)?, 0),
-                    };
                     let cleaned = job::preview_cleaned(&supervisor, owner, &request, &run)?;
+                    let rotation = cleaned.page_metadata["rotationDegrees"]
+                        .as_u64()
+                        .unwrap_or(0) as u16
+                        % 360;
+                    let (raw, turned) = if let Some(turned) =
+                        resolve_turned_original(&cached_turned, cached_raw.as_ref(), rotation)
+                    {
+                        reused_raw = true;
+                        (cached_raw, turned)
+                    } else {
+                        reused_raw = false;
+                        let raw =
+                            image_of(job::preview_raw(&supervisor, owner, &request, &run)?, 0);
+                        let turned = turned_image(&raw, rotation);
+                        (Some(raw), turned)
+                    };
                     drop(lease);
-                    Ok::<_, Option<crate::engine::Error>>((raw, cleaned))
+                    Ok::<_, Option<crate::engine::Error>>((raw, turned, rotation, cleaned))
                 })();
                 (raw_key, reused_raw, res)
             },
             move |viewer, (key, _), (raw_key, reused_raw, rendered), cx| {
                 let page = key.page;
                 match rendered {
-                    Ok((raw, cleaned)) => {
+                    Ok((raw, turned, rotation, cleaned)) => {
                         let edition_changed =
-                            viewer.scan.raw_cache.entries.iter().any(|(k, ..)| {
+                            viewer.scan.raw_cache.entries.iter().any(|((k, _), ..)| {
                                 k.generation == generation
                                     && (k.input != raw_key.input
                                         || k.file_revision != raw_key.file_revision)
                             });
                         if edition_changed {
-                            viewer.scan.raw_cache.retain(|k| {
+                            viewer.scan.raw_cache.retain(|(k, _)| {
                                 k.generation == generation
                                     && k.input == raw_key.input
                                     && k.file_revision == raw_key.file_revision
@@ -1128,11 +1166,9 @@ impl Viewer {
                         // Originals and finished previews each get half of what
                         // this host may spend on page tiles in main memory.
                         let limit = viewer.ledger.policy().cpu_bytes / 2;
-                        let raw_bytes = image_bytes(&raw);
                         viewer
                             .scan
-                            .raw_cache
-                            .insert(raw_key, raw.clone(), raw_bytes, limit);
+                            .cache_original(raw_key, raw, &turned, rotation, limit);
                         if let Some(size_review) = cleaned.matched_size_review {
                             shared_map.update(cx, |document, cx| {
                                 if document.scan.record_matched_size_review(
@@ -1156,9 +1192,10 @@ impl Viewer {
                         viewer.record(json!({"event": "scan-preview", "page": page,
                             "outputs": outputs, "detected": cleaned.detected,
                             "reusedRaw": reused_raw}));
-                        let built = Arc::new(Rendered::from_parts(
+                        let built = Arc::new(Rendered::from_turned_parts(
                             key.clone(),
-                            &raw,
+                            turned,
+                            rotation,
                             &cleaned.page_metadata,
                             cleaned.outputs,
                             cleaned.detected,
