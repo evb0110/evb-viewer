@@ -154,9 +154,22 @@ impl Readability {
         self.letter_chars >= 12 && self.weighted_conf < 50.
     }
 
-    pub fn beats(&self, upright: &Self) -> bool {
-        self.quality_score > upright.quality_score * 1.15
-            && self.weighted_conf >= upright.weighted_conf + 5.
+    pub fn beats(&self, other: &Self) -> bool {
+        if self.quality_score <= other.quality_score * 1.15 {
+            return false;
+        }
+        if self.weighted_conf >= other.weighted_conf + 5. {
+            return true;
+        }
+        // A partial-page shadow, stamp or tilt can leave the unharmed part at
+        // high confidence while erasing the rest. Accept a clearly readable
+        // recovery that restores substantially more letters without trading
+        // away confidence or letter purity.
+        self.clearly_readable()
+            && self.letter_chars >= other.letter_chars + 12
+            && (!other.clearly_readable()
+                || (self.weighted_conf >= other.weighted_conf - 6.
+                    && self.letter_ratio >= other.letter_ratio - 0.05))
     }
 }
 
@@ -352,5 +365,64 @@ mod tests {
         assert!(horizontal_readability(&page("abcdefghijkl", 49.9)).may_be_upside_down());
         assert!(!horizontal_readability(&page("abcdefghijkl", 50.0)).may_be_upside_down());
         assert!(!horizontal_readability(&page("123456789012345", 10.)).may_be_upside_down());
+    }
+
+    #[test]
+    fn beats_accepts_partial_page_recovery_without_weakening_noise_or_revert_guards() {
+        let partial_shadow = Readability {
+            letter_chars: 184,
+            letter_ratio: 0.98,
+            weighted_conf: 95.0,
+            quality_score: 171.9,
+        };
+        let full_recovered = Readability {
+            letter_chars: 333,
+            letter_ratio: 0.97,
+            weighted_conf: 95.7,
+            quality_score: 310.4,
+        };
+        assert!(full_recovered.beats(&partial_shadow));
+
+        // Arabic partial shadow has slightly lower mean confidence once all
+        // remaining lines are recovered, while still clearly readable.
+        let partial_arabic = Readability {
+            letter_chars: 87,
+            letter_ratio: 0.96,
+            weighted_conf: 89.1,
+            quality_score: 74.1,
+        };
+        let full_arabic = Readability {
+            letter_chars: 211,
+            letter_ratio: 0.97,
+            weighted_conf: 84.2,
+            quality_score: 172.7,
+        };
+        assert!(full_arabic.beats(&partial_arabic));
+
+        // Adding noisy hallucinations that drop confidence or barely increase
+        // quality_score must not beat an already-readable page.
+        let noisy_extra = Readability {
+            letter_chars: 393,
+            letter_ratio: 0.94,
+            weighted_conf: 88.5,
+            quality_score: 326.9,
+        };
+        assert!(!noisy_extra.beats(&full_recovered));
+
+        // A non-clearly-readable reading cannot use the recovery branch
+        // (preserving orientation-revert semantics when !first.clearly_readable()).
+        let unclear = Readability {
+            letter_chars: 250,
+            letter_ratio: 0.95,
+            weighted_conf: 78.0,
+            quality_score: 185.0,
+        };
+        let weak_upright = Readability {
+            letter_chars: 150,
+            letter_ratio: 0.95,
+            weighted_conf: 75.0,
+            quality_score: 106.9,
+        };
+        assert!(!unclear.beats(&weak_upright));
     }
 }

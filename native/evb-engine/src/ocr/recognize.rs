@@ -312,6 +312,7 @@ pub(crate) struct EarlyPrintResume {
 pub(crate) struct InheritedGeometry {
     pub(crate) turn: Option<u16>,
     pub(crate) skew_degrees: Option<f64>,
+    pub(crate) local_background: bool,
 }
 
 pub(crate) enum PageCpuOutcome {
@@ -369,6 +370,13 @@ pub(crate) fn recognize_page_cpu(
             if let Some(straight) = base.deskewed(skew) {
                 inherited_out.skew_degrees = Some(skew);
                 active_override = Some(straight);
+            }
+        }
+        if inherited.local_background {
+            let base = active_override.as_ref().unwrap_or(&rendered_raster);
+            if let Some(normalized) = base.normalize_local_background(dpi) {
+                inherited_out.local_background = true;
+                active_override = Some(normalized);
             }
         }
     }
@@ -464,6 +472,34 @@ pub(crate) fn recognize_page_cpu(
                                 Err(_) => {}
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // Only estimate local background when global Otsu is defeated by uneven
+        // lighting, a colour stamp over text, or a small solid dark area hiding
+        // faint ink. Accept only when the reading clearly beats the first pass
+        // by the same `Readability` comparison used for half-turn and tilt.
+        if attempt == 0 && pass_idx == 0 {
+            let base_raster = active_override.as_ref().unwrap_or(&rendered_raster);
+            if base_raster.needs_local_background() {
+                if models.is_cancelled() {
+                    return Err("the job was cancelled".into());
+                }
+                if let Some(normalized) = base_raster.normalize_local_background(dpi) {
+                    match read(&normalized) {
+                        Ok(other) => {
+                            let first = raster::readability(&recognized);
+                            let score = raster::readability(&other);
+                            if score.clearly_readable() && score.beats(&first) {
+                                inherited_out.local_background = true;
+                                active_override = Some(normalized);
+                                recognized = other;
+                            }
+                        }
+                        Err(error) if models.is_cancelled() => return Err(error),
+                        Err(_) => {}
                     }
                 }
             }

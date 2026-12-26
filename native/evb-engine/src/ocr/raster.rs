@@ -268,6 +268,14 @@ impl OcrRaster {
         })
     }
 
+    pub(crate) fn needs_local_background(&self) -> bool {
+        super::local_background::needs_local_background(self)
+    }
+
+    pub(crate) fn normalize_local_background(&self, dpi: f64) -> Option<Self> {
+        super::local_background::normalize_local_background(self, dpi)
+    }
+
     /// Crops `[left, top, right, bottom]` in pixel coordinates (minimum 4x4).
     pub(crate) fn crop(&self, rect: Rect) -> Option<CroppedRaster> {
         if self.width == 0 || self.height == 0 {

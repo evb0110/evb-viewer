@@ -6,6 +6,7 @@
 //! quality decisions (early print, multilingual fusion, Syriac reread, bridged
 //! column re-OCR, empty-replacement guard), D7 per-page scratch resume, and
 //! batched incremental text-layer writing directly to scratch `"output"`.
+mod local_background;
 mod preprocess;
 mod raster;
 mod recognize;
