@@ -3039,6 +3039,7 @@ mod tests {
     #[gpui::test]
     fn combine_reads_sizes_after_the_rows_appear(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-sizes", cx);
+        std::fs::write(dir.join("sent.pdf"), [0; 42]).unwrap();
         let (full, empty) = (dir.join("full.pdf"), dir.join("empty.pdf"));
         std::fs::write(&full, b"%PDF-1.4\n").unwrap();
         std::fs::write(&empty, b"").unwrap();
