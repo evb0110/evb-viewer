@@ -2671,6 +2671,10 @@ export default {
             fileBusy:
                 'O arquivo está em uso por outro programa, por isso não foi possível gravá-lo. Feche esse programa e tente novamente, ou escolha “Salvar como” para salvar as alterações em outro local.',
             diskFull: 'O disco está cheio. Libere espaço ou use “Salvar como” em outro disco.',
+            appDiskFull:
+                'O disco com os dados do aplicativo está cheio, por isso não é possível salvar nem proteger suas alterações. Mantenha o documento aberto, libere espaço no disco em que está esta pasta e tente novamente: {path}',
+            temporaryDiskFull:
+                'O disco com os arquivos temporários do aplicativo está cheio, por isso não foi possível concluir o salvamento. Seu arquivo não foi alterado e suas alterações continuam abertas. Libere espaço no disco em que está esta pasta e salve novamente: {path}',
             writeFailed:
                 'Não foi possível gravar o arquivo. Verifique as permissões de gravação e o espaço livre, ou salve-o em outro local.',
             tooLarge: 'Este PDF é grande demais para o EVB Viewer gravar.',
@@ -2830,6 +2834,11 @@ export default {
             convert: 'Falha na conversão',
         },
         workspace: {
+            openTabsTitle: 'Não foi possível registrar as abas abertas',
+            openTabsDiskFull:
+                'Seus documentos e as alterações neles estão seguros. O aplicativo não conseguiu registrar as abas abertas ou suas configurações mais recentes, porque o disco com os dados do aplicativo está cheio. Libere espaço no disco em que está esta pasta e saia novamente. Se você sair agora, suas abas podem não reabrir da próxima vez: {path}',
+            openTabsNotWritten:
+                'Seus documentos e as alterações neles estão seguros. O aplicativo não conseguiu registrar as abas abertas ou suas configurações mais recentes. Tente sair novamente. Se você sair agora, suas abas podem não reabrir da próxima vez.',
             recoveryNoteTooLong: 'A nota aberta é longa demais para ser recuperada.',
             recoveryProtectionHint:
                 'Salve {fileName} para proteger as alterações mais recentes. Não foi possível criar uma cópia de recuperação.',

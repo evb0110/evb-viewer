@@ -800,7 +800,20 @@ impl DocumentDirectory {
         self.apply_mutation(expected, mutation)
     }
 
+    /// The change of an edit and of a Save. All of its files are in the store.
     fn apply_mutation(
+        &mut self,
+        expected: Option<u64>,
+        mutation: Mutation<'_>,
+    ) -> Result<MutationResult, StoreError> {
+        self.write_mutation(expected, mutation)
+            .map_err(|error| match error {
+                StoreError::Io(error) => fsio::name_full_disk(&self.root, error).into(),
+                error => error,
+            })
+    }
+
+    fn write_mutation(
         &mut self,
         expected: Option<u64>,
         mutation: Mutation<'_>,
@@ -2499,7 +2512,10 @@ impl DocumentDirectory {
         let text = manifest::encode_bytes(&next);
         let path = self.dir.join(MANIFEST_NAME);
         let mut failure = None;
-        if let Err(error) = drill::point("commit").and_then(|()| fsio::write_atomic(&path, &text)) {
+        if let Err(error) = drill::point("commit")
+            .and_then(|()| fsio::write_atomic(&path, &text))
+            .map_err(|error| fsio::name_full_disk(&self.root, error))
+        {
             let on_disk = fs::read(&path).ok();
             if on_disk.as_deref() != Some(text.as_slice()) {
                 if initial {
@@ -2596,7 +2612,7 @@ impl DocumentDirectory {
                     // As with `commit_change`: a file that landed counts although the folder did not sync.
                     if fs::read(&path).ok().as_deref() != Some(bytes.as_slice()) {
                         let _ = fsio::remove(&path);
-                        return Err(error.into());
+                        return Err(fsio::name_full_disk(&self.root, error).into());
                     }
                     log::warn!("Unsaved edits were written with a sync error: {error}");
                 }
@@ -2669,7 +2685,7 @@ impl DocumentDirectory {
         if created.is_err() {
             self.discard_copy(name);
         }
-        Ok(created?)
+        Ok(created.map_err(|error| fsio::name_full_disk(&self.root, error))?)
     }
 }
 

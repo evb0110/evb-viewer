@@ -2664,6 +2664,10 @@ export default {
             fileBusy:
                 'Il file è in uso da un altro programma, quindi non è stato possibile scriverlo. Chiudi quel programma e riprova, oppure scegli «Salva con nome» per salvare le modifiche altrove.',
             diskFull: 'Il disco è pieno. Libera spazio o usa «Salva con nome» su un altro disco.',
+            appDiskFull:
+                'Il disco con i dati dell’app è pieno, quindi l’app non può salvare né proteggere le modifiche. Lascia aperto il documento, libera spazio sul disco che contiene questa cartella e riprova: {path}',
+            temporaryDiskFull:
+                'Il disco con i file temporanei dell’app è pieno, quindi non è stato possibile completare il salvataggio. Il file è invariato e le modifiche sono ancora aperte. Libera spazio sul disco che contiene questa cartella e salva di nuovo: {path}',
             writeFailed: 'Impossibile scrivere il file. Controlla i permessi di scrittura e lo spazio libero, oppure salvalo altrove.',
             tooLarge: 'Questo PDF è troppo grande perché EVB Viewer possa scriverlo.',
             fileChanged: 'Il file sul disco è cambiato da quando lo hai aperto. Usa «Salva con nome» per mantenere entrambe le versioni.',
@@ -2825,6 +2829,11 @@ export default {
             convert: 'Conversione non riuscita',
         },
         workspace: {
+            openTabsTitle: 'Non è stato possibile registrare le schede aperte',
+            openTabsDiskFull:
+                'I documenti e le loro modifiche sono al sicuro. L’app non ha potuto registrare le schede aperte o le ultime impostazioni perché il disco con i suoi dati è pieno. Libera spazio sul disco che contiene questa cartella ed esci di nuovo. Se esci ora, le schede potrebbero non riaprirsi la prossima volta: {path}',
+            openTabsNotWritten:
+                'I documenti e le loro modifiche sono al sicuro. L’app non ha potuto registrare le schede aperte o le ultime impostazioni. Prova a uscire di nuovo. Se esci ora, le schede potrebbero non riaprirsi la prossima volta.',
             recoveryNoteTooLong: 'La nota aperta è troppo lunga per essere recuperata.',
             recoveryProtectionHint:
                 'Salva {fileName} per proteggere le modifiche più recenti. Non è stato possibile creare una copia di ripristino.',

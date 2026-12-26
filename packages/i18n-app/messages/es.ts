@@ -2657,6 +2657,10 @@ export default {
             fileBusy:
                 'El archivo está en uso por otro programa, así que no se pudo escribir. Cierra ese programa y vuelve a intentarlo, o elige «Guardar como» para guardar los cambios en otro lugar.',
             diskFull: 'El disco está lleno. Libera espacio o usa «Guardar como» en otro disco.',
+            appDiskFull:
+                'El disco con los datos de la aplicación está lleno, así que no se pueden guardar ni proteger tus cambios. Deja abierto el documento, libera espacio en el disco donde está esta carpeta y vuelve a intentarlo: {path}',
+            temporaryDiskFull:
+                'El disco con los archivos temporales de la aplicación está lleno, así que no se pudo terminar de guardar. Tu archivo no ha cambiado y tus cambios siguen abiertos. Libera espacio en el disco donde está esta carpeta y vuelve a guardar: {path}',
             writeFailed:
                 'No se pudo escribir el archivo. Comprueba los permisos de escritura y el espacio libre, o guárdalo en otro lugar.',
             tooLarge: 'Este PDF es demasiado grande para que EVB Viewer pueda escribirlo.',
@@ -2816,6 +2820,11 @@ export default {
             convert: 'La conversión falló',
         },
         workspace: {
+            openTabsTitle: 'No se pudieron registrar las pestañas abiertas',
+            openTabsDiskFull:
+                'Tus documentos y sus cambios están a salvo. La aplicación no pudo registrar las pestañas abiertas o tus últimos ajustes porque el disco con sus propios datos está lleno. Libera espacio en el disco donde está esta carpeta y vuelve a salir. Si sales ahora, es posible que tus pestañas no se abran la próxima vez: {path}',
+            openTabsNotWritten:
+                'Tus documentos y sus cambios están a salvo. La aplicación no pudo registrar las pestañas abiertas o tus últimos ajustes. Intenta salir de nuevo. Si sales ahora, es posible que tus pestañas no se abran la próxima vez.',
             recoveryNoteTooLong: 'La nota abierta es demasiado larga para recuperarla.',
             recoveryProtectionHint: 'Guarda {fileName} para proteger sus últimos cambios. No se pudo crear una copia de recuperación.',
             revealInFolderFailed: 'No se pudo mostrar el archivo en su carpeta.',
