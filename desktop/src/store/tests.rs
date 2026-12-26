@@ -3792,11 +3792,10 @@ fn a_cut_save_to_a_free_name_does_not_bring_an_old_version_back() {
     hooks::clear();
     drop(doc);
     drop(fixture.reopen());
-    assert_eq!(told(&profile, &free), []);
     assert!(!free.exists());
-    let hidden = fs::read(&hidden);
-    let visible = fs::read(free.with_file_name("Free (original).pdf"));
-    assert_eq!(hidden.or(visible).unwrap(), EXTERNAL);
+    assert_eq!(fs::read(&hidden).unwrap(), EXTERNAL);
+    // The list names the place where it still is.
+    assert_eq!(told(&profile, &free), [(hidden, KeptCause::FailedSave)]);
 }
 
 /// Where the list cannot be written, or not for good, the Save goes on and the window writes it afterwards.

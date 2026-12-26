@@ -1032,8 +1032,10 @@ mod tests {
         let plain = normalize_key(&dir.join("theirs.pdf"));
         let age = |days: u64| {
             let mut notices = Notices::new();
-            for mut copy in copies(&read_map(&path(&dir)).unwrap()) {
-                copy.seen = copy.seen.min(now()) - days * 24 * 60 * 60 * 1000;
+            let mut dated = copies(&read_map(&path(&dir)).unwrap());
+            dated.retain(|copy| copy.receipt.is_some());
+            for mut copy in dated {
+                copy.seen -= days * 24 * 60 * 60 * 1000;
                 add(&mut notices, copy);
             }
             notices.insert(plain.clone(), theirs.to_string_lossy().into_owned());
@@ -1164,18 +1166,26 @@ mod tests {
         fs::write(&kept, b"%PDF-1.4\n").unwrap();
         let original = dir.join("link/book.pdf");
         let notice = KeptOriginal::new(&original, kept, KeptCause::FailedSave);
+        // Each round has a receipt of its own.
+        let listed = || {
+            let copies = copies(&read_map(&path(&dir)).unwrap());
+            let shown = copies.into_iter();
+            let shown = shown.map(|it| (it.pdf, it.kept, it.cause, it.held == Held::Own));
+            shown.collect::<Vec<_>>()
+        };
         remember(&dir, &notice).unwrap();
-        let expected = read_map(&path(&dir)).unwrap();
+        let expected = listed();
+        assert_eq!(expected.len(), 1);
         fs::remove_file(path(&dir)).unwrap();
 
         let noted = note(&dir, &notice).unwrap();
         assert_eq!(read_map(&path(&dir)).unwrap().len(), 1);
         remember_noted(&dir, &notice, &noted).unwrap();
-        assert_eq!(read_map(&path(&dir)).unwrap(), expected);
+        assert_eq!(listed(), expected);
         // Noted once more, it adds nothing that stays.
         let again = note(&dir, &notice).unwrap();
         remember_noted(&dir, &notice, &again).unwrap();
-        assert_eq!(read_map(&path(&dir)).unwrap(), expected);
+        assert_eq!(listed(), expected);
 
         fs::remove_file(path(&dir)).unwrap();
         let noted = note(&dir, &notice).unwrap();
