@@ -116,7 +116,9 @@ fn fg_at(
         underline: base.underline,
         strikethrough: base.strikethrough,
     };
-    for (range, hl) in highlights {
+    // Markdown spans and search results are both in logical order.
+    let first = highlights.partition_point(|(range, _)| range.end <= byte_index);
+    if let Some((range, hl)) = highlights.get(first) {
         if range.contains(&byte_index) {
             if let Some(color) = hl.color {
                 style.color = color;
@@ -142,19 +144,17 @@ fn fg_at(
 }
 
 fn bg_at(
-    byte_index: usize,
+    cluster: &Range<usize>,
     base: &TextStyle,
     highlights: &[(Range<usize>, HighlightStyle)],
 ) -> Option<Hsla> {
-    let mut bg = base.background_color;
-    for (range, hl) in highlights {
-        if range.contains(&byte_index)
-            && let Some(color) = hl.background_color
-        {
-            bg = Some(color);
-        }
-    }
-    bg
+    // A match on a combining mark still highlights the whole grapheme.
+    let first = highlights.partition_point(|(range, _)| range.end <= cluster.start);
+    highlights
+        .get(first)
+        .filter(|(range, _)| range.start < cluster.end)
+        .and_then(|(_, style)| style.background_color)
+        .or(base.background_color)
 }
 
 struct Piece {
@@ -435,23 +435,37 @@ impl Element for BidiText {
             });
         }
 
-        let text_hitbox = self.selectable.then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal));
+        let text_hitbox = self
+            .selectable
+            .then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal));
         let mut link_hitboxes = Vec::new();
         if let Some(measured) = state.measured.borrow().as_ref() {
-            for (range,url) in &self.links {
-                for (row,left,right) in measured.layout.selection_rects(range) {
-                    if row >= state.max_lines.unwrap_or(usize::MAX) { break; }
+            for (range, url) in &self.links {
+                for (row, left, right) in measured.layout.selection_rects(range) {
+                    if row >= state.max_lines.unwrap_or(usize::MAX) {
+                        break;
+                    }
                     let rect = Bounds::new(
-                        point(bounds.left()+px(left),bounds.top()+state.line_height*row as f32),
-                        size(px(right-left),state.line_height)
-                    ).intersect(&bounds);
+                        point(
+                            bounds.left() + px(left),
+                            bounds.top() + state.line_height * row as f32,
+                        ),
+                        size(px(right - left), state.line_height),
+                    )
+                    .intersect(&bounds);
                     if rect.size.width > px(0.) {
-                        link_hitboxes.push((window.insert_hitbox(rect,HitboxBehavior::Normal),url.clone()));
+                        link_hitboxes.push((
+                            window.insert_hitbox(rect, HitboxBehavior::Normal),
+                            url.clone(),
+                        ));
                     }
                 }
             }
         }
-        PrepaintState { link_hitboxes, text_hitbox }
+        PrepaintState {
+            link_hitboxes,
+            text_hitbox,
+        }
     }
 
     fn paint(
@@ -479,26 +493,40 @@ impl Element for BidiText {
         if let Some(hitbox) = &prepaint.text_hitbox {
             window.set_cursor_style(CursorStyle::IBeam, hitbox);
             let participant = window.use_state(cx, |window, cx| {
-                let handle = TextSelectionHandle::new("",cx);
-                let refresh = handle.refresh_window_on_change(window,cx);
-                (handle,refresh)
+                let handle = TextSelectionHandle::new("", cx);
+                let refresh = handle.refresh_window_on_change(window, cx);
+                (handle, refresh)
             });
             let handle = participant.read(cx).0.clone();
             let registration = TextSelectionRegistration::new(hitbox.clone(), bounds)
                 .with_text_bounds(vec![bounds.intersect(&window.content_mask().bounds)])
-                .in_paint_order().with_rendered_element(&handle,window,cx);
-            handle.register(registration,window,cx);
+                .in_paint_order()
+                .with_rendered_element(&handle, window, cx);
+            handle.register(registration, window, cx);
             if let Some(snapshot) = handle.snapshot(cx)
-                && let Some(points) = snapshot.window_points() {
+                && let Some(points) = snapshot.window_points()
+            {
                 let offset = |p: gpui::Point<Pixels>| {
-                    if p.y < bounds.top() { return 0; }
-                    if p.y >= bounds.bottom() { return self.text.len(); }
-                    let row = (f32::from(p.y-bounds.top()) / f32::from(state.line_height)) as usize;
-                    measured.layout.hit(row.min(visible_lines-1),f32::from(p.x-bounds.left())).0
+                    if p.y < bounds.top() {
+                        return 0;
+                    }
+                    if p.y >= bounds.bottom() {
+                        return self.text.len();
+                    }
+                    let row =
+                        (f32::from(p.y - bounds.top()) / f32::from(state.line_height)) as usize;
+                    measured
+                        .layout
+                        .hit(row.min(visible_lines - 1), f32::from(p.x - bounds.left()))
+                        .0
                 };
                 let a = offset(points.anchor());
                 let b = offset(points.cursor());
-                let local = if snapshot.anchor().entity_id() == Some(handle.entity_id()) {a} else {b};
+                let local = if snapshot.anchor().entity_id() == Some(handle.entity_id()) {
+                    a
+                } else {
+                    b
+                };
                 let range = match snapshot.coverage() {
                     TextSelectionCoverage::Full => 0..self.text.len(),
                     TextSelectionCoverage::FromStart => 0..local,
@@ -506,7 +534,7 @@ impl Element for BidiText {
                     TextSelectionCoverage::Bounded => a.min(b)..a.max(b),
                 };
                 selected = measured.layout.selection_rects(&range);
-                handle.set_fallback_copy_text(&self.text[range],cx);
+                handle.set_fallback_copy_text(&self.text[range], cx);
             }
         }
 
@@ -530,7 +558,7 @@ impl Element for BidiText {
                 }
             };
             for cluster in &line.clusters {
-                match bg_at(cluster.range.start, &state.text_style, &self.highlights) {
+                match bg_at(&cluster.range, &state.text_style, &self.highlights) {
                     Some(color) => match &mut active_bg {
                         Some((_, right, prev_color))
                             if *prev_color == color && (cluster.left - *right).abs() <= 1.0 =>
@@ -555,19 +583,26 @@ impl Element for BidiText {
                 flush_bg(window, done);
             }
 
-            for &(_,left,right) in selected.iter().filter(|(row,_,_)| *row == line_idx) {
-                flush_bg(window,(left,right,state.text_style.color.opacity(0.24)));
+            for &(_, left, right) in selected.iter().filter(|(row, _, _)| *row == line_idx) {
+                flush_bg(window, (left, right, state.text_style.color.opacity(0.24)));
             }
             #[cfg(test)]
             let mut glyphs = Vec::new();
             for run in &line.runs {
                 for part in &run.payload.parts {
                     let origin = point(bounds.left() + px(run.x + part.x), y);
-                    let result = part.line.paint(origin, state.line_height, TextAlign::Left, None, window, cx);
+                    let result = part.line.paint(
+                        origin,
+                        state.line_height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
                     #[cfg(test)]
                     if result.is_ok() {
-                        for (index,x) in piece_glyphs(&part.line) {
-                            glyphs.push((index,f32::from(origin.x)+x,f32::from(origin.y)));
+                        for (index, x) in piece_glyphs(&part.line) {
+                            glyphs.push((index, f32::from(origin.x) + x, f32::from(origin.y)));
                         }
                     }
                     let _ = result;
@@ -600,28 +635,40 @@ impl Element for BidiText {
             && let Some(handler) = self.on_link_click.clone()
         {
             // The gesture must survive a selection repaint between press and release.
-            let pressed = window.use_state(cx, |_,_| None::<(gpui::Point<Pixels>, SharedString)>);
+            let pressed = window.use_state(cx, |_, _| None::<(gpui::Point<Pixels>, SharedString)>);
             let boxes = prepaint.link_hitboxes.clone();
             let down = pressed.clone();
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
-                    let hit = boxes.iter().find(|(hb,_)| hb.is_hovered(window)).map(|(_,url)| (event.position,url.clone()));
-                    down.update(cx, |state,_| *state=hit);
+                    let hit = boxes
+                        .iter()
+                        .find(|(hb, _)| hb.is_hovered(window))
+                        .map(|(_, url)| (event.position, url.clone()));
+                    down.update(cx, |state, _| *state = hit);
                 }
             });
             let drag = pressed.clone();
             window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture && drag.read(cx).as_ref().is_some_and(|(at,_)| (event.position-*at).magnitude() > 3.) {
-                    drag.update(cx, |state,_| *state=None);
+                if phase == DispatchPhase::Capture
+                    && drag
+                        .read(cx)
+                        .as_ref()
+                        .is_some_and(|(at, _)| (event.position - *at).magnitude() > 3.)
+                {
+                    drag.update(cx, |state, _| *state = None);
                 }
             });
             let boxes = prepaint.link_hitboxes.clone();
             window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
-                if phase == DispatchPhase::Bubble && event.button == MouseButton::Left
-                    && let Some((at,url)) = pressed.update(cx,|state,_| state.take())
-                    && (event.position-at).magnitude() <= 3.
-                    && boxes.iter().any(|(hb,target)| hb.is_hovered(window) && *target==url) {
-                    handler(&url,window,cx);
+                if phase == DispatchPhase::Bubble
+                    && event.button == MouseButton::Left
+                    && let Some((at, url)) = pressed.update(cx, |state, _| state.take())
+                    && (event.position - at).magnitude() <= 3.
+                    && boxes
+                        .iter()
+                        .any(|(hb, target)| hb.is_hovered(window) && *target == url)
+                {
+                    handler(&url, window, cx);
                     cx.stop_propagation();
                 }
             });
@@ -632,7 +679,7 @@ impl Element for BidiText {
 #[cfg(test)]
 #[derive(Clone, Debug)]
 pub(crate) struct PaintedLine {
-    pub(crate) glyphs: Vec<(usize,f32,f32)>,
+    pub(crate) glyphs: Vec<(usize, f32, f32)>,
     pub(crate) y: f32,
     pub(crate) rtl: bool,
     pub(crate) text: String,
@@ -671,53 +718,120 @@ mod tests {
     use gpui::{AppContext as _, Context, Render, div, prelude::*};
 
     #[test]
+    fn wrapped_link_search_highlights_a_mark_in_a_grapheme() {
+        let color = gpui::rgba(0x123456ff).into();
+        let spans = [(
+            2..4,
+            HighlightStyle {
+                background_color: Some(color),
+                ..Default::default()
+            },
+        )];
+        let base = TextStyle::default();
+        assert_eq!(bg_at(&(0..4), &base, &spans), Some(color));
+        assert_eq!(bg_at(&(4..6), &base, &spans), base.background_color);
+    }
+
+    #[test]
     fn wrapped_link_activates_on_release_and_drag_copies_logical_text() {
-        use gpui::{Modifiers,MouseMoveEvent,MouseUpEvent,PlatformInput};
+        use gpui::{Modifiers, MouseMoveEvent, MouseUpEvent, PlatformInput};
         struct Links(Rc<std::cell::Cell<usize>>);
         impl Render for Links {
-            fn render(&mut self,_:&mut Window,_:&mut Context<Self>) -> impl IntoElement {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let count = self.0.clone();
                 let text = "ראשון שני שלישי רביעי חמישי שישי שביעי שמיני תשיעי אחרון";
-                div().size_full().flex().flex_col().child(
-                    div().id("first").w(px(120.)).text_sm().child(
-                        BidiText::new(text).selectable().with_links(vec![(0..text.len(),"https://example.org".into())],move |_,_,_| count.set(count.get()+1))))
-                    .child(div().id("second").w(px(120.)).text_sm().child(BidiText::new("ABC 123").selectable()))
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(div().id("first").w(px(120.)).text_sm().child(
+                        BidiText::new(text).selectable().with_links(
+                            vec![(0..text.len(), "https://example.org".into())],
+                            move |_, _, _| count.set(count.get() + 1),
+                        ),
+                    ))
+                    .child(
+                        div()
+                            .id("second")
+                            .w(px(120.))
+                            .text_sm()
+                            .child(BidiText::new("ABC 123").selectable()),
+                    )
                     .child(gpui_base::TextSelectionLayer)
             }
         }
         let mut app = gpui::HeadlessAppContext::new(crate::field::test_text_system());
-        app.update(|cx| {cx.set_global(Settings::load(None)); crate::ui::install(cx);});
+        app.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+        });
         let count = Rc::new(std::cell::Cell::new(0));
-        let window = app.open_window(size(px(180.),px(400.)),|_,cx| cx.new(|_|Links(count.clone()))).unwrap();
+        let window = app
+            .open_window(size(px(180.), px(400.)), |_, cx| {
+                cx.new(|_| Links(count.clone()))
+            })
+            .unwrap();
         app.run_until_parked();
-        let (_, lines) = capture_painted_lines(|| app.update_window(window.into(),|_,w,cx| w.draw(cx).clear(cx)).unwrap());
-        let at = |x:f32,row:usize| point(px(x),px(lines[row].y+6.));
-        let down = |position| PlatformInput::MouseDown(MouseDownEvent{position,button:MouseButton::Left,modifiers:Modifiers::default(),click_count:1,first_mouse:false});
-        let up = |position| PlatformInput::MouseUp(MouseUpEvent{position,button:MouseButton::Left,modifiers:Modifiers::default(),click_count:1});
+        let (_, lines) = capture_painted_lines(|| {
+            app.update_window(window.into(), |_, w, cx| w.draw(cx).clear(cx))
+                .unwrap()
+        });
+        let at = |x: f32, row: usize| point(px(x), px(lines[row].y + 6.));
+        let down = |position| {
+            PlatformInput::MouseDown(MouseDownEvent {
+                position,
+                button: MouseButton::Left,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            })
+        };
+        let up = |position| {
+            PlatformInput::MouseUp(MouseUpEvent {
+                position,
+                button: MouseButton::Left,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            })
+        };
         let mut send = |input| {
-            app.update_window(window.into(),|_,w,cx| {w.dispatch_event(input,cx);}).unwrap();
+            app.update_window(window.into(), |_, w, cx| {
+                w.dispatch_event(input, cx);
+            })
+            .unwrap();
             app.run_until_parked();
-            app.update_window(window.into(),|_,w,cx| {w.draw(cx).clear(cx);gpui_base::TextSelection::selected_text(w,cx)}).unwrap()
+            app.update_window(window.into(), |_, w, cx| {
+                w.draw(cx).clear(cx);
+                gpui_base::TextSelection::selected_text(w, cx)
+            })
+            .unwrap()
         };
         for row in 0..2 {
-            let p=at(lines[row].glyphs[1].1+1.,row);
+            let p = at(lines[row].glyphs[1].1 + 1., row);
             send(down(p));
-            assert_eq!(count.get(),row);
+            assert_eq!(count.get(), row);
             send(up(p));
-            assert_eq!(count.get(),row+1);
+            assert_eq!(count.get(), row + 1);
         }
-        let start=at(119.,0);
-        let end=at(119.,1);
-        for (from,to) in [(start,end),(end,start),(end,at(100.,lines.len()-1))] {
+        let start = at(119., 0);
+        let end = at(119., 1);
+        for (from, to) in [(start, end), (end, start), (end, at(100., lines.len() - 1))] {
             send(down(from));
-            send(PlatformInput::MouseMove(MouseMoveEvent{position:to,pressed_button:Some(MouseButton::Left),modifiers:Modifiers::default()}));
+            send(PlatformInput::MouseMove(MouseMoveEvent {
+                position: to,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }));
             let selected = send(up(to));
             if to == end || to == start {
-                assert_eq!(selected.trim(),lines[0].text.trim());
+                assert_eq!(selected.trim(), lines[0].text.trim());
             } else {
-                assert!(selected.starts_with(lines[1].text.trim()) && selected.ends_with("ABC 123"),"{selected:?}");
+                assert!(
+                    selected.starts_with(lines[1].text.trim()) && selected.ends_with("ABC 123"),
+                    "{selected:?}"
+                );
             }
-            assert_eq!(count.get(),2);
+            assert_eq!(count.get(), 2);
         }
     }
 
@@ -778,9 +892,16 @@ mod tests {
                 "{label}: expected at least 3 wrapped rows, got {lines:#?}"
             );
             for line in &lines {
-                let first = line.glyphs.iter().min_by_key(|g|g.0).expect("painted glyphs");
-                let last = line.glyphs.iter().max_by_key(|g|g.0).unwrap();
-                assert!(first.1 > last.1 && first.2 == line.y, "{label} glyphs {line:?}");
+                let first = line
+                    .glyphs
+                    .iter()
+                    .min_by_key(|g| g.0)
+                    .expect("painted glyphs");
+                let last = line.glyphs.iter().max_by_key(|g| g.0).unwrap();
+                assert!(
+                    first.1 > last.1 && first.2 == line.y,
+                    "{label} glyphs {line:?}"
+                );
             }
             for pair in lines.windows(2) {
                 assert!(

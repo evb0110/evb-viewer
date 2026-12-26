@@ -2871,40 +2871,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn comments_panel_controls_stay_stable_across_every_frame_on_page_turn(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("comments-every-frame", cx);
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.toggle_sidebar(window, cx);
-                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
-            });
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-
-        let selectors = ["notes-filter-slot"];
-        let frames = crate::ui::kept::assert_stable_across_frames(cx, &selectors, |cx| {
-            cx.update(|window, cx| {
-                view.update(cx, |viewer, cx| {
-                    viewer.run_action(
-                        crate::shell::commands::Action::NextPage,
-                        crate::shell::commands::Origin::Toolbar,
-                        window,
-                        cx,
-                    );
-                });
-            });
-        });
-        assert!(
-            frames[0][0] && frames.last().unwrap()[0],
-            "expected Comments filter control present across every frame: {frames:?}"
-        );
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
     fn rtl_comment_in_annotations_panel_renders_wrapped_rows_top_to_bottom(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -3001,6 +2967,40 @@ mod tests {
                 );
             }
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn comments_panel_controls_stay_stable_across_every_frame_on_page_turn(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("comments-every-frame", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let selectors = ["notes-filter-slot"];
+        let frames = crate::ui::kept::assert_stable_across_frames(cx, &selectors, |cx| {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.run_action(
+                        crate::shell::commands::Action::NextPage,
+                        crate::shell::commands::Origin::Toolbar,
+                        window,
+                        cx,
+                    );
+                });
+            });
+        });
+        assert!(
+            frames[0][0] && frames.last().unwrap()[0],
+            "expected Comments filter control present across every frame: {frames:?}"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

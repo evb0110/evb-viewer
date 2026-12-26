@@ -1268,62 +1268,97 @@ pub fn markdown(
         })
         .parser_revision(2);
 
-    let native = |id:ElementId, text: SharedString| TextView::markdown(id, text)
-        .selectable(true)
-        .markdown_extensions(extensions.clone())
-        .style(text_view_style(dark, mono))
-        .inline_code_style(inline_code.clone())
-        .blockquote_style(blockquote.clone())
-        .text_size(px(tokens::TEXT_SIZE_BODY))
-        .line_height(relative(tokens::LINE_HEIGHT_BODY))
-        .text_color(theme.text)
-        .link(|link, _| approved_url(link.url.as_str()).map(|_| link.clone()))
-        .on_link_click(|url, _, _, cx| {
-            if let Some(valid) = approved_url(url.as_str()) {
-                cx.open_url(valid.as_str());
-            }
-        }).into_any_element();
+    let native = |id: ElementId, text: SharedString| {
+        TextView::markdown(id, text)
+            .selectable(true)
+            .markdown_extensions(extensions.clone())
+            .style(text_view_style(dark, mono))
+            .inline_code_style(inline_code.clone())
+            .blockquote_style(blockquote.clone())
+            .text_size(px(tokens::TEXT_SIZE_BODY))
+            .line_height(relative(tokens::LINE_HEIGHT_BODY))
+            .text_color(theme.text)
+            .link(|link, _| approved_url(link.url.as_str()).map(|_| link.clone()))
+            .on_link_click(|url, _, _, cx| {
+                if let Some(valid) = approved_url(url.as_str()) {
+                    cx.open_url(valid.as_str());
+                }
+            })
+            .into_any_element()
+    };
 
     // A custom TextView block is an atomic selection. Keep its selection
     // participant and a selectable RTL paragraph as siblings instead.
-    let source = source.into();
+    let source: SharedString = source.into();
     let paragraphs = rtl_paragraphs(&source);
-    if paragraphs.is_empty() { return native(element_id,source); }
-    let mut column = div().id(element_id).flex().flex_col().w_full().min_w_0()
-        .text_size(px(tokens::TEXT_SIZE_BODY)).line_height(relative(tokens::LINE_HEIGHT_BODY))
-        .text_color(theme.text).gap(px(tokens::SPACE_SM));
+    if paragraphs.is_empty() {
+        return native(element_id, source);
+    }
+    let mut column = div()
+        .id(element_id)
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .text_size(px(tokens::TEXT_SIZE_BODY))
+        .line_height(relative(tokens::LINE_HEIGHT_BODY))
+        .text_color(theme.text)
+        .gap(px(tokens::SPACE_SM));
     let mut start = 0;
-    for (range,inline) in paragraphs {
+    for (range, inline) in paragraphs {
         let before = source[start..range.start].trim_end();
         if !before.trim().is_empty() {
-            column = column.child(native(("markdown",start).into(), before.to_owned().into()));
+            column = column.child(native(("markdown", start).into(), before.to_owned().into()));
         }
-        column = column.child(div().id(("rtl",range.start)).w_full().min_w_0().whitespace_normal()
-            .child(styled_inline(&inline,theme,dark,false)));
+        column = column.child(
+            div()
+                .id(("rtl", range.start))
+                .w_full()
+                .min_w_0()
+                .whitespace_normal()
+                .child(styled_inline(&inline, theme, dark, false)),
+        );
         start = range.end;
     }
-    let after = source[start..].trim_start_matches(['\r','\n']);
+    let after = source[start..].trim_start_matches(['\r', '\n']);
     if !after.is_empty() {
-        column = column.child(native(("markdown",start).into(),after.to_owned().into()));
+        column = column.child(native(("markdown", start).into(), after.to_owned().into()));
     }
     column.into_any_element()
 }
 
-fn rtl_paragraphs(source: &str) -> Vec<(Range<usize>,ParsedInline)> {
+fn rtl_paragraphs(source: &str) -> Vec<(Range<usize>, ParsedInline)> {
     use markdown_ast::Node;
-    if !bidi_text::has_rtl(source) { return vec![]; }
-    let Ok(Node::Root(root)) = markdown::to_mdast(source,&markdown::ParseOptions::gfm()) else {return vec![];};
+    if !bidi_text::has_rtl(source) {
+        return vec![];
+    }
+    let Ok(Node::Root(root)) = markdown::to_mdast(source, &markdown::ParseOptions::gfm()) else {
+        return vec![];
+    };
     // Keep document-scoped definitions, footnotes and complex embedded
     // content in the original view, which owns their reference resolution.
-    if root.children.iter().any(|node| matches!(node,Node::Definition(_) | Node::FootnoteDefinition(_))) {return vec![];}
-    root.children.into_iter().filter_map(|node| {
-        let Node::Paragraph(p) = node else {return None;};
-        let pos = p.position?;
-        let range = pos.start.offset..pos.end.offset;
-        if !bidi_text::has_rtl(&source[range.clone()]) { return None; }
-        let inline = parse_inline(&p.children);
-        bidi_text::has_rtl(&inline.text).then_some((range,inline))
-    }).collect()
+    if root
+        .children
+        .iter()
+        .any(|node| matches!(node, Node::Definition(_) | Node::FootnoteDefinition(_)))
+    {
+        return vec![];
+    }
+    root.children
+        .into_iter()
+        .filter_map(|node| {
+            let Node::Paragraph(p) = node else {
+                return None;
+            };
+            let pos = p.position?;
+            let range = pos.start.offset..pos.end.offset;
+            if !bidi_text::has_rtl(&source[range.clone()]) {
+                return None;
+            }
+            let inline = parse_inline(&p.children);
+            bidi_text::has_rtl(&inline.text).then_some((range, inline))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1604,8 +1639,8 @@ mod tests {
     #[test]
     fn rtl_markdown_keeps_hard_breaks_links_and_reference_resolution() {
         let paragraphs = rtl_paragraphs("שלום  \n[עולם 123](https://example.org)");
-        assert_eq!(paragraphs[0].1.text.as_str(),"שלום\nעולם 123");
-        assert_eq!(paragraphs[0].1.links[0].1.as_str(),"https://example.org/");
+        assert_eq!(paragraphs[0].1.text.as_str(), "שלום\nעולם 123");
+        assert_eq!(paragraphs[0].1.links[0].1.as_str(), "https://example.org/");
         assert!(rtl_paragraphs("[שלום][ref]\n\n[ref]: https://example.org").is_empty());
     }
 
