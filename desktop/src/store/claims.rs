@@ -34,8 +34,9 @@ struct Earlier {
 
 struct Claims {
     dir: PathBuf,
-    /// Its claims are not known yet, and the next start may not be able to read any of this one either.
-    is_unread: bool,
+    /// The folders, `dir` or those of joined profiles, whose claims are not known yet. While `dir` is one,
+    /// the next start may not be able to read any claim of this one either.
+    unread: Vec<PathBuf>,
     /// Those of processes that have given the store away and are not gone yet.
     earlier: Vec<Earlier>,
 }
@@ -67,53 +68,63 @@ fn with<T>(work: impl FnOnce(&mut Option<Claims>) -> T) -> T {
 /// the store, before it settles or writes anything. A folder that cannot be read stops no start: it is tried
 /// again at each Save.
 pub(crate) fn begin(namespace: &Path) {
+    let dir = namespace.join(FOLDER);
     let mut claims = Claims {
-        dir: namespace.join(FOLDER),
-        is_unread: true,
+        unread: vec![dir.clone()],
+        dir,
         earlier: Vec::new(),
     };
-    claims.read_own();
+    claims.read();
     with(|current| *current = Some(claims));
 }
 
 /// Adds the claims of the processes that used `profile`, whose work this one takes over. Only reads there.
-pub(crate) fn join(profile: &Path) {
-    let found = earlier_in(&profile.join(FOLDER)).inspect_err(|error| {
-        stderr_line!("evb-viewer-next: the claims in another profile cannot be read: {error}");
-    });
+/// False where they cannot be read: then nothing of that profile may be settled yet.
+#[must_use]
+pub(crate) fn join(profile: &Path) -> bool {
+    let dir = profile.join(FOLDER);
     with(|claims| {
-        if let (Some(claims), Ok(found)) = (claims, found) {
-            claims.earlier.extend(found);
-        }
-    });
+        claims.as_mut().is_none_or(|claims| {
+            claims.unread.push(dir.clone());
+            claims.read();
+            !claims.unread.contains(&dir)
+        })
+    })
 }
 
 /// A joined profile has another name now.
 pub(crate) fn follow(from: &Path, to: &Path) {
     with(|claims| {
-        for claim in claims.iter_mut().flat_map(|claims| &mut claims.earlier) {
-            if let Ok(rest) = claim.lock.strip_prefix(from) {
-                claim.lock = to.join(rest);
+        let Some(claims) = claims else {
+            return;
+        };
+        let locks = claims.earlier.iter_mut().map(|claim| &mut claim.lock);
+        for path in locks.chain(&mut claims.unread) {
+            if let Ok(rest) = path.strip_prefix(from) {
+                *path = to.join(rest);
             }
         }
     });
 }
 
 impl Claims {
-    fn read_own(&mut self) {
-        if !self.is_unread {
-            return;
-        }
-        match earlier_in(&self.dir) {
+    fn read(&mut self) {
+        let (own, earlier) = (&self.dir, &mut self.earlier);
+        self.unread.retain(|dir| match earlier_in(dir) {
             Ok(found) => {
-                sweep(&self.dir, &found);
-                self.earlier.extend(found);
-                self.is_unread = false;
+                if dir == own {
+                    sweep(dir, &found);
+                }
+                earlier.extend(found);
+                false
             }
             Err(error) => {
-                stderr_line!("evb-viewer-next: the claims of earlier Saves cannot be read: {error}")
+                stderr_line!(
+                    "evb-viewer-next: the claims of earlier Saves cannot be read: {error}"
+                );
+                true
             }
-        }
+        });
     }
 }
 
@@ -176,7 +187,7 @@ pub(super) fn is_left(places: &[Place]) -> bool {
         let Some(claims) = claims else {
             return false;
         };
-        claims.read_own();
+        claims.read();
         claims.earlier.retain(|claim| is_held(&claim.lock));
         claims.earlier.iter().any(|claim| {
             (claim.places.as_ref()).is_none_or(|its| {
@@ -224,8 +235,8 @@ pub(super) struct Files {
 pub(super) fn take(places: &[Place]) -> io::Result<Option<Claim>> {
     let own = with(|claims| {
         let claims = claims.as_mut()?;
-        claims.read_own();
-        Some((claims.dir.clone(), claims.is_unread))
+        claims.read();
+        Some((claims.dir.clone(), claims.unread.contains(&claims.dir)))
     });
     let Some((dir, is_unread)) = own else {
         return Ok(None);
