@@ -1875,6 +1875,195 @@ fn a_raw_preview_reads_the_record_of_no_other_page() -> Result<(), Box<dyn std::
 }
 
 #[test]
+fn a_cleaned_preview_told_the_matched_size_reads_the_record_of_no_other_page(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("scan-told-size-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let src = dir.join("book.pdf");
+    // Page 2 has the smallest ink: its canvas comes from the other pages.
+    let page = |ink: &str| (200., 300., format!("{ink} re f"));
+    fs::write(
+        &src,
+        build_vector_pages_pdf(&[
+            page("20 20 150 200"),
+            page("40 40 120 190"),
+            page("20 20 140 230"),
+        ]),
+    )?;
+    let host = Files {
+        dir: dir.clone(),
+        src,
+    };
+    let settings = serde_json::json!({
+        "layoutMode": "force-single",
+        "outputMode": "grayscale",
+        "crop": true,
+        "matchPageSize": true,
+        "pageAlignment": "ink",
+        "pageOverrides": {}
+    });
+    let detected = detect(
+        &host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
+    host.rename("output", "records")?;
+    let cleaned = |review: &serde_json::Value| {
+        let report = convert(
+            &host,
+            &ConvertOptions {
+                settings: settings.clone(),
+                detection: Some(true),
+                preview: Some(2),
+                preview_stage: Some(PreviewStage::Cleaned),
+                review: Some(review.clone()),
+                ..Default::default()
+            },
+        )?;
+        let image = host.scratch("output")?.expect("a cleaned preview");
+        Ok::<_, Box<dyn std::error::Error>>((report, image))
+    };
+    let mut review = serde_json::json!({
+        "layoutDetectionComplete": true,
+        "placementAnchorSummary": detected.placement_anchor_summary,
+    });
+    let (measured, image) = cleaned(&review)?;
+    let size = measured.matched_size_review.expect("a measured size");
+    assert_eq!(Some(&size), detected.matched_size_review.as_ref());
+    assert_ne!(size["widthDriver"]["pageNumber"], 2);
+    let mut supplied = serde_json::json!({
+        "widthPoints": size["targetWidthPoints"],
+        "heightPoints": size["targetHeightPoints"],
+    });
+    if !size["croppedMarginScale"].is_null() {
+        supplied["croppedMarginScale"] = size["croppedMarginScale"].clone();
+    }
+    review["matchedPageSize"] = supplied;
+    // The records of pages 1 and 3 can no longer be read. The index in front
+    // of them holds four offsets of eight bytes.
+    let mut records = host.input(1)?;
+    let offset = |i: usize| u64::from_le_bytes(records[i * 8..][..8].try_into().unwrap()) as usize;
+    let (own, end) = (offset(1), offset(2));
+    records[32..own].fill(b'x');
+    records[end..].fill(b'x');
+    fs::write(dir.join("records"), records)?;
+    let (told, same) = cleaned(&review)?;
+    assert_eq!(told.preview, measured.preview);
+    assert_eq!(same, image);
+    assert!(told.matched_size_review.is_none());
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn a_cropped_72dpi_preview_told_the_matched_size_keeps_its_margin_scale(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use evb_pdf_image_combine::*;
+    let dir = std::env::temp_dir().join(format!("scan-told-scale-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let src = dir.join("pocket.pdf");
+    let (w, h) = (1100, 1650);
+    let sheet = make_lined_pgm(w, h);
+    let mut settings = serde_json::json!({
+        "layoutMode": "force-single",
+        "outputMode": "grayscale",
+        "pageAlignment": "top-left",
+        "crop": true,
+        "matchPageSize": true,
+        "pageOverrides": {}
+    });
+    let pages = (1..=2).map(|n| {
+        let bw = if n == 1 { 0.75 } else { 0.6 };
+        settings["pageOverrides"][n.to_string()] = serde_json::json!({
+            "marginsMm": {"leftMm": 5, "topMm": 5, "rightMm": 5, "bottomMm": 5},
+            "manualContentBoxes": {"full": {
+                "xNormalized": (1. - bw) / 2., "yNormalized": 0.125,
+                "widthNormalized": bw, "heightNormalized": 0.75, "rotationDegrees": 0
+            }}
+        });
+        PageSpec::Image {
+            page_size: Some(PdfPageSize {
+                width_points: w as f64,
+                height_points: h as f64,
+            }),
+            placement: None,
+            rotation_degrees: 0,
+            image: ImageSpec {
+                source: InputSource::Bytes {
+                    file_name: "sheet.pgm",
+                    data: &sheet,
+                },
+                compression: ImageCompression::Auto,
+                processing: ImageProcessing::None,
+                size_guardrail: None,
+            },
+            frames: FramePolicy::ExactlyOne,
+        }
+    });
+    fs::write(
+        &src,
+        write_pdf(Vec::new(), pages, &PdfBuildOptions::default(), |_| {})?,
+    )?;
+    let host = Files {
+        dir: dir.clone(),
+        src,
+    };
+    let detected = detect(
+        &host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
+    host.rename("output", "records")?;
+    let cleaned = |review: &serde_json::Value| {
+        let report = convert(
+            &host,
+            &ConvertOptions {
+                settings: settings.clone(),
+                detection: Some(true),
+                preview: Some(2),
+                preview_stage: Some(PreviewStage::Cleaned),
+                review: Some(review.clone()),
+                ..Default::default()
+            },
+        )?;
+        let image = host.scratch("output")?.expect("a cleaned preview");
+        Ok::<_, Box<dyn std::error::Error>>((report, image))
+    };
+    let mut review = serde_json::json!({
+        "layoutDetectionComplete": true,
+        "placementAnchorSummary": detected.placement_anchor_summary,
+    });
+    let (measured, image) = cleaned(&review)?;
+    let size = measured.matched_size_review.expect("a measured size");
+    assert_eq!(Some(&size), detected.matched_size_review.as_ref());
+    let scale = size["croppedMarginScale"]
+        .as_f64()
+        .expect("a cropped margin scale");
+    assert!((scale - 300. / 72.).abs() < 1e-6, "scale={scale}");
+    review["matchedPageSize"] = serde_json::json!({
+        "widthPoints": size["targetWidthPoints"],
+        "heightPoints": size["targetHeightPoints"],
+        "croppedMarginScale": scale,
+    });
+    // Corrupt page 1's record so page 2 cannot re-measure the document.
+    let mut records = host.input(1)?;
+    let offset = |i: usize| u64::from_le_bytes(records[i * 8..][..8].try_into().unwrap()) as usize;
+    let own = offset(1);
+    records[24..own].fill(b'x');
+    fs::write(dir.join("records"), records)?;
+    let (told, same) = cleaned(&review)?;
+    assert_eq!(told.preview, measured.preview);
+    assert_eq!(same, image);
+    assert!(told.matched_size_review.is_none());
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
 fn page_validation_errors_keep_their_invalid_request_code_through_the_page_workers(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let host = Files {
