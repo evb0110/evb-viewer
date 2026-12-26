@@ -102,11 +102,6 @@ pub trait FileRequestIo: Clone {
         false
     }
 
-    /// The page of this tile has text that is not in the pixels, because the PDF
-    /// does not carry its font and no installed one has the characters.
-    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-    fn note_missing_text(&self) {}
-
     /// Only a desktop host opts in to validating and drawing larger pictures in bands.
     #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
     fn tile_image_budget(&self) -> evb_pdf_tile::ImageBudget {
@@ -633,9 +628,6 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 }
                 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                 {
-                    if page.lacks_text() {
-                        self.host.note_missing_text();
-                    }
                     if let Some(key) = key {
                         keep_prepared_page(key, page, limit);
                     }

@@ -3,7 +3,7 @@
 //! and the other panes out of the captured image.
 use super::{Source, snapshot};
 use crate::{
-    engine::{self, Error, Flaw, Reply},
+    engine::{self, Error, Reply},
     jobs::Stop,
     session::{Session, TileRequest},
 };
@@ -97,11 +97,12 @@ impl Plan {
                     slice: serde_json::json!({"intent":"display"}),
                 })?;
                 let tile = match receive(&mut session, stop, deadline)? {
-                    // No font on this computer has the missing text, so no capture
-                    // could show more.
-                    Reply::Tile(tile) | Reply::PartialTile(tile, Flaw::MissingText) => tile,
-                    Reply::PartialTile(_, Flaw::Damaged) => {
-                        return Err(Error::new("damaged-image", "A part of the page is damaged"));
+                    Reply::Tile(tile) => tile,
+                    Reply::PartialTile(_) => {
+                        return Err(Error::new(
+                            "damaged-image",
+                            "A picture on the page misses rows",
+                        ));
                     }
                     _ => return Err(Error::new("protocol", "Expected a page region")),
                 };

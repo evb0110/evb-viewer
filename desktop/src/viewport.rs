@@ -60,7 +60,7 @@ use crate::shell::status::{Message as _, Voice};
 use crate::{
     application::{self, grant::Grant},
     djvu,
-    engine::{self, Error, Flaw, Reply},
+    engine::{self, Error, Reply},
     field,
     layout::{
         self, Anchor, Geometry, PageBox, Scroll, page_transform, pixel_grid, read_edge_hold,
@@ -354,13 +354,13 @@ impl Document {
         width: u32,
         height: u32,
         pixels: Vec<u8>,
-        flaw: Option<Flaw>,
+        partial: bool,
         ledger: &mut Ledger,
     ) -> Result<Option<TileKey>, Error> {
         match self.tiles.delivered(generation, true, ledger) {
             Delivery::Ready(key) => {
-                if let Some(flaw) = flaw {
-                    self.tiles.note_flaw(&key, flaw);
+                if partial {
+                    self.tiles.note_damaged(&key);
                 }
                 let prepared = if key.rect[2] == width && key.rect[3] == height {
                     image::RgbaImage::from_raw(width, height, pixels)
@@ -587,8 +587,8 @@ struct Frame {
     /// so a page waiting on tiles is never mistaken for a blank book page.
     shell_labels: Vec<(Bounds<Pixels>, gpui::SharedString)>,
     refused: Vec<(u32, Bounds<Pixels>)>,
-    /// Pages that are painted, but do not show everything.
-    flawed: Vec<(u32, Bounds<Pixels>, Flaw)>,
+    /// Pages that are painted, but miss rows of a damaged picture.
+    damaged: Vec<(u32, Bounds<Pixels>)>,
     images: Vec<(Bounds<Pixels>, Arc<RenderImage>, Option<TileKey>)>,
     /// `images` show the page before a turn. Everything placed by the new
     /// page's geometry (marks, annotations, notices) waits for its picture.
@@ -1536,7 +1536,7 @@ impl Viewer {
                 {
                     // GPUI images are BGRA; the engine sends straight RGBA.
                     match &mut reply {
-                        Ok(Reply::Tile(tile) | Reply::PartialTile(tile, _)) => {
+                        Ok(Reply::Tile(tile) | Reply::PartialTile(tile)) => {
                             rgba_to_bgra(&mut tile.pixels)
                         }
                         Ok(Reply::DjvuTile(tile)) => rgba_to_bgra(&mut tile.pixels),
@@ -1643,8 +1643,8 @@ impl Viewer {
                 }
                 return;
             }
-            // The disk cache cannot say that something is missing.
-            Ok(Reply::PartialTile(tile, _))
+            // The disk cache cannot say that rows are missing.
+            Ok(Reply::PartialTile(tile))
                 if document
                     .idle_preview_in_flight
                     .as_ref()
@@ -1679,12 +1679,9 @@ impl Viewer {
         }
         let mut tile_reply = false;
         let mut uploaded_tile: Option<TileKey> = None;
-        let flaw = match &reply {
-            Ok(Reply::PartialTile(_, flaw)) => Some(*flaw),
-            _ => None,
-        };
+        let partial = matches!(reply, Ok(Reply::PartialTile(_)));
         let result = match reply {
-            Ok(Reply::Tile(tile) | Reply::PartialTile(tile, _))
+            Ok(Reply::Tile(tile) | Reply::PartialTile(tile))
                 if matches!(document.source, Source::Pdf(_)) =>
             {
                 tile_reply = true;
@@ -1694,7 +1691,7 @@ impl Viewer {
                         tile.width,
                         tile.height,
                         tile.pixels,
-                        flaw,
+                        partial,
                         &mut self.ledger,
                     )
                     .map(|key| {
@@ -1714,7 +1711,7 @@ impl Viewer {
                             tile.rect[2],
                             tile.rect[3],
                             tile.pixels,
-                            None,
+                            false,
                             &mut self.ledger,
                         )
                     })
@@ -1815,7 +1812,7 @@ impl Viewer {
                 }
                 Ok(())
             }
-            Ok(Reply::Tile(_) | Reply::PartialTile(..)) => {
+            Ok(Reply::Tile(_) | Reply::PartialTile(_)) => {
                 Err(Error::new("protocol", "unexpected PDF tile"))
             }
             Ok(_) => Ok(()),
@@ -4324,8 +4321,8 @@ impl Viewer {
                 frame.refused.push((probe.page, page_bounds));
                 continue;
             }
-            if let Some(flaw) = document.tiles.flaw(&probe) {
-                frame.flawed.push((probe.page, page_bounds, flaw));
+            if document.tiles.damaged(&probe) {
+                frame.damaged.push((probe.page, page_bounds));
             }
             // D33 complete reveal: paint a visible page's sharp raster only as
             // a complete set; otherwise keep its stretched/rotated stand-ins
@@ -6892,19 +6889,13 @@ mod tests {
                     reused: false,
                     pixels: vec![200; (width * height * 4) as usize],
                 };
-                viewer.reply(
-                    key.document,
-                    None,
-                    Ok(Reply::PartialTile(tile, Flaw::Damaged)),
-                    None,
-                    cx,
-                );
+                viewer.reply(key.document, None, Ok(Reply::PartialTile(tile)), None, cx);
                 generation += 1;
             }
             assert!(generation > 1000);
             let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
             let frame = viewer.prepare(bounds, 1.0, false, cx);
-            assert!(!frame.flawed.is_empty());
+            assert!(!frame.damaged.is_empty());
             assert!(frame.refused.is_empty());
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -8582,7 +8573,7 @@ mod tests {
             assert_eq!(doc.tiles.next_request(9001, ledger), Some(key.clone()));
             let pixels: Vec<u8> = (0..24).collect();
             assert_eq!(
-                doc.upload(9001, 2, 3, pixels.clone(), None, ledger)
+                doc.upload(9001, 2, 3, pixels.clone(), false, ledger)
                     .unwrap(),
                 Some(key.clone())
             );
@@ -8914,13 +8905,7 @@ mod tests {
                     reused: false,
                     pixels: bgra.clone(),
                 };
-                viewer.reply(
-                    doc_id,
-                    None,
-                    Ok(Reply::PartialTile(tile, Flaw::Damaged)),
-                    None,
-                    cx,
-                );
+                viewer.reply(doc_id, None, Ok(Reply::PartialTile(tile)), None, cx);
                 let doc = viewer.document.as_mut().unwrap();
                 assert!(!doc.preview_writing_pages.contains(&3));
                 assert!(doc.preview_skip_warm(3));

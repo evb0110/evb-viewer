@@ -819,9 +819,7 @@ fn deliver(views: Vec<Interest>, reply: Result<Reply, Error>, rejected: Option<S
             original.take().unwrap()
         };
         match &mut reply {
-            Ok(Reply::Tile(tile) | Reply::PartialTile(tile, _)) => {
-                tile.generation = view.generation
-            }
+            Ok(Reply::Tile(tile) | Reply::PartialTile(tile)) => tile.generation = view.generation,
             Ok(Reply::DjvuTile(tile)) => tile.generation = view.generation,
             Ok(Reply::Data { generation, .. }) => *generation = view.generation,
             Ok(Reply::Failed { generation, .. }) => *generation = Some(view.generation),
@@ -969,7 +967,7 @@ fn reply_matches(demand: &Demand, serial: u64, reply: &Reply) -> bool {
         (Work::Text(_) | Work::DjvuText(_) | Work::Prepare(..), Reply::Data { generation, .. }) => {
             *generation == serial
         }
-        (Work::Pdf(tile, _), Reply::Tile(answer) | Reply::PartialTile(answer, _)) => {
+        (Work::Pdf(tile, _), Reply::Tile(answer) | Reply::PartialTile(answer)) => {
             answer.generation == serial
                 && (answer.width, answer.height) == (tile.width, tile.height)
         }

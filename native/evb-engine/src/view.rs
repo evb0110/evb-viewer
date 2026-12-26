@@ -130,10 +130,8 @@ enum Reply {
         height: u32,
         /// The executor reused the prepared page instead of preparing one.
         reused: bool,
-        /// A part of the page or of a picture on it is damaged and blank.
+        /// The page draws a damaged picture. Its last rows are blank.
         partial: bool,
-        /// The page has text that no font could show.
-        missing_text: bool,
     },
     Data {
         generation: u64,
@@ -410,7 +408,6 @@ impl View {
                 }
                 let reused = !host.expanded.get();
                 let partial = host.partial.get();
-                let missing_text = host.missing_text.get();
                 Ok((
                     Reply::Tile {
                         generation,
@@ -418,7 +415,6 @@ impl View {
                         height,
                         reused,
                         partial,
-                        missing_text,
                     },
                     pixels,
                 ))
@@ -576,7 +572,6 @@ struct Host<'a> {
     pages_bytes: usize,
     expanded: Cell<bool>,
     partial: Cell<bool>,
-    missing_text: Cell<bool>,
 }
 
 impl<'a> Host<'a> {
@@ -595,7 +590,6 @@ impl<'a> Host<'a> {
             pages_bytes: 0,
             expanded: Cell::new(false),
             partial: Cell::new(false),
-            missing_text: Cell::new(false),
         }
     }
 
@@ -631,10 +625,6 @@ impl FileRequestIo for &Host<'_> {
     fn shows_partial_tile(&self) -> bool {
         self.partial.set(true);
         true
-    }
-
-    fn note_missing_text(&self) {
-        self.missing_text.set(true);
     }
 
     fn tile_image_budget(&self) -> evb_pdf_tile::ImageBudget {

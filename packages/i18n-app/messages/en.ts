@@ -1430,9 +1430,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'PDF page {page}',
         pageRenderFailed: 'Could not render this page',
-        pageIncomplete: 'Part of this page is damaged and could not be shown.',
-        pageTextMissing:
-            'Some text on this page could not be shown. Its font is not in the PDF, and no installed font has these characters.',
+        pageImageIncomplete: 'A picture on this page is damaged. Only part of it is shown.',
         pageInteractionFailed: 'Page {page} links and annotation interactions could not be loaded.',
     },
     print: {
