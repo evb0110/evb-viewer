@@ -3428,10 +3428,8 @@ fn genuine_72_dpi_posters_keep_true_72_dpi_margins_in_detect_and_convert(
         ("a2-graphic", &a2_graphic, 1191., 1684.),
         ("big-labeled", &big_labeled, 2000., 2800.),
     ] {
-        let dir = std::env::temp_dir().join(format!(
-            "scan-res-poster-{label}-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("scan-res-poster-{label}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir(&dir)?;
         let src = dir.join("poster.pdf");
@@ -3570,7 +3568,11 @@ fn compact_600_dpi_scans_below_5905_px_resolve_to_600_dpi_without_false_review(
         );
     }
     let review = det.matched_size_review.expect("matched review");
-    assert_eq!(review["totalCount"].as_u64(), Some(0), "no false review: {review}");
+    assert_eq!(
+        review["totalCount"].as_u64(),
+        Some(0),
+        "no false review: {review}"
+    );
     let expected_margin_total = 20.0 * 600.0 / 25.4;
     let target_w = review["targetWidthPoints"].as_f64().unwrap();
     let target_h = review["targetHeightPoints"].as_f64().unwrap();

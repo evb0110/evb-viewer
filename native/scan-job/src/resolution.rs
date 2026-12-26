@@ -138,11 +138,7 @@ fn near_size((aw, ah): (f64, f64), (bw, bh): (f64, f64)) -> bool {
 
 /// Derives the matched document canvas's placement scale from the sheets that
 /// sized it, avoiding any size-cutoff re-guessing on cropped canvases.
-pub fn canvas_placement_scale(
-    sheets: &[Sheet],
-    canvas: DocumentCanvas,
-    review: Option<&V>,
-) -> f64 {
+pub fn canvas_placement_scale(sheets: &[Sheet], canvas: DocumentCanvas, review: Option<&V>) -> f64 {
     if let Some(review) = review {
         let driver_scale = |key: &str| {
             review[key]["pageNumber"]

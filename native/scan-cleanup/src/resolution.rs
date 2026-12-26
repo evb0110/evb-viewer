@@ -282,10 +282,12 @@ fn extract_oriented_typography(
             if dy > max_s * 1.5 && idx + 8 < clusters.len() {
                 break;
             }
-            if dy <= max_s * 0.65 && size >= c.ref_size * 0.45 && size <= c.ref_size * 2.2 {
-                if best_idx.is_none_or(|(_, best_dy)| dy < best_dy) {
-                    best_idx = Some((idx, dy));
-                }
+            if dy <= max_s * 0.65
+                && size >= c.ref_size * 0.45
+                && size <= c.ref_size * 2.2
+                && best_idx.is_none_or(|(_, best_dy)| dy < best_dy)
+            {
+                best_idx = Some((idx, dy));
             }
         }
         if let Some((idx, _)) = best_idx {
@@ -446,8 +448,7 @@ fn extract_oriented_typography(
         .map(|w| w[1] - w[0])
         .filter(|&dy| dy >= p50 * 1.15 && dy <= p50 * 5.5)
         .collect();
-    let line_pitch_px =
-        (pitches.len() >= 2).then(|| median_of(&mut pitches) * analysis_to_native);
+    let line_pitch_px = (pitches.len() >= 2).then(|| median_of(&mut pitches) * analysis_to_native);
 
     let stroke_width_px = (unquantized_strokes.len() * 2 >= lined_glyph_count)
         .then(|| median_of(&mut unquantized_strokes) * analysis_to_native);
@@ -474,15 +475,13 @@ pub fn measure_page_resolution(
     render_dpi: f64,
     source_dpi: f64,
 ) -> PageResolutionSample {
-    let to_native = if render_dpi.is_finite()
-        && render_dpi > 0.0
-        && source_dpi.is_finite()
-        && source_dpi > 0.0
-    {
-        source_dpi / render_dpi
-    } else {
-        1.0
-    };
+    let to_native =
+        if render_dpi.is_finite() && render_dpi > 0.0 && source_dpi.is_finite() && source_dpi > 0.0
+        {
+            source_dpi / render_dpi
+        } else {
+            1.0
+        };
     let native_width_px = gray.width().max(1) as f64 * to_native;
     let native_height_px = gray.height().max(1) as f64 * to_native;
     let (leaf_long_px, leaf_short_px) = single_leaf_dimensions(native_width_px, native_height_px);
@@ -635,7 +634,11 @@ fn leaf_size_cost(leaf_long_px: f64, dpi: f64) -> f64 {
     WEIGHT_LEAF_SIZE * log_gaussian_cost(leaf_long_mm, BOOK_LEAF_LONG_MM, BOOK_LEAF_LONG_LOG_SIGMA)
 }
 
-fn scan_candidate_cost(sample: &PageResolutionSample, ev: &PageTypographyEvidence, dpi: f64) -> Option<f64> {
+fn scan_candidate_cost(
+    sample: &PageResolutionSample,
+    ev: &PageTypographyEvidence,
+    dpi: f64,
+) -> Option<f64> {
     let leaf_long_mm = sample.leaf_long_px * 25.4 / dpi;
     if leaf_long_mm < MIN_INFERRED_LEAF_LONG_MM || ev.glyph_height_px <= MIN_SCAN_GLYPH_HEIGHT_PX {
         return None;
@@ -731,7 +734,9 @@ pub fn resolve_document_resolutions(pages: &[DocumentPageResolutionInput]) -> Ve
 
         let target = cohorts
             .iter_mut()
-            .filter(|c| leaf_ratio(c.anchor_leaf_long_px, sample.leaf_long_px) <= COHORT_LEAF_RATIO_MAX)
+            .filter(|c| {
+                leaf_ratio(c.anchor_leaf_long_px, sample.leaf_long_px) <= COHORT_LEAF_RATIO_MAX
+            })
             .min_by(|a, b| {
                 leaf_ratio(a.anchor_leaf_long_px, sample.leaf_long_px)
                     .total_cmp(&leaf_ratio(b.anchor_leaf_long_px, sample.leaf_long_px))
@@ -820,22 +825,23 @@ pub fn resolve_document_resolutions(pages: &[DocumentPageResolutionInput]) -> Ve
 
         let mut page_dpi = cohort_dpi;
 
-        if let Some(sample) = page.sample {
-            if let Some(ev) = sample.typography.as_ref().filter(|e| e.is_strong_local()) {
-                let local_dpi = judge_single_sample(&sample, page.source_dpi);
-                if (local_dpi - cohort_dpi).abs() > 1.0 {
-                    let cost_for = |dpi: f64| -> f64 {
-                        if is_placeholder_candidate(dpi) {
-                            typography_cost(ev, dpi)
-                        } else {
-                            scan_candidate_cost(&sample, ev, dpi).unwrap_or(f64::INFINITY)
-                        }
-                    };
-                    let local_cost = cost_for(local_dpi);
-                    let cohort_cost = cost_for(cohort_dpi);
-                    if local_cost + STRONG_LOCAL_OVERRIDE_MARGIN < cohort_cost {
-                        page_dpi = local_dpi;
+        if let Some((sample, ev)) = page
+            .sample
+            .and_then(|s| s.typography.filter(|e| e.is_strong_local()).map(|e| (s, e)))
+        {
+            let local_dpi = judge_single_sample(&sample, page.source_dpi);
+            if (local_dpi - cohort_dpi).abs() > 1.0 {
+                let cost_for = |dpi: f64| -> f64 {
+                    if is_placeholder_candidate(dpi) {
+                        typography_cost(&ev, dpi)
+                    } else {
+                        scan_candidate_cost(&sample, &ev, dpi).unwrap_or(f64::INFINITY)
                     }
+                };
+                let local_cost = cost_for(local_dpi);
+                let cohort_cost = cost_for(cohort_dpi);
+                if local_cost + STRONG_LOCAL_OVERRIDE_MARGIN < cohort_cost {
+                    page_dpi = local_dpi;
                 }
             }
         }

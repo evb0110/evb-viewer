@@ -331,10 +331,7 @@ impl Sheet {
     pub fn placement_scale(&self) -> f64 {
         self.scan_dpi
             .filter(|&dpi| {
-                dpi.is_finite()
-                    && self.dpi.is_finite()
-                    && self.dpi > 0.
-                    && dpi > self.dpi + 0.5
+                dpi.is_finite() && self.dpi.is_finite() && self.dpi > 0. && dpi > self.dpi + 0.5
             })
             .map_or(1., |dpi| dpi / self.dpi)
     }
@@ -447,7 +444,8 @@ impl Sheet {
                 }
             }
         }
-        let mut options: evb_scan_cleanup::CleanupOptions = serde_json::from_value(effective(&input))?;
+        let mut options: evb_scan_cleanup::CleanupOptions =
+            serde_json::from_value(effective(&input))?;
         let resolved_scan_dpi = self.scan_dpi.or_else(|| {
             record["sourcePageMetadata"]["scanDpi"]
                 .as_f64()
