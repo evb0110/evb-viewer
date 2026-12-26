@@ -979,6 +979,72 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn edit_find_keeps_the_unsubmitted_query_and_options(cx: &mut gpui::TestAppContext) {
+        use gpui::Focusable;
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("find-menu-query", cx);
+        let (requests, field) = cx.update(|window, cx| {
+            window.activate_window();
+            let shared = view.read(cx).shared().unwrap().clone();
+            let revision = view.read(cx).document.as_ref().unwrap().revision.clone();
+            let requests = shared.update(cx, |doc, _| doc.search.observe_requests(&revision));
+            let field = view.update(cx, |viewer, cx| {
+                let mut text = lines(&["Selected"]);
+                assert!(text.select_all());
+                viewer.document.as_mut().unwrap().text = text;
+                window.focus(&viewer.focus, cx);
+                viewer.find(window, cx);
+                viewer.toggle_option(2, cx);
+                viewer.tab.sidebar.as_ref().unwrap().query.clone().unwrap()
+            });
+            (requests, field)
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| field.read(cx).text().to_owned()), "Selected");
+        cx.simulate_input("other.*");
+        cx.run_until_parked();
+        let before = cx.read(|cx| view.read(cx).found().unwrap().query.clone());
+        assert!(before.use_regex);
+        // Discard warm-up and the two searches started before typing.
+        while requests().is_some() {}
+        view.update_in(cx, |viewer, window, cx| {
+            assert!(field.read(cx).focus_handle(cx).is_focused(window));
+            assert!(viewer.selected_phrase().is_some());
+            assert!(
+                viewer
+                    .choose_app_menu_label("Edit", "Find...", window, cx)
+                    .is_some()
+            );
+        });
+        cx.run_until_parked();
+        let check = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                assert!(field.read(cx).focus_handle(cx).is_focused(window));
+                assert_eq!(field.read(cx).text(), "other.*");
+                assert_eq!(view.read(cx).found().unwrap().query, before);
+                assert!(requests().is_none(), "no replacement search");
+            });
+        };
+        check(cx);
+        // Merely opening the panel must not search an old page selection either.
+        view.update_in(cx, |viewer, window, cx| {
+            window.focus(&viewer.focus, cx);
+            let input = serde_json::json!({"tab": "search"});
+            viewer
+                .agent_action(
+                    "ui.open_sidebar_tab",
+                    input.as_object().unwrap(),
+                    false,
+                    window,
+                    cx,
+                )
+                .unwrap();
+        });
+        cx.run_until_parked();
+        check(cx);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn the_selected_words_are_the_current_match_under_every_option(cx: &mut gpui::TestAppContext) {
         use super::{Event, search};
         use gpui::{point, px};
