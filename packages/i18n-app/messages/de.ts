@@ -2475,7 +2475,7 @@ export default {
         installUpdateFolder:
             'EVB Viewer darf nicht in den Ordner schreiben, in dem es Updates ablegt, Ihre aktuelle Version funktioniert aber weiter: Bitten Sie einen Administrator um Zugriff auf diesen Ordner, oder laden Sie die neue Version herunter und installieren Sie sie selbst.',
         installStillRunning:
-            'Die App war noch nicht vollständig beendet, deshalb wurde das Update nicht installiert. Ihre aktuelle Version funktioniert weiter: Versuchen Sie es erneut und starten Sie den Computer neu, falls es wieder passiert.',
+            'Ein anderes Programm hat die Dateien der App noch verwendet, deshalb wurde das Update nicht installiert. Ihre aktuelle Version funktioniert weiter: Schließen Sie Programme, die mit EVB Viewer arbeiten, zum Beispiel einen KI-Assistenten, und versuchen Sie es erneut.',
         installUnverified:
             'Das Update konnte nicht überprüft werden und wurde deshalb nicht installiert, Ihre aktuelle Version funktioniert aber weiter: Suchen Sie erneut nach Updates.',
         installChanged:

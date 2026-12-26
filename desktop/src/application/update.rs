@@ -358,12 +358,21 @@ struct Owner {
     changing: bool,
     launched: bool,
     empty_start: Option<bool>,
-    /// A card about a file or a question for its password is on its way to the
-    /// screen. Both prove an app that works.
+    /// A card about a file, a question for its password or the Combine page is on
+    /// its way to the screen. Each proves an app that works.
     card: bool,
+    /// The engine did not answer when a file was opened. It can have answered
+    /// before or since.
+    engine_failed: bool,
+    /// A window has painted, whatever it showed.
+    painted: bool,
 }
 
 impl Owner {
+    fn engine_never_answered(&self) -> bool {
+        self.engine_failed && !crate::engine::answered()
+    }
+
     fn summary(&self) -> StateSummary {
         match &self.source {
             Source::Live(updates) if updates.stopping() => StateSummary::Stopping,
@@ -675,6 +684,8 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         launched: false,
         empty_start: None,
         card: false,
+        engine_failed: false,
+        painted: false,
     };
     if let Some(kind) = initial {
         owner.set_toast(kind);
@@ -683,9 +694,8 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
     // GPUI has committed to exiting. A dismissed prompt or a cancelled
     // restart never reaches this observer.
     cx.on_app_quit(|cx| {
-        if let Some(updates) = cx.global::<Owner>().source.live()
-            && let Some(Err(error)) = updates.record_clean_shutdown()
-        {
+        let updates = cx.global::<Owner>().source.live();
+        if let Some(Err(error)) = updates.and_then(Updates::record_clean_shutdown) {
             stderr_line!("Cannot record clean update shutdown: {error}");
         }
         std::future::ready(())
@@ -775,9 +785,22 @@ pub(crate) fn empty_start_painted(cx: &mut App) {
 }
 
 /// `key` is what the card says about a file that did not open. The general text
-/// is about an engine that did not answer, which proves nothing.
+/// is about an engine that did not answer. If it never did, that proves nothing.
 pub(crate) fn file_card_shown(key: &str, cx: &mut App) {
-    if key != "errors.file.open" {
+    if key != "errors.file.open" || crate::engine::answered() {
+        card_shown(cx);
+    } else if cx.has_global::<Owner>() {
+        cx.global_mut::<Owner>().engine_failed = true;
+    }
+}
+
+/// The Combine page works without the engine, so it proves nothing after the
+/// engine has failed.
+pub(crate) fn combine_shown(cx: &mut App) {
+    if cx
+        .try_global::<Owner>()
+        .is_some_and(|owner| !owner.engine_never_answered())
+    {
         card_shown(cx);
     }
 }
@@ -788,15 +811,51 @@ pub(crate) fn card_shown(cx: &mut App) {
     }
 }
 
-/// Whether the next drawn window shows such a card first.
-pub(crate) fn card_unpainted(cx: &App) -> bool {
+/// Whether the next drawn window has to call [`window_painted`].
+pub(crate) fn start_is_open(cx: &App) -> bool {
     cx.try_global::<Owner>()
-        .is_some_and(|owner| owner.card && !owner.launched)
+        .is_some_and(|owner| !owner.launched && (owner.card || !owner.painted))
+}
+
+pub(crate) fn window_painted(cx: &mut App) {
+    if !cx.has_global::<Owner>() {
+        return;
+    }
+    let owner = cx.global_mut::<Owner>();
+    owner.painted = true;
+    if owner.card {
+        page_ready(cx);
+    }
+}
+
+/// The reader quits or has closed the last window, which can no longer be
+/// cancelled. Without a usable page so far, as in a minimised window or while a
+/// file still opens, that shows that the app works, once its engine has
+/// answered. `shutdown::leave` calls this for no other end.
+pub(super) fn confirm_by_quit(cx: &mut App) {
+    if !cx.has_global::<Owner>() {
+        return;
+    }
+    let owner = cx.global_mut::<Owner>();
+    if owner.launched || !owner.painted || !crate::engine::answered() {
+        return;
+    }
+    owner.launched = true;
+    let Some(updates) = owner.source.live() else {
+        return;
+    };
+    if let Err(error) = updates.report_start() {
+        stderr_line!("Cannot confirm the update: {error}");
+    }
+    if let Some(Err(error)) = updates.record_launch() {
+        stderr_line!("Cannot record update launch: {error}");
+    }
 }
 
 /// The one milestone of a usable start: a document's tile plan, an eligible
-/// Start page, or a card about a file or its password has painted. Whatever has
-/// to wait for a usable start waits here.
+/// Start page, the Combine page, or a card about a file or its password has
+/// painted. Whatever has to wait for a usable start waits here. The reader's
+/// quit before that can count too ([`confirm_by_quit`]).
 pub(crate) fn page_ready(cx: &mut App) {
     if cx.try_global::<Owner>().is_none_or(|owner| owner.launched) {
         return;
@@ -2570,7 +2629,13 @@ pub(crate) mod test_support {
             launched: false,
             empty_start: None,
             card: false,
+            engine_failed: false,
+            painted: false,
         });
+    }
+
+    pub(crate) fn confirm_by_quit(cx: &mut App) {
+        super::confirm_by_quit(cx);
     }
 
     pub(crate) fn launched(cx: &App) -> bool {

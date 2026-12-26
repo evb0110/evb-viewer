@@ -2456,7 +2456,7 @@ export default {
         installUpdateFolder:
             'EVB Viewer mag niet schrijven in de map waarin updates worden bewaard, maar uw huidige versie blijft werken: vraag een beheerder om toegang tot die map, of download de nieuwe versie en installeer deze zelf.',
         installStillRunning:
-            'De app was nog niet helemaal afgesloten, dus de update is niet geïnstalleerd, maar uw huidige versie blijft werken: probeer het opnieuw en start uw computer opnieuw op als het nog een keer gebeurt.',
+            'Een ander programma gebruikte de bestanden van de app nog, dus de update is niet geïnstalleerd, maar uw huidige versie blijft werken: sluit programma’s die met EVB Viewer werken, zoals een AI-assistent, en probeer het opnieuw.',
         installUnverified:
             'De update kon niet worden gecontroleerd en is daarom niet geïnstalleerd, maar uw huidige versie blijft werken: zoek opnieuw naar updates.',
         installChanged:
