@@ -5553,8 +5553,9 @@ mod tests {
             cx.update(|_, cx| {
                 view.update(cx, |viewer, _| {
                     let rows = viewer.sync_outline().expect("outline").0.len();
+                    let page = viewer.page;
                     let rename = viewer.outline().expect("outline").rename.as_ref();
-                    (viewer.page, rows, rename.map(|rename| rename.path.clone()))
+                    (page, rows, rename.map(|rename| rename.path.clone()))
                 })
             })
         };
