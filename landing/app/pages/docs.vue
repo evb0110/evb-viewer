@@ -190,18 +190,7 @@
           >
           <ul class="docs-list">
             <li>{{ t('docs.unsigned.macosLi1') }}</li>
-            <LandingTranslation
-              keypath="docs.unsigned.macosLi2"
-              tag="li"
-            >
-              <template #open><code>Open</code></template>
-            </LandingTranslation>
-            <LandingTranslation
-              keypath="docs.unsigned.macosLi3"
-              tag="li"
-            >
-              <template #openAnyway><code>Open Anyway</code></template>
-            </LandingTranslation>
+            <li>{{ t('docs.unsigned.macosLi2') }}</li>
           </ul>
           <p
             ><strong>{{ t('docs.unsigned.windowsHeading') }}</strong></p
@@ -272,7 +261,7 @@
               keypath="docs.openCombine.li3"
               tag="li"
             >
-              <template #example><code>report-combined.pdf</code></template>
+              <template #example><code>combined-….pdf</code></template>
             </LandingTranslation>
             <li>{{ t('docs.openCombine.li4') }}</li>
             <LandingTranslation
@@ -435,6 +424,19 @@
         </section>
 
         <section
+          id="accessibility"
+          class="docs-section"
+        >
+          <h2>{{ t('docs.accessibility.heading') }}</h2>
+          <p>{{ t('docs.accessibility.intro') }}</p>
+          <ul class="docs-list">
+            <li>{{ t('docs.accessibility.li1') }}</li>
+            <li>{{ t('docs.accessibility.li2') }}</li>
+            <li>{{ t('docs.accessibility.li3') }}</li>
+          </ul>
+        </section>
+
+        <section
           id="license"
           class="docs-section"
         >
@@ -490,6 +492,10 @@ const bookmarks = computed(() => [
   {
     id: 'menus-shortcuts',
     title: t('docs.bookmarks.menusShortcuts'),
+  },
+  {
+    id: 'accessibility',
+    title: t('docs.bookmarks.accessibility'),
   },
   {
     id: 'license',
@@ -621,6 +627,16 @@ const menuMap = computed(() => [
     id: 'view',
     menu: t('docs.menusShortcuts.menuView'),
     actions: t('docs.menusShortcuts.menuViewActions'),
+  },
+  {
+    id: 'annotate',
+    menu: t('docs.menusShortcuts.menuAnnotate'),
+    actions: t('docs.menusShortcuts.menuAnnotateActions'),
+  },
+  {
+    id: 'scan-ocr',
+    menu: t('docs.menusShortcuts.menuScanOcr'),
+    actions: t('docs.menusShortcuts.menuScanOcrActions'),
   },
   {
     id: 'window',

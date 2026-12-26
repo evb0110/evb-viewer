@@ -31,11 +31,14 @@ the token on first start and keeps it in `agent-mcp/bearer-token` in its user da
 folder; setting `EVB_MCP_TOKEN` before launch uses that value instead. The Codex
 registration made from Settings includes it.
 
-Point any MCP client at `http://127.0.0.1:38671`. For clients that speak stdio
-rather than HTTP, `scripts/evb-mcp-proxy.mjs` relays each message to the same
-endpoint and writes the reply back. It reads the token from `EVB_MCP_TOKEN` and
-defaults to the development port, so pass `--url http://127.0.0.1:38671` for the
-packaged app.
+Point any HTTP MCP client at `http://127.0.0.1:38671`. For clients that speak
+stdio rather than HTTP, run the EVB Viewer executable itself with
+`--mcp-proxy` and set `EVB_MCP_URL` (for example `http://127.0.0.1:38671`) and
+`EVB_MCP_TOKEN` in the client's environment. Settings → External MCP includes a
+built-in setup guide with copyable commands and JSON snippets for Codex, Claude
+Code, and Cursor. Existing stdio configurations written by older Electron
+releases (`ELECTRON_RUN_AS_NODE=1` with `app.asar/scripts/evb-mcp-proxy.mjs`)
+continue to work automatically through a built-in compatibility mode.
 
 ## What the tools cover
 

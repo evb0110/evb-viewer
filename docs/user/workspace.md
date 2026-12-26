@@ -45,10 +45,14 @@ To turn a sideways page just for reading, choose **View → Rotate View Clockwis
 
 ## Split the workspace
 
-Choose **Split view** at the end of the tab row and pick a direction. You can
-move another open tab into the new pane, open a file, or start a whiteboard.
-**Another view of this PDF** lets you read two pages at once. The views share
-edits and keep their own reading positions.
+Choose **Split view** at the end of the tab row. On desktop, click one of the
+four direction icons (**Split Left**, **Split Right**, **Split Up**, or
+**Split Down**) to immediately open another view of the current document in
+that direction (or an empty pane when no document is open). **Open File...**,
+**New Whiteboard**, and **Move an open tab** open a new pane to the right. (In
+the browser app, pick a direction first and then choose **Another view of this
+PDF**, **Open File**, **New Whiteboard**, or another tab.) Linked views of the
+same PDF share edits and keep their own reading positions.
 
 You can also drag a tab to an edge of the page. The shaded area shows where
 the pane will appear. Drag the current PDF to its own edge for a second view,
@@ -88,3 +92,29 @@ the initial view and whether to remember your place. **Saving** controls file
 size on Save As and the password warning. **Performance** also says whether
 background tabs keep their memory. Expand **Keyboard Shortcuts** to see
 the shortcuts available on your device.
+
+## Screen readers and keyboard access
+
+The native desktop app exposes its menus, toolbar, sidebar, Settings, dialogs,
+status announcements, and visible PDF pages through each system's accessibility
+interface (VoiceOver on macOS, Narrator and NVDA on Windows, and Orca on Linux).
+For tagged PDFs, the page tree exposes headings, links, figures with alt text,
+and text runs; for untagged PDFs, it exposes text runs in reading order.
+
+Current limitations:
+
+- **Live speech testing is still in progress.** Automated accessibility tree
+  checks pass, but end-to-end speech output across VoiceOver, Narrator, NVDA,
+  and Orca has not yet been fully verified by hand.
+- **No screen-reader text-range selection.** Assistive technology cannot drag
+  arbitrary character ranges on a PDF page; use keyboard shortcuts such as
+  Select All and Copy, or pointer selection.
+- **Annotations are not in the page reading tree.** Sticky notes, highlights,
+  shapes, and stamps are currently read and managed through the Annotations
+  sidebar rather than inline inside the page tree.
+- **Scanned pages without OCR have no text.** Run **Scan & OCR → Recognize text
+  (OCR)** first so a screen reader can read image-only scans.
+- **Scan Cleanup handles.** The cut line and content box handles in Scan Cleanup
+  cannot yet be adjusted with the keyboard alone.
+- **Linux disabled buttons.** On Linux, some disabled buttons may be announced
+  as enabled due to an upstream AT-SPI adapter limitation.

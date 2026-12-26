@@ -61,7 +61,7 @@ export function buildLandingLlmsTxt(options: ILandingLlmsTxtOptions): string {
     const lines = [
         '# EVB Viewer',
         '',
-        '> Local-first scanned-document workbench for PDF, DjVu, and image batches: native Rust scan cleanup (deskew, despeckle, binarize, crop, split spreads), offline Tesseract OCR in 36 languages including early printed books, full-text search, annotations saved in the PDF, page editing, and export to PDF, DOCX, PNG, JPG, and multi-page TIFF. Runs on macOS (Apple Silicon), Windows (x64 and ARM64), Linux (x64 and ARM64), Android, and in the browser. Free and MIT licensed; documents stay on device.',
+        '> Local-first scanned-document workbench for PDF, DjVu, and image batches: native Rust scan cleanup (deskew, despeckle, binarize, crop, split spreads), offline Tesseract OCR in 36 languages including early printed books, full-text search, annotations saved in the PDF, page editing, and export to PDF, DOCX, PNG, JPG, and multi-page TIFF. Runs on macOS 14+ (Apple Silicon), Windows 10 1803+ and 11 (x64 and ARM64), Linux glibc 2.35+ .deb (x64 and ARM64), Android, and in the browser. Free and MIT licensed; documents stay on device.',
         '',
         '## Site pages',
         '',
@@ -86,13 +86,13 @@ export function buildLandingLlmsTxt(options: ILandingLlmsTxtOptions): string {
         '- Available in the desktop app only; off by default and enabled in Settings under external MCP.',
         '- Binds to loopback only: `http://127.0.0.1:38671` for packaged builds (`evb_viewer`) and `http://127.0.0.1:38672` for development builds (`evb_viewer_dev`), or set `EVB_MCP_PORT`.',
         '- Requires `Authorization: Bearer <token>`; the token is stored in `agent-mcp/bearer-token` inside the app user data directory or overridden via `EVB_MCP_TOKEN`.',
-        '- For stdio-only MCP clients, `scripts/evb-mcp-proxy.mjs` relays stdio JSON-RPC messages to the local HTTP endpoint.',
+        '- For stdio-only MCP clients, run the EVB Viewer executable with `--mcp-proxy` and set `EVB_MCP_URL` and `EVB_MCP_TOKEN` (legacy pre-0.2.0 `ELECTRON_RUN_AS_NODE=1` proxy configs remain supported).',
         '',
         '## Optional',
         '',
         `- [Sitemap](${buildAbsoluteUrl(siteUrl, '/sitemap.xml')}): Localized URLs across all supported landing-page languages.`,
         `- [GitHub repository](${repoBaseUrl}): MIT-licensed source code and issue tracker.`,
-        `- [Latest releases](${repoBaseUrl}/releases/latest): Signed installers, SHA256SUMS, and build provenance.`,
+        `- [Latest releases](${repoBaseUrl}/releases/latest): Platform installers (signed and notarized on macOS, signed APK on Android), SHA256SUMS, and build provenance.`,
     ];
 
     return `${lines.join('\n')}\n`;
