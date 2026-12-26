@@ -3669,7 +3669,11 @@ fn a_note_that_cannot_be_written_stops_no_save() {
     append(&mut doc, EDIT_A);
     foreign::change_at("s4-checked", &book);
     hooks::on("s4-replaced", || {
-        hooks::on("commit", || Err(io::Error::other(drill::Forced)));
+        let mut is_full = true;
+        hooks::on("commit", move || match std::mem::take(&mut is_full) {
+            true => Err(io::Error::other(drill::Forced)),
+            false => Ok(()),
+        });
         Ok(())
     });
     let SaveResult::Saved {
