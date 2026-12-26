@@ -1154,7 +1154,7 @@ mod draft_receipts {
         for old_dirty in [false, true] {
             let root = tempfile::tempdir().unwrap();
             let shared = open_generated(root.path(), cx);
-            let (folder, basis, revision) = cx.read(|cx| {
+            let (folder, mut basis, revision) = cx.read(|cx| {
                 let doc = shared.read(cx);
                 (
                     root.path()
@@ -1193,6 +1193,7 @@ mod draft_receipts {
             bytes.extend_from_slice(b"\n% replacement revision\n");
             std::fs::write(&candidate, bytes).unwrap();
             let latest = cx.read(|cx| shared.read(cx).edits.clone().unwrap());
+            latest.refresh_ocr_drafts(&mut basis);
             let adopted = latest
                 .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
                 .unwrap();
@@ -1220,6 +1221,94 @@ mod draft_receipts {
             assert!(
                 String::from_utf8_lossy(&record().unwrap().0).contains("Typed before settlement")
             );
+        }
+    }
+
+    /// An already acknowledged note may not roll back while a correction is being installed.
+    #[gpui::test]
+    fn ocr_adoption_preserves_a_newer_note_proven_on_disk(cx: &mut TestAppContext) {
+        use crate::store::directory::DocumentDirectory;
+        // An editor may also have been queued, written and removed while Apply ran.
+        for (stored_at_start, remove) in [(true, false), (true, true), (false, true)] {
+            let root = tempfile::tempdir().unwrap();
+            let shared = open_generated(root.path(), cx);
+            let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+            note.text = "Before".into();
+            cx.update(|cx| {
+                shared.update(cx, |doc, cx| {
+                    doc.persist = stored_at_start;
+                    doc.set_note("right", Some(note.clone()), cx);
+                })
+            });
+            cx.run_until_parked();
+
+            // Capture exactly what Apply gives its worker, then let the other pane type
+            // while the engine is writing the corrected copy.
+            let (edits, basis, revision, notes, id) = cx.update(|cx| {
+                shared.update(cx, |doc, _| {
+                    doc.correcting = true;
+                    let edits = doc.edits.clone().unwrap();
+                    let basis = edits.ocr_basis().unwrap();
+                    (
+                        edits,
+                        basis,
+                        doc.revision.clone(),
+                        doc.notes.clone(),
+                        doc.directory().unwrap(),
+                    )
+                })
+            });
+            note.text = "Before and after".into();
+            cx.update(|cx| {
+                shared.update(cx, |doc, cx| {
+                    doc.persist = true;
+                    doc.set_note("right", Some(note), cx);
+                })
+            });
+            cx.run_until_parked();
+            if remove {
+                cx.update(|cx| shared.update(cx, |doc, cx| doc.set_note("right", None, cx)));
+                cx.run_until_parked();
+            }
+            let expected = (!remove).then_some("Before and after");
+            let mut proof = cx.update(|cx| shared.update(cx, |doc, cx| doc.prove_drafts(cx)));
+            cx.run_until_parked();
+            assert_eq!(proof.try_recv().unwrap(), Some(true));
+            assert!(cx.read(|cx| shared.read(cx).unsaved_work_proven()));
+
+            let store = Store::open(&root.path().join("store")).unwrap();
+            let read_back = || {
+                let directory = DocumentDirectory::open(&store, &id).unwrap();
+                let (_, notes) = PilotEdit::recover(
+                    root.path().join("Combined.pdf"),
+                    &store,
+                    directory,
+                    "right",
+                    |_| Some(PAGE),
+                )
+                .unwrap();
+                notes.get("right").map(|note| note.text.clone())
+            };
+            assert_eq!(read_back().as_deref(), expected);
+
+            // Only the engine output is synthetic. The real worker commit precedes
+            // the UI reply, as it would on a crash before bytes_committed.
+            let candidate = root.path().join("Corrected.pdf");
+            let mut bytes = crate::whiteboard::build_blank_pdf(2);
+            bytes.extend_from_slice(b"\n% replacement revision\n");
+            std::fs::write(&candidate, bytes).unwrap();
+            // A failed commit must still leave the same proven draft available.
+            crate::store::drill::testing::on("s2-drafts-written", || {
+                Err(std::io::ErrorKind::StorageFull.into())
+            });
+            let failed = edits.adopt_ocr(&basis, &revision, &candidate, &notes, &|| false);
+            crate::store::drill::testing::clear();
+            assert!(failed.is_err());
+            assert_eq!(read_back().as_deref(), expected);
+            edits
+                .adopt_ocr(&basis, &revision, &candidate, &notes, &|| false)
+                .unwrap();
+            assert_eq!(read_back().as_deref(), expected);
         }
     }
 

@@ -7,7 +7,9 @@
 //! writes them onto the searchable copy. Saved ones are in those bytes, which the engine carries over,
 //! and a Save finds them again by their `/NM` name. The drafts a crash keeps are rebound to the new
 //! revision in the same commit.
-use super::{Error, NoteDrafts, PilotEdit, ensure_directory, recovery, store_error};
+use super::{
+    DocumentDirectory, Error, NoteDrafts, PilotEdit, ensure_directory, recovery, store_error,
+};
 use crate::{
     engine,
     store::{
@@ -29,6 +31,8 @@ pub struct Adopted {
 /// What an OCR run reads, and what must still hold when its result is adopted.
 pub struct OcrBasis {
     pub input: PathBuf,
+    /// Typing in an open editor can change this without changing the PDF or history.
+    draft_revision: u64,
     /// The working revision read, or none when the run read the file as opened.
     pub expected: Option<u64>,
     /// The file's revision when the run read it as opened.
@@ -56,6 +60,7 @@ impl PilotEdit {
         {
             return Ok(OcrBasis {
                 input: lease.path.clone(),
+                draft_revision: document.draft_revision(),
                 expected: Some(current.id),
                 file_revision: None,
                 lease: Some(lease),
@@ -66,10 +71,20 @@ impl PilotEdit {
             .map_or_else(|| self.source.clone(), PathBuf::from);
         Ok(OcrBasis {
             file_revision: Some(engine::file_revision(&input)?),
+            draft_revision: document.map_or(0, DocumentDirectory::draft_revision),
             input,
             expected: None,
             lease: None,
         })
+    }
+
+    /// Recognition takes its edits and open notes at the end of the run. A
+    /// correction already took them with the basis. Never wait on a writer on
+    /// the UI thread: if one is busy, keep the earlier revision.
+    pub fn refresh_ocr_drafts(&self, basis: &mut OcrBasis) {
+        if let Ok(slot) = self.document.directory.try_lock() {
+            basis.draft_revision = slot.as_ref().map_or(0, DocumentDirectory::draft_revision);
+        }
     }
 
     /// Whether the document is still the one the run read, for a result that commits nothing.
@@ -126,8 +141,24 @@ impl PilotEdit {
             ));
         }
         let next = document.snapshot().next;
-        let drafts = recovery::encode(self, notes, document.id(), next)?
-            .map_or(DraftsAfter::Clear, DraftsAfter::Replace);
+        // A draft writer can win the directory lock without moving the byte
+        // revision. Carry its entire record (or its deletion) into the commit.
+        let drafts = if document.draft_revision() == basis.draft_revision {
+            recovery::encode(self, notes, document.id(), next)?
+        } else {
+            document
+                .recovery_drafts()
+                .map_err(store_error)?
+                .map(|record| {
+                    recovery::rebind_ocr(
+                        record.into_owned(),
+                        &document.path(""),
+                        basis.revision(),
+                        next,
+                    )
+                })
+                .transpose()?
+        };
         let mutation = Mutation {
             change: Change::Rewrite {
                 source: Source::Path(candidate),
@@ -135,7 +166,7 @@ impl PilotEdit {
                 open_only: false,
                 destination: None,
             },
-            drafts,
+            drafts: drafts.map_or(DraftsAfter::Clear, DraftsAfter::Replace),
             // Recognized text is new text: search and selection read it afresh.
             inherit_text_identity: false,
         };

@@ -247,6 +247,7 @@ pub struct DocumentDirectory {
     /// is opened again.
     lost: Option<Lost>,
     byte_revision: u64,
+    draft_revision: u64,
     retained: BTreeSet<u64>,
     leases: Leases,
     protected: Option<Protected>,
@@ -297,6 +298,7 @@ impl DocumentDirectory {
             damaged: false,
             lost: None,
             byte_revision: 0,
+            draft_revision: 0,
             retained: BTreeSet::new(),
             leases: Leases::default(),
             kept_originals: Vec::new(),
@@ -676,6 +678,12 @@ impl DocumentDirectory {
 
     pub fn snapshot(&self) -> &Manifest {
         &self.manifest
+    }
+
+    /// Changes of the committed drafts pointer in this session. Comparing
+    /// names alone would miss a new editor written and then cleared.
+    pub fn draft_revision(&self) -> u64 {
+        self.draft_revision
     }
 
     #[cfg(test)]
@@ -2717,6 +2725,9 @@ impl DocumentDirectory {
     /// change; an unchanged materialization, a file move, retention, drafts and publish records leave it.
     fn record_revision_change(&mut self, before: &Manifest) {
         let next = &self.manifest;
+        if before.drafts != next.drafts {
+            self.draft_revision += 1;
+        }
         let unchanged_materialization = before.current.is_none()
             && next.current.as_ref().is_some_and(|current| {
                 current.id == 1

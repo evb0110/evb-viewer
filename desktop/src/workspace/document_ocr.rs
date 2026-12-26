@@ -32,7 +32,7 @@ impl SharedDocument {
             return Err("errors.ocr.disabled");
         }
         let edits = self.edits.as_ref().ok_or("errors.ocr.noDocument")?;
-        let basis = edits.ocr_basis().map_err(|error| {
+        let mut basis = edits.ocr_basis().map_err(|error| {
             crate::app_log::error(&format!("cannot start OCR (document basis): {error}"));
             "errors.ocr.noDocument"
         })?;
@@ -65,7 +65,6 @@ impl SharedDocument {
             cx,
         );
         let read = basis.revision();
-        let basis = Arc::new(basis);
         cx.spawn(async move |this, cx| {
             while let Some(event) = rx.next().await {
                 let finish = match event {
@@ -131,6 +130,7 @@ impl SharedDocument {
                 // Adoption: the store commits the copy if the bytes it read are still current.
                 let Ok(Some((edits, revision, notes))) = this.update(cx, |document, cx| {
                     let edits = document.edits.clone()?;
+                    edits.refresh_ocr_drafts(&mut basis);
                     document.ocr.status = Status::Applying;
                     session::log(json!({"event": "ocr-applying"}), cx);
                     cx.notify();
@@ -140,7 +140,6 @@ impl SharedDocument {
                 };
                 let (candidate, outline) = candidate;
                 let stopped = handle.clone();
-                let basis = basis.clone();
                 let committed = cx
                     .background_executor()
                     .spawn(async move {
