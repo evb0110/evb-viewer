@@ -3,6 +3,7 @@
 //!   replace both app palettes, as `forced-colors` does in Stable.
 //! - macOS Increase Contrast and Linux `org.freedesktop.appearance` `contrast`: strengthen borders,
 //!   text, status colours and focus rings while keeping the chosen light or dark mode.
+//!
 //! [`palette`] is the one place that chooses a palette; pages keep their own colours.
 use super::tokens::{DARK, LIGHT, Palette};
 use gpui::{App, Hsla, rgba};
