@@ -259,9 +259,6 @@ struct Document {
     preview_warm_failed_pages: std::collections::HashSet<u32>,
     /// Active idle background preview render, outside the visible tile ledger.
     idle_preview_in_flight: Option<(u64, TileKey)>,
-    /// Whether deferred disk preview-cache initialization (file SHA-256 + prune)
-    /// should start once page 1 rests or the Pages sidebar opens.
-    preview_init_pending: bool,
     /// Background initialization (SHA-256 hash + directory scan + pruning).
     _preview_init_task: Option<Task<()>>,
     /// Low-priority idle preview warmer; cancelled immediately on user input.
@@ -1409,16 +1406,51 @@ impl Viewer {
             .owner()
             .is_some_and(|shared| shared.read(cx).protected)
             .then(|| Arc::new(crate::preview_cache::DocCache::in_memory()));
-        // Defer full-file SHA-256 hashing and cache pruning until page 1 rests
-        // or the Pages sidebar opens so Open-to-first-page does no extra disk I/O.
-        let preview_init_pending = preview_cache.is_none()
+        let preview_init_task = if preview_cache.is_none()
             && matches!(source, Source::Pdf(_))
             && !pages.is_empty()
             && self.ledger.policy().read_ahead
             && crate::jobs::host_tier() != crate::jobs::HostTier::Low
             && self.options.script.is_empty()
             && self.options.cycles.is_none()
-            && !self.options.pilot;
+            && !self.options.pilot
+        {
+            let doc_path = search_path.clone();
+            let page_count = pages.len();
+            let profile = crate::workspace::session::profile(cx);
+            Some(cx.spawn(async move |this, cx| {
+                let opened = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let root = crate::preview_cache::cache_root(profile.as_deref())?;
+                        crate::preview_cache::open_document(
+                            &root,
+                            &doc_path,
+                            page_count,
+                            crate::preview_cache::now_ms(),
+                        )
+                    })
+                    .await;
+                let Ok(opened) = opened else {
+                    return;
+                };
+                let _ = this.update(cx, |viewer, cx| {
+                    let Some(doc) = viewer.document.as_mut().filter(|doc| doc.id == id) else {
+                        return;
+                    };
+                    doc.preview_cache = Some(Arc::new(opened.cache));
+                    doc.preview_cached_pages = opened.pages;
+                    doc.preview_cached_jpegs = opened.jpegs;
+                    doc.preview_cached_jpeg_bytes = opened.jpeg_bytes;
+                    if viewer.rested {
+                        viewer
+                            .schedule_preview_warm(crate::preview_cache::SIDEBAR_PREWARM_DELAY, cx);
+                    }
+                });
+            }))
+        } else {
+            None
+        };
         self.reset_djvu_banner();
         self.document = Some(Document {
             grant,
@@ -1452,8 +1484,7 @@ impl Viewer {
             preview_writing_pages: std::collections::HashSet::new(),
             preview_warm_failed_pages: std::collections::HashSet::new(),
             idle_preview_in_flight: None,
-            preview_init_pending,
-            _preview_init_task: None,
+            _preview_init_task: preview_init_task,
             _preview_warm_task: None,
             base_retry_task: None,
             labels: reader
@@ -3978,75 +4009,6 @@ impl Viewer {
         }));
     }
 
-    /// Starts the deferred disk preview-cache open (file SHA-256 + directory
-    /// scan + prune) once page 1 rests or the Pages sidebar opens.
-    ///
-    /// Hashing is bound to the document's pinned `Grant` handle and file
-    /// identity (checked before and after hashing and again at attachment) so
-    /// an atomic replacement or in-place edit can never bind previews from
-    /// another file to the open document.
-    pub(super) fn ensure_preview_cache_started(&mut self, cx: &mut Context<Self>) {
-        let Some(doc) = self.document.as_mut() else {
-            return;
-        };
-        if !doc.preview_init_pending
-            || doc.preview_cache.is_some()
-            || doc._preview_init_task.is_some()
-        {
-            return;
-        }
-        doc.preview_init_pending = false;
-        let id = doc.id;
-        let grant = doc.grant.clone();
-        let expected_revision = doc.revision.clone();
-        let expected_fact = grant.fact();
-        let page_count = doc.pages.len();
-        let profile = crate::workspace::session::profile(cx);
-        doc._preview_init_task = Some(cx.spawn(async move |this, cx| {
-            let opened = cx
-                .background_executor()
-                .spawn(async move {
-                    let root = crate::preview_cache::cache_root(profile.as_deref())?;
-                    crate::preview_cache::open_document_for_grant(
-                        &root,
-                        &grant,
-                        page_count,
-                        crate::preview_cache::now_ms(),
-                    )
-                })
-                .await;
-            let Ok(Some(opened)) = opened else {
-                return;
-            };
-            let _ = this.update(cx, |viewer, cx| {
-                let Some(doc) = viewer.document.as_mut().filter(|doc| {
-                    doc.id == id
-                        && doc.revision == expected_revision
-                        && doc.grant.fact() == expected_fact
-                        && doc.preview_cache.is_none()
-                        && doc.grant.recheck().is_ok()
-                }) else {
-                    return;
-                };
-                doc.preview_cache = Some(Arc::new(opened.cache));
-                doc.preview_cached_pages = opened.pages;
-                doc.preview_cached_jpegs = opened.jpegs;
-                doc.preview_cached_jpeg_bytes = opened.jpeg_bytes;
-                if viewer.rested {
-                    viewer.schedule_preview_warm(crate::preview_cache::SIDEBAR_PREWARM_DELAY, cx);
-                }
-                if viewer
-                    .tab
-                    .sidebar
-                    .as_ref()
-                    .is_some_and(|sidebar| sidebar.open && sidebar.panel == tab::Panel::Pages)
-                {
-                    cx.notify();
-                }
-            });
-        }));
-    }
-
     fn can_schedule_preview_warm(&self, cx: &gpui::App) -> bool {
         self.can_schedule_preview_warm_for_tier(crate::jobs::host_tier(), cx)
     }
@@ -4634,7 +4596,6 @@ impl Viewer {
         self.rested = true;
         crate::application::update::page_ready(cx);
         cx.defer(crate::default_app::document_rested);
-        self.ensure_preview_cache_started(cx);
         if self.can_schedule_preview_warm(cx) {
             self.schedule_preview_warm(crate::preview_cache::SIDEBAR_PREWARM_DELAY, cx);
         }

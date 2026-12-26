@@ -6,7 +6,6 @@ use crate::{
     engine::Error,
     store::witness,
 };
-use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     io,
@@ -18,8 +17,6 @@ use std::{
 pub struct Grant {
     pub path: PathBuf,
     handle: Arc<File>,
-    #[cfg(windows)]
-    read_lock: Arc<std::sync::Mutex<()>>,
     source: witness::Stat,
     /// The `witness::approval` of the file as it was granted.
     version: String,
@@ -53,8 +50,6 @@ impl Grant {
         Ok(Self {
             path,
             handle,
-            #[cfg(windows)]
-            read_lock: Arc::new(std::sync::Mutex::new(())),
             source,
             version,
             written: None,
@@ -113,83 +108,6 @@ impl Grant {
         }
         Ok(())
     }
-
-    /// Computes the SHA-256 hex digest from this grant's pinned file handle,
-    /// returning `Ok(None)` if the handle or pathname no longer matches the
-    /// granted identity before or after reading.
-    pub(crate) fn verified_sha256(&self) -> io::Result<Option<String>> {
-        if self.recheck().is_err() {
-            return Ok(None);
-        }
-        let before = witness::stat(&self.handle)?;
-        if before.fact() != self.source.fact()
-            || witness::approval_of(&self.handle, &before) != self.version
-        {
-            return Ok(None);
-        }
-        let Some(hash) = self.hash_pinned_handle(before.size)? else {
-            return Ok(None);
-        };
-        if self.recheck().is_err() {
-            return Ok(None);
-        }
-        let after = witness::stat(&self.handle)?;
-        if after.fact() != self.source.fact()
-            || after.ctime_ns != before.ctime_ns
-            || witness::approval_of(&self.handle, &after) != self.version
-        {
-            return Ok(None);
-        }
-        Ok(Some(hash))
-    }
-
-    fn hash_pinned_handle(&self, expected_size: u64) -> io::Result<Option<String>> {
-        let mut hasher = Sha256::new();
-        let mut buf = [0u8; 64 * 1024];
-        let mut offset = 0u64;
-        #[cfg(windows)]
-        let _guard = self.read_lock.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            let n = read_handle_at(&self.handle, &mut buf, offset)?;
-            if n == 0 {
-                break;
-            }
-            offset = offset.saturating_add(n as u64);
-            if offset > expected_size {
-                return Ok(None);
-            }
-            hasher.update(&buf[..n]);
-        }
-        if offset != expected_size {
-            return Ok(None);
-        }
-        Ok(Some(witness::hex(&hasher.finalize())))
-    }
-}
-
-#[cfg(unix)]
-fn read_handle_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
-    use std::os::unix::fs::FileExt;
-    loop {
-        match file.read_at(buf, offset) {
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            other => return other,
-        }
-    }
-}
-
-#[cfg(windows)]
-fn read_handle_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
-    use std::os::windows::fs::FileExt;
-    file.seek_read(buf, offset)
-}
-
-#[cfg(not(any(unix, windows)))]
-fn read_handle_at(_file: &File, _buf: &mut [u8], _offset: u64) -> io::Result<usize> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "no positional file reads on this platform",
-    ))
 }
 
 // Classify only failures to acquire the selected file. A missing helper
@@ -254,45 +172,6 @@ mod tests {
         assert_eq!(grant.recheck().unwrap_err().code, "revision");
         assert!(Grant::acquire(dir.clone()).is_err());
         drop((grant, replacement));
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn verified_sha256_hashes_pinned_handle_and_rejects_replacement_or_in_place_edit() {
-        let dir = crate::store::testing::scratch("grant-verified-sha256");
-        let path_a = dir.join("book.pdf");
-        let path_b = dir.join("other.pdf");
-        fs::write(&path_a, b"%PDF-1.4\n% doc A\n").unwrap();
-        let mtime = fs::metadata(&path_a).unwrap().modified().unwrap();
-        let grant_a = Grant::acquire(path_a.clone()).unwrap();
-        let expected_a = crate::preview_cache::hash_file(&path_a).unwrap();
-        assert_eq!(
-            grant_a.verified_sha256().unwrap().as_deref(),
-            Some(expected_a.as_str())
-        );
-
-        // Atomic replacement with equal length and equal mtime still invalidates the grant.
-        fs::write(&path_b, b"%PDF-1.4\n% doc B\n").unwrap();
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&path_b)
-            .and_then(|file| file.set_modified(mtime))
-            .unwrap();
-        #[cfg(windows)]
-        fs::rename(&path_a, dir.join("displaced.pdf")).unwrap();
-        fs::rename(&path_b, &path_a).unwrap();
-        assert_eq!(grant_a.verified_sha256().unwrap(), None);
-
-        // In-place edit of a freshly acquired grant also invalidates verified hashing.
-        let grant_b = Grant::acquire(path_a.clone()).unwrap();
-        assert_eq!(
-            grant_b.verified_sha256().unwrap().as_deref(),
-            Some(crate::preview_cache::hash_file(&path_a).unwrap().as_str())
-        );
-        fs::write(&path_a, b"%PDF-1.4\n% doc B edited in place\n").unwrap();
-        assert_eq!(grant_b.verified_sha256().unwrap(), None);
-
-        drop((grant_a, grant_b));
         fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -656,7 +656,6 @@ impl Viewer {
             {
                 if seed.cache.is_some() {
                     doc.preview_cache = seed.cache;
-                    doc.preview_init_pending = false;
                     doc._preview_init_task = None;
                 }
                 doc.preview_cached_pages = seed.pages;
@@ -1913,12 +1912,8 @@ impl Viewer {
         } else {
             window.focus(&self.focus, cx);
         }
-        let start_preview_cache = sidebar.open && sidebar.panel == Panel::Pages;
         let line = json!({"event": "sidebar", "open": sidebar.open, "panel": format!("{:?}", sidebar.panel),
             "query": sidebar.text, "selected": sidebar.selected, "page": page});
-        if start_preview_cache {
-            self.ensure_preview_cache_started(cx);
-        }
         self.record(line);
         self.search_visibility_changed(cx);
         cx.notify();
@@ -2732,7 +2727,6 @@ pub(super) mod tests {
             preview_writing_pages: std::collections::HashSet::new(),
             preview_warm_failed_pages: std::collections::HashSet::new(),
             idle_preview_in_flight: None,
-            preview_init_pending: false,
             _preview_init_task: None,
             _preview_warm_task: None,
             base_retry_task: None,
@@ -2888,222 +2882,6 @@ pub(super) mod tests {
             viewer.free_rebuildable_caches(cx);
             let doc = viewer.document.as_ref().unwrap();
             assert!(doc.preview_cached_jpegs.is_empty() && doc.preview_cached_pages.is_empty());
-        });
-    }
-
-    #[gpui::test]
-    fn preview_cache_hashing_waits_until_page_rests_or_pages_sidebar_opens(
-        cx: &mut TestAppContext,
-    ) {
-        let dir = tempfile::tempdir().unwrap();
-        let source = dir.path().join("book.pdf");
-        fs::write(&source, b"%PDF-1.4\n1 0 obj<<>>endobj\n").unwrap();
-        install(cx, Some(dir.path().to_owned()), None);
-        let (view, cx) = cx
-            .add_window_view(|window, cx| Viewer::new(test_options(), "defer".into(), window, cx));
-        view.update_in(cx, |viewer, _, cx| {
-            let readers = &cx.global::<session::Session>().readers;
-            let opened = readers.inert_pdf_pages(source.clone(), vec![PAGE; 4]);
-            viewer.accept(opened, cx);
-            let doc = viewer.document.as_ref().unwrap();
-            assert!(
-                doc._preview_init_task.is_none(),
-                "Open must not hash the full PDF before page 1 rests or the Pages sidebar opens"
-            );
-            assert!(doc.preview_cache.is_none());
-            if viewer.ledger.policy().read_ahead
-                && crate::jobs::host_tier() != crate::jobs::HostTier::Low
-            {
-                assert!(doc.preview_init_pending);
-            }
-        });
-        view.update_in(cx, |viewer, window, cx| {
-            viewer.toggle_sidebar(window, cx);
-            if viewer.ledger.policy().read_ahead
-                && crate::jobs::host_tier() != crate::jobs::HostTier::Low
-            {
-                let doc = viewer.document.as_ref().unwrap();
-                assert!(!doc.preview_init_pending);
-                assert!(doc._preview_init_task.is_some());
-            }
-        });
-        cx.run_until_parked();
-        view.read_with(cx, |viewer, _| {
-            if viewer.ledger.policy().read_ahead
-                && crate::jobs::host_tier() != crate::jobs::HostTier::Low
-            {
-                assert!(viewer.document.as_ref().unwrap().preview_cache.is_some());
-            }
-        });
-    }
-
-    #[gpui::test]
-    fn deferred_preview_cache_skips_atomically_replaced_pdf_and_preserves_cache_and_display(
-        cx: &mut TestAppContext,
-    ) {
-        let dir = tempfile::tempdir().unwrap();
-        let path_a = dir.path().join("book.pdf");
-        let path_b = dir.path().join("replacement.pdf");
-        fs::write(&path_a, b"%PDF-1.4\n% document A payload\n").unwrap();
-        let mtime = fs::metadata(&path_a).unwrap().modified().unwrap();
-        fs::write(&path_b, b"%PDF-1.4\n% document B payload\n").unwrap();
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&path_b)
-            .and_then(|file| file.set_modified(mtime))
-            .unwrap();
-        let hash_a = crate::preview_cache::hash_file(&path_a).unwrap();
-        let hash_b = crate::preview_cache::hash_file(&path_b).unwrap();
-        assert_ne!(hash_a, hash_b);
-
-        install(cx, Some(dir.path().to_owned()), None);
-        let root = crate::preview_cache::cache_root(Some(dir.path())).unwrap();
-        let cache_b = crate::preview_cache::open_document_with_hash(
-            &root,
-            &hash_b,
-            4,
-            crate::preview_cache::now_ms(),
-        )
-        .unwrap()
-        .cache;
-        // Distinct solid-red BGRA preview for B (128x166).
-        let mut red_bgra = Vec::with_capacity(128 * 166 * 4);
-        for _ in 0..(128 * 166) {
-            red_bgra.extend_from_slice(&[0, 0, 255, 255]);
-        }
-        let original_b_p1 = cache_b.write_page_bgra(1, 128, 166, &red_bgra).unwrap();
-        let b_p1_path = root.join(&hash_b).join("p000001.jpg");
-        let b_p2_path = root.join(&hash_b).join("p000002.jpg");
-        assert_eq!(fs::read(&b_p1_path).unwrap(), &*original_b_p1);
-
-        let (view, view_cx) = cx.add_window_view(|window, cx| {
-            Viewer::new(test_options(), "replace-defer".into(), window, cx)
-        });
-        view.update_in(view_cx, |viewer, _, cx| {
-            let readers = &cx.global::<session::Session>().readers;
-            let opened = readers.inert_pdf_pages(path_a.clone(), vec![PAGE; 4]);
-            viewer.accept(opened, cx);
-            let doc = viewer.document.as_mut().unwrap();
-            assert!(doc.preview_cache.is_none());
-            assert!(doc._preview_init_task.is_none());
-            // Exercise deferred init unconditionally regardless of host tier.
-            doc.preview_init_pending = true;
-        });
-
-        // Atomically replace path A with PDF B (same geometry, equal size/mtime, warm cache)
-        // before page 1 rests or the Pages sidebar opens.
-        #[cfg(windows)]
-        fs::rename(&path_a, dir.path().join("displaced.pdf")).unwrap();
-        fs::rename(&path_b, &path_a).unwrap();
-
-        let rail_bounds = gpui::Bounds::new(
-            gpui::point(gpui::px(0.0), gpui::px(0.0)),
-            gpui::size(gpui::px(220.0), gpui::px(600.0)),
-        );
-        view.update_in(view_cx, |viewer, window, cx| {
-            viewer.toggle_sidebar(window, cx);
-            viewer.prepare_rail(rail_bounds, 1.0, cx);
-        });
-        view_cx.run_until_parked();
-
-        // Re-prepare the rail after the background init completes and deliver an idle
-        // render of A (solid blue BGRA) to confirm neither display nor B's disk cache is polluted.
-        let mut blue_bgra = Vec::with_capacity(128 * 166 * 4);
-        for _ in 0..(128 * 166) {
-            blue_bgra.extend_from_slice(&[255, 0, 0, 255]);
-        }
-        view.update_in(view_cx, |viewer, _, cx| {
-            viewer.prepare_rail(rail_bounds, 1.0, cx);
-            let disk_key = viewer
-                .thumbnail_key_for(0, crate::preview_cache::PREVIEW_WIDTH_PX)
-                .unwrap();
-            let rail_key = viewer.thumbnail_key_for(0, 64).unwrap();
-            let doc = viewer.document.as_ref().unwrap();
-            assert!(
-                doc.preview_cache.is_none(),
-                "replaced PDF must not attach a preview cache for the new file"
-            );
-            assert!(doc.preview_cached_pages.is_empty());
-            assert!(doc.preview_cached_jpegs.is_empty());
-            assert!(doc.preview_loading_pages.is_empty());
-            assert!(
-                doc.tiles.thumbnail_image(&disk_key).is_none()
-                    && doc.tiles.thumbnail_image(&rail_key).is_none(),
-                "replacement B's cached thumbnail must never hydrate onto open document A"
-            );
-
-            // Simulate an idle preview tile arriving for page 2 of A; with no cache bound,
-            // it must never write into B's preview cache directory.
-            let doc = viewer.document.as_mut().unwrap();
-            let id = doc.id;
-            let key = doc.idle_preview_key(2).unwrap();
-            doc.idle_preview_in_flight = Some((701, key));
-            viewer.reply(
-                id,
-                None,
-                Ok(crate::engine::Reply::Tile(crate::engine::Tile {
-                    generation: 701,
-                    width: 128,
-                    height: 166,
-                    reused: false,
-                    pixels: blue_bgra,
-                })),
-                None,
-                cx,
-            );
-        });
-        view_cx.run_until_parked();
-
-        assert_eq!(
-            fs::read(&b_p1_path).unwrap(),
-            &*original_b_p1,
-            "B's warm page 1 preview on disk must stay intact"
-        );
-        assert!(
-            !b_p2_path.exists(),
-            "A's rendered preview must never be written under B's cache digest"
-        );
-        assert!(
-            !root.join(&hash_a).exists(),
-            "stale grant must not create a disk cache directory after replacement"
-        );
-
-        // Positive control: a tab legitimately opened on B (now at `path_a`, unchanged)
-        // attaches B's cache and hydrates B's pre-seeded red page 1 thumbnail.
-        let (view_b, cx_b) = cx.add_window_view(|window, cx| {
-            Viewer::new(test_options(), "replace-defer-b".into(), window, cx)
-        });
-        view_b.update_in(cx_b, |viewer, _, cx| {
-            let readers = &cx.global::<session::Session>().readers;
-            let opened = readers.inert_pdf_pages(path_a.clone(), vec![PAGE; 4]);
-            viewer.accept(opened, cx);
-            viewer.document.as_mut().unwrap().preview_init_pending = true;
-        });
-        view_b.update_in(cx_b, |viewer, window, cx| {
-            viewer.toggle_sidebar(window, cx);
-        });
-        cx_b.run_until_parked();
-        view_b.update_in(cx_b, |viewer, _, cx| {
-            viewer.prepare_rail(rail_bounds, 1.0, cx);
-            let disk_key = viewer
-                .thumbnail_key_for(0, crate::preview_cache::PREVIEW_WIDTH_PX)
-                .unwrap();
-            let doc = viewer.document.as_ref().unwrap();
-            assert!(doc.preview_cache.is_some());
-            assert_eq!(
-                doc.preview_cached_jpegs.get(&1).map(|b| &**b),
-                Some(&*original_b_p1)
-            );
-            let (_, shown_b) = doc
-                .tiles
-                .thumbnail_image(&disk_key)
-                .expect("an unchanged open of B must hydrate B's warm thumbnail");
-            let px = shown_b.as_bytes(0).unwrap();
-            assert!(
-                px[2] > 200 && px[0] < 50,
-                "hydrated thumbnail must show B's red pixels, got {:?}",
-                &px[..4]
-            );
         });
     }
 
@@ -3813,7 +3591,6 @@ pub(super) mod tests {
                     preview_writing_pages: std::collections::HashSet::new(),
                     preview_warm_failed_pages: std::collections::HashSet::new(),
                     idle_preview_in_flight: None,
-                    preview_init_pending: false,
                     _preview_init_task: None,
                     _preview_warm_task: None,
                     base_retry_task: None,

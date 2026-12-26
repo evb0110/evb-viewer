@@ -199,25 +199,17 @@ pub(crate) struct OpenedCache {
     pub(crate) jpeg_bytes: usize,
 }
 
-/// Opens (or initializes) a document's content-hashed preview cache directory
-/// bound to the opened file's pinned handle and identity (`grant`), prunes
-/// stale/oversized sibling caches, and preloads up to `MAX_IN_MEMORY_BYTES`
+/// Opens (or initializes) a document's content-hashed preview cache directory,
+/// prunes stale/oversized sibling caches, and preloads up to `MAX_IN_MEMORY_BYTES`
 /// of compressed JPEG previews so fast scrubbing decodes on Frame 1 without disk I/O.
-/// Returns `Ok(None)` if the file was modified or replaced before or after hashing.
-pub(crate) fn open_document_for_grant(
+pub(crate) fn open_document(
     root: &Path,
-    grant: &crate::application::grant::Grant,
+    path: &Path,
     page_count: usize,
     now: u64,
-) -> io::Result<Option<OpenedCache>> {
-    let Some(hash) = grant.verified_sha256()? else {
-        return Ok(None);
-    };
-    let opened = open_document_with_hash(root, &hash, page_count, now)?;
-    if grant.recheck().is_err() {
-        return Ok(None);
-    }
-    Ok(Some(opened))
+) -> io::Result<OpenedCache> {
+    let hash = hash_file(path)?;
+    open_document_with_hash(root, &hash, page_count, now)
 }
 
 pub(crate) fn open_document_with_hash(
@@ -677,10 +669,7 @@ mod tests {
         let doc_a = tmp.path().join("book_a.pdf");
         fs::write(&doc_a, b"%PDF-1.4 synthetic book A").unwrap();
 
-        let grant_a = crate::application::grant::Grant::acquire(doc_a.clone()).unwrap();
-        let opened = open_document_for_grant(&root, &grant_a, 200, 1_000_000)
-            .unwrap()
-            .expect("unchanged grant opens preview cache");
+        let opened = open_document(&root, &doc_a, 200, 1_000_000).unwrap();
         let cache_a = opened.cache;
         assert!(opened.pages.is_empty());
         assert!(opened.jpegs.is_empty());
@@ -702,9 +691,7 @@ mod tests {
         assert_eq!(bgra.len(), (128 * 166 * 4) as usize);
 
         // Re-opening the same content discovers and preloads page 42 immediately.
-        let reopened = open_document_for_grant(&root, &grant_a, 200, 1_000_500)
-            .unwrap()
-            .expect("unchanged grant reopens preview cache");
+        let reopened = open_document(&root, &doc_a, 200, 1_000_500).unwrap();
         assert!(reopened.pages.contains(&42));
         assert_eq!(
             reopened.jpegs.get(&42).map(|b| b.len()),
@@ -747,23 +734,6 @@ mod tests {
             "over byte budget must be pruned"
         );
         assert!(root.join(&keep_hash).exists(), "active document stays kept");
-
-        // Atomically replacing the file at `doc_a` prevents binding `grant_a` to the new file.
-        let doc_b = tmp.path().join("book_b.pdf");
-        fs::write(&doc_b, b"%PDF-1.4 synthetic book B").unwrap();
-        let hash_b = hash_file(&doc_b).unwrap();
-        #[cfg(windows)]
-        fs::rename(&doc_a, tmp.path().join("displaced.pdf")).unwrap();
-        fs::rename(&doc_b, &doc_a).unwrap();
-        assert!(
-            open_document_for_grant(&root, &grant_a, 200, 1_000_600)
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            !root.join(&hash_b).exists(),
-            "replaced file's cache directory must not be initialized for the old grant"
-        );
     }
 
     #[test]

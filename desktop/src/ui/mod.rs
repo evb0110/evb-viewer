@@ -184,73 +184,215 @@ const MONO_LINUX_FALLBACKS: &[&str] = &[
     "Fira Code",
 ];
 
-fn has_direct_font(text: &gpui::TextSystem, family: &str) -> bool {
-    let id = text.resolve_font(&gpui::font(family));
-    text.get_font_for_id(id)
-        .is_some_and(|resolved| resolved.family.eq_ignore_ascii_case(family))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StartupFonts {
+    display: &'static str,
+    mono: &'static str,
 }
 
-fn resolve_installed_font<'a, 'b>(
-    text: &gpui::TextSystem,
+fn display_font_candidates() -> impl Iterator<Item = &'static str> {
+    tokens::FONT_DISPLAY.iter().copied()
+}
+
+fn mono_font_candidates() -> impl Iterator<Item = &'static str> {
+    tokens::FONT_MONO
+        .iter()
+        .chain(MONO_LINUX_FALLBACKS.iter())
+        .copied()
+        .filter(|candidate| !matches!(*candidate, "ui-monospace" | "monospace"))
+}
+
+#[cfg(target_os = "macos")]
+fn has_core_text_family(family: &str) -> bool {
+    use objc2_core_foundation::{CFDictionary, CFRetained, CFString, CFType};
+    use std::ffi::c_void;
+    use std::ptr::NonNull;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static kCFTypeArrayCallBacks: u8;
+        fn CFArrayCreate(
+            allocator: *const c_void,
+            values: *const *const c_void,
+            num_values: isize,
+            callbacks: *const c_void,
+        ) -> *mut CFType;
+        fn CFArrayGetCount(array: *const CFType) -> isize;
+        fn CFArrayGetValueAtIndex(array: *const CFType, idx: isize) -> *const CFType;
+    }
+
+    #[link(name = "CoreText", kind = "framework")]
+    unsafe extern "C" {
+        static kCTFontFamilyNameAttribute: Option<&'static CFString>;
+        fn CTFontDescriptorCreateWithAttributes(attributes: *const CFDictionary) -> *mut CFType;
+        fn CTFontCollectionCreateWithFontDescriptors(
+            descriptors: *const CFType,
+            options: *const CFDictionary,
+        ) -> *mut CFType;
+        fn CTFontCollectionCreateMatchingFontDescriptors(collection: *const CFType) -> *mut CFType;
+        fn CTFontDescriptorCopyAttribute(
+            descriptor: *const CFType,
+            attribute: *const CFString,
+        ) -> *mut CFType;
+    }
+
+    let Some(family_key) = (unsafe { kCTFontFamilyNameAttribute }) else {
+        return false;
+    };
+    let family_cf = CFString::from_str(family);
+    let keys: [&CFString; 1] = [family_key];
+    let values: [&CFType; 1] = [family_cf.as_ref()];
+    let attributes = CFDictionary::from_slices(&keys, &values);
+
+    // SAFETY: CoreText/CoreFoundation `*Create*` and `*Copy*` return +1 owned
+    // objects that we wrap immediately in `CFRetained::from_raw`.
+    // `CFArrayGetValueAtIndex` returns a borrowed element valid while `matches`
+    // is alive. This mirrors `zed-font-kit`'s `select_family_by_name` lookup
+    // without loading font outlines, triggering fallbacks, or logging misses.
+    let Some(descriptor) =
+        NonNull::new(unsafe { CTFontDescriptorCreateWithAttributes(attributes.as_opaque()) })
+    else {
+        return false;
+    };
+    let descriptor = unsafe { CFRetained::from_raw(descriptor) };
+
+    let raw_descriptor: *const c_void = std::ptr::from_ref::<CFType>(&descriptor).cast();
+    let Some(descriptors) = NonNull::new(unsafe {
+        CFArrayCreate(
+            std::ptr::null(),
+            &raw_descriptor,
+            1,
+            (&raw const kCFTypeArrayCallBacks).cast(),
+        )
+    }) else {
+        return false;
+    };
+    let descriptors = unsafe { CFRetained::from_raw(descriptors) };
+
+    let Some(collection) = NonNull::new(unsafe {
+        CTFontCollectionCreateWithFontDescriptors(
+            std::ptr::from_ref::<CFType>(&descriptors),
+            std::ptr::null(),
+        )
+    }) else {
+        return false;
+    };
+    let collection = unsafe { CFRetained::from_raw(collection) };
+
+    let Some(matches) = NonNull::new(unsafe {
+        CTFontCollectionCreateMatchingFontDescriptors(std::ptr::from_ref::<CFType>(&collection))
+    }) else {
+        return false;
+    };
+    let matches = unsafe { CFRetained::from_raw(matches) };
+
+    let count = unsafe { CFArrayGetCount(std::ptr::from_ref::<CFType>(&matches)) };
+    for idx in 0..count {
+        let matched =
+            unsafe { CFArrayGetValueAtIndex(std::ptr::from_ref::<CFType>(&matches), idx) };
+        if matched.is_null() {
+            continue;
+        }
+        let Some(resolved) = NonNull::new(unsafe {
+            CTFontDescriptorCopyAttribute(matched, std::ptr::from_ref(family_key))
+        }) else {
+            continue;
+        };
+        let resolved = unsafe { CFRetained::from_raw(resolved) };
+        if resolved
+            .downcast::<CFString>()
+            .is_ok_and(|name| name.to_string().eq_ignore_ascii_case(family))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn supports_direct_font_lookup(text: &gpui::TextSystem) -> bool {
+    // `NoopTextSystem` maps every family and weight to a single placeholder `FontId`.
+    // CoreText assigns distinct IDs to the embedded UI family's normal and bold
+    // faces, distinguishing real CoreText without querying any system font or
+    // logging a missing-family warning.
+    let normal = gpui::Font {
+        weight: gpui::FontWeight::NORMAL,
+        ..gpui::font(FONT)
+    };
+    let bold = gpui::Font {
+        weight: gpui::FontWeight::BOLD,
+        ..gpui::font(FONT)
+    };
+    text.resolve_font(&normal) != text.resolve_font(&bold)
+}
+
+fn first_matching_candidate<'a>(
     candidates: impl IntoIterator<Item = &'a str>,
     fallback: &'a str,
-    installed: impl FnOnce() -> &'b [String],
+    mut matches: impl FnMut(&str) -> bool,
 ) -> &'a str {
-    // Real platform text systems (CoreText, fontdb/cosmic-text, DirectWrite)
-    // reject unknown family names in `resolve_font`, avoiding an expensive
-    // full-catalog `all_font_names()` scan during startup.
-    const MISSING_PROBE: &str = "__evb_missing_font_probe__";
-    if !has_direct_font(text, MISSING_PROBE) {
-        for candidate in candidates {
-            if has_direct_font(text, candidate) {
-                return candidate;
-            }
-        }
-        return fallback;
-    }
-    let names = installed();
-    for candidate in candidates {
-        if names
+    candidates
+        .into_iter()
+        .find(|candidate| matches(candidate))
+        .unwrap_or(fallback)
+}
+
+fn resolve_catalog_font<'a>(
+    installed: &[String],
+    candidates: impl IntoIterator<Item = &'a str>,
+    fallback: &'a str,
+) -> &'a str {
+    first_matching_candidate(candidates, fallback, |candidate| {
+        installed
             .iter()
             .any(|name| name.eq_ignore_ascii_case(candidate))
-        {
-            return candidate;
-        }
+    })
+}
+
+fn resolve_startup_fonts(
+    text: &gpui::TextSystem,
+    mut all_font_names: impl FnMut() -> Vec<String>,
+) -> StartupFonts {
+    #[cfg(target_os = "macos")]
+    if supports_direct_font_lookup(text) {
+        return StartupFonts {
+            display: first_matching_candidate(
+                display_font_candidates(),
+                tokens::FONT_DISPLAY[0],
+                has_core_text_family,
+            ),
+            mono: first_matching_candidate(
+                mono_font_candidates(),
+                "monospace",
+                has_core_text_family,
+            ),
+        };
     }
-    fallback
+
+    // On Windows (`DirectWriteTextSystem`), probing a missing family via
+    // `resolve_font` triggers a full system font-collection refresh; on Linux
+    // (`CosmicTextSystem`), each miss scans `fontdb` faces and logs a warning
+    // whereas `all_font_names()` reads the already-loaded `fontdb` once.
+    // Resolve both families from a single shared catalog scan and drop the list.
+    #[cfg(not(target_os = "macos"))]
+    let _ = text;
+    let installed = all_font_names();
+    StartupFonts {
+        display: resolve_catalog_font(
+            &installed,
+            display_font_candidates(),
+            tokens::FONT_DISPLAY[0],
+        ),
+        mono: resolve_catalog_font(&installed, mono_font_candidates(), "monospace"),
+    }
 }
 
-fn shared_installed_font_names(cx: &App) -> &'static [String] {
-    static INSTALLED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    INSTALLED.get_or_init(|| cx.text_system().all_font_names())
-}
-
-fn resolve_display_font<'a>(
-    text: &gpui::TextSystem,
-    installed: impl FnOnce() -> &'a [String],
-) -> &'static str {
-    resolve_installed_font(
-        text,
-        tokens::FONT_DISPLAY.iter().copied(),
-        tokens::FONT_DISPLAY[0],
-        installed,
-    )
-}
-
-fn resolve_mono_font<'a>(
-    text: &gpui::TextSystem,
-    installed: impl FnOnce() -> &'a [String],
-) -> &'static str {
-    resolve_installed_font(
-        text,
-        tokens::FONT_MONO
-            .iter()
-            .chain(MONO_LINUX_FALLBACKS.iter())
-            .copied()
-            .filter(|candidate| !matches!(*candidate, "ui-monospace" | "monospace")),
-        "monospace",
-        installed,
-    )
+fn startup_fonts(cx: &App) -> &'static StartupFonts {
+    static FONTS: std::sync::OnceLock<StartupFonts> = std::sync::OnceLock::new();
+    FONTS.get_or_init(|| {
+        let text = cx.text_system();
+        resolve_startup_fonts(text, || text.all_font_names())
+    })
 }
 
 /// Resolves the first installed serif family from Stable's `--app-font-display`
@@ -258,17 +400,14 @@ fn resolve_mono_font<'a>(
 /// so Linux hosts with `Noto Serif` render serif headings instead of falling
 /// back to the UI sans-serif font.
 pub fn display_font(cx: &App) -> &'static str {
-    static DISPLAY: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-    DISPLAY
-        .get_or_init(|| resolve_display_font(cx.text_system(), || shared_installed_font_names(cx)))
+    startup_fonts(cx).display
 }
 
 /// Resolves the first installed monospace family from Stable's `--app-font-mono`
 /// stack plus common Linux monospace faces, so Linux hosts never fall back to
 /// the proportional UI font when CSS's generic `"ui-monospace"` name is absent.
 pub fn mono_font(cx: &App) -> &'static str {
-    static MONO: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-    MONO.get_or_init(|| resolve_mono_font(cx.text_system(), || shared_installed_font_names(cx)))
+    startup_fonts(cx).mono
 }
 
 /// Attaches an always-visible vertical scrollbar to a `relative()` parent
@@ -779,69 +918,94 @@ mod tests {
     }
 
     #[test]
-    fn startup_display_and_mono_font_resolution_skips_full_catalog_scan_on_real_platforms() {
-        #[cfg(target_os = "macos")]
+    fn startup_font_resolution_shares_single_catalog_scan_and_preserves_order() {
+        let text = gpui::TextSystem::new(std::sync::Arc::new(gpui::NoopTextSystem::new()));
+        let mut scans = 0usize;
+        let fonts = resolve_startup_fonts(&text, || {
+            scans += 1;
+            vec!["noto serif".to_owned(), "dejavu sans mono".to_owned()]
+        });
+        assert_eq!(
+            scans, 1,
+            "display and mono resolution must share one catalog scan when direct lookup is not used"
+        );
+        assert_eq!(fonts.display, "Noto Serif");
+        assert_eq!(fonts.mono, "DejaVu Sans Mono");
+
+        // Missing-all fallback returns the stack defaults.
+        let mut fallback_scans = 0usize;
+        let fallback = resolve_startup_fonts(&text, || {
+            fallback_scans += 1;
+            Vec::new()
+        });
+        assert_eq!(fallback_scans, 1);
+        assert_eq!(fallback.display, tokens::FONT_DISPLAY[0]);
+        assert_eq!(fallback.mono, "monospace");
+
+        // Earlier candidates take priority over later ones regardless of case.
+        let ordered = resolve_catalog_font(
+            &["Times New Roman".to_owned(), "iowan old style".to_owned()],
+            display_font_candidates(),
+            tokens::FONT_DISPLAY[0],
+        );
+        assert_eq!(ordered, "Iowan Old Style");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn startup_display_and_mono_font_resolution_skips_full_catalog_scan_on_macos() {
         let platform = std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new());
-        #[cfg(target_os = "windows")]
-        let platform = gpui_platform::current_platform(false).text_system();
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let platform = gpui_platform::current_platform(true).text_system();
         let text = gpui::TextSystem::new(platform);
         text.add_fonts(fonts()).expect("the UI faces load");
 
         let mut scanned = 0usize;
-        let display = resolve_display_font(&text, || {
+        let resolved = resolve_startup_fonts(&text, || {
             scanned += 1;
-            &[]
-        });
-        let mono = resolve_mono_font(&text, || {
-            scanned += 1;
-            &[]
+            Vec::new()
         });
         assert_eq!(
             scanned, 0,
-            "real platform text systems should resolve display/mono directly without all_font_names()"
+            "macOS CoreText should resolve display/mono directly without all_font_names()"
         );
-        assert!(tokens::FONT_DISPLAY.contains(&display), "display={display}");
-        assert!(
-            mono == "monospace"
-                || tokens::FONT_MONO.contains(&mono)
-                || MONO_LINUX_FALLBACKS.contains(&mono),
-            "mono={mono}"
-        );
-        // The resolved families must resolve back directly unless hitting the fallback.
-        if display != tokens::FONT_DISPLAY[0] {
-            assert!(has_direct_font(&text, display), "display={display}");
-        }
-        if mono != "monospace" {
-            assert!(has_direct_font(&text, mono), "mono={mono}");
+
+        let catalog = text.all_font_names();
+        let expected_display =
+            resolve_catalog_font(&catalog, display_font_candidates(), tokens::FONT_DISPLAY[0]);
+        let expected_mono = resolve_catalog_font(&catalog, mono_font_candidates(), "monospace");
+        assert_eq!(resolved.display, expected_display);
+        assert_eq!(resolved.mono, expected_mono);
+
+        // Both resolved families must actually load in CoreText with matching family names.
+        for family in [resolved.display, resolved.mono] {
+            let id = text.resolve_font(&gpui::font(family));
+            let loaded = text.get_font_for_id(id).expect("resolved startup font");
+            assert!(
+                loaded.family.eq_ignore_ascii_case(family),
+                "expected CoreText to resolve {family:?}, got {:?}",
+                loaded.family
+            );
         }
 
-        // Verify candidate priority order and missing-all fallback on the real text system.
-        let mut fallback_scans = 0usize;
-        let ordered = resolve_installed_font(
-            &text,
-            ["__evb_missing_font_a__", "__evb_missing_font_b__", display],
+        // Verify direct CoreText lookup priority, case-insensitivity, PostScript-name
+        // rejection (`SFMono-Regular` is not a family name), and missing-all fallback.
+        assert!(!has_core_text_family("SFMono-Regular"));
+        assert!(has_core_text_family(&resolved.display.to_ascii_lowercase()));
+        let ordered = first_matching_candidate(
+            [
+                "__evb_missing_font_a__",
+                "__evb_missing_font_b__",
+                resolved.display,
+            ],
             "__evb_fallback__",
-            || {
-                fallback_scans += 1;
-                &[]
-            },
+            has_core_text_family,
         );
-        if has_direct_font(&text, display) {
-            assert_eq!(ordered, display);
-        }
-        let missing = resolve_installed_font(
-            &text,
+        assert_eq!(ordered, resolved.display);
+        let missing = first_matching_candidate(
             ["__evb_missing_font_a__", "__evb_missing_font_b__"],
             "__evb_fallback__",
-            || {
-                fallback_scans += 1;
-                &[]
-            },
+            has_core_text_family,
         );
         assert_eq!(missing, "__evb_fallback__");
-        assert_eq!(fallback_scans, 0);
     }
 
     #[gpui::test]
