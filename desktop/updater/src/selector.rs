@@ -821,10 +821,8 @@ impl Updater {
             unreachable!("sources always contains GitHub");
         };
         let mirror = rest.first();
-        let mut tried_mirror = false;
         let mut try_mirror =
             |primary_eta_us: Option<u128>, progress: &mut _| -> Result<bool, TransportError> {
-                tried_mirror = true;
                 let Some(mirror) = mirror else {
                     return Ok(false);
                 };
@@ -837,7 +835,7 @@ impl Updater {
         };
         let result = self.download_from(primary, &candidate.artifact, dir, pace, &mut progress);
         match result {
-            Err(Refusal::Unavailable(first)) if !tried_mirror => {
+            Err(Refusal::Unavailable(first)) => {
                 let Some(mirror) = mirror else {
                     return Err(Refusal::Unavailable(first));
                 };

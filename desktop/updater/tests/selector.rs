@@ -1021,6 +1021,29 @@ fn a_slow_stable_download_continues_when_the_mirror_answers_wrongly_or_is_no_fas
 }
 
 #[test]
+fn a_slow_first_source_that_later_dies_still_falls_back_to_a_slower_mirror() {
+    let release = Release::new(WIN, LATER);
+    let asset = release.asset();
+    let mirrored = release.mirrored(&release.artifact);
+    release.server.first(
+        &asset,
+        [Response::ok(BYTES)
+            .silent_after(8)
+            .slowly(Duration::from_millis(550))],
+    );
+    release.server.set(&asset, Response::status(503));
+    release.server.set(
+        &mirrored,
+        Response::ok(BYTES).slowly(Duration::from_millis(650)),
+    );
+    let (result, progress) = release.fetch();
+    assert_eq!(result, Ok(()));
+    assert_eq!(release.ranges(&mirrored).len(), 2);
+    assert!(progress.is_sorted(), "{progress:?}");
+    assert_eq!(progress.last(), Some(&100));
+}
+
+#[test]
 fn a_clean_early_close_continues_with_a_strong_etag_and_restarts_without_one() {
     let release = Release::new(WIN, TAG);
     let asset = release.asset();
