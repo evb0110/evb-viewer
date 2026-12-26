@@ -881,7 +881,7 @@ fn moving_a_start_tab_to_an_existing_start_window(cx: &mut gpui::TestAppContext)
 #[gpui::test]
 fn moving_tab_leaves_its_focused_label_to_the_destination(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("moving-label");
-    let (sender, _writes) = mpsc::channel();
+    let (sender, writes) = mpsc::channel();
     let shared = cx.update(|cx| {
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
@@ -904,6 +904,31 @@ fn moving_tab_leaves_its_focused_label_to_the_destination(cx: &mut gpui::TestApp
     cx.run_until_parked();
     source
         .update(cx, |workspace, window, cx| {
+            use gpui::EntityInputHandler;
+            let tab = workspace.agent_tabs().0.unwrap().clone();
+            let field = viewer.read(cx).note_field().unwrap().clone();
+            field.update(cx, |f, cx| {
+                f.replace_and_mark_text_in_range(None, "か", None, window, cx)
+            });
+            workspace.transfer(&tab, window::Target::NewWindow, window, cx);
+            assert!(field.read(cx).is_composing());
+            let message = cx
+                .global::<Settings>()
+                .active
+                .strings
+                .text("tabs.transferErrors.finishTyping");
+            assert!(workspace.notice_texts().iter().any(|text| text == message));
+            field.update(cx, |f, cx| {
+                f.replace_and_mark_text_in_range(None, "", None, window, cx)
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(cx.read(workspaces).len(), 1);
+    cx.simulate_keystrokes(source.window(), "y");
+    cx.run_until_parked();
+    source
+        .update(cx, |workspace, window, cx| {
             let focused = window.is_action_available(&field::CommitNote, cx);
             assert!(focused, "the label is being typed in");
             let tab = workspace.agent_tabs().0.unwrap().clone();
@@ -916,9 +941,50 @@ fn moving_tab_leaves_its_focused_label_to_the_destination(cx: &mut gpui::TestApp
     cx.read(|cx| {
         assert_eq!(workspaces(cx).len(), 2);
         let viewer = viewer.read(cx);
-        assert_eq!(viewer.note_draft(cx).unwrap().text, "Label text");
+        assert_eq!(viewer.note_draft(cx).unwrap().text, "Label texty");
         assert_eq!(shared.read(cx).edits.as_ref().unwrap().live().count(), 0);
     });
+    let receipt = writes
+        .try_iter()
+        .find_map(|job| match job {
+            Job::Write { written, .. } => written,
+            _ => None,
+        })
+        .expect("destination checkpoint");
+    receipt.send(true).unwrap();
+    cx.run_until_parked();
+    let owner = cx.read(|cx| {
+        workspaces(cx)
+            .into_iter()
+            .find(|w| w.window_id() != source.window_id())
+            .unwrap()
+    });
+    let text = |cx: &App| {
+        owner
+            .read(cx)
+            .unwrap()
+            .active_viewer()
+            .unwrap()
+            .read(cx)
+            .note_draft(cx)
+            .unwrap()
+            .text
+    };
+    assert_eq!(cx.read(text), "Label texty");
+    owner
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(field::Undo), cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(cx.read(text), "Label text");
+    owner
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(field::Redo), cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(cx.read(text), "Label texty");
     std::fs::remove_dir_all(root).unwrap();
 }
 

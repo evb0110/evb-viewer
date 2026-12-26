@@ -982,6 +982,7 @@ export default {
         keepJobRunning: 'Seguir',
         closeAndStopJob: 'Cerrar y detener',
         transferErrors: {
+            finishTyping: 'Termina de escribir antes de mover esta pestaña.',
             targetWindowsUnavailable: 'No se pudieron listar las otras ventanas.',
             sourceChanged: 'El documento cambió mientras se movía la pestaña.',
             rolledBack: 'No se pudo mover la pestaña. El documento y tus cambios permanecen en esta ventana.',

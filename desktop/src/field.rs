@@ -175,11 +175,24 @@ fn family_for(character: char, fallback: Option<&'static str>) -> &'static str {
     }
 }
 
+#[derive(Clone)]
 struct Snapshot {
     text: String,
     anchor: usize,
     head: usize,
     affinity: Affinity,
+}
+
+/// Caret and undo/redo history carried across an in-memory tab transfer while a note or text box
+/// stays open.
+#[derive(Clone)]
+pub(crate) struct EditHistory {
+    anchor: usize,
+    head: usize,
+    affinity: Affinity,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    typing: bool,
 }
 
 /// A preedit is provisional. It owns the original text and selection until
@@ -402,6 +415,27 @@ impl Field {
         field.head = field.text.len();
         field.anchor = field.head;
         field
+    }
+
+    pub(crate) fn edit_history(&self) -> EditHistory {
+        EditHistory {
+            anchor: self.anchor,
+            head: self.head,
+            affinity: self.affinity,
+            undo: self.undo.clone(),
+            redo: self.redo.clone(),
+            typing: self.typing,
+        }
+    }
+
+    pub(crate) fn restore_edit_history(&mut self, history: EditHistory) {
+        // The note and its selection are captured together, before either window can edit.
+        self.anchor = history.anchor;
+        self.head = history.head;
+        self.affinity = history.affinity;
+        self.undo = history.undo;
+        self.redo = history.redo;
+        self.typing = history.typing;
     }
 
     /// The containing note window reserves the space for its own controls.
@@ -808,7 +842,6 @@ impl Field {
     }
 
     /// Whether an IME composition preedit is currently active.
-    #[allow(dead_code)]
     pub fn is_composing(&self) -> bool {
         self.composition.is_some()
     }

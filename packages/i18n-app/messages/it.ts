@@ -986,6 +986,7 @@ export default {
         keepJobRunning: 'Lascia continuare',
         closeAndStopJob: 'Chiudi e interrompi',
         transferErrors: {
+            finishTyping: 'Completa l’inserimento del testo prima di spostare questa scheda.',
             targetWindowsUnavailable: 'Impossibile elencare le altre finestre.',
             sourceChanged: 'Il documento è cambiato durante lo spostamento della scheda.',
             rolledBack: 'Impossibile spostare la scheda. Il documento e le modifiche restano in questa finestra.',

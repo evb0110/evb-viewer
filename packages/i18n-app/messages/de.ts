@@ -994,6 +994,7 @@ export default {
         keepJobRunning: 'Weiterlaufen lassen',
         closeAndStopJob: 'Schließen und beenden',
         transferErrors: {
+            finishTyping: 'Schließen Sie die Texteingabe ab, bevor Sie diesen Tab verschieben.',
             targetWindowsUnavailable: 'Die anderen Fenster konnten nicht aufgelistet werden.',
             sourceChanged: 'Das Dokument wurde während des Verschiebens geändert.',
             rolledBack: 'Der Tab konnte nicht verschoben werden. Ihr Dokument und Ihre Änderungen bleiben in diesem Fenster.',

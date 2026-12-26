@@ -987,6 +987,7 @@ export default {
         keepJobRunning: 'Deixar continuar',
         closeAndStopJob: 'Fechar e parar',
         transferErrors: {
+            finishTyping: 'Termine de introduzir o texto antes de mover este separador.',
             targetWindowsUnavailable: 'Não foi possível listar as outras janelas.',
             sourceChanged: 'O documento foi alterado durante a movimentação do separador.',
             rolledBack: 'Não foi possível mover o separador. O documento e as suas alterações permanecem nesta janela.',

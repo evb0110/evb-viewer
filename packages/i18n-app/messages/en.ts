@@ -409,6 +409,7 @@ export default {
         keepJobRunning: 'Keep running',
         closeAndStopJob: 'Close and stop',
         transferErrors: {
+            finishTyping: 'Finish entering text before moving this tab.',
             targetWindowsUnavailable: 'Could not list the other windows.',
             sourceChanged: 'The document changed while the tab was moving.',
             rolledBack: 'The tab could not be moved. Your document and edits remain in this window.',

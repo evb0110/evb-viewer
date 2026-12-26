@@ -985,6 +985,7 @@ export default {
         keepJobRunning: 'Deixar continuar',
         closeAndStopJob: 'Fechar e parar',
         transferErrors: {
+            finishTyping: 'Termine de digitar antes de mover esta aba.',
             targetWindowsUnavailable: 'Não foi possível listar as outras janelas.',
             sourceChanged: 'O documento foi alterado enquanto a aba era movida.',
             rolledBack: 'Não foi possível mover a aba. O documento e suas alterações permanecem nesta janela.',

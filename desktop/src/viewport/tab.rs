@@ -86,6 +86,7 @@ pub struct TabSeed {
     pub generation: Option<u64>,
     pub view: Option<ViewState>,
     pub note: Option<NoteDraft>,
+    pub(crate) note_carry: Option<super::editor::DraftCarry>,
     /// A clean hidden restore may defer opening this checkpoint on the constrained tier.
     pub cold_checkpoint: Option<TabState>,
     /// Cloned visible painted tiles from the source pane (split or tab move)
@@ -483,7 +484,7 @@ pub(super) struct Tab {
     pub history: History,
     pending_view: Option<ViewState>,
     pub(super) whiteboard_append: Option<(u64, u32)>,
-    pending_note: Option<NoteDraft>,
+    pub(super) pending_note: Option<(NoteDraft, Option<super::editor::DraftCarry>)>,
     /// The anchor the first layout of an opened document scrolls to.
     pub anchor: Option<Anchor>,
     /// What the checkpoint keeps of a tab whose document is still opening.
@@ -571,6 +572,7 @@ impl Viewer {
             generation,
             mut view,
             note,
+            note_carry,
             cold_checkpoint,
             stand_ins,
             preview_seed,
@@ -628,7 +630,7 @@ impl Viewer {
             viewer.tab.restoring = Some(opening_state(path, owner, view.as_ref()));
         }
         viewer.tab.pending_view = view;
-        viewer.tab.pending_note = note;
+        viewer.tab.pending_note = note.map(|note| (note, note_carry));
         viewer.tab.shared = shared;
         viewer.tab.from_disk = from_disk;
         // Opening attaches this tab to its shared owner. Install the seed first
@@ -904,7 +906,7 @@ impl Viewer {
 
     #[cfg(test)]
     pub(crate) fn restore_note_for_test(&mut self, note: NoteDraft, cx: &mut Context<Self>) {
-        self.editor.restore_note(note, cx);
+        self.editor.restore_note(note, None, cx);
         self.sync_note(cx);
         cx.notify();
     }
@@ -1102,6 +1104,7 @@ impl Viewer {
             generation: Some(self.tab.generation),
             view: Some(self.capture_view(history)),
             note: self.editor.note_draft(cx),
+            note_carry: history.then(|| self.editor.note_carry(cx)).flatten(),
             stand_ins: self.clone_visible_stand_ins(),
             preview_seed: self.clone_preview_seed(),
             lost_work: self.tab.lost_work.clone(),
@@ -1346,8 +1349,8 @@ impl Viewer {
             // on desktop viewports) instead of zooming in to Fit Width (~307%).
             self.zoom = whiteboard_initial_zoom(self.zoom, self.viewport);
         }
-        if let Some(note) = self.tab.pending_note.take() {
-            self.editor.restore_note(note, cx);
+        if let Some((note, carry)) = self.tab.pending_note.take() {
+            self.editor.restore_note(note, carry, cx);
             self.follow_note_draft(None, cx);
             self.hide_edited_label();
         }
@@ -1700,6 +1703,7 @@ impl Viewer {
 
     /// Lets the view's share of its document go. A seed's document, not yet attached, stays for the open.
     pub(super) fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
+        self.tab.pending_note = None;
         self.tab.whiteboard_append = None;
         self.controls.mark_menu_stale();
         if !std::mem::take(&mut self.tab.attached) {
@@ -2748,6 +2752,39 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn changing_documents_drops_the_opening_tabs_text_box(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other.pdf");
+        fs::write(&other, b"%PDF-1.4\n").unwrap();
+        install(cx, None, None);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let seed = TabSeed {
+                path: Some(dir.path().join("first.pdf")),
+                note: Some(NoteDraft::new(0, PAGE, [40., 550., 300., 610.], 14.).unwrap()),
+                ..Default::default()
+            };
+            crate::viewport::SLOW_FILES.set(true);
+            let viewer = Viewer::tab(test_options(), seed, window, cx);
+            crate::viewport::SLOW_FILES.set(false);
+            viewer
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                crate::viewport::SLOW_FILES.set(true);
+                viewer.open(other.clone(), cx);
+                crate::viewport::SLOW_FILES.set(false);
+                let opened = cx
+                    .global::<session::Session>()
+                    .readers
+                    .inert_pdf(other, PAGE);
+                viewer.opened(viewer.next_document, Ok(opened), cx);
+                assert!(viewer.document.is_some());
+                assert!(viewer.note_draft(cx).is_none());
+            })
+        });
+    }
+
+    #[gpui::test]
     fn prepared_open_uses_the_original_file_in_recent(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("protected.pdf");
@@ -3193,7 +3230,7 @@ pub(super) mod tests {
             let draft = shared.read(cx).note("right").unwrap().clone();
             let right = cx.new(|cx| test_tab("right", shared.clone(), &grant, window, cx));
             right.update(cx, |view, cx| {
-                view.editor.restore_note(draft, cx);
+                view.editor.restore_note(draft, None, cx);
             });
             right
         });
@@ -3333,7 +3370,7 @@ pub(super) mod tests {
             note.text = text.into();
             cx.update(|_, cx| {
                 view.update(cx, |v, cx| {
-                    v.editor.restore_note(note.clone(), cx);
+                    v.editor.restore_note(note.clone(), None, cx);
                     v.sync_note(cx);
                 })
             });
@@ -4067,7 +4104,7 @@ pub(super) mod tests {
                 a.update(cx, |viewer, cx| {
                     viewer.page = 2;
                     let note = NoteDraft::sticky(1, PAGE, [30., 150.], "#ffd400").unwrap();
-                    viewer.editor.restore_note(note, cx);
+                    viewer.editor.restore_note(note, None, cx);
                 })
             });
             // The registry finds a reader only while somebody holds it.

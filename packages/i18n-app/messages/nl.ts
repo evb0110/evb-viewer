@@ -987,6 +987,7 @@ export default {
         keepJobRunning: 'Laten doorgaan',
         closeAndStopJob: 'Sluiten en stoppen',
         transferErrors: {
+            finishTyping: 'Rond de tekstinvoer af voordat u dit tabblad verplaatst.',
             targetWindowsUnavailable: 'De andere vensters konden niet worden weergegeven.',
             sourceChanged: 'Het document is gewijzigd tijdens het verplaatsen van het tabblad.',
             rolledBack: 'Het tabblad kon niet worden verplaatst. Uw document en wijzigingen blijven in dit venster.',
