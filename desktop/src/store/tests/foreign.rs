@@ -1545,8 +1545,8 @@ fn a_damaged_or_doubtful_record_of_a_save_ends_no_other() {
         doc.set_drafts(None, Some(draft("before")), DraftGuard::default())
             .unwrap();
         fs::write(doc.path("drafts-meanwhile-1.json"), combined).unwrap();
-        // The app also died in an append.
-        if !opens {
+        // The app also died in an append, over a later revision than two files of one Save name.
+        if !opens && single.is_none() {
             append(&mut doc, EDIT_A);
             let file = doc.path(&doc.state().current.unwrap().file);
             let mut bytes = fs::read(&file).unwrap();
