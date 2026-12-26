@@ -1,0 +1,30 @@
+desktop/src/store/lease.rs
+  s_90bbe477b3f723::t_122d7c5ff4c190 246-255,257-261
+  s_90bbe477b3f723::t_584fffd00a75ab 408-442
+desktop/src/store/witness.rs
+  s_90bbe477b3f723::t_122d7c5ff4c190 102,117-128,306-310
+desktop/src/store/fsio.rs
+  s_90bbe477b3f723::t_584fffd00a75ab 247-251,327-333,338
+  s_90bbe477b3f723::t_122d7c5ff4c190 8,239-242,245-246,252,259,261-274,277-278,281-283,285-291,293-312
+desktop/src/store/name_locks.rs
+  s_90bbe477b3f723::t_122d7c5ff4c190 38-39,76-81,86,94-95,97,174-178,184
+  s_90bbe477b3f723::t_584fffd00a75ab 305-331
+desktop/src/store/tests.rs
+  s_90bbe477b3f723::t_584fffd00a75ab 5246-5247,5250,5252-5255,5257-5258,5260,5264-5272,5274,5276-5277,5282,5284-5287,5292-5324
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "26aaee8e1aa30c7c81bae18a7901d5f01e3a73ed",
+  "prompts": {},
+  "sessions": {
+    "s_90bbe477b3f723": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bc573630-bd02-4374-ab23-f2c1275d5af4",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
