@@ -515,7 +515,12 @@ pub fn settle(
             // A link that took the destination's place can lead to the staging name: nothing moves then.
             fsio::assert_no_symlink(destination)?;
             // The only name of these bytes, if another file took the destination's place since.
-            if fsio::is_proved_same_file(temp, destination)? {
+            let is_same = match fsio::is_proved_same_file(temp, destination) {
+                // It would stay so at every start.
+                Err(error) if error.kind() == io::ErrorKind::Unsupported => false,
+                same => same?,
+            };
+            if is_same {
                 staging_removed = fsio::remove_on_drive(temp);
             } else if fsio::entry(temp).is_ok() {
                 kept_originals.push(keep_original_beside(temp, destination)?);

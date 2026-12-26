@@ -324,7 +324,7 @@ fn file_of(root: &Path, id: &str) -> Option<String> {
 fn is_present(root: &Path, dir: &str, name: &str) -> bool {
     let path = root.join(dir).join(name);
     if dir == DOCUMENTS_DIR {
-        is_file(&path.join(manifest::MANIFEST_NAME))
+        manifest::is_in(&path).unwrap_or(false)
             && matches!(
                 reach::without_silent(&inspection::destinations(&path), move || {
                     inspection::document(&path)
@@ -1950,7 +1950,7 @@ fn copy_store(
     for (id, target) in &documents {
         let source = from.join(DOCUMENTS_DIR).join(id);
         // No app opens it like this, so the user has to know where it is.
-        if !is_file(&source.join(manifest::MANIFEST_NAME)) && inspection::holds_work(&source)? {
+        if !manifest::is_in(&source)? && inspection::holds_work(&source)? {
             left.push(format!("{DOCUMENTS_DIR}/{id}"));
         }
         let target = staged.join(DOCUMENTS_DIR).join(target);
