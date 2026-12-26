@@ -29,9 +29,14 @@ describe('landing SEO and discovery routes', () => {
 
         expect(llmsTxt.startsWith('# EVB Viewer\n\n> ')).toBe(true);
         expect(llmsTxt).toContain('https://web.evb-viewer.com');
+        expect(llmsTxt).toContain('macOS 14+');
+        expect(llmsTxt).toContain('Windows 10 1803+');
+        expect(llmsTxt).toContain('Linux glibc 2.35+ .deb');
+        expect(llmsTxt).toContain('signed and notarized on macOS');
         expect(llmsTxt).toContain('http://127.0.0.1:38671');
         expect(llmsTxt).toContain('agent-mcp/bearer-token');
-        expect(llmsTxt).toContain('scripts/evb-mcp-proxy.mjs');
+        expect(llmsTxt).toContain('--mcp-proxy');
+        expect(llmsTxt).not.toContain('scripts/evb-mcp-proxy.mjs');
 
         const landingPaths = new Set<string>(LANDING_PAGE_PATHS);
         const siteLinks = [...llmsTxt.matchAll(/https:\/\/preview\.evb-viewer\.com(\/[^\s)]*)/gu)].map((match) => match[1] ?? '/');

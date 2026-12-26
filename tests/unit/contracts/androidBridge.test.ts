@@ -10,6 +10,9 @@ describe('Android release codes', () => {
         ['0.0.1', 10],
         ['v0.1.459', 104_590],
         ['v0.1.612', 106_120],
+        ['0.1.638', 106_380],
+        ['0.2.0', 200_000],
+        ['0.2.1', 200_010],
         ['1.0.0', 100_000_000],
         ['20.999.9999', 2_099_999_990],
     ] as const)('encodes %s identically in app and release CI', (version, expected) => {
@@ -27,6 +30,7 @@ describe('Android release codes', () => {
         ['v0.1.603-nightly.20261215.2', 106_022],
         ['0.1.603-nightly.20280229.9', 106_029],
         ['0.2.0-nightly.20280229.4', 199_994],
+        ['0.2.1-nightly.20261227.1', 200_001],
         ['20.999.9999-nightly.20960229.9', 2_099_999_989],
     ] as const)('encodes %s only on the nightly channel', (version, code) => {
         expect(androidNightlyVersionCode(version)).toBe(code);

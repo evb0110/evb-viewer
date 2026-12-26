@@ -1,22 +1,29 @@
 //! Whether this user can get a setup past the question for an administrator.
 
-use std::ffi::c_void;
+use std::ffi::{OsString, c_void};
+use std::fs;
 use std::io;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError,
+};
 use windows_sys::Win32::Security::{
     GetTokenInformation, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_INFORMATION_CLASS,
     TOKEN_QUERY, TokenElevation, TokenElevationType, TokenElevationTypeLimited,
 };
+use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
 use windows_sys::Win32::System::Registry::{
-    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenMutexW, OpenProcessToken, SYNCHRONIZATION_SYNCHRONIZE,
+};
 
 use super::successor::registry_value;
-use super::{Scope, installed_scope};
+use super::{ENGINE_EXECUTABLE, Installation, Scope, installed_scope};
 use crate::{Blocked, Identity, Problem};
 
 /// What stands in the way of the setup that replaces `install_dir`. An
@@ -30,6 +37,34 @@ pub fn obstacle(install_dir: &Path) -> Option<Blocked> {
     }
 }
 
+/// What keeps `setup` from preparing for a cut. It writes a command for the next sign-in and
+/// changes nothing without it, so it must fit before the app closes. One for this user
+/// repairs, and the shorter one for all users says that a person has to start setup.
+pub fn repair_obstacle(setup: &Path) -> Option<Blocked> {
+    let fits = |path: &Path| super::repair_command(path).is_some();
+    if fits(setup) || short_path(setup).is_ok_and(|short| fits(&short)) {
+        return None;
+    }
+    Some(Blocked::new(
+        Problem::ByHand,
+        format!("the path is too long for a repair: {}", setup.display()),
+    ))
+}
+
+/// As setup asks for it. A drive without short names gives the same path.
+fn short_path(path: &Path) -> io::Result<PathBuf> {
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut short = vec![0u16; 1024];
+    // SAFETY: a NUL-terminated name and a writable buffer of the stated size.
+    let length =
+        unsafe { GetShortPathNameW(wide.as_ptr(), short.as_mut_ptr(), short.len() as u32) };
+    match length as usize {
+        0 => Err(io::Error::last_os_error()),
+        length if length < short.len() => Ok(OsString::from_wide(&short[..length]).into()),
+        _ => Err(io::ErrorKind::InvalidFilename.into()),
+    }
+}
+
 /// Which installation of this app `install_dir` is.
 pub(super) fn scope(install_dir: &Path) -> Result<Scope, Blocked> {
     let key = Identity::THIS_BUILD.windows_setup_key();
@@ -39,6 +74,98 @@ pub(super) fn scope(install_dir: &Path) -> Result<Scope, Blocked> {
         recorded(HKEY_CURRENT_USER),
         recorded(HKEY_LOCAL_MACHINE),
     )
+}
+
+/// Whether the app in `install_dir` is all there. The version it shows proves
+/// nothing, because the program alone can be the new one. Setup keeps a folder in
+/// its record while it works on it, and writes `Whole` once every file is proven
+/// (`build/installer.nsh`), however the app came to be started.
+pub fn installation(install_dir: &Path) -> Installation {
+    // Asked first: what is left once setup has ended is final.
+    let at_work = setup_runs();
+    match judge(install_dir) {
+        Installation::Incomplete(_) | Installation::Unknown(_) if at_work => Installation::AtWork,
+        judged => judged,
+    }
+}
+
+fn judge(install_dir: &Path) -> Installation {
+    let mut unclear = None;
+    match fs::metadata(install_dir.join(ENGINE_EXECUTABLE)) {
+        Ok(file) if file.is_file() => {}
+        Ok(_) => return Installation::Incomplete("the engine is no file".to_owned()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Installation::Incomplete("the engine is not there".to_owned());
+        }
+        Err(error) => unclear = Some(format!("the engine: {error}")),
+    }
+    let record = format!(
+        r"Software\{}-setup",
+        Identity::THIS_BUILD.windows_setup_key()
+    );
+    let registered = scope(install_dir);
+    let (user, all) = (HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE);
+    for (hive, root) in [(Scope::ThisUser, user), (Scope::AllUsers, all)] {
+        match open_record(install_dir, root, &record) {
+            Ok(false) => {}
+            // A setup for the other scope has installed here at some time, without a
+            // word on which of the two came last.
+            Ok(true) if registered.as_ref().is_ok_and(|scope| *scope != hive) => {
+                unclear = Some(format!("a record of a setup for {hive:?} is left"));
+            }
+            Ok(true) => {
+                return Installation::Incomplete(format!(
+                    "setup for {hive:?} did not prove the version in place"
+                ));
+            }
+            Err(error) => unclear = Some(format!("the record of setup for {hive:?}: {error}")),
+        }
+    }
+    unclear.map_or(Installation::Whole, Installation::Unknown)
+}
+
+/// Whether setup has started on this folder and not proven it whole since. `Since` and
+/// `WholeAt` are times of Windows, and without them there is no proof. What the record of
+/// the other scope says is for version 0.2.0 only: no time tells which of two came last.
+fn open_record(install_dir: &Path, root: HKEY, record: &str) -> io::Result<bool> {
+    let Some(folder) = registry_value(root, record, "Folder")? else {
+        return Ok(false);
+    };
+    match fs::canonicalize(&folder) {
+        Ok(dir) if dir == fs::canonicalize(install_dir)? => {}
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    let time = |name| -> io::Result<Option<u64>> {
+        Ok(registry_value(root, record, name)?.and_then(|time| time.parse().ok()))
+    };
+    let whole = registry_value(root, record, "Whole")?.as_deref() == Some(folder.as_str());
+    let later = time("WholeAt")?
+        .zip(time("Since")?)
+        .is_some_and(|(proof, since)| proof > since);
+    Ok(!(whole && later))
+}
+
+/// Whether a setup of this app runs in this session, or a setup or an uninstaller in any.
+/// Each holds a mutex until its process ends. Version 0.2.0 knows only the first one.
+pub fn setup_runs() -> bool {
+    let key = Identity::THIS_BUILD.windows_setup_key();
+    [key.to_owned(), format!(r"Global\{key}-setup")]
+        .iter()
+        .any(|name| {
+            let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+            // SAFETY: a NUL-terminated name. The handle is closed once.
+            unsafe {
+                let mutex = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr());
+                if mutex.is_null() {
+                    // One that may not be opened is there.
+                    return GetLastError() != ERROR_FILE_NOT_FOUND;
+                }
+                CloseHandle(mutex);
+            }
+            true
+        })
 }
 
 /// The obstacle of any setup for all users.
