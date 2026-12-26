@@ -945,12 +945,24 @@ mod tests {
                 .map(|line| serde_json::from_str(line).unwrap())
                 .collect();
             assert_eq!(rows.len(), 2, "expected two tile render budgets: {rows:?}");
+            let mut inputs: Vec<&str> = rows
+                .iter()
+                .map(|row| row["input"].as_str().unwrap())
+                .collect();
+            inputs.sort_unstable();
+            assert_eq!(inputs, ["candidate.pdf", "source.pdf"]);
+            if parallel {
+                assert!(
+                    expected.memory_mb < single.memory_mb,
+                    "split memory must be strictly less than single budget: {expected:?} vs {single:?}"
+                );
+            }
             for row in rows {
                 assert_eq!(row["cores"].as_u64(), Some(expected.cores as u64));
-                assert!(
-                    row["memoryMb"].as_u64().unwrap() <= single.memory_mb.max(expected.memory_mb),
-                    "budget exceeded host worker share: {row:?} vs {}",
-                    single.memory_mb
+                assert_eq!(
+                    row["memoryMb"].as_u64(),
+                    Some(expected.memory_mb),
+                    "expected split memory budget {expected:?}, got {row:?}"
                 );
             }
             return;
@@ -1013,6 +1025,7 @@ else:
                 "--nocapture",
             ])
             .env(CHILD, dir.path())
+            .env("EVB_MEMORY_MIB", "1024")
             .output()
             .unwrap();
         assert!(
