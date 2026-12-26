@@ -393,7 +393,7 @@ describe('Electron E2E, compact page labels through structural operations', () =
                     workingUnchanged: workingBytes.equals(await readDocumentBytes(page, workingPath!)),
                 }),
             );
-            await expect.poll(readToasts, { timeout: 5_000 }).toEqual([expect.stringContaining('Failed to delete pages')]);
+            await expect.poll(readToasts, { timeout: 5_000 }).toEqual([expect.stringContaining('Could not delete the pages')]);
             expect((await readToasts())[0]).toContain('Your edits remain open here.');
             expect((await readToasts())[0]).not.toContain('UnreadableStyle');
             expect((await readToasts())[0]).toContain('Error ID:');
@@ -429,7 +429,7 @@ describe('Electron E2E, compact page labels through structural operations', () =
             const dirtyHistory = await getWorkspaceToolbarSnapshot(page);
             const paintedMark = await page.$eval(mark, (element) => element.getBoundingClientRect().toJSON());
             await deleteSecondPage();
-            await expect.poll(readToasts, { timeout: 10_000 }).toEqual([expect.stringContaining('Failed to delete pages')]);
+            await expect.poll(readToasts, { timeout: 10_000 }).toEqual([expect.stringContaining('Could not delete the pages')]);
             await waitForPageOperationComplete(session);
             const retainedState = await readState();
             expect(retainedState.totalPages).toBe(3);

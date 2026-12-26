@@ -6,11 +6,12 @@
 # failed run proves nothing, and diffing from a failed run lets a red lane
 # stay skipped on every later commit that does not touch its paths, which
 # turns a broken tree into a green `gates_ok`. Starting at the push event's
-# `before` commit, intersect its first-parent history (up to 30 commits) with
-# completed successful push runs of this workflow on the current branch in one
-# API query. When no such commit is in reach (or for a new ref with an empty or
-# all-zero `before`), emit `unavailable-push-base` so the classifier fails open
-# and selects every job.
+# `before` commit, intersect its whole first-parent history with the newest 100
+# successful push runs of this workflow on the current branch in one API query.
+# The distance has no limit: on a busy day dozens of merges land between two
+# green runs, and the far green commit is still the right base. When there is no
+# such commit (or for a new ref with an empty or all-zero `before`), emit
+# `unavailable-push-base` so the classifier fails open and selects every job.
 #
 # Pull requests prove nothing here: their gate leaves the slow lanes to main, so
 # the push run repeats every lane for the whole range since the green ancestor.
@@ -33,7 +34,7 @@ if [ -z "${GITHUB_REPOSITORY:-}" ] || [ -z "${GITHUB_REF_NAME:-}" ]; then
     exit 0
 fi
 
-ancestors="$(git rev-list --first-parent -n 30 "$before_sha" 2>/dev/null || true)"
+ancestors="$(git rev-list --first-parent "$before_sha" 2>/dev/null || true)"
 if [ -z "$ancestors" ]; then
     printf '%s\n' 'unavailable-push-base'
     exit 0
@@ -43,6 +44,7 @@ passing_push_shas="$(gh api --method GET \
     "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow_file}/runs" \
     -f event=push \
     -f branch="${GITHUB_REF_NAME}" \
+    -f status=success \
     -f per_page=100 \
     --jq '.workflow_runs[] | select(.status == "completed" and .conclusion == "success") | .head_sha' 2>/dev/null)" || {
     # The API is unreachable, so no base can be trusted to have proved anything.
@@ -50,15 +52,17 @@ passing_push_shas="$(gh api --method GET \
     exit 0
 }
 
+# Newest first, as `git rev-list` prints them.
+green_ancestors="$(printf '%s\n' "$ancestors" | grep -Fx -f <(printf '%s\n' "$passing_push_shas") || true)"
+
 base_sha=""
 while IFS= read -r candidate; do
     [ -n "$candidate" ] || continue
-    if printf '%s\n' "$passing_push_shas" | grep -Fxq "$candidate" \
-        && git merge-base --is-ancestor "$candidate" "$head_sha" 2>/dev/null; then
+    if git merge-base --is-ancestor "$candidate" "$head_sha" 2>/dev/null; then
         base_sha="$candidate"
         break
     fi
-done <<< "$ancestors"
+done <<< "$green_ancestors"
 
 if [ -z "$base_sha" ]; then
     printf '%s\n' 'unavailable-push-base'

@@ -92,6 +92,11 @@ impl LateEdit {
         self
     }
 
+    /// The page the edit was made on, by the read it was made over.
+    pub(super) fn page_index(&self) -> u32 {
+        self.base.page_index
+    }
+
     fn names(&self, held: &Entity) -> bool {
         let (mine, own) = (&self.base.identity, &held.identity);
         mine.id == own.id || (mine.pdf_ref.is_some() && mine.pdf_ref == own.pdf_ref)

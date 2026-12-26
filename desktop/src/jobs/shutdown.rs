@@ -13,6 +13,9 @@
 //!
 //! A retryable preservation failure holds a graceful quit: no cleanup runs,
 //! no clock is armed and the application stays usable.
+//!
+//! The exit gets the moment by which the process must have ended: the earliest
+//! clock still armed, and at most the force margin from then.
 use std::{
     sync::{Arc, Condvar, Mutex, MutexGuard, mpsc},
     thread,
@@ -160,7 +163,7 @@ impl State {
 struct Inner {
     clocks: Clocks,
     phases: Phases,
-    exit: Box<dyn Fn(Exit) + Send + Sync>,
+    exit: Box<dyn Fn(Exit, Instant) + Send + Sync>,
     state: Mutex<State>,
     wake: Condvar,
 }
@@ -180,11 +183,11 @@ fn slot(clock: Clock) -> usize {
 }
 
 impl Coordinator {
-    /// `exit` ends the process; it is called once.
+    /// `exit` ends the process by the moment it is given; it is called once.
     pub fn new(
         clocks: Clocks,
         phases: Phases,
-        exit: impl Fn(Exit) + Send + Sync + 'static,
+        exit: impl Fn(Exit, Instant) + Send + Sync + 'static,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -280,6 +283,11 @@ impl Coordinator {
         self.inner
             .arm(&mut state, Clock::System, self.inner.clocks.system);
     }
+
+    #[cfg(test)]
+    pub fn any_clock_armed(&self) -> bool {
+        self.inner.lock().deadlines.iter().any(Option::is_some)
+    }
 }
 
 impl Inner {
@@ -364,7 +372,6 @@ impl Inner {
         }
 
         let mut state = self.lock();
-        state.deadlines[slot(Clock::Graceful)] = None;
         if state.exited {
             return;
         }
@@ -372,14 +379,15 @@ impl Inner {
             self.finish(state, Exit::Finished { code });
             return;
         }
-        state.deadlines[slot(Clock::System)] = None;
+        let until = self.exit_by(&state);
+        state.deadlines = [None; 3];
         let after_cleanup = state.after_cleanup.take();
         state.exited = true;
         drop(state);
         if let Some(after_cleanup) = after_cleanup {
             after_cleanup();
         }
-        (self.exit)(Exit::Finished { code: 0 });
+        (self.exit)(Exit::Finished { code: 0 }, until);
     }
 
     /// Runs a step on its own thread and waits at most its bound. A step
@@ -411,12 +419,23 @@ impl Inner {
         result
     }
 
+    /// By when a process that exits now must have ended: its clocks keep counting.
+    fn exit_by(&self, state: &State) -> Instant {
+        let margin = state.now() + self.clocks.force_margin;
+        state
+            .deadlines
+            .iter()
+            .flatten()
+            .fold(margin, |until, at| until.min(*at))
+    }
+
     fn finish(&self, mut state: MutexGuard<'_, State>, exit: Exit) {
+        let until = self.exit_by(&state);
         state.exited = true;
         state.deadlines = [None; 3];
         drop(state);
         self.wake.notify_all();
-        (self.exit)(exit);
+        (self.exit)(exit, until);
     }
 
     /// Arms `clock` once and makes sure the watchdog runs.
@@ -535,7 +554,7 @@ mod tests {
                 cleanup: Box::new(cleanup),
                 log: Box::new(move |line| lines.lock().unwrap().push(line.to_owned())),
             },
-            move |exit| {
+            move |exit, _| {
                 let _ = sender.lock().unwrap().send((exit, Instant::now()));
             },
         );
@@ -695,6 +714,38 @@ mod tests {
             "{elapsed:?}"
         );
         assert!(!*relaunched.lock().unwrap());
+    }
+
+    /// Preservation ends 4 s after the system asked: the exit has the half second that is left, not a
+    /// margin of its own.
+    #[test]
+    fn the_exit_after_a_late_preservation_keeps_the_system_clock() {
+        let timeout = Duration::from_secs(10);
+        let (entered, phase) = mpsc::channel();
+        let (sender, exits) = mpsc::channel();
+        let coordinator = Coordinator::new(
+            Clocks::BASE,
+            Phases {
+                preservation: Box::new(move |_| {
+                    let (release, resume) = mpsc::channel();
+                    entered.send(release).unwrap();
+                    resume.recv_timeout(timeout).unwrap();
+                    Vec::new()
+                }),
+                cleanup: Box::new(|_| Vec::new()),
+                log: Box::new(|_| {}),
+            },
+            move |exit, until| sender.send((exit, until)).unwrap(),
+        );
+        let started = Instant::now();
+        coordinator.inner.lock().clock_override = Some(started);
+        coordinator.request_system_shutdown();
+        let preservation = phase.recv_timeout(timeout).expect("preservation");
+        coordinator.inner.lock().clock_override = Some(started + Duration::from_secs(4));
+        preservation.send(()).unwrap();
+        let (exit, until) = exits.recv_timeout(timeout).expect("an exit");
+        assert_eq!(exit, Exit::Finished { code: 0 });
+        assert_eq!(until - started, Clocks::BASE.system);
     }
 
     #[test]

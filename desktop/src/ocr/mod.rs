@@ -7,7 +7,7 @@ pub mod docx;
 pub mod layout;
 pub mod models;
 #[cfg(test)]
-mod process_tests;
+pub(crate) mod process_tests;
 pub mod registry;
 pub mod review;
 pub mod run;

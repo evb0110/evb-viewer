@@ -237,14 +237,15 @@ mod platform {
     use std::{
         collections::HashMap,
         fs::{self, File},
+        num::NonZeroUsize,
         os::fd::AsFd,
         path::Path,
         process::{Child, Command, ExitStatus, Stdio},
         time::{Duration, Instant},
     };
     use zbus::{
-        Connection, MatchRule, MessageStream, Proxy, message,
-        zvariant::{self, Fd, OwnedValue},
+        Connection, DynamicType, Fd, MatchRule, MessageStream, OwnedVariant, Proxy, Variant,
+        message,
     };
 
     const PORTAL: &str = "org.freedesktop.portal.Desktop";
@@ -404,6 +405,13 @@ mod platform {
     }
 
     #[test]
+    fn a_computer_without_print_commands_has_no_print_service() {
+        let missing = Command::new("/nonexistent/lpstat");
+        let error = queue_listing(missing, &crate::jobs::Stop::default()).unwrap_err();
+        assert_eq!(error.code, "no-service");
+    }
+
+    #[test]
     fn stopped_printer_discovery_does_not_start_the_command() {
         let root = tempfile::tempdir().unwrap();
         let marker = root.path().join("started");
@@ -424,27 +432,70 @@ mod platform {
         let marker = root.path().join("started");
         let stop = crate::jobs::Stop::default();
         let mut command = Command::new("/bin/sh");
+        // The command writes its process number whole, then outlives any wait of
+        // this test, so only the stop can end it.
         command
-            .args(["-c", "printf x > \"$1\"; exec /bin/sleep 2", "sh"])
+            .args([
+                "-c",
+                "printf %s $$ > \"$1.part\"; mv \"$1.part\" \"$1\"; exec /bin/sleep 600",
+                "sh",
+            ])
             .arg(&marker);
         let cancel = stop.clone();
         let running = std::thread::spawn(move || queue_listing(command, &cancel));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !marker.exists() && std::time::Instant::now() < deadline {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !marker.exists() && !running.is_finished() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(marker.exists());
         stop.stop();
         assert_eq!(running.join().unwrap().err().unwrap().code, "cancelled");
+        let pid = std::fs::read_to_string(&marker).expect("the command never started");
+        assert!(
+            !Path::new("/proc").join(&pid).exists(),
+            "command {pid} outlived the stop"
+        );
+    }
+
+    #[test]
+    fn portal_errors_keep_refusals_separate_from_other_failures() {
+        let reply = |name: &str| -> zbus::Error {
+            zbus::Message::error_for_serial(":1.1", std::num::NonZeroU32::new(1).unwrap(), name)
+                .build(&"refused")
+                .unwrap()
+                .into()
+        };
+
+        // zbus 6 converts org.freedesktop.DBus.Error.AccessDenied replies into Error::FDO.
+        let access_denied = reply("org.freedesktop.DBus.Error.AccessDenied");
+        assert!(matches!(
+            &access_denied,
+            zbus::Error::FDO(inner) if matches!(inner.as_ref(), zbus::fdo::Error::AccessDenied(_))
+        ));
+        assert!(is_refusal(&access_denied));
+        assert!(!is_refusal(&reply("org.freedesktop.DBus.Error.NoReply")));
+        assert_eq!(portal_error(access_denied).code, "denied");
+
+        // Portal-specific NotAllowed remains a MethodError.
+        let not_allowed = reply("org.freedesktop.portal.Error.NotAllowed");
+        assert!(matches!(&not_allowed, zbus::Error::MethodError(..)));
+        assert_eq!(portal_error(not_allowed).code, "denied");
+
+        // Other FDO and portal failures do not report as denied so CUPS fallback still works.
+        assert_eq!(
+            portal_error(reply("org.freedesktop.DBus.Error.ServiceUnknown")).code,
+            "portal"
+        );
+        assert_eq!(
+            portal_error(reply("org.freedesktop.portal.Error.Failed")).code,
+            "portal"
+        );
     }
 
     fn portal_error(error: zbus::Error) -> Error {
         let denied = match &error {
-            zbus::Error::MethodError(name, ..) => matches!(
-                name.as_str(),
-                "org.freedesktop.DBus.Error.AccessDenied"
-                    | "org.freedesktop.portal.Error.NotAllowed"
-            ),
+            zbus::Error::MethodError(name, ..) => {
+                name.as_str() == "org.freedesktop.portal.Error.NotAllowed"
+            }
             zbus::Error::FDO(inner) => matches!(inner.as_ref(), zbus::fdo::Error::AccessDenied(_)),
             _ => false,
         };
@@ -511,7 +562,7 @@ mod platform {
     ) -> Result<bool, Error> {
         let file = File::open(path)?;
         let options = |handle: &'static str| {
-            HashMap::<&str, zvariant::Value>::from([
+            HashMap::<&str, Variant>::from([
                 ("handle_token", handle.into()),
                 ("modal", true.into()),
                 ("supported_output_file_formats", vec!["pdf"].into()),
@@ -520,7 +571,7 @@ mod platform {
         let mut print_options = options("evb_print");
         let single = unless_stopped(stop, async { Ok(gtk_dialog(connection).await) }).await?;
         if !single {
-            let empty = HashMap::<&str, zvariant::Value>::new();
+            let empty = HashMap::<&str, Variant>::new();
             let (code, prepared) = call(
                 connection,
                 portal,
@@ -533,7 +584,8 @@ mod platform {
             .map_err(|unanswered| unanswered.error)?;
             match code {
                 0 => {}
-                1 => return Err(Error::new("cancelled", "the print dialog was dismissed")),
+                // GNOME returns "other" on Escape or close. No file has been sent yet.
+                1 | 2 => return Err(Error::new("cancelled", "the print dialog was dismissed")),
                 _ => return Err(Error::new("portal", "the print dialog failed")),
             }
             let token = prepared
@@ -585,13 +637,18 @@ mod platform {
 
     /// Whether the error is the portal's or the bus's own answer, so that nothing was done.
     fn is_refusal(error: &zbus::Error) -> bool {
-        matches!(error, zbus::Error::MethodError(name, ..) if !matches!(
-            name.as_str(),
-            "org.freedesktop.DBus.Error.NoReply"
-                | "org.freedesktop.DBus.Error.Disconnected"
-                | "org.freedesktop.DBus.Error.Timeout"
-                | "org.freedesktop.DBus.Error.TimedOut"
-        ))
+        use zbus::fdo::Error as BusError;
+        match error {
+            zbus::Error::MethodError(..) => true,
+            zbus::Error::FDO(error) => !matches!(
+                error.as_ref(),
+                BusError::NoReply(_)
+                    | BusError::Disconnected(_)
+                    | BusError::Timeout(_)
+                    | BusError::TimedOut(_)
+            ),
+            _ => false,
+        }
     }
 
     /// One portal request and its response code (0 done, 1 cancelled, 2
@@ -603,9 +660,9 @@ mod platform {
         portal: &Proxy<'_>,
         method: &str,
         handle: &str,
-        body: &(impl serde::Serialize + zvariant::DynamicType),
+        body: &(impl serde::Serialize + DynamicType),
         stop: &Stop,
-    ) -> Result<(u32, HashMap<String, OwnedValue>), Unanswered> {
+    ) -> Result<(u32, HashMap<String, OwnedVariant>), Unanswered> {
         let sender = connection
             .unique_name()
             .ok_or_else(|| zbus::Error::Failure("no bus name".into()))?
@@ -615,11 +672,12 @@ mod platform {
         let rule = MatchRule::builder()
             .msg_type(message::Type::Signal)
             .interface("org.freedesktop.portal.Request")
-            .and_then(|rule| rule.member("Response"))
-            .and_then(|rule| rule.path(request.as_str()))?
-            .build();
+            .member("Response")
+            .path(request.as_str())
+            .build()?;
         let subscribe = async {
-            let responses = MessageStream::for_match_rule(rule, connection, Some(1)).await?;
+            let responses =
+                MessageStream::for_match_rule(rule, connection, NonZeroUsize::new(1)).await?;
             let owners = zbus::fdo::DBusProxy::new(connection)
                 .await?
                 .receive_name_owner_changed_with_args(&[(0, PORTAL)])
@@ -769,7 +827,7 @@ mod platform {
         Graphics::Gdi::{
             BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateDCW, DIB_RGB_COLORS, DeleteDC,
             GET_DEVICE_CAPS_INDEX, GetDeviceCaps, HALFTONE, HDC, HORZRES, LOGPIXELSX, LOGPIXELSY,
-            PHYSICALHEIGHT, PHYSICALOFFSETX, PHYSICALOFFSETY, PHYSICALWIDTH, SRCCOPY,
+            PHYSICALHEIGHT, PHYSICALOFFSETX, PHYSICALOFFSETY, PHYSICALWIDTH, RGBQUAD, SRCCOPY,
             SetBrushOrgEx, SetStretchBltMode, StretchDIBits, VERTRES,
         },
         Storage::Xps::{AbortDoc, DOCINFOW, EndDoc, EndPage, StartDocW, StartPage},
@@ -807,15 +865,23 @@ mod platform {
         }
         raster::draw(
             sheets,
+            raster::resolution(&printer.paper()),
             &request.stop,
             |scratch, job| engine::run(&[path], scratch, job),
-            |png, size| printer.page(png, size),
+            |png, size, dpi| printer.page(png, size, dpi),
         )
         .and_then(|()| printer.finish())
         .inspect_err(|_| unsafe {
             AbortDoc(printer.0);
         })?;
         Ok(json!({ "route": "gdi", "pages": sheets, "device": device }))
+    }
+
+    /// A `BITMAPINFO` with room for all greys.
+    #[repr(C)]
+    struct Greys {
+        header: BITMAPINFOHEADER,
+        colors: [RGBQUAD; 256],
     }
 
     struct Printer(HDC);
@@ -849,6 +915,16 @@ mod platform {
             })
         }
 
+        fn paper(&self) -> raster::Paper {
+            let cap = |index| f64::from(self.cap(index));
+            raster::Paper {
+                dpi: (cap(LOGPIXELSX), cap(LOGPIXELSY)),
+                size: (cap(PHYSICALWIDTH), cap(PHYSICALHEIGHT)),
+                printable: (cap(HORZRES), cap(VERTRES)),
+                offset: (cap(PHYSICALOFFSETX), cap(PHYSICALOFFSETY)),
+            }
+        }
+
         fn finish(&self) -> Result<(), Error> {
             if unsafe { EndDoc(self.0) } <= 0 {
                 return Err(Error::new("printer", std::io::Error::last_os_error()));
@@ -856,45 +932,29 @@ mod platform {
             Ok(())
         }
 
-        fn page(&self, png: &[u8], size: &raster::PageSize) -> Result<(), Error> {
-            let cap = |index| f64::from(self.cap(index));
-            let raster::Place {
-                origin: (x, y),
-                size: (w, h),
-                turned,
-            } = raster::place(
-                size,
-                &raster::Paper {
-                    dpi: (cap(LOGPIXELSX), cap(LOGPIXELSY)),
-                    size: (cap(PHYSICALWIDTH), cap(PHYSICALHEIGHT)),
-                    printable: (cap(HORZRES), cap(VERTRES)),
-                    offset: (cap(PHYSICALOFFSETX), cap(PHYSICALOFFSETY)),
-                },
-            );
-            let mut image = image::load_from_memory_with_format(png, image::ImageFormat::Png)
-                .map_err(|error| Error::new("protocol", error))?
-                .into_rgba8();
-            if turned {
-                image = raster::turn(image);
-            }
-            let (width, height) = image.dimensions();
-            let mut bgra = image.into_raw();
-            for pixel in bgra.as_chunks_mut::<4>().0 {
-                pixel.swap(0, 2);
+        /// Prints one page, or answers `false` if it would fill the print queue at this resolution.
+        fn page(&self, png: &[u8], size: &raster::PageSize, dpi: u32) -> Result<bool, Error> {
+            let place = raster::place(size, &self.paper());
+            let page = raster::bitmap(png, place.turned)?;
+            let areas = page.areas(&place);
+            if dpi > raster::LEAST_DPI && raster::Bitmap::queued(&areas) > raster::QUEUE {
+                return Ok(false);
             }
             let header = BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width as i32,
-                // Negative: rows run top-down, as the engine writes them.
-                biHeight: -(height as i32),
                 biPlanes: 1,
-                biBitCount: 32,
                 biCompression: BI_RGB,
                 ..Default::default()
             };
-            let bitmap = BITMAPINFO {
-                bmiHeader: header,
-                ..Default::default()
+            // The colours that the bytes of a grey strip stand for.
+            let mut bitmap = Greys {
+                header,
+                colors: std::array::from_fn(|level| RGBQUAD {
+                    rgbBlue: level as u8,
+                    rgbGreen: level as u8,
+                    rgbRed: level as u8,
+                    rgbReserved: 0,
+                }),
             };
             unsafe {
                 if StartPage(self.0) <= 0 {
@@ -902,26 +962,37 @@ mod platform {
                 }
                 SetStretchBltMode(self.0, HALFTONE);
                 SetBrushOrgEx(self.0, 0, 0, ptr::null_mut());
-                let drawn = StretchDIBits(
-                    self.0,
-                    x.round() as i32,
-                    y.round() as i32,
-                    w.round() as i32,
-                    h.round() as i32,
-                    0,
-                    0,
-                    width as i32,
-                    height as i32,
-                    bgra.as_ptr().cast(),
-                    &bitmap,
-                    DIB_RGB_COLORS,
-                    SRCCOPY,
-                );
-                if drawn == 0 || drawn == -1 || EndPage(self.0) <= 0 {
+                for area in &areas {
+                    let (across, count) = (area.columns.len() as i32, area.rows.len() as i32);
+                    let bytes = page.cut(area);
+                    bitmap.header.biBitCount = if area.grey { 8 } else { 24 };
+                    bitmap.header.biWidth = across;
+                    // Negative: rows run top-down, as the engine writes them.
+                    bitmap.header.biHeight = -count;
+                    let drawn = StretchDIBits(
+                        self.0,
+                        area.across.start,
+                        area.down.start,
+                        area.across.len() as i32,
+                        area.down.len() as i32,
+                        0,
+                        0,
+                        across,
+                        count,
+                        bytes.as_ptr().cast(),
+                        ptr::from_ref(&bitmap).cast::<BITMAPINFO>(),
+                        DIB_RGB_COLORS,
+                        SRCCOPY,
+                    );
+                    if drawn == 0 || drawn == -1 {
+                        return Err(Error::new("printer", std::io::Error::last_os_error()));
+                    }
+                }
+                if EndPage(self.0) <= 0 {
                     return Err(Error::new("printer", std::io::Error::last_os_error()));
                 }
             }
-            Ok(())
+            Ok(true)
         }
     }
 

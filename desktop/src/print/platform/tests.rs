@@ -1,6 +1,6 @@
 use super::*;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use zbus::{connection, message::Header, zvariant::OwnedObjectPath};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use zbus::{OwnedObjectPath, connection, message::Header};
 
 /// Long enough for a busy machine, and far shorter than waiting for ever.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -53,7 +53,7 @@ impl Bus {
     }
 
     fn connection(&self) -> connection::Builder<'static> {
-        connection::Builder::address(self.address.as_str()).unwrap()
+        connection::Builder::address(self.address.as_str())
     }
 }
 
@@ -72,6 +72,7 @@ enum Silent {
     /// Not even the handle of the request comes back.
     PrintCall,
     Print,
+    Dismissed,
     Never,
 }
 
@@ -98,7 +99,7 @@ impl Portal {
         name: &str,
         connection: &Connection,
         header: &Header<'_>,
-        options: &HashMap<String, OwnedValue>,
+        options: &HashMap<String, OwnedVariant>,
         answer: bool,
     ) -> OwnedObjectPath {
         let sender = header.sender().unwrap().to_owned();
@@ -114,14 +115,19 @@ impl Portal {
         let server = connection.object_server();
         server.at(path.as_str(), request).await.unwrap();
         if answer {
-            let results = HashMap::from([("token", zvariant::Value::from(7u32))]);
+            let code = if self.silent == Silent::Dismissed {
+                2u32
+            } else {
+                0
+            };
+            let results = HashMap::from([("token", Variant::from(7u32))]);
             connection
                 .emit_signal(
                     Some(sender),
                     path.as_str(),
                     REQUEST,
                     "Response",
-                    &(0u32, results),
+                    &(code, results),
                 )
                 .await
                 .unwrap();
@@ -147,9 +153,9 @@ impl Portal {
         &self,
         _parent: String,
         _title: String,
-        _settings: HashMap<String, OwnedValue>,
-        _page_setup: HashMap<String, OwnedValue>,
-        options: HashMap<String, OwnedValue>,
+        _settings: HashMap<String, OwnedVariant>,
+        _page_setup: HashMap<String, OwnedVariant>,
+        options: HashMap<String, OwnedVariant>,
         #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> OwnedObjectPath {
@@ -163,8 +169,8 @@ impl Portal {
         &self,
         _parent: String,
         _title: String,
-        _file: zvariant::OwnedFd,
-        options: HashMap<String, OwnedValue>,
+        _file: zbus::OwnedFd,
+        options: HashMap<String, OwnedVariant>,
         #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> OwnedObjectPath {
@@ -196,9 +202,7 @@ impl Waiting {
         let service = future::block_on(async {
             bus.connection()
                 .serve_at("/org/freedesktop/portal/desktop", Portal { silent, calls })
-                .unwrap()
                 .name(PORTAL)
-                .unwrap()
                 .build()
                 .await
                 .unwrap()
@@ -232,8 +236,8 @@ impl Waiting {
     fn until(&self, call: &str) {
         while self.calls.recv_timeout(PATIENCE).expect(call) != call {}
         assert_eq!(
-            self.result.recv_timeout(Duration::from_millis(200)).err(),
-            Some(RecvTimeoutError::Timeout),
+            self.result.try_recv().err(),
+            Some(TryRecvError::Empty),
             "the dialog is the user's, so nothing ends the wait"
         );
     }
@@ -250,7 +254,7 @@ impl Waiting {
             Ok(format!("Close {handle}").as_str())
         );
         // Nothing is sent again.
-        assert!(self.calls.recv_timeout(Duration::from_millis(200)).is_err());
+        assert!(self.calls.try_recv().is_err());
     }
 }
 
@@ -262,6 +266,13 @@ fn a_print_service_that_answers_confirms_the_job() {
         print.calls.try_iter().collect::<Vec<_>>(),
         ["PreparePrint", "Print"]
     );
+}
+
+#[test]
+fn dismissing_the_prepare_dialog_never_sends_the_file() {
+    let print = Waiting::start(Silent::Dismissed);
+    assert_eq!(print.result().unwrap_err().code, "cancelled");
+    assert_eq!(print.calls.try_iter().collect::<Vec<_>>(), ["PreparePrint"]);
 }
 
 #[test]

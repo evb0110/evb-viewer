@@ -1,7 +1,7 @@
 //! The installed document store is separate from the roaming settings
 //! profile. Follow packages/node-runtime/appTempNamespace.ts exactly. The
 //! profile comes from a live Instance, never a command-line argument.
-mod inspection;
+pub(super) mod inspection;
 pub(crate) mod left_out;
 pub(super) mod lock;
 pub(crate) mod next;
@@ -219,6 +219,8 @@ pub(super) struct Prepared {
     pub(super) root: PathBuf,
     /// The documents this session must not open.
     pub(super) refused: BTreeSet<String>,
+    /// What the list on disk does not name.
+    pub(super) unrecorded: left_out::Untold,
     /// Still to record.
     pub(super) activation: Option<Activation>,
     pub(super) lock: Option<lock::StoreLock>,
@@ -329,9 +331,22 @@ fn private(namespace: &Path) -> io::Result<()> {
 /// A crash can leave a pending receipt, never authority to skip inspection.
 fn prepare_in(
     profile: &Path,
+    chosen: Chosen,
+    build: &ReleaseTag,
+    free: fn(&Path) -> io::Result<u64>,
+) -> io::Result<Prepared> {
+    let mut exposed = Vec::new();
+    prepare_store(profile, chosen, build, free, &mut exposed)
+        .map_err(|error| left_out::with_exposed(error, exposed))
+}
+
+/// `exposed` gets the folders the old app would delete, whether or not the start goes on.
+fn prepare_store(
+    profile: &Path,
     mut chosen: Chosen,
     build: &ReleaseTag,
     free: fn(&Path) -> io::Result<u64>,
+    exposed: &mut Vec<PathBuf>,
 ) -> io::Result<Prepared> {
     let root = chosen.root.clone();
     let namespace = root.parent().expect("namespace contains document-store");
@@ -340,20 +355,21 @@ fn prepare_in(
     let path = profile
         .join("native-migration")
         .join(format!("{}.json", build.version()));
-    fsio::assert_no_symlink(&path)?;
     let label = namespace.file_name().and_then(|n| n.to_str()).unwrap();
     let channel = match build.channel() {
         Channel::Nightly => "nightly",
         Channel::Stable => "stable",
     };
-    // It never lets a start skip the inspection. One that is damaged, foreign
+    // It never lets a start skip the inspection. One that is damaged, foreign, unreadable
     // or not even a file is set aside below and written again.
     let (existing, unusable) = match fs::symlink_metadata(&path) {
-        Ok(meta) => {
-            let bytes = (meta.is_file() && meta.len() <= 64 * 1024)
-                .then(|| fs::read(&path))
-                .transpose()?;
-            let receipt = bytes
+        Err(error) if fsio::is_missing(&error) => (None, false),
+        found => {
+            let is_ours = found.is_ok_and(|meta| meta.is_file() && meta.len() <= 64 * 1024)
+                && fsio::assert_no_symlink(&path).is_ok();
+            let receipt = is_ours
+                .then(|| fs::read(&path).ok())
+                .flatten()
                 .and_then(|bytes| serde_json::from_slice::<Receipt>(&bytes).ok())
                 .filter(|previous| {
                     previous.schema == 1
@@ -367,14 +383,15 @@ fn prepare_in(
             let unusable = receipt.is_none();
             (receipt, unusable)
         }
-        Err(error) if fsio::is_missing(&error) => (None, false),
-        Err(error) => return Err(error),
     };
-    let returned = left_out::take_back(&root);
+    let (returned, still_aside) = left_out::take_back(&root);
     let mut checked = inspection::inspect(&root);
+    checked.still_aside = still_aside;
     if returned {
         checked.settle_unclaimed();
     }
+    // First, because the reader can go back to the old app after any failure below. The store is locked.
+    *exposed = left_out::mark(&root, checked.left_out.keys());
     let free_bytes = free(profile)?.min(free(namespace).map_err(in_store)?);
     // Reserve room for a second set of the claimed checkpoints and
     // the two small atomic receipts. No document copies are required.
@@ -399,25 +416,33 @@ fn prepare_in(
         checkpoints_checked: checked.checkpoints,
         restored_documents: None,
     });
-    if unusable {
-        crate::shell::settings::quarantine_corrupt_file(&path)?;
-    }
-    if !recorded {
-        fsio::write_atomic(&path, &serde_json::to_vec(&receipt)?)?;
-    }
+    let write = || -> io::Result<()> {
+        // A link that leads to the folder belongs to somebody else, and so does what is behind it.
+        fsio::assert_no_symlink(path.parent().expect("the receipt has a folder"))?;
+        if unusable {
+            crate::shell::settings::quarantine_corrupt_file(&path)?;
+        }
+        if !recorded {
+            fsio::write_atomic(&path, &serde_json::to_vec(&receipt)?)?;
+        }
+        Ok(())
+    };
+    // The work of the user does not depend on it, so the start goes on without one.
+    let written = write().inspect_err(|error| {
+        stderr_line!("evb-viewer-next: the record of this activation is not written: {error}");
+    });
     drill::point("profile-intent")?;
     chosen.own()?;
     fsio::ensure_dir(&root).map_err(in_store)?;
     drill::point("profile-prepared")?;
-    let activation = receipt
-        .restored_documents
-        .is_none()
+    let activation = (written.is_ok() && receipt.restored_documents.is_none())
         .then_some(Activation { path, receipt });
     // The intent is on disk and everything was inspected, so records may move now.
-    let refused = left_out::keep(&root, checked, chosen.aside.as_deref());
+    let (refused, unrecorded) = left_out::keep(&root, checked, chosen.aside.as_deref());
     Ok(Prepared {
         root,
         refused,
+        unrecorded,
         activation,
         lock: chosen.lock,
     })
