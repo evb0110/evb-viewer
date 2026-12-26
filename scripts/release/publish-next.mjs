@@ -7,7 +7,7 @@ import { mkdir, readdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { run } from './cut-release.mjs';
-import { isGitHubNotFoundError, planNext, readRemoteTagSha, verifyNextRelease } from './cut-next.mjs';
+import { isGitHubNotFoundError, nightlyNotes, planNext, readRemoteTagSha, verifyNextRelease } from './cut-next.mjs';
 import { nativeInstallerNames, nativeTargets, verifyNativeMatrix } from './nativeArtifacts.ts';
 
 const api = 'repos/{owner}/{repo}';
@@ -76,9 +76,7 @@ export async function draftNext({ sha, version, tag, product = 'next', platforms
     const ref = 'refs/tags/' + tag;
     const title = (native ? 'EVB Viewer Nightly ' : 'EVB Viewer Next ') + version;
     const notes = native
-        ? 'Experimental build for ' +
-          (platforms === 'mac' ? 'Apple silicon Macs' : 'macOS, Windows and Linux') +
-          '. Replaces EVB Viewer and shares its profile. Back up your work before installing.'
+        ? nightlyNotes(platforms)
         : 'Opt-in preview for macOS, Windows and Linux. Installs alongside EVB Viewer and uses a separate profile and update feed.';
     const create = ['api', '--method', 'POST'];
     // Accept an existing tag only if it points at exact `sha` (created earlier by

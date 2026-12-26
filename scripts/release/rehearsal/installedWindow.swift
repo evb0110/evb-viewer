@@ -10,9 +10,11 @@ func fail(_ reason: String) -> Never {
 
 let env = ProcessInfo.processInfo.environment
 guard env["RUNNER_ENVIRONMENT"] == "github-hosted", env["RUNNER_OS"] == "macOS",
-  env["EVB_RELEASE_DESKTOP"] == "rehearsal", env["EVB_RELEASE_DRY_RUN"] == "true",
+  (env["EVB_RELEASE_DESKTOP"] == "rehearsal" && env["EVB_RELEASE_DRY_RUN"] == "true")
+    || env["EVB_NIGHTLY_CHECK"] == "true",
   NSUserName() == "runner", CommandLine.arguments.count >= 2
 else { fail("expected a disposable macOS rehearsal runner") }
+let bundle = env["EVB_NIGHTLY_CHECK"] == "true" ? "com.evb.viewer" : "com.evb.viewer.next"
 let executable = URL(fileURLWithPath: CommandLine.arguments[1]).resolvingSymlinksInPath()
 if CommandLine.arguments.count == 4 && CommandLine.arguments[2] == "stage-idle" {
   let fd = open(CommandLine.arguments[3], O_RDONLY | O_NOFOLLOW)
@@ -21,7 +23,7 @@ if CommandLine.arguments.count == 4 && CommandLine.arguments[2] == "stage-idle" 
   close(fd)
   exit(0)
 }
-let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.evb.viewer.next")
+let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
   .filter { $0.executableURL?.resolvingSymlinksInPath() == executable && !$0.isTerminated }
 guard running.count <= 1 else { fail("multiple installed readers") }
 guard let reader = running.first else {
