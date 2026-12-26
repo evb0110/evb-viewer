@@ -692,7 +692,11 @@ fn analyze_barcode_bar(
         return None;
     }
     let sample = (centers.len() / 4).clamp(1, 3);
-    let top_y = centers[..sample].iter().map(|&(y, _)| y as f64).sum::<f64>() / sample as f64;
+    let top_y = centers[..sample]
+        .iter()
+        .map(|&(y, _)| y as f64)
+        .sum::<f64>()
+        / sample as f64;
     let top_cx = centers[..sample].iter().map(|&(_, cx)| cx).sum::<f64>() / sample as f64;
     let bot_slice = &centers[centers.len() - sample..];
     let bot_y = bot_slice.iter().map(|&(y, _)| y as f64).sum::<f64>() / sample as f64;
@@ -8799,8 +8803,8 @@ mod tests {
                 let bar_bottom = bar_top + bar_height + extra_bottom;
                 for y in bar_top..bar_bottom {
                     let row_shift = -((y - bar_top) as f64 * skew_dx_per_row).round() as isize;
-                    let left_jitter = isize::from(noisy && (y + bar_index) % 7 == 0);
-                    let right_jitter = -isize::from(noisy && (y + bar_index * 3) % 9 == 0);
+                    let left_jitter = isize::from(noisy && (y + bar_index).is_multiple_of(7));
+                    let right_jitter = -isize::from(noisy && (y + bar_index * 3).is_multiple_of(9));
                     let x0 = (x_cursor as isize + row_shift + left_jitter).max(0) as usize;
                     let x1 = ((x_cursor + span) as isize + row_shift + right_jitter)
                         .max(x0 as isize + 1) as usize;
@@ -9099,7 +9103,7 @@ mod tests {
             let stem = if i == 13 { 8 } else { 4 };
             let serif = stem + 8;
             for y in 24..64 {
-                let is_serif = y < 27 || y >= 61;
+                let is_serif = !(27..61).contains(&y);
                 let (x0, x1) = if is_serif {
                     (left, left + serif)
                 } else {
