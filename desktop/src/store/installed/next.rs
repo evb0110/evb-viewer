@@ -22,6 +22,7 @@ use crate::{
 };
 use evb_desktop::updates::HANDOVER_FILE;
 use evb_updater::successor::NextApp;
+use futures::channel::oneshot;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -40,8 +41,6 @@ const HANDOVER_WAIT: Duration = Duration::from_secs(30);
 const TOKEN: &str = "moved-to-evb-viewer";
 const STAGING: &str = "next-import";
 const CHOICES: &str = "profile";
-/// Longer than the start that moved the work: only a later one removes the Next app.
-const SETTLED: Duration = Duration::from_secs(10 * 60);
 /// In the store, so that it comes and goes with the work: what each import brought.
 const ADOPTED: &str = "next-imports";
 /// A whiteboard on its way. Always this name, so that the next import removes what a cut one left.
@@ -91,8 +90,11 @@ pub(crate) enum Notice {
     Shared(PathBuf),
     /// Next's profile is this link, which cannot be set aside. The user has to replace it.
     Linked(PathBuf),
-    /// The Next app stays, because its folder also holds something no release installed.
-    AppKept(PathBuf),
+    /// A successful move and the stronger check for removal advice are independent.
+    Complete {
+        advice: Option<NextApp>,
+        marks: Vec<PathBuf>,
+    },
     /// Not all of the work arrived, and only this folder can hold the rest.
     Unfinished(PathBuf),
 }
@@ -117,8 +119,7 @@ struct Receipt {
     placed: bool,
     /// The OCR models were taken over. A model the user deletes later does not come back.
     models: bool,
-    /// The Next app is gone, or was not there or not ours to remove. Another
-    /// installation later is the user's own wish.
+    /// Version 0.2.0 must see a closed removal decision even after a rollback.
     #[serde(default)]
     app_removed: bool,
 }
@@ -134,16 +135,16 @@ impl Receipt {
         fsio::write_atomic(&self.path(profile), &serde_json::to_vec(self)?)
     }
 
-    fn is_worth_telling(&self) -> bool {
-        self.documents + self.windows + self.files.len() > 0
-            || self.choices
-            || !self.left.is_empty()
+    fn has_work(&self) -> bool {
+        self.documents > 0 || self.windows > 0 || !self.files.is_empty() || self.choices
     }
 
     /// Says that the user saw the notice. A file of its own, because `take_models` writes the
     /// receipt at the same time.
     fn told(&self, profile: &Path) -> PathBuf {
-        self.path(profile).with_extension("told")
+        // 0.2.0 wrote .told as soon as a notice was queued, even if no window painted.
+        self.path(profile)
+            .with_extension(if self.left.is_empty() { "told" } else { "read" })
     }
 }
 
@@ -502,27 +503,37 @@ fn below(dir: &Path, path: &str) -> PathBuf {
 fn untold(next: &Path, profile: &Path, pending: Option<Notice>) -> io::Result<Import> {
     let mut kept: Option<Vec<PathBuf>> = None;
     for receipt in receipts(profile)? {
-        if receipt.placed && receipt.is_worth_telling() && !receipt.told(profile).try_exists()? {
+        if receipt.placed
+            && (receipt.has_work() || !receipt.left.is_empty())
+            && !receipt.told(profile).try_exists()?
+        {
             let folders = kept.get_or_insert_default();
             if !receipt.left.is_empty() {
                 folders.push(aside(next, &receipt.id));
             }
         }
     }
-    // A saved folder from an earlier move can take display priority
-    // while another import is still pending.
+    // A saved folder can take display priority while another import is still
+    // pending. A clean move has no folder and must not hide a warning.
     Ok(Import {
         ready: pending.is_none(),
-        notice: kept.map(Notice::Moved).or(pending),
+        notice: match kept {
+            Some(folders) if !folders.is_empty() || pending.is_none() => {
+                Some(Notice::Moved(folders))
+            }
+            _ => pending,
+        },
     })
 }
 
 /// The user saw `Notice::Moved`.
-pub(crate) fn acknowledge(profile: &Path) {
+pub(crate) fn acknowledge(profile: &Path, folders: &[PathBuf]) {
     let told = receipts(profile).and_then(|receipts| {
         receipts
             .iter()
-            .filter(|receipt| receipt.placed)
+            .filter(|receipt| {
+                receipt.placed && folders.iter().any(|path| aside(path, &receipt.id) == *path)
+            })
             .try_for_each(|receipt| fsio::write_atomic(&receipt.told(profile), b""))
     });
     if let Err(error) = told {
@@ -601,8 +612,21 @@ pub(super) fn run_in(
     free: fn(&Path) -> io::Result<u64>,
     exports: &mut Recovered,
 ) -> io::Result<Import> {
-    let receipts = receipts(profile)?;
-    for receipt in &receipts {
+    #[cfg(target_os = "macos")]
+    if let Some(aside) = previous_removal(profile) {
+        log::warn!(
+            "An earlier EVB Viewer left a copy of Next at {}",
+            aside.display()
+        );
+    }
+    let mut receipts = receipts(profile)?;
+    for receipt in &mut receipts {
+        if !receipt.app_removed {
+            receipt.app_removed = true;
+            if let Err(error) = receipt.write(profile) {
+                log::warn!("could not close the older removal record: {error}");
+            }
+        }
         settle_exports(&aside(next, &receipt.id), exports);
     }
     let pending: Vec<_> = receipts
@@ -962,7 +986,7 @@ fn prepare(
         left,
         placed: false,
         models: false,
-        app_removed: false,
+        app_removed: true,
     };
     receipt.write(profile)?;
     drill::point("next-receipt")?;
@@ -1191,13 +1215,6 @@ fn place(staged: &Path, root: &Path, placed: &mut Vec<(PathBuf, PathBuf)>) -> io
 
 /// After the start, because it can take long: removes the page previews from the profiles that were
 /// set aside, also by an earlier version. Older versions of Next stored those of protected PDFs.
-pub(crate) fn remove_previews(profile: &Path) {
-    let removed = next_profile().and_then(|next| remove_previews_beside(&next, profile));
-    if let Err(error) = removed {
-        log::warn!("page previews of EVB Viewer Next stay until the next start: {error}");
-    }
-}
-
 pub(super) fn remove_previews_beside(next: &Path, profile: &Path) -> io::Result<()> {
     let mut removed = Ok(());
     for receipt in receipts(profile)? {
@@ -1212,17 +1229,11 @@ pub(super) fn remove_previews_beside(next: &Path, profile: &Path) -> io::Result<
 }
 
 /// After the start, because it can take long: moves the OCR models that are missing here.
-pub(crate) fn take_models(profile: &Path) {
-    let moved = next_profile().and_then(|next| take_models_from(&next, profile));
-    if let Err(error) = moved {
-        log::warn!("the OCR models of EVB Viewer Next wait for the next start: {error}");
-    }
-}
-
 pub(super) fn take_models_from(next: &Path, profile: &Path) -> io::Result<()> {
     for mut receipt in receipts(profile)? {
         let folder = aside(next, &receipt.id);
         if receipt.placed && !receipt.models && is_folder(&folder)? {
+            drill::point("next-models")?;
             stable_import::move_ocr_models(&folder, profile)?;
             receipt.models = true;
             receipt.write(profile)?;
@@ -1231,120 +1242,160 @@ pub(super) fn take_models_from(next: &Path, profile: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn remove_app(profile: &Path) -> io::Result<NextApp> {
-    let record = profile.join("native-migration").join("next-app-removed");
-    let app = evb_updater::successor::remove_next(&record).map_err(io::Error::other)?;
-    if app != NextApp::Gone {
-        log::info!("the EVB Viewer Next app is still there: {app:?}");
-        return Ok(app);
-    }
-    if let Some(caches) = evb_desktop::updates::user_caches() {
-        for name in evb_updater::successor::NEXT_CACHES {
-            fsio::remove(&caches.join(name))?;
+/// 0.2.0 could stop after hiding a bundle. Do not replay its removal.
+#[cfg(target_os = "macos")]
+pub(super) fn previous_removal(profile: &Path) -> Option<PathBuf> {
+    evb_updater::successor::hidden_next(&profile.join("native-migration/next-app-removed"))
+}
+
+fn installed_next(_profile: &Path) -> Option<NextApp> {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(hidden) = previous_removal(_profile) {
+            return Some(NextApp::Hidden(hidden));
         }
+        let private = std::env::home_dir().map(|home| home.join("Applications"));
+        let sibling = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.ancestors().nth(4).map(Path::to_owned));
+        let app = evb_updater::successor::next_bundle_in(
+            private
+                .into_iter()
+                .chain(sibling)
+                .chain([PathBuf::from("/Applications")]),
+        );
+        Some(app.map_or(NextApp::Missing, NextApp::Installed))
     }
-    Ok(app)
+    #[cfg(windows)]
+    {
+        evb_updater::successor::installed_next()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Some(
+            evb_updater::successor::next_package(Path::new("/"))
+                .map_or(NextApp::Missing, NextApp::Installed),
+        )
+    }
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+    None
 }
 
-/// After the start and `take_models`, which writes the same record. What the user has to be told.
-/// `root` is the store of this session.
-pub(crate) fn retire_app(profile: &Path, root: &Path) -> Option<Notice> {
-    if cfg!(target_os = "linux") {
-        // The app belongs to the package manager, so nothing here knows whether it is gone.
-        return None;
-    }
-    let kept = next_profile().and_then(|next| {
-        retire_app_at(&next, profile, root, SystemTime::now(), || {
-            remove_app(profile)
-        })
-    });
-    kept.unwrap_or_else(|error| {
-        log::warn!("the EVB Viewer Next app stays until the next start: {error}");
-        None
-    })
-}
-
-/// Removes the app only if the store this session works with holds what each import brought. An
-/// error on the way there proves nothing, so the app stays.
-pub(super) fn retire_app_at(
-    next: &Path,
+/// After a usable start, only the receipt in this profile is needed to confirm a move.
+/// All access to the old profile, even resolving its location, can wait.
+pub(crate) async fn completion(
     profile: &Path,
     root: &Path,
-    now: SystemTime,
-    remove_app: impl Fn() -> io::Result<NextApp>,
-) -> io::Result<Option<Notice>> {
-    let receipts = receipts(profile)?;
-    let is_settled = |receipt: &Receipt| {
-        let moved = UNIX_EPOCH + Duration::from_secs(receipt.moved_at);
-        now.duration_since(moved).is_ok_and(|age| age >= SETTLED)
-    };
-    if receipts.iter().any(|receipt| !receipt.placed) {
-        return Ok(None);
+    folders_read: Option<oneshot::Receiver<()>>,
+    tell: impl FnMut(Notice),
+) {
+    if let Err(error) = completion_at(
+        next_profile,
+        profile,
+        root,
+        folders_read,
+        || installed_next(profile),
+        tell,
+    )
+    .await
+    {
+        log::warn!("cannot check what moved from EVB Viewer Next: {error}");
     }
-    let mut open: Vec<_> = receipts
+}
+
+pub(super) async fn completion_at(
+    next: impl FnOnce() -> io::Result<PathBuf>,
+    profile: &Path,
+    root: &Path,
+    folders_read: Option<oneshot::Receiver<()>>,
+    discover: impl FnOnce() -> Option<NextApp>,
+    mut tell: impl FnMut(Notice),
+) -> io::Result<()> {
+    let imported = |record: &Receipt| record.placed && record.has_work();
+    let mut marks = Vec::new();
+    for receipt in receipts(profile)?
         .into_iter()
-        .filter(|receipt| !receipt.app_removed)
-        .collect();
-    if open.is_empty() || !open.iter().all(is_settled) {
-        return Ok(None);
-    }
-    match next.symlink_metadata() {
-        // A Next that has a profile again was used again. Its work moves first.
-        Ok(_) => return Ok(None),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    for receipt in &open {
-        if !holds_all(root, profile, &receipt.work)? {
-            log::warn!(
-                "not all of import {} is here, so the EVB Viewer Next app stays",
-                receipt.id
-            );
-            return Ok(None);
-        }
-        // The notice named the folder with the rest, and that folder is still there.
-        let is_named = receipt.left.is_empty()
-            || is_file(&receipt.told(profile)) && is_folder(&aside(next, &receipt.id))?;
-        if !is_named {
-            log::warn!(
-                "the user was not told where the rest of import {} is, so the EVB Viewer Next app stays",
-                receipt.id
-            );
-            return Ok(None);
+        .filter(|record| imported(record) && record.left.is_empty())
+    {
+        let told = receipt.told(profile);
+        match is_missing(&told) {
+            Ok(true) => marks.push(told),
+            Ok(false) => {}
+            Err(error) => log::warn!("cannot check the migration notice: {error}"),
         }
     }
-    let told = kept_app(profile);
-    match remove_app()? {
-        NextApp::Later => Ok(None),
-        NextApp::Kept(folder) => {
-            let known = match fs::read_to_string(&told) {
-                Ok(known) => known == folder.to_string_lossy(),
-                Err(error) if fsio::is_missing(&error) => false,
-                Err(error) => return Err(error),
-            };
-            Ok((!known).then_some(Notice::AppKept(folder)))
-        }
-        NextApp::Gone => {
-            for receipt in &mut open {
-                receipt.app_removed = true;
-                receipt.write(profile)?;
-            }
-            fsio::remove(&told)?;
-            Ok(None)
+    if !marks.is_empty() {
+        tell(Notice::Complete {
+            advice: None,
+            marks,
+        });
+    }
+
+    let next = next()?;
+    if let Err(error) = remove_previews_beside(&next, profile) {
+        log::warn!("page previews of EVB Viewer Next stay until the next start: {error}");
+    }
+    if let Err(error) = take_models_from(&next, profile) {
+        log::warn!("the OCR models of EVB Viewer Next wait for the next start: {error}");
+    }
+    if let Some(read) = folders_read
+        && read.await.is_err()
+    {
+        return Ok(());
+    }
+
+    // The model transfer rewrites receipts and the reader can take time to respond.
+    let records = receipts(profile)?;
+    let mut pending = Vec::new();
+    for receipt in records.iter().filter(|record| imported(record)) {
+        let advised = receipt.path(profile).with_extension("advised");
+        if is_missing(&advised)? {
+            pending.push(advised);
         }
     }
+    if !pending.is_empty()
+        && complete_at(&next, profile, root, &records)?
+        && let Some(app) = discover()
+        && app != NextApp::Missing
+    {
+        tell(Notice::Complete {
+            advice: Some(app),
+            marks: pending,
+        });
+    }
+    Ok(())
 }
 
-/// Holds the folder of the Next app that `Notice::AppKept` has named, so that it comes once.
-fn kept_app(profile: &Path) -> PathBuf {
-    profile.join("native-migration").join("next-app-kept")
+fn complete_at(next: &Path, profile: &Path, root: &Path, records: &[Receipt]) -> io::Result<bool> {
+    if !is_missing(next)? {
+        return Ok(false);
+    }
+    for receipt in records {
+        if !receipt.placed
+            || !holds_all(root, profile, &receipt.work)?
+            || (!receipt.left.is_empty()
+                && (!is_file(&receipt.told(profile)) || !is_folder(&aside(next, &receipt.id))?))
+        {
+            return Ok(false);
+        }
+    }
+    // A recovered folder without its receipt makes the claim incomplete.
+    let prefix = format!("{} moved ", crate::version::NEXT_NAME);
+    for name in fsio::list(next.parent().expect("profile has a parent"))? {
+        if let Some(id) = name.strip_prefix(&prefix)
+            && !records.iter().any(|receipt| receipt.id == id)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
-/// The user saw `Notice::AppKept`.
-pub(crate) fn acknowledge_kept_app(profile: &Path, folder: &Path) {
-    let folder = folder.to_string_lossy();
-    if let Err(error) = fsio::write_atomic(&kept_app(profile), folder.as_bytes()) {
-        log::warn!("the next start tells again that the EVB Viewer Next app stays: {error}");
+pub(crate) fn completion_shown(marks: &[PathBuf]) {
+    for mark in marks {
+        if let Err(error) = fsio::write_atomic(mark, b"") {
+            log::warn!("the next start will repeat the migration note: {error}");
+        }
     }
 }
 

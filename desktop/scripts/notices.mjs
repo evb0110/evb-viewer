@@ -307,6 +307,8 @@ function assetNotices(packages) {
     for (const name of ['book-open-first-single', 'loading-circle', 'print-current-page']) {
         reviewed.add(path.join(desktop, 'assets/evb', `${name}.svg`));
     }
+    // The app icon in the About window, described there too.
+    reviewed.add(path.join(desktop, 'assets/next/icon.png'));
     for (const source of readdirSync(path.join(desktop, 'src'), { recursive: true })) {
         if (!source.endsWith('.rs')) {
             continue;

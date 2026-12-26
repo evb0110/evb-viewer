@@ -305,24 +305,6 @@ impl Viewer {
             .retain(|entry| fields.contains(&entry.field) || entry.target.is_some());
     }
 
-    /// Focuses and selects the inline numeric input for `stepper` right in its
-    /// own inspector row without replacing the rest of the inspector.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(in crate::viewport) fn edit_style_number(
-        &mut self,
-        stepper: Stepper,
-        current: Current<f64>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let entity = self.style_number_field(stepper, current, window, cx);
-        let focus = entity.focus_handle(cx);
-        let field = entity.read(cx).field().clone();
-        window.focus(&focus, cx);
-        field.update(cx, |f, cx| f.select_everything(window, cx));
-        cx.notify();
-    }
-
     /// Opens the custom or fill `ui::ColorPicker` inside its anchored
     /// `ui::Popover` beside the swatch or fill well without replacing the
     /// inspector.
