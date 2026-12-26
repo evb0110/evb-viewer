@@ -1620,7 +1620,7 @@ pub struct PreparedDocumentWrite {
 
 /// Result of preparing a document write from the locked `Saved` snapshot.
 pub enum PrepareDocumentWrite<T> {
-    Write(PreparedDocumentWrite, T),
+    Write(Box<PreparedDocumentWrite>, T),
     Skip,
 }
 
@@ -1666,7 +1666,7 @@ pub fn write_document_with<T>(
     };
     let previous = saved.document_read(&sha256);
     let (prepared, context) = match prepare(&saved, previous.options.as_ref()) {
-        PrepareDocumentWrite::Write(prepared, context) => (prepared, context),
+        PrepareDocumentWrite::Write(prepared, context) => (*prepared, context),
         PrepareDocumentWrite::Skip => return DocumentWriteOutcome::Skipped,
     };
     if previous.is_whole_unreadable() {
@@ -1763,12 +1763,12 @@ pub fn write_document(
         now_ms,
         |_, _| {
             PrepareDocumentWrite::Write(
-                PreparedDocumentWrite {
+                Box::new(PreparedDocumentWrite {
                     options: document.options.clone(),
                     base: document.base.clone(),
                     uncertain: Vec::new(),
                     carry_unreadable: None,
-                },
+                }),
                 (),
             )
         },
@@ -2409,14 +2409,12 @@ mod tests {
             options: options.clone(),
             base: Some(Options::default()),
         };
-        assert_eq!(
-            write_document(&dir, &document, 10.0).unwrap(),
-            Ok(DocumentStored {
-                file: document.file.clone(),
-                sha256: sha256.clone(),
-                previous: None
-            })
-        );
+        let stored = write_document(&dir, &document, 10.0).unwrap().unwrap();
+        assert_eq!(stored.file, document.file);
+        assert_eq!(stored.sha256, sha256);
+        assert_eq!(stored.previous, None);
+        assert!(!stored.has_unreadable);
+        assert!(stored.raw_entry.is_some());
         let saved = load(&dir, 11.0).unwrap();
         assert_eq!(saved.document_options(&sha256), Some(options.clone()));
         assert_eq!(saved.preferences, Options::default());
@@ -2842,12 +2840,12 @@ mod tests {
                 10.0 + step as f64,
                 |_, _| {
                     PrepareDocumentWrite::Write(
-                        PreparedDocumentWrite {
+                        Box::new(PreparedDocumentWrite {
                             options: options.clone(),
                             base: None,
                             uncertain: Vec::new(),
                             carry_unreadable: Some(carry.clone()),
-                        },
+                        }),
                         (),
                     )
                 },
@@ -2983,7 +2981,7 @@ mod tests {
             20.0,
             |_, _| {
                 PrepareDocumentWrite::Write(
-                    PreparedDocumentWrite {
+                    Box::new(PreparedDocumentWrite {
                         options: dst_options.clone(),
                         base: None,
                         uncertain: Vec::new(),
@@ -2995,7 +2993,7 @@ mod tests {
                                 source_base: None,
                             }],
                         }),
-                    },
+                    }),
                     (),
                 )
             },
@@ -3039,7 +3037,7 @@ mod tests {
             40.0,
             |_, _| {
                 PrepareDocumentWrite::Write(
-                    PreparedDocumentWrite {
+                    Box::new(PreparedDocumentWrite {
                         options: Options::default(),
                         base: None,
                         uncertain: Vec::new(),
@@ -3051,7 +3049,7 @@ mod tests {
                                 source_base: None,
                             }],
                         }),
-                    },
+                    }),
                     (),
                 )
             },
@@ -3132,7 +3130,7 @@ mod tests {
                     .options
                     .unwrap_or_else(|| locked.preferences.clone());
                 PrepareDocumentWrite::Write(
-                    PreparedDocumentWrite {
+                    Box::new(PreparedDocumentWrite {
                         options: latest,
                         base: None,
                         uncertain: Vec::new(),
@@ -3144,7 +3142,7 @@ mod tests {
                                 source_base: None,
                             }],
                         }),
-                    },
+                    }),
                     (),
                 )
             },

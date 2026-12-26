@@ -1103,12 +1103,12 @@ impl SharedDocument {
                     }
                     let frame = options.clone();
                     preferences::PrepareDocumentWrite::Write(
-                        preferences::PreparedDocumentWrite {
+                        Box::new(preferences::PreparedDocumentWrite {
                             options,
                             base,
                             uncertain,
                             carry_unreadable: own.carry_unreadable.clone(),
-                        },
+                        }),
                         (frame, rebased),
                     )
                 },
@@ -1529,12 +1529,12 @@ impl SharedDocument {
                         None => (saved.preferences.clone(), None),
                     };
                     preferences::PrepareDocumentWrite::Write(
-                        preferences::PreparedDocumentWrite {
+                        Box::new(preferences::PreparedDocumentWrite {
                             options,
                             base: None,
                             uncertain: Vec::new(),
                             carry_unreadable,
-                        },
+                        }),
                         pending,
                     )
                 },
