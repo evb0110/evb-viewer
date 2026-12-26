@@ -1185,3 +1185,183 @@ fn late_fallback_for_ended_or_superseded_question_is_dropped(cx: &mut gpui::Test
 
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// Window A's waiting close question and attention survive an unrelated
+/// cancelled update check in window B (and an unrelated cancelled Quit), while
+/// clearing UpdateRestart clears only UpdateRestart entries.
+#[gpui::test]
+fn window_a_close_question_survives_cancelled_update_check_in_window_b(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("quit-in-front-reason-isolation");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        attention::testing::record(cx);
+        attention::testing::set_refuse_front(true, cx);
+        let (_, dirty_a) = seed_dirty_for_restart(&root, "a.pdf", false, cx);
+        let clean_b = root.join("b.pdf");
+        std::fs::write(&clean_b, b"%PDF-1.4\n").unwrap();
+        let seed_b = Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(clean_b, page)));
+        window::open(options.clone(), vec![dirty_a], None, cx);
+        window::open(options, vec![seed_b], None, cx);
+    });
+    cx.run_until_parked();
+
+    let windows = cx.read(workspaces);
+    assert_eq!(windows.len(), 2);
+    let (w1, w2) = (windows[0], windows[1]);
+    let mut v1 = gpui::VisualTestContext::from_window(w1.window(), cx);
+    let mut v2 = gpui::VisualTestContext::from_window(w2.window(), cx);
+    let id1 = w1.window_id();
+    let id2 = w2.window_id();
+
+    // Window A has an active Close question behind another app.
+    v1.deactivate_window();
+    v2.deactivate_window();
+    v2.run_until_parked();
+    assert!(!v1.simulate_close());
+    v1.run_until_parked();
+    assert!(v1.read(|cx| attention::testing::attention_active_for(id1, cx)));
+    v1.update(|_, cx| {
+        attention::testing::take_events(cx);
+        attention::testing::take_cancelled_windows(cx);
+    });
+
+    // Cancelling a mere update check in window B (`clear_update_restart`) and
+    // cancelling an unrelated Quit must clear nothing on window A.
+    gpui::TestAppContext::update(&v2, clear_update_restart);
+    gpui::TestAppContext::update(&v2, cancel_quit);
+    v2.run_until_parked();
+    assert!(v1.read(|cx| attention::testing::attention_active_for(id1, cx)));
+    assert!(v1.read(attention::testing::attention_active));
+    assert!(
+        v1.update(|_, cx| attention::testing::take_cancelled_windows(cx))
+            .is_empty()
+    );
+    assert!(
+        v1.update(|_, cx| attention::testing::take_events(cx))
+            .is_empty()
+    );
+    assert!(
+        questions(w1, &mut v1)
+            .iter()
+            .any(|(t, asks)| t == "a.pdf" && *asks)
+    );
+
+    // Even when window B holds an UpdateRestart notice, clearing UpdateRestart
+    // cancels only window B and keeps window A's Close attention alive.
+    gpui::TestAppContext::update(&v2, |cx| set_front(w2.window(), cx));
+    gpui::TestAppContext::update(&v2, present_restart_held);
+    v2.run_until_parked();
+    assert!(v2.read(|cx| attention::testing::attention_active_for(id2, cx)));
+    v2.update(|_, cx| {
+        attention::testing::take_events(cx);
+        attention::testing::take_cancelled_windows(cx);
+    });
+
+    gpui::TestAppContext::update(&v2, clear_update_restart);
+    v2.run_until_parked();
+    assert!(!v2.read(|cx| attention::testing::attention_active_for(id2, cx)));
+    assert!(v1.read(|cx| attention::testing::attention_active_for(id1, cx)));
+    assert!(v1.read(attention::testing::attention_active));
+    assert_eq!(
+        v2.update(|_, cx| attention::testing::take_cancelled_windows(cx)),
+        vec![id2]
+    );
+    assert!(
+        v2.update(|_, cx| attention::testing::take_events(cx))
+            .is_empty()
+    );
+
+    // Answering window A cancels A and ends shared attention cleanly.
+    v1.simulate_keystrokes("escape");
+    v1.run_until_parked();
+    assert!(!v1.read(|cx| attention::testing::attention_active_for(id1, cx)));
+    assert!(!v1.read(attention::testing::attention_active));
+    assert_eq!(
+        v1.update(|_, cx| attention::testing::take_events(cx)),
+        vec![AttentionEvent::CancelAttention]
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// On Windows, local window activation without real system foreground
+/// (`GetForegroundWindow() != hwnd`) must not cancel a pending fallback or an
+/// active taskbar flash; only true foreground ends attention.
+#[gpui::test]
+fn locally_active_window_not_in_foreground_keeps_attention(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("quit-in-front-local-active-not-fg");
+    cx.update(|cx| {
+        let options = test_session(cx);
+        attention::testing::record(cx);
+        attention::testing::set_refuse_front(true, cx);
+        attention::testing::set_defer_fallback(true, cx);
+        let (_, dirty) = seed_dirty_for_restart(&root, "doc.pdf", false, cx);
+        window::open(options, vec![dirty], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let id = handle.window_id();
+
+    // Window becomes locally active while another app holds foreground.
+    view.deactivate_window();
+    view.run_until_parked();
+    view.update(|_, cx| attention::testing::set_not_foreground(id, true, cx));
+    assert!(!view.simulate_close());
+    view.run_until_parked();
+    let generation = view
+        .read(|cx| attention::testing::generation_for(id, cx))
+        .unwrap();
+    assert!(view.read(|cx| attention::testing::has_pending_fallback(id, cx)));
+    view.update(|_, cx| {
+        attention::testing::take_events(cx);
+        attention::testing::take_cancelled_windows(cx);
+    });
+
+    // Local activation fires observe_window_activation, but must NOT cancel the fallback.
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    assert!(is_active(&mut view));
+    assert!(view.read(|cx| attention::testing::has_pending_fallback(id, cx)));
+    assert!(
+        view.update(|_, cx| attention::testing::take_cancelled_windows(cx))
+            .is_empty()
+    );
+
+    // Fallback fires while locally active but not foreground -> escalates to flash.
+    view.update(|window, cx| attention::testing::fire_fallback(window, generation, cx));
+    assert!(view.read(|cx| attention::testing::attention_active_for(id, cx)));
+    assert_eq!(
+        view.update(|_, cx| attention::testing::take_events(cx)),
+        vec![AttentionEvent::RequestAttention(Some(id))]
+    );
+
+    // Another activation check while still behind another app keeps the flash alive.
+    view.update(|window, cx| attention::window_activated(window, cx));
+    assert!(view.read(|cx| attention::testing::attention_active_for(id, cx)));
+    assert!(
+        view.update(|_, cx| attention::testing::take_events(cx))
+            .is_empty()
+    );
+
+    // Once the window genuinely reaches system foreground, attention clears.
+    view.update(|window, cx| {
+        attention::testing::set_not_foreground(id, false, cx);
+        attention::window_activated(window, cx);
+    });
+    assert!(!view.read(|cx| attention::testing::attention_active_for(id, cx)));
+    assert!(!view.read(attention::testing::attention_active));
+    assert_eq!(
+        view.update(|_, cx| attention::testing::take_events(cx)),
+        vec![AttentionEvent::CancelAttention]
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}

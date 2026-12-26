@@ -10,7 +10,7 @@ use std::{
 
 use calloop::ping::Ping;
 use futures::channel::oneshot::Receiver;
-use gpui_util::collections::FxHashMap;
+use gpui_util::collections::{FxHashMap, FxHashSet};
 
 use raw_window_handle as rwh;
 use wayland_backend::client::ObjectId;
@@ -52,30 +52,46 @@ use gpui_renderer_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig, wgp
 
 #[derive(Default)]
 struct AttentionGenerations {
-    active: FxHashMap<usize, u64>,
+    live: FxHashSet<(usize, u64)>,
+    scoped_call: Option<(usize, u64)>,
 }
 
 impl AttentionGenerations {
     fn arm(&mut self, surface: usize, generation: u64) {
-        self.active.insert(surface, generation);
+        self.live.insert((surface, generation));
     }
 
-    fn current(&self, surface: usize) -> Option<u64> {
-        self.active.get(&surface).copied()
+    fn begin_call(&mut self, surface: usize, generation: u64) -> Option<(usize, u64)> {
+        self.scoped_call.replace((surface, generation))
     }
 
-    fn clear(&mut self, surface: usize) {
-        self.active.remove(&surface);
+    fn end_call(&mut self, previous: Option<(usize, u64)>) {
+        self.scoped_call = previous;
+    }
+
+    fn token_generation(&self, surface: usize) -> Option<u64> {
+        match self.scoped_call {
+            Some((scoped_surface, generation)) if scoped_surface == surface => Some(generation),
+            _ => None,
+        }
+    }
+
+    fn clear_generation(&mut self, surface: usize, generation: u64) {
+        self.live.remove(&(surface, generation));
+    }
+
+    fn clear_surface(&mut self, surface: usize) {
+        self.live.retain(|&(s, _)| s != surface);
     }
 
     fn clear_all(&mut self) {
-        self.active.clear();
+        self.live.clear();
     }
 
     fn accepts(&self, surface: usize, generation: Option<u64>) -> bool {
         match generation {
             None => true,
-            Some(generation) => self.active.get(&surface) == Some(&generation),
+            Some(generation) => self.live.contains(&(surface, generation)),
         }
     }
 }
@@ -84,20 +100,45 @@ thread_local! {
     static WAYLAND_ATTENTION: RefCell<AttentionGenerations> = RefCell::default();
 }
 
+struct WaylandAttentionScope(Option<(usize, u64)>);
+
+impl Drop for WaylandAttentionScope {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        WAYLAND_ATTENTION.with_borrow_mut(|generations| generations.end_call(previous));
+    }
+}
+
 pub(crate) fn arm_wayland_attention(surface: usize, generation: u64) {
     WAYLAND_ATTENTION.with_borrow_mut(|generations| generations.arm(surface, generation));
 }
 
-pub(crate) fn wayland_attention_generation(surface: usize) -> Option<u64> {
-    WAYLAND_ATTENTION.with_borrow(|generations| generations.current(surface))
+pub(crate) fn with_wayland_attention_generation<R>(
+    surface: usize,
+    generation: u64,
+    f: impl FnOnce() -> R,
+) -> R {
+    let previous = WAYLAND_ATTENTION
+        .with_borrow_mut(|generations| generations.begin_call(surface, generation));
+    let _guard = WaylandAttentionScope(previous);
+    f()
+}
+
+pub(crate) fn wayland_token_generation(surface: usize) -> Option<u64> {
+    WAYLAND_ATTENTION.with_borrow(|generations| generations.token_generation(surface))
 }
 
 pub(crate) fn wayland_attention_accepts(surface: usize, generation: Option<u64>) -> bool {
     WAYLAND_ATTENTION.with_borrow(|generations| generations.accepts(surface, generation))
 }
 
+pub(crate) fn clear_wayland_attention_generation(surface: usize, generation: u64) {
+    WAYLAND_ATTENTION
+        .with_borrow_mut(|generations| generations.clear_generation(surface, generation));
+}
+
 pub(crate) fn clear_wayland_attention(surface: usize) {
-    WAYLAND_ATTENTION.with_borrow_mut(|generations| generations.clear(surface));
+    WAYLAND_ATTENTION.with_borrow_mut(|generations| generations.clear_surface(surface));
 }
 
 pub(crate) fn clear_all_wayland_attention() {
@@ -2018,7 +2059,7 @@ impl PlatformWindow for WaylandWindow {
                 &state.globals.qh,
                 PendingActivation::Window {
                     surface: state.surface.id(),
-                    generation: wayland_attention_generation(surface_key),
+                    generation: wayland_token_generation(surface_key),
                 },
             );
             token.set_app_id(app_id);
@@ -2053,7 +2094,7 @@ impl PlatformWindow for WaylandWindow {
                 &state.globals.qh,
                 PendingActivation::Window {
                     surface: state.surface.id(),
-                    generation: wayland_attention_generation(surface_key),
+                    generation: wayland_token_generation(surface_key),
                 },
             );
             token.set_app_id(app_id);
@@ -2779,50 +2820,61 @@ mod attention_tests {
     use super::AttentionGenerations;
 
     #[test]
-    fn late_wayland_activation_token_is_dropped_after_question_ends_or_supersedes() {
+    fn late_wayland_activation_token_is_dropped_and_ordinary_activation_stays_independent() {
         let mut generations = AttentionGenerations::default();
         let surface_a = 0x1000usize;
         let surface_b = 0x2000usize;
 
-        // Unarmed activation (`None`) always passes through.
-        assert_eq!(generations.current(surface_a), None);
-        assert!(generations.accepts(surface_a, None));
-
-        // Initial presentation and 250ms fallback bind to the armed generation.
+        // Arm questions on A and B.
         generations.arm(surface_a, 1);
         generations.arm(surface_b, 2);
-        let initial_token_a = generations.current(surface_a);
-        let fallback_token_a = generations.current(surface_a);
-        let initial_token_b = generations.current(surface_b);
+
+        // Attention-scoped initial presentation and 250ms fallback carry the generation.
+        let prev = generations.begin_call(surface_a, 1);
+        let initial_token_a = generations.token_generation(surface_a);
+        let ordinary_other_surface = generations.token_generation(surface_b);
+        generations.end_call(prev);
+        let prev = generations.begin_call(surface_a, 1);
+        let fallback_token_a = generations.token_generation(surface_a);
+        generations.end_call(prev);
+        let prev = generations.begin_call(surface_b, 2);
+        let initial_token_b = generations.token_generation(surface_b);
+        generations.end_call(prev);
         assert_eq!(initial_token_a, Some(1));
         assert_eq!(fallback_token_a, Some(1));
         assert_eq!(initial_token_b, Some(2));
-        assert!(generations.accepts(surface_a, initial_token_a));
-        assert!(generations.accepts(surface_b, initial_token_b));
+        assert_eq!(ordinary_other_surface, None);
 
-        // Answering or focusing B drops B's late token while leaving A's live.
-        generations.clear(surface_b);
+        // Ordinary activation (e.g., opening a file into window A while a close
+        // question is armed) stays untagged (`None`).
+        let ordinary_file_open_a = generations.token_generation(surface_a);
+        assert_eq!(ordinary_file_open_a, None);
+
+        // Answering or cancelling B drops B's late token while leaving A live.
+        generations.clear_generation(surface_b, 2);
         assert!(!generations.accepts(surface_b, initial_token_b));
         assert!(generations.accepts(surface_a, initial_token_a));
         assert!(generations.accepts(surface_a, fallback_token_a));
 
-        // Re-presenting A supersedes generation 1 with generation 3.
-        generations.arm(surface_a, 3);
-        let newer_token_a = generations.current(surface_a);
-        assert_eq!(newer_token_a, Some(3));
+        // Cancelling A's question drops A's late attention tokens, while the
+        // ordinary file-open activation token outlives the cancelled question.
+        generations.clear_generation(surface_a, 1);
         assert!(!generations.accepts(surface_a, initial_token_a));
         assert!(!generations.accepts(surface_a, fallback_token_a));
-        assert!(generations.accepts(surface_a, newer_token_a));
+        assert!(generations.accepts(surface_a, ordinary_file_open_a));
 
-        // Answering A drops generation 3's late token as well.
-        generations.clear(surface_a);
-        assert!(!generations.accepts(surface_a, newer_token_a));
-
-        // Global cancel clears every armed surface.
+        // Superseding generation 3 with generation 4 drops gen 3 and keeps gen 4.
+        generations.arm(surface_a, 3);
+        generations.clear_generation(surface_a, 3);
         generations.arm(surface_a, 4);
+        assert!(!generations.accepts(surface_a, Some(3)));
+        assert!(generations.accepts(surface_a, Some(4)));
+
+        // Global cancel clears every armed surface without dropping ordinary tokens.
         generations.arm(surface_b, 5);
         generations.clear_all();
         assert!(!generations.accepts(surface_a, Some(4)));
         assert!(!generations.accepts(surface_b, Some(5)));
+        assert!(generations.accepts(surface_a, ordinary_file_open_a));
     }
 }

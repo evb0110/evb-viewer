@@ -98,6 +98,13 @@ impl WindowAttentionTracker {
         }
         self.flashing.retain(|&k| k != key);
     }
+
+    fn on_activated(&mut self, key: usize, is_foreground: bool) {
+        if !is_foreground {
+            return;
+        }
+        self.untrack(key, false);
+    }
 }
 
 thread_local! {
@@ -401,6 +408,16 @@ impl WindowsWindowInner {
         if let Some(platform) = self.platform.upgrade() {
             platform.unregister_window(self.hwnd);
         }
+    }
+
+    pub(crate) fn is_in_front(&self) -> bool {
+        unsafe { GetForegroundWindow() == self.hwnd && !IsIconic(self.hwnd).as_bool() }
+    }
+
+    pub(crate) fn on_window_activated(&self) {
+        let key = hwnd_key(self.hwnd);
+        let is_foreground = self.is_in_front();
+        WINDOW_ATTENTION.with_borrow_mut(|tracker| tracker.on_activated(key, is_foreground));
     }
 
     pub(crate) fn untrack_attention(&self, destroy: bool) {
@@ -2036,11 +2053,17 @@ mod tests {
         assert!(!tracker.is_current(hwnd_b, gen_b));
         assert!(tracker.is_current(hwnd_a, gen_a));
 
-        // Activating A invalidates A without leaking or affecting a new B request.
+        // Local activation without foreground keeps the flash and generation intact;
+        // only true foreground clears them.
+        tracker.on_activated(hwnd_a, false);
+        assert!(tracker.is_current(hwnd_a, gen_a));
+
+        // Activating A as foreground invalidates A without affecting a new B request.
         let gen_b2 = tracker.begin_request(hwnd_b);
         tracker.mark_flashing(hwnd_b);
-        tracker.untrack(hwnd_a, false);
+        tracker.on_activated(hwnd_a, true);
         assert!(!tracker.is_current(hwnd_a, gen_a));
+        assert!(!tracker.cancel_window(hwnd_a));
         assert!(tracker.is_current(hwnd_b, gen_b2));
 
         // Global cancel stops every remaining window and invalidates queued tasks.

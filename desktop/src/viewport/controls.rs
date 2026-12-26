@@ -1898,10 +1898,14 @@ impl Viewer {
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dialog) = self.controls.dialog.take() {
-            crate::workspace::attention::cancel_for(window.window_handle().window_id(), cx);
             window.focus(&dialog.previous, cx);
             match dialog.panel {
                 Panel::ConfirmClose { scope, .. } => {
+                    crate::workspace::attention::cancel_for(
+                        window.window_handle().window_id(),
+                        crate::workspace::attention::Reason::from_scope(scope),
+                        cx,
+                    );
                     cx.emit(super::TabEvent::Cancelled(scope));
                     if let Some(redo) = dialog.deferred {
                         self.history(redo, cx);
@@ -1909,6 +1913,11 @@ impl Viewer {
                 }
                 Panel::PrintConfirm { .. } => self.print_cancelled(cx),
                 Panel::Updates { .. } if update::held(cx) => {
+                    crate::workspace::attention::cancel_for(
+                        window.window_handle().window_id(),
+                        crate::workspace::attention::Reason::UpdateRestart,
+                        cx,
+                    );
                     update::perform(update::Command::Cancel, cx)
                 }
                 Panel::Ocr(_) => self.acknowledge_ocr(cx),
@@ -3127,7 +3136,11 @@ impl Viewer {
                     if let Some(dialog) = self.controls.dialog.take() {
                         window.focus(&dialog.previous, cx);
                     }
-                    crate::workspace::attention::cancel_for(window.window_handle().window_id(), cx);
+                    crate::workspace::attention::cancel_for(
+                        window.window_handle().window_id(),
+                        crate::workspace::attention::Reason::from_scope(scope),
+                        cx,
+                    );
                     self.save_and_close(scope, changes, saving, window, cx);
                 } else if index == close && current {
                     let event = super::TabEvent::Discarded {

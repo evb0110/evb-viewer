@@ -87,10 +87,11 @@ pub fn attention_target(_window: &gpui::Window) -> Option<AttentionTarget> {
     None
 }
 
-/// EVB Viewer patch: binds upcoming Wayland `xdg_activation_v1` tokens for
-/// `target` (both initial presentation and fallback attention) to `generation`
-/// so a token arriving after the question ends or is superseded is dropped
-/// instead of activating the surface.
+/// EVB Viewer patch: registers `generation` as live for Wayland attention
+/// tokens on `target`. Only activations executed inside
+/// [`with_attention_generation`] carry this generation; ordinary activations
+/// (such as opening a file into a window) stay untagged (`None`) and remain
+/// independent of question cancellation.
 ///
 /// Urgency already issued to a Wayland compositor cannot be withdrawn by
 /// `xdg_activation_v1`; compositors clear it when the surface gains focus.
@@ -105,13 +106,45 @@ pub fn arm_attention(target: AttentionTarget, _generation: u64) {
     }
 }
 
+/// EVB Viewer patch: runs `f` with `generation` bound to Wayland activation
+/// tokens created for `target` (initial attention presentation and fallback),
+/// leaving ordinary activations outside this scope untagged.
+pub fn with_attention_generation<R>(
+    target: AttentionTarget,
+    _generation: u64,
+    f: impl FnOnce() -> R,
+) -> R {
+    match target {
+        #[cfg(feature = "x11")]
+        AttentionTarget::X11(_) => f(),
+        #[cfg(feature = "wayland")]
+        AttentionTarget::Wayland(surface) => {
+            wayland::with_wayland_attention_generation(surface, _generation, f)
+        }
+    }
+}
+
+/// EVB Viewer patch: ends one Wayland attention generation for `target` without
+/// clearing other live reasons on the same window.
+pub fn cancel_attention_generation(target: AttentionTarget, _generation: u64) {
+    match target {
+        #[cfg(feature = "x11")]
+        AttentionTarget::X11(_) => {}
+        #[cfg(feature = "wayland")]
+        AttentionTarget::Wayland(surface) => {
+            wayland::clear_wayland_attention_generation(surface, _generation);
+        }
+    }
+}
+
 /// EVB Viewer patch: cancels pending attention for one native window.
 ///
 /// On X11, clears that window's `WM_HINTS` urgency flag without touching other
-/// windows. On Wayland, ends the window's armed generation so any in-flight
-/// `xdg_activation_v1` token arriving later is dropped; urgency already issued
-/// to the compositor cannot be withdrawn by `xdg_activation_v1` and clears when
-/// the surface gains focus.
+/// windows. On Wayland, ends every armed generation for the window so any
+/// in-flight attention `xdg_activation_v1` token arriving later is dropped
+/// without affecting ordinary activations; urgency already issued to the
+/// compositor cannot be withdrawn by `xdg_activation_v1` and clears when the
+/// surface gains focus.
 pub fn cancel_attention_for(target: AttentionTarget) {
     match target {
         #[cfg(feature = "x11")]
@@ -132,12 +165,13 @@ pub fn cancel_attention() {
     wayland::clear_all_wayland_attention();
 }
 
-/// EVB Viewer patch: returns the generation currently bound to new Wayland
-/// activation tokens for `target`, if any.
+/// EVB Viewer patch: returns the generation that a Wayland activation token
+/// created right now for `target` would carry (`Some(gen)` only inside
+/// [`with_attention_generation`], `None` for ordinary activations).
 #[cfg(feature = "wayland")]
-pub fn armed_wayland_generation(target: AttentionTarget) -> Option<u64> {
+pub fn wayland_token_generation(target: AttentionTarget) -> Option<u64> {
     match target {
-        AttentionTarget::Wayland(surface) => wayland::wayland_attention_generation(surface),
+        AttentionTarget::Wayland(surface) => wayland::wayland_token_generation(surface),
         #[cfg(feature = "x11")]
         AttentionTarget::X11(_) => None,
     }

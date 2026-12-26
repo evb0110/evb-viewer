@@ -6,7 +6,7 @@
 //! close, update restart, or session end. Unsolicited background events must
 //! never call it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui::{App, Global, Window, WindowId};
 
@@ -20,6 +20,27 @@ use std::time::Duration;
 /// taskbar button, or X11/Wayland urgency).
 #[cfg(not(test))]
 const ATTENTION_FALLBACK_DELAY: Duration = Duration::from_millis(250);
+
+/// Which operation owns an attention entry so each operation cancels only its
+/// own entries without clearing an unrelated window's question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Reason {
+    Close,
+    Quit,
+    UpdateRestart,
+}
+
+impl Reason {
+    pub(crate) fn from_scope(scope: crate::workspace::close::Scope) -> Self {
+        match scope {
+            crate::workspace::close::Scope::Tab | crate::workspace::close::Scope::Window => {
+                Self::Close
+            }
+            crate::workspace::close::Scope::Quit => Self::Quit,
+            crate::workspace::close::Scope::UpdateRestart => Self::UpdateRestart,
+        }
+    }
+}
 
 #[cfg(all(not(test), windows))]
 type NativeTarget = gpui_platform_windows::AttentionTarget;
@@ -40,8 +61,8 @@ struct Pending {
 #[derive(Default)]
 struct Owner {
     next_generation: u64,
-    windows: HashMap<WindowId, Pending>,
-    windowless: bool,
+    entries: HashMap<(WindowId, Reason), Pending>,
+    windowless: HashSet<Reason>,
     #[cfg(test)]
     recorder: Option<TestRecorder>,
 }
@@ -58,7 +79,11 @@ impl Owner {
     }
 
     fn any_attention_requested(&self) -> bool {
-        self.windowless || self.windows.values().any(|pending| pending.requested)
+        !self.windowless.is_empty() || self.entries.values().any(|pending| pending.requested)
+    }
+
+    fn has_window(&self, window_id: WindowId) -> bool {
+        self.entries.keys().any(|&(id, _)| id == window_id)
     }
 }
 
@@ -71,32 +96,36 @@ fn ensure(cx: &mut App) -> &mut Owner {
 
 /// Brings `window` and the application to the front for a waiting quit, close,
 /// or update-restart question/reason. If the system refuses the front, asks for
-/// persistent OS attention until the question is answered or the window activates.
-pub(crate) fn present(window: &mut Window, cx: &mut App) {
+/// persistent OS attention until the question is answered or the window truly
+/// reaches the foreground.
+pub(crate) fn present(window: &mut Window, reason: Reason, cx: &mut App) {
     let handle = window.window_handle();
     let window_id = handle.window_id();
 
     #[cfg(test)]
     {
-        let owner = ensure(cx);
-        let (refuse, defer_fallback) = if let Some(recorder) = &mut owner.recorder {
-            recorder.events.push(Event::ActivateApp);
-            recorder.events.push(Event::ActivateWindow(window_id));
-            (recorder.refuses_front, recorder.defer_fallback)
-        } else {
-            (false, false)
+        let (refuse, defer_fallback) = {
+            let owner = ensure(cx);
+            if let Some(recorder) = &mut owner.recorder {
+                recorder.events.push(Event::ActivateApp);
+                recorder.events.push(Event::ActivateWindow(window_id));
+                (recorder.refuses_front, recorder.defer_fallback)
+            } else {
+                (false, false)
+            }
         };
-        if window.is_window_active() {
-            cancel_for(window_id, cx);
+        if is_front_window(window, cx) {
+            cancel_for(window_id, reason, cx);
             return;
         }
+        let owner = ensure(cx);
         let generation = owner.next_generation();
         let was_requested = owner
-            .windows
-            .get(&window_id)
+            .entries
+            .get(&(window_id, reason))
             .is_some_and(|pending| pending.requested);
-        owner.windows.insert(
-            window_id,
+        owner.entries.insert(
+            (window_id, reason),
             Pending {
                 generation,
                 requested: was_requested,
@@ -105,7 +134,7 @@ pub(crate) fn present(window: &mut Window, cx: &mut App) {
         );
         if refuse {
             if !defer_fallback {
-                request_attention_for_window(window, generation, cx);
+                request_attention_for_window(window, reason, generation, cx);
             }
             return;
         }
@@ -115,36 +144,50 @@ pub(crate) fn present(window: &mut Window, cx: &mut App) {
 
     #[cfg(not(test))]
     {
-        if is_front_window(window) {
-            cancel_for(window_id, cx);
+        if is_front_window(window, cx) {
+            cancel_for(window_id, reason, cx);
             return;
         }
         #[cfg(any(windows, target_os = "linux"))]
         let target = native_target(window);
         let owner = ensure(cx);
         let generation = owner.next_generation();
-        let was_requested = owner
-            .windows
-            .get(&window_id)
-            .is_some_and(|pending| pending.requested);
-        owner.windows.insert(
-            window_id,
+        let previous = owner.entries.insert(
+            (window_id, reason),
             Pending {
                 generation,
-                requested: was_requested,
+                requested: false,
                 #[cfg(any(windows, target_os = "linux"))]
                 target,
                 _fallback: None,
             },
         );
+        if let Some(previous) = previous {
+            if previous.requested
+                && let Some(entry) = owner.entries.get_mut(&(window_id, reason))
+            {
+                entry.requested = true;
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(prev_target) = previous.target {
+                gpui_platform_linux::cancel_attention_generation(prev_target, previous.generation);
+            }
+        }
         #[cfg(target_os = "linux")]
         if let Some(target) = target {
             gpui_platform_linux::arm_attention(target, generation);
+            gpui_platform_linux::with_attention_generation(target, generation, || {
+                present_native_window(window, cx);
+            });
+        } else {
+            present_native_window(window, cx);
         }
+        #[cfg(not(target_os = "linux"))]
         present_native_window(window, cx);
+
         let still_current = ensure(cx)
-            .windows
-            .get(&window_id)
+            .entries
+            .get(&(window_id, reason))
             .is_some_and(|pending| pending.generation == generation);
         if !still_current {
             return;
@@ -153,9 +196,9 @@ pub(crate) fn present(window: &mut Window, cx: &mut App) {
             cx.background_executor()
                 .timer(ATTENTION_FALLBACK_DELAY)
                 .await;
-            cx.update(|cx| check_fallback(handle, generation, cx));
+            cx.update(|cx| check_fallback(handle, reason, generation, cx));
         });
-        if let Some(pending) = ensure(cx).windows.get_mut(&window_id)
+        if let Some(pending) = ensure(cx).entries.get_mut(&(window_id, reason))
             && pending.generation == generation
         {
             pending._fallback = Some(fallback);
@@ -166,10 +209,10 @@ pub(crate) fn present(window: &mut Window, cx: &mut App) {
 /// Requests persistent OS attention when no workspace window exists to bring to
 /// the front (for example, a macOS Quit waiting on a background extraction after
 /// all windows were closed).
-pub(crate) fn present_windowless(cx: &mut App) {
+pub(crate) fn present_windowless(reason: Reason, cx: &mut App) {
     let owner = ensure(cx);
     let _ = owner.next_generation();
-    owner.windowless = true;
+    owner.windowless.insert(reason);
     #[cfg(test)]
     if let Some(recorder) = &mut owner.recorder {
         recorder.events.push(Event::RequestAttention(None));
@@ -178,80 +221,131 @@ pub(crate) fn present_windowless(cx: &mut App) {
     gpui_platform_macos::request_critical_attention();
 }
 
-/// Clears any pending fallback or active attention once the window holding the
-/// question becomes active, leaving other waiting windows untouched.
-pub(crate) fn window_activated(window_id: WindowId, cx: &mut App) {
-    if !cx.has_global::<Owner>() {
+/// Clears any pending fallback or active attention once `window` genuinely
+/// reaches the system foreground, leaving other waiting windows untouched.
+/// Local activation without foreground (for example Windows `WM_ACTIVATE` while
+/// another app holds foreground) is ignored so the fallback/flash stays intact.
+pub(crate) fn window_activated(window: &Window, cx: &mut App) {
+    if !cx.has_global::<Owner>() || !is_front_window(window, cx) {
         return;
     }
-    if cancel_window_entry(window_id, cx) {
+    let window_id = window.window_handle().window_id();
+    if clear_window(window_id, cx) {
         return;
     }
     let owner = cx.global_mut::<Owner>();
-    if std::mem::take(&mut owner.windowless) {
+    if !owner.windowless.is_empty() {
+        owner.windowless.clear();
         cancel_shared_attention_if_idle(cx);
     }
 }
 
-/// Cancels every pending fallback and every active OS attention request across
-/// all windows.
-pub(crate) fn cancel(cx: &mut App) {
+/// Clears every attention entry belonging to `window_id` when that window
+/// closes, leaving other windows untouched.
+pub(crate) fn window_closed(window_id: WindowId, cx: &mut App) {
     if !cx.has_global::<Owner>() {
         return;
     }
-    let owner = cx.global_mut::<Owner>();
-    let had_any = !owner.windows.is_empty();
-    let had_requested = owner.any_attention_requested();
-    #[cfg(test)]
-    let cancelled: Vec<WindowId> = owner.windows.keys().copied().collect();
-    owner.windows.clear();
-    owner.windowless = false;
-    if !had_any && !had_requested {
+    let _ = clear_window(window_id, cx);
+}
+
+/// Cancels any pending fallback and any active OS attention for `(window_id, reason)`
+/// only, leaving other reasons and other windows untouched.
+pub(crate) fn cancel_for(window_id: WindowId, reason: Reason, cx: &mut App) {
+    if !cx.has_global::<Owner>() {
         return;
     }
-    #[cfg(test)]
-    if let Some(recorder) = &mut owner.recorder {
-        recorder.cancelled_windows.extend(cancelled);
-        if had_requested {
-            recorder.events.push(Event::CancelAttention);
+    let Some(entry) = cx
+        .global_mut::<Owner>()
+        .entries
+        .remove(&(window_id, reason))
+    else {
+        return;
+    };
+    let window_still_tracked = cx.global::<Owner>().has_window(window_id);
+    #[cfg(all(not(test), target_os = "linux"))]
+    if let Some(target) = entry.target {
+        gpui_platform_linux::cancel_attention_generation(target, entry.generation);
+    }
+    if !window_still_tracked {
+        #[cfg(test)]
+        if let Some(recorder) = &mut cx.global_mut::<Owner>().recorder {
+            recorder.cancelled_windows.push(window_id);
+        }
+        #[cfg(all(not(test), windows))]
+        if let Some(target) = entry.target {
+            gpui_platform_windows::cancel_attention_for(target);
+        }
+        #[cfg(all(not(test), target_os = "linux"))]
+        if let Some(target) = entry.target {
+            gpui_platform_linux::cancel_attention_for(target);
         }
     }
-    #[cfg(all(not(test), target_os = "macos"))]
-    if had_requested {
-        gpui_platform_macos::cancel_attention();
+    if entry.requested {
+        cancel_shared_attention_if_idle(cx);
     }
-    #[cfg(all(not(test), windows))]
-    gpui_platform_windows::cancel_attention();
-    #[cfg(all(not(test), target_os = "linux"))]
-    gpui_platform_linux::cancel_attention();
 }
 
-/// Cancels any pending fallback and any active OS attention for `window_id`
-/// only, leaving other waiting windows untouched.
-pub(crate) fn cancel_for(window_id: WindowId, cx: &mut App) {
+/// Cancels every pending fallback and active OS attention belonging to `reason`
+/// only, leaving entries for other reasons untouched.
+pub(crate) fn cancel_reason(reason: Reason, cx: &mut App) {
     if !cx.has_global::<Owner>() {
         return;
     }
-    let _ = cancel_window_entry(window_id, cx);
+    let matching_windows: Vec<WindowId> = cx
+        .global::<Owner>()
+        .entries
+        .keys()
+        .filter_map(|&(window_id, entry_reason)| (entry_reason == reason).then_some(window_id))
+        .collect();
+    for window_id in matching_windows {
+        cancel_for(window_id, reason, cx);
+    }
+    let removed_windowless = cx.global_mut::<Owner>().windowless.remove(&reason);
+    if removed_windowless {
+        cancel_shared_attention_if_idle(cx);
+    }
 }
 
-fn cancel_window_entry(window_id: WindowId, cx: &mut App) -> bool {
-    let Some(entry) = cx.global_mut::<Owner>().windows.remove(&window_id) else {
+fn clear_window(window_id: WindowId, cx: &mut App) -> bool {
+    let keys: Vec<(WindowId, Reason)> = cx
+        .global::<Owner>()
+        .entries
+        .keys()
+        .copied()
+        .filter(|&(id, _)| id == window_id)
+        .collect();
+    if keys.is_empty() {
         return false;
-    };
+    }
+    let mut had_requested = false;
+    #[cfg(all(not(test), any(windows, target_os = "linux")))]
+    let mut target = None;
+    {
+        let owner = cx.global_mut::<Owner>();
+        for key in keys {
+            if let Some(entry) = owner.entries.remove(&key) {
+                had_requested |= entry.requested;
+                #[cfg(all(not(test), any(windows, target_os = "linux")))]
+                if target.is_none() {
+                    target = entry.target;
+                }
+            }
+        }
+    }
     #[cfg(test)]
     if let Some(recorder) = &mut cx.global_mut::<Owner>().recorder {
         recorder.cancelled_windows.push(window_id);
     }
     #[cfg(all(not(test), windows))]
-    if let Some(target) = entry.target {
+    if let Some(target) = target {
         gpui_platform_windows::cancel_attention_for(target);
     }
     #[cfg(all(not(test), target_os = "linux"))]
-    if let Some(target) = entry.target {
+    if let Some(target) = target {
         gpui_platform_linux::cancel_attention_for(target);
     }
-    if entry.requested {
+    if had_requested {
         cancel_shared_attention_if_idle(cx);
     }
     true
@@ -289,18 +383,29 @@ fn native_target(window: &Window) -> Option<NativeTarget> {
     }
 }
 
-#[cfg(not(test))]
-fn is_front_window(window: &Window) -> bool {
-    #[cfg(target_os = "macos")]
+fn is_front_window(window: &Window, cx: &App) -> bool {
+    #[cfg(test)]
     {
+        let window_id = window.window_handle().window_id();
+        let blocked_foreground = cx
+            .try_global::<Owner>()
+            .and_then(|owner| owner.recorder.as_ref())
+            .is_some_and(|recorder| recorder.not_foreground.contains(&window_id));
+        window.is_window_active() && !blocked_foreground
+    }
+    #[cfg(all(not(test), target_os = "macos"))]
+    {
+        let _ = cx;
         gpui_platform_macos::is_window_in_front(window)
     }
-    #[cfg(windows)]
+    #[cfg(all(not(test), windows))]
     {
+        let _ = cx;
         gpui_platform_windows::is_window_in_front(window)
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(all(not(test), not(any(target_os = "macos", windows))))]
     {
+        let _ = cx;
         window.is_window_active()
     }
 }
@@ -322,12 +427,16 @@ fn present_native_window(window: &mut Window, cx: &mut App) {
 }
 
 #[cfg(not(test))]
-fn check_fallback(handle: AnyWindowHandle, generation: u64, cx: &mut App) {
+fn check_fallback(handle: AnyWindowHandle, reason: Reason, generation: u64, cx: &mut App) {
     if !cx.has_global::<Owner>() {
         return;
     }
     let window_id = handle.window_id();
-    let Some(pending) = cx.global_mut::<Owner>().windows.get_mut(&window_id) else {
+    let Some(pending) = cx
+        .global_mut::<Owner>()
+        .entries
+        .get_mut(&(window_id, reason))
+    else {
         return;
     };
     if pending.generation != generation {
@@ -336,36 +445,51 @@ fn check_fallback(handle: AnyWindowHandle, generation: u64, cx: &mut App) {
     pending._fallback = None;
     let still_inactive = handle
         .update(cx, |_, window, cx| {
-            if is_front_window(window) {
+            if is_front_window(window, cx) {
                 false
             } else {
-                request_attention_for_window(window, generation, cx);
+                request_attention_for_window(window, reason, generation, cx);
                 true
             }
         })
         .unwrap_or(false);
     if !still_inactive {
-        window_activated(window_id, cx);
+        let _ = clear_window(window_id, cx);
     }
 }
 
-fn request_attention_for_window(window: &Window, generation: u64, cx: &mut App) {
+fn request_attention_for_window(window: &Window, reason: Reason, generation: u64, cx: &mut App) {
     let window_id = window.window_handle().window_id();
-    let owner = ensure(cx);
-    let Some(pending) = owner.windows.get_mut(&window_id) else {
-        return;
+    #[cfg(all(not(test), target_os = "linux"))]
+    let target = {
+        let owner = ensure(cx);
+        let Some(pending) = owner.entries.get_mut(&(window_id, reason)) else {
+            return;
+        };
+        if pending.generation != generation {
+            return;
+        }
+        pending.requested = true;
+        pending.target
     };
-    if pending.generation != generation {
-        return;
-    }
-    pending.requested = true;
-    #[cfg(test)]
+    #[cfg(not(all(not(test), target_os = "linux")))]
     {
-        pending.fallback_pending = false;
-        if let Some(recorder) = &mut owner.recorder {
-            recorder
-                .events
-                .push(Event::RequestAttention(Some(window_id)));
+        let owner = ensure(cx);
+        let Some(pending) = owner.entries.get_mut(&(window_id, reason)) else {
+            return;
+        };
+        if pending.generation != generation {
+            return;
+        }
+        pending.requested = true;
+        #[cfg(test)]
+        {
+            pending.fallback_pending = false;
+            if let Some(recorder) = &mut owner.recorder {
+                recorder
+                    .events
+                    .push(Event::RequestAttention(Some(window_id)));
+            }
         }
     }
     #[cfg(all(not(test), target_os = "macos"))]
@@ -373,7 +497,15 @@ fn request_attention_for_window(window: &Window, generation: u64, cx: &mut App) 
         let _ = window;
         gpui_platform_macos::request_critical_attention();
     }
-    #[cfg(all(not(test), not(target_os = "macos")))]
+    #[cfg(all(not(test), target_os = "linux"))]
+    if let Some(target) = target {
+        gpui_platform_linux::with_attention_generation(target, generation, || {
+            window.request_attention();
+        });
+    } else {
+        window.request_attention();
+    }
+    #[cfg(all(not(test), not(any(target_os = "macos", target_os = "linux"))))]
     {
         window.request_attention();
     }
@@ -393,6 +525,7 @@ pub(crate) enum Event {
 struct TestRecorder {
     refuses_front: bool,
     defer_fallback: bool,
+    not_foreground: HashSet<WindowId>,
     events: Vec<Event>,
     cancelled_windows: Vec<WindowId>,
 }
@@ -415,6 +548,18 @@ pub(crate) mod testing {
         recorder.refuses_front = refuse;
     }
 
+    /// Simulates Windows local activation (`window.is_window_active() == true`)
+    /// without true system foreground (`GetForegroundWindow() != hwnd`).
+    pub(crate) fn set_not_foreground(window_id: WindowId, not_foreground: bool, cx: &mut App) {
+        let owner = ensure(cx);
+        let recorder = owner.recorder.get_or_insert_with(TestRecorder::default);
+        if not_foreground {
+            recorder.not_foreground.insert(window_id);
+        } else {
+            recorder.not_foreground.remove(&window_id);
+        }
+    }
+
     /// Holds attention fallback requests pending instead of firing immediately
     /// inside `present`, simulating the 250ms timer window deterministically.
     pub(crate) fn set_defer_fallback(defer: bool, cx: &mut App) {
@@ -425,33 +570,42 @@ pub(crate) mod testing {
 
     /// Returns the currently armed generation for `window_id`, if any.
     pub(crate) fn generation_for(window_id: WindowId, cx: &App) -> Option<u64> {
-        cx.try_global::<Owner>()
-            .and_then(|owner| owner.windows.get(&window_id))
-            .map(|pending| pending.generation)
+        cx.try_global::<Owner>().and_then(|owner| {
+            owner
+                .entries
+                .iter()
+                .find(|((id, _), _)| *id == window_id)
+                .map(|(_, pending)| pending.generation)
+        })
     }
 
     /// Whether `window_id` still has an unfired fallback waiting.
     pub(crate) fn has_pending_fallback(window_id: WindowId, cx: &App) -> bool {
-        cx.try_global::<Owner>()
-            .and_then(|owner| owner.windows.get(&window_id))
-            .is_some_and(|pending| pending.fallback_pending)
+        cx.try_global::<Owner>().is_some_and(|owner| {
+            owner
+                .entries
+                .iter()
+                .any(|(&(id, _), pending)| id == window_id && pending.fallback_pending)
+        })
     }
 
     /// Fires a deferred fallback for `window` if `generation` is still live.
     pub(crate) fn fire_fallback(window: &Window, generation: u64, cx: &mut App) {
         let window_id = window.window_handle().window_id();
-        let live = cx
-            .try_global::<Owner>()
-            .and_then(|owner| owner.windows.get(&window_id))
-            .is_some_and(|pending| pending.generation == generation && pending.fallback_pending);
-        if !live {
+        let reason = cx.try_global::<Owner>().and_then(|owner| {
+            owner.entries.iter().find_map(|(&(id, reason), pending)| {
+                (id == window_id && pending.generation == generation && pending.fallback_pending)
+                    .then_some(reason)
+            })
+        });
+        let Some(reason) = reason else {
+            return;
+        };
+        if is_front_window(window, cx) {
+            let _ = clear_window(window_id, cx);
             return;
         }
-        if window.is_window_active() {
-            window_activated(window_id, cx);
-            return;
-        }
-        request_attention_for_window(window, generation, cx);
+        request_attention_for_window(window, reason, generation, cx);
     }
 
     pub(crate) fn events(cx: &App) -> Vec<Event> {
@@ -489,65 +643,79 @@ pub(crate) mod testing {
     }
 
     pub(crate) fn attention_active_for(window_id: WindowId, cx: &App) -> bool {
-        cx.try_global::<Owner>()
-            .and_then(|owner| owner.windows.get(&window_id))
-            .is_some_and(|pending| pending.requested)
+        cx.try_global::<Owner>().is_some_and(|owner| {
+            owner
+                .entries
+                .iter()
+                .any(|(&(id, _), pending)| id == window_id && pending.requested)
+        })
     }
 }
 
 #[cfg(all(test, target_os = "linux"))]
 mod wayland_token_tests {
     use gpui_platform_linux::{
-        AttentionTarget, accepts_wayland_token, arm_attention, armed_wayland_generation,
-        cancel_attention, cancel_attention_for,
+        AttentionTarget, accepts_wayland_token, arm_attention, cancel_attention,
+        cancel_attention_for, cancel_attention_generation, wayland_token_generation,
+        with_attention_generation,
     };
 
     #[test]
-    fn late_wayland_activation_token_is_dropped_for_initial_presentation_and_fallback() {
+    fn late_wayland_activation_token_is_dropped_while_ordinary_activation_outlives_cancel() {
         let surface_a = AttentionTarget::Wayland(0x1001);
         let surface_b = AttentionTarget::Wayland(0x2002);
         cancel_attention();
 
-        // Non-attention activation carries no generation and stays accepted.
-        assert_eq!(armed_wayland_generation(surface_a), None);
-        assert!(accepts_wayland_token(surface_a, None));
-
-        // Both initial presentation (`activate`) and 250ms fallback
-        // (`request_attention`) capture the armed generation for that window.
+        // Arm questions on A and B.
         arm_attention(surface_a, 11);
         arm_attention(surface_b, 12);
-        let initial_a = armed_wayland_generation(surface_a);
-        let fallback_a = armed_wayland_generation(surface_a);
-        let initial_b = armed_wayland_generation(surface_b);
+
+        // Attention-scoped initial presentation (`activate`) and 250ms fallback
+        // (`request_attention`) capture that question's generation.
+        let initial_a =
+            with_attention_generation(surface_a, 11, || wayland_token_generation(surface_a));
+        let fallback_a =
+            with_attention_generation(surface_a, 11, || wayland_token_generation(surface_a));
+        let initial_b =
+            with_attention_generation(surface_b, 12, || wayland_token_generation(surface_b));
         assert_eq!(initial_a, Some(11));
         assert_eq!(fallback_a, Some(11));
         assert_eq!(initial_b, Some(12));
-        assert!(accepts_wayland_token(surface_a, initial_a));
-        assert!(accepts_wayland_token(surface_b, initial_b));
 
-        // Answering or activating B drops B's late token while leaving A live.
+        // Ordinary activation (opening a file into window A while a close
+        // question is armed) stays untagged (`None`).
+        let ordinary_a = wayland_token_generation(surface_a);
+        assert_eq!(ordinary_a, None);
+        assert!(accepts_wayland_token(surface_a, initial_a));
+        assert!(accepts_wayland_token(surface_a, ordinary_a));
+
+        // Cancelling B drops B's late token while leaving A live.
         cancel_attention_for(surface_b);
         assert!(!accepts_wayland_token(surface_b, initial_b));
         assert!(accepts_wayland_token(surface_a, initial_a));
         assert!(accepts_wayland_token(surface_a, fallback_a));
 
-        // Re-presenting A supersedes generation 11 with generation 13.
-        arm_attention(surface_a, 13);
-        let newer_a = armed_wayland_generation(surface_a);
-        assert_eq!(newer_a, Some(13));
+        // Cancelling A's question drops A's late attention tokens, while the
+        // ordinary activation token still activates when `Done` arrives later.
+        cancel_attention_generation(surface_a, 11);
         assert!(!accepts_wayland_token(surface_a, initial_a));
         assert!(!accepts_wayland_token(surface_a, fallback_a));
-        assert!(accepts_wayland_token(surface_a, newer_a));
+        assert!(accepts_wayland_token(surface_a, ordinary_a));
 
-        // Answering A drops generation 13's late token as well.
-        cancel_attention_for(surface_a);
-        assert!(!accepts_wayland_token(surface_a, newer_a));
-
-        // Global cancel clears all armed surfaces.
+        // Re-presenting A supersedes generation 13 with generation 14.
+        arm_attention(surface_a, 13);
+        let gen13 =
+            with_attention_generation(surface_a, 13, || wayland_token_generation(surface_a));
+        cancel_attention_generation(surface_a, 13);
         arm_attention(surface_a, 14);
-        arm_attention(surface_b, 15);
+        let gen14 =
+            with_attention_generation(surface_a, 14, || wayland_token_generation(surface_a));
+        assert!(!accepts_wayland_token(surface_a, gen13));
+        assert!(accepts_wayland_token(surface_a, gen14));
+
+        // Global cancel clears armed generations without affecting ordinary tokens.
         cancel_attention();
-        assert!(!accepts_wayland_token(surface_a, Some(14)));
-        assert!(!accepts_wayland_token(surface_b, Some(15)));
+        assert!(!accepts_wayland_token(surface_a, gen14));
+        assert!(accepts_wayland_token(surface_a, ordinary_a));
     }
 }

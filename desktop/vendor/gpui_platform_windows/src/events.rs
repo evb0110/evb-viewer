@@ -1180,7 +1180,7 @@ impl WindowsWindowInner {
         // (especially the Alt key) because Windows doesn't always send key-up events to
         // windows that have lost focus.
         if activated {
-            this.untrack_attention(false);
+            this.on_window_activated();
             this.state.last_reported_modifiers.set(None);
             this.state.last_reported_capslock.set(None);
 
