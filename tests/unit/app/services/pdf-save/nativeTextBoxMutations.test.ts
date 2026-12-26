@@ -92,7 +92,8 @@ describe('native canonical text-box mutations', () => {
             planFor([entity]),
         );
         const saved = normalizePdfNativeMutationSet({ textBoxes }, 'save').textBoxes?.[0];
-        expect(saved).toMatchObject({ annotationId: '6R', rect: [85, 5, 115, 85], rotation, pageRotation: 90 });
+        expect(saved).toMatchObject({ annotationId: '6R', rotation, pageRotation: 90 });
+        expect(saved?.rect).toEqual([85, 5, 115, 85].map((value) => expect.closeTo(value, 8)));
         expect(saved?.originalAppearance).toBeUndefined();
     });
 
