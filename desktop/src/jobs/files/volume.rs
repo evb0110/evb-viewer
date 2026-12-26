@@ -6,7 +6,7 @@ use std::{
 };
 
 /// Whether `path` is known to be on a local disk. Not for a network drive, a cloud folder or anything unknown.
-pub(super) fn is_local(path: &Path) -> bool {
+pub(crate) fn is_local(path: &Path) -> bool {
     let volumes = Volumes::read();
     leads_to_local(path, &|there| volumes.has_local(there))
 }

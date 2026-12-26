@@ -2695,6 +2695,8 @@ export default {
                 'Dieses PDF ist schreibgeschützt oder gesperrt, daher konnte EVB Viewer es nicht speichern. Heben Sie den Schreibschutz oder die Sperre der Datei auf und speichern Sie erneut, oder wählen Sie „Speichern unter“, um Ihre Änderungen als neue Datei zu speichern.',
             takesLong:
                 'Das Speichern von {fileName} dauert lange. Das Laufwerk antwortet vielleicht nicht. Bis dahin kann dieser Tab nicht speichern, auch nicht unter einem anderen Namen. Beenden Sie die App und starten Sie sie neu, um weiterzuarbeiten: Ihre Änderungen sind auf diesem Computer gesichert und kommen zurück.',
+            takesLongAndHoldsApp:
+                'Das Speichern von {fileName} dauert lange. Das Laufwerk antwortet vielleicht nicht. Bis dahin kann dieser Tab nicht speichern, auch nicht unter einem anderen Namen, und nach dem Beenden kann die App nicht wieder starten. Speichern Sie zuerst Ihre anderen Dokumente. Wenn das Laufwerk nicht zurückkommt, starten Sie den Computer neu: Ihre Änderungen sind dort gesichert und kommen zurück.',
             driveSilent:
                 'Das Laufwerk dieser Datei antwortet nicht, daher wurde nichts geschrieben. Ihre Änderungen sind noch geöffnet. Versuchen Sie es erneut, wenn es antwortet, oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
             fileBusy:
@@ -2973,7 +2975,7 @@ export default {
             startupFailed:
                 'Die App konnte nicht gestartet werden. Starten Sie sie erneut. Wenn das nicht hilft, starten Sie den Computer neu. Ihre Dokumente und Ihre nicht gespeicherte Arbeit bleiben auf diesem Computer.',
             startupInUse:
-                'Die App ist bereits geöffnet, antwortet aber nicht. Schließen Sie sie und starten Sie sie erneut. Wenn sie nicht zu sehen ist, starten Sie den Computer neu.',
+                'Die App ist bereits geöffnet, antwortet aber nicht. Schließen Sie sie und starten Sie sie erneut. Wenn sie nicht zu sehen ist, wartet sie vielleicht noch auf das Laufwerk einer Datei, die sie gespeichert hat. Verbinden Sie dieses Laufwerk wieder oder starten Sie den Computer neu.',
             startupDiskFull:
                 'Auf dem Datenträger ist nicht genug Speicherplatz frei, um die App zu starten. Geben Sie Speicherplatz frei und starten Sie die App erneut. Ihre nicht gespeicherte Arbeit bleibt erhalten.',
             startupNoAccess:

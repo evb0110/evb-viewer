@@ -31,6 +31,7 @@ pub mod kept_notices;
 pub mod lease;
 pub mod manifest;
 pub mod meanwhile;
+mod place;
 pub mod publication;
 pub(crate) mod reach;
 pub mod replace;
@@ -162,7 +163,8 @@ static OWNED: Mutex<Weak<Ownership>> = Mutex::new(Weak::new());
 /// Gives the store and the profile back as the last step of every exit. Work that hangs in a dead drive
 /// keeps its share of the ownership, and on Unix the process with all its files, until the drive answers;
 /// the next start must not wait for that. No thread writes into the store any more by then (`gate`). A write
-/// that does not end in time keeps everything: the system gives it back when the process is gone.
+/// that does not end in time keeps everything: the system gives it back when the process is gone. So does a
+/// Save that no next start would know of (`claims`).
 /// Waits at most two seconds for this computer's own disk.
 pub(crate) fn release_owned() {
     let owned = OWNED.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -171,6 +173,12 @@ pub(crate) fn release_owned() {
     };
     gate::close();
     if !gate::has_drained(std::time::Duration::from_secs(1)) {
+        return;
+    }
+    if claims::has_unprotected() {
+        stderr_line!(
+            "evb-viewer-next: a Save without a claim still waits for its drive, so the store stays taken"
+        );
         return;
     }
     let (done, released) = std::sync::mpsc::channel();
@@ -251,7 +259,6 @@ impl Store {
         };
         let (mut store, activation, lock, unrecorded) =
             if let Some((profile, chosen)) = owner.installed_profile().zip(chosen) {
-                claims::begin(chosen.namespace());
                 let prepared = installed::prepare(profile, chosen)?;
                 let store = Self {
                     root: prepared.root,

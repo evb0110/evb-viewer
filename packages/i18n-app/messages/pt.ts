@@ -2675,6 +2675,8 @@ export default {
                 'Este PDF é só de leitura ou está bloqueado, por isso o EVB Viewer não o conseguiu guardar. Desative a opção só de leitura ou o bloqueio do ficheiro e guarde novamente, ou escolha «Guardar como» para guardar as alterações num novo ficheiro.',
             takesLong:
                 'Guardar {fileName} está a demorar. A unidade pode não estar a responder. Até lá, este separador não pode guardar, nem com outro nome. Para continuar, saia da aplicação e inicie-a de novo: as suas alterações estão guardadas neste computador e voltam a aparecer.',
+            takesLongAndHoldsApp:
+                'Guardar {fileName} está a demorar. A unidade pode não estar a responder. Até lá, este separador não pode guardar, nem com outro nome, e se sair da aplicação, ela não poderá voltar a iniciar. Guarde primeiro os seus outros documentos. Se a unidade não voltar, reinicie o computador: as suas alterações estão guardadas nele e voltam a aparecer.',
             driveSilent:
                 'A unidade deste ficheiro não responde, por isso nada foi escrito. As suas alterações continuam abertas. Tente novamente quando ela responder ou use «Guardar como» noutro disco.',
             fileBusy:
@@ -2932,7 +2934,8 @@ export default {
             startupDescription: 'A aplicação não conseguiu concluir a inicialização. Recarregue-a e tente novamente.',
             startupFailed:
                 'Não foi possível iniciar a aplicação. Abra-a novamente. Se não resultar, reinicie o computador. Os seus documentos e o trabalho não guardado continuam neste computador.',
-            startupInUse: 'A aplicação já está aberta, mas não responde. Feche-a e abra-a novamente. Se não a vir, reinicie o computador.',
+            startupInUse:
+                'A aplicação já está aberta, mas não responde. Feche-a e abra-a novamente. Se não a vir, pode ainda estar à espera da unidade de um ficheiro que estava a guardar. Volte a ligar essa unidade ou reinicie o computador.',
             startupDiskFull:
                 'Não há espaço livre suficiente no disco para iniciar a aplicação. Liberte espaço e abra-a novamente. O trabalho não guardado é mantido.',
             startupNoAccess:

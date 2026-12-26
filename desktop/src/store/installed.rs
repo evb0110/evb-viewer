@@ -252,7 +252,7 @@ impl Chosen {
         Ok(Self { root, aside, lock })
     }
 
-    pub(super) fn namespace(&self) -> &Path {
+    pub(crate) fn namespace(&self) -> &Path {
         self.root
             .parent()
             .expect("namespace contains document-store")

@@ -1203,6 +1203,28 @@ fn a_cut_export_of_next_waits_for_its_drive_in_the_folder_that_is_set_aside() {
     }
 }
 
+/// Next has ended for its user, and a Save of it still waits in its drive.
+#[cfg(unix)]
+#[test]
+fn a_file_that_next_can_still_change_stays_claimed_after_its_work_moved() {
+    use crate::store::{claims, lease};
+    let pair = Pair::filled();
+    let file = pair.base.join("own.pdf");
+    let left = claims::testing::left(&pair.next, &file);
+    for _ in 0..2 {
+        // Each time as another start.
+        claims::begin(&pair.root);
+        let _ = pair.run().unwrap();
+        assert!(!pair.next.exists());
+        assert!(lease::is_left_locked(&file));
+        assert!(lease::lock_destination(&file).is_err());
+        lease::lock_destination(&pair.base.join("else.pdf")).unwrap();
+    }
+    drop(left);
+    // The folder has another name by now, so its owner did not find the files, but nobody holds the lock.
+    lease::lock_destination(&file).unwrap();
+}
+
 /// As a file that another program holds open does.
 #[test]
 fn an_export_that_fails_to_settle_does_not_hold_the_work_back() {
