@@ -845,6 +845,45 @@ fn nothing_new_goes_where_a_record_still_has_to_put_a_file_back() {
     assert_eq!(fs::read(&files[0].target).unwrap(), b"firstsecond");
 }
 
+#[test]
+fn a_busy_owner_or_failed_restore_reserves_the_name_until_recovery_succeeds() {
+    let (batch, files, record) = abandoned();
+    let target = &files[0].target;
+    fs::remove_file(target).unwrap();
+    let chosen = batch.select("one.png");
+    let owner = scratch::lock_owner(&record).unwrap().unwrap();
+    recover([batch.store.as_path()]);
+    scratch::release(owner);
+    assert!(refusal(&batch, target).is_some());
+    testing::on("export-restore", || Err(io::ErrorKind::StorageFull.into()));
+    let failed = recover([batch.store.as_path()]);
+    testing::clear();
+    assert_eq!(failed.problems.len(), 1);
+    let strings = crate::shell::catalog::Strings::default();
+    assert_eq!(
+        refusal(&batch, target).as_deref(),
+        Some(strings.text("errors.export.unsettled"))
+    );
+    assert!(refusal(&batch, &batch.path("ONE.png")).is_some());
+    assert!(refusal(&batch, &batch.path("other.png")).is_none());
+    let attempt = chosen.write(&batch.store, &|| Ok(()), |out| out.write_all(b"later"));
+    assert!(matches!(attempt, Err(Failure::Failed(error)) if is_unsettled(&error)));
+    assert!(!target.exists() && files[0].backup.exists());
+    settled(&batch.store);
+    assert_eq!(fs::read(target).unwrap(), b"old one.png");
+    assert!(refusal(&batch, target).is_none());
+}
+
+#[test]
+fn cleanup_leaves_foreign_files_in_a_record_without_a_plan() {
+    let (batch, _, folder) = abandoned();
+    fs::remove_file(folder.join(PLAN)).unwrap();
+    let other = folder.join("other");
+    fs::write(&other, b"reader").unwrap();
+    settled(&batch.store);
+    assert_eq!(fs::read(other).unwrap(), b"reader");
+}
+
 /// A child that another thread forks shares the open files until its exec, and with them the lock.
 #[cfg(target_os = "linux")]
 #[test]

@@ -125,7 +125,7 @@ fn long_name(_: &Path) -> Option<String> {
 }
 
 /// NTFS, APFS and exFAT each fold names in their own way. Whatever one of them takes for equal is equal here.
-fn any_case(name: &str) -> String {
+pub(crate) fn any_case(name: &str) -> String {
     let normal = DecomposingNormalizerBorrowed::new_nfd();
     let folded = normal.normalize(name).to_uppercase().to_lowercase();
     normal.normalize(&folded).into_owned()

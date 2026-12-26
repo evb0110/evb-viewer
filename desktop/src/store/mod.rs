@@ -32,6 +32,7 @@ pub mod lease;
 pub mod manifest;
 pub mod meanwhile;
 mod place;
+pub(crate) use place::any_case;
 pub mod publication;
 pub(crate) mod reach;
 pub mod replace;

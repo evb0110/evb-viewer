@@ -116,12 +116,8 @@ fn unsettled() -> MutexGuard<'static, BTreeMap<PathBuf, BTreeSet<String>>> {
 
 /// A name to compare without asking the drive, unlike `lease::lookup_key`.
 fn spelling(path: &Path) -> String {
-    let text = path.to_string_lossy();
-    if cfg!(any(windows, target_vendor = "apple")) {
-        text.to_lowercase()
-    } else {
-        text.into_owned()
-    }
+    // The volume may fold case and accents even on Linux. This comparison never asks it.
+    crate::store::any_case(&path.to_string_lossy())
 }
 
 #[derive(Debug)]
@@ -298,6 +294,10 @@ impl Destination {
             assert_settled(&target.path)?;
         }
         let _locks = lock_in_order(targets.iter().map(|target| target.path.as_path()))?;
+        // A failed export can have registered a plan while we were waiting for its locks.
+        for target in &targets {
+            assert_settled(&target.path)?;
+        }
         let journal = OwnedScratch::create(&store.join("export-recovery"))?;
         let mut files = Vec::with_capacity(targets.len());
         let result = (|| -> io::Result<()> {
@@ -315,6 +315,7 @@ impl Destination {
         })();
         let result = finish(&files, journal.path(), result);
         if matches!(result, Err(Failure::Recovery(..))) {
+            reserve_targets(journal.path(), &files);
             journal.retain();
         } else {
             close(journal);
@@ -1049,6 +1050,18 @@ impl Recovered {
 
     /// The folder that holds these records has another name now.
     pub fn follow(&mut self, from: &Path, to: &Path) {
+        let mut pending = unsettled();
+        let moved: Vec<_> = pending
+            .keys()
+            .filter(|folder| folder.starts_with(from))
+            .cloned()
+            .collect();
+        for old in moved {
+            let new = to.join(old.strip_prefix(from).unwrap());
+            if let Some(targets) = pending.remove(&old) {
+                pending.insert(new, targets);
+            }
+        }
         for record in self.problems.iter_mut().filter_map(|p| p.record.as_mut()) {
             if let Ok(inner) = record.strip_prefix(from) {
                 *record = to.join(inner);
@@ -1085,6 +1098,11 @@ pub(crate) fn recover<'a>(roots: impl IntoIterator<Item = &'a Path>) -> Recovere
     all
 }
 
+fn reserve_targets(folder: &Path, files: &[Entry]) {
+    let targets = files.iter().map(|file| spelling(&file.target)).collect();
+    unsettled().insert(folder.to_owned(), targets);
+}
+
 impl Left {
     fn find(&mut self, store: &Path) -> io::Result<()> {
         let root = store.join("export-recovery");
@@ -1106,8 +1124,7 @@ impl Left {
             let folder = entry.path();
             // One that cannot be read has no target to keep free. Settling it says why.
             if let Ok(files) = plan(&folder) {
-                let targets = files.iter().map(|file| spelling(&file.target)).collect();
-                unsettled().insert(folder.clone(), targets);
+                reserve_targets(&folder, &files);
             }
             self.records.push((store.to_owned(), folder));
         }
@@ -1133,13 +1150,6 @@ impl Left {
         reach::silent(firsts);
         for (store, folder) in self.records {
             let recovered = recover_in_time(store, &folder);
-            if !recovered
-                .problems
-                .iter()
-                .any(|problem| problem.error.kind() == io::ErrorKind::TimedOut)
-            {
-                unsettled().remove(&folder);
-            }
             each(recovered);
         }
     }
@@ -1187,12 +1197,12 @@ fn recover_record(store: &Path, folder: &Path, asked: Option<&Path>) -> Recovere
     let was_told = folder.join(TOLD).is_file();
     match recover_one(store, folder, asked, &mut recovered) {
         // A kept original and an export that stopped have notices of their own.
-        Ok(()) => {
-            recovered.is_wait_over = was_told
-                && matches!(folder.join(PLAN).try_exists(), Ok(false))
-                && recovered.kept.is_empty()
-                && recovered.stopped.is_empty();
+        Ok(true) => {
+            unsettled().remove(folder);
+            recovered.is_wait_over =
+                was_told && recovered.kept.is_empty() && recovered.stopped.is_empty();
         }
+        Ok(false) => {} // A live or unknown owner still has the plan.
         Err(problem) => recovered.problems.push(problem.of(folder)),
     }
     recovered
@@ -1215,7 +1225,7 @@ fn recover_one(
     folder: &Path,
     asked: Option<&Path>,
     recovered: &mut Recovered,
-) -> Result<(), Problem> {
+) -> Result<bool, Problem> {
     let owner = folder.join(scratch::OWNER_FILE);
     let plan = folder.join(PLAN);
     for path in [&owner, &plan, &folder.join(COMMIT)] {
@@ -1227,10 +1237,10 @@ fn recover_one(
         meta => meta.map(|_| true),
     };
     if !is_there(&owner)? {
-        return Ok(());
+        return Ok(false);
     }
     let Some(lock) = scratch::lock_owner(folder)? else {
-        return Ok(());
+        return Ok(false);
     };
     // Without a plan it was cut before anything was exported, or after all of it was settled.
     let settled = match drill::point("export-plan").and_then(|()| is_there(&plan)) {
@@ -1238,23 +1248,22 @@ fn recover_one(
         Ok(false) => Ok(()),
         Err(error) => Err(error.into()),
     };
-    if settled.is_err() {
+    if let Err(problem) = settled {
         // A record that waits has no owner either.
         scratch::release(lock);
-        return settled;
+        return Err(problem);
     }
-    let removed = match remove_plan(folder) {
-        Ok(()) => scratch::remove(folder, lock),
-        Err(error) => {
-            scratch::release(lock);
-            Err(error)
-        }
-    };
-    if let Err(error) = removed {
-        // The files are settled, so there is nothing to tell the reader. The next start tries again.
+    if let Err(error) = remove_plan(folder) {
+        scratch::release(lock);
         log::warn!("the record of a settled export stays: {error}");
+        return Ok(false);
     }
-    Ok(())
+    // Only the export's own files belong to us. A stranger in the folder stays.
+    let _ = fs::remove_file(folder.join(COMMIT));
+    scratch::release(lock);
+    let _ = fs::remove_file(owner);
+    let _ = fs::remove_dir(folder);
+    Ok(true)
 }
 
 /// Settles the files of a record that this process has locked. `asked` is the first file of the plan whose
