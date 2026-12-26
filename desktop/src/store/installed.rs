@@ -384,9 +384,9 @@ fn prepare_store(
             (receipt, unusable)
         }
     };
-    let (returned, unmarked) = left_out::take_back(&root);
+    let (returned, still_aside) = left_out::take_back(&root);
     let mut checked = inspection::inspect(&root);
-    checked.unmarked = unmarked;
+    checked.still_aside = still_aside;
     if returned {
         checked.settle_unclaimed();
     }
