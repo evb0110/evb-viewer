@@ -355,6 +355,9 @@ pub struct AnnotationStore {
     retained: HashMap<String, u32>,
     read_whole_document: bool,
     read_revision: Option<String>,
+    /// Normalized `N G R` references of parent annotations whose reply thread
+    /// contains a locked reply or unreadable reply `/F` flags in the PDF.
+    locked_reply_refs: Arc<BTreeSet<String>>,
     /// Semantic field names a crash-recovery envelope marked changed per entity id;
     /// preserved against file-rounding adoption on the first import, then cleared.
     recovered_changes: HashMap<String, BTreeSet<String>>,
@@ -370,6 +373,7 @@ pub struct PageState {
     working: Arc<HashMap<String, SavedEntry>>,
     removed: HashMap<String, PersistenceIdentity>,
     read_revision: Option<String>,
+    locked_reply_refs: Arc<BTreeSet<String>>,
 }
 
 impl PageState {
@@ -590,6 +594,19 @@ impl AnnotationStore {
     /// Every live picture, in store order.
     pub fn pictures(&self) -> impl Iterator<Item = &Entity> {
         self.index().pictures.iter().map(Arc::as_ref)
+    }
+
+    pub fn set_locked_reply_refs(&mut self, refs: BTreeSet<String>) {
+        self.locked_reply_refs = Arc::new(
+            refs.into_iter()
+                .filter_map(|pdf_ref| super::plan::normalize_object_ref(Some(pdf_ref.as_str())))
+                .collect(),
+        );
+    }
+
+    pub fn has_locked_reply(&self, entity: &Entity) -> bool {
+        super::plan::normalize_object_ref(entity.identity.pdf_ref.as_deref())
+            .is_some_and(|pdf_ref| self.locked_reply_refs.contains(&pdf_ref))
     }
 
     /// The entities whose revision the working bytes do not hold.
@@ -1163,7 +1180,7 @@ impl AnnotationStore {
         let saved = self.frontiers.remove(&frontier.key).unwrap();
         let mut updates = Vec::new();
         for (id, revision) in &frontier.revisions {
-            let Some(entity) = self.get(id) else {
+            let Some(entity) = self.entities.get(id).map(Arc::as_ref) else {
                 continue;
             };
             let pdf_ref = if saved.get(id).is_some_and(SavedEntry::deleted) {
@@ -1176,6 +1193,17 @@ impl AnnotationStore {
             };
             if entity.persisted_revision == *revision && entity.identity.pdf_ref == pdf_ref {
                 continue;
+            }
+            if let Some(new_ref) = bound.get(id)
+                && let Some(old_ref) =
+                    super::plan::normalize_object_ref(entity.identity.pdf_ref.as_deref())
+                && let Some(normalized_new) = super::plan::normalize_object_ref(Some(new_ref))
+                && old_ref != normalized_new
+                && self.locked_reply_refs.contains(&old_ref)
+            {
+                let refs = Arc::make_mut(&mut self.locked_reply_refs);
+                refs.remove(&old_ref);
+                refs.insert(normalized_new);
             }
             updates.push(Entity {
                 persisted_revision: *revision,
@@ -1255,6 +1283,7 @@ impl AnnotationStore {
             working: self.working.clone(),
             removed: self.removed.clone(),
             read_revision: self.read_revision.clone(),
+            locked_reply_refs: self.locked_reply_refs.clone(),
         }
     }
 
@@ -1267,6 +1296,7 @@ impl AnnotationStore {
         std::mem::swap(&mut self.working, &mut other.working);
         std::mem::swap(&mut self.removed, &mut other.removed);
         std::mem::swap(&mut self.read_revision, &mut other.read_revision);
+        std::mem::swap(&mut self.locked_reply_refs, &mut other.locked_reply_refs);
     }
 
     /// Records which semantic fields a crash-recovery envelope named as changed per entity id.

@@ -1390,7 +1390,7 @@ pub(crate) fn save_log_for_period(
     });
 }
 
-pub(super) fn activate_if_inactive(window: &gpui::Window) {
+pub(crate) fn activate_if_inactive(window: &gpui::Window) {
     if !window.is_window_active() {
         window.activate_window();
     }
@@ -1821,16 +1821,17 @@ pub(crate) fn open_prepared_in(
 /// An image opened as a document (M18): the engine makes a PDF of it, which opens as a new unsaved
 /// document that Save offers to write as `<stem>.pdf` beside the image, as BASE opens one.
 pub fn open_image(path: PathBuf, cx: &mut App) {
-    open_image_in(path, None, cx);
+    open_image_in(path, None, false, cx);
 }
 
 pub(crate) fn open_image_in(
     path: PathBuf,
     target: Option<crate::application::OpenTarget>,
+    external: bool,
     cx: &mut App,
 ) {
     let Some(store) = cx.global::<Session>().store.clone() else {
-        show_error_in("errors.file.open", Some(path), target, cx);
+        show_error_with_reason("errors.file.open", Some(path), None, target, external, cx);
         return;
     };
     let (reporter, events) = combine_progress::reports(cx.background_executor().clone());
@@ -1852,7 +1853,7 @@ pub(crate) fn open_image_in(
             reporter.done(made);
         })
         .detach();
-    follow_image(path, target, stop, events, cx);
+    follow_image(path, target, external, stop, events, cx);
 }
 
 /// An image that is still being read after this long says so.
@@ -1864,6 +1865,7 @@ type ImageRan = Ran<Result<(PilotEdit, PathBuf), Option<Error>>>;
 fn follow_image(
     path: PathBuf,
     mut target: Option<crate::application::OpenTarget>,
+    external: bool,
     stop: Stop,
     events: impl Stream<Item = ImageRan> + Unpin + 'static,
     cx: &mut App,
@@ -1960,7 +1962,7 @@ fn follow_image(
                     let key = crate::application::open_error_key(&error.code, Some(&path));
                     let reason = format!("[{}] {}", error.code, error.message);
                     with_front_window(cx, move |cx| {
-                        show_error_with_reason(key, Some(path), Some(reason), target, cx)
+                        show_error_with_reason(key, Some(path), Some(reason), target, external, cx)
                     });
                 }
             }
@@ -2045,7 +2047,7 @@ pub(crate) fn show_error_in(
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
 ) {
-    show_error_with_reason(key, path, None, target, cx);
+    show_error_with_reason(key, path, None, target, false, cx);
 }
 
 pub(crate) fn show_error_with_reason(
@@ -2053,14 +2055,25 @@ pub(crate) fn show_error_with_reason(
     path: Option<PathBuf>,
     reason: Option<String>,
     target: Option<crate::application::OpenTarget>,
+    external: bool,
     cx: &mut App,
 ) {
     // macOS runs on without windows, and a file can fail to open then.
     with_front_window(cx, move |cx| {
         let (handle, target_pane) = target_window(target.as_ref(), cx);
         if let Some(handle) = handle {
-            let _ = handle.update(cx, |workspace, _, cx| {
-                workspace.open_error_with_reason(key, path, reason, target_pane.as_deref(), cx)
+            let _ = handle.update(cx, |workspace, window, cx| {
+                if external {
+                    activate_if_inactive(window);
+                }
+                workspace.open_error_with_reason(
+                    key,
+                    path,
+                    reason,
+                    target_pane.as_deref(),
+                    external,
+                    cx,
+                )
             });
         }
     });
@@ -2086,6 +2099,20 @@ fn offer_recent_restore(can: bool, cx: &mut App) {
 /// Adds a user-visible notice to the front workspace window, if one is open.
 pub fn add_notice(notice: String, cx: &mut App) {
     add_error_notice(notice, None, cx);
+}
+
+/// Adds a user-visible notice for an external activation to the front workspace window,
+/// bringing it forward and pausing its countdown while the window remains inactive.
+pub(crate) fn add_external_notice(notice: String, cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    if let Some(handle) = front(cx) {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            activate_if_inactive(window);
+            workspace.add_external_notice(notice, cx);
+        });
+    }
 }
 
 /// Adds a notice that stays in the front workspace window until it is dismissed.
@@ -2148,7 +2175,11 @@ pub fn add_unsaved_copy_notices(copies: Vec<PathBuf>, cx: &mut App) {
     if let Some(handle) = front(cx) {
         let _ = handle.update(cx, |workspace, _, cx| {
             for copy in copies {
-                workspace.add_copy_notice("errors.save.savedWithoutLeftOut", copy, cx);
+                workspace.add_copy_notice(
+                    "errors.save.savedWithoutLeftOut",
+                    window::CopyNotice::Checked(copy),
+                    cx,
+                );
             }
         });
     }
@@ -3197,9 +3228,11 @@ pub async fn start(
         None => None,
     };
     let mut copies = Vec::new();
+    let mut unchecked_copies = Vec::new();
     let mut unproved = Vec::new();
     if let Some((root, untold)) = &mut untold {
         copies = untold.take_copies(root);
+        unchecked_copies = untold.take_unchecked_copies(root);
         unproved = untold.take_unproved(root);
         cx.update(|cx| {
             let strings = &cx
@@ -3261,6 +3294,7 @@ pub async fn start(
     if !startup_notices.is_empty()
         || !kept_originals.is_empty()
         || !copies.is_empty()
+        || !unchecked_copies.is_empty()
         || !unproved.is_empty()
     {
         let shown = cx.update(|cx| {
@@ -3285,7 +3319,18 @@ pub async fn start(
                             workspace.add_kept_notice(notice, cx);
                         }
                         for copy in copies {
-                            workspace.add_copy_notice("errors.workspace.changesLeftOut", copy, cx);
+                            workspace.add_copy_notice(
+                                "errors.workspace.changesLeftOut",
+                                window::CopyNotice::Checked(copy),
+                                cx,
+                            );
+                        }
+                        for copy in &unchecked_copies {
+                            workspace.add_copy_notice(
+                                "errors.workspace.changesLeftOutUnchecked",
+                                window::CopyNotice::Unchecked(copy.clone()),
+                                cx,
+                            );
                         }
                         for folder in unproved {
                             workspace.add_unproved_notice(folder, cx);
@@ -3314,9 +3359,66 @@ pub async fn start(
         }
     }
     protect_left_out(cx).detach();
+    if !unchecked_copies.is_empty() {
+        verify_left_out_copies(unchecked_copies, cx).detach();
+    }
     finish_stable_import(cx);
     cx.update(finish_next_import);
     empty_start
+}
+
+/// Recovery copies that existed at start but could not be checked yet are checked again
+/// while the session runs, because permissions or a full disk can clear in a minute.
+fn verify_left_out_copies(mut pending: Vec<PathBuf>, cx: &mut AsyncApp) -> gpui::Task<()> {
+    cx.spawn(async move |cx| {
+        let mut pause = Duration::from_secs(60);
+        while !pending.is_empty() {
+            cx.background_executor().timer(pause).await;
+            let Some(store) = cx.update(|cx| {
+                cx.try_global::<Session>()
+                    .and_then(|session| session.store.clone())
+            }) else {
+                return;
+            };
+            let to_check = std::mem::take(&mut pending);
+            let (checked, still_unchecked) = cx
+                .background_executor()
+                .spawn(async move { left_out::verify_copies(store.root(), &to_check) })
+                .await;
+            pending = still_unchecked;
+            if !checked.is_empty() {
+                let not_shown = cx.update(|cx| {
+                    let open = workspaces(cx);
+                    let active = front(cx);
+                    let mut retry = Vec::new();
+                    for copy in checked {
+                        let target = open
+                            .iter()
+                            .find(|handle| {
+                                handle
+                                    .read(cx)
+                                    .is_ok_and(|workspace| workspace.has_copy_notice(&copy))
+                            })
+                            .copied()
+                            .or(active);
+                        let shown = target.is_some_and(|handle| {
+                            handle
+                                .update(cx, |workspace, _, cx| {
+                                    workspace.promote_unchecked_copy_notice(copy.clone(), cx);
+                                })
+                                .is_ok()
+                        });
+                        if !shown {
+                            retry.push(copy);
+                        }
+                    }
+                    retry
+                });
+                pending.extend(not_shown);
+            }
+            pause = (pause * 2).min(Duration::from_secs(60 * 60));
+        }
+    })
 }
 
 /// Work without a manifest that the start could not keep from Electron is tried again while the session runs,

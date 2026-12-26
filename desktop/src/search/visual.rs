@@ -384,9 +384,11 @@ mod tests {
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| crate::engine::engine_path().unwrap());
         let scratch = Scratch::create().unwrap();
+        let path = scratch.path().join("unused.pdf");
+        std::fs::write(&path, b"").unwrap();
         let index = Index {
             source: Source::Pdf {
-                path: scratch.path().join("unused.pdf"),
+                grant: crate::application::grant::Grant::acquire(path).unwrap(),
                 pages: 1,
             },
             revision: "placed-test".into(),

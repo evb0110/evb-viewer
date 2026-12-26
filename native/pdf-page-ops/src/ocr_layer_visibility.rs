@@ -5,7 +5,8 @@
 
 use super::*;
 use crate::ocr_layer_contents::{
-    is_evb_ocr_layer_stream, read_content_stream, Clip, PageTextScan, MAX_OCR_CONTENT_STREAM_BYTES,
+    is_evb_ocr_layer_stream, read_content_stream, stream_content_operations, Clip, PageTextScan,
+    MAX_OCR_CONTENT_STREAM_BYTES,
 };
 use crate::split_pages::PdfMatrix;
 use base64::Engine as _;
@@ -671,12 +672,9 @@ fn prove_opaque_cover(
             if !budget.try_visit() {
                 return false;
             }
-            let FormStreamRead::Bytes(bytes) =
+            let FormStreamRead::Bytes(mut bytes) =
                 read_form_stream_with_budget(incremental, structural, object_id, stream, budget)
             else {
-                return false;
-            };
-            let Ok(Ok(content)) = parse_content(&bytes) else {
                 return false;
             };
             let mut cur_ctm = Some(form_ctm);
@@ -685,11 +683,13 @@ fn prove_opaque_cover(
             let mut marked_optional = Vec::new();
             let mut saw_do = false;
             let mut proved = false;
-            for operation in &content.operations {
+            let mut rejected = false;
+            let Ok(Some(_)) = stream_content_operations(&mut bytes, |operation| {
                 match operation.operator.as_str() {
                     "q" => saved.push((cur_ctm, plain)),
                     "Q" => {
                         let Some((saved_ctm, saved_plain)) = saved.pop() else {
+                            rejected = true;
                             return false;
                         };
                         cur_ctm = saved_ctm;
@@ -710,21 +710,26 @@ fn prove_opaque_cover(
                     ),
                     "EMC" => {
                         if marked_optional.pop().is_none() {
+                            rejected = true;
                             return false;
                         }
                     }
                     "Do" => {
                         if saw_do || !plain || marked_optional.contains(&true) {
+                            rejected = true;
                             return false;
                         }
                         saw_do = true;
                         let Some(draw_ctm) = cur_ctm else {
+                            rejected = true;
                             return false;
                         };
                         if operation.operands.len() != 1 {
+                            rejected = true;
                             return false;
                         }
                         let Ok(child_name) = operation.operands[0].as_name() else {
+                            rejected = true;
                             return false;
                         };
                         if let Some(id) = object_id {
@@ -744,15 +749,22 @@ fn prove_opaque_cover(
                             active_path.pop();
                         }
                         if !child_proved {
+                            rejected = true;
                             return false;
                         }
                         proved = true;
                     }
                     operator if is_inert_cover_form_operator(operator) => {}
-                    _ => return false,
+                    _ => {
+                        rejected = true;
+                        return false;
+                    }
                 }
-            }
-            proved
+                true
+            }) else {
+                return false;
+            };
+            !rejected && proved
         }
         _ => false,
     }
@@ -847,7 +859,8 @@ impl<'a> PageTextInspection<'a> {
             Err(_) => resources,
         }
         .clone();
-        let Some(bytes) = crate::plain_stream_with_limit(stream, MAX_OCR_CONTENT_STREAM_BYTES).ok()
+        let Some(mut bytes) =
+            crate::plain_stream_with_limit(stream, MAX_OCR_CONTENT_STREAM_BYTES).ok()
         else {
             self.doubt("a Form XObject's content could not be read");
             return Ok(());
@@ -857,20 +870,27 @@ impl<'a> PageTextInspection<'a> {
             self.doubt("the page's Form XObjects exceed the inspection budget");
             return Ok(());
         }
-        let Ok(Ok(content)) = parse_content(&bytes) else {
-            self.doubt("a Form XObject's content could not be parsed");
-            return Ok(());
-        };
         let mut scan = PageTextScan::default();
         scan.mode = mode;
         let mut draws = Vec::new();
-        scan.scan_stream(&content.operations, |draw_name, draw_mode, _, _, _| {
-            match draw_name {
-                Some(draw_name) => draws.push((draw_name.to_vec(), draw_mode)),
-                None => self.doubt("a Form XObject has a malformed draw"),
-            }
-            false
-        });
+        let mut malformed_draw = false;
+        let Ok(Some(_)) = scan.scan_bytes(
+            &mut bytes,
+            |_| {},
+            |draw_name, draw_mode, _, _, _| {
+                match draw_name {
+                    Some(draw_name) => draws.push((draw_name.to_vec(), draw_mode)),
+                    None => malformed_draw = true,
+                }
+                false
+            },
+        ) else {
+            self.doubt("a Form XObject's content could not be parsed");
+            return Ok(());
+        };
+        if malformed_draw {
+            self.doubt("a Form XObject has a malformed draw");
+        }
         self.painted |= scan.painted;
         if scan.unsupported.is_some() && !scan.painted {
             self.doubt("text inside a Form XObject cannot be preserved");
@@ -892,19 +912,27 @@ impl<'a> PageTextInspection<'a> {
 }
 
 pub(crate) fn form_text_omission(source: &Document, page_id: ObjectId) -> Result<()> {
-    let bytes = crate::page_content_with_limit(source, page_id, MAX_OCR_CONTENT_STREAM_BYTES)?;
-    let content = parse_content(&bytes)??;
+    let mut bytes = crate::page_content_with_limit(source, page_id, MAX_OCR_CONTENT_STREAM_BYTES)?;
     let resources = page_resources(source, page_id)?;
     let mut scan = PageTextScan::default();
     let mut draws = Vec::new();
     let mut malformed = false;
-    scan.scan_stream(&content.operations, |name, mode, _, _, _| {
-        match name {
-            Some(name) => draws.push((name.to_vec(), mode)),
-            None => malformed = true,
-        }
-        false
-    });
+    if scan
+        .scan_bytes(
+            &mut bytes,
+            |_| {},
+            |name, mode, _, _, _| {
+                match name {
+                    Some(name) => draws.push((name.to_vec(), mode)),
+                    None => malformed = true,
+                }
+                false
+            },
+        )?
+        .is_none()
+    {
+        return Err("Failed to parse page content stream".into());
+    }
     if malformed {
         return Err("overlay-text cannot inspect a malformed XObject draw".into());
     }
@@ -1033,7 +1061,7 @@ fn inspect_xobject_with_budget(
         Err(_) => resources,
     }
     .clone();
-    let bytes = match read_form_stream_with_budget(
+    let mut bytes = match read_form_stream_with_budget(
         incremental,
         inspection.structural,
         form_id,
@@ -1049,10 +1077,6 @@ fn inspect_xobject_with_budget(
             inspection.doubt("a Form XObject's content could not be read");
             return;
         }
-    };
-    let Ok(Ok(content)) = parse_content(&bytes) else {
-        inspection.doubt("a Form XObject's content could not be parsed");
-        return;
     };
     let form_matrix = match stream.dict.get(b"Matrix") {
         Err(_) => Some(PdfMatrix::IDENTITY),
@@ -1073,18 +1097,26 @@ fn inspect_xobject_with_budget(
         .and_then(|raw| resolve_finite_numbers::<4>(document, raw));
     let mut scan = PageTextScan::in_form(mode, form_ctm, clip_bounds, form_box);
     let mut draws = Vec::new();
-    scan.scan_stream(
-        &content.operations,
+    let mut malformed_draw = false;
+    let Ok(Some(_)) = scan.scan_bytes(
+        &mut bytes,
+        |_| {},
         |draw_name, draw_mode, local_ctm, local_clip, _| {
             match draw_name {
                 Some(draw_name) => {
                     draws.push((draw_name.to_vec(), draw_mode, local_ctm, local_clip))
                 }
-                None => inspection.doubt("a Form XObject has a malformed draw"),
+                None => malformed_draw = true,
             }
             false
         },
-    );
+    ) else {
+        inspection.doubt("a Form XObject's content could not be parsed");
+        return;
+    };
+    if malformed_draw {
+        inspection.doubt("a Form XObject has a malformed draw");
+    }
     inspection.painted |= scan.painted;
     if scan.unsupported.is_some() && !scan.painted {
         inspection.doubt("text inside a Form XObject cannot be preserved");
@@ -1157,7 +1189,7 @@ fn inspect_page_text_visibility(
     let mut page_font_map: Option<BTreeMap<Vec<u8>, Object>> = None;
     let mut cached_decoders: HashMap<Vec<u8>, OcrLayerFontDecoder> = HashMap::new();
     for content_id in incremental.previous_document.get_page_contents(page_id) {
-        let Some(bytes) = read_content_stream(incremental, inspection.structural, content_id)?
+        let Some(mut bytes) = read_content_stream(incremental, inspection.structural, content_id)?
         else {
             inspection.doubt("a page content stream could not be read");
             continue;
@@ -1197,21 +1229,24 @@ fn inspect_page_text_visibility(
             }
             continue;
         }
-        let Ok(Ok(content)) = parse_content(&bytes) else {
+        let mut draws = Vec::new();
+        let Ok(Some(_)) = scan.scan_bytes(
+            &mut bytes,
+            |_| {},
+            |name, mode, ctm, clip, can_cover| {
+                let covers = match (can_cover, name, ctm, cover.as_ref()) {
+                    (true, Some(name), Some(ctm), Some(cover)) => {
+                        cover.covers(incremental, inspection.structural, name, ctm)
+                    }
+                    _ => false,
+                };
+                draws.push((name.map(<[u8]>::to_vec), mode, ctm, clip));
+                covers
+            },
+        ) else {
             inspection.doubt("a page content stream could not be parsed");
             continue;
         };
-        let mut draws = Vec::new();
-        scan.scan_stream(&content.operations, |name, mode, ctm, clip, can_cover| {
-            let covers = match (can_cover, name, ctm, cover.as_ref()) {
-                (true, Some(name), Some(ctm), Some(cover)) => {
-                    cover.covers(incremental, inspection.structural, name, ctm)
-                }
-                _ => false,
-            };
-            draws.push((name.map(<[u8]>::to_vec), mode, ctm, clip));
-            covers
-        });
         if active_budget.is_exhausted() {
             inspection.doubt("the page's Form XObjects exceed the inspection budget");
             continue;
@@ -1281,20 +1316,99 @@ pub(crate) fn evb_ocr_strip_increment_json_from_source<S: ByteSource>(
     page_numbers: &[u32],
     strip_mode: crate::ocr_layer_contents::StripHiddenText,
 ) -> Result<Vec<u8>> {
-    let mut source = SourcePdf::open(source, len)
-        .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-    assert_plaintext_base(
-        &source.document,
-        "Encrypted PDFs are not supported by native page ops",
-    )?;
-    let mut incremental = source.take_append_base()?;
-    let resolver = PageTreeResolver::validated(&incremental.previous_document)?;
+    let sparse = {
+        let cached = crate::pdf_source::RangeCacheSource::new(&source);
+        match crate::pdf_source::open_append_base_index(&cached, len) {
+            Ok((reader, index)) => {
+                let mut target = crate::pdf_source::TargetedLoader::new(&reader, &index);
+                if target.document.is_encrypted() {
+                    None
+                } else {
+                    target.load_trailer_id();
+                    if target.load_page_tree_all(true).is_ok() {
+                        if let Ok(resolver) = target.validate_full_page_tree() {
+                            let requested: HashSet<u32> = page_numbers.iter().copied().collect();
+                            let mut resolved_pages: HashMap<u32, (ObjectId, Vec<ObjectId>)> =
+                                HashMap::with_capacity(requested.len());
+                            let mut current_page = 0u32;
+                            let walked = resolver.for_each_page_id_with_ancestors_and_count(
+                                &target.document,
+                                |page_id, ancestors| {
+                                    current_page = current_page
+                                        .checked_add(1)
+                                        .ok_or("PDF page count exceeds the response range")?;
+                                    if requested.contains(&current_page) {
+                                        resolved_pages
+                                            .insert(current_page, (page_id, ancestors.to_vec()));
+                                    }
+                                    Ok(())
+                                },
+                            );
+                            if walked.is_ok() {
+                                let mut loaded_pages = HashSet::with_capacity(page_numbers.len());
+                                let mut page_entries = Vec::with_capacity(page_numbers.len());
+                                let mut load_ok = true;
+                                for &page_number in page_numbers {
+                                    let Some((page_id, ancestors)) =
+                                        resolved_pages.get(&page_number)
+                                    else {
+                                        load_ok = false;
+                                        break;
+                                    };
+                                    let page_id = *page_id;
+                                    if loaded_pages.insert(page_id)
+                                        && load_page_visibility_objects(
+                                            &mut target,
+                                            page_id,
+                                            ancestors,
+                                        )
+                                        .is_err()
+                                    {
+                                        load_ok = false;
+                                        break;
+                                    }
+                                    page_entries.push((page_number, page_id));
+                                }
+                                load_ok.then(|| (target.into_parts(), page_entries))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+            }
+            Err(_) => None,
+        }
+    };
+    let (source, mut incremental, page_entries) = if let Some((parts, page_entries)) = sparse {
+        let mut pdf = SourcePdf::from_targeted_parts_pub(parts, source, len);
+        let incremental = pdf.take_append_base_unchecked()?;
+        (pdf, incremental, page_entries)
+    } else {
+        let mut source = SourcePdf::open(source, len)
+            .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
+        assert_plaintext_base(
+            &source.document,
+            "Encrypted PDFs are not supported by native page ops",
+        )?;
+        let incremental = source.take_append_base()?;
+        let resolver = PageTreeResolver::validated(&incremental.previous_document)?;
+        let mut page_entries = Vec::with_capacity(page_numbers.len());
+        for &page_number in page_numbers {
+            let page_id = resolver.page_id(&incremental.previous_document, page_number)?;
+            page_entries.push((page_number, page_id));
+        }
+        (source, incremental, page_entries)
+    };
     let mut seen = HashSet::new();
-    for &page_number in page_numbers {
+    for (page_number, page_id) in page_entries {
         if !seen.insert(page_number) {
             continue;
         }
-        let page_id = resolver.page_id(&incremental.previous_document, page_number)?;
         incremental.opt_clone_object_to_new_document(page_id)?;
         crate::ocr_layer_contents::strip_previous_ocr_text(
             &mut incremental,
@@ -1534,50 +1648,77 @@ fn stream_is_evb_ocr_layer_candidate<S: ByteSource>(
     Ok(bytes.is_some_and(|decoded| is_evb_ocr_layer_stream(&decoded)))
 }
 
-enum SparsePageResolution {
-    Resolved(Vec<(u32, ObjectId, Vec<ObjectId>)>),
+pub(super) enum SparsePageResolution {
+    Resolved {
+        page_count: u32,
+        pages: Vec<(u32, ObjectId, Vec<ObjectId>)>,
+    },
     OutOfRange(u32, u32),
     FallbackFull,
 }
 
-fn resolve_sparse_requested_pages<S: ByteSource + ?Sized>(
+pub(super) fn resolve_sparse_requested_pages<S: ByteSource + ?Sized>(
     target: &mut crate::pdf_source::TargetedLoader<'_, '_, S>,
     page_numbers: &[u32],
 ) -> SparsePageResolution {
-    let Ok((_root_pages_id, page_count)) = target.viewer_root() else {
+    let Ok((root_pages_id, page_count)) = target.viewer_root() else {
         return SparsePageResolution::FallbackFull;
     };
+    if page_count == 0 {
+        return SparsePageResolution::FallbackFull;
+    }
+    if let Some(Object::Dictionary(root_pages)) = target.document.objects.get(&root_pages_id) {
+        if let Ok(kids) = root_pages.get(b"Kids").cloned() {
+            if let Ok(Object::Array(items)) = target.ensure_resolved_object(kids) {
+                if items.len() > page_count as usize {
+                    return SparsePageResolution::FallbackFull;
+                }
+            }
+        }
+    }
     let page_tree_cache =
         evb_pdf_reader::pdf_source::viewer::session::SharedPageTreeCache::default();
-    if page_count > 0 {
-        if target
-            .load_verified_viewer_page_branch(1, &page_tree_cache)
-            .is_err()
-        {
+    let Ok((first_page_id, _)) = target.load_verified_viewer_page_branch(1, &page_tree_cache)
+    else {
+        return SparsePageResolution::FallbackFull;
+    };
+    if page_count > 1 {
+        let Ok((last_page_id, _)) =
+            target.load_verified_viewer_page_branch(page_count, &page_tree_cache)
+        else {
             return SparsePageResolution::FallbackFull;
-        }
-        if page_count > 1
-            && target
-                .load_verified_viewer_page_branch(page_count, &page_tree_cache)
-                .is_err()
-        {
+        };
+        if last_page_id == first_page_id {
             return SparsePageResolution::FallbackFull;
         }
     }
     let mut resolved = Vec::with_capacity(page_numbers.len());
+    let mut page_id_to_number: HashMap<ObjectId, u32> = HashMap::with_capacity(page_numbers.len());
     for &page_number in page_numbers {
         if page_number == 0 || page_number > page_count {
             return SparsePageResolution::OutOfRange(page_number, page_count);
         }
         match target.load_verified_viewer_page_branch(page_number, &page_tree_cache) {
-            Ok((page_id, ancestors)) => resolved.push((page_number, page_id, ancestors)),
+            Ok((page_id, ancestors)) => {
+                if let Some(&prev_number) = page_id_to_number.get(&page_id) {
+                    if prev_number != page_number {
+                        return SparsePageResolution::FallbackFull;
+                    }
+                } else {
+                    page_id_to_number.insert(page_id, page_number);
+                }
+                resolved.push((page_number, page_id, ancestors));
+            }
             Err(_) => return SparsePageResolution::FallbackFull,
         }
     }
-    SparsePageResolution::Resolved(resolved)
+    SparsePageResolution::Resolved {
+        page_count,
+        pages: resolved,
+    }
 }
 
-fn load_page_visibility_objects<S: ByteSource + ?Sized>(
+pub(super) fn load_page_visibility_objects<S: ByteSource + ?Sized>(
     target: &mut crate::pdf_source::TargetedLoader<'_, '_, S>,
     page_id: ObjectId,
     ancestors: &[ObjectId],
@@ -1646,6 +1787,21 @@ fn load_page_visibility_objects<S: ByteSource + ?Sized>(
     target.load_subgraph_stopping_at_pages(seeds)
 }
 
+/// Resolves only the `/Annots` array container on `page_id` (not the individual
+/// annotation dictionaries referenced inside it), matching `prepare_overlay_page`.
+pub(super) fn load_page_annots_array_only<S: ByteSource + ?Sized>(
+    target: &mut crate::pdf_source::TargetedLoader<'_, '_, S>,
+    page_id: ObjectId,
+) -> Result<()> {
+    let resolved_page_id = target.resolve_object_id(page_id)?;
+    if let Some(Object::Dictionary(page)) = target.document.objects.get(&resolved_page_id) {
+        if let Ok(annots) = page.get(b"Annots").cloned() {
+            let _ = target.ensure_resolved_object(annots)?;
+        }
+    }
+    Ok(())
+}
+
 /// Fast path for search's EVB OCR layer lookup: loads only the requested page
 /// branches and their `/Contents` stream headers to identify pages that carry
 /// an EVB OCR stream, avoiding full-document object parsing and full page-tree
@@ -1664,7 +1820,10 @@ pub(crate) fn evb_ocr_text_only_json_from_source<S: ByteSource>(
                 None
             } else {
                 match resolve_sparse_requested_pages(&mut target, page_numbers) {
-                    SparsePageResolution::Resolved(resolved_pages) => {
+                    SparsePageResolution::Resolved {
+                        pages: resolved_pages,
+                        ..
+                    } => {
                         let mut page_streams = Vec::with_capacity(resolved_pages.len());
                         for (page_number, page_id, _) in resolved_pages {
                             let stream_ids = load_page_content_stream_ids(&mut target, page_id)?;
@@ -1857,7 +2016,10 @@ pub(crate) fn ocr_text_visibility_from_index<'a, S: ByteSource>(
             } else {
                 target.load_trailer_id();
                 match resolve_sparse_requested_pages(&mut target, page_numbers) {
-                    SparsePageResolution::Resolved(resolved_pages) => {
+                    SparsePageResolution::Resolved {
+                        pages: resolved_pages,
+                        ..
+                    } => {
                         let mut loaded_pages = HashSet::with_capacity(resolved_pages.len());
                         let mut page_entries = Vec::with_capacity(resolved_pages.len());
                         let mut load_ok = true;
