@@ -602,8 +602,7 @@ export default {
             'De brontekst is weggelaten in de uitvoer van {count} bronpagina’s: {pages}. Zoeken en kopiëren zijn niet beschikbaar op de betrokken uitvoerpagina’s. Voer OCR uit op de opgeschoonde PDF om doorzoekbare tekst te herstellen.',
         flatteningSkipped:
             'Om de annotaties op hun plaats te houden, is de kromming van deze bronpagina’s ({count}) niet gecorrigeerd: {pages}.',
-        annotationsOutsideCrop:
-            "Annotaties op {count} bronpagina('s) vallen geheel of gedeeltelijk buiten de bijgesneden uitvoer: {pages}.",
+        annotationsOutsideCrop: 'Annotaties op {count} bronpagina’s vallen geheel of gedeeltelijk buiten de bijgesneden uitvoer: {pages}.',
         sourceTextOmittedMorePages: '{pages} en nog {remaining}',
         accessibilityTagsRemoved:
             'De toegankelijkheidstags zijn verwijderd, omdat de opgeschoonde pagina’s niet meer overeenkomen met de oorspronkelijke documentstructuur.',
@@ -2676,8 +2675,8 @@ export default {
             djvuComponentsRequired:
                 'Deze DjVu-index bewaart zijn pagina’s in aparte bestanden. Open hem opnieuw en selecteer de index samen met de bestanden ernaast.',
             changedWhileOpening: 'Het bestand is gewijzigd terwijl het werd geopend. Open het opnieuw.',
-            replacedAfterExtract: 'Een ander bestand heeft nu de naam van de geëxtraheerde pdf. Het is niet geopend.',
-            extractedUnchecked: 'De geëxtraheerde pdf is geschreven, maar kon niet worden gecontroleerd. Het bestand is niet geopend.',
+            replacedAfterExtract: 'Een ander bestand heeft nu de naam van de geëxtraheerde PDF. Het is niet geopend.',
+            extractedUnchecked: 'De geëxtraheerde PDF is geschreven, maar kon niet worden gecontroleerd. Het bestand is niet geopend.',
             invalid: 'Het bestand is beschadigd of geen ondersteund document.',
             emptyPdf: 'Het PDF-bestand is leeg (0 bytes)',
             noPages: 'Deze PDF bevat geen pagina’s.',

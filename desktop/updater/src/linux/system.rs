@@ -667,7 +667,34 @@ mod tests {
 
     #[test]
     fn only_a_package_that_is_not_set_up_is_finished() {
-        use std::os::unix::fs::PermissionsExt as _;
+        use std::io::Write as _;
+        let write_script = |path: &Path, body: &str| {
+            // Written by a child process so concurrent forks cannot inherit a write fd (ETXTBSY).
+            let mut child = Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    "rm -f -- \"$1\" && cat > \"$1\" && chmod 0755 -- \"$1\"",
+                    "sh",
+                ])
+                .arg(path)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(body.as_bytes())
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
         for (apt, status, finished, done) in [
             (0, "installed", false, true),
             (1, "installed", false, false),
@@ -684,8 +711,7 @@ mod tests {
                 ),
             ] {
                 let path = place.path().join(name);
-                fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+                write_script(&path, &format!("#!/bin/sh\n{text}\n"));
             }
             let ended = Command::new("/bin/sh")
                 .args(["-c", INSTALL, "evb-viewer", "apt-get", "install"])

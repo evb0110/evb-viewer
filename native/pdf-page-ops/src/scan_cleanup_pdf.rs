@@ -1615,16 +1615,7 @@ fn annotation_hidden(annotation: &Dictionary) -> bool {
 
 /// Where a reader sees something somebody added to the page. A link, a form
 /// field and a pop-up belong to the page or to another annotation.
-fn marked_annotation_rects(document: &Document, page_id: ObjectId) -> Vec<[f64; 4]> {
-    let Some(annotations) = document
-        .get_dictionary(page_id)
-        .ok()
-        .and_then(|page| page.get(b"Annots").ok())
-        .and_then(|annotations| document.resolved(annotations).ok())
-        .and_then(|annotations| annotations.as_array().ok())
-    else {
-        return Vec::new();
-    };
+fn marked_annotation_rects(document: &Document, annotations: &[Object]) -> Vec<[f64; 4]> {
     annotations
         .iter()
         .take(MAX_ANNOTATIONS_PER_PAGE)
@@ -1700,6 +1691,8 @@ pub(crate) fn inspect_scan_cleanup_pdf_bytes(data: &[u8], page_numbers: &[u32]) 
             borrowed_inventory_stream,
             in_memory_stream_length,
         )?;
+        let annotations =
+            crate::page_annotation_array(&document, document.get_dictionary(page_id)?)?;
         Ok::<_, Box<dyn std::error::Error>>(InspectedPage {
             entry: page_size_entry(
                 &document,
@@ -1713,8 +1706,8 @@ pub(crate) fn inspect_scan_cleanup_pdf_bytes(data: &[u8], page_numbers: &[u32]) 
             raster_uses: inventory.uses,
             raster_inventory_complete: inventory.complete,
             raster_inventory_incomplete_reason: inventory.incomplete_reason,
-            has_annotations: page_has_annotations(&document, page_id)?,
-            annotation_rects: marked_annotation_rects(&document, page_id),
+            has_annotations: !annotations.is_empty(),
+            annotation_rects: marked_annotation_rects(&document, annotations),
             has_visible_text_outside_images: inventory.has_visible_text_outside_images,
         })
     };
@@ -1774,6 +1767,8 @@ pub(crate) fn inspect_scan_cleanup_pdf_session<S: ByteSource>(
                     .or_else(|| in_memory_stream_length(id, stream))
             },
         )?;
+        let annotations =
+            crate::page_annotation_array(document, document.get_dictionary(page_id)?)?;
         pages.push(InspectedPage {
             entry: page_size_entry(
                 source,
@@ -1787,8 +1782,8 @@ pub(crate) fn inspect_scan_cleanup_pdf_session<S: ByteSource>(
             raster_uses: inventory.uses,
             raster_inventory_complete: inventory.complete,
             raster_inventory_incomplete_reason: inventory.incomplete_reason,
-            has_annotations: page_has_annotations(document, page_id)?,
-            annotation_rects: marked_annotation_rects(document, page_id),
+            has_annotations: !annotations.is_empty(),
+            annotation_rects: marked_annotation_rects(document, annotations),
             has_visible_text_outside_images: inventory.has_visible_text_outside_images,
         });
     }

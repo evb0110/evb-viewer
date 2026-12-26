@@ -152,7 +152,10 @@ impl Release {
     }
 
     fn for_product(target: Target, version_tag: &str, native_nightly: bool) -> Self {
-        let server = Server::new();
+        Self::on(Server::new(), target, version_tag, native_nightly)
+    }
+
+    fn on(server: Server, target: Target, version_tag: &str, native_nightly: bool) -> Self {
         let version = &version_tag[1..];
         let nightly = tag(version_tag).channel() == Channel::Nightly;
         let (feed_name, product, github) = if native_nightly {
@@ -1721,6 +1724,73 @@ const VIEWER_APPLE: PublisherPolicy = PublisherPolicy::MacDeveloperId {
 };
 
 #[test]
+fn native_nightly_still_updates_when_stable_is_down() {
+    let release = Release::for_product(MAC, "v0.2.1-nightly.20261226.10", true);
+    release.server.set(LATEST, Response::status(502));
+    let updater = release.updater(MAC, VIEWER_APPLE);
+    let running = tag("v0.2.1-nightly.20261226.9");
+    let request = stable(&running);
+    let dir = tempfile::tempdir().unwrap();
+    staged(&updater, &request, dir.path(), "TEST000001").unwrap();
+    let recheck = || updater.recheck(&request, dir.path(), &Signer("TEST000001"));
+    release.server.set(NATIVE_MAC, none_eligible());
+    assert!(matches!(recheck(), Err(Refusal::Unavailable(_))));
+    landing(&release.server, NATIVE_MAC, &release.tag);
+    let stage = recheck().unwrap();
+    assert_eq!(stage.tag(), &tag("v0.2.1-nightly.20261226.10"));
+    assert!(matches!(
+        updater.check(&stable(&tag("v0.2.0"))),
+        Err(Refusal::Unavailable(_))
+    ));
+}
+
+fn stable_survives_a_newer_nightly_without_a_usable_target(nightly: Release) {
+    let release = Release::on(nightly.server, MAC, "v0.2.1", false);
+    let updater = release.updater(MAC, VIEWER_APPLE);
+    let running = tag("v0.2.1-nightly.20261226.9");
+    let request = stable(&running);
+    assert_eq!(available(&updater, &request).tag, tag("v0.2.1"));
+    let dir = tempfile::tempdir().unwrap();
+    staged(&updater, &request, dir.path(), "TEST000001").unwrap();
+    release.server.set(LATEST, Response::status(503));
+    let recheck = || updater.recheck(&request, dir.path(), &Signer("TEST000001"));
+    assert!(matches!(recheck(), Err(Refusal::Unavailable(_))));
+    release.select();
+    assert_eq!(recheck().unwrap().tag(), &tag("v0.2.1"));
+}
+
+#[test]
+fn native_nightly_missing_the_target_does_not_displace_stable() {
+    let mut nightly = Release::for_product(MAC, "v0.2.2-nightly.20261226.1", true);
+    nightly.record["assets"] = json!([]);
+    nightly.publish();
+    stable_survives_a_newer_nightly_without_a_usable_target(nightly);
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn native_nightly_requiring_a_newer_system_does_not_displace_stable() {
+    let mut nightly = Release::for_product(MAC, "v0.2.2-nightly.20261226.1", true);
+    nightly.replace_feed(format!("{}minimumSystemVersion: 999.0.0\n", nightly.feed));
+    stable_survives_a_newer_nightly_without_a_usable_target(nightly);
+}
+
+#[test]
+fn native_nightly_does_not_treat_inconsistent_sizes_as_incompatible() {
+    let mut nightly = Release::for_product(MAC, "v0.2.2-nightly.20261226.1", true);
+    nightly.replace_feed(format!("{}minimumSystemVersion: 999.0.0\n", nightly.feed));
+    nightly.record["assets"][1]["size"] = json!(BYTES.len() + 1);
+    nightly.publish();
+    let release = Release::on(nightly.server, MAC, "v0.2.1", false);
+    let updater = release.updater(MAC, VIEWER_APPLE);
+    let running = tag("v0.2.1-nightly.20261226.9");
+    assert!(matches!(
+        updater.check(&stable(&running)),
+        Err(Refusal::Metadata(_))
+    ));
+}
+
+#[test]
 fn native_nightly_can_return_to_a_newer_stable_when_its_route_is_missing() {
     let release = Release::new(MAC, "v0.2.1");
     release.server.set(NATIVE_MAC, Response::status(404));
@@ -1766,10 +1836,9 @@ fn native_nightly_rechecks_both_feeds_and_yields_to_stable() {
     staged(&updater, &request, dir.path(), "TEST000001").unwrap();
     let recheck = || updater.recheck(&request, dir.path(), &Signer("TEST000001"));
     assert_eq!(recheck().unwrap().tag(), &candidate.tag);
-    landing(&release.server, LATEST, "v0.2.1");
+    let final_release = Release::on(release.server, MAC, "v0.2.1", false);
     assert!(matches!(recheck(), Err(Refusal::Superseded { .. })));
 
-    let final_release = Release::new(MAC, "v0.2.1");
     landing(&final_release.server, NATIVE_MAC, &release.tag);
     let updater = final_release.updater(MAC, VIEWER_APPLE);
     assert_eq!(available(&updater, &request).tag, tag("v0.2.1"));
