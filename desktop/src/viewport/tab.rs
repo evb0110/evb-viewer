@@ -1711,7 +1711,11 @@ impl Viewer {
     pub fn close_confirmed(&mut self, cx: &mut Context<Self>) {
         self.tab.cold = None;
         self.remember(cx);
-        let discard = self.unsaved(cx);
+        // The last view also confirmed discarding the current review draft. PDF Save cannot write it.
+        let discard = self.unsaved(cx)
+            || self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).review.pending().is_some());
         self.discard_open_note(cx);
         self.close_document(discard, cx);
     }

@@ -3719,7 +3719,7 @@ impl WorkspaceWindow {
     pub(super) fn work_snapshot(
         &self,
         cx: &App,
-        documents: &mut std::collections::BTreeMap<u64, (bool, u64, u64)>,
+        documents: &mut std::collections::BTreeMap<u64, (bool, u64, u64, Option<u64>)>,
         tabs: &mut std::collections::BTreeMap<String, Option<crate::pilot_edit::NoteDraft>>,
     ) {
         for (id, viewer) in &self.tabs {
@@ -3730,7 +3730,10 @@ impl WorkspaceWindow {
                     .edits
                     .as_ref()
                     .map_or(0, crate::pilot_edit::PilotEdit::generation);
-                documents.insert(doc.key, (doc.dirty(), edit_gen, doc.generation));
+                documents.insert(
+                    doc.key,
+                    (doc.dirty(), edit_gen, doc.generation, doc.review.pending()),
+                );
             }
             tabs.insert(id.clone(), viewer.unsaved_note_draft(cx));
         }
