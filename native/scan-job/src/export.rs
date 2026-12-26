@@ -138,18 +138,41 @@ pub fn preserved(s: &Sheet, settings: &V, n: usize, page: &V, m: &V, evidence: &
         && !m["sourcePdfPlacement"]["contentTransform"].is_null()
         && !retained_mark(&s.view, page, m, evidence)
 }
-pub fn split(index: usize, half: &V, rotation: &V, placement: &V) -> Result<V> {
+pub fn split(index: usize, rotation: &V, placement: &V) -> Result<V> {
     if placement["cropRect"].is_null() {
         return Err("Missing source crop for lossless scan output".into());
     }
     Ok(
-        json!({"sourcePageIndex":index,"wholePage":half=="full","rotationQuarterTurns":rotation.as_i64().unwrap_or_default()/90,"outputs":[{"cropRect":placement["cropRect"],"sourceClipRect":placement["sourceClipRect"],"contentTransform":placement["contentTransform"]}]}),
+        json!({"sourcePageIndex":index,"rotationQuarterTurns":rotation.as_i64().unwrap_or_default()/90,"outputs":[{"cropRect":placement["cropRect"],"sourceClipRect":placement["sourceClipRect"],"contentTransform":placement["contentTransform"]}]}),
     )
 }
 pub fn link(index: usize, placement: &V) -> V {
     let t = &placement["contentTransform"];
     let scale = t["scale"].as_f64().unwrap_or(1.);
     json!({"sourcePageIndex":index,"linkOnly":true,"matrix":[scale,0,0,scale,num(&t["translateX"]),num(&t["translateY"])]})
+}
+
+/// Maps the user space of page view `v` onto the raster that `m` describes.
+fn on_raster<'a>(v: &'a V, m: &V, rotation: &V) -> impl Fn(f64, f64) -> (f64, f64) + 'a {
+    let (w, h) = (num(&m["inputWidthPx"]), num(&m["inputHeightPx"]));
+    let rotation = rotation.as_i64();
+    move |x, y| {
+        let (x, y) = point(v, w, h, x, y);
+        match rotation {
+            Some(90) => (h - y, x),
+            Some(180) => (w - x, h - y),
+            Some(270) => (y, w - x),
+            _ => (x, y),
+        }
+    }
+}
+/// The part of the source page one output was made from, up to the cut.
+pub fn region(v: &V, m: &V, rotation: &V) -> V {
+    let r = &m["sourceRegion"];
+    if r.is_null() {
+        return V::Null;
+    }
+    json!({"matrix":affine(on_raster(v, m, rotation)),"rect":{"x":r["xPx"],"y":r["yPx"],"width":r["widthPx"],"height":r["heightPx"]}})
 }
 
 pub fn overlay(index: usize, v: &V, annotated: bool, m: &V, size: &V) -> Result<V> {
@@ -167,15 +190,7 @@ pub fn overlay(index: usize, v: &V, annotated: bool, m: &V, size: &V) -> Result<
         out["unmappedGeometry"] = json!(true);
         return Ok(out);
     }
-    let source = |x, y| {
-        let (x, y) = point(v, w, h, x, y);
-        match m["rotationDegrees"].as_i64() {
-            Some(90) => (h - y, x),
-            Some(180) => (w - x, h - y),
-            Some(270) => (y, w - x),
-            _ => (x, y),
-        }
-    };
+    let source = on_raster(v, m, &m["rotationDegrees"]);
     let px = |k: &str| num(&m[k]);
     let scale = |target: &str, intrinsic: &str, output: &str| {
         m[target].as_f64().unwrap_or(px(output)) / m[intrinsic].as_f64().unwrap_or(px(output))
@@ -202,9 +217,9 @@ pub fn overlay(index: usize, v: &V, annotated: bool, m: &V, size: &V) -> Result<
     });
     let mut instruction =
         json!({"sourcePageIndex":index,"matrix":matrix,"filterToOutputPage":m["half"]!="full"});
-    let r = &m["sourceRegion"];
-    if !r.is_null() {
-        instruction["sourceRegion"] = json!({"matrix":affine(source),"rect":{"x":r["xPx"],"y":r["yPx"],"width":r["widthPx"],"height":r["heightPx"]}});
+    let region = region(v, m, &m["rotationDegrees"]);
+    if !region.is_null() {
+        instruction["sourceRegion"] = region;
     }
     Ok(instruction)
 }
