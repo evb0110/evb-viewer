@@ -810,15 +810,17 @@ fn markup_hints_by_page(markup: &MarkupMutation) -> Result<HashMap<u32, Vec<Mark
 ///
 /// Geometry-only hints identify a page by number. Explicit hint references can
 /// identify their owner through the annotation's `/P` back reference, which
-/// also lets a stale page hint reach the correct page. The returned map is
-/// keyed by page object so an owner page and a numbered page are processed at
-/// most once.
+/// also lets a stale page hint reach the correct page. A page that does not
+/// list the annotation is not its owner, whatever `/P` says. The returned map
+/// is keyed by page object so an owner page and a numbered page are processed
+/// at most once.
 fn resolve_markup_page_targets(
     document: &impl PdfObjectSource,
     page_resolver: &PageLookup<'_>,
     hints_by_page: HashMap<u32, Vec<MarkupHintState>>,
 ) -> Result<BTreeMap<ObjectId, Vec<MarkupHintState>>> {
     let mut targets: BTreeMap<ObjectId, Vec<MarkupHintState>> = BTreeMap::new();
+    let mut listed_by_page: HashMap<ObjectId, HashSet<ObjectId>> = HashMap::new();
 
     for (page_index, hints) in hints_by_page {
         let mut numbered_page_id = None;
@@ -827,7 +829,17 @@ fn resolve_markup_page_targets(
                 .annotation_ref
                 .as_deref()
                 .and_then(parse_pdf_object_ref)
-                .and_then(|annotation_id| annotation_page_id(document, annotation_id));
+                .and_then(|annotation_id| {
+                    let page_id = annotation_page_id(document, annotation_id)?;
+                    let listed = listed_by_page.entry(page_id).or_insert_with(|| {
+                        get_page_annots(document, page_id)
+                            .unwrap_or_default()
+                            .iter()
+                            .filter_map(|object| object.as_reference().ok())
+                            .collect()
+                    });
+                    listed.contains(&annotation_id).then_some(page_id)
+                });
             let page_id = if let Some(owner_page_id) = owner_page_id {
                 owner_page_id
             } else {

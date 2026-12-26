@@ -210,12 +210,7 @@ impl ThumbnailReveal {
 /// Stable's muted thumbnail loading placeholder (`DocumentThumbnailList.vue`:
 /// `.document-thumbnail-list__placeholder { background: var(--app-bg-accented); }`).
 pub(super) fn thumbnail_placeholder_color(dark: bool) -> Hsla {
-    rgba(if dark {
-        tokens::DARK.bg_accented
-    } else {
-        tokens::LIGHT.bg_accented
-    })
-    .into()
+    rgba(crate::ui::contrast::palette(dark).bg_accented).into()
 }
 
 /// Quantizes CSS width × device pixel ratio up to a 32 px bucket (`resolveThumbnailRasterWidth`).
@@ -905,7 +900,7 @@ impl Viewer {
                 // Respect manual rail scrolling without yanking back once the cooldown ends.
                 self.rail.followed = self.page;
                 self.rail.follow_settle_task = None;
-            } else if !self.motion().moving {
+            } else if !self.wheel.motion(cx.background_executor().now()).moving {
                 let page_idx = self.page.wrapping_sub(1);
                 if page_idx < self.rail.page_count
                     && let Some(next_scroll) = resolve_reveal_scroll_top(
@@ -1202,22 +1197,19 @@ impl Viewer {
         true
     }
 
-    /// External file drop over the thumbnail rail at window logical `y` inserts
-    /// combinable files directly at the hovered page slot (ED-31, SB-T9).
+    /// Files dropped on the thumbnail rail at window logical `y` go in at the hovered page slot
+    /// (ED-31, SB-T9).
     pub(super) fn drop_external_files_at_y(
         &mut self,
         y: Pixels,
         paths: Vec<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        if !self.accepts_input() {
-            return false;
-        }
+    ) {
         let content_y = f64::from(f32::from(y - self.rail.origin.y)) + f64::from(self.rail.scroll);
         let slot = self.rail.slot_at(content_y);
         let generation = self.shown_generation();
-        self.insert_files_at(slot, paths, generation, window, cx)
+        self.insert_files_at(slot, paths, generation, window, cx);
     }
 
     fn rail_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1567,12 +1559,7 @@ impl Viewer {
         let theme = Theme::new(dark);
         let placeholder_bg = thumbnail_placeholder_color(dark);
         let ui_scale = active.scale();
-        let primary_fg: Hsla = rgba(if active.dark {
-            tokens::DARK.primary_fg
-        } else {
-            tokens::LIGHT.primary_fg
-        })
-        .into();
+        let primary_fg: Hsla = rgba(crate::ui::contrast::palette(active.dark).primary_fg).into();
         let page_word = active.strings.text("annotations.page").to_owned();
         let page_label_tpl = active.strings.text("sidebar.pageLabel").to_owned();
         let selected_word = active.strings.text("pageOps.selectPageTooltip").to_owned();
@@ -1926,17 +1913,16 @@ impl Viewer {
             .min_h(px(RAIL_MIN_HEIGHT * ui_scale))
             .w_full()
             .overflow_hidden()
-            // ED-31 / SB-T9: dropping combinable files onto the rail inserts at that slot.
+            // ED-31 / SB-T9. The window behind opens dropped files as tabs, so none reach it from here.
             .on_drop(
                 cx.listener(|viewer, paths: &gpui::ExternalPaths, window, cx| {
-                    if viewer.drop_external_files_at_y(
+                    cx.stop_propagation();
+                    viewer.drop_external_files_at_y(
                         window.mouse_position().y,
                         paths.paths().to_vec(),
                         window,
                         cx,
-                    ) {
-                        cx.stop_propagation();
-                    }
+                    );
                 }),
             )
             .on_scroll(cx.listener(|viewer, event: &ScrollEvent, _, cx| {
@@ -2813,8 +2799,8 @@ mod tests {
             assert!(viewer.rail.follow_settle_task.is_none());
 
             // Simulate active wheel motion during a fast viewport fling to page 20.
-            viewer.wheel.zoom(Instant::now());
-            assert!(viewer.motion().moving);
+            viewer.wheel.zoom(cx.background_executor().now());
+            assert!(viewer.wheel.motion(cx.background_executor().now()).moving);
             viewer.page = 20;
             viewer.rested = true;
             viewer.prepare_rail(rail_bounds, 2.0, cx);
@@ -2829,7 +2815,7 @@ mod tests {
 
             // Once wheel motion ends, the next prepare scrolls to page 20 and clears `rested`.
             viewer.wheel.fence();
-            assert!(!viewer.motion().moving);
+            assert!(!viewer.wheel.motion(cx.background_executor().now()).moving);
             viewer.prepare_rail(rail_bounds, 2.0, cx);
             assert_eq!(viewer.rail.followed, 20);
             assert!(viewer.rail.follow_settle_task.is_none());

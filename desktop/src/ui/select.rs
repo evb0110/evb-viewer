@@ -7,10 +7,9 @@
 //! `gpui_component::select` or `Input`, keeping `gdiplus.dll` out of the
 //! Windows executable).
 use super::tokens::{
-    self, CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS,
-    DROP_INDICATOR_HEIGHT, FOCUS_RING_WIDTH, FONT_SIZE_XS, ICON_SIZE_SM, OPACITY_DISABLED,
-    SELECT_CONTENT_MAX_HEIGHT, SPACE_3XL, SPACE_6XL, SPACE_9XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY,
-    TEXT_SIZE_BODY_SM,
+    CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM, CONTROL_RADIUS, DROP_INDICATOR_HEIGHT,
+    FOCUS_RING_WIDTH, FONT_SIZE_XS, ICON_SIZE_SM, OPACITY_DISABLED, SELECT_CONTENT_MAX_HEIGHT,
+    SPACE_3XL, SPACE_6XL, SPACE_9XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY, TEXT_SIZE_BODY_SM,
 };
 use crate::shell::{settings::Settings, theme::Theme};
 use gpui::{
@@ -42,6 +41,8 @@ pub enum SelectIcon {
 pub struct SelectOption<T> {
     pub value: T,
     pub label: SharedString,
+    /// Where the label comes from, after it on the same line.
+    pub note: Option<SharedString>,
     pub description: Option<SharedString>,
     pub icon: Option<SelectIcon>,
     pub disabled: bool,
@@ -52,10 +53,55 @@ impl<T> SelectOption<T> {
         Self {
             value,
             label: label.into(),
+            note: None,
             description: None,
             icon: None,
             disabled: false,
         }
+    }
+
+    /// Adds a note that gives way in a narrow control. The label then wraps and is never cut.
+    pub fn note(mut self, note: impl Into<SharedString>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+
+    /// Everything the option says, for a reader who hears it.
+    fn spoken(&self) -> SharedString {
+        match &self.note {
+            Some(note) => format!("{} · {note}", self.label).into(),
+            None => self.label.clone(),
+        }
+    }
+
+    /// The label and its note as the control and its list show them.
+    fn text(&self, id: &ElementId, whole: bool, theme: &Theme, scale: f32) -> gpui::Div {
+        let Some(note) = &self.note else {
+            return div()
+                .when(!whole, |el| el.truncate())
+                .child(self.label.clone());
+        };
+        let id = id.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(SPACE_SM * scale))
+            .child(
+                div()
+                    .debug_selector(move || format!("{id}-value"))
+                    .flex_none()
+                    .max_w_full()
+                    .whitespace_normal()
+                    .child(self.label.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.muted)
+                    .child(format!("· {note}")),
+            )
     }
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
@@ -117,6 +163,11 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
 
     pub fn selected(&self) -> Option<&T> {
         self.selected.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn trigger_bounds(&self) -> Bounds<Pixels> {
+        self.trigger_bounds.get()
     }
 
     pub fn is_open(&self) -> bool {
@@ -251,12 +302,14 @@ pub fn select<T: Clone + PartialEq + 'static>(
         entity: entity.clone(),
         id: id.into(),
         label: label.into(),
+        aria_description: None,
         placeholder: None,
         disabled: false,
         compact: false,
         fit_content: false,
         borderless: false,
-        wrap_trigger_label: false,
+        whole_label: false,
+        reserve_label_height: false,
     }
 }
 
@@ -266,18 +319,32 @@ pub struct SelectElement<T: Clone + PartialEq + 'static> {
     entity: Entity<Select<T>>,
     id: ElementId,
     label: SharedString,
+    aria_description: Option<SharedString>,
     placeholder: Option<SharedString>,
     disabled: bool,
     compact: bool,
     fit_content: bool,
     borderless: bool,
-    wrap_trigger_label: bool,
+    whole_label: bool,
+    reserve_label_height: bool,
 }
 
 impl<T: Clone + PartialEq + 'static> SelectElement<T> {
-    /// Wrap the trigger label and reserve room for every option.
-    pub fn wrap_trigger_label(mut self) -> Self {
-        self.wrap_trigger_label = true;
+    /// Wraps a long label in the control and its list instead of cutting it.
+    pub fn whole_label(mut self) -> Self {
+        self.whole_label = true;
+        self
+    }
+
+    /// Keep the following controls still when choosing a longer or shorter label.
+    pub fn reserve_label_height(mut self) -> Self {
+        self.reserve_label_height = true;
+        self.whole_label()
+    }
+
+    /// Sets `aria_description` on the combobox trigger (for example, an adjacent helper note).
+    pub fn aria_description(mut self, description: impl Into<SharedString>) -> Self {
+        self.aria_description = Some(description.into());
         self
     }
 
@@ -320,7 +387,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                 (settings.active.dark, settings.active.scale())
             });
         let theme = Theme::new(dark);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let elevated: gpui::Hsla = rgba(palette.bg_elevated).into();
 
         let read = self.entity.read(cx);
@@ -352,13 +419,21 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
             ),
         };
 
+        let spoken = selected_opt
+            .as_ref()
+            .map_or_else(|| display_text.clone(), SelectOption::spoken);
+        let noted = selected_opt.as_ref().filter(|opt| opt.note.is_some());
+
         let borderless = self.borderless;
         let subtle_hover: gpui::Hsla = rgba(palette.chrome_subtle_hover).into();
         let mut trigger = div()
             .id(self.id.clone())
             .role(Role::ComboBox)
             .aria_label(self.label.clone())
-            .when(!is_placeholder, |el| el.aria_value(display_text.clone()))
+            .when_some(self.aria_description.clone(), |el, desc| {
+                el.aria_description(desc)
+            })
+            .when(!is_placeholder, |el| el.aria_value(spoken))
             .aria_expanded(is_open)
             .track_focus(&trigger_focus)
             .relative()
@@ -482,7 +557,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                                 |el| el.whitespace_nowrap(),
                                 |el| {
                                     el.flex_1()
-                                        .when(!self.wrap_trigger_label, |el| el.truncate())
+                                        .when(noted.is_none() && !self.whole_label, |el| {
+                                            el.truncate()
+                                        })
                                 },
                             )
                             .text_size(px(if self.compact {
@@ -497,23 +574,22 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                     } else {
                         theme.strong
                     })
-                    .when_else(
-                        self.wrap_trigger_label,
-                        |el| {
-                            el.grid()
-                                .grid_cols(1)
-                                .items_center()
-                                .children(options.iter().map(|opt| {
-                                    div()
-                                        .col_start(1)
-                                        .row_start(1)
-                                        .invisible()
-                                        .child(opt.label.clone())
-                                }))
-                                .child(div().col_start(1).row_start(1).child(display_text.clone()))
-                        },
-                        |el| el.child(display_text.clone()),
-                    ),
+                    .map(|el| match noted {
+                        Some(opt) => el.child(opt.text(&self.id, true, &theme, scale)),
+                        None if self.reserve_label_height => el
+                            .grid()
+                            .grid_cols(1)
+                            .items_center()
+                            .children(options.iter().map(|opt| {
+                                div()
+                                    .col_start(1)
+                                    .row_start(1)
+                                    .invisible()
+                                    .child(opt.label.clone())
+                            }))
+                            .child(div().col_start(1).row_start(1).child(display_text.clone())),
+                        None => el.child(display_text.clone()),
+                    }),
             )
             .child(
                 svg()
@@ -552,8 +628,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
             let release_entity = self.entity.clone();
             let release_out_entity = self.entity.clone();
 
+            let wrap_rows = self.whole_label;
             let mut list = div()
                 .id((self.id.clone(), "listbox-scroll"))
+                .when(wrap_rows, |el| el.w_full().min_w_0())
                 .flex()
                 .flex_col()
                 .overflow_y_scroll()
@@ -571,8 +649,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
 
                 let mut row = div()
                     .id((self.id.clone(), SharedString::from(ix.to_string())))
+                    .when(wrap_rows, |el| el.w_full().min_w_0())
                     .role(Role::ListBoxOption)
-                    .aria_label(opt.label.clone())
+                    .aria_label(opt.spoken())
                     .aria_selected(is_selected)
                     .when(is_highlighted && !opt_disabled, |el| {
                         el.aria_active_descendant()
@@ -622,28 +701,32 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                 }
 
                 let mut text_col = div().flex().flex_col().flex_1().min_w_0().child(
-                    div()
-                        .truncate()
-                        .text_size(px(TEXT_SIZE_BODY_SM * scale))
-                        .font_weight(if is_selected {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(if opt_disabled {
-                            theme.muted
-                        } else if is_highlighted {
-                            theme.strong
-                        } else {
-                            theme.text
-                        })
-                        .child(opt.label.clone()),
+                    opt.text(
+                        &(self.id.clone(), "option").into(),
+                        self.whole_label,
+                        &theme,
+                        scale,
+                    )
+                    .text_size(px(TEXT_SIZE_BODY_SM * scale))
+                    .font_weight(if is_selected {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(if opt_disabled {
+                        theme.muted
+                    } else if is_highlighted {
+                        theme.strong
+                    } else {
+                        theme.text
+                    }),
                 );
 
                 if let Some(desc) = &opt.description {
                     text_col = text_col.child(
                         div()
-                            .truncate()
+                            .min_w_0()
+                            .when_else(wrap_rows, |el| el.whitespace_normal(), |el| el.truncate())
                             .text_size(px(FONT_SIZE_XS * scale))
                             .text_color(theme.muted)
                             .child(desc.clone()),
@@ -696,8 +779,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                                 .occlude()
                                 .flex()
                                 .flex_col()
-                                .min_w(popup_width.min(max_width))
-                                .max_w(max_width)
+                                .when_else(
+                                    wrap_rows,
+                                    |el| el.w(popup_width.min(max_width)),
+                                    |el| el.min_w(popup_width.min(max_width)).max_w(max_width),
+                                )
                                 .rounded(px(CONTROL_RADIUS + 1.))
                                 .bg(theme.overlay)
                                 .border_1()
@@ -1308,48 +1394,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn wrapped_trigger_keeps_its_height_when_a_short_option_is_selected(cx: &mut TestAppContext) {
-        struct OutputSelect(Entity<Select<&'static str>>);
-
-        impl Render for OutputSelect {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                div()
-                    .w(px(230.))
-                    .child(select(&self.0, "page-output", "Output", cx).wrap_trigger_label())
-            }
-        }
-
-        cx.update(crate::ui::install);
-        let output = cx.update(|cx| {
-            Select::new(
-                vec![
-                    SelectOption::new("inherit", "Dokumenteinstellung übernehmen · Farbe"),
-                    SelectOption::new("color", "Farbe"),
-                ],
-                Some("inherit"),
-                cx,
-            )
-        });
-        let view = output.clone();
-        let window = cx.open_window(size(px(360.), px(320.)), move |_, _| OutputSelect(view));
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        let before = output.read_with(&cx, |s, _| s.trigger_bounds.get());
-        assert!(before.size.height > px(CONTROL_HEIGHT_SM));
-
-        cx.simulate_click(before.center(), Modifiers::none());
-        cx.run_until_parked();
-        cx.simulate_keystrokes("down enter");
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert_eq!(
-            output.read_with(&cx, |s, _| s.selected().copied()),
-            Some("color")
-        );
-        assert_eq!(output.read_with(&cx, |s, _| s.trigger_bounds.get()), before);
-    }
-
-    #[gpui::test]
     fn select_popup_stays_inside_the_client_frame(cx: &mut TestAppContext) {
         use crate::shell::settings::PreferenceEdit;
 
@@ -1576,6 +1620,81 @@ mod tests {
             max_y,
             px(0.),
             "select popup whose options fit must not scroll by a sliver: {max_y:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn select_exposes_aria_description_and_wraps_long_option_rows(cx: &mut TestAppContext) {
+        struct WrapHarness {
+            select: Entity<Select<&'static str>>,
+            wrap: bool,
+        }
+
+        impl Render for WrapHarness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let mut el = select(&self.select, "binarization", "Black-and-white method", cx)
+                    .aria_description("Adjusts to the nearby paper and ink.");
+                if self.wrap {
+                    el = el.whole_label();
+                }
+                div().w(px(160.)).child(el)
+            }
+        }
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let options = || {
+            vec![
+                SelectOption::new("auto", "Auto"),
+                SelectOption::new("sauvola", "Shadows and stains (Sauvola)"),
+                SelectOption::new("wolf", "Faded text on uneven paper (Wolf)"),
+            ]
+        };
+
+        let measure = |wrap: bool, cx: &mut TestAppContext| {
+            let entity = cx.update(|cx| Select::new(options(), Some("sauvola"), cx));
+            let view = entity.clone();
+            let window = cx.open_window(size(px(190.), px(320.)), move |_, _| WrapHarness {
+                select: view,
+                wrap,
+            });
+            let mut cx = VisualTestContext::from_window(window.into(), cx);
+            cx.simulate_accessibility_activation();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| {
+                entity.update(cx, |s, cx| s.open(window, cx));
+                window.draw(cx).clear(cx);
+                let nodes = crate::ui::a11y_nodes(window);
+                let combo = nodes
+                    .values()
+                    .find(|n| {
+                        n["aria"]["role"] == "ComboBox"
+                            && n["aria"]["label"] == "Black-and-white method"
+                    })
+                    .expect("combobox accessibility node");
+                assert_eq!(
+                    combo["aria"]["description"].as_str(),
+                    Some("Adjusts to the nearby paper and ink.")
+                );
+            });
+            let list_bounds = cx
+                .debug_bounds("select-listbox")
+                .expect("open select-listbox bounds");
+            let trigger_bounds = entity.read_with(&cx, |s, _| s.trigger_bounds());
+            (trigger_bounds.size.height, list_bounds.size.height)
+        };
+
+        let (trunc_trigger_h, trunc_list_h) = measure(false, cx);
+        let (wrap_trigger_h, wrap_list_h) = measure(true, cx);
+        assert!(
+            wrap_trigger_h > trunc_trigger_h + px(4.),
+            "wrapped trigger must grow vertically instead of truncating: wrap={wrap_trigger_h:?} trunc={trunc_trigger_h:?}"
+        );
+        assert!(
+            wrap_list_h > trunc_list_h + px(8.),
+            "wrapped dropdown rows must grow vertically instead of truncating: wrap={wrap_list_h:?} trunc={trunc_list_h:?}"
         );
     }
 

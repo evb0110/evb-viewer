@@ -11,6 +11,7 @@
 //! Deletion and sign-out leave a tombstone: the field stays revoked, and no
 //! fallback, including the legacy blob, can make it live again until the
 //! user stores a new value.
+mod limited;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -22,9 +23,10 @@ use crate::store::fsio;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt, io,
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 
 const VERSION: u32 = 1;
@@ -59,15 +61,15 @@ pub trait Credentials: Send + Sync {
     fn delete(&self, service: &str, account: &str) -> Result<(), Failure>;
 }
 
-/// The platform's credential service. Checks on the Mac use a double: a
-/// real Keychain write may raise a system prompt.
+/// The platform's credential service, which answers within `limited::LIMIT`. Checks on the Mac use a
+/// double: a real Keychain write may raise a system prompt.
 pub fn system() -> Box<dyn Credentials> {
     #[cfg(target_os = "linux")]
-    return Box::new(linux::SecretService);
+    return Box::new(limited::Limited::system(linux::SecretService));
     #[cfg(target_os = "macos")]
-    return Box::new(macos::Keychain);
+    return Box::new(limited::Limited::system(macos::Keychain));
     #[cfg(windows)]
-    return Box::new(windows::CredentialManager);
+    return Box::new(limited::Limited::system(windows::CredentialManager));
     #[allow(unreachable_code)]
     Box::new(Absent)
 }
@@ -99,7 +101,7 @@ enum State {
     Revoked,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Entry {
     instance: String,
@@ -108,7 +110,7 @@ struct Entry {
     state: State,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct File {
     version: u32,
@@ -118,6 +120,26 @@ struct File {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     told: BTreeSet<String>,
 }
+
+impl File {
+    fn find(&self, instance: &str, field: &str) -> Option<&Entry> {
+        let mut entries = self.entries.iter();
+        entries.find(|e| e.instance == instance && e.field == field)
+    }
+
+    fn put(&mut self, entry: Entry) {
+        let same = |e: &&mut Entry| e.instance == entry.instance && e.field == entry.field;
+        match self.entries.iter_mut().find(same) {
+            Some(old) => *old = entry,
+            None => self.entries.push(entry),
+        }
+    }
+}
+
+static CHANGING: Mutex<()> = Mutex::new(());
+/// How often each instance was retired, by the path of its references: a first value has no reference
+/// yet that a tombstone could replace.
+static RETIRED: Mutex<BTreeMap<(PathBuf, String), u64>> = Mutex::new(BTreeMap::new());
 
 /// What the provider can do with one field.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,6 +159,19 @@ pub struct Store {
     profile: String,
     service: String,
     credentials: Box<dyn Credentials>,
+}
+
+/// Whether `profile` refers to a key that the user has not deleted. The key itself is in the
+/// credential service, under that profile's name.
+pub(crate) fn holds_keys(profile: &Path) -> bool {
+    match std::fs::read(profile.join("assistant").join(FILE)) {
+        Ok(bytes) => serde_json::from_slice::<File>(&bytes).map_or(true, |file| {
+            file.entries
+                .iter()
+                .any(|entry| entry.state == State::Active)
+        }),
+        Err(error) => !fsio::is_missing(&error),
+    }
 }
 
 fn profile_id(profile: &Path) -> String {
@@ -238,39 +273,54 @@ impl Store {
         Ok(!file.told.contains(instance) && !fields.iter().all(known))
     }
 
-    pub fn told(&self, instances: Vec<String>) -> io::Result<()> {
+    /// Changes the references. The UI thread and the thread of the keyring both do, so each change reads
+    /// them again under one lock, which no call of the service holds.
+    fn change<T>(&self, change: impl FnOnce(&mut File) -> T) -> io::Result<T> {
+        let _changing = CHANGING.lock().unwrap();
         let mut file = self.load()?;
-        file.told.extend(instances);
-        self.save(&file)
+        let before = file.clone();
+        let result = change(&mut file);
+        if file != before {
+            self.save(&file)?;
+        }
+        Ok(result)
     }
 
-    /// Stores a new value: explicit consent to (re)authorize the field.
+    pub fn told(&self, instances: Vec<String>) -> io::Result<()> {
+        self.change(|file| file.told.extend(instances))
+    }
+
+    /// Stores a new value: explicit consent to (re)authorize the field. Refused if the field was
+    /// retired while the service worked.
     pub fn set(&self, instance: &str, field: &str, value: &str) -> Result<(), Failure> {
-        let mut file = self.load().map_err(|e| Failure::Failed(e.to_string()))?;
-        let index = file
-            .entries
-            .iter()
-            .position(|e| e.instance == instance && e.field == field);
-        let previous = index.map(|i| file.entries[i].clone());
+        let file = self.load().map_err(unwritten)?;
+        let retired = self.retired(instance);
+        let previous = file.find(instance, field).cloned();
         let generation = previous.as_ref().map_or(1, |e| e.generation + 1);
         let account = self.account(instance, field, generation);
         let label = format!("{} · {instance} · {field}", crate::version::product_name());
         self.credentials
             .set(&self.service, &account, &label, value)?;
-        let entry = Entry {
-            instance: instance.into(),
-            field: field.into(),
-            generation,
-            state: State::Active,
-        };
-        match index {
-            Some(i) => file.entries[i] = entry,
-            None => file.entries.push(entry),
-        }
-        if let Err(error) = self.save(&file) {
-            // The reference still names the old generation: drop the new one.
+        let stored = self.change(|file| {
+            if file.find(instance, field) != previous.as_ref() || self.retired(instance) != retired
+            {
+                return false;
+            }
+            file.put(Entry {
+                instance: instance.into(),
+                field: field.into(),
+                generation,
+                state: State::Active,
+            });
+            true
+        });
+        if !matches!(stored, Ok(true)) {
+            // No reference names the new one.
             let _ = self.credentials.delete(&self.service, &account);
-            return Err(Failure::Failed(error.to_string()));
+            return Err(stored.err().map_or_else(
+                || Failure::Failed("the secret was removed meanwhile".into()),
+                unwritten,
+            ));
         }
         // Also a revoked one: the service may have refused to delete it then.
         if let Some(previous) = previous.filter(|p| p.generation > 0) {
@@ -282,33 +332,70 @@ impl Store {
         Ok(())
     }
 
+    fn retired(&self, instance: &str) -> u64 {
+        let retired = RETIRED.lock().unwrap();
+        retired
+            .get(&(self.path.clone(), instance.to_owned()))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Records that no value of the instance may be used any more, without the credential service.
+    /// `forget` then deletes them, or `delete_retired` if the app ended before.
+    pub fn retire(&self, instance: &str) -> Result<(), Failure> {
+        self.change(|file| {
+            let key = (self.path.clone(), instance.to_owned());
+            *RETIRED.lock().unwrap().entry(key).or_default() += 1;
+            for entry in file.entries.iter_mut().filter(|e| e.instance == instance) {
+                entry.state = State::Revoked;
+            }
+        })
+        .map_err(unwritten)
+    }
+
+    /// The same for some fields. `revoke` then deletes their values.
+    pub fn retire_fields(&self, instance: &str, fields: &[String]) -> Result<(), Failure> {
+        self.change(|file| {
+            for field in fields {
+                let generation = file.find(instance, field).map_or(0, |e| e.generation);
+                file.put(Entry {
+                    instance: instance.into(),
+                    field: field.clone(),
+                    generation,
+                    state: State::Revoked,
+                });
+            }
+        })
+        .map_err(unwritten)
+    }
+
+    /// Deletes what was retired before the service had deleted it. Nothing refers to those values, so
+    /// one that stays is only tried again next time.
+    pub fn delete_retired(&self) {
+        let Ok(file) = self.load() else {
+            return;
+        };
+        let left = |e: &&Entry| e.state == State::Revoked && e.generation > 0;
+        for entry in file.entries.iter().filter(left) {
+            let account = self.account(&entry.instance, &entry.field, entry.generation);
+            if self.credentials.delete(&self.service, &account).is_err() {
+                return;
+            }
+            let _ = self.change(|file| {
+                if let Some(kept) = file.entries.iter_mut().find(|e| **e == *entry) {
+                    kept.generation = 0;
+                }
+            });
+        }
+    }
+
     /// Deletion or sign-out. The tombstone is written before the credential
     /// goes, so a crash in between can only leave an unreachable credential.
     pub fn revoke(&self, instance: &str, field: &str) -> Result<(), Failure> {
-        let mut file = self.load().map_err(|e| Failure::Failed(e.to_string()))?;
-        let index = file
-            .entries
-            .iter()
-            .position(|e| e.instance == instance && e.field == field);
-        let generation = match index {
-            Some(i) => {
-                let generation = file.entries[i].generation;
-                file.entries[i].state = State::Revoked;
-                Some(generation)
-            }
-            None => {
-                file.entries.push(Entry {
-                    instance: instance.into(),
-                    field: field.into(),
-                    generation: 0,
-                    state: State::Revoked,
-                });
-                None
-            }
-        };
-        self.save(&file)
-            .map_err(|e| Failure::Failed(e.to_string()))?;
-        if let Some(generation) = generation.filter(|g| *g > 0) {
+        self.retire_fields(instance, &[field.to_owned()])?;
+        let file = self.load().map_err(unwritten)?;
+        let generation = file.find(instance, field).map_or(0, |e| e.generation);
+        if generation > 0 {
             self.credentials
                 .delete(&self.service, &self.account(instance, field, generation))?;
         }
@@ -318,33 +405,36 @@ impl Store {
     /// Forgets every field of a deleted or reset instance. A credential the
     /// service does not delete keeps its tombstone, so none is reachable.
     pub fn forget(&self, instance: &str) -> Result<(), Failure> {
-        let mut file = self.load().map_err(|e| Failure::Failed(e.to_string()))?;
-        if !file.entries.iter().any(|e| e.instance == instance) {
+        let file = self.load().map_err(unwritten)?;
+        let entries = || file.entries.iter().filter(|e| e.instance == instance);
+        if entries().next().is_none() {
             return Ok(());
         }
-        for entry in file.entries.iter_mut().filter(|e| e.instance == instance) {
-            entry.state = State::Revoked;
-        }
-        self.save(&file)
-            .map_err(|e| Failure::Failed(e.to_string()))?;
+        self.retire(instance)?;
         let mut refused = None;
-        file.entries.retain(|entry| {
-            if entry.instance != instance || entry.generation == 0 {
-                return entry.instance != instance;
-            }
+        let mut deleted = Vec::new();
+        for entry in entries() {
             let account = self.account(instance, &entry.field, entry.generation);
-            match self.credentials.delete(&self.service, &account) {
-                Ok(()) => false,
-                Err(failure) => {
-                    refused = Some(failure);
-                    true
-                }
+            let result = match entry.generation {
+                0 => Ok(()),
+                _ => self.credentials.delete(&self.service, &account),
+            };
+            match result {
+                Ok(()) => deleted.push((&entry.field, entry.generation)),
+                Err(failure) => refused = Some(failure),
             }
-        });
-        self.save(&file)
-            .map_err(|e| Failure::Failed(e.to_string()))?;
+        }
+        self.change(|file| {
+            file.entries
+                .retain(|e| e.instance != instance || !deleted.contains(&(&e.field, e.generation)));
+        })
+        .map_err(unwritten)?;
         refused.map_or(Ok(()), Err)
     }
+}
+
+fn unwritten(error: io::Error) -> Failure {
+    Failure::Failed(error.to_string())
 }
 
 #[cfg(test)]
