@@ -1182,6 +1182,128 @@ fn an_ocr_result_read_before_a_page_operation_is_refused() {
     assert_eq!(fs::read(&check.source).unwrap(), check.original);
 }
 
+/// macOS writes the date of the last use on a file just after it handed the file to the app: the time of the
+/// last change moves, and nothing that is made for the file may take that for another version.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_converted_pdf_that_the_system_touches_keeps_all_that_is_made_for_it() {
+    use crate::{
+        application::grant::Grant,
+        output,
+        store::witness,
+        workspace::recent::{ReadingView, Recent},
+    };
+    let touch = |path: &Path| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let before = witness::approval(path).unwrap();
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(file.metadata().unwrap().modified().unwrap())
+            .unwrap();
+        drop(file);
+        assert_ne!(witness::approval(path).unwrap(), before);
+    };
+    let mut check = check_pdf("converted-touched", |pdf| {
+        let djvu = pdf.with_extension("djvu");
+        let fixture = "../tests/fixtures/djvu/sources/searchable-mixed-dpi.djvu";
+        fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture), &djvu).unwrap();
+        let source = output::Source {
+            grant: Grant::acquire(djvu.clone()).unwrap(),
+            destination: djvu,
+            lease: None,
+            edits: None,
+            components: Some(Arc::default()),
+            total: 2,
+            owner: 23,
+            store: Store::open(&pdf.with_extension("profile")).unwrap(),
+        };
+        let export = output::Export {
+            format: output::Format::Pdf,
+            pages: vec![1, 2],
+            conversion: output::Conversion::CompactBalanced,
+            bookmarks: true,
+        };
+        let strings = crate::shell::catalog::Strings::default();
+        let chosen = export.choose(&source, pdf, &strings).unwrap();
+        let stop = crate::jobs::Stop::default();
+        let made = export.run(&source, chosen, &stop, &strings, &mut |_, _| {});
+        assert!(matches!(made, output::Outcome::Saved { .. }));
+        // The conversion itself is done with the file when it opens.
+        let opened = Grant::acquire(pdf.to_owned()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert_eq!(witness::approval(pdf).unwrap().unwrap(), opened.version());
+    });
+    let opened = Grant::acquire(check.source.clone()).unwrap();
+
+    let place = ReadingView {
+        current_page: 2,
+        page_count: 2,
+        zoom: 1.5,
+        zoom_mode: "custom".into(),
+        view_mode: "single".into(),
+        continuous_scroll: true,
+        view_rotation: 0,
+        anchor: None,
+    };
+    let mut recent = Recent::load(None, true).unwrap();
+    recent.opened(&check.source).unwrap();
+    touch(&check.source);
+    assert!(opened.recheck().is_ok());
+    assert!(
+        recent
+            .remember(&check.source, &opened.fact(), place)
+            .unwrap()
+    );
+    touch(&check.source);
+    assert!(Recent::view(recent.entries(), &check.source).is_some());
+
+    // Recognized text, then another page order, then a note, each after one more touch.
+    let basis = check.edits.ocr_basis().unwrap();
+    let candidate = check.source.with_file_name("converted-candidate.pdf");
+    fs::copy(&basis.input, &candidate).unwrap();
+    touch(&check.source);
+    let read = Default::default();
+    check
+        .edits
+        .adopt_ocr(&basis, &check.revision, &candidate, &read, &|| false)
+        .unwrap();
+    touch(&check.source);
+    run(
+        &mut check,
+        PageOp::Rotate {
+            pages: vec![1],
+            angle: 90,
+        },
+    )
+    .unwrap();
+    let pages = boxes(&check);
+    check
+        .edits
+        .highlight(0, pages[0], &[[30., 125., 90., 125., 30., 95., 90., 95.]])
+        .unwrap();
+    touch(&check.source);
+    let saved = check.edits.save(None, &check.revision, &pages).unwrap();
+    assert_eq!(saved, super::Saved::Done);
+    let turned = rotations(&check.source);
+    assert_eq!(turned[1], 90);
+    let notes = |path: &Path| PilotEdit::read_annotations(path).unwrap().len();
+    assert_eq!(notes(&check.source), 1);
+
+    touch(&check.source);
+    check
+        .edits
+        .highlight(0, pages[0], &[[30., 85., 90., 85., 30., 55., 90., 55.]])
+        .unwrap();
+    let copy = check.source.with_file_name("converted-copy.pdf");
+    let pages = boxes(&check);
+    let saved = check
+        .edits
+        .save(Some(&copy), &check.revision, &pages)
+        .unwrap();
+    assert_eq!(saved, super::Saved::Done);
+    assert_eq!((notes(&check.source), notes(&copy)), (1, 2));
+    assert_eq!(rotations(&copy), turned);
+}
+
 /// The opening destination follows its page through a deletion and a move, and Undo brings it back.
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
@@ -5311,6 +5433,154 @@ fn a_save_never_keeps_another_programs_version_as_the_opened_one() {
                 assert_eq!(fs::read(current(&check)).unwrap(), check.original, "{case}");
             }
         }
+    }
+}
+
+/// Without a private copy of the opened version, another program revises the file while the app is away.
+/// The sizes of the pages stay, so only what a page paints tells whether it is the one with the note.
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn recovered_edits_show_only_on_the_page_they_were_made_on() {
+    use super::{NoteDraft, Unrecovered, recovery};
+    use crate::store::directory::DocumentDirectory;
+    /// The pages another program left, and whether the edits still show.
+    type Revision<'a> = (&'a [usize], bool);
+    // Pages begin alike, as scans do. `own` gives each place a size of its own.
+    let book = |order: &[usize], own: bool| {
+        let mut objects = vec![
+            "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+            format!(
+                "<</Type/Pages/Kids[{}]/Count {}>>",
+                (0..order.len())
+                    .map(|index| format!("{} 0 R ", index * 2 + 3))
+                    .collect::<String>(),
+                order.len()
+            ),
+        ];
+        for (index, page) in order.iter().enumerate() {
+            let height = 792 + if own { index } else { 0 };
+            objects.push(format!(
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 {height}]/Contents {} 0 R>>",
+                index * 2 + 4
+            ));
+            let paint = format!("{}{page} 0 0 rg 10 10 50 50 re f", " ".repeat(4096));
+            objects.push(format!(
+                "<</Length {}>>\nstream\n{paint}\nendstream",
+                paint.len()
+            ));
+        }
+        let mut bytes = b"%PDF-1.4\n".to_vec();
+        let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+        for (index, body) in objects.iter().enumerate() {
+            table += &format!("{:010} 00000 n \n", bytes.len());
+            bytes.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", index + 1).as_bytes());
+        }
+        let start = bytes.len();
+        table += &format!(
+            "trailer\n<</Size {}/Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n",
+            objects.len() + 1
+        );
+        bytes.extend_from_slice(table.as_bytes());
+        bytes
+    };
+    let cases: [(&[usize], bool, u32, &[Revision]); 3] = [
+        // The only page of a file has a size no other page has.
+        (&[0], false, 0, &[(&[1], false)]),
+        (
+            &[0, 1, 2],
+            true,
+            1,
+            &[(&[0, 7, 2], false), (&[0, 1, 7], true)],
+        ),
+        (
+            &[0, 1, 2],
+            false,
+            1,
+            &[
+                (&[0, 7, 2], false),
+                (&[1, 0, 2], false),
+                // Two pages look alike now: which of them has the note's place is not known.
+                (&[0, 1, 1], false),
+                (&[0, 1, 7], true),
+            ],
+        ),
+    ];
+    // With an ordinary draft alone, and with one more note drawn during a Save that is cut.
+    for ((opened, own, note_on, revisions), is_cut) in cases
+        .into_iter()
+        .flat_map(|case| [(case, false), (case, true)])
+    {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("book.pdf");
+        fs::write(&source, book(opened, own)).unwrap();
+        let store = Store::open(&root.path().join("store")).unwrap();
+        let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+        let revision = engine::file_revision(&source).unwrap();
+        edits.import(vec![], &revision).unwrap();
+        let page = recovery::pages(&source)(note_on).unwrap();
+        let mut note = NoteDraft::sticky(note_on, page, [80., 700.], "#ffd400").unwrap();
+        note.text = "On its page".into();
+        edits.accept_sticky(note).unwrap();
+        let permit = Arc::new(());
+        crate::store::fsio::NO_CLONE.set(true);
+        edits
+            .clone()
+            .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
+            .unwrap();
+        edits.keep_copy_with(|_, _| false, recovery::pages(&source));
+        crate::store::fsio::NO_CLONE.set(false);
+        if is_cut {
+            super::tests::draw_during_a_save(&edits, note_on, page);
+        }
+        let count = if is_cut { 2 } else { 1 };
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        let later = |seconds| {
+            let time = std::time::SystemTime::now() + std::time::Duration::from_secs(seconds);
+            let file = fs::File::options().write(true).open(&source).unwrap();
+            file.set_modified(time).unwrap();
+        };
+        let recover = || {
+            let directory = DocumentDirectory::open(&store, &id).unwrap();
+            let snapshot = directory.snapshot();
+            assert!(snapshot.current.is_none() && snapshot.opened_marks().is_some());
+            PilotEdit::recover(
+                source.clone(),
+                &store,
+                directory,
+                "tab",
+                recovery::pages(&source),
+            )
+            .map(|(edits, _)| {
+                assert!(edits.pending().all(|note| note.page_index == note_on));
+                (edits.pending().count(), edits.changed_since_crash())
+            })
+        };
+        for (revised, shown) in revisions {
+            fs::write(&source, book(revised, own)).unwrap();
+            later(60);
+            let expected = if *shown {
+                Ok((count, true))
+            } else {
+                Err(Unrecovered::OtherPages)
+            };
+            // The second start says the same.
+            for _ in 0..2 {
+                assert_eq!(
+                    recover(),
+                    expected,
+                    "{opened:?} -> {revised:?}, own size {own}, cut {is_cut}"
+                );
+            }
+        }
+        // The kept draft returns with the opened bytes, whatever their time.
+        fs::write(&source, book(opened, own)).unwrap();
+        later(120);
+        assert_eq!(
+            recover(),
+            Ok((count, false)),
+            "{opened:?}, own size {own}, cut {is_cut}"
+        );
     }
 }
 
