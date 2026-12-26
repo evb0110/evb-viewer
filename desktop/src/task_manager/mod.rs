@@ -32,6 +32,15 @@ pub enum ProcessKind {
     AssistantServer,
 }
 
+/// Only a unique run can be stopped after the sampled engine step has ended.
+/// A document ID is suitable for navigation, never for cancelling an export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopTarget {
+    Engine,
+    Combine(u64),
+    Export(u64),
+}
+
 /// Safe action associated with the row's End/Restart button.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EndAction {
@@ -40,8 +49,7 @@ pub enum EndAction {
     /// Cancels a background job via `jobs::Supervisor::cancel` and its logical owner if uncommitted.
     CancelJob {
         job_id: u64,
-        owner: u64,
-        kind: ProcessKind,
+        target: StopTarget,
     },
     /// Stops an assistant provider's process tree and keeps the chat.
     StopAssistantProgram(crate::assistant::chat::Key),
@@ -180,6 +188,7 @@ pub struct UserJobDescriptor {
     /// Stable row identifier across ticks.
     pub id: String,
     pub job_id: u64,
+    pub target: StopTarget,
     pub owner: u64,
     pub kind: ProcessKind,
     /// Plain-word job title without the document name (the report prints this).
@@ -882,6 +891,7 @@ mod tests {
                 descriptor: UserJobDescriptor {
                     id: "job:7".into(),
                     job_id: 7,
+                    target: StopTarget::Engine,
                     owner: 1,
                     kind: ProcessKind::OcrJob,
                     label: "Text recognition".into(),

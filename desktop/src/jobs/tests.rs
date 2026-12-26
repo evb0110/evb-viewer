@@ -934,7 +934,7 @@ fn active_jobs_classifies_user_jobs_apart_from_previews_and_reads() {
         "pdf-operation",
         13,
         json!({"operation": "extractPages"}),
-        Some(UserJobKind::Export),
+        Some(UserJobKind::Export(77)),
     );
     let (g4, r4, id4) = submit(
         "pdf-operation",
@@ -950,7 +950,7 @@ fn active_jobs_classifies_user_jobs_apart_from_previews_and_reads() {
     assert_eq!(find(id2).user_job, None, "scan preview is internal");
     assert_eq!(
         find(id3).user_job,
-        Some(UserJobKind::Export),
+        Some(UserJobKind::Export(77)),
         "extractPages export is a user job"
     );
     assert_eq!(find(id3).detail.as_deref(), Some("extractPages"));
@@ -964,134 +964,67 @@ fn active_jobs_classifies_user_jobs_apart_from_previews_and_reads() {
 }
 
 #[test]
-fn background_jobs_stay_below_real_jobs_and_cancel_while_waiting() {
-    let fixture = Fixture::new("background-admission");
-    // Even with capacity 2, a single active normal job keeps background probes waiting.
-    let supervisor = fixture.supervisor(2);
-    let gate_path = fixture.pid_file("real-job");
-    let gate = fs::File::create(&gate_path).unwrap();
+fn a_stalled_probe_cannot_keep_the_only_slot_or_block_the_next_page() {
+    use crate::pilot_edit::combine::{ProbeLane, ProbeStatus, probe_file};
+    let fixture = Fixture::new("probe-single-slot");
+    let supervisor = fixture.supervisor(1);
+    let (entered, started) = mpsc::channel();
+    let (release, blocked) = mpsc::channel();
+    let blocked = Mutex::new(blocked);
+    let reader = supervisor.clone();
+    let lane = ProbeLane::new_for_test(move |path, stop| {
+        if !reader.wait_for_idle(stop) { return None; }
+        if path.ends_with("held.tif") {
+            entered.send(()).unwrap();
+            // Model an OS read which cannot observe Stop until it returns.
+            let _ = blocked.lock().unwrap().recv_timeout(Duration::from_secs(30));
+        }
+        probe_file(path, stop)
+    });
+    let (tx, mut replies) = futures::channel::mpsc::unbounded();
+    lane.enqueue(1, 1, "held.tif".into(), tx.clone());
+    started.recv_timeout(Duration::from_secs(10)).unwrap();
+    lane.cancel(1, None);
+    let (events, updates) = mpsc::channel();
+    let id = supervisor.submit(spec(8, json!({}), false), events).unwrap();
+    assert!(matches!(next(&updates).report, Report::Started { .. }));
+    assert!(matches!(ending(&updates).report, Report::Completed { .. }));
+    assert!(supervisor.forget(id));
+    let photo = fixture.engine.with_file_name("healthy.png");
+    image::RgbImage::new(2, 3).save(&photo).unwrap();
+    lane.enqueue(2, 1, photo, tx);
+    use futures::StreamExt;
+    let delivered = futures::executor::block_on(replies.next()).expect("healthy file blocked");
+    assert_eq!(delivered.generation, 2);
+    assert_eq!(delivered.outcome.status, ProbeStatus::Pages(1));
+    release.send(()).unwrap();
+}
+
+#[test]
+fn a_probe_waits_behind_real_work_and_can_be_cancelled_while_waiting() {
+    let fixture = Fixture::new("probe-priority");
+    let supervisor = fixture.supervisor(1);
+    let path = fixture.pid_file("held");
+    let gate = fs::File::create(&path).unwrap();
     gate.lock().unwrap();
-
-    let (real_tx, real_rx) = mpsc::channel();
-    let real_id = supervisor
-        .submit(
-            spec(1, json!({"holdUntilReleased": gate_path}), false),
-            real_tx,
-        )
-        .unwrap();
-    assert!(matches!(next(&real_rx).report, Report::Started { .. }));
-    assert_eq!(supervisor.running(), 1);
-
-    // A background probe submitted while the real job runs stays queued until stopped or idle.
-    let bg_stop = Stop::default();
-    let bg_sup = supervisor.clone();
-    let bg_stop_thread = bg_stop.clone();
-    let bg_spec = spec(0, json!({"output": "bg"}), false);
-    let bg_handle = thread::spawn(move || bg_sup.run_background(bg_spec, &bg_stop_thread));
-
-    // Wait until the background job is visibly queued (not running).
+    let (tx, rx) = mpsc::channel();
+    let id = supervisor.submit(spec(1, json!({"holdUntilReleased": path}), false), tx).unwrap();
+    assert!(matches!(next(&rx).report, Report::Started { .. }));
+    let reader = supervisor.clone();
+    let stop = Stop::default();
+    let token = stop.clone();
+    let waiter = thread::spawn(move || reader.wait_for_idle(&token));
     let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let jobs = supervisor.active_jobs();
-        if let Some(bg) = jobs.iter().find(|job| job.id != real_id) {
-            assert_eq!(
-                bg.phase,
-                Phase::Queued,
-                "background job must not preempt or crowd real job"
-            );
-            assert_eq!(bg.user_job, None, "background probe is never a user job");
-            break;
-        }
-        assert!(Instant::now() < deadline, "background job did not queue");
+    while stop.lock().1.is_none() {
+        assert!(Instant::now() < deadline && !waiter.is_finished());
         thread::yield_now();
     }
-    assert_eq!(supervisor.running(), 1);
-
-    // Cancelling the queued background probe wakes it immediately without waiting for the real job.
-    bg_stop.stop();
-    assert!(matches!(bg_handle.join().unwrap(), Err(None)));
-
-    // `with_background_slot` also waits behind the real job and yields to normal jobs; Stop wakes it.
-    let slot_stop = Stop::default();
-    let slot_sup = supervisor.clone();
-    let slot_stop_thread = slot_stop.clone();
-    let (queued_tx, queued_rx) = mpsc::channel();
-    let (entered_tx, entered_rx) = mpsc::channel();
-    let slot_handle = thread::spawn(move || {
-        let _ = queued_tx.send(());
-        slot_sup.with_background_slot(&slot_stop_thread, || {
-            let _ = entered_tx.send(());
-            1u32
-        })
-    });
-    queued_rx.recv().unwrap();
-    // Submit a second normal job while the first holds a slot; both run ahead of the background waiter.
-    let (real2_tx, real2_rx) = mpsc::channel();
-    let real2_id = supervisor
-        .submit(spec(2, json!({"output": "real2"}), false), real2_tx)
-        .unwrap();
-    assert!(matches!(ending(&real2_rx).report, Report::Completed { .. }));
-    assert!(supervisor.forget(real2_id));
-    assert!(
-        entered_rx.try_recv().is_err(),
-        "background slot must not enter while a real job holds the supervisor"
-    );
-    slot_stop.stop();
-    assert_eq!(slot_handle.join().unwrap(), None);
-
-    // Once the real job finishes, a background job runs cleanly.
+    stop.stop();
+    assert!(!waiter.join().unwrap());
     drop(gate);
-    assert!(matches!(ending(&real_rx).report, Report::Completed { .. }));
-    assert!(supervisor.forget(real_id));
-
-    let ok = supervisor.run_background(spec(0, json!({"output": "ok"}), false), &Stop::default());
-    assert!(ok.is_ok());
-
-    // Even on a wide supervisor (4 slots), at most ONE background job runs at a time.
-    let wide = fixture.supervisor(4);
-    let bg1_gate_path = fixture.pid_file("bg-one");
-    let bg1_gate = fs::File::create(&bg1_gate_path).unwrap();
-    bg1_gate.lock().unwrap();
-    let bg1_sup = wide.clone();
-    let bg1_spec = spec(0, json!({"holdUntilReleased": bg1_gate_path}), false);
-    let bg1_thread = thread::spawn(move || bg1_sup.run_background(bg1_spec, &Stop::default()));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while wide.running() == 0 {
-        assert!(
-            Instant::now() < deadline,
-            "first background job did not start"
-        );
-        thread::yield_now();
-    }
-
-    let bg2_stop = Stop::default();
-    let bg2_sup = wide.clone();
-    let bg2_stop_thread = bg2_stop.clone();
-    let bg2_thread = thread::spawn(move || {
-        bg2_sup.run_background(spec(0, json!({"output": "two"}), false), &bg2_stop_thread)
-    });
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let active = wide.active_jobs();
-        if active.len() == 2 {
-            assert_eq!(
-                wide.running(),
-                1,
-                "at most one background reader may run at once"
-            );
-            assert!(active.iter().any(|j| j.phase == Phase::Queued));
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "second background job did not queue"
-        );
-        thread::yield_now();
-    }
-    bg2_stop.stop();
-    assert!(matches!(bg2_thread.join().unwrap(), Err(None)));
-    drop(bg1_gate);
-    assert!(bg1_thread.join().unwrap().is_ok());
+    assert!(matches!(ending(&rx).report, Report::Completed { .. }));
+    assert!(supervisor.forget(id));
+    assert!(supervisor.wait_for_idle(&Stop::default()));
 }
 
 #[test]
@@ -1127,7 +1060,7 @@ fn only_explicit_run_user_jobs_carry_user_job_kind() {
     let user_thread = thread::spawn(move || {
         sup_u.run_user(
             user_spec,
-            UserJobKind::Export,
+            UserJobKind::Export(77),
             &Stop::default(),
             &mut |_, _| {},
         )
@@ -1143,7 +1076,7 @@ fn only_explicit_run_user_jobs_carry_user_job_kind() {
                 internal.user_job, None,
                 "internal djvu-to-pdf helper must never enter Your jobs"
             );
-            assert_eq!(user.user_job, Some(UserJobKind::Export));
+            assert_eq!(user.user_job, Some(UserJobKind::Export(77)));
             break;
         }
         assert!(Instant::now() < deadline, "both jobs did not become active");

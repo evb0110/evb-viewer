@@ -304,7 +304,8 @@ pub enum UserJobKind {
     Ocr,
     ScanCleanup,
     Optimize,
-    Export,
+    /// Unique outer export run, which may outlive its engine step.
+    Export(u64),
     Combine,
 }
 
@@ -357,9 +358,7 @@ enum Lane {
     Short,
     /// Normal durable job started by the user or viewer.
     Normal,
-    /// Low-priority background inspection (for example Combine pre-start probe).
-    /// Runs strictly below `Short`/`Normal`, at most one across the app.
-    Background,
+
 }
 
 struct Job {
@@ -387,8 +386,6 @@ struct State {
     jobs: HashMap<JobId, Job>,
     queue: VecDeque<JobId>,
     running: usize,
-    /// External background readers currently holding a `with_background_slot` permit.
-    background_slots: usize,
     closed: bool,
     /// Reports dropped because their attempt was stale or stopped.
     stale: u64,
@@ -570,7 +567,7 @@ impl Supervisor {
             self.shared.stop(&mut state, id, keep_checkpoints);
         }
         self.shared.settled.notify_all();
-        while state.running > 0 || state.background_slots > 0 {
+        while state.running > 0 {
             let Some(left) = deadline.checked_duration_since(Instant::now()) else {
                 return false;
             };
@@ -683,64 +680,19 @@ impl Supervisor {
         self.run_with_progress_named(spec, None, None, Lane::Short, stop, &mut |_| {})
     }
 
-    /// Runs a low-priority background inspection strictly below normal and short jobs, sharing
-    /// the app-wide engine ceiling and memory budget. At most one runs at a time.
-    pub fn run_background(
-        &self,
-        spec: Spec,
-        stop: &Stop,
-    ) -> Result<(Option<Output>, Value), Option<Error>> {
-        self.run_with_progress_named(spec, None, None, Lane::Background, stop, &mut |_| {})
-    }
-
-    /// Waits for one low-priority background admission slot strictly below normal and short jobs,
-    /// runs `work`, and releases the slot. Returns `None` if `stop` triggers or the supervisor closes.
-    pub fn with_background_slot<T>(&self, stop: &Stop, work: impl FnOnce() -> T) -> Option<T> {
+    /// Let real jobs go first without reserving any capacity for optional file reads.
+    pub fn wait_for_idle(&self, stop: &Stop) -> bool {
         {
             let mut slot = stop.lock();
-            if slot.0 {
-                return None;
-            }
+            if slot.0 { return false; }
             slot.1 = Some(StopActive::Waiter(self.clone()));
         }
-        let acquired = {
-            let mut state = self.shared.lock();
-            loop {
-                if state.closed || stop.stopped() {
-                    break false;
-                }
-                let has_higher = state.queue.iter().any(|id| {
-                    state
-                        .jobs
-                        .get(id)
-                        .is_some_and(|job| job.lane != Lane::Background)
-                });
-                if !has_higher && self.shared.background_room(&state) {
-                    state.background_slots += 1;
-                    break true;
-                }
-                state = self
-                    .shared
-                    .settled
-                    .wait(state)
-                    .unwrap_or_else(|poison| poison.into_inner());
-            }
-        };
+        let mut state = self.shared.lock();
+        while !state.closed && !stop.stopped() && state.running != 0 {
+            state = self.shared.settled.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
         stop.lock().1 = None;
-        if !acquired {
-            return None;
-        }
-        struct Release<'a>(&'a Arc<Shared>);
-        impl Drop for Release<'_> {
-            fn drop(&mut self) {
-                let mut state = self.0.lock();
-                state.background_slots = state.background_slots.saturating_sub(1);
-                self.0.admit(&mut state);
-                self.0.settled.notify_all();
-            }
-        }
-        let _release = Release(&self.shared);
-        Some(work())
+        !state.closed && !stop.stopped()
     }
 
     fn wake_waiters(&self) {
@@ -866,7 +818,7 @@ enum StopActive {
     Waiter(Supervisor),
 }
 
-/// Whether work has been stopped, and the job or background slot wait running now.
+/// Whether work has been stopped, and the job or idle wait running now.
 type StopSlot = (bool, Option<StopActive>);
 
 impl Stop {
@@ -946,26 +898,10 @@ impl Shared {
         }
     }
 
-    /// Whether a single low-priority background reader may enter now.
-    fn background_room(&self, state: &State) -> bool {
-        let max = self.config.max_running.max(1);
-        let active = state.running + state.background_slots;
-        let bg_running = state.background_slots > 0
-            || state.jobs.values().any(|job| {
-                job.lane == Lane::Background
-                    && matches!(job.phase, Phase::Running | Phase::Stopping)
-            });
-        if bg_running || active >= max {
-            return false;
-        }
-        active == 0 || (max >= 3 && active + 1 < max)
-    }
-
-    /// Takes the next job that may start: short ones first (at most one beyond `max_running`),
-    /// then normal jobs up to `max_running`, then at most one background reader when capacity allows.
+    /// Short reads first, then ordinary jobs up to the configured limit.
     fn next(&self, state: &mut State) -> Option<JobId> {
         let max = self.config.max_running.max(1);
-        let active = state.running + state.background_slots;
+        let active = state.running;
         let is_full = active >= max;
         let runs_short = || {
             state.jobs.values().any(|job| {
@@ -988,31 +924,14 @@ impl Shared {
         if is_full {
             return None;
         }
-        if let Some(at) = state.queue.iter().position(|id| {
-            state
-                .jobs
-                .get(id)
-                .is_some_and(|job| job.lane == Lane::Normal)
-        }) {
-            return state.queue.remove(at);
-        }
-        if !self.background_room(state) {
-            return None;
-        }
-        let at = state.queue.iter().position(|id| {
-            state
-                .jobs
-                .get(id)
-                .is_some_and(|job| job.lane == Lane::Background)
-        })?;
-        state.queue.remove(at)
+        state.queue.pop_front()
     }
 
     /// What the next job may use. One beyond the limit leaves the running jobs the memory they
     /// were promised, down to what reads an ordinary file.
     fn budget(&self, state: &State) -> JobBudget {
         const LEAST_MB: u64 = 512;
-        let active_jobs = state.running + state.background_slots + 1;
+        let active_jobs = state.running + 1;
         let mut budget = run_budget(active_jobs);
         if active_jobs > self.config.max_running.max(1) {
             let granted = state.jobs.values().map(|job| job.granted_mb).sum::<u64>();

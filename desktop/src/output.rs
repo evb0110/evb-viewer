@@ -300,7 +300,7 @@ fn run_user_export_job(
                 job,
                 resumable: false,
             },
-            jobs::UserJobKind::Export,
+            jobs::UserJobKind::Export(stop.run()),
             display_name,
             stop,
             progress,

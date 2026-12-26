@@ -20,7 +20,7 @@ use std::{
     io::{self, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// Upper bound on pages counted in a single multi-page TIFF file before leaving the count unknown.
@@ -112,7 +112,7 @@ fn probe_file_with(
     path: &Path,
     stop: &Stop,
 ) -> Option<ProbeOutcome> {
-    if stop.stopped() {
+    if stop.stopped() || supervisor.is_some_and(|s| !s.wait_for_idle(stop)) {
         return None;
     }
     let meta = match std::fs::metadata(path) {
@@ -152,13 +152,9 @@ fn probe_file_with(
         }
         "pdf" => probe_pdf(supervisor, path, stop)?,
         "djvu" | "djv" => probe_djvu(supervisor, path, stop)?,
-        "tif" | "tiff" => {
-            run_in_background_slot(supervisor, stop, || probe_tiff(path, file_len, stop))?
-        }
-        "jp2" => run_in_background_slot(supervisor, stop, || probe_jp2(path, file_len, stop))?,
-        _ => run_in_background_slot(supervisor, stop, || {
-            probe_raster_image(path, &ext, file_len, stop)
-        })?,
+        "tif" | "tiff" => probe_tiff(path, file_len, stop)?,
+        "jp2" => probe_jp2(path, file_len, stop)?,
+        _ => probe_raster_image(path, &ext, file_len, stop)?,
     };
     if stop.stopped() {
         return None;
@@ -183,32 +179,15 @@ fn probe_file_with(
     })
 }
 
-fn run_in_background_slot<T>(
-    supervisor: Option<&Supervisor>,
-    stop: &Stop,
-    work: impl FnOnce() -> Option<T>,
-) -> Option<T> {
-    match supervisor {
-        Some(supervisor) => supervisor.with_background_slot(stop, work)?,
-        None => work(),
-    }
-}
-
 fn probe_pdf(supervisor: Option<&Supervisor>, path: &Path, stop: &Stop) -> Option<ProbeStatus> {
-    let Some(supervisor) = supervisor else {
-        return Some(ProbeStatus::Unknown);
-    };
-    let spec = Spec {
-        owner: 0,
-        job: json!({
-            "kind": "pdf-structure",
-            "options": { "kind": "page-count" }
-        }),
-        inputs: vec![path.to_path_buf()],
-        resumable: false,
-    };
-    match supervisor.run_background(spec, stop) {
-        Ok((_, report)) => match report["pageCount"]
+    let Some(supervisor) = supervisor else { return Some(ProbeStatus::Unknown) };
+    let Ok(scratch) = Scratch::create() else { return Some(ProbeStatus::Unknown) };
+    let job = json!({"kind": "pdf-structure", "options": {"kind": "page-count"}});
+    // Do not own an admission slot while a drive is stalled. Yield the optional
+    // child process as soon as a real job starts.
+    let stopped = || stop.stopped() || supervisor.running() != 0;
+    match engine::run_cancellable(&[path], &scratch, job, &stopped, |_, _| {}) {
+        Ok(result) => match result.report["pageCount"]
             .as_u64()
             .and_then(|count| u32::try_from(count).ok())
         {
@@ -219,10 +198,10 @@ fn probe_pdf(supervisor: Option<&Supervisor>, path: &Path, stop: &Stop) -> Optio
             Some(pages) => Some(ProbeStatus::Pages(pages)),
             None => Some(ProbeStatus::Unknown),
         },
-        Err(None) => None,
+        Err(_) if stop.stopped() => None,
         // The structure reader can return the parser's specific xref refusal under
         // the generic native-failure code. Other native failures remain advisory.
-        Err(Some(error))
+        Err(error)
             if error.code == "native-failure"
                 && error.message == "failed parsing cross reference table" =>
         {
@@ -231,7 +210,7 @@ fn probe_pdf(supervisor: Option<&Supervisor>, path: &Path, stop: &Stop) -> Optio
                 error.message,
             )))
         }
-        Err(Some(error)) => {
+        Err(error) => {
             if is_proven_pdf_invalid(&error.code) {
                 Some(ProbeStatus::Invalid(error))
             } else {
@@ -245,18 +224,19 @@ fn probe_djvu(supervisor: Option<&Supervisor>, path: &Path, stop: &Stop) -> Opti
     let Some(supervisor) = supervisor else {
         return Some(ProbeStatus::Unknown);
     };
-    let inner = supervisor.with_background_slot(stop, || {
+
         let Ok(revision) = engine::file_revision(path) else {
             return Some(ProbeStatus::Unknown);
         };
-        let stopped = || stop.stopped();
+        let stopped = || stop.stopped() || supervisor.running() != 0;
         match crate::djvu::probe(path, revision, &stopped) {
             Ok(0) => Some(ProbeStatus::Invalid(Error::new(
                 "no-pages",
                 "This DjVu has no pages",
             ))),
             Ok(pages) => Some(ProbeStatus::Pages(pages)),
-            Err(None) => None,
+            Err(None) if stop.stopped() => None,
+            Err(None) => Some(ProbeStatus::Unknown),
             Err(Some(error)) => {
                 if is_proven_djvu_invalid(&error.code) {
                     Some(ProbeStatus::Invalid(error))
@@ -265,9 +245,8 @@ fn probe_djvu(supervisor: Option<&Supervisor>, path: &Path, stop: &Stop) -> Opti
                 }
             }
         }
-    })?;
-    inner
 }
+
 
 /// Reads only JPEG SOF header markers via a buffer, seeking past metadata segments without
 /// ever loading the compressed image payload into RAM.
@@ -811,14 +790,18 @@ struct ProbeRequest {
 #[derive(Default)]
 struct ProbeLaneState {
     queue: VecDeque<ProbeRequest>,
-    current: Option<(u64, u64, Stop)>,
+    current: Option<(u64, u64, Stop, Stop)>,
+    reads: usize,
     worker_started: bool,
 }
 
 type ProbeRunner = dyn Fn(&Path, &Stop) -> Option<ProbeOutcome> + Send + Sync;
 
-/// Single process-wide background reader for Combine page counts and validity checks.
-/// At most one probe executes at a time across every window and Combine page, below real jobs.
+/// One extra reader can replace a timed-out OS call. Further rows stay unknown
+/// while both readers are blocked.
+const READ_LIMIT: usize = 2;
+const READ_TIMEOUT: Duration = Duration::from_secs(3);
+/// The one serial queue shared by all Combine pages.
 pub struct ProbeLane {
     state: Mutex<ProbeLaneState>,
     runner: Arc<ProbeRunner>,
@@ -905,45 +888,75 @@ impl ProbeLane {
             state
                 .current
                 .as_ref()
-                .and_then(|(page, id, stop)| matches(*page, *id).then(|| stop.clone()))
+                .and_then(|(page, id, row_stop, read_stop)| matches(*page, *id).then(|| (row_stop.clone(), read_stop.clone())))
         };
-        if let Some(stop) = active {
-            stop.stop();
+        if let Some((row_stop, read_stop)) = active {
+            row_stop.stop();
+            read_stop.stop();
+        }
+    }
+
+    fn read(self: &Arc<Self>, path: PathBuf, stop: &Stop) -> ProbeOutcome {
+        let unknown = ProbeOutcome { size: None, status: ProbeStatus::Unknown };
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.reads >= READ_LIMIT { return unknown; }
+            state.reads += 1;
+        }
+        // A blocked kernel call cannot be interrupted by Stop. Keep it charged
+        // until the thread returns, even if its result is no longer wanted.
+        struct Permit(Arc<ProbeLane>);
+        impl Drop for Permit {
+            fn drop(&mut self) {
+                self.0.state.lock().unwrap_or_else(|e| e.into_inner()).reads -= 1;
+            }
+        }
+        let permit = Permit(self.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let token = stop.clone();
+        let worker = std::thread::Builder::new().name("evb-combine-read".into()).spawn(move || {
+            let outcome = (permit.0.runner)(&path, &token);
+            drop(permit);
+            let _ = tx.send(outcome);
+        });
+        if worker.is_err() { return unknown; }
+        match rx.recv_timeout(READ_TIMEOUT) {
+            Ok(Some(outcome)) => outcome,
+            _ => {
+                stop.stop();
+                unknown
+            }
         }
     }
 
     fn run_loop(self: Arc<Self>) {
         loop {
+            let read_stop = Stop::default();
             let req = {
                 let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 let Some(req) = state.queue.pop_front() else {
                     state.worker_started = false;
                     return;
                 };
-                state.current = Some((req.generation, req.row_id, req.stop.clone()));
+                state.current = Some((req.generation, req.row_id, req.stop.clone(), read_stop.clone()));
                 req
             };
-            let outcome = (self.runner)(&req.path, &req.stop);
-            {
-                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                state.current = None;
-            }
+            let outcome = self.read(req.path, &read_stop);
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).current = None;
             if req.stop.stopped() {
                 continue;
             }
-            if let Some(outcome) = outcome {
-                let _ = req.reply.unbounded_send(ProbeDelivery {
-                    generation: req.generation,
-                    row_id: req.row_id,
-                    stop: req.stop,
-                    outcome,
-                });
-            }
+            let _ = req.reply.unbounded_send(ProbeDelivery {
+                generation: req.generation,
+                row_id: req.row_id,
+                stop: req.stop,
+                outcome,
+            });
         }
     }
 }
 
-/// Process-wide Combine background reader (at most one active probe across all tabs and windows).
+/// One serial queue across every tab and window.
 pub fn probe_lane() -> &'static Arc<ProbeLane> {
     static LANE: OnceLock<Arc<ProbeLane>> = OnceLock::new();
     LANE.get_or_init(|| ProbeLane::new(Arc::new(probe_file)))
@@ -1502,6 +1515,34 @@ mod tests {
         let cancelled = Stop::default();
         cancelled.stop();
         assert!(probe_file_with(None, &png, &cancelled).is_none());
+    }
+
+    #[test]
+    fn stuck_reads_time_out_and_do_not_create_unlimited_workers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let started = Arc::new(AtomicUsize::new(0));
+        let count = started.clone();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        let lane = ProbeLane::new_for_test(move |_, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(30));
+            Some(ProbeOutcome { size: Some(12), status: ProbeStatus::Pages(1) })
+        });
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        for row in 1..=8 {
+            lane.enqueue(1, row, "offline.tif".into(), tx.clone());
+        }
+        drop(tx);
+        use futures::StreamExt;
+        for row in 1..=8 {
+            let delivery = futures::executor::block_on(rx.next()).expect("missing row");
+            assert_eq!(delivery.row_id, row);
+            assert!(!delivery.stop.stopped());
+            assert_eq!(delivery.outcome.status, ProbeStatus::Unknown);
+        }
+        assert_eq!(started.load(Ordering::SeqCst), 2);
+        drop(release);
     }
 
     #[test]

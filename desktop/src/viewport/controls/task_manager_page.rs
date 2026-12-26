@@ -15,7 +15,7 @@ use crate::{
     },
     task_manager::{
         self, CacheSummary, EndAction, ProcessKind, ReportContext, RowDescriptor, RowSample,
-        Sampler, Snapshot, SortColumn, SortState, UserJobDescriptor, UserJobSample,
+        Sampler, Snapshot, SortColumn, SortState, StopTarget, UserJobDescriptor, UserJobSample,
     },
     ui::{self, Kept, ProgressBar, TooltipExt as _, tokens},
     workspace::session,
@@ -144,7 +144,7 @@ fn classify_user_job(kind: jobs::UserJobKind) -> (ProcessKind, &'static str) {
             (ProcessKind::ScanCleanupJob, "taskManager.jobScanCleanup")
         }
         jobs::UserJobKind::Optimize => (ProcessKind::OptimizeJob, "taskManager.jobOptimize"),
-        jobs::UserJobKind::Export => (ProcessKind::ExportJob, "taskManager.jobExport"),
+        jobs::UserJobKind::Export(_) => (ProcessKind::ExportJob, "taskManager.jobExport"),
         jobs::UserJobKind::Combine => (ProcessKind::CombineJob, "taskManager.jobCombine"),
     }
 }
@@ -296,6 +296,11 @@ fn partition_job_summaries(
             user_jobs.push(UserJobDescriptor {
                 id: format!("job:{}", job.id),
                 job_id: job.id,
+                target: match user_kind {
+                    jobs::UserJobKind::Export(run) => StopTarget::Export(run),
+                    jobs::UserJobKind::Combine => StopTarget::Combine(job.owner),
+                    _ => StopTarget::Engine,
+                },
                 owner: job.owner,
                 kind,
                 label: strings.text(title_key).to_owned(),
@@ -342,8 +347,7 @@ fn partition_job_summaries(
             can_end: cancellable && job.phase != jobs::Phase::Stopping,
             end_action: cancellable.then_some(EndAction::CancelJob {
                 job_id: job.id,
-                owner: job.owner,
-                kind,
+                target: StopTarget::Engine,
             }),
         });
     }
@@ -359,16 +363,33 @@ fn all_workspaces(cx: &App) -> Vec<crate::workspace::window::WorkspaceHandle> {
     }
 }
 
-/// Combine assigns a fresh owner to each run, including its final adoption step.
-/// Other jobs reuse document IDs, so only their exact supervisor job ID is safe to stop.
-fn stop_combine_run(owner: jobs::OwnerId, cx: &mut App) -> bool {
+/// A completed engine step can leave its outer operation validating or publishing.
+fn stop_outer_run(target: StopTarget, cx: &mut App) -> bool {
+    match target {
+        StopTarget::Engine => return false,
+        StopTarget::Export(run) if session::stop_extraction(run, cx) => return true,
+        _ => {}
+    }
     for workspace in all_workspaces(cx) {
         let Ok(ws) = workspace.read(cx) else { continue };
-        let target = ws.agent_tabs().1.into_iter().find_map(|(_, _, _, viewer)| {
-            (viewer.read(cx).combine_job_owner() == Some(owner)).then(|| viewer.clone())
+        let found = ws.agent_tabs().1.into_iter().find_map(|(_, _, _, viewer)| {
+            let v = viewer.read(cx);
+            let matches = match target {
+                StopTarget::Combine(owner) => v.combine_job_owner() == Some(owner),
+                StopTarget::Export(run) => v.export_job().is_some_and(|(job, _)| job.run == run),
+                StopTarget::Engine => false,
+            };
+            matches.then(|| viewer.clone())
         });
-        if let Some(viewer) = target {
-            return viewer.update(cx, |v, cx| v.cancel_combine_for_owner(owner, cx));
+        if let Some(viewer) = found {
+            return viewer.update(cx, |v, cx| match target {
+                StopTarget::Combine(owner) => v.cancel_combine_for_owner(owner, cx),
+                StopTarget::Export(_) => {
+                    v.cancel_export(cx);
+                    true
+                }
+                StopTarget::Engine => false,
+            });
         }
     }
     false
@@ -912,11 +933,7 @@ impl Viewer {
                     }
                 });
             }
-            EndAction::CancelJob {
-                job_id,
-                owner,
-                kind,
-            } => {
+            EndAction::CancelJob { job_id, target } => {
                 let strings = cx.global::<Settings>().active.strings.clone();
                 if let Some(page) = self.controls.task_manager_page.as_mut() {
                     // Guard against repeated presses before the deferred check or next sample lands.
@@ -932,8 +949,7 @@ impl Viewer {
                 let this = cx.entity().downgrade();
                 // Deferred: this window's `Workspace` is borrowed until the click ends.
                 cx.defer(move |cx| {
-                    let stopped_owner =
-                        kind == ProcessKind::CombineJob && stop_combine_run(owner, cx);
+                    let stopped_owner = stop_outer_run(target, cx);
                     let _ = this.update(cx, |viewer, cx| {
                         let strings = cx.global::<Settings>().active.strings.clone();
                         let Some(page) = viewer.controls.task_manager_page.as_mut() else {
@@ -1381,16 +1397,12 @@ impl Viewer {
                     })
                     .child(stop_label.clone());
                 if enabled {
-                    let kind = job.kind;
+                    let target = job.target;
                     stop_btn =
                         stop_btn.on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
                             if event.click_count() < 2 {
                                 viewer.execute_end_action(
-                                    EndAction::CancelJob {
-                                        job_id,
-                                        owner,
-                                        kind,
-                                    },
+                                    EndAction::CancelJob { job_id, target },
                                     cx,
                                 );
                             }
@@ -2587,7 +2599,7 @@ mod tests {
             5,
             10,
             "image-export",
-            Some(jobs::UserJobKind::Export),
+            Some(jobs::UserJobKind::Export(77)),
             jobs::Phase::Running,
         );
         tiff_export.detail = Some("multipage-tiff".into());
@@ -2673,6 +2685,7 @@ mod tests {
         assert!(!user_jobs[2].can_stop);
 
         assert_eq!(user_jobs[3].status, "6 of 10 pages");
+        assert_eq!(user_jobs[4].target, StopTarget::Export(77));
         assert_eq!(user_jobs[4].status, "3 of 10 pages");
         assert_eq!(
             user_jobs[5].document_name.as_deref(),
@@ -2793,6 +2806,7 @@ mod tests {
                     descriptor: UserJobDescriptor {
                         id: "job:42".into(),
                         job_id: 42,
+                        target: StopTarget::Engine,
                         owner: doc_key,
                         kind: ProcessKind::OcrJob,
                         label: "Text recognition".into(),
@@ -2893,6 +2907,7 @@ mod tests {
                     descriptor: UserJobDescriptor {
                         id: "job:901".into(),
                         job_id: 901,
+                        target: StopTarget::Engine,
                         owner: 99999,
                         kind: ProcessKind::OcrJob,
                         label: "Text recognition".into(),
@@ -2943,6 +2958,7 @@ mod tests {
                     descriptor: UserJobDescriptor {
                         id: "job:902".into(),
                         job_id: 902,
+                        target: StopTarget::Combine(combine_owner),
                         owner: combine_owner,
                         kind: ProcessKind::CombineJob,
                         label: "Combine files".into(),
@@ -3014,6 +3030,7 @@ mod tests {
                     descriptor: UserJobDescriptor {
                         id: "job:903".into(),
                         job_id: 903,
+                        target: StopTarget::Combine(combine_owner),
                         owner: combine_owner,
                         kind: ProcessKind::CombineJob,
                         label: "Combine files".into(),
@@ -3052,5 +3069,42 @@ mod tests {
             combine_viewer.read_with(&cx, |v, _| v.combine_names_for_test()),
             vec!["scan.png"]
         );
+
+        // The engine step disappeared. The same tab can already have a later export.
+        let previous = jobs::Stop::default();
+        let current = jobs::Stop::default();
+        cx.update(|_, cx| {
+            combine_viewer.update(cx, |v, _| v.set_engine_export_for_test(current.clone()));
+        });
+        for (id, run) in [(904, previous.run()), (905, current.run())] {
+            cx.update(|_, cx| {
+                tm_viewer.update(cx, |v, cx| {
+                    let page = v.controls.task_manager_page.as_mut().unwrap();
+                    page.notice = None;
+                    let mut snap = page.snapshot.shown().cloned().unwrap();
+                    snap.jobs = vec![UserJobSample {
+                        descriptor: UserJobDescriptor {
+                            id: format!("job:{id}"), job_id: id, owner: combine_owner,
+                            target: StopTarget::Export(run), kind: ProcessKind::ExportJob,
+                            label: "Export".into(), document_name: Some("scan.png".into()),
+                            has_tab: true, status: "1 of 1 page".into(), fraction: Some(1.0),
+                            root_pid: None, can_stop: true,
+                        },
+                        memory_bytes: None, cpu_percent: None, process_count: 0,
+                    }];
+                    page.snapshot.set_ready(page.next_sample_key, snap);
+                    cx.notify();
+                });
+            });
+            cx.refresh().unwrap();
+            let button = cx.debug_bounds(if id == 904 { "tm-job-stop-904" } else { "tm-job-stop-905" }).unwrap();
+            cx.simulate_click(button.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(current.stopped(), run == current.run());
+            let notice = tm_viewer.read_with(&cx, |v, _| {
+                v.controls.task_manager_page.as_ref().unwrap().current_notice().map(str::to_owned)
+            });
+            assert_eq!(notice.as_deref(), (run == previous.run()).then_some("This job has already finished."));
+        }
     }
 }
