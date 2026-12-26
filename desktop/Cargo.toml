@@ -27,10 +27,15 @@ edition = "2024"
 license = "MIT"
 rust-version = "1.100"
 publish = false
+default-run = "evb-viewer-next"
 
 [[bin]]
 name = "evb-viewer-next"
 path = "src/main.rs"
+
+[[bin]]
+name = "zoom-layout-bench"
+path = "src/bin/zoom_layout_bench.rs"
 
 [features]
 rehearsal-feed = ["evb-updater/rehearsal-feed"]

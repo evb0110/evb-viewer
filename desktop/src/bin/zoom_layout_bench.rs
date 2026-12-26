@@ -1,7 +1,7 @@
 //! Times one continuous zoom packet and one scroll packet across short and
 //! long books (1, 200, 2,000, and 10,000 pages; equal and mixed page sizes;
 //! single and facing view modes):
-//! `cargo run --locked --release -p evb-desktop --example zoom_layout_bench [rounds]`.
+//! `cargo run --locked --release -p evb-desktop --bin zoom-layout-bench [rounds]`.
 
 use std::hint::black_box;
 use std::time::Instant;
