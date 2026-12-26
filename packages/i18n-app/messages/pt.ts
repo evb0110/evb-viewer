@@ -126,7 +126,7 @@ export default {
             mixedNote: 'As zonas de imagem têm efeito no modo de saída «Texto + imagens».',
             useMixedOutput: 'Usar saída mista',
             delete: 'Eliminar a zona selecionada',
-            resizeHandle: 'Redimensionar a zona a partir do {direction}',
+            resizeHandle: 'Redimensionar a zona ({direction})',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'canto superior esquerdo',
@@ -499,6 +499,7 @@ export default {
         completedTitle: 'Limpeza de digitalizações concluída',
         completedPartialTitle: 'Páginas selecionadas limpas',
         choicesNotStored: {
+            close: 'Ao fechar «{name}», perderá as definições de limpeza não guardadas.',
             title: 'Estas definições de limpeza não são guardadas',
             fileChanged: 'O ficheiro foi alterado depois de aberto. As suas definições aplicam-se até o fechar.',
             tooManyPages: 'Não é possível guardar definições para mais de {max} páginas. Aplicam-se até fechar o ficheiro.',
@@ -1157,6 +1158,9 @@ export default {
         inventoryIncompleteTitle: 'Lista de anotações incompleta',
         inventoryIncompleteDocumentParseFailure: 'Não foi possível ler as anotações existentes deste PDF.',
         inventoryIncompleteUnreadablePages: 'Algumas páginas não puderam ser lidas, por isso as suas anotações não constam desta lista.',
+        incompleteThread: 'Não é possível eliminar este comentário porque podem faltar respostas.',
+        inventoryIncompleteUnreadablePageAt: 'Não foi possível ler algumas anotações da página {pages}.',
+        inventoryIncompleteUnreadablePagesAt: 'Não foi possível ler algumas anotações das páginas {pages}.',
         inventoryIncompleteScanLimit:
             'Este documento é demasiado grande para ser analisado por completo, por isso faltam algumas anotações nesta lista.',
         noAnnotationsFound: 'Nenhuma anotação encontrada.',
@@ -2284,6 +2288,17 @@ export default {
         canceled: 'Operação de páginas cancelada. O documento não foi alterado.',
         elapsed: '{time} decorrido',
         exportPages: 'Exportar páginas',
+        extractUnknown: 'Não foi possível verificar os anexos ou os metadados. Escolha o que omitir.',
+        extractPageItems: 'Mantêm-se os elementos exclusivos de cada página.',
+        extractShared: 'Uma página ou outro elemento usa os dados a omitir. Não foi criado nenhum PDF.',
+        extractIncludesBoth:
+            'Os anexos de todo o documento e os metadados do documento mantêm-se no novo PDF, salvo se optar por deixá-los de fora.',
+        extractIncludesAttachments: 'Os anexos de todo o documento mantêm-se no novo PDF, salvo se optar por deixá-los de fora.',
+        extractIncludesMetadata:
+            'Os metadados do documento (como título, autor e datas) mantêm-se no novo PDF, salvo se optar por deixá-los de fora.',
+        extractOmitAttachments: 'Deixar de fora os anexos de todo o documento',
+        extractOmitMetadata: 'Deixar de fora os metadados do documento',
+        extractAction: 'Extrair…',
     },
     activity: {
         regionLabel: 'Tarefas em curso',
@@ -2316,6 +2331,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Avisos de terceiros',
         privacyPolicyLinkLabel: 'Política de privacidade',
         backToViewer: 'Voltar ao visualizador',
+        backTo: 'Voltar para «{name}»',
     },
     settings: {
         search: 'Pesquisar nas definições',
@@ -2536,6 +2552,8 @@ export default {
             'A aplicação não se consegue atualizar a partir do local onde está agora, mas a sua versão atual continua a funcionar: feche-a, mova-a para a pasta Aplicações e abra-a a partir daí.',
         installUpdateFolder:
             'O EVB Viewer não pode escrever na pasta onde guarda as atualizações, mas a sua versão atual continua a funcionar: peça a um administrador que lhe dê acesso a essa pasta, ou transfira a nova versão e instale-a manualmente.',
+        installSignInWindows:
+            'O Windows não conseguiu identificar ou abrir a conta com que iniciou sessão. Termine a sessão e volte a iniciá-la. Se o problema persistir, contacte o administrador.',
         installStillRunning:
             'Outro programa ainda estava a utilizar os ficheiros da aplicação, por isso a atualização não foi instalada, mas a sua versão atual continua a funcionar: feche os programas que trabalham com o EVB Viewer, como um assistente de IA, e tente novamente.',
         installUnverified:

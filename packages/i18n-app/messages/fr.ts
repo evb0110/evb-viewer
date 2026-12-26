@@ -496,6 +496,7 @@ export default {
         completedTitle: 'Nettoyage des scans terminé',
         completedPartialTitle: 'Pages sélectionnées nettoyées',
         choicesNotStored: {
+            close: 'Si vous fermez « {name} », les réglages de nettoyage non enregistrés seront perdus.',
             title: 'Ces réglages de nettoyage ne sont pas enregistrés',
             fileChanged: 'Le fichier a été modifié après son ouverture. Vos réglages s’appliquent jusqu’à sa fermeture.',
             tooManyPages:
@@ -1161,6 +1162,9 @@ export default {
         inventoryIncompleteTitle: 'Liste d’annotations incomplète',
         inventoryIncompleteDocumentParseFailure: 'Les annotations existantes n’ont pas pu être lues dans ce PDF.',
         inventoryIncompleteUnreadablePages: 'Certaines pages n’ont pas pu être lues, leurs annotations sont donc absentes de cette liste.',
+        incompleteThread: 'Impossible de supprimer ce commentaire car des réponses pourraient manquer.',
+        inventoryIncompleteUnreadablePageAt: 'Certaines annotations de la page {pages} n’ont pas pu être lues.',
+        inventoryIncompleteUnreadablePagesAt: 'Certaines annotations des pages {pages} n’ont pas pu être lues.',
         inventoryIncompleteScanLimit:
             'Ce document est trop volumineux pour être analysé entièrement, certaines annotations sont donc absentes de cette liste.',
         noAnnotationsFound: 'Aucune annotation trouvée.',
@@ -2293,6 +2297,17 @@ export default {
         canceled: 'Opération sur les pages annulée. Le document n’a pas été modifié.',
         elapsed: 'Temps écoulé : {time}',
         exportPages: 'Exporter les pages',
+        extractUnknown: 'Impossible de vérifier les pièces jointes et les métadonnées. Choisissez les éléments à exclure.',
+        extractPageItems: 'Les éléments propres à chaque page sont conservés.',
+        extractShared: 'Une page ou un autre élément utilise les données à exclure. Aucun PDF n’a été créé.',
+        extractIncludesBoth:
+            'Les pièces jointes du document et ses métadonnées restent dans le nouveau PDF, sauf si vous choisissez de les exclure.',
+        extractIncludesAttachments: 'Les pièces jointes du document restent dans le nouveau PDF, sauf si vous choisissez de les exclure.',
+        extractIncludesMetadata:
+            'Les métadonnées du document (comme le titre, l’auteur et les dates) restent dans le nouveau PDF, sauf si vous choisissez de les exclure.',
+        extractOmitAttachments: 'Exclure les pièces jointes du document',
+        extractOmitMetadata: 'Exclure les métadonnées du document',
+        extractAction: 'Extraire…',
     },
     activity: {
         regionLabel: 'Tâches en cours',
@@ -2325,6 +2340,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Avis sur les composants tiers',
         privacyPolicyLinkLabel: 'Politique de confidentialité',
         backToViewer: 'Retour au lecteur',
+        backTo: 'Retour à « {name} »',
     },
     settings: {
         search: 'Rechercher dans les paramètres',
@@ -2551,6 +2567,8 @@ export default {
             'L’application ne peut pas se mettre à jour depuis son emplacement actuel, mais votre version actuelle continue de fonctionner : quittez-la, déplacez-la dans le dossier Applications et ouvrez-la depuis ce dossier.',
         installUpdateFolder:
             'EVB Viewer ne peut pas écrire dans le dossier où il conserve les mises à jour, mais votre version actuelle continue de fonctionner : demandez à un administrateur de vous donner accès à ce dossier, ou téléchargez la nouvelle version et installez-la vous-même.',
+        installSignInWindows:
+            'Windows n’a pas pu identifier ou ouvrir le compte utilisé pour votre session. Déconnectez-vous, puis reconnectez-vous. Si le problème persiste, contactez votre administrateur.',
         installStillRunning:
             'Un autre programme utilisait encore les fichiers de l’application, la mise à jour n’a donc pas été installée, mais votre version actuelle continue de fonctionner : fermez les programmes qui travaillent avec EVB Viewer, comme un assistant IA, puis réessayez.',
         installUnverified:

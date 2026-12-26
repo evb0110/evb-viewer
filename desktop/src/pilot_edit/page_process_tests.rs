@@ -1030,7 +1030,13 @@ fn page_one_is_index_zero_and_page_three_index_two() {
         let source = output_source(&check);
         let strings = Default::default();
         let copy = source.choose_copy(path, &strings)?;
-        let written = source.extract(pages, copy, &strings, &stop);
+        let written = source.extract(
+            pages,
+            crate::output::ExtractOptions::default(),
+            copy,
+            &strings,
+            &stop,
+        );
         written.map(|written| written.path)
     };
     fs::write(root.join("occupied.pdf"), b"not approved").unwrap();
@@ -5914,7 +5920,13 @@ fn an_extraction_waits_its_turn_and_a_stop_leaves_no_file() {
     let extract = || {
         let source = output_source(&check);
         let copy = source.choose_copy(chosen.clone(), &Default::default())?;
-        source.extract(vec![0], copy, &Default::default(), &Stop::default())
+        source.extract(
+            vec![0],
+            crate::output::ExtractOptions::default(),
+            copy,
+            &Default::default(),
+            &Stop::default(),
+        )
     };
     assert_eq!(extract().unwrap_err().code, "shutting-down");
     assert!(!chosen.exists());
@@ -5938,7 +5950,13 @@ fn an_extraction_that_left_another_file_behind_is_uncertain() {
         let copy = source.choose_copy(chosen, &Default::default()).unwrap();
         crate::output::pdf_copy::disturb_next_write(&folder, is_kept);
         let error = source
-            .extract(vec![0], copy, &Default::default(), &Default::default())
+            .extract(
+                vec![0],
+                crate::output::ExtractOptions::default(),
+                copy,
+                &Default::default(),
+                &Default::default(),
+            )
             .unwrap_err();
         crate::store::drill::testing::clear();
         let uncertain = engine::UserReason::PublicationUncertain;

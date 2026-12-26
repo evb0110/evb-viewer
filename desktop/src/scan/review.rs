@@ -1052,13 +1052,17 @@ impl Review {
             return;
         }
         let sig = matched_size_signature(&self.options);
-        let review = self
+        let review = if let Some(index) = self
             .matched_size_reviews
             .iter()
-            .rev()
-            .find(|(s, _)| *s == sig)
-            .map(|(_, review)| review)
-            .filter(|review| review.settled);
+            .position(|(s, _)| *s == sig)
+        {
+            // Undo can bring back a cached measurement. Keep the last one shown at the end.
+            self.matched_size_reviews[index..].rotate_left(1);
+            self.matched_size_reviews.last().map(|(_, review)| review)
+        } else {
+            None
+        };
         self.size_warnings = Arc::new(SizeWarnings::build(
             review,
             &self.options,
@@ -1080,6 +1084,15 @@ impl Review {
         self.insert_matched_size_review(generation, signature, review);
         self.rebuild_size_warnings();
         true
+    }
+
+    /// Only the dimensions in Settings keep the last measurement while a crop is measured.
+    /// Findings and acknowledgements always require the current signature.
+    pub fn displayed_size(&self, generation: u64) -> Option<&MatchedSizeReview> {
+        if !self.options.match_page_size || self.size_review_generation != generation {
+            return None;
+        }
+        self.matched_size_reviews.last().map(|(_, review)| review)
     }
 
     /// Cached page-indexed size warnings for `generation` and the current options.
@@ -1764,7 +1777,13 @@ mod tests {
             Some(90.0)
         );
         assert!(review.size_warnings(1).entry_for(1).is_some());
+        let width = |review: &Review| review.displayed_size(1).unwrap().target_width_points;
+        assert_eq!(width(&review), Some(90.0));
+        assert!(review.undo());
+        assert_eq!(width(&review), Some(120.0));
         assert!(review.edit(|o| o.set_document_margins(Margins::all(15.0))));
+        assert_eq!(width(&review), Some(120.0));
+        assert!(review.displayed_size(2).is_none());
         assert!(Arc::ptr_eq(review.current(1).unwrap(), &measured));
         assert!(!review.wants_detection(1));
         assert!(review.size_warnings(1).by_page.is_empty());
@@ -1913,7 +1932,11 @@ mod tests {
                 });
             });
         }));
-        // Stale pre-crop warning drops immediately.
+        // Only the visible dimensions stay while the crop is measured.
+        assert_eq!(
+            review.displayed_size(1).unwrap().target_width_points,
+            Some(100.0)
+        );
         assert!(review.size_warnings(1).by_page.is_empty());
 
         // R6.3: fresh settled base preview for the cropped page is NOT hidden by the manual box.

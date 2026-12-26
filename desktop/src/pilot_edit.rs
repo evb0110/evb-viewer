@@ -1580,6 +1580,14 @@ impl PilotEdit {
         kinds::read(path, &Stop::default())
     }
 
+    pub(crate) fn inventory(&self) -> Option<&AnnotationInventory> {
+        self.history.inventory.as_ref()
+    }
+
+    pub(crate) fn set_inventory(&mut self, inventory: AnnotationInventory) {
+        Arc::make_mut(&mut self.history).inventory = Some(inventory);
+    }
+
     /// Applying edits and page operations require the inventory of the original bytes.
     pub fn ready(&self) -> bool {
         self.baseline == Baseline::Ready
@@ -2201,7 +2209,10 @@ impl PilotEdit {
                     };
                     Some(patch)
                 }
-                Delete => Some(serde_json::Map::new()),
+                Delete => {
+                    self.check_thread_delete(entity)?;
+                    Some(serde_json::Map::new())
+                }
             };
             if let Some(patch) = patch {
                 batch.push((id.to_owned(), patch, matches!(edit, Delete)));
@@ -2217,9 +2228,21 @@ impl PilotEdit {
         Ok(true)
     }
 
+    fn check_thread_delete(&self, entity: &Entity) -> Result<(), Error> {
+        if entity.identity.pdf_ref.is_some() && self.inventory().is_some_and(|read| !read.complete)
+        {
+            return Err(Error::new(
+                "incomplete-thread",
+                "Cannot delete this comment because some replies may be missing.",
+            )
+            .with_reason(crate::engine::UserReason::IncompleteThread));
+        }
+        Ok(())
+    }
+
     /// Deletes a live annotation as one undoable command.
     pub fn remove(&mut self, id: &str) -> Result<(), Error> {
-        self.editable_entity(id)?;
+        self.check_thread_delete(self.editable_entity(id)?)?;
         Arc::make_mut(&mut self.history)
             .delete(id, now())
             .map_err(|error| Error::new("history", error))?;
@@ -2264,7 +2287,7 @@ impl PilotEdit {
     /// The live annotations the bytes hold.
     pub fn saved_count(&self) -> usize {
         self.live()
-            .filter(|entity| entity.identity.pdf_ref.is_some())
+            .filter(|entity| entity.identity.pdf_ref.is_some() || entity.persisted_revision >= 0)
             .count()
     }
 

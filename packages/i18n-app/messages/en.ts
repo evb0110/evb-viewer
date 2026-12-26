@@ -547,6 +547,9 @@ export default {
         inventoryIncompleteTitle: 'Incomplete annotation list',
         inventoryIncompleteDocumentParseFailure: 'Existing annotations could not be read from this PDF.',
         inventoryIncompleteUnreadablePages: 'Some pages could not be read, so their annotations are missing from this list.',
+        incompleteThread: 'Cannot delete this comment because some replies may be missing.',
+        inventoryIncompleteUnreadablePageAt: 'Some annotations on page {pages} could not be read.',
+        inventoryIncompleteUnreadablePagesAt: 'Some annotations on pages {pages} could not be read.',
         inventoryIncompleteScanLimit: 'This document is too large to scan completely, so some annotations are missing from this list.',
         noAnnotationsFound: 'No annotations found.',
         noAnnotationsHint: 'Use the tools above to add an annotation.',
@@ -1265,6 +1268,7 @@ export default {
         completedTitle: 'Scan cleanup complete',
         completedPartialTitle: 'Selected pages cleaned',
         choicesNotStored: {
+            close: 'Closing “{name}” will discard its unsaved cleanup settings.',
             title: 'These cleanup settings are not saved',
             fileChanged: 'The file was changed after it was opened. Your settings apply until you close it.',
             tooManyPages: 'Settings for more than {max} pages cannot be saved. They apply until you close the file.',
@@ -2258,6 +2262,15 @@ export default {
         canceled: 'Page operation canceled. The document is unchanged.',
         elapsed: '{time} elapsed',
         exportPages: 'Export Pages',
+        extractUnknown: 'We could not check for attachments or metadata. Choose what to leave out.',
+        extractPageItems: 'Items attached only to individual pages stay with them.',
+        extractShared: 'A selected page or another item still uses the data you chose to leave out. No PDF was created.',
+        extractIncludesBoth: 'Document-wide attachments and document metadata stay in the new PDF unless you leave them out.',
+        extractIncludesAttachments: 'Document-wide attachments stay in the new PDF unless you leave them out.',
+        extractIncludesMetadata: 'Document metadata (such as title, author, and dates) stays in the new PDF unless you leave it out.',
+        extractOmitAttachments: 'Leave out document-wide attachments',
+        extractOmitMetadata: 'Leave out document metadata',
+        extractAction: 'Extract…',
     },
     activity: {
         regionLabel: 'Running tasks',
@@ -2290,6 +2303,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Third-party notices',
         privacyPolicyLinkLabel: 'Privacy policy',
         backToViewer: 'Back to viewer',
+        backTo: 'Back to {name}',
     },
     settings: {
         search: 'Search settings',
@@ -2502,6 +2516,8 @@ export default {
             'The app cannot update itself from the place where it is now, but your current version keeps working: quit it, move it to the Applications folder and open it from there.',
         installUpdateFolder:
             'EVB Viewer may not write to the folder where it keeps updates, but your current version keeps working: ask an administrator to give you access to that folder, or download the new version and install it yourself.',
+        installSignInWindows:
+            'Windows could not identify or open your signed-in account. Sign out and sign in again. If this persists, contact your administrator.',
         installStillRunning:
             'Another program was still using the app’s files, so the update was not installed, but your current version keeps working: close programs that work with EVB Viewer, such as an AI assistant, then try again.',
         installUnverified:

@@ -126,7 +126,7 @@ export default {
             mixedNote: 'Le zone immagine hanno effetto con la modalità di output «Testo + immagini».',
             useMixedOutput: 'Usa output misto',
             delete: 'Elimina la zona selezionata',
-            resizeHandle: 'Ridimensiona la zona dall’{direction}',
+            resizeHandle: 'Ridimensiona la zona ({direction})',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'angolo superiore sinistro',
@@ -499,6 +499,7 @@ export default {
         completedTitle: 'Pulizia delle scansioni completata',
         completedPartialTitle: 'Pagine selezionate pulite',
         choicesNotStored: {
+            close: 'Se chiudi «{name}», perderai le impostazioni di pulizia non salvate.',
             title: 'Queste impostazioni di pulizia non vengono salvate',
             fileChanged: 'Il file è stato modificato dopo l’apertura. Le tue impostazioni valgono finché non lo chiudi.',
             tooManyPages: 'Le impostazioni per più di {max} pagine non possono essere salvate. Valgono finché non chiudi il file.',
@@ -1155,6 +1156,9 @@ export default {
         inventoryIncompleteDocumentParseFailure: 'Impossibile leggere le annotazioni esistenti da questo PDF.',
         inventoryIncompleteUnreadablePages:
             'Alcune pagine non sono state lette, quindi le loro annotazioni non compaiono in questo elenco.',
+        incompleteThread: 'Impossibile eliminare il commento perché potrebbero mancare alcune risposte.',
+        inventoryIncompleteUnreadablePageAt: 'Impossibile leggere alcune annotazioni a pagina {pages}.',
+        inventoryIncompleteUnreadablePagesAt: 'Impossibile leggere alcune annotazioni alle pagine {pages}.',
         inventoryIncompleteScanLimit:
             'Questo documento è troppo grande per essere analizzato per intero, quindi alcune annotazioni non compaiono in questo elenco.',
         noAnnotationsFound: 'Nessuna annotazione trovata.',
@@ -2285,6 +2289,17 @@ export default {
         canceled: 'Operazione sulle pagine annullata. Il documento non è stato modificato.',
         elapsed: '{time} trascorsi',
         exportPages: 'Esporta pagine',
+        extractUnknown: 'Impossibile verificare allegati e metadati. Scegli cosa escludere.',
+        extractPageItems: 'Gli elementi delle singole pagine vengono conservati.',
+        extractShared: 'Una pagina o un altro elemento usa ancora i dati da escludere. Nessun PDF creato.',
+        extractIncludesBoth:
+            'Gli allegati dell’intero documento e i metadati del documento restano nel nuovo PDF, a meno che non scelga di escluderli.',
+        extractIncludesAttachments: 'Gli allegati dell’intero documento restano nel nuovo PDF, a meno che non scelga di escluderli.',
+        extractIncludesMetadata:
+            'I metadati del documento (come titolo, autore e date) restano nel nuovo PDF, a meno che non scelga di escluderli.',
+        extractOmitAttachments: 'Escludi gli allegati dell’intero documento',
+        extractOmitMetadata: 'Escludi i metadati del documento',
+        extractAction: 'Estrai…',
     },
     activity: {
         regionLabel: 'Attività in corso',
@@ -2317,6 +2332,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Avvisi di terze parti',
         privacyPolicyLinkLabel: 'Informativa sulla privacy',
         backToViewer: 'Torna al visualizzatore',
+        backTo: 'Torna a «{name}»',
     },
     settings: {
         search: 'Cerca nelle impostazioni',
@@ -2535,6 +2551,8 @@ export default {
             'L’app non può aggiornarsi dalla posizione in cui si trova ora, ma la versione attuale continua a funzionare: chiudila, spostala nella cartella Applicazioni e aprila da lì.',
         installUpdateFolder:
             'EVB Viewer non può scrivere nella cartella in cui conserva gli aggiornamenti, ma la versione attuale continua a funzionare: chiedi a un amministratore di darti accesso a quella cartella, oppure scarica la nuova versione e installala manualmente.',
+        installSignInWindows:
+            'Windows non ha potuto identificare o aprire l’account con cui hai effettuato l’accesso. Disconnettiti e accedi di nuovo. Se il problema persiste, contatta l’amministratore.',
         installStillRunning:
             'Un altro programma stava ancora usando i file dell’app, quindi l’aggiornamento non è stato installato, ma la versione attuale continua a funzionare: chiudi i programmi che lavorano con EVB Viewer, come un assistente IA, e riprova.',
         installUnverified:

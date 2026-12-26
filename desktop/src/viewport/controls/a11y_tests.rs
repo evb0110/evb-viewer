@@ -142,7 +142,7 @@ fn every_screen_without_a_document_names_its_controls(cx: &mut TestAppContext) {
         viewer.open_settings_page(window, cx);
         let page = viewer.controls.settings_page.as_mut().unwrap();
         page.shortcuts_open = true;
-        page.about_open = true;
+        page.about = Some(super::settings_page::AboutFrom::Settings);
     }));
     bad.extend(look("combine", &view, cx, |viewer, window, cx| {
         viewer.open_combine_page(window, cx);
