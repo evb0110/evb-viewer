@@ -1,0 +1,501 @@
+scripts/diagnostics/desktopBaselineNativeApp.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 11,13
+tests/unit/scripts/releaseReplayPolicy.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 60,67,69,73-77
+app/components/settings/SettingsContent.vue
+  s_177cb9a6b2155d::t_1a81e42da7ac53 370,478
+tests/unit/app/utils/browserLogger.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 26-29,45,47,54,58,60,67-68,77,88,90,98,108,110,114,127
+app/components/toolbar/ToolbarAppMenu.vue
+  s_177cb9a6b2155d::t_1a81e42da7ac53 849
+.github/workflows/offload.yml
+  s_177cb9a6b2155d::t_1a81e42da7ac53 825,985,987,1002,1052,1059,1118-1119
+tests/unit/contracts/electronApiDocuments.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 1
+scripts/lib/processTree.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 245
+scripts/lib/local-artifact-policy.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 14
+app/modules/scan-cleanup/runtime/discardScanCleanupDocumentState.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 12,14-15,22,26-29,31
+app/modules/workspace-shell/composables/useExternalFileDrop.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 4,62-69
+app/types/workspaceExpose.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 4
+.github/workflows/process-safety-platform.yml
+  s_177cb9a6b2155d::t_1a81e42da7ac53 9,173,180,184,195,202,223,227
+scripts/lib/nuxtDevServerEnv.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 2-5,7,10,52-93,97,131-133
+scripts/diagnostics/desktopBaselinePilot.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 37,121-137
+tests/unit/app/modules/workspace-shell/checkpoint/buildWorkspaceCheckpointChangeSignature.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 2,23,206,272,312
+tests/unit/app/utils/documentBytes.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 5,13
+tests/unit/app/plugins/webAnalytics.client.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 90
+app/modules/pdf-viewer/components/PdfEmptyState.vue
+  s_177cb9a6b2155d::t_1a81e42da7ac53 124,226
+scripts/lib/routeShellModulePreloads.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 5
+app/constants/timeouts.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 18,22
+scripts/ci/ghaOffload.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 104,111,513,515,916
+tests/unit/app/modules/pdf-viewer/runtime/sessions/annotationDocumentIdentity.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 3,25
+app/modules/workspace-shell/composables/useAppShellResilience.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 21-22,26,32
+app/pages/workspace.vue
+  s_177cb9a6b2155d::t_1a81e42da7ac53 2
+tests/unit/app/services/pdf/combinePdfFiles.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 6,26,87,89-95,97-99,102,109,111-118,131,147,150
+app/modules/workspace-shell/composables/useTabsShellBindings.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 9,339,420-422,425,458-486,490-496,498-515,517-519,522,540,566,571,591-592
+tests/integration/browser/documentLifecycleTestHelpers.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 215-227
+tests/unit/app/components/settings/androidUpdateChannel.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 10,30
+tests/unit/app/routerOptions.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 69
+tests/unit/scripts/desktopBaseline.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 5-6,14,26,43-86,88-92,94-107,109-110,306,311,352-356,358,393-395,425,428-432
+tests/unit/scripts/deployVercelPrivate.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 100,245-247
+scripts/ci/lanes.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 24,72,139-144,393,395,401,406,419,421,427,429,436,438,444,446,471,473,865
+app/modules/scan-cleanup/runtime/scanCleanupPreferencesStore.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 71,77,151,177,191,193,199,213,238-239,242-252,255,258-264,289,293,317-319,321-323,335-337,345,348,350-352,358,361,371-372,383-384
+tests/integration/browser/browserAnnotationSaveAcceptance.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 7
+tests/unit/app/modules/pdf-viewer/runtime/sessions/pdfSessionTransitions.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 5,39
+tests/unit/app/platform/browserDjvuWorkerClient.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 147
+scripts/release/cut-release.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 243,253
+pnpm-lock.yaml
+  ai_agent 196-198,222,7312,7331,7405,7408,7411-7413,7416-7419,7422-7423,7425,7427-7428,7431-7433,7436,7438,7440-7562,7582,7585-7587,7589-7590,7592,7594-7597,7602-7658,7676,7678-7690,7692-7701,7703-7704,9641-9653,10710-10864,11593-11594
+app/modules/workspace-shell/documentContext.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 705
+AGENTS.md
+  s_177cb9a6b2155d::t_1a81e42da7ac53 9
+scripts/ci/ci-health.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 1016,1021
+tests/unit/app/utils/docxStreaming.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 2,182
+tests/unit/scripts/windowsNightlySigningPolicy.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 20,22-23,161
+app/modules/workspace-shell/tabs/resolveTabLifecycleStates.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 55
+pnpm-workspace.yaml
+  s_177cb9a6b2155d::t_1a81e42da7ac53 10-13
+scripts/ci/resolve-offload-e2e-plan.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 18,78
+tests/unit/app/utils/appVersion.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 11
+app/modules/scan-cleanup/composables/useScanCleanupDocumentSettings.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 106,124,484,506,562-563,565-566,569
+tests/integration/browser/landingBrowserEntry.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 11-12
+tests/unit/app/modules/workspace-shell/components/documentWorkspaceFailureToast.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 241-247
+tests/unit/scripts/releasePolicy.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 8,54-55,423,436,516-520,549,588,612-613,638,650-652,683,687,691-694,804,887-888,891,919,958,963
+  s_177cb9a6b2155d::t_a79221b993f5d1 53
+app/components/settings/SettingsGeneralPanel.vue
+  s_177cb9a6b2155d::t_1a81e42da7ac53 30
+tests/unit/scripts/ensureWasmArtifacts.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 8,289-290,307-308
+scripts/worktree-ready.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 254,263,272,278,282,286
+scripts/diagnostics/processTreeMemory.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 10
+tests/unit/scripts/webDeployAssets.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 302,325,336,338,341,354,359
+tests/unit/app/components/combine/combinePdfPageMountedStateMachine.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 14,50,202
+scripts/ocrQualityEngine.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 840
+tests/unit/contracts/djvuPlatformFeature.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 1,16,177
+tests/unit/app/modules/ocr-panel/ocrPopupFocus.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 17,46
+scripts/run-workspace-package-typecheck.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 14
+tsconfig.scripts.json
+  s_177cb9a6b2155d::t_1a81e42da7ac53 17
+app/modules/workspace-shell/composables/usePageSearch.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 3
+tests/unit/app/modules/workspace-shell/composables/document-session/createDocumentOpenFlow.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 15,51
+tests/unit/app/modules/pdf-viewer/runtime/sessions/pdfViewportSessionBehavior.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 2
+app/platform/browser-api/browserDjvuWorkerClient.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 125,203-204,226
+tests/unit/app/utils/appWindowTitle.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 21,28,31,38,48
+docs/release-channels.md
+  s_177cb9a6b2155d::t_1a81e42da7ac53 3,65-68,119-121,241-242,252,297,346-347,349-351,354
+  s_177cb9a6b2155d::t_a79221b993f5d1 124-128,145-146,322
+app/modules/workspace-shell/composables/useWorkspaceSearchSidebar.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 3
+scripts/ci/prune-main-caches.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 27,44,46,48
+tests/unit/app/modules/workspace-shell/composables/useMenuSync.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 12,19,115,118,121,124
+tests/unit/app/modules/workspace-shell/composables/tabsMenuBindings.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 11,56,94,219-220,291,320
+.github/workflows/cut-release.yml
+  s_177cb9a6b2155d::t_1a81e42da7ac53 85
+scripts/ci-install-dependencies.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 16
+tests/unit/app/modules/pdf-viewer/components/pdfToolbarLayout.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 122,124
+scripts/run-browser-integration.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 476-477,769
+app/components/toolbar/ToolbarOverflowMenu.vue
+  s_177cb9a6b2155d::t_1a81e42da7ac53 405
+.dependency-cruiser.cjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 100-106,125,138,191,203,243,252-253,259,264,282,291
+tests/unit/app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 14,45
+.github/workflows/ci.yml
+  s_177cb9a6b2155d::t_0feaf131908c30 139
+  s_177cb9a6b2155d::t_1a81e42da7ac53 28,40-42,129-130,230-231,240,333,384,486,488,517,530,594,596,660,716,718,846,848,1548-1551,1634,1636,1662,1670,1677,1679,1736,1738,1867,2277,2280
+scripts/lib/browser-integration-shards.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 82,102
+.oxlintrc.json
+  s_177cb9a6b2155d::t_1a81e42da7ac53 19,268,274,323,361
+.github/workflows/store-appx.yml
+  s_177cb9a6b2155d::t_1a81e42da7ac53 4-9,18,21-24,26,28-29
+tests/unit/app/modules/pdf-viewer/runtime/usePdfAnnotationLayerRenderer.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 7,32
+tests/unit/app/modules/workspace-shell/composables/usePageShortcuts.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 40,60,62,64,281
+scripts/ci/classify-changed-areas.mjs
+  s_177cb9a6b2155d::t_787cba28d5464c 1240-1241
+  s_177cb9a6b2155d::t_1a81e42da7ac53 96-97,101,269,290,325,350-352,1202,1214-1215,1219-1220,1223,1228,1230-1231,1384,1431,1439,1450,1475
+app/composables/useUiScale.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 55
+scripts/diagnostics/desktopBaselineSession.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 14
+.fallowrc.json
+  s_177cb9a6b2155d::t_1a81e42da7ac53 84
+tests/unit/app/platform/browserWorkerAdmission.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 362
+scripts/assertOcrRegistryMatchesResources.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 8-9
+scripts/release/publish-release-mirror.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 53-54
+scripts/ci/exact-head-receipt.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 16
+app/composables/useReaderToolbarSurface.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 6,9
+docs/README.md
+  s_177cb9a6b2155d::t_1a81e42da7ac53 11
+app/composables/useRecentFiles.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 10,16-17,29,37
+app/modules/workspace-shell/composables/useAppShellTabLifecycle.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 385
+scripts/check-build-artifacts-hygiene.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 6,48
+scripts/wasm-transfer.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 3,180,189,240-241
+tests/unit/scripts/macosPdfPrintDialogCli.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 6
+.github/workflows/release.yml
+  s_177cb9a6b2155d::t_1a81e42da7ac53 31,108,121-123,125-128,131,378,800,808,816-817,1066,1073,1095-1096,1612
+tests/unit/app/composables/useUiScale.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 7,23
+tests/unit/app/modules/pdf-viewer/composables/useOcrTextContent.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 7,14
+app/modules/combine/components/CombinePdfPage.vue
+  s_177cb9a6b2155d::t_1a81e42da7ac53 177
+tests/unit/app/platform/browserOcrCapability.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 77,82,84,89,133,140,144,160,162,171,181,188,204,213,223,235,245,258-259
+server/utils/staticDocumentHead.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 75-76
+tests/unit/app/composables/useSettings.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 6,18
+tests/unit/app/modules/pdf-viewer/composables/pdf/usePageDragDrop.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 1,6,99-100,104,131,157
+app/utils/appVersion.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 13,15
+tests/unit/app/modules/workspace-shell/composables/usePdfFile.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 7,41,79-80,92-93,201,222,432,445,453,476-478,492,523,528,562,650,663,668,698
+app/modules/combine/combinePdfFiles.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 2,94-95,175
+scripts/release/release.mjs
+  s_177cb9a6b2155d::t_787cba28d5464c 26
+app/composables/useSettings.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 3,242,351-352
+tests/unit/scripts/uploadSentrySourcemaps.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 32-33,93-94,111,114
+app/modules/ocr-panel/runtime/ocrPopupSettings.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 2
+app/modules/workspace-shell/composables/useMenuSync.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 81
+app/modules/workspace-shell/components/WorkspaceScanCleanupSurface.vue
+  s_177cb9a6b2155d::t_1a81e42da7ac53 48
+scripts/nativeResourceManifest.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 9,23,47
+app/platform/browser-api/browserWorkerAdmission.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 197,299,341,431-432,452,466,507,509-515,619-629,631,635-636,638-640,717
+tests/unit/app/platform/androidDocuments.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 7,626
+tests/helpers/createBrowserPlatformApiFixture.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 1,3-7
+tests/unit/scripts/cutNightly.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 431-433,453,498
+tests/unit/scripts/wasmTransfer.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 9-10,20-27,180,225,245-246,252,257,282,295,499
+scripts/check-web-deploy-assets.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 161,508
+tests/unit/app/modules/pdf-viewer/engine/pdfOpenTraceProducers.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 31-32
+tests/integration/browser/documentEditingToolsUi.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 1-3,5-12,14,16-22,24-29,31-33,36-41,44-45,48-53,56-64,66-76,78,81-92,94-115,117-121,123-124,126-132,134-152,154-158,160-165,167-172,174-181,184-191,193-196,198-209,211-220,222-230,234-236,238-253,255
+scripts/verify.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 4,30,41,43,249,486
+tests/unit/app/components/settings/settingsPrivacyPanel.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 75,126
+CONTRIBUTING.md
+  s_177cb9a6b2155d::t_1a81e42da7ac53 27-29
+tests/helpers/initialRenderAuthority.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 1,3-9,11-23,25-31,33-34
+.github/actions/setup-ci-env/action.yml
+  s_177cb9a6b2155d::t_1a81e42da7ac53 219,280-281,474
+app/modules/pdf-viewer/components/PdfRegionSnipOverlay.vue
+  s_177cb9a6b2155d::t_1a81e42da7ac53 55
+scripts/workspace-roots.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 7,9
+package.json
+  s_177cb9a6b2155d::t_1a81e42da7ac53 38,48-50,56-57,85,130
+server/routes/robots.txt.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 30
+tests/unit/scripts/browserIntegrationShards.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 90
+scripts/checkProductionDependencyAudit.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 203
+scripts/scan-cleanup-regress.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 24
+tests/unit/app/modules/workspace-shell/viewers/workspaceDocumentDriver.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 18,42
+app/utils/failureReporter.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 25
+docs/gpui-migration.md
+  s_177cb9a6b2155d::t_1a81e42da7ac53 49,53-54
+app/utils/trackWebEvent.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 5
+app/modules/djvu-viewer/public/component-exports/djvuBanner.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 6
+app/utils/browserLogger.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 135,140,148,274
+.github/actions/setup-release-env/action.yml
+  s_177cb9a6b2155d::t_1a81e42da7ac53 12,15
+app/modules/document-viewer/page-source-renderer/useDocumentPageSourceRuntime.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 369-371
+tests/unit/app/modules/workspace-shell/composables/createDocumentHistory.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 43,368,377,399,436
+app/utils/platformWindowTabs.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 2
+tests/unit/scripts/pruneMainCaches.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 95-96
+tests/unit/scripts/verify.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 1,182
+tests/unit/scripts/changedAreaClassifier.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 320-323,443,453,455,457,460,462,566-567,570,577,579-582,601-602,631,697,725-733,735,753,772,830-831,837-838,840-842,845,847,855,1115,1367,1410,1547,1551,1687,1752,1800,1842-1845,1856,1880-1881,1921,1951,1967,1970,2122,2145,2147,2210,2233,2265,2319,2326,2335,2340,2342,2361
+desktop/scripts/package.test.mjs
+  s_177cb9a6b2155d::t_0a20de02dffbd1 24-25,74,1212-1213,1536
+tests/unit/app/components/settings/settingsLayoutStability.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 7,223
+app/utils/platform.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 36,42,45,50
+tests/unit/app/modules/workspace-shell/composables/useExternalFileDrop.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 5,24-25,33,35-36,116-119,129,131-133,135,147,150
+scripts/web-deploy-asset-manifest.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 5
+tests/unit/app/modules/pdf-viewer/engine/pdfDocumentSource.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 32-33
+app/platform/browser-api/browserDjvuConversion.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 57-60
+app/modules/pdf-viewer/runtime/composables/pdf/usePdfRegionSnip.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 339,351-359
+app/modules/pdf-viewer/components/StartRecentFiles.vue
+  s_177cb9a6b2155d::t_1a81e42da7ac53 287,311,441,582,641
+app/modules/workspace-shell/composables/useAppShellLifecycle.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 11
+oxlint-plugin-invariants.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 86,501,684,1757
+tests/unit/app/composables/pdfRegionSnipComposable.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 215,250-251,256-258,274,305-308,323,343-346,364-366,371-372
+.github/workflows/ci-nightly.yml
+  s_177cb9a6b2155d::t_1a81e42da7ac53 208-209,532,534
+tests/unit/app/components/settings/settingsSystemUpdates.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 9,22
+app/utils/appWindowTitle.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 50
+tests/unit/app/modules/workspace-shell/composables/useBrowserInstallHint.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 86
+tests/unit/scripts/runtimeBinaryArchive.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 274,282,290
+tests/unit/scripts/typecheckConfigPolicy.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 215-217
+app/plugins/webAnalytics.client.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 30
+app/modules/ocr-panel/runtime/useOcrPopupPresenter.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 4,14,25,60,534-539
+app/modules/workspace-shell/composables/useAppShellDirectionalTabs.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 335
+tests/unit/app/composables/useDjvu.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 15,34
+tests/unit/app/composables/useAppUpdates.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 7,19,43,53,83,110,128,169,178,204,212,294,303,334,342,374,382,432-433,450,496,591,622
+app/app.vue
+  s_177cb9a6b2155d::t_1a81e42da7ac53 333,337,343,357,407,439-441,443,453
+tests/unit/app/platform/browserImageResourcePolicy.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 2,36,52,91
+app/plugins/locale.client.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 5-6,22
+scripts/build-warning-allowlist.json
+  s_177cb9a6b2155d::t_1a81e42da7ac53 9
+scripts/generateBuildArtifacts.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 4,20-26,28-29
+app/modules/workspace-shell/components/AppShellRoot.vue
+  s_177cb9a6b2155d::t_1a81e42da7ac53 17,67,254,316,333,525,530,533-537,594-595,665,834,941,976,995,1111,1115-1116
+scripts/run-build-strict.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 45,54,129-136,138
+app/modules/workspace-shell/components/DocumentWorkspaceTab.vue
+  s_177cb9a6b2155d::t_1a81e42da7ac53 115
+tests/unit/app/pages/aboutPage.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 94
+tests/unit/app/modules/ocr-panel/useOcrPopupPresenter.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 13,47,538,738
+app/modules/workspace-shell/components/EditorPaneView.vue
+  s_177cb9a6b2155d::t_1a81e42da7ac53 152
+app/platform/browser-api/browserOcrTextCatalog.ts
+  s_177cb9a6b2155d::t_b5d44811108942 26
+server/plugins/staticDocumentHead.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 16,21
+tests/unit/scripts/oxlintInvariants.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 24,43,101,149,562,585,590,595,610,620,669,689,699,704,724
+app/platform/browser-api/browserSettingsCapability.ts
+  s_177cb9a6b2155d::t_b5d44811108942 40
+tests/unit/app/modules/document-viewer/documentProjectionSession.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 3
+app/assets/css/main.css
+  s_177cb9a6b2155d::t_1a81e42da7ac53 665-666,1458-1459
+scripts/run-nuxt-typecheck.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 145
+app/modules/workspace-shell/documentViewContext.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 84
+tests/unit/app/composables/useCompactViewport.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 2
+vitest.shared.config.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 72,258,261,449,454,512
+scripts/diagnostics/desktopBaseline.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 9,11-13,33-34,463,529-538,543,547-552,555-562,595-596,622-623,625-636,638
+nuxt.config.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 34-35,254,321,337-373,571,671,687,698,700
+tests/unit/app/modules/workspace-shell/composables/document-session/createDocumentOpenFlowRestore.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 8,37
+tests/unit/scripts/nativeResourceManifest.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 10-11
+tests/unit/scripts/ghaOffload.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 154,230
+scripts/ci/staged-wasm-tests.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 41-42,50,57
+.vercelignore
+  s_177cb9a6b2155d::t_1a81e42da7ac53 1,6,22
+docs/visual-review.md
+  s_177cb9a6b2155d::t_1a81e42da7ac53 116-117
+app/constants/shortcuts.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 15-16,57,67,160-161,198-199,208,210,232,237
+scripts/lib/build-environment.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 46
+app/router.options.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 293-294
+electron-builder.yml
+  s_177cb9a6b2155d::t_1a81e42da7ac53 1-2,54,73-75
+app/platform/browser-api/createDjvuWorkerFromPath.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 98-102,114-115,515,517,522,527,531,538,540,550,552,557,563-566,570,617,646,650,706,709,711,715-716,718,926,946,968-970,972-973,975,1006-1014
+scripts/upload-sentry-sourcemaps.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 7
+tests/unit/server/staticDocumentHead.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 14,17-18,54
+scripts/run-all-gates.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 20,22,289
+tests/unit/app/composables/useRecentFiles.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 2,7,13-17,20-24,26-28,43,76-80,83,86-88,100,105,112-113,118-119,138,151
+.github/workflows/warm-ci-caches.yml
+  s_177cb9a6b2155d::t_1a81e42da7ac53 4,149-150,157,160,168,184,192-193,199
+tests/unit/app/modules/workspace-shell/composables/usePageSearch.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 2,15-16,20,67
+tests/unit/app/modules/workspace-shell/composables/useWorkspaceCrop.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 8,21
+tests/unit/app/platform/browserDjvuCapabilityRouting.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 1,6,42-50,61
+app/modules/workspace-shell/composables/usePageShortcuts.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 148-149,160-161,192-193,199-200,212,280-282,299,354,357,383,389-390
+app/modules/combine/useCombinePdfOperation.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 3,107
+scripts/prune-build-artifacts.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 6,105
+scripts/release/wait-for-exact-sha-ci.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 127,130,147
+docs/electron-way-back.md
+  s_177cb9a6b2155d::t_8abb4d3c04f375 12-18,22,24,26-31,40-41,45-52,55-59,61-62,84-95
+  s_177cb9a6b2155d::t_1a81e42da7ac53 1-11,19-21,23,25,32-39,42-44,53-54,63-83
+  s_177cb9a6b2155d::t_d22400faedefdf 60
+tests/unit/app/utils/ocr/loadOcrText.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 4,10
+app/modules/workspace-shell/composables/document-session/createDocumentOpenFlow.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 722
+app/composables/usePlatformHydratedState.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 63,149
+tests/unit/app/modules/pdf-viewer/composables/usePdfSearch.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 9,63
+tests/unit/app/modules/pdf-viewer/runtime/pdfPageIdentityScope.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 35,37
+vitest.config.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 2,10
+tests/unit/scripts/exactHeadReceipt.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 198,225,227
+app/modules/workspace-shell/composables/useBrowserInstallHint.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 29,34,41,73,91
+tests/unit/app/modules/workspace-shell/document-sessions/workspaceDocumentController.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 1,20,476,479-541,543-578,580-583,585-603
+tests/integration/browser/workspacePanesUi.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 1-16,19-20,23-52,54-95,97-130
+app/plugins/browserPlatform.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 5,14-21,23-38
+scripts/diagnostics/desktopBaselineCycles.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 14
+scripts/check-dev-environment.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 156
+scripts/mutation/run.mjs
+  s_177cb9a6b2155d::t_1a81e42da7ac53 739
+app/composables/useCompactViewport.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 1,55
+tests/unit/app/modules/workspace-shell/composables/usePageStatusBar.test.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 2,14
+tests/helpers/annotationFidelityFixture.ts
+  s_177cb9a6b2155d::t_1a81e42da7ac53 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "999abbb869c29d7511ce771364bcb18fda6854b9",
+  "prompts": {},
+  "sessions": {
+    "s_177cb9a6b2155d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "861e97c1-f443-4b95-9521-fa759c1fcc24",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
