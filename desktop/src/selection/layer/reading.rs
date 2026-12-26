@@ -133,6 +133,8 @@ pub struct PublishedRun {
     pub page: usize,
     /// Page UTF-8 byte offsets for every `character_index` (`0..=chars`).
     pub offsets: Vec<usize>,
+    // Character indices of spaces inserted between marked content fragments.
+    joins: Vec<usize>,
 }
 
 impl PublishedRun {
@@ -149,7 +151,7 @@ impl PublishedRun {
             byte += usize::from(len);
             offsets.push(byte);
         }
-        Self { id, page, offsets }
+        Self { id, page, offsets, joins: Vec::new() }
     }
 
     pub(super) fn from_marked(
@@ -195,19 +197,53 @@ impl PublishedRun {
             id,
             page,
             offsets: resolved,
+            joins: spans.iter().skip(1).map(|span| span.run_char_prefix - 1).collect(),
         })
     }
 }
 
 /// Resolves an AccessKit `TextSelection` against this frame's published text runs.
 pub fn resolve_text_selection(
+    layer: &Layer,
     runs: &[PublishedRun],
     selection: &TextSelection,
 ) -> Option<((usize, usize), (usize, usize))> {
     let locate = |pos: TextPosition| {
-        let run = runs.iter().find(|run| run.id == pos.node)?;
-        let byte = run.offsets.get(pos.character_index).copied()?;
-        Some((run.page, byte))
+        let index = runs.iter().position(|run| run.id == pos.node)?;
+        runs[index].offsets.get(pos.character_index)?;
+        Some((index, pos.character_index))
     };
-    Some((locate(selection.anchor)?, locate(selection.focus)?))
+    let anchor = locate(selection.anchor)?;
+    let focus = locate(selection.focus)?;
+    let first = anchor.min(focus);
+    let last = anchor.max(focus);
+    // The editor represents one interval in page order. Only whitespace may
+    // separate spoken fragments, including at run and page boundaries.
+    let mut previous = None;
+    for (i, run) in runs.iter().enumerate().take(last.0 + 1).skip(first.0) {
+        let start = if i == first.0 { first.1 } else { 0 };
+        let end = if i == last.0 { last.1 } else { run.offsets.len() - 1 };
+        let text = layer.resident(run.page)?.text();
+        let begin = run.offsets[start];
+        if let Some((page, byte)) = previous {
+            let gap = if page == run.page {
+                text.get(byte..begin)?
+            } else {
+                if page + 1 != run.page || !layer.resident(page)?.text().get(byte..)?.trim().is_empty() {
+                    return None;
+                }
+                text.get(..begin)?
+            };
+            if !gap.trim().is_empty() { return None; }
+        }
+        for &join in &run.joins {
+            if (start..end).contains(&join)
+                && !text.get(run.offsets[join]..run.offsets[join+1])?.trim().is_empty() {
+                return None;
+            }
+        }
+        previous = Some((run.page, run.offsets[end]));
+    }
+    let point = |(i, ch): (usize, usize)| (runs[i].page, runs[i].offsets[ch]);
+    Some((point(anchor), point(focus)))
 }

@@ -1941,6 +1941,32 @@ mod tests {
         });
         cx.simulate_keystrokes("delete");
         assert_kept(cx);
+
+        // Deliver the same AccessKit action data as the document callback.
+        let (run, action) = crate::selection::tests::first_character_action(accesskit::NodeId(42));
+        let select = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window,cx| view.update(cx, |viewer,cx| {
+                let id = viewer.document.as_ref().unwrap().id;
+                viewer.select_page_text(id, std::slice::from_ref(&run), Some(&action), window, cx);
+                let doc = viewer.document.as_mut().unwrap();
+                assert_eq!(doc.text.copy_text(), "A");
+                assert!(doc.text.leave_link().is_none());
+            }));
+        };
+        focus_note(cx);
+        select(cx);
+        assert_kept(cx);
+        cx.simulate_keystrokes("right down delete backspace");
+        assert_kept(cx);
+        cx.update(|window,cx| view.update(cx, |viewer,cx| viewer.focus_link(link, window, cx)));
+        select(cx);
+        cx.simulate_keystrokes("enter");
+        assert_kept(cx);
+        cx.update(|window,cx| view.update(cx, |viewer,cx| {
+            viewer.open_draft(NoteDraft::sticky(0, PAGE, [80., 700.], "#00ffff"),window,cx);
+        }));
+        select(cx);
+        cx.read(|cx| assert!(view.read(cx).editor.note_draft(cx).is_some()));
         let _ = std::fs::remove_dir_all(dir);
     }
 

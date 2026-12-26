@@ -921,7 +921,6 @@ fn model_picker_popover_and_image_lightbox_work_with_shared_controls(
     cx: &mut gpui::TestAppContext,
 ) {
     use super::{
-        composer::{close_image_preview, open_image_preview, step_image_preview},
         picker::{close_picker, open_picker, pick_model},
     };
     use crate::assistant::{
@@ -1137,24 +1136,36 @@ fn model_picker_popover_and_image_lightbox_work_with_shared_controls(
         assert!(paste_image(&owner, cx));
         cx.write_to_clipboard(clip);
         assert!(paste_image(&owner, cx));
-        open_image_preview(&owner, 0, cx);
-        assert_eq!(
-            cx.global::<Assistant>().panels[&owner].expanded_image,
-            Some(0)
-        );
         window.draw(cx).clear(cx);
-        step_image_preview(&owner, 1, cx);
-        assert_eq!(
-            cx.global::<Assistant>().panels[&owner].expanded_image,
-            Some(1)
-        );
-        step_image_preview(&owner, 1, cx);
-        assert_eq!(
-            cx.global::<Assistant>().panels[&owner].expanded_image,
-            Some(0)
-        );
-        close_image_preview(&owner, cx);
-        assert_eq!(cx.global::<Assistant>().panels[&owner].expanded_image, None);
+        let opener = cx.global::<Assistant>().panels[&owner].images[0].focus.clone();
+        window.focus(&opener, cx);
+    });
+    visual.simulate_keystrokes("enter");
+    let check_preview = |visual: &mut gpui::VisualTestContext, image: usize, button: usize| {
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let panel = &cx.global::<Assistant>().panels[&owner];
+            let preview = panel.expanded_image.as_ref().expect("preview open");
+            assert_eq!(preview.index, image);
+            assert!(preview.controls[button].is_focused(window));
+            assert_eq!(panel.images.len(), 2);
+        });
+    };
+    check_preview(visual, 0, 0);
+    visual.simulate_keystrokes("shift-tab");
+    check_preview(visual, 0, 2);
+    visual.simulate_keystrokes("tab");
+    check_preview(visual, 0, 0);
+    visual.simulate_keystrokes("right");
+    check_preview(visual, 1, 0);
+    visual.simulate_keystrokes("right");
+    check_preview(visual, 0, 0);
+    visual.simulate_keystrokes("left escape");
+    visual.update(|window, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert!(panel.expanded_image.is_none());
+        assert!(panel.images[0].focus.is_focused(window));
     });
 
     // Wide, Reasoning is a column beside the list. Below Stable's 640 px it

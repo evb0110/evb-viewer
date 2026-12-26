@@ -53,8 +53,16 @@ pub(crate) fn sash_id(window: &Window) -> gpui::ElementId {
 
 /// A pasted image and its thumbnail, decoded once.
 pub struct Pasted {
+    pub(super) focus: gpui::FocusHandle,
     pub attachment: Attachment,
     pub(super) thumb: std::sync::Arc<gpui::Image>,
+}
+
+#[derive(Clone)]
+pub struct ImagePreview {
+    index: usize,
+    opener: gpui::FocusHandle,
+    controls: [gpui::FocusHandle; 3],
 }
 
 pub fn bind(cx: &mut App) {
@@ -433,7 +441,7 @@ fn mount_with_state(
     let scroll = panel.scroll.clone();
     let panel_copied = panel.copied;
     let popover_entity = panel.popover.clone();
-    let expanded_image = panel.expanded_image;
+    let expanded_image = panel.expanded_image.clone();
     let dismissed_banner = panel.dismissed_banner.clone();
     let pasted: Vec<(u64, String, std::sync::Arc<gpui::Image>)> = panel
         .images
@@ -555,7 +563,7 @@ fn mount_with_state(
                             .get(&owner)
                             .is_some_and(|p| p.expanded_image.is_some());
                         if had_lightbox {
-                            composer::close_image_preview(&owner, cx);
+                            composer::close_image_preview(&owner, window, cx);
                             return;
                         }
                         let had_popover = cx

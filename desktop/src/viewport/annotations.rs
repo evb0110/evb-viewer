@@ -1028,14 +1028,14 @@ impl Viewer {
         if let Some(doc) = &mut self.document {
             doc.text.focus_link(key);
         }
-        self.release_annotation_for_link();
+        self.release_annotation_focus();
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
     /// Delete and the arrow keys act on the selected annotation, so none stays selected once a link
     /// has the keyboard.
-    pub(super) fn release_annotation_for_link(&mut self) {
+    pub(super) fn release_annotation_focus(&mut self) {
         self.editor.note_tooltip.clear_keyboard();
         self.editor.select(None);
     }

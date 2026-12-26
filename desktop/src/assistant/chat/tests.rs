@@ -771,7 +771,7 @@ fn unexpected_provider_exit_during_an_answer_preserves_partial_text_and_next_tur
         assert!(
             chat.messages
                 .iter()
-                .any(|m| m.role == Role::Assistant && m.text == "Partial answer"),
+                .any(|m| m.role == Role::Assistant && m.text == "Partial answer" && m.incomplete),
             "{driver:?} partial answer lost"
         );
         assert!(

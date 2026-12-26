@@ -1422,7 +1422,7 @@ export default {
         pdfPage: 'Page PDF {page}',
         pageRenderFailed: 'Impossible d’afficher cette page',
         pageImageIncomplete: 'Une image de cette page est endommagée. Seule une partie est affichée.',
-        pageNoText: 'Cette page est une image sans texte.',
+        pageNoText: 'Aucun texte lisible sur cette page.',
         pageInteractionFailed: 'Les liens et les interactions avec les annotations de la page {page} n’ont pas pu être chargés.',
     },
     print: {

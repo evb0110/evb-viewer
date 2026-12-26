@@ -180,12 +180,13 @@ struct TimelineState {
     /// switching tabs or reopening history never re-announces older answers.
     announced_session: Option<String>,
     seen_finalized: HashSet<usize>,
+    history_len: usize,
     /// Latest finalized assistant reply to announce via a polite live region.
     live_reply: Option<(usize, String)>,
 }
 
 fn spoken_assistant_reply(message: &Message, strings: &Strings) -> Option<String> {
-    if message.role != Role::Assistant || !message.finalized {
+    if message.role != Role::Assistant || !message.finalized || message.incomplete {
         return None;
     }
     let notice_body = message.notice.as_ref().map(|n| n.render(strings));
@@ -605,12 +606,14 @@ pub(super) fn render_timeline(
         timeline_state.update(cx, |state, _| {
             if state.announced_session != session_key {
                 state.announced_session = session_key.clone();
+                state.history_len = msg_count;
                 state.seen_finalized.clear();
                 state.live_reply = None;
                 for (idx, _) in finalized_now {
                     state.seen_finalized.insert(idx);
                 }
             } else {
+                state.history_len = state.history_len.min(msg_count);
                 state.seen_finalized.retain(|&idx| idx < msg_count);
                 if state
                     .live_reply
@@ -807,6 +810,7 @@ fn render_timeline_contents(
                 TimelineRow::Message { index, message } => {
                     let index = *index;
                     if message.role == Role::Notice {
+                        let historical = index < timeline_state.read(cx).history_len;
                         let rendered = message
                             .notice
                             .as_ref()
@@ -864,7 +868,9 @@ fn render_timeline_contents(
                                             .child(
                                                 div()
                                                     .id(("assistant-error-text", index))
-                                                    .message(Voice::Alert, rendered.clone())
+                                                    .when_else(historical,
+                                    |row| row.role(A11y::Label).aria_label(SharedString::from(rendered.clone())),
+                                    |row| row.message(Voice::Alert, rendered.clone()))
                                                     .flex_1()
                                                     .min_w_0()
                                                     .text_size(px(tokens::TEXT_SIZE_BODY_SM))
@@ -967,7 +973,9 @@ fn render_timeline_contents(
                                 div()
                                     .id(("assistant-notice", index))
                                     .debug_selector(move || format!("assistant-notice-{index}"))
-                                    .message(Voice::Status, rendered.clone())
+                                    .when_else(historical,
+                                    |row| row.role(A11y::Label).aria_label(SharedString::from(rendered.clone())),
+                                    |row| row.message(Voice::Status, rendered.clone()))
                                     .py(px(tokens::SPACE_3XL))
                                     .text_color(theme.muted)
                                     .text_size(px(tokens::TEXT_SIZE_KICKER))
@@ -2201,6 +2209,20 @@ mod tests {
                     "Alert node must not wrap interactive buttons: {node:?}"
                 );
             }
+        }
+
+        // Remount the same conversation, including its error and notice.
+        let reopened = cx.open_window(size(px(380.), px(440.)), move |_, _| TimelineHarness {
+            owner, key, scroll: ScrollHandle::new(), force_released: false,
+        });
+        let mut reopened = VisualTestContext::from_window(reopened.into(), cx);
+        reopened.simulate_accessibility_activation();
+        let nodes = draw_nodes(&mut reopened);
+        for label in ["This provider instance is disabled", "Codex could not continue"] {
+            assert!(nodes.values().any(|n| n["aria"]["role"] == "Label" &&
+                n["aria"]["label"].as_str().is_some_and(|s| s.contains(label))));
+            assert!(!nodes.values().any(|n| matches!(n["aria"]["role"].as_str(), Some("Alert" | "Status")) &&
+                n["aria"]["label"].as_str().is_some_and(|s| s.contains(label))));
         }
     }
 }

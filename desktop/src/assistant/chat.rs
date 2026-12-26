@@ -146,6 +146,8 @@ pub struct Message {
     pub item_id: Option<String>,
     /// True once a completed message or subsequent tool/turn boundary seals this item.
     pub finalized: bool,
+    /// Streaming text sealed by an interruption or failure, not a completed answer.
+    pub incomplete: bool,
     /// Turn that produced this message, when known.
     pub turn: Option<u64>,
     /// Completed Markdown blocks sealed once as immutable `Arc<str>` slices so
@@ -196,6 +198,7 @@ impl Message {
             images: Vec::new(),
             item_id: None,
             finalized: true,
+            incomplete: false,
             turn: None,
             committed_blocks: Vec::new(),
             committed_len: 0,
@@ -236,6 +239,7 @@ impl Message {
             images: Vec::new(),
             item_id,
             finalized: false,
+            incomplete: false,
             turn,
             committed_blocks: Vec::new(),
             committed_len: 0,
@@ -1011,6 +1015,9 @@ impl Chats {
             c.turn_started_at = None;
             c.tool = None;
             for message in &mut c.messages {
+                if !message.finalized && work_status != WorkItemStatus::Completed {
+                    message.incomplete = true;
+                }
                 message.finalize();
             }
             for item in &mut c.work_items {

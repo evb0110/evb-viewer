@@ -1278,7 +1278,7 @@ impl gpui::Render for A11yProbeView {
                     layer::AccessibleLabels {
                         note: "Text",
                         page: "Page {page}",
-                        no_text: "This page is a picture with no text.",
+                        no_text: "No readable text on this page.",
                     },
                     builder,
                 );
@@ -2752,7 +2752,7 @@ fn screen_reader_set_text_selection_selects_passage_on_untagged_and_multi_page_p
             character_index: 3,
         },
     };
-    let (anchor, focus) = layer::resolve_text_selection(&published, &sel).unwrap();
+    let (anchor, focus) = layer::resolve_text_selection(&layer, &published, &sel).unwrap();
     assert!(layer.select_accessible(anchor, focus));
     assert_eq!(layer.copy_text(), "sentence");
 
@@ -2784,7 +2784,7 @@ fn screen_reader_set_text_selection_selects_passage_on_untagged_and_multi_page_p
             character_index: 0,
         },
     };
-    let (anchor, focus) = layer::resolve_text_selection(&published, &cross).unwrap();
+    let (anchor, focus) = layer::resolve_text_selection(&layer, &published, &cross).unwrap();
     assert!(layer.select_accessible(anchor, focus));
     // The final item has its own line break in addition to the page separator.
     assert_eq!(layer.copy_text(), "Second line on page one.\n\nOpening");
@@ -2800,7 +2800,7 @@ fn screen_reader_set_text_selection_selects_passage_on_untagged_and_multi_page_p
             character_index: 2,
         },
     };
-    assert!(layer::resolve_text_selection(&published, &stale).is_none());
+    assert!(layer::resolve_text_selection(&layer, &published, &stale).is_none());
 }
 
 #[gpui::test]
@@ -2865,7 +2865,7 @@ fn screen_reader_set_text_selection_selects_passage_on_tagged_pdf_and_djvu(
             character_index: 10,
         },
     };
-    let (anchor, focus) = layer::resolve_text_selection(&published, &sel).unwrap();
+    let (anchor, focus) = layer::resolve_text_selection(&tagged, &published, &sel).unwrap();
     assert!(tagged.select_accessible(anchor, focus));
     assert_eq!(tagged.copy_text(), "Beta");
 
@@ -2905,7 +2905,7 @@ fn screen_reader_set_text_selection_selects_passage_on_tagged_pdf_and_djvu(
             character_index: 5,
         },
     };
-    let (anchor, focus) = layer::resolve_text_selection(&djvu_runs, &djvu_sel).unwrap();
+    let (anchor, focus) = layer::resolve_text_selection(&djvu, &djvu_runs, &djvu_sel).unwrap();
     assert!(djvu.select_accessible(anchor, focus));
     assert_eq!(djvu.copy_text().trim(), "world");
 }
@@ -3009,11 +3009,11 @@ fn pages_expose_page_borders_and_image_only_scan_label(cx: &mut gpui::TestAppCon
     assert_eq!(p1_children[0]["aria"]["role"].as_str(), Some("Label"));
     assert_eq!(
         p1_children[0]["aria"]["label"].as_str(),
-        Some("This page is a picture with no text.")
+        Some("No readable text on this page.")
     );
     assert_eq!(
         p1_children[0]["aria"]["value"].as_str(),
-        Some("This page is a picture with no text.")
+        Some("No readable text on this page.")
     );
 
     // Page 2: text page emits its TextRun and no empty-page label.
@@ -3027,7 +3027,7 @@ fn pages_expose_page_borders_and_image_only_scan_label(cx: &mut gpui::TestAppCon
     assert!(
         !p2_children
             .iter()
-            .any(|n| n["aria"]["label"] == "This page is a picture with no text.")
+            .any(|n| n["aria"]["label"] == "No readable text on this page.")
     );
 
     // Page 3: still loading -> no false empty-page label.
@@ -3051,4 +3051,39 @@ fn pages_expose_page_borders_and_image_only_scan_label(cx: &mut gpui::TestAppCon
         p4_children[0]["aria"]["label"].as_str(),
         Some("Diagram of optics")
     );
+}
+
+#[gpui::test]
+fn tagged_ranges_never_copy_unspoken_or_reordered_text(cx: &mut gpui::TestAppContext) {
+    for (first, last) in [("c", "a"), ("a", "c")] {
+        let inv = marked_inventory(&[("a","Alpha",72.,720.), ("b","Secret",72.,690.), ("c","Gamma",72.,660.)]);
+        let mut layer = layer::Layer::default();
+        layer.place([placed(1)].into_iter());
+        layer.request(1,1);
+        layer.receive(1,Some(layer::PageData::Text(inv)));
+        layer.request(2,1);
+        layer.receive(2,layer::PageData::decode(json!({"kind":"structure","tree":{"role":"Root","children":[{"role":"P","children":[{"type":"content","id":first},{"type":"content","id":last}]}]}})));
+        let probe = A11yProbeView::new(layer.clone(), Default::default());
+        let runs = probe.runs.clone();
+        let (_, visual) = cx.add_window_view(move |_,_| probe);
+        visual.simulate_accessibility_activation();
+        visual.update(|window,cx| window.draw(cx).clear(cx));
+        let runs = runs.borrow();
+        let position = |character_index| accesskit::TextPosition {node:runs[0].id,character_index};
+        for (start,end) in [(0,11),(11,0)] {
+            let range = accesskit::TextSelection {anchor:position(start),focus:position(end)};
+            assert!(layer::resolve_text_selection(&layer, &runs, &range).is_none());
+            assert_eq!(layer.copy_text(), "");
+        }
+        let range = accesskit::TextSelection {anchor:position(0),focus:position(5)};
+        let (anchor,focus) = layer::resolve_text_selection(&layer, &runs, &range).unwrap();
+        assert!(layer.select_accessible(anchor,focus));
+        assert_eq!(layer.copy_text(),if first=="a" {"Alpha"} else {"Gamma"});
+    }
+}
+
+pub(crate) fn first_character_action(id: accesskit::NodeId) -> (layer::PublishedRun, accesskit::ActionData) {
+    let run = layer::PublishedRun::from_untagged(1,id,0,&[1]);
+    let position = |character_index| accesskit::TextPosition {node:id,character_index};
+    (run, accesskit::ActionData::SetTextSelection(accesskit::TextSelection {anchor:position(0),focus:position(1)}))
 }
