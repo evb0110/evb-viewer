@@ -20,17 +20,17 @@ pub(crate) use evb_pdf_reader::pdf_source::{
     collect_document_pages_bounded, collect_object_references, collect_references, corrupt,
     index_has_object, load_page_geometry_source, object_value_count, open_append_base_index,
     path_first_key, path_index, path_key, sha256_source_hex, verify_written, written_real,
-    ByteSource, IndexedXrefBudget, ObjectHeaders, Reader, RealSpellings, ScanCleanupSourceSession,
-    SourcePdf, TargetedLoader, XrefIndex, MAX_OBJECT_ELEMENTS,
+    ByteSource, IndexedXrefBudget, ObjectHeaders, RangeCacheSource, Reader, RealSpellings,
+    ScanCleanupSourceSession, SourcePdf, TargetedLoader, XrefIndex, MAX_OBJECT_ELEMENTS,
 };
 #[cfg(test)]
 pub(crate) use evb_pdf_reader::pdf_source::{
     open_source_file, range_cache, repository_fixture_pdfs, reset_source_pdf_loaded_object_count,
     reset_source_pdf_open_count, source_pdf_loaded_object_count, source_pdf_open_count,
-    validate_page_tree_source, IndirectStreamEnds, RangeCacheSource, FIRST_WINDOW_BYTES,
+    validate_page_tree_source, IndirectStreamEnds, FIRST_WINDOW_BYTES,
 };
 use lopdf::{Document, Object, ObjectId};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 #[cfg(test)]
 use std::fs::File;
 #[cfg(test)]
@@ -45,6 +45,12 @@ pub(crate) use viewer::{viewer_page_needs_appearance, ViewerSourceSession};
 /// loading to `evb_pdf_reader::pdf_source::SourcePdf`.
 pub(crate) trait SourcePdfPageOpsExt<S: ByteSource>: Sized {
     fn open_catalog_projection(bytes: S, len: u64, include_bookmarks: bool) -> Result<Self>;
+
+    fn open_for_annotations_tolerant(
+        bytes: S,
+        len: u64,
+        page_indexes: Option<&BTreeSet<u32>>,
+    ) -> Result<(Self, BTreeSet<u64>)>;
 
     fn open_page_geometry_append_base(
         bytes: S,
@@ -120,6 +126,50 @@ fn load_xfa_form_hints<S: ByteSource>(target: &mut TargetedLoader<'_, '_, S>) ->
     Ok(())
 }
 
+/// Shallowly loads the catalog and trailer objects checked for document-wide
+/// attachments (`/Names /EmbeddedFiles`, `/AF`, `/Collection`) and metadata
+/// (trailer `/Info`, catalog `/Metadata`) without loading attachment streams.
+fn load_catalog_extras_shallow<S: ByteSource>(target: &mut TargetedLoader<'_, '_, S>) {
+    if let Ok(Object::Reference(info_id)) = target.document.trailer.get(b"Info") {
+        let info_id = *info_id;
+        let _ = target.ensure_object(info_id);
+    }
+    let (meta_ref, af_ref, collection_ref, names_obj) = match target.document.catalog() {
+        Ok(catalog) => (
+            catalog
+                .get(b"Metadata")
+                .ok()
+                .and_then(|v| v.as_reference().ok()),
+            catalog.get(b"AF").ok().and_then(|v| v.as_reference().ok()),
+            catalog
+                .get(b"Collection")
+                .ok()
+                .and_then(|v| v.as_reference().ok()),
+            catalog.get(b"Names").ok().cloned(),
+        ),
+        Err(_) => return,
+    };
+    for id in [meta_ref, af_ref, collection_ref].into_iter().flatten() {
+        let _ = target.ensure_object(id);
+    }
+    if let Some(names_obj) = names_obj {
+        if let Ok(Object::Dictionary(names)) = target.ensure_resolved_object(names_obj) {
+            if let Ok(embedded_obj) = names.get(b"EmbeddedFiles").cloned() {
+                if let Ok(Object::Dictionary(embedded)) =
+                    target.ensure_resolved_object(embedded_obj)
+                {
+                    for key in [b"Names".as_slice(), b"Kids".as_slice()] {
+                        if let Ok(Object::Reference(arr_id)) = embedded.get(key) {
+                            let arr_id = *arr_id;
+                            let _ = target.ensure_object(arr_id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn open_targeted_append_base<S: ByteSource, T>(
     bytes: S,
     len: u64,
@@ -165,7 +215,193 @@ pub(crate) fn validate_append_tree(document: &Document) -> Result<()> {
     Ok(())
 }
 
+/// Walk shared objects once. A failed child taints *all* paths to that
+/// child, including cycles and objects reached through the form first.
+fn failed_annotation_objects<S: ByteSource + ?Sized>(
+    target: &mut TargetedLoader<'_, '_, S>,
+    mut pending: Vec<ObjectId>,
+) -> HashSet<ObjectId> {
+    let mut parents: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
+    let mut loaded = HashSet::new();
+    let mut failures = Vec::new();
+    while let Some(id) = pending.pop() {
+        if !loaded.insert(id) {
+            continue;
+        }
+        // Load first so dangling optional fields become null in the note's
+        // undo snapshot too. Still flag every owner of a missing xref entry.
+        if target.ensure_object(id).is_err() || !index_has_object(target.index, id) {
+            failures.push(id);
+            continue;
+        }
+        if let Some(object) = target.document.objects.get(&id) {
+            if let Object::Dictionary(dict) = object {
+                if matches!(
+                    dict.get(b"Type").and_then(Object::as_name),
+                    Ok(b"Page" | b"Pages" | b"Catalog")
+                ) {
+                    continue;
+                }
+            }
+            let start = pending.len();
+            collect_object_references(object, &mut pending);
+            for &child in &pending[start..] {
+                parents.entry(child).or_default().push(id);
+            }
+        }
+    }
+    let mut failed = HashSet::new();
+    while let Some(id) = failures.pop() {
+        if failed.insert(id) {
+            failures.extend(parents.remove(&id).unwrap_or_default());
+        }
+    }
+    failed
+}
+
 impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
+    fn open_for_annotations_tolerant(
+        bytes: S,
+        len: u64,
+        page_indexes: Option<&BTreeSet<u32>>,
+    ) -> Result<(Self, BTreeSet<u64>)> {
+        let (parts, unreadable_pages) = {
+            let cached = RangeCacheSource::new(&bytes);
+            let reader = Reader::new(&cached, len)?;
+            let index = reader.index()?;
+            let mut target = TargetedLoader::new(&reader, &index);
+            if target
+                .document
+                .trailer
+                .get(b"Encrypt")
+                .is_ok_and(|value| !matches!(value, Object::Null))
+            {
+                drop(target);
+                drop(index);
+                drop(reader);
+                drop(cached);
+                return Ok((SourcePdf::open(bytes, len)?, BTreeSet::new()));
+            }
+            target.load_trailer_id();
+            let root_id = target
+                .document
+                .trailer
+                .get(b"Root")
+                .and_then(Object::as_reference)
+                .map_err(|_| corrupt("PDF trailer /Root must be an indirect reference"))?;
+            target.ensure_object(root_id)?;
+            let root_pages_id = target
+                .document
+                .catalog()
+                .and_then(|catalog| catalog.get(b"Pages"))
+                .and_then(Object::as_reference)
+                .map_err(|_| corrupt("PDF catalog /Pages must be an indirect reference"))?;
+            target.ensure_object(root_pages_id)?;
+
+            // Load the page tree and its inherited geometry keys tolerantly: an
+            // unreadable leaf page object stays absent so the annotation parser
+            // skips only that page instead of failing the whole document.
+            const PAGE_GEOMETRY_KEYS: &[&[u8]] = &[
+                b"Pages",
+                b"Kids",
+                b"Count",
+                b"Type",
+                b"Parent",
+                b"MediaBox",
+                b"CropBox",
+                b"Rotate",
+                b"UserUnit",
+            ];
+            let mut pending = Vec::new();
+            if let Some(Object::Dictionary(root_pages)) =
+                target.document.objects.get(&root_pages_id)
+            {
+                for &key in PAGE_GEOMETRY_KEYS {
+                    if let Ok(value) = root_pages.get(key) {
+                        collect_object_references(value, &mut pending);
+                    }
+                }
+            }
+            let mut visited = HashSet::from([root_id, root_pages_id]);
+            while let Some(id) = pending.pop() {
+                if !visited.insert(id) {
+                    continue;
+                }
+                if target.ensure_object(id).is_err() {
+                    continue;
+                }
+                if let Some(object) = target.document.objects.get(&id) {
+                    match object {
+                        Object::Dictionary(node) => {
+                            for &key in PAGE_GEOMETRY_KEYS {
+                                if let Ok(value) = node.get(key) {
+                                    collect_object_references(value, &mut pending);
+                                }
+                            }
+                        }
+                        Object::Array(_) | Object::Reference(_) => {
+                            collect_object_references(object, &mut pending);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            check_indexed_page_count(&target.document)?;
+
+            let mut seeds = Vec::new();
+            if let Ok(form) = target.document.catalog().and_then(|c| c.get(b"AcroForm")) {
+                collect_object_references(form, &mut seeds);
+            }
+            let mut owners = Vec::new();
+            let mut readable_pages = Vec::new();
+            let mut unreadable_pages = BTreeSet::new();
+            crate::annotation_parse::for_each_tolerant_page(
+                &target.document,
+                |page_index, slot| {
+                    if let Some(indexes) = page_indexes {
+                        if u32::try_from(page_index)
+                            .ok()
+                            .is_none_or(|index| !indexes.contains(&index))
+                        {
+                            return Ok(());
+                        }
+                    }
+                    match slot {
+                        crate::annotation_parse::TolerantPageSlot::Readable(page_id) => {
+                            readable_pages.push((page_index, page_id));
+                        }
+                        crate::annotation_parse::TolerantPageSlot::Unreadable => {
+                            unreadable_pages.insert(page_index);
+                        }
+                    }
+                    Ok(())
+                },
+            )?;
+            for (page_index, page_id) in readable_pages {
+                if let Ok(annots) = target
+                    .document
+                    .get_dictionary(page_id)
+                    .and_then(|p| p.get(b"Annots"))
+                {
+                    let start = seeds.len();
+                    collect_object_references(annots, &mut seeds);
+                    owners.extend(seeds[start..].iter().map(|&id| (page_index, id)));
+                }
+            }
+            let failed = failed_annotation_objects(&mut target, seeds);
+            for (page_index, id) in owners {
+                if failed.contains(&id) {
+                    unreadable_pages.insert(page_index);
+                }
+            }
+            (target.into_parts(), unreadable_pages)
+        };
+        Ok((
+            SourcePdf::from_targeted_parts_pub(parts, bytes, len),
+            unreadable_pages,
+        ))
+    }
+
     fn open_catalog_projection(bytes: S, len: u64, include_bookmarks: bool) -> Result<Self> {
         let parts = {
             let (reader, index) = open_append_base_index(&bytes, len)?;
@@ -174,6 +410,7 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
             check_indexed_page_count(&target.document)?;
             let mut seeds = Vec::new();
             let mut names = None;
+            let mut load_named_dests = include_bookmarks;
             if let Ok(catalog) = target.document.catalog_mut() {
                 // This is the private in-memory projection, not the source PDF.
                 // Drop the edge before seeding the loader or reading the report.
@@ -183,7 +420,9 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
                     // array consults the document's named link destinations.
                     if matches!(catalog.get(b"OpenAction"), Err(_) | Ok(Object::Array(_))) {
                         catalog.remove(b"Dests");
-                        catalog.remove(b"Names");
+                        load_named_dests = false;
+                    } else {
+                        load_named_dests = true;
                     }
                 }
                 for key in [
@@ -196,10 +435,13 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
                         collect_object_references(value, &mut seeds);
                     }
                 }
-                names = catalog.get(b"Names").ok().cloned();
+                if load_named_dests {
+                    names = catalog.get(b"Names").ok().cloned();
+                }
             }
-            // Only what the XFA notice reads; a form that fails to load gets no notice.
+            // Only what the XFA notice and Extract options read; damaged extras stay quiet.
             let _ = load_xfa_form_hints(&mut target);
+            load_catalog_extras_shallow(&mut target);
             if let Some(names) = names {
                 if let Object::Dictionary(names) = target.ensure_resolved_object(names)? {
                     if let Ok(dests) = names.get(b"Dests") {

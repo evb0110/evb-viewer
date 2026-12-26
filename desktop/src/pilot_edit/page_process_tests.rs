@@ -701,6 +701,151 @@ fn revision_id(check: &Check) -> Option<u64> {
         .and_then(|directory| directory.state().current.map(|current| current.id))
 }
 
+/// Cancel at each stage of an insertion: while a file is read, and after the last file, before the
+/// document takes the pages.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_cancelled_insertion_changes_nothing_and_the_next_one_is_one_undo_step() {
+    use super::pages::PageProgress;
+
+    let mut check = check("insert-cancel", 4);
+    run(&mut check, PageOp::Delete { pages: vec![3] }).unwrap();
+    let folder = check.source.with_file_name("insert-cancel-files");
+    fs::create_dir_all(&folder).unwrap();
+    let (scan, more) = (folder.join("scan.tif"), folder.join("more.pdf"));
+    super::combine_process_tests::long_tiff(&scan, 12);
+    numbered(&more, 2);
+    let insert = || PageOp::Insert {
+        after: 1,
+        sources: vec![more.clone(), scan.clone()],
+    };
+    let strings = crate::shell::catalog::Strings::default();
+    let before = (current(&check), revision_id(&check));
+    let bytes = fs::read(&before.0).unwrap();
+    for at in [
+        "Page 5 of 12 · File 2 of 2",
+        "Writing the PDF…",
+        "Finishing…",
+    ] {
+        let ticket = check
+            .edits
+            .begin_pages(insert(), &check.revision, boxes(&check))
+            .unwrap();
+        let stop = crate::jobs::Stop::default();
+        let mut lines = Vec::new();
+        let mut asked = None;
+        let done = ticket.run_cancellable(&stop, |progress| {
+            if let PageProgress::Files(progress) = progress {
+                let line = progress.line(&strings);
+                if line.starts_with(at) {
+                    asked.get_or_insert_with(std::time::Instant::now);
+                    stop.stop();
+                }
+                lines.push(line);
+            }
+        });
+        let waited = asked.unwrap_or_else(|| panic!("{at} is never told: {lines:?}"));
+        println!("{at}: stopped in {:?}", waited.elapsed());
+        let ended = check.edits.finish_pages(done).unwrap_err();
+        assert_eq!(ended.code, "cancelled", "{at}");
+        assert_eq!((current(&check), revision_id(&check)), before, "{at}");
+        assert_eq!(fs::read(&before.0).unwrap(), bytes, "{at}");
+    }
+
+    assert!(matches!(
+        run(&mut check, insert()).unwrap(),
+        Paged::Done { .. }
+    ));
+    assert_eq!(
+        engine::read_page_sizes(&current(&check))
+            .unwrap()
+            .page_count,
+        17
+    );
+    undo(&mut check);
+    assert_eq!(numbers(&current(&check)), ["1", "2", "3"]);
+}
+
+/// Cancel ends the job that runs at that moment, whichever it is: the unsaved edits, the page counts, the
+/// insertion itself, and the reads of the result.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn cancel_ends_every_job_of_an_insertion() {
+    use engine::watch::{self, Seen};
+    use std::{cell::RefCell, rc::Rc};
+
+    let mut check = check("insert-cancel-jobs", 3);
+    let more = check.source.with_file_name("insert-cancel-jobs-more.pdf");
+    numbered(&more, 2);
+    let pages = boxes(&check);
+    let mut note = super::NoteDraft::sticky(0, pages[0], [45., 155.], "#ffc400").unwrap();
+    note.text = "Not saved yet".into();
+    check.edits.accept_sticky(note).unwrap();
+    // A first operation leaves a working copy, so every run below begins alike.
+    let rotate = PageOp::Rotate {
+        pages: vec![2],
+        angle: 90,
+    };
+    run(&mut check, rotate).unwrap();
+    let mut note = super::NoteDraft::sticky(1, pages[1], [45., 155.], "#ffc400").unwrap();
+    note.text = "Not saved either".into();
+    check.edits.accept_sticky(note).unwrap();
+    let before = (current(&check), revision_id(&check));
+    let bytes = fs::read(&before.0).unwrap();
+
+    let mut stopped = Vec::new();
+    loop {
+        let op = PageOp::Insert {
+            after: 1,
+            sources: vec![more.clone()],
+        };
+        let ticket = check
+            .edits
+            .begin_pages(op, &check.revision, boxes(&check))
+            .unwrap();
+        let stop = crate::jobs::Stop::default();
+        let seen: Rc<RefCell<Vec<Seen>>> = Rc::default();
+        let (log, button, at) = (seen.clone(), stop.clone(), stopped.len() + 1);
+        watch::set(Some(Box::new(move |now| {
+            let mut log = log.borrow_mut();
+            log.push(now);
+            let started = log.iter().filter(|seen| matches!(seen, Seen::Started(_)));
+            if started.count() == at {
+                button.stop();
+            }
+        })));
+        let done = ticket.run_cancellable(&stop, |_| {});
+        watch::set(None);
+        let seen = seen.take();
+        if !stop.stopped() {
+            check.edits.finish_pages(done).unwrap();
+            break;
+        }
+        let Some(Seen::Started(job)) = seen.last().cloned() else {
+            panic!("this job did not end at Cancel: {seen:?}");
+        };
+        let ended = check.edits.finish_pages(done).unwrap_err();
+        assert_eq!(ended.code, "cancelled", "{job}: {ended}");
+        assert_eq!((current(&check), revision_id(&check)), before, "{job}");
+        assert_eq!(fs::read(&before.0).unwrap(), bytes, "{job}");
+        stopped.push(job);
+    }
+    println!("{stopped:?}");
+    let jobs = |operation: &str| {
+        let job = format!("pdf-operation {operation}");
+        stopped.iter().filter(|stopped| **stopped == job).count()
+    };
+    assert!(jobs("saveMutations") > 0, "the edits: {stopped:?}");
+    assert_eq!(jobs("readPageSizes"), 3, "{stopped:?}");
+    assert_eq!(jobs("insertPages"), 1, "{stopped:?}");
+    assert_eq!(jobs("parseAnnotationsToSink"), 1, "{stopped:?}");
+    assert_eq!(jobs("readCatalog"), 1, "{stopped:?}");
+    let count = engine::read_page_sizes(&current(&check))
+        .unwrap()
+        .page_count;
+    assert_eq!(count, 5);
+}
+
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn page_operation_reports_the_new_order_when_pruning_old_revisions_fails() {
@@ -885,7 +1030,14 @@ fn page_one_is_index_zero_and_page_three_index_two() {
         let source = output_source(&check);
         let strings = Default::default();
         let copy = source.choose_copy(path, &strings)?;
-        source.extract(pages, copy, &strings, &stop)
+        let written = source.extract(
+            pages,
+            crate::output::ExtractOptions::default(),
+            copy,
+            &strings,
+            &stop,
+        );
+        written.map(|written| written.path)
     };
     fs::write(root.join("occupied.pdf"), b"not approved").unwrap();
     assert!(extract(vec![0], root.join("occupied")).is_err());
@@ -5697,7 +5849,13 @@ fn an_extraction_waits_its_turn_and_a_stop_leaves_no_file() {
     let extract = || {
         let source = output_source(&check);
         let copy = source.choose_copy(chosen.clone(), &Default::default())?;
-        source.extract(vec![0], copy, &Default::default(), &Stop::default())
+        source.extract(
+            vec![0],
+            crate::output::ExtractOptions::default(),
+            copy,
+            &Default::default(),
+            &Stop::default(),
+        )
     };
     assert_eq!(extract().unwrap_err().code, "shutting-down");
     assert!(!chosen.exists());
@@ -5705,4 +5863,36 @@ fn an_extraction_waits_its_turn_and_a_stop_leaves_no_file() {
     extract().unwrap();
     assert_eq!(engine::read_page_sizes(&chosen).unwrap().page_count, 1);
     assert_eq!(supervisor.running(), 0);
+}
+
+/// An extraction over a file that another program changed meanwhile keeps that file, and says so to the end.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn an_extraction_that_left_another_file_behind_is_uncertain() {
+    let check = check("extract-uncertain", 3);
+    let folder = check.source.parent().unwrap().join("extract-uncertain-out");
+    fs::create_dir_all(&folder).unwrap();
+    for (is_kept, named) in [(true, "kept (original).pdf"), (false, "hidden.pdf")] {
+        let chosen = folder.join(if is_kept { "kept.pdf" } else { "hidden.pdf" });
+        fs::write(&chosen, b"old-bytes").unwrap();
+        let source = output_source(&check);
+        let copy = source.choose_copy(chosen, &Default::default()).unwrap();
+        crate::output::pdf_copy::disturb_next_write(&folder, is_kept);
+        let error = source
+            .extract(
+                vec![0],
+                crate::output::ExtractOptions::default(),
+                copy,
+                &Default::default(),
+                &Default::default(),
+            )
+            .unwrap_err();
+        crate::store::drill::testing::clear();
+        let uncertain = engine::UserReason::PublicationUncertain;
+        assert_eq!(
+            (&*error.code, error.user_reason),
+            ("extract", Some(uncertain))
+        );
+        assert!(error.message.contains(named), "{}", error.message);
+    }
 }

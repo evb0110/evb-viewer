@@ -57,6 +57,7 @@ pub enum UserReason {
     AnnotationGone,
     ReadOnlyLabel,
     LockedNote,
+    IncompleteThread,
     FreeTextEmpty,
     TextBoxMoved,
     FreeTextDraftKept,
@@ -177,6 +178,14 @@ pub struct PdfCatalog {
     /// An XFA form the viewer cannot run, which the reader is told about.
     #[serde(default)]
     pub xfa_form: Option<XfaForm>,
+    /// Whether the document carries document-wide attachments (`/Names /EmbeddedFiles`, `/AF`, `/Collection`).
+    #[serde(default)]
+    pub has_attachments: bool,
+    /// Whether the document carries document metadata (trailer `/Info` or catalog `/Metadata`).
+    #[serde(default)]
+    pub has_metadata: bool,
+    #[serde(default)]
+    pub extras_unknown: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -302,6 +311,8 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
             let _ = sender.send(event);
         },
     )?;
+    #[cfg(test)]
+    watch::tell(|| watch::Seen::Started(job_name(&job)));
     // An engine whose exit is not proven may still write to its scratch.
     let gone = |ended: Result<(), Error>| ended.inspect_err(|_| scratch.keep());
     let result = loop {
@@ -331,10 +342,42 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
         }
     }
     let result = result?;
+    #[cfg(test)]
+    watch::tell(|| watch::Seen::Answered);
     Ok(TypedOutcome {
         output: result.output.map(|name| scratch.0.join(name)),
         report: result.report,
     })
+}
+
+/// Lets a test see each job of its thread start and answer.
+#[cfg(test)]
+pub mod watch {
+    use std::cell::RefCell;
+
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum Seen {
+        Started(String),
+        Answered,
+    }
+
+    type Watcher = Box<dyn FnMut(Seen)>;
+
+    thread_local! {
+        static WATCHER: RefCell<Option<Watcher>> = const { RefCell::new(None) };
+    }
+
+    pub fn set(watcher: Option<Watcher>) {
+        WATCHER.set(watcher);
+    }
+
+    pub(super) fn tell(seen: impl FnOnce() -> Seen) {
+        WATCHER.with_borrow_mut(|watcher| {
+            if let Some(watcher) = watcher {
+                watcher(seen());
+            }
+        });
+    }
 }
 
 /// Writes why a job failed to the app's log, whichever way it was run and whatever its caller shows.
@@ -374,6 +417,8 @@ fn run_typed<R: DeserializeOwned + Send>(
     let mut line = serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
     line.push(b'\n');
     let mut engine = Engine::spawn(&engine_path()?, "run")?;
+    #[cfg(test)]
+    watch::tell(|| watch::Seen::Started(job_name(&job)));
     let mut stdin = engine.child.stdin.take().expect("piped stdin");
     let stdout = engine.child.stdout.take().expect("piped stdout");
     stdin.write_all(&line)?;
@@ -391,6 +436,8 @@ fn run_typed<R: DeserializeOwned + Send>(
         Err(_) => engine.kill()?,
     }
     let result = result?;
+    #[cfg(test)]
+    watch::tell(|| watch::Seen::Answered);
     Ok(TypedOutcome {
         output: result.output.map(|name| scratch.0.join(name)),
         report: result.report,

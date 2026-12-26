@@ -518,7 +518,7 @@ mod tests {
                 else {
                     panic!("the question is open");
                 };
-                assert!(changes.only_jobs());
+                assert!(changes.without_save());
             });
         }
         assert!(untouched(&view, cx), "the run goes on until the answer");

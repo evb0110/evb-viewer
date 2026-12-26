@@ -494,7 +494,7 @@ fn home_pattern(home: &Path) -> Regex {
 
 fn export_header(language: &str, graphics: &str, now: jiff::Timestamp) -> String {
     format!(
-        "This log may contain document names.\n{}\nGraphics: {graphics}\nLanguage: {language}\nTime: {now}\n",
+        "This log may contain document names, file paths and account names.\n{}\nGraphics: {graphics}\nLanguage: {language}\nTime: {now}\n",
         build_details(),
     )
 }
@@ -649,7 +649,11 @@ impl PreparedLog {
             Period::Last24Hours | Period::Last7Days => {
                 let cutoff = period.cutoff(now).expect("bounded period has cutoff");
                 (0..self.lines.len())
-                    .filter(|&idx| self.lines[idx].ts.is_some_and(|ts| ts >= cutoff))
+                    .filter(|&idx| {
+                        self.lines[idx]
+                            .ts
+                            .is_some_and(|ts| (cutoff..=now).contains(&ts))
+                    })
                     .collect()
             }
         };
@@ -717,6 +721,9 @@ impl PreparedLog {
         }
         for &idx in kept {
             output.push_str(&self.buf[self.lines[idx].range.clone()]);
+        }
+        if period != Period::All && (!self.marker.is_empty() || !handoff_section.is_empty()) {
+            output.push_str("\n--- Update details outside the period filter ---\n");
         }
         output.push_str(&self.marker);
         output.push_str(&handoff_section);
@@ -1829,12 +1836,13 @@ mod snapshot_tests {
         assert!(day.contains("within-day"), "{day}");
         assert!(day.contains("continuation-of-within-day"), "{day}");
         assert!(day.contains("startup version=0.2.0"), "{day}");
-        assert!(day.contains("prior-future-clock"), "{day}");
+        assert!(!day.contains("prior-future-clock"), "{day}");
         assert!(!day.contains("backward-clock-session-error"), "{day}");
         assert!(!day.contains("within-week"), "{day}");
         assert!(!day.contains("older-than-week"), "{day}");
 
         let week = run(Period::Last7Days);
+        assert!(!week.contains("prior-future-clock"));
         assert!(week.contains("within-week"), "{week}");
         assert!(week.contains("within-day"), "{week}");
         assert!(week.contains("backward-clock-session-error"), "{week}");

@@ -7,18 +7,19 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
-    ui::{self, Badge, BadgeSize, BadgeTone, BadgeVariant, Heading as _, chrome::Frame, tokens},
+    ui::{self, Badge, BadgeSize, BadgeTone, BadgeVariant, Heading as _, tokens},
     version,
     workspace::session,
 };
 use gpui::{
-    App, Bounds, ClickEvent, Context, FocusHandle, Focusable, FontWeight, KeyDownEvent, Role,
-    SharedString, Subscription, Window, WindowBounds, WindowHandle, WindowOptions, div, img, point,
-    prelude::*, px, relative, size,
+    App, ClickEvent, Context, FocusHandle, Focusable, FontWeight, KeyDownEvent, Role, Subscription,
+    Window, div, img, prelude::*, px, relative,
 };
 use std::sync::{Arc, OnceLock};
 
+#[cfg(any(test, not(target_os = "macos")))]
 const ABOUT_WIDTH: f32 = 340.0;
+#[cfg(any(test, not(target_os = "macos")))]
 const ABOUT_HEIGHT: f32 = 320.0;
 const ICON_SIZE: f32 = 64.0;
 
@@ -54,6 +55,7 @@ pub struct AboutWindow {
     _settings: Subscription,
 }
 
+#[cfg(any(test, not(target_os = "macos")))]
 impl AboutWindow {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
@@ -75,7 +77,10 @@ impl Focusable for AboutWindow {
 }
 
 /// Opens the small standalone About window centered on the front window's display.
-pub(super) fn open(cx: &mut App) -> gpui::Task<gpui::Result<WindowHandle<AboutWindow>>> {
+#[cfg(any(test, not(target_os = "macos")))]
+pub(super) fn open(cx: &mut App) -> gpui::Task<gpui::Result<gpui::WindowHandle<AboutWindow>>> {
+    use crate::ui::chrome::Frame;
+    use gpui::{Bounds, SharedString, WindowBounds, WindowOptions, point, size};
     let active = &cx.global::<Settings>().active;
     let scale = active.scale();
     let title: SharedString = active.strings.text("menu.about").to_owned().into();
@@ -179,7 +184,7 @@ impl gpui::Render for AboutWindow {
             .whitespace_nowrap()
             .hover(move |style| style.bg(theme.hover))
             .on_click(|_: &ClickEvent, _, cx| {
-                session::show_about(cx);
+                session::show_acknowledgements(cx);
             })
             .on_key_down(|event: &KeyDownEvent, _, cx| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space")
@@ -187,7 +192,7 @@ impl gpui::Render for AboutWindow {
                     && !event.is_held
                 {
                     cx.stop_propagation();
-                    session::show_about(cx);
+                    session::show_acknowledgements(cx);
                 }
             })
             .child(acknowledgements_label);

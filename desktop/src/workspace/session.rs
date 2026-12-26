@@ -22,7 +22,7 @@ use super::{
     close::{self, Changes, Confirmations, Decision, Scope},
     document::{self, SharedDocument},
     recent::{ReadingView, Recent},
-    window::{self, Seed, WorkspaceHandle},
+    window::{self, Seed, WorkspaceHandle, WorkspaceWindow},
 };
 use crate::{
     assistant::providers::store::UnreadSecrets,
@@ -364,6 +364,7 @@ pub struct Session {
     front: Option<AnyWindowHandle>,
     /// Standalone About window on Windows and Linux (at most one at a time).
     about_window: Option<WindowHandle<about::AboutWindow>>,
+    #[cfg(any(test, not(target_os = "macos")))]
     about_opening: bool,
     #[cfg(test)]
     pub(crate) test_log: Option<(PathBuf, u32)>,
@@ -447,6 +448,7 @@ pub fn install(
         closed_tabs: Vec::new(),
         front: None,
         about_window: None,
+        #[cfg(any(test, not(target_os = "macos")))]
         about_opening: false,
         #[cfg(test)]
         test_log: None,
@@ -1138,7 +1140,7 @@ pub(crate) fn save_log_for_period(
     });
 }
 
-fn activate_if_inactive(window: &gpui::Window) {
+pub(super) fn activate_if_inactive(window: &gpui::Window) {
     if !window.is_window_active() {
         window.activate_window();
     }
@@ -1200,6 +1202,17 @@ pub fn combine(paths: Vec<PathBuf>, cx: &mut App) {
         }
         add_to_combine(tab, paths, cx);
     });
+}
+
+/// The window that has `tab` now, and its view. A window that is being drawn or changed is left out.
+pub(crate) fn find_tab(
+    tab: &str,
+    cx: &App,
+) -> Option<(WorkspaceHandle, Entity<crate::viewport::Viewer>)> {
+    workspaces(cx).into_iter().find_map(|handle| {
+        let viewer = handle.read(cx).ok()?.tab_viewer(tab)?.clone();
+        Some((handle, viewer))
+    })
 }
 
 /// The Combine list in `tab` while it takes files, and a window that has it.
@@ -1268,18 +1281,31 @@ pub fn close_updates_dialog(cx: &mut App) {
 }
 
 /// Opens Settings at About in the front workspace window.
+#[cfg(test)]
 pub fn show_about(cx: &mut App) {
-    with_front_window(cx, |cx| {
+    in_front_window(WorkspaceWindow::show_about, cx);
+}
+
+pub fn show_acknowledgements(cx: &mut App) {
+    in_front_window(WorkspaceWindow::show_acknowledgements, cx);
+}
+
+fn in_front_window(
+    run: fn(&mut WorkspaceWindow, &mut Window, &mut Context<WorkspaceWindow>),
+    cx: &mut App,
+) {
+    with_front_window(cx, move |cx| {
         if let Some(handle) = front(cx) {
             let _ = handle.update(cx, |workspace, window, cx| {
                 activate_if_inactive(window);
-                workspace.show_about(window, cx);
+                run(workspace, window, cx);
             });
         }
     });
 }
 
 /// Opens the small standalone About window (Windows and Linux) or activates it if already open.
+#[cfg(any(test, not(target_os = "macos")))]
 pub fn show_about_window(cx: &mut App) {
     if !cx.has_global::<Session>() || quit_ended(cx) {
         return;
@@ -1354,14 +1380,7 @@ pub(crate) fn test_log(cx: &App) -> Option<(PathBuf, u32)> {
 
 /// Opens Settings in the front window with the keyboard shortcuts unfolded.
 pub fn show_shortcuts(cx: &mut App) {
-    with_front_window(cx, |cx| {
-        if let Some(handle) = front(cx) {
-            let _ = handle.update(cx, |workspace, window, cx| {
-                activate_if_inactive(window);
-                workspace.show_shortcuts(window, cx);
-            });
-        }
-    });
+    in_front_window(WorkspaceWindow::show_shortcuts, cx);
 }
 
 /// Returns the target workspace window and its `(has_rested_document, has_other_notice_or_dialog)`

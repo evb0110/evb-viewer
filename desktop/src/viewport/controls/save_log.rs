@@ -25,6 +25,7 @@ pub(super) struct SaveLogDialog {
     pub(super) started_at: jiff::Timestamp,
     pub(super) measured: Kept<u64, Option<PeriodOverview>>,
     pub(super) footer_selected: Option<usize>,
+    scroll: gpui::ScrollHandle,
 }
 
 impl SaveLogDialog {
@@ -35,6 +36,7 @@ impl SaveLogDialog {
             started_at,
             measured: Kept::new(),
             footer_selected: None,
+            scroll: gpui::ScrollHandle::new(),
         }
     }
 
@@ -126,7 +128,7 @@ fn period_card(
 
     let mut card = RadioCard::new(period, title).description(description);
     if let Some(summary) = summary {
-        card = card.size_text(strings.format_bytes(summary.text.len() as u64));
+        card = card.size_text(strings.format_log_bytes(summary.text.len() as u64));
     } else if waiting_shown {
         card = card.size_text(strings.text("saveLog.calculatingSize").to_owned());
     }
@@ -135,10 +137,7 @@ fn period_card(
 
 impl Viewer {
     pub(crate) fn open_save_log_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(
-            self.controls.dialog.as_ref().map(|d| &d.panel),
-            Some(Panel::SaveLog(_))
-        ) {
+        if self.controls.dialog.is_some() || self.converting() {
             return;
         }
         let now = app_log::now_millis();
@@ -310,6 +309,13 @@ impl Viewer {
                     (Some(0), true) => None,
                     _ => None,
                 };
+                dialog
+                    .scroll
+                    .scroll_to_item(if dialog.footer_selected.is_some() {
+                        ui::dialog::FOOTER
+                    } else {
+                        0
+                    });
                 cx.notify();
             }
             "enter" if !event.is_held && !m.modified() => {
@@ -377,6 +383,7 @@ impl Viewer {
         let selected_summary = overview.map(|o| o.get(state.period));
         let (note_bg, note_border, note_icon, note_text) =
             limit_note_colors(active.dark, crate::ui::contrast::active());
+        let mut description = strings.text("saveLog.privacyNotice").to_owned();
         let limit_note = selected_summary.filter(|s| s.truncated).map(|summary| {
             let text = match summary.written_from {
                 Some(ts) => strings
@@ -384,6 +391,8 @@ impl Viewer {
                     .replace("{date}", &format_timestamp(ts, strings.language)),
                 None => strings.text("saveLog.limitNote").to_owned(),
             };
+            description.push(' ');
+            description.push_str(&text);
             div()
                 .id("save-log-limit-note")
                 .debug_selector(|| "save-log-limit-note".into())
@@ -475,6 +484,8 @@ impl Viewer {
         };
 
         ui::Dialog::new(&dialog.focus, strings.text("saveLog.title").to_owned())
+            .body_scroll(&state.scroll)
+            .accessible_description(description)
             .keyboard(false)
             .close_ring(false)
             .selected(state.footer_selected)
