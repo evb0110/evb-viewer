@@ -1,0 +1,9 @@
+desktop/src/assistant/panel/guide.rs
+  ai_agent 297
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "f4cf8377f3867c3120ed769878e0773e894f37da",
+  "prompts": {}
+}
