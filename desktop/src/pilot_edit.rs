@@ -554,7 +554,7 @@ fn copy_version(
     room: fn(&Path, u64) -> bool,
     wanted: impl Fn() -> bool,
 ) -> Result<bool, Error> {
-    use std::io::{Read, Write};
+    use std::io::Read;
     /// How much waits for the disk at once: a close and other programs wait no longer than that.
     const SYNC_BYTES: usize = 16 << 20;
     let mut source = File::open(source)?;
@@ -566,9 +566,10 @@ fn copy_version(
     if !same(&source) {
         return Err(changed());
     }
-    if !room(folder, source.metadata()?.len()) {
+    let mut left = source.metadata()?.len();
+    let Some(mut space) = store::CopySpace::reserve(folder, left, room) else {
         return Ok(false);
-    }
+    };
     let known = store::witness::content_fact(baseline);
     let mut hash = known.map(|_| store::witness::ContentHasher::default());
     let mut target = File::create_new(target)?;
@@ -582,13 +583,20 @@ fn copy_version(
         if read == 0 {
             break;
         }
-        target.write_all(&buffer[..read])?;
+        let Some(remaining) = left.checked_sub(read as u64) else {
+            return Ok(false);
+        };
+        left = remaining;
+        space.write(&mut target, &buffer[..read])?;
         if let Some(hash) = &mut hash {
             hash.update(&buffer[..read]);
         }
         unsynced += read;
         if unsynced >= SYNC_BYTES {
             store::fsio::sync_file(&target)?;
+            if !space.fits(folder, room) {
+                return Ok(false);
+            }
             unsynced = 0;
         }
     }
@@ -598,7 +606,7 @@ fn copy_version(
         return Err(changed());
     }
     store::fsio::sync_file(&target)?;
-    if !same(&source) {
+    if left != 0 || !same(&source) {
         return Err(changed());
     }
     Ok(true)
