@@ -520,21 +520,26 @@ pub(crate) fn plan_lossless_page(
         )
     };
     let Some(canvas) = canvas else {
-        for output in outputs {
+        // The PDF writer also uses the clips to assign a note and its replies.
+        // If either margin spills, give it both physical leaves. Comparing one
+        // leaf with the opposite crop can duplicate a note or move it across
+        // the divider. Clipping a contained crop leaves its paint unchanged.
+        let padded = outputs.iter().any(|output| {
             let crop = output.crop_rect;
             let source = output.source_region;
-            // A margin may extend past the original page or across the
-            // divider. Keep the larger box, but only paint this leaf in it.
-            let padded = crop.x < source.x
+            crop.x < source.x
                 || crop.y < source.y
                 || crop.right() > source.right()
-                || crop.bottom() > source.bottom();
+                || crop.bottom() > source.bottom()
+        });
+        for output in outputs {
+            let crop = output.crop_rect;
             let width_px = crop.width.round().max(1.0) as usize;
             let height_px = crop.height.round().max(1.0) as usize;
             output.pdf_placement = Some(LosslessPlacement {
                 crop_rect: to_pdf(output, crop),
                 content_transform: None,
-                source_clip_rect: padded.then(|| to_pdf(output, source)),
+                source_clip_rect: padded.then(|| to_pdf(output, output.source_region)),
                 content_scaled: false,
                 warning_events: Vec::new(),
                 preview: preview.then_some(PreviewPlacement {
