@@ -5011,7 +5011,18 @@ impl WorkspaceWindow {
                     .on_drag(dragged, move |dragged, _, window, cx| {
                         let _ = workspace
                             .update(cx, |workspace, cx| workspace.activate(&lifted, window, cx));
-                        cx.new(|_| dragged.clone())
+                        cx.new(|cx| {
+                            // Only the lifted tab's view owns this subscription.
+                            // An external file drag has no such view.
+                            let activation =
+                                cx.observe_window_activation(window, |_, window, cx| {
+                                    if !window.is_window_active() {
+                                        cx.stop_active_drag(window);
+                                    }
+                                });
+                            cx.on_release(move |_, _| drop(activation)).detach();
+                            dragged.clone()
+                        })
                     })
                     .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(theme.strip.on))
                     .on_drop(cx.listener({

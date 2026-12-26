@@ -608,6 +608,13 @@ impl Viewer {
         Some(item)
     }
 
+    /// Ends a held row drag; the files keep their order.
+    pub(in crate::viewport) fn cancel_combine_drag(&mut self) {
+        if let Some(page) = self.controls.combine_page.as_mut() {
+            page.drag_from = None;
+        }
+    }
+
     pub(super) fn combine_key(
         &mut self,
         event: &KeyDownEvent,
@@ -2482,6 +2489,19 @@ mod tests {
             let page = view.read(cx).controls.combine_page.as_ref().unwrap();
             assert_eq!(page.file_names(), vec!["a.pdf", "b.pdf", "c.pdf"]);
             assert_eq!(page.selected, Some(2));
+        });
+
+        // Nor after a drag that the window's deactivation ended.
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_mouse_down(drag0, MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_move(row2, MouseButton::Left, gpui::Modifiers::none());
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_click(row2, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let page = view.read(cx).controls.combine_page.as_ref().unwrap();
+            assert_eq!(page.file_names(), vec!["a.pdf", "b.pdf", "c.pdf"]);
         });
 
         // Normal drag-and-drop inside the list still reorders row 0 -> 2.

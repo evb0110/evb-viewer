@@ -592,6 +592,12 @@ impl Rail {
         Some((page, slot))
     }
 
+    /// Ends a held reorder or scrollbar drag; no page moves.
+    pub(super) fn cancel_drag(&mut self) {
+        self.thumb_drag = None;
+        self.finish_reorder();
+    }
+
     pub(super) fn clear(&mut self) {
         // The next painted frame releases these.
         let mut stretched = std::mem::take(&mut self.stretched);
