@@ -6721,6 +6721,61 @@ mod tests {
         .remove(0)
     }
 
+    #[test]
+    fn inline_pencil_survives_auto_and_explicit_black_and_white() {
+        let mut page = GrayImage::new(800, 1000, 250);
+        for top in (150..710).step_by(20) {
+            for left in (100..700).step_by(20) {
+                for y in top..top + 10 {
+                    for x in left..left + 10 {
+                        if x < left + 3 || y < top + 3 || y >= top + 7 {
+                            page.set(x, y, 30);
+                        }
+                    }
+                }
+            }
+        }
+        // Two soft pencil lines between rows, already inside the automatic crop.
+        for (top, depth) in [(304, 45), (384, 65)] {
+            for x in 152..600 {
+                for (y, weight) in [(top - 1, 14), (top, depth), (top + 1, depth), (top + 2, 14)] {
+                    page.set(x, y, 250 - weight);
+                }
+            }
+        }
+        let crop = crate::content::detect_content_and_margins(&page, 200., None, Some([0.; 4]))
+            .content
+            .unwrap();
+        assert!(crop.y < 304. && crop.y + crop.height > 385.);
+        for mode in [OutputMode::Bw, OutputMode::Auto] {
+            let result = clean_page_on_own_grid(
+                &page,
+                &CleanupOptions {
+                    dpi: 200.,
+                    output_mode: mode,
+                    layout: crate::LayoutMode::Single,
+                    crop_content: false,
+                    match_page_size: false,
+                    normalize_illumination: false,
+                    margins_mm: None,
+                    margins_pixels: Some([0.; 4]),
+                    manual_skew_degrees: Some(0.),
+                    ..CleanupOptions::default()
+                },
+            );
+            assert_eq!(result.metadata.output_mode, OutputMode::Bw);
+            for top in [304, 384] {
+                let ink = (160..590)
+                    .filter(|&x| (top - 1..=top + 2).any(|y| result.image.get(x, y) < 128))
+                    .count();
+                assert!(
+                    ink >= 400,
+                    "{mode:?} retained {ink} of 430 columns at {top}"
+                );
+            }
+        }
+    }
+
     fn assert_auto_detail_keeps_straight_faint_marks(horizontal: bool) {
         let mut source = GrayImage::new(800, 1000, 240);
         for top in (80..640).step_by(20) {

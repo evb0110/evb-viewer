@@ -70,11 +70,7 @@ pub(crate) fn faint_stroke_masks(
         if !is_shallow || max_depth < minimum_peak_depth {
             continue;
         }
-        let width = component.right - component.left + 1;
-        let height = component.bottom - component.top + 1;
-        let (span, minor) = (width.max(height), width.min(height));
-        if minor.saturating_mul(8) >= span
-            && component.left > 0
+        if component.left > 0
             && component.top > 0
             && component.right + 1 < image.width()
             && component.bottom + 1 < image.height()
@@ -93,6 +89,11 @@ pub(crate) fn faint_stroke_masks(
             let width = component.right - component.left + 1;
             let height = component.bottom - component.top + 1;
             let minor = width.min(height);
+            if minor.saturating_mul(8) < width.max(height) {
+                keep[component.label as usize] =
+                    inline_rule(&map, component, image, paper, bounds[idx].1);
+                continue;
+            }
             if (widths[component.label as usize] as usize).saturating_mul(64)
                 > minor.saturating_mul(minor)
             {
@@ -116,6 +117,65 @@ pub(crate) fn faint_stroke_masks(
         map.retain(|component| keep[component.label as usize])
     };
     split(&map, &shallow, preserved)
+}
+
+/// Straight underlines have no corners. Require a narrow, uninterrupted core
+/// between lines of dark print. Pale bridges between separate glyphs and
+/// scanner rails in an empty margin are not evidence of a pencil stroke.
+fn inline_rule(
+    map: &ComponentMap,
+    component: &Component,
+    image: &GrayImage,
+    paper: u8,
+    peak: u8,
+) -> bool {
+    let width = component.right - component.left + 1;
+    let height = component.bottom - component.top + 1;
+    if peak < 35 || width.min(height) > 6 || width.max(height) < 32 {
+        return false;
+    }
+    let horizontal = width > height;
+    let (start, end, low, high, limit) = if horizontal {
+        (
+            component.left,
+            component.right,
+            component.top,
+            component.bottom,
+            image.height(),
+        )
+    } else {
+        (
+            component.top,
+            component.bottom,
+            component.left,
+            component.right,
+            image.width(),
+        )
+    };
+    let point = |along, across| {
+        if horizontal {
+            (along, across)
+        } else {
+            (across, along)
+        }
+    };
+    let depth = peak - peak / 3;
+    // Resampling can leave a low-contrast fringe at either endpoint.
+    let continuous = (start + 1..end).all(|along| {
+        (low..=high).any(|across| {
+            let (x, y) = point(along, across);
+            map.label_at(x, y) == component.label && paper.saturating_sub(image.get(x, y)) >= depth
+        })
+    });
+    let print = |mut band: std::ops::Range<usize>| {
+        band.any(|across| {
+            (start..=end).any(|along| {
+                let (x, y) = point(along, across);
+                paper.saturating_sub(image.get(x, y)) >= 100
+            })
+        })
+    };
+    continuous && print(low.saturating_sub(32)..low) && print(high + 1..(high + 33).min(limit))
 }
 
 /// Rejects shallow 2D blobs formed by blurred reverse-side glyphs touching only
@@ -524,6 +584,30 @@ mod tests {
         let expected = super::join_split_cores(&strokes, &map, expected_core, &image, paper);
         assert_eq!(actual, expected);
         assert_eq!(component_count(&actual), 2);
+    }
+
+    #[test]
+    fn a_pencil_core_between_lines_is_distinct_from_a_rail_or_bridged_glyphs() {
+        let mut image = GrayImage::new(240, 180, 250);
+        for top in [40, 80] {
+            for y in top..top + 10 {
+                for x in (20..210).filter(|x| x % 12 < 6) {
+                    image.set(x, y, 30);
+                }
+            }
+        }
+        for x in 30..200 {
+            image.set(x, 60, 205);
+            image.set(x, 70, if x % 12 < 6 { 205 } else { 235 });
+            image.set(x, 150, 205);
+        }
+        let [preserved, _] = faint_stroke_masks(&image, luminance_evidence(&image));
+        let kept = preserved.unwrap();
+        for x in 30..200 {
+            assert!(kept.get(x, 60));
+            assert!(!kept.get(x, 70));
+            assert!(!kept.get(x, 150));
+        }
     }
 
     #[test]
