@@ -2191,7 +2191,7 @@ mod tests {
         cx.update(|_, cx| {
             let mut edits = PilotEdit::new(board.clone(), None);
             edits.import(Vec::new(), "rev-1").unwrap();
-            let shared = crate::workspace::document::prepared(board, edits, cx);
+            let shared = crate::workspace::document::prepared(board, None, edits, cx);
             for (view, width) in [(a, 350.), (b, 800.)] {
                 view.update(cx, |viewer, cx| {
                     viewer.continuous = true;
@@ -2241,7 +2241,7 @@ mod tests {
             a.update(cx, |viewer, cx| {
                 let mut edits = PilotEdit::new(board.clone(), None);
                 edits.import(Vec::new(), "rev-1").unwrap();
-                let shared = crate::workspace::document::prepared(board.clone(), edits, cx);
+                let shared = crate::workspace::document::prepared(board.clone(), None, edits, cx);
                 viewer.set_owner(shared);
                 viewer.add_whiteboard_page(cx);
                 viewer.add_whiteboard_page(cx); // immediate second press is a no-op
@@ -2916,7 +2916,7 @@ mod tests {
             Settings::set_preference(PreferenceEdit::AnnotationKeepActive(true), cx);
             let mut edits = crate::pilot_edit::PilotEdit::new(board.clone(), None);
             edits.import(Vec::new(), "rev-1").unwrap();
-            let shared = crate::workspace::document::prepared(board, edits, cx);
+            let shared = crate::workspace::document::prepared(board, None, edits, cx);
             view.update(cx, |viewer, cx| {
                 viewer.set_owner(shared);
                 let entries = viewer.annotations_more_entries(cx);

@@ -51,8 +51,8 @@ mod tab;
 pub(crate) use tab::SIDEBAR_MIN_DOCUMENT_WIDTH;
 pub(crate) use tab::opening_state;
 pub use tab::{
-    LostWork, TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState, WorkspaceContext,
-    resolve_tab_lifecycle,
+    LostWork, Silent, TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState,
+    WorkspaceContext, resolve_tab_lifecycle,
 };
 pub(crate) mod pilot;
 mod thumbnails;
@@ -64,13 +64,14 @@ use crate::{
     djvu,
     engine::{self, Error, Reply},
     field,
+    jobs::files,
     layout::{
         self, Anchor, Geometry, PageBox, Scroll, page_transform, pixel_grid, read_edge_hold,
         step_zoom,
     },
     ledger::{Ledger, Pool, Tier},
     page_labels::PageLabels,
-    pilot_edit::PilotEdit,
+    pilot_edit::{OpenedFile, PilotEdit},
     selection::layer::{Layer, PageData, Placement, Press, paint_mark},
     session::{Session, TileRequest},
     shell::{settings::Settings, theme::Theme},
@@ -455,6 +456,8 @@ pub struct Opened {
     pages: Vec<PageBox>,
     reader: Arc<reader::Reader>,
     source: Source,
+    /// For the edits of a PDF. None where the view shares those of another one.
+    file: Option<OpenedFile>,
 }
 
 impl Document {
@@ -582,6 +585,9 @@ impl Opened {
         grant.recheck()?;
         let source = reader.djvu.clone().map_or(Source::Pdf(slice), Source::Djvu);
         let pages = reader.pages();
+        let file = matches!(source, Source::Pdf(_))
+            .then(|| OpenedFile::open(&path))
+            .flatten();
         Ok(Self {
             grant,
             lease,
@@ -590,6 +596,7 @@ impl Opened {
             pages,
             reader,
             source,
+            file,
         })
     }
 }
@@ -1376,10 +1383,16 @@ impl Viewer {
         let lease = self
             .owner()
             .and_then(|owner| owner.read(cx).lease_for(&path));
-        let task = cx
-            .background_executor()
-            .spawn(async move { Opened::open(path, edits, readers, lease) });
+        #[cfg(test)]
+        let gate = readers.take_start_gate();
+        let task = files::run(path.clone(), cx.background_executor(), move || {
+            Opened::open(path, edits, readers, lease)
+        });
         cx.spawn(async move |this, cx| {
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
             let opened = task.await;
             let _ = this.update(cx, |viewer, cx| viewer.opened(id, opened, cx));
         })
@@ -1399,6 +1412,7 @@ impl Viewer {
             pages,
             reader,
             source,
+            file,
         } = match opened {
             Ok(opened) => opened,
             Err(error) => {
@@ -1466,11 +1480,12 @@ impl Viewer {
             && self.options.edits.is_none()
             && self.options.script.is_empty())
         .then(|| {
-            PilotEdit::new(
+            PilotEdit::on(
                 path,
                 cx.global::<crate::workspace::session::Session>()
                     .store
                     .clone(),
+                file,
             )
         });
         // The view joins its shared document only further down.
@@ -1491,18 +1506,16 @@ impl Viewer {
             let page_count = pages.len();
             let profile = crate::workspace::session::profile(cx);
             Some(cx.spawn(async move |this, cx| {
-                let opened = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let root = crate::preview_cache::cache_root(profile.as_deref())?;
-                        crate::preview_cache::open_document(
-                            &root,
-                            &doc_path,
-                            page_count,
-                            crate::preview_cache::now_ms(),
-                        )
-                    })
-                    .await;
+                let opened = files::run(doc_path.clone(), cx.background_executor(), move || {
+                    let root = crate::preview_cache::cache_root(profile.as_deref())?;
+                    crate::preview_cache::open_document(
+                        &root,
+                        &doc_path,
+                        page_count,
+                        crate::preview_cache::now_ms(),
+                    )
+                })
+                .await;
                 let Ok(opened) = opened else {
                     return;
                 };
@@ -4994,6 +5007,7 @@ impl Viewer {
             pages: doc.pages.clone(),
             reader: Arc::clone(&doc.reader),
             source: doc.source.clone(),
+            file: None,
         })
     }
 

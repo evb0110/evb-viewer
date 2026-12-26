@@ -6,7 +6,7 @@ use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
 use crate::{
     engine::Error,
-    jobs::{Stop, eta::Estimate},
+    jobs::{Stop, eta::Estimate, files},
     ocr::{registry, session::fill},
     output::{
         self,
@@ -29,6 +29,7 @@ use gpui::{
 use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
+    time::SystemTime,
 };
 
 pub(super) mod annotations;
@@ -292,24 +293,38 @@ impl Viewer {
             reviewed,
             fallback_rtl,
         };
+        let strings = cx.global::<Settings>().active.strings.clone();
         self.export._task = Some(cx.spawn(async move |viewer, cx| {
             let choice = destination.await;
+            let closed = SystemTime::now();
             let stop = Stop::default();
-            let Ok(Some((path, chosen, strings))) = viewer.update(cx, |viewer, cx| {
-                let strings = cx.global::<Settings>().active.strings.clone();
-                // The reader approved the file as it is now, not as the worker finds it.
-                let choice = choice.map(|choice| {
-                    choice.map(|path| path.map(|path| (request.choose(&path, &strings), path)))
-                });
+            let (choice, request) = match choice {
+                Ok(Ok(Some(path))) => {
+                    let words = strings.clone();
+                    // The drive can take its time to tell what is there.
+                    let chosen = files::run(path.clone(), cx.background_executor(), move || {
+                        let chosen = request.choose(&path, &words);
+                        let chosen = chosen.and_then(|chosen| {
+                            output::in_time(&path, closed, &words).map(|()| chosen)
+                        });
+                        ((chosen, path), request)
+                    });
+                    let (chosen, request) = chosen.await;
+                    (Ok(Some(chosen)), request)
+                }
+                Ok(Ok(None)) => (Ok(None), request),
+                _ => (Err(()), request),
+            };
+            let Ok(Some((path, chosen))) = viewer.update(cx, |viewer, cx| {
                 viewer.controls.set_picker(false);
                 cx.notify();
                 if viewer.shared().is_none_or(|doc| doc.read(cx).key != owner) {
                     return None;
                 }
                 let (chosen, path) = match choice {
-                    Ok(Ok(Some(chosen))) => chosen,
-                    Ok(Ok(None)) => return None,
-                    _ => {
+                    Ok(Some(chosen)) => chosen,
+                    Ok(None) => return None,
+                    Err(()) => {
                         viewer.open_error("errors.ocr.exportDocx", None, cx);
                         return None;
                     }
@@ -321,7 +336,7 @@ impl Viewer {
                 viewer.export.outcome = None;
                 viewer
                     .record(serde_json::json!({"event": "docx-started", "pages": selected_count}));
-                Some((path, chosen, strings))
+                Some((path, chosen))
             }) else {
                 return;
             };
@@ -334,7 +349,7 @@ impl Viewer {
                 .to_string_lossy()
                 .into_owned();
             let (tx, rx) = futures::channel::mpsc::unbounded();
-            let work = cx.background_executor().spawn(async move {
+            let work = files::run(path.clone(), cx.background_executor(), move || {
                 request.run(chosen?, &stop, &strings, &|done, total| {
                     let _ = tx.unbounded_send((done, total));
                 })
@@ -1156,18 +1171,31 @@ impl Viewer {
         self.controls.set_picker(true);
         self.export.outcome = None;
         self.export.last_result = None;
+        let strings = cx.global::<Settings>().active.strings.clone();
         self.export._task = Some(cx.spawn_in(window, async move |viewer, cx| {
             let response = response.await;
+            let closed = SystemTime::now();
+            let (response, source, request) = match response {
+                Ok(Ok(Some(path))) => {
+                    // The drive can take its time to tell what is there.
+                    let chosen = files::run(path.clone(), cx.background_executor(), move || {
+                        let chosen = request.choose(&source, &path, &strings);
+                        let chosen = chosen.and_then(|chosen| {
+                            output::in_time(&path, closed, &strings).map(|()| chosen)
+                        });
+                        (chosen, source, request)
+                    });
+                    let (chosen, source, request) = chosen.await;
+                    (Ok(Some(chosen)), source, request)
+                }
+                Ok(Ok(None)) => (Ok(None), source, request),
+                _ => (Err(()), source, request),
+            };
             let _ = viewer.update_in(cx, |viewer, window, cx| {
-                let strings = &cx.global::<Settings>().active.strings;
-                // The reader approved the file as it is now, not as the worker finds it.
-                let response = response.map(|choice| {
-                    choice.map(|path| path.map(|path| request.choose(&source, &path, strings)))
-                });
                 viewer.controls.set_picker(false);
                 cx.notify();
                 match response {
-                    Ok(Ok(Some(chosen)))
+                    Ok(Some(chosen))
                         if viewer
                             .shared()
                             .is_some_and(|s| s.read(cx).key == source.owner) =>
@@ -1182,8 +1210,8 @@ impl Viewer {
                         }
                         viewer.run_output(source, request, chosen, cx);
                     }
-                    Ok(Ok(_)) => {}
-                    _ => viewer.open_error("errors.export.writeFailed", None, cx),
+                    Ok(_) => {}
+                    Err(()) => viewer.open_error("errors.export.writeFailed", None, cx),
                 }
             });
         }));
@@ -1219,25 +1247,31 @@ impl Viewer {
             #[cfg(test)]
             crate::store::drill::point("export:chosen").unwrap();
             let (tx, rx) = futures::channel::mpsc::unbounded();
-            let work = cx.background_executor().spawn(async move {
-                let result = match chosen {
-                    Ok(chosen) => {
-                        request.run(&source, chosen, &stop, &strings, &mut |done, total| {
-                            let _ = tx.unbounded_send((done, total));
-                        })
-                    }
-                    Err(notice) => output::Outcome::Warning(notice),
-                };
-                drop(tx);
-                let opened = match &result {
-                    output::Outcome::Saved { paths, .. } if format == output::Format::Pdf => Some(
-                        super::Opened::open(paths[0].clone(), None, readers, None)
-                            .map_err(|_| paths[0].clone()),
-                    ),
-                    _ => None,
-                };
-                (result, opened)
-            });
+            let work = files::run(
+                source.destination.clone(),
+                cx.background_executor(),
+                move || {
+                    let result = match chosen {
+                        Ok(chosen) => {
+                            request.run(&source, chosen, &stop, &strings, &mut |done, total| {
+                                let _ = tx.unbounded_send((done, total));
+                            })
+                        }
+                        Err(notice) => output::Outcome::Warning(notice),
+                    };
+                    drop(tx);
+                    let opened = match &result {
+                        output::Outcome::Saved { paths, .. } if format == output::Format::Pdf => {
+                            Some(
+                                super::Opened::open(paths[0].clone(), None, readers, None)
+                                    .map_err(|_| paths[0].clone()),
+                            )
+                        }
+                        _ => None,
+                    };
+                    (result, opened)
+                },
+            );
             let progress = report_progress(viewer.clone(), cx.clone(), rx);
             let ((result, opened), ()) = futures::join!(work, progress);
             let _ = viewer.update(cx, |viewer, cx| {
@@ -1593,6 +1627,58 @@ mod tests {
                 );
             });
             assert!(!path.exists());
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    /// The name was free when the chooser gave it, so nobody was asked about the file that took it since.
+    #[gpui::test]
+    fn an_export_never_replaces_a_file_that_came_after_the_chooser(cx: &mut gpui::TestAppContext) {
+        use crate::store::drill::testing;
+        for (name, format) in [("free.docx", None), ("free.png", Some(output::Format::Png))] {
+            let (dir, view, cx) = editable_tab(name, cx);
+            cx.executor().allow_parking();
+            let dir = dir.canonicalize().unwrap();
+            let path = dir.join(name);
+            cx.update(|window, cx| {
+                cx.global_mut::<crate::workspace::session::Session>().store =
+                    Some(crate::store::Store::open(&dir.join("store")).unwrap());
+                view.update(cx, |viewer, cx| {
+                    let generation = viewer.page_targets().generation;
+                    match format {
+                        None => viewer.export_docx_pages(vec![1], generation, cx),
+                        Some(format) => {
+                            let request = output::Export {
+                                format,
+                                pages: vec![1],
+                                conversion: Default::default(),
+                                bookmarks: false,
+                            };
+                            viewer.choose_output(request, generation, window, cx);
+                        }
+                    }
+                })
+            });
+            let late = path.clone();
+            testing::on("chooser-closed", move || {
+                // chance-ok: the clock of the file system goes in steps, and the file must be newer
+                std::thread::sleep(Duration::from_millis(30));
+                fs::write(&late, b"of another program")
+            });
+            cx.simulate_new_path_selection(|_| Some(path.clone()));
+            cx.run_until_parked();
+            testing::clear();
+            cx.update(|_, cx| {
+                let viewer = view.read(cx);
+                assert!(!viewer.exporting());
+                let outcome = viewer.export.outcome.as_ref().unwrap();
+                let told = [&outcome.description, &outcome.detail].map(Option::as_deref);
+                let told = told.map(Option::unwrap_or_default).join(" ") + &outcome.line;
+                // No engine runs here, so an export that began would fail too, for another reason.
+                let changed = crate::store::replace::changed().to_string();
+                assert!(outcome.warn && told.contains(&changed), "{name}: {told}");
+            });
+            assert_eq!(fs::read(&path).unwrap(), b"of another program", "{name}");
             let _ = fs::remove_dir_all(dir);
         }
     }

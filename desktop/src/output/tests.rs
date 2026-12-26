@@ -358,7 +358,11 @@ fn a_stopped_extraction_writes_nothing() {
     stop.stop();
     let source = local_source(&root, source);
     let copy = source
-        .choose_copy(chosen.clone(), &Default::default())
+        .choose_copy(
+            std::time::SystemTime::now(),
+            chosen.clone(),
+            &Default::default(),
+        )
         .unwrap();
     let error = source
         .extract(

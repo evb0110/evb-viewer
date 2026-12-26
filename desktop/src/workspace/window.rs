@@ -34,6 +34,7 @@ use crate::{
     bounded_json::shown,
     engine::Error,
     field,
+    jobs::files,
     pilot_edit::combine::FileLoss,
     shell::{
         self,
@@ -46,6 +47,7 @@ use crate::{
     store::{
         installed::left_out,
         kept_notices::{self, KeptOriginal},
+        reach,
     },
     ui::{
         self, TooltipExt as _,
@@ -53,12 +55,12 @@ use crate::{
         tokens,
     },
     viewport::{
-        AboutFrom, ChoiceRow, LostWork, Opened, Options, SharedChrome, TabEvent, TabLifecycleInput,
-        TabSeed, TabTemperature, ViewState, Viewer, WorkspaceContext, losses_in_files, pool_tier,
-        resolve_tab_lifecycle,
+        AboutFrom, ChoiceRow, LostWork, Opened, Options, SharedChrome, Silent, TabEvent,
+        TabLifecycleInput, TabSeed, TabTemperature, ViewState, Viewer, WorkspaceContext,
+        losses_in_files, pool_tier, resolve_tab_lifecycle,
     },
 };
-use futures::channel::oneshot;
+use futures::{FutureExt as _, channel::oneshot};
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Entity, EntityId,
     FocusHandle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent,
@@ -85,6 +87,8 @@ fn open_failure_id(path: &Path) -> String {
     format!("open-failure-{path:?}")
 }
 
+/// How long the drive of a closed tab's file has to answer before the tab says that it cannot be read.
+const REOPEN_LIMIT: Duration = Duration::from_secs(3);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(12);
 /// `MAX_WINDOW_TITLE_FILE_NAME_LENGTH` in `appWindowTitle.ts`, in UTF-16 units as JavaScript counts.
 const TITLE_LIMIT: usize = 60;
@@ -124,6 +128,25 @@ impl Seed {
     }
 }
 
+/// What a restored tab says about the unsaved changes of its file, which are in `kept`.
+pub(super) fn restore_notice(
+    key: &'static str,
+    kept: &Path,
+    file_name: &str,
+    has_file: bool,
+    cx: &App,
+) -> String {
+    let strings = &cx.global::<Settings>().active.strings;
+    let mut text = strings.text(key).to_owned();
+    // A draft that was never saved has no file to open instead.
+    if key == "errors.workspace.unsavedWorkKeptDescription" && has_file {
+        text.push(' ');
+        text.push_str(strings.text("errors.workspace.openedAsLastSaved"));
+    }
+    text.replace("{path}", &kept.display().to_string())
+        .replace("{fileName}", file_name)
+}
+
 /// The seeds of a claimed checkpoint's tabs, in its order.
 pub fn seeds(
     stored: &Stored,
@@ -145,6 +168,12 @@ pub fn seeds(
                 .filter(|tab| tab.has_document())
                 .map(ViewState::from_checkpoint);
             let path = tab.source_ref.clone().map(PathBuf::from);
+            let key = directory.and_then(|directory| notices.get(directory).copied());
+            let unsaved = key == Some(session::DRIVE_SILENT);
+            let is_silent = document.is_none()
+                && path
+                    .as_deref()
+                    .is_some_and(|path| unsaved || reach::is_known_silent(path));
             Seed {
                 tab: TabSeed {
                     tab_id: Some(tab.tab_id.clone()),
@@ -162,23 +191,23 @@ pub fn seeds(
                     holders: tab.holders,
                     shared: document,
                     view,
+                    silent: is_silent.then(|| Silent {
+                        unsaved,
+                        asking: false,
+                        arrives: tab
+                            .source_ref
+                            .as_deref()
+                            .is_some_and(|path| reach::is_arriving(path.as_ref())),
+                    }),
                     ..TabSeed::default()
                 },
                 pane: tab.pane_id.clone(),
-                notice: directory.and_then(|d| Some((d, *notices.get(d)?))).map(
+                // The tab says it itself, for as long as it waits.
+                notice: directory.zip(key).filter(|_| !(is_silent && unsaved)).map(
                     |(directory, key)| {
-                        let kept = documents.join(directory).display().to_string();
-                        let strings = &cx.global::<Settings>().active.strings;
-                        let mut text = strings.text(key).to_owned();
-                        // A draft that was never saved has no file to open instead.
-                        if key == "errors.workspace.unsavedWorkKeptDescription"
-                            && tab.source_ref.is_some()
-                        {
-                            text.push(' ');
-                            text.push_str(strings.text("errors.workspace.openedAsLastSaved"));
-                        }
-                        text.replace("{path}", &kept)
-                            .replace("{fileName}", tab.file_name.as_deref().unwrap_or_default())
+                        let file = tab.file_name.as_deref().unwrap_or_default();
+                        let kept = documents.join(directory);
+                        restore_notice(key, &kept, file, tab.source_ref.is_some(), cx)
                     },
                 ),
                 from: None,
@@ -705,6 +734,7 @@ pub fn open_restored(
     if !session::needs_activation_inspection(cx) {
         for (seed, tab) in seeds.iter_mut().zip(&workspace.tabs) {
             if seed.notice.is_none()
+                && seed.tab.silent.is_none()
                 && seed.tab.shared.is_none()
                 && tab.has_document()
                 && tab.requires_save_as_on_first_save != Some(true)
@@ -899,8 +929,9 @@ impl WorkspaceWindow {
             }
             let id = workspace.add(seed, restored, window, cx);
             if restored && has_document {
-                if workspace.tabs[&id].read(cx).is_cold() {
-                    session::restored_tab(&id, true, cx);
+                let viewer = workspace.tabs[&id].read(cx);
+                if viewer.is_cold() || viewer.silent().is_some() {
+                    session::restored_tab(&id, viewer.is_cold(), cx);
                 } else {
                     workspace.restoring.insert(id);
                 }
@@ -2586,11 +2617,23 @@ impl WorkspaceWindow {
             Some(destination) => {
                 self.checked_kept_notices
                     .insert(tab.to_owned(), destination.clone());
-                if let Some(profile) = session::profile(cx) {
-                    for kept in kept_notices::find(&profile, &destination) {
-                        self.add_kept_notice(kept, cx);
-                    }
-                }
+                let Some(profile) = session::profile(cx) else {
+                    return;
+                };
+                let find = {
+                    let destination = destination.clone();
+                    move || kept_notices::find(&profile, &destination)
+                };
+                let found = files::run(destination, cx.background_executor(), find);
+                cx.spawn(async move |this, cx| {
+                    let found = found.await;
+                    let _ = this.update(cx, |workspace, cx| {
+                        for kept in found {
+                            workspace.add_kept_notice(kept, cx);
+                        }
+                    });
+                })
+                .detach();
             }
             None => {
                 self.checked_kept_notices.remove(tab);
@@ -2634,12 +2677,16 @@ impl WorkspaceWindow {
             }
             if let Some(kept) = removed.kept_original
                 && let Some(profile) = session::profile(cx)
-                && let Err(error) = kept_notices::forget(&profile, &kept)
             {
-                stderr_line!(
-                    "evb-viewer-next: could not forget kept-original notice for {}: {error}",
-                    kept.original.display()
-                );
+                let place = kept.original.clone();
+                files::run_detached(place, cx.background_executor(), move || {
+                    if let Err(error) = kept_notices::forget(&profile, &kept) {
+                        stderr_line!(
+                            "evb-viewer-next: could not forget kept-original notice for {}: {error}",
+                            kept.original.display()
+                        );
+                    }
+                });
             }
             if let Some(failure_id) = removed.scan_failure {
                 session::acknowledge_scan_write_failure(failure_id, cx);
@@ -2887,6 +2934,7 @@ impl WorkspaceWindow {
     pub fn reveal_prepared(
         &mut self,
         path: &std::path::Path,
+        grant: &crate::application::grant::Grant,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -2894,7 +2942,7 @@ impl WorkspaceWindow {
             self.tabs[tab]
                 .read(cx)
                 .owner()
-                .is_some_and(|owner| owner.read(cx).holds_file(path))
+                .is_some_and(|owner| owner.read(cx).holds_file(grant))
         });
         let Some(tab) = tab else {
             return false;
@@ -3360,9 +3408,9 @@ impl WorkspaceWindow {
         };
         let readers = cx.global::<session::Session>().readers.clone();
         let file = path.clone();
-        let opening = cx
-            .background_executor()
-            .spawn(async move { Opened::open(file, None, readers, None) });
+        let opening = files::run(file.clone(), cx.background_executor(), move || {
+            Opened::open(file, None, readers, None)
+        });
         cx.spawn_in(window, async move |this, cx| {
             let opened = opening.await;
             let _ = this.update_in(cx, |workspace, window, cx| {
@@ -3826,10 +3874,16 @@ impl WorkspaceWindow {
             let mut found = None;
             while let Ok(Some(entry)) = this.update(cx, |_, cx| session::pop_closed_tab(cx)) {
                 let path = entry.path.clone();
-                let metadata = cx
-                    .background_executor()
-                    .spawn(async move { path.metadata() })
-                    .await;
+                let mut asked =
+                    files::run(entry.path.clone(), cx.background_executor(), move || {
+                        path.metadata()
+                    })
+                    .fuse();
+                let mut limit = cx.background_executor().timer(REOPEN_LIMIT).fuse();
+                let metadata = futures::select_biased! {
+                    found = asked => found,
+                    () = limit => Err(std::io::ErrorKind::TimedOut.into()),
+                };
                 match metadata {
                     Ok(metadata) if metadata.is_file() => {
                         found = Some((entry, true));
@@ -3990,14 +4044,16 @@ impl WorkspaceWindow {
     }
 
     /// Whether a restored tab that is still opening holds the close. A tab that only waits for its
-    /// file has nothing to lose, and that file may never answer. One with recovered work waits, as
-    /// does an update restart, which brings every tab back.
+    /// file has nothing to lose, and that file may never answer. The work of one that recovers work
+    /// stays in the store for the next start, so it only holds a window that closes while the app goes
+    /// on. An update restart brings every tab back and waits for all.
     fn restore_blocks_close(&self, scope: Scope, cx: &App) -> bool {
         self.restoring.iter().any(|tab| {
             self.tabs.get(tab).is_some_and(|viewer| {
                 let viewer = viewer.read(cx);
                 !viewer.waiting_for_password()
-                    && (scope == Scope::UpdateRestart || viewer.owner().is_some())
+                    && (scope == Scope::UpdateRestart
+                        || viewer.owner().is_some() && !session::ends_app(scope, cx))
             })
         })
     }
@@ -4105,6 +4161,16 @@ impl WorkspaceWindow {
         }
     }
 
+    /// Whether a close goes on once a Save has ended that hangs in its drive.
+    pub(super) fn waits_for_a_hanging_save(&self, cx: &App) -> bool {
+        let mut viewers = self.tabs.values().map(|viewer| viewer.read(cx));
+        viewers.any(|viewer| {
+            viewer.deciding_close().is_some()
+                && viewer.dialog_kind() != Some("confirm-close")
+                && viewer.save_hangs(cx)
+        })
+    }
+
     pub(super) fn commit_inline_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for viewer in self.tabs.values().cloned().collect::<Vec<_>>() {
             viewer.update(cx, |viewer, cx| viewer.commit_inline_editors(window, cx));
@@ -4198,8 +4264,15 @@ impl WorkspaceWindow {
             cx.defer(session::re_present_quit);
             return false;
         }
-        // Closing the last window is a quit too, and only a quit asks about a lost refusal.
-        if session::ends_app(Scope::Window, cx) && cx.global::<Settings>().refusal_unsaved() {
+        // Closing the last window is a quit too, and only a quit asks about a lost refusal and goes on
+        // without a Save that hangs.
+        if session::ends_app(Scope::Window, cx)
+            && (cx.global::<Settings>().refusal_unsaved()
+                || self
+                    .tabs
+                    .values()
+                    .any(|viewer| viewer.read(cx).save_hangs(cx)))
+        {
             cx.defer(session::quit);
             return false;
         }
@@ -4601,7 +4674,10 @@ impl WorkspaceWindow {
         // A tab whose view is already open (a blank one) answers at once.
         let viewer = self.tabs[&id].read(cx);
         if viewer.settled() {
-            let ok = viewer.opened_ok() || viewer.vacant() || viewer.is_tool_page();
+            let ok = viewer.opened_ok()
+                || viewer.vacant()
+                || viewer.is_tool_page()
+                || viewer.silent().is_some();
             self.arrived(&id, ok, window, cx);
         }
     }
@@ -6627,7 +6703,8 @@ mod tests {
                 );
             }
 
-            // Recovered work has not reached its view yet, so the view cannot ask about it.
+            // Recovered work has not reached its view yet, so the view cannot ask about it. It stays in
+            // the store for the next start, so only a close that leaves the app running waits for it.
             let edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
             edits.set_unplaced();
             let recovered =
@@ -6636,14 +6713,25 @@ mod tests {
             let seed = Seed::of(TabSeed {
                 path: Some(path.clone()),
                 shared: Some(recovered),
+                view: Some(crate::viewport::ViewState::from_checkpoint(
+                    &crate::workspace::checkpoint::TabState::default(),
+                )),
                 ..TabSeed::default()
             });
             let unsaved = workspace.add(seed, false, window, cx);
             workspace.restoring.insert(unsaved.clone());
-            for scope in [Scope::Window, Scope::Quit, Scope::UpdateRestart] {
+            let of_window = match cfg!(target_os = "macos") {
+                true => Decision::Blocked,
+                false => Decision::Ready,
+            };
+            for (scope, decision) in [
+                (Scope::Window, of_window),
+                (Scope::Quit, Decision::Ready),
+                (Scope::UpdateRestart, Decision::Blocked),
+            ] {
                 assert_eq!(
                     workspace.prepare_close(scope, &Confirmations::default(), window, cx),
-                    Decision::Blocked
+                    decision
                 );
             }
             workspace.remove_tab(&unsaved, window, cx);

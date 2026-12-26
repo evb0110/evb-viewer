@@ -252,7 +252,7 @@ impl Codex {
             "EVB_MCP_TOKEN = {}",
             serde_json::to_string(token).unwrap_or_default()
         );
-        crate::store::fsio::write_atomic(
+        crate::store::fsio::write_atomic_on_drive(
             &path,
             config.replacen(&placeholder, &replacement, 1).as_bytes(),
         )

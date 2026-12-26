@@ -2887,11 +2887,17 @@ export default {
                 'O EVB Viewer não consegue gravar na pasta deste PDF, por isso ele não foi salvo. Escolha “Salvar como” para salvar as alterações em outra pasta.',
             fileReadOnly:
                 'Este PDF é somente leitura ou está bloqueado, por isso o EVB Viewer não conseguiu salvá-lo. Desative a opção somente leitura ou o bloqueio do arquivo e salve novamente, ou escolha “Salvar como” para salvar as alterações em um novo arquivo.',
+            takesLong:
+                'Salvar {fileName} está demorando. A unidade pode não estar respondendo. Até lá, esta aba não pode salvar, nem com outro nome. Para continuar, saia do aplicativo e inicie-o novamente: suas alterações estão guardadas neste computador e voltarão.',
+            driveSilent:
+                'A unidade deste arquivo não responde, por isso nada foi gravado. Suas alterações continuam abertas. Tente novamente quando ela responder ou use “Salvar como” em outro disco.',
             fileBusy:
                 'O arquivo está em uso por outro programa, por isso não foi possível gravá-lo. Feche esse programa e tente novamente, ou escolha “Salvar como” para salvar as alterações em outro local.',
             diskFull: 'O disco está cheio. Libere espaço ou use “Salvar como” em outro disco.',
             appDiskFull:
                 'O disco com os dados do aplicativo está cheio, por isso não é possível salvar nem proteger suas alterações. Mantenha o documento aberto, libere espaço no disco em que está esta pasta e tente novamente: {path}',
+            otherUnknown:
+                'Não salvo: o aplicativo não consegue verificar se outro salvamento ainda pode alterar este arquivo. Suas alterações continuam abertas. Tente novamente ou salve uma cópia com um novo nome em uma pasta à sua escolha. Depois disso, o documento ainda pode aparecer como não salvo. Se isso continuar, verifique seus direitos de acesso a esta pasta: {path}',
             temporaryDiskFull:
                 'O disco com os arquivos temporários do aplicativo está cheio, por isso não foi possível concluir o salvamento. Seu arquivo não foi alterado e suas alterações continuam abertas. Libere espaço no disco em que está esta pasta e salve novamente: {path}',
             writeFailed:
@@ -3120,6 +3126,13 @@ export default {
                 '{fileName} foi alterado enquanto o aplicativo estava fechado. Suas alterações não salvas são mostradas na nova versão. Verifique se estão no lugar certo e use “Salvar como”.',
             earlierVersionShownDescription:
                 '{fileName} foi alterado enquanto o aplicativo estava fechado. Você está vendo a versão anterior com suas alterações não salvas, não o arquivo novo. Para manter suas alterações, use “Salvar como”.',
+            driveSilentDescription: '{fileName} está em uma unidade que não responde. Suas alterações não salvas são mantidas.',
+            driveSilentFileDescription: '{fileName} está em uma unidade que não responde.',
+            fileArrivesDescription:
+                '{fileName} ainda está a caminho deste computador. Ele será aberto aqui quando chegar. Suas alterações não salvas são mantidas.',
+            fileArrivesFileDescription: '{fileName} ainda está a caminho deste computador. Ele será aberto aqui quando chegar.',
+            driveSilentCopyShownDescription:
+                'A unidade de {fileName} não responde. Você está vendo a cópia deste computador com suas alterações não salvas. Para salvá-las agora, use “Salvar como”.',
             changesDoNotFitDescription:
                 '{fileName} foi alterado enquanto o aplicativo estava fechado e não foi possível associar suas alterações não salvas às páginas, por isso elas não são mostradas. Elas são mantidas em {path}. Para recuperá-las, coloque a versão anterior do arquivo de volta no lugar e reinicie o aplicativo.',
         },
@@ -3149,7 +3162,7 @@ export default {
             startupFailed:
                 'Não foi possível iniciar o aplicativo. Abra-o novamente. Se não funcionar, reinicie o computador. Seus documentos e o trabalho não salvo continuam neste computador.',
             startupInUse:
-                'O aplicativo já está aberto, mas não responde. Feche-o e abra-o novamente. Se ele não aparecer, reinicie o computador.',
+                'O aplicativo já está aberto, mas não responde. Feche-o e abra-o novamente. Se ele não aparecer, talvez ainda espere a unidade de um arquivo que estava salvando. Conecte essa unidade de novo ou reinicie o computador.',
             startupDiskFull:
                 'Não há espaço livre suficiente no disco para iniciar o aplicativo. Libere espaço e abra-o novamente. O trabalho não salvo é mantido.',
             startupNoAccess:

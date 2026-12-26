@@ -13,7 +13,7 @@ use crate::{
         fsio,
         kept_notices::KeptOriginal,
         manifest::{self, DOCUMENTS_DIR, Manifest},
-        meanwhile,
+        meanwhile, reach,
     },
     workspace::checkpoint::{Checkpoints, Stored, holds_unsaved_work},
 };
@@ -46,14 +46,27 @@ fn real(path: &Path) -> PathBuf {
 /// The result `path` names: a PDF in a folder of its own under one of `roots`, as the old app makes them.
 /// The file can be gone already.
 fn result(path: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
-    let path = real(path);
-    let pdf = path.extension()?.eq_ignore_ascii_case("pdf");
+    let path = real_of_result(path)?;
     let inside = |root: &Path| {
         let folder = path.strip_prefix(root).ok().and_then(Path::parent);
         folder.and_then(Path::to_str).is_some_and(is_uuid)
     };
     let found = roots.iter().any(|root| inside(&real(root)));
-    (pdf && found).then_some(path)
+    found.then_some(path)
+}
+
+/// `real` of a path that is spelled like one of a result. No other file is asked for, because its drive
+/// may never answer.
+fn real_of_result(path: &Path) -> Option<PathBuf> {
+    let folder = path.parent().and_then(Path::file_name);
+    if !path.extension()?.eq_ignore_ascii_case("pdf")
+        || !folder.and_then(|name| name.to_str()).is_some_and(is_uuid)
+    {
+        return None;
+    }
+    let path = path.to_owned();
+    let asked = path.clone();
+    reach::work(&[path], move || real(&asked))
 }
 
 /// The result an entry names. A journal is only a file, so no other path is opened for it.
@@ -104,7 +117,7 @@ impl Waiting {
 
     /// The key in `results` of the file a tab names.
     pub fn result(&self, source: Option<&str>) -> Option<PathBuf> {
-        let path = Path::new(source?).canonicalize().ok()?;
+        let path = real_of_result(Path::new(source?))?;
         self.results.contains_key(&path).then_some(path)
     }
 }
@@ -211,6 +224,12 @@ impl Takeover<'_> {
         }
     }
 
+    fn open(&self, id: &str) -> Result<DocumentDirectory, StoreError> {
+        let name = id.to_owned();
+        self.store
+            .on_drive(id, move |store| DocumentDirectory::open(store, &name))
+    }
+
     /// Without the old file there is nothing to wait for.
     fn wait(&mut self, path: &Path, holder: Option<String>) {
         if path.is_file() {
@@ -221,7 +240,7 @@ impl Takeover<'_> {
     }
 
     fn held(&mut self, id: &str, path: &Path) -> Held {
-        let Ok(mut document) = DocumentDirectory::open(self.store, id) else {
+        let Ok(mut document) = self.open(id) else {
             return Held::Broken;
         };
         self.done.kept.extend(document.take_kept_originals());
@@ -238,7 +257,7 @@ impl Takeover<'_> {
 
     /// Whether the copy `id` holds the result's bytes on its own now.
     fn leave(&mut self, id: &str, path: &Path) -> Result<bool, StoreError> {
-        let mut document = DocumentDirectory::open(self.store, id)?;
+        let mut document = self.open(id)?;
         self.done.kept.extend(document.take_kept_originals());
         // Settling a Save As can have given the document a place of its own.
         let place = document.snapshot().destination.clone();
@@ -486,6 +505,28 @@ mod tests {
         // The same result named again, as after a start that ended early, is the same document.
         assert_eq!(documents(&store), 1);
         assert!(!journal(&profile).exists());
+    }
+
+    /// The drive of an ordinary file is not asked, so a dead one costs the start nothing here.
+    #[test]
+    fn no_other_file_is_asked_for() {
+        use crate::store::reach::{self, drills};
+        let dir = tempfile::tempdir().unwrap();
+        let roots = [dir.path().join("scan-cleanup/output")];
+        let share = dir.path().join("share");
+        let plain = share.join("report.pdf");
+        let alike = share.join(ID).join("report.pdf");
+        let drives = [&plain, &alike].map(|file| drills::Dead::new(file));
+        assert_eq!(result(&plain, &roots), None);
+        assert!(!reach::is_known_silent(&plain));
+        // One that is spelled like a result is asked for, and not for long.
+        assert_eq!(result(&alike, &roots), None);
+        assert!(reach::is_known_silent(&alike));
+        let waiting = Waiting::default();
+        assert_eq!(waiting.result(plain.to_str()), None);
+        assert!(!reach::is_known_silent(&plain));
+        drop(drives);
+        drills::next_start(&alike);
     }
 
     #[test]
