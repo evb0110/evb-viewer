@@ -2403,7 +2403,7 @@ export default {
             'EVB Viewer y EVB Viewer Next pasan a ser una sola aplicación: EVB Viewer. Tus documentos abiertos, cambios sin guardar, pizarras y ajustes se trasladan allí, y ya no necesitarás EVB Viewer Next.',
         successorReadyDescription: 'EVB Viewer se abrirá con todo tu trabajo y sustituirá a EVB Viewer Next.',
         successorByHand:
-            'Instala el paquete descargado, cierra EVB Viewer Next y abre EVB Viewer. Solo cuando EVB Viewer muestre tus documentos, elimina la aplicación antigua con este comando en una terminal: sudo apt remove evb-viewer-next',
+            'Instala el paquete descargado, cierra EVB Viewer Next y abre EVB Viewer. Eliminar el paquete afecta a todos los usuarios. Consúltales primero. Solo cuando EVB Viewer muestre tus documentos, elimina la aplicación antigua con este comando en una terminal: sudo apt remove evb-viewer-next',
         successorByHandOnly:
             'Instala el paquete descargado, cierra EVB Viewer Next y abre EVB Viewer. Solo cuando EVB Viewer muestre tus documentos, elimina EVB Viewer Next.',
         successorConnections:
@@ -2416,6 +2416,14 @@ export default {
         successorCloseAction: 'Cerrar EVB Viewer y continuar',
         successorClosing: 'Esperando a que se cierre EVB Viewer. Si te pregunta algo, responde allí.',
         successorStillOpen: 'EVB Viewer no se ha cerrado, así que no se ha trasladado nada. Tu trabajo sigue en EVB Viewer Next.',
+        movedCheckTitle: 'Revisa tu trabajo en EVB Viewer',
+        movedInterrupted:
+            'El traslado se interrumpió. Abre EVB Viewer para reanudarlo. Conserva las dos aplicaciones hasta que veas tu trabajo allí.',
+        movedUncertain:
+            'No se pudo verificar el traslado. Revisa tus documentos en EVB Viewer. Si falta algo, conserva las dos aplicaciones y contacta con el servicio de asistencia.',
+        movedOpenFailed: 'EVB Viewer no confirmó la solicitud. Revisa su ventana antes de volver a intentarlo.',
+        movedSharedMac:
+            'Eliminar esta copia de /Applications afecta a todos los usuarios. Muévela a la papelera solo cuando todos hayan terminado el traslado.',
         movedTitle: 'Tu trabajo está ahora en EVB Viewer',
         movedDescription: 'Ya no necesitas EVB Viewer Next.',
         movedRemoveSafe: 'Eliminarlo no afecta a tus documentos ni a nada de EVB Viewer.',
@@ -2424,7 +2432,8 @@ export default {
         movedOpenAction: 'Abrir EVB Viewer',
         movedDownloadAction: 'Descargar EVB Viewer',
         movedRemoveAction: 'Eliminar EVB Viewer Next',
-        movedRemoveCommand: 'Para eliminar EVB Viewer Next, escribe este comando en una terminal:',
+        movedRemoveCommand:
+            'Eliminar el paquete afecta a todos los usuarios. Consúltales primero. Para eliminar EVB Viewer Next, escribe este comando en una terminal:',
         movedCopyAction: 'Copiar comando',
         movedRemoveFailed: 'No se ha podido eliminar EVB Viewer Next. En EVB Viewer no ha cambiado nada.',
         upToDateTitle: 'Estás al día',

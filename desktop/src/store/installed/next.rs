@@ -770,6 +770,8 @@ fn aside(next: &Path, id: &str) -> PathBuf {
 /// receipt proves the move. Only the store itself can prove that removal is safe.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Moved {
+    Interrupted,
+    Uncertain,
     Recorded,
     Confirmed,
 }
@@ -783,9 +785,38 @@ pub(super) fn moved_in(next: &Path, stable: &Path, state: Option<&Path>) -> Opti
     if next.symlink_metadata().err()?.kind() != io::ErrorKind::NotFound {
         return None;
     }
-    let profile = fsio::resolve_linked_directory(stable.to_owned()).ok()?;
-    let records = receipts(&profile).ok()?;
-    if records.is_empty() || records.iter().any(|receipt| !receipt.placed) {
+    let Ok(profile) = fsio::resolve_linked_directory(stable.to_owned()) else {
+        return Some(Moved::Uncertain);
+    };
+    let Ok(records) = receipts(&profile) else {
+        return Some(Moved::Uncertain);
+    };
+    // The rename commits a move before Stable has placed the staged documents.
+    // A missing record can also belong to a second, interrupted move.
+    let prefix = format!("{} moved ", crate::version::NEXT_NAME);
+    let Ok(siblings) = fsio::list(next.parent()?) else {
+        return Some(Moved::Uncertain);
+    };
+    if siblings
+        .iter()
+        .filter_map(|name| name.strip_prefix(&prefix))
+        .any(|id| manifest::is_store_id(id) && !records.iter().any(|r| r.id == id))
+    {
+        return Some(Moved::Uncertain);
+    }
+    if let Some(pending) = records.iter().find(|r| !r.placed) {
+        let folder = aside(next, &pending.id);
+        return Some(
+            if is_folder(&folder).unwrap_or(false)
+                && token(&folder).ok().flatten().as_deref() == Some(pending.id.as_str())
+            {
+                Moved::Interrupted
+            } else {
+                Moved::Uncertain
+            },
+        );
+    }
+    if records.is_empty() {
         return None;
     }
     let safe = state

@@ -384,6 +384,14 @@ impl Closing {
                 disabled: false,
             });
         }
+        if self == Self::Refused {
+            actions.push(DialogActionItem {
+                action: DialogAction::Command(Command::Install),
+                role: DialogButtonRole::Primary,
+                label: strings.text("common.retry").into(),
+                disabled: false,
+            });
+        }
         DialogPresentation {
             title: strings.text("updates.successorOccupiedTitle").into(),
             description: strings
@@ -433,53 +441,53 @@ fn watch_viewer(ask: bool, cx: &mut App) {
 }
 
 fn observe_viewer(app: std::sync::Arc<dyn updates::InTheWay>, ask: bool, cx: &mut App) {
+    use futures::FutureExt as _;
+    let mut deadline = cx
+        .background_executor()
+        .timer(Duration::from_secs(120))
+        .fuse();
     let watch = cx.spawn(async move |cx| {
-        let started = std::time::Instant::now();
-        let mut request = ask;
-        loop {
-            let other = app.clone();
-            let phase = cx
-                .background_executor()
-                .spawn(async move {
-                    if !other.is_open() {
-                        return None;
-                    }
-                    if request && other.ask_to_close().is_err() {
-                        return Some(Closing::Refused);
-                    }
-                    Some(if ask {
-                        if started.elapsed() >= Duration::from_secs(120) {
-                            Closing::Refused
+        // Race the whole observation, including the first read of a linked
+        // profile. A late answer cannot request Quit or resume the install.
+        let closed = futures::select_biased! {
+            _ = deadline => false,
+            closed = async {
+                let mut request = ask;
+                loop {
+                    let other = app.clone();
+                    let phase = cx.background_executor().spawn(async move {
+                        if !other.is_open() {
+                            None
+                        } else if ask {
+                            Some(Closing::Waiting)
+                        } else if other.has_several_windows() {
+                            Some(Closing::Several)
                         } else {
-                            Closing::Waiting
+                            Some(Closing::Offer)
                         }
-                    } else if other.has_several_windows() {
-                        Closing::Several
-                    } else {
-                        Closing::Offer
-                    })
-                })
-                .await;
-            request = false;
-            let Some(phase) = phase else {
+                    }).await;
+                    let Some(phase) = phase else { return true };
+                    if request {
+                        request = false;
+                        let other = app.clone();
+                        if cx.background_executor().spawn(async move { other.ask_to_close() }).await.is_err() {
+                            return false;
+                        }
+                    }
+                    cx.update(|cx| show_closing(phase, cx));
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                }
+            }.fuse() => closed,
+        };
+        cx.update(|cx| {
+            if closed {
                 // Re-enter preservation and the installer's own check. EVB Viewer
                 // may have started again while the workspace was being saved.
-                cx.update(|cx| perform(Command::Install, cx));
-                return;
-            };
-            cx.update(|cx| {
-                if let Some(wait) = &mut cx.global_mut::<Owner>().occupied
-                    && wait.phase != phase
-                {
-                    wait.phase = phase;
-                    cx.refresh_windows();
-                }
-            });
-            if phase == Closing::Refused {
-                return;
+                perform(Command::Install, cx);
+            } else {
+                show_closing(Closing::Refused, cx);
             }
-            cx.background_executor().timer(Duration::from_secs(1)).await;
-        }
+        });
     });
     cx.global_mut::<Owner>().occupied = Some(Occupied {
         phase: if ask {
@@ -490,6 +498,15 @@ fn observe_viewer(app: std::sync::Arc<dyn updates::InTheWay>, ask: bool, cx: &mu
         _watch: watch,
     });
     cx.refresh_windows();
+}
+
+fn show_closing(phase: Closing, cx: &mut App) {
+    if let Some(wait) = &mut cx.global_mut::<Owner>().occupied
+        && wait.phase != phase
+    {
+        wait.phase = phase;
+        cx.refresh_windows();
+    }
 }
 
 struct Owner {
@@ -3960,6 +3977,11 @@ mod tests {
                 "updates.successorCloseAction",
                 "updates.successorClosing",
                 "updates.successorStillOpen",
+                "updates.movedCheckTitle",
+                "updates.movedInterrupted",
+                "updates.movedUncertain",
+                "updates.movedOpenFailed",
+                "updates.movedSharedMac",
                 "updates.movedTitle",
                 "updates.movedDescription",
                 "updates.movedRemoveSafe",
@@ -4114,6 +4136,42 @@ mod tests {
                 assert!(text.contains("delete it"), "{text}");
             });
         }
+    }
+
+    #[gpui::test]
+    fn a_manual_close_has_a_deadline_too(cx: &mut gpui::TestAppContext) {
+        struct Several;
+        impl updates::InTheWay for Several {
+            fn is_open(&self) -> bool {
+                true
+            }
+            fn has_several_windows(&self) -> bool {
+                true
+            }
+            fn ask_to_close(&self) -> Result<(), String> {
+                panic!("use File > Quit")
+            }
+        }
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            test_support::install_mock(
+                StateSummary::Ready {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+            observe_viewer(std::sync::Arc::new(Several), false, cx);
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(121));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(dialog_presentation(cx).error);
+            assert!(matches!(
+                test_support::summary(cx),
+                StateSummary::Ready { .. }
+            ));
+        });
     }
 
     #[gpui::test]

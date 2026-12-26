@@ -1979,7 +1979,30 @@ fn farewell_requires_a_completed_move_and_no_new_work_in_next() {
 }
 
 #[test]
-fn farewell_never_uses_an_unreadable_missing_or_incomplete_receipt() {
+fn farewell_recovers_after_the_profile_has_been_set_aside() {
+    for stage in ["next-committed", "next-placed"] {
+        let pair = Pair::filled();
+        let before = files(&pair.next);
+        kill_child_at(
+            "store::installed::next_tests::next_child",
+            CHILD_ENV,
+            &pair.base,
+            stage,
+        );
+        assert!(!pair.next.exists());
+        assert_eq!(
+            moved_in(&pair.next, &pair.profile, Some(&pair.state)),
+            Some(Moved::Interrupted),
+            "{stage}"
+        );
+        assert!(!pair.next.exists());
+        pair.run().unwrap();
+        pair.assert_moved(&before);
+    }
+}
+
+#[test]
+fn farewell_never_confirms_a_move_with_missing_or_unreadable_evidence() {
     let pair = Pair::filled();
     assert!(pair.run().unwrap());
     let mut receipt = pair.records().pop().unwrap();
@@ -1989,13 +2012,18 @@ fn farewell_never_uses_an_unreadable_missing_or_incomplete_receipt() {
         .join(format!("next-{}.json", receipt["id"].as_str().unwrap()));
     receipt["placed"] = false.into();
     fs::write(&path, receipt.to_string()).unwrap();
+    fs::write(pair.asides()[0].join("moved-to-evb-viewer"), b"other").unwrap();
     let moved = || moved_in(&pair.next, &pair.profile, Some(&pair.state));
+    assert_eq!(moved(), Some(Moved::Uncertain));
+    fs::write(&path, b"{").unwrap();
+    assert_eq!(moved(), Some(Moved::Uncertain));
+    fs::remove_file(&path).unwrap();
+    assert_eq!(moved(), Some(Moved::Uncertain));
+    assert!(!pair.next.exists());
+    fs::remove_dir_all(&pair.asides()[0]).unwrap();
     assert_eq!(moved(), None);
     fs::write(&path, b"{").unwrap();
-    assert_eq!(moved(), None);
-    fs::remove_file(&path).unwrap();
-    assert_eq!(moved(), None);
-    assert!(!pair.next.exists());
+    assert_eq!(moved(), Some(Moved::Uncertain));
 }
 
 #[test]

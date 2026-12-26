@@ -2414,7 +2414,7 @@ export default {
             'EVB Viewer en EVB Viewer Next worden één app: EVB Viewer. Uw geopende documenten, niet-opgeslagen wijzigingen, whiteboards en instellingen verhuizen daarheen, en u hebt EVB Viewer Next niet meer nodig.',
         successorReadyDescription: 'EVB Viewer opent met al uw werk en vervangt EVB Viewer Next.',
         successorByHand:
-            'Installeer het gedownloade pakket, sluit EVB Viewer Next en open daarna EVB Viewer. Pas als EVB Viewer uw documenten toont, verwijdert u de oude app met deze opdracht in een terminal: sudo apt remove evb-viewer-next',
+            'Installeer het gedownloade pakket, sluit EVB Viewer Next en open daarna EVB Viewer. Het pakket verwijderen heeft gevolgen voor alle gebruikers. Overleg eerst met hen. Pas als EVB Viewer uw documenten toont, verwijdert u de oude app met deze opdracht in een terminal: sudo apt remove evb-viewer-next',
         successorByHandOnly:
             'Installeer het gedownloade pakket, sluit EVB Viewer Next en open daarna EVB Viewer. Pas als EVB Viewer uw documenten toont, verwijdert u EVB Viewer Next.',
         successorConnections:
@@ -2427,6 +2427,13 @@ export default {
         successorCloseAction: 'EVB Viewer sluiten en doorgaan',
         successorClosing: 'Wachten tot EVB Viewer is gesloten. Als het u iets vraagt, antwoord dan daar.',
         successorStillOpen: 'EVB Viewer is niet gesloten, dus er is niets verhuisd. Uw werk staat nog in EVB Viewer Next.',
+        movedCheckTitle: 'Controleer uw werk in EVB Viewer',
+        movedInterrupted: 'De verhuizing is onderbroken. Open EVB Viewer om door te gaan. Bewaar beide apps totdat u uw werk daar ziet.',
+        movedUncertain:
+            'De verhuizing kon niet worden bevestigd. Controleer uw documenten in EVB Viewer. Mist u iets, bewaar dan beide apps en neem contact op met de ondersteuning.',
+        movedOpenFailed: 'EVB Viewer heeft het verzoek niet bevestigd. Controleer het venster voordat u het opnieuw probeert.',
+        movedSharedMac:
+            'Deze kopie uit /Applications verwijderen heeft gevolgen voor alle gebruikers. Verplaats de app pas naar de prullenmand als iedereen klaar is met verhuizen.',
         movedTitle: 'Uw werk staat nu in EVB Viewer',
         movedDescription: 'U hebt EVB Viewer Next niet meer nodig.',
         movedRemoveSafe: 'Het verwijderen verandert niets aan uw documenten en niets in EVB Viewer.',
@@ -2435,7 +2442,8 @@ export default {
         movedOpenAction: 'EVB Viewer openen',
         movedDownloadAction: 'EVB Viewer downloaden',
         movedRemoveAction: 'EVB Viewer Next verwijderen',
-        movedRemoveCommand: 'Voer deze opdracht in een terminal in om EVB Viewer Next te verwijderen:',
+        movedRemoveCommand:
+            'Het pakket verwijderen heeft gevolgen voor alle gebruikers. Overleg eerst met hen. Voer deze opdracht in een terminal in om EVB Viewer Next te verwijderen:',
         movedCopyAction: 'Opdracht kopiëren',
         movedRemoveFailed: 'EVB Viewer Next kon niet worden verwijderd. In EVB Viewer is niets veranderd.',
         upToDateTitle: 'U bent up-to-date',

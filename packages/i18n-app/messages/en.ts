@@ -2380,7 +2380,7 @@ export default {
             'EVB Viewer and EVB Viewer Next become one app: EVB Viewer. Your open documents, unsaved changes, whiteboards and settings move there, and you no longer need EVB Viewer Next.',
         successorReadyDescription: 'EVB Viewer opens with all your work and replaces EVB Viewer Next.',
         successorByHand:
-            'Install the downloaded package, close EVB Viewer Next, then open EVB Viewer. Only when EVB Viewer shows your documents, remove the old app with this command in a terminal: sudo apt remove evb-viewer-next',
+            'Install the downloaded package, close EVB Viewer Next, then open EVB Viewer. Removing the package affects all users. Check with them first. Only when EVB Viewer shows your documents, remove the old app with this command in a terminal: sudo apt remove evb-viewer-next',
         successorByHandOnly:
             'Install the downloaded package, close EVB Viewer Next, then open EVB Viewer. Only when EVB Viewer shows your documents, remove EVB Viewer Next.',
         successorConnections:
@@ -2393,6 +2393,13 @@ export default {
         successorCloseAction: 'Close EVB Viewer and continue',
         successorClosing: 'Waiting for EVB Viewer to close. If it asks you something, answer there.',
         successorStillOpen: 'EVB Viewer did not close, so nothing was moved. Your work is still in EVB Viewer Next.',
+        movedCheckTitle: 'Check your work in EVB Viewer',
+        movedInterrupted: 'The move was interrupted. Open EVB Viewer to resume it. Keep both apps until you see your work there.',
+        movedUncertain:
+            'We could not verify the move. Open EVB Viewer and check your documents. If anything is missing, keep both apps and contact support.',
+        movedOpenFailed: 'EVB Viewer did not confirm the request. Check its window before trying again.',
+        movedSharedMac:
+            'Removing this copy from /Applications affects all users. Move it to the Trash only after everyone has finished the move.',
         movedTitle: 'Your work is now in EVB Viewer',
         movedDescription: 'You no longer need EVB Viewer Next.',
         movedRemoveSafe: 'Removing it does not touch your documents or anything in EVB Viewer.',
@@ -2401,7 +2408,8 @@ export default {
         movedOpenAction: 'Open EVB Viewer',
         movedDownloadAction: 'Download EVB Viewer',
         movedRemoveAction: 'Remove EVB Viewer Next',
-        movedRemoveCommand: 'To remove EVB Viewer Next, enter this command in a terminal:',
+        movedRemoveCommand:
+            'Removing the package affects all users. Check with them first. To remove EVB Viewer Next, enter this command in a terminal:',
         movedCopyAction: 'Copy command',
         movedRemoveFailed: 'EVB Viewer Next could not be removed. Nothing in EVB Viewer has changed.',
         upToDateTitle: 'You are up to date',
