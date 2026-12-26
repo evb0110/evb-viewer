@@ -1090,6 +1090,30 @@ const PARTLY_READABLE: &[u8] = b"BT /F1 24 Tf 72 700 Td (Readable harvest notes)
     /F2 24 Tf 0 -60 Td (forgotten mountain village) Tj ET";
 
 #[test]
+fn ocr_reads_upside_down_print_outside_the_orientation_crops() {
+    let Some(eng) = read_model("eng") else {
+        eprintln!("skipping: resources/tesseract/tessdata/eng.traineddata missing");
+        return;
+    };
+    // Two lines at the bottom of an otherwise empty sheet. The broken
+    // character map makes the printed words available only through OCR.
+    let first = "the quiet archive records each measurement";
+    let second = "a reader can follow the numbered route";
+    let content =
+        format!("BT /F2 16 Tf -1 0 0 -1 550 40 Tm ({first}) Tj 0 -24 Td ({second}) Tj ET");
+    let pdf = letters_without_unicode(content.as_bytes());
+    let host = MemoryHost::new(vec![pdf, eng], 1);
+    let options = incomplete_text_options(OcrSupersessionPolicy::ReplaceAll, false);
+    let report = run(&host, &options).unwrap();
+    assert_eq!(report.outcome, OcrOutcome::Written, "{report:?}");
+    let written = MemoryHost::new(vec![host.output().unwrap()], 1);
+    let mut session = OcrPdfSession::open(&written).unwrap();
+    let pages = session.probe_page_texts(&[1]).unwrap();
+    let words = pages[&1].text.split_whitespace().collect::<Vec<_>>();
+    assert_eq!(words.join(" "), format!("{first} {second}"));
+}
+
+#[test]
 fn replace_all_recognizes_partly_readable_text_and_repeats_no_word() {
     let Some(eng) = read_model("eng") else {
         eprintln!("skipping: resources/tesseract/tessdata/eng.traineddata missing");
