@@ -2431,6 +2431,8 @@ export default {
             'La última actualización no ha terminado: tu sistema todavía la está instalando. Espera unos minutos y vuelve a abrir la aplicación. Si no termina, reinicia el ordenador.',
         installIncomplete:
             'La actualización se detuvo a medias, así que puede que la aplicación ya no se abra. Si el disco está lleno, libera espacio. Después abre un terminal y ejecuta «sudo dpkg --configure -a». Si la aplicación sigue sin abrirse, instálala de nuevo desde el sitio web.',
+        setupIncomplete:
+            'La última actualización no se completó. Tus documentos están a salvo. Descarga el instalador desde el sitio web y ejecútalo para completar la actualización.',
         packagesBusy:
             'Otro programa está instalando software en este momento, pero tu versión actual sigue funcionando: inténtalo de nuevo en unos minutos o descarga la versión e instálala manualmente.',
         dependenciesMissing:
@@ -2444,7 +2446,7 @@ export default {
         installUpdateFolder:
             'EVB Viewer no puede escribir en la carpeta donde guarda las actualizaciones, pero tu versión actual sigue funcionando: pide a un administrador que te dé acceso a esa carpeta, o descarga la nueva versión e instálala manualmente.',
         installStillRunning:
-            'La aplicación no se había cerrado por completo, por lo que la actualización no se instaló, pero tu versión actual sigue funcionando: inténtalo de nuevo y reinicia el equipo si vuelve a ocurrir.',
+            'Otro programa seguía usando los archivos de la aplicación, por lo que la actualización no se instaló, pero tu versión actual sigue funcionando: cierra los programas que trabajan con EVB Viewer, como un asistente de IA, y vuelve a intentarlo.',
         installUnverified:
             'No se pudo verificar la actualización, por lo que no se instaló, pero tu versión actual sigue funcionando: busca actualizaciones de nuevo.',
         installChanged:

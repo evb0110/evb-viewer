@@ -358,12 +358,21 @@ struct Owner {
     changing: bool,
     launched: bool,
     empty_start: Option<bool>,
-    /// A card about a file or a question for its password is on its way to the
-    /// screen. Both prove an app that works.
+    /// A card about a file, a question for its password or the Combine page is on
+    /// its way to the screen. Each proves an app that works.
     card: bool,
+    /// The engine did not answer when a file was opened. It can have answered
+    /// before or since.
+    engine_failed: bool,
+    /// A window has painted, whatever it showed.
+    painted: bool,
 }
 
 impl Owner {
+    fn engine_never_answered(&self) -> bool {
+        self.engine_failed && !crate::engine::answered()
+    }
+
     fn summary(&self) -> StateSummary {
         match &self.source {
             Source::Live(updates) if updates.stopping() => StateSummary::Stopping,
@@ -479,7 +488,7 @@ fn startup_toast(updates: &Updates) -> Option<UpdateToastKind> {
         }
         _ => {}
     }
-    let report = updates.startup_report()?;
+    let report = updates.told_report()?;
     if let Some(note) = &report.outdated_marker {
         crate::app_log::info(note);
     }
@@ -533,7 +542,8 @@ fn startup_report_toast(report: &updates::StartupReport) -> Option<UpdateToastKi
     let applied = report
         .legacy
         .as_ref()
-        .is_some_and(|legacy| legacy.installation_applied);
+        .is_some_and(|legacy| legacy.installation_applied)
+        && !(report.previous_handoff.as_ref()).is_some_and(PreviousHandoff::unfinished);
     // A release that was replaced meanwhile is no failure: the check that
     // follows offers the current one.
     let previous = report.previous_handoff.as_ref().filter(|_| !applied);
@@ -580,7 +590,13 @@ fn startup_report_toast(report: &updates::StartupReport) -> Option<UpdateToastKi
             "update startup install failed (running {APP_VERSION}): {problem:?}: {reason}"
         ));
         return Some(UpdateToastKind::Error {
-            key: blocked_install(problem.unwrap_or(Problem::Other)).0,
+            key: match (problem, previous) {
+                // Only the package manager of Linux can go on where it stopped.
+                (Some(Problem::Incomplete), Some(PreviousHandoff::Windows { .. })) => {
+                    "updates.setupIncomplete"
+                }
+                _ => blocked_install(problem.unwrap_or(Problem::Other)).0,
+            },
             version,
             reason,
             step: UpdateStep::Install,
@@ -652,15 +668,8 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         }
     }
     let initial = startup_toast(&updates);
-    let check_now = updates.startup_report().is_some_and(|report| {
-        matches!(
-            report.candidate,
-            CandidateStatus::Tracked(CandidateHealth::Failing { .. })
-        ) || report
-            .previous_handoff
-            .as_ref()
-            .is_some_and(|previous| previous.problem() == Some(Problem::Changed))
-    });
+    let look = updates.look_again();
+    let check_now = updates.startup_report().is_some_and(wants_check);
     let mut owner = Owner {
         source: Source::Live(updates),
         check_origin: Origin::Auto,
@@ -675,17 +684,21 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         launched: false,
         empty_start: None,
         card: false,
+        engine_failed: false,
+        painted: false,
     };
     if let Some(kind) = initial {
         owner.set_toast(kind);
     }
     cx.set_global(owner);
+    if let Some(look) = look {
+        look_again(look, cx);
+    }
     // GPUI has committed to exiting. A dismissed prompt or a cancelled
     // restart never reaches this observer.
     cx.on_app_quit(|cx| {
-        if let Some(updates) = cx.global::<Owner>().source.live()
-            && let Some(Err(error)) = updates.record_clean_shutdown()
-        {
+        let updates = cx.global::<Owner>().source.live();
+        if let Some(Err(error)) = updates.and_then(Updates::record_clean_shutdown) {
             stderr_line!("Cannot record clean update shutdown: {error}");
         }
         std::future::ready(())
@@ -695,8 +708,6 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         return;
     }
     // Match the two-minute startup delay and six-hour poll with ±12% jitter.
-    // Failed candidates need a forward repair immediately, and a restart that
-    // found its release replaced owes the user the current one.
     cx.spawn(async move |cx| {
         let mut delay = if check_now {
             Duration::ZERO
@@ -775,9 +786,22 @@ pub(crate) fn empty_start_painted(cx: &mut App) {
 }
 
 /// `key` is what the card says about a file that did not open. The general text
-/// is about an engine that did not answer, which proves nothing.
+/// is about an engine that did not answer. If it never did, that proves nothing.
 pub(crate) fn file_card_shown(key: &str, cx: &mut App) {
-    if key != "errors.file.open" {
+    if key != "errors.file.open" || crate::engine::answered() {
+        card_shown(cx);
+    } else if cx.has_global::<Owner>() {
+        cx.global_mut::<Owner>().engine_failed = true;
+    }
+}
+
+/// The Combine page works without the engine, so it proves nothing after the
+/// engine has failed.
+pub(crate) fn combine_shown(cx: &mut App) {
+    if cx
+        .try_global::<Owner>()
+        .is_some_and(|owner| !owner.engine_never_answered())
+    {
         card_shown(cx);
     }
 }
@@ -788,15 +812,51 @@ pub(crate) fn card_shown(cx: &mut App) {
     }
 }
 
-/// Whether the next drawn window shows such a card first.
-pub(crate) fn card_unpainted(cx: &App) -> bool {
+/// Whether the next drawn window has to call [`window_painted`].
+pub(crate) fn start_is_open(cx: &App) -> bool {
     cx.try_global::<Owner>()
-        .is_some_and(|owner| owner.card && !owner.launched)
+        .is_some_and(|owner| !owner.launched && (owner.card || !owner.painted))
+}
+
+pub(crate) fn window_painted(cx: &mut App) {
+    if !cx.has_global::<Owner>() {
+        return;
+    }
+    let owner = cx.global_mut::<Owner>();
+    owner.painted = true;
+    if owner.card {
+        page_ready(cx);
+    }
+}
+
+/// The reader quits or has closed the last window, which can no longer be
+/// cancelled. Without a usable page so far, as in a minimised window or while a
+/// file still opens, that shows that the app works, once its engine has
+/// answered. `shutdown::leave` calls this for no other end.
+pub(super) fn confirm_by_quit(cx: &mut App) {
+    if !cx.has_global::<Owner>() {
+        return;
+    }
+    let owner = cx.global_mut::<Owner>();
+    if owner.launched || !owner.painted || !crate::engine::answered() {
+        return;
+    }
+    owner.launched = true;
+    let Some(updates) = owner.source.live() else {
+        return;
+    };
+    if let Err(error) = updates.report_start() {
+        stderr_line!("Cannot confirm the update: {error}");
+    }
+    if let Some(Err(error)) = updates.record_launch() {
+        stderr_line!("Cannot record update launch: {error}");
+    }
 }
 
 /// The one milestone of a usable start: a document's tile plan, an eligible
-/// Start page, or a card about a file or its password has painted. Whatever has
-/// to wait for a usable start waits here.
+/// Start page, the Combine page, or a card about a file or its password has
+/// painted. Whatever has to wait for a usable start waits here. The reader's
+/// quit before that can count too ([`confirm_by_quit`]).
 pub(crate) fn page_ready(cx: &mut App) {
     if cx.try_global::<Owner>().is_none_or(|owner| owner.launched) {
         return;
@@ -818,7 +878,11 @@ pub(crate) fn page_ready(cx: &mut App) {
                     retry: None,
                 });
             }
-            Some(Ok(report)) if report.legacy_cleared && owner.toast.is_none() => {
+            Some(Ok(report))
+                if report.legacy_cleared
+                    && owner.toast.is_none()
+                    && (owner.source.live()).is_some_and(|it| it.told_report().is_some()) =>
+            {
                 owner.set_toast(UpdateToastKind::Applied {
                     version: APP_VERSION.to_owned(),
                 });
@@ -855,6 +919,61 @@ fn confirm_start(cx: &mut App) {
             }
         })
         .detach();
+}
+
+/// A setup was perhaps still at work when the app started. Once it has ended the
+/// app says and does what it would have at the start.
+fn look_again(look: updates::Look, cx: &mut App) {
+    let executor = cx.background_executor().clone();
+    let timer = executor.clone();
+    let settled = executor.spawn(async move {
+        let mut pause = Duration::from_secs(60);
+        loop {
+            match look() {
+                Ok(Some(settled)) => return settled,
+                Ok(None) => crate::app_log::info("a setup may still be at work on this app"),
+                Err(error) => {
+                    crate::app_log::error(&format!("cannot read the last update: {error}"));
+                }
+            }
+            timer.timer(pause).await;
+            pause = (pause * 2).min(Duration::from_secs(60 * 60));
+        }
+    });
+    cx.spawn(async move |cx| {
+        let settled = settled.await;
+        cx.update(|cx| {
+            let owner = cx.global_mut::<Owner>();
+            let updates = owner.source.live_mut();
+            let Some(report) = updates.and_then(|updates| updates.settle_handoff(settled)) else {
+                return;
+            };
+            if let Some(detail) = report.previous_handoff.as_ref().and_then(handoff_detail) {
+                crate::app_log::record_update_handoff(&detail);
+            }
+            let (kind, check_now) = (startup_report_toast(report), wants_check(report));
+            if let Some(kind) = kind {
+                owner.set_toast(kind);
+                cx.refresh_windows();
+            }
+            if check_now && supported(cx) {
+                check(Origin::Auto, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// Failed candidates need a forward repair immediately, and a restart that found
+/// its release replaced owes the user the current one.
+fn wants_check(report: &updates::StartupReport) -> bool {
+    matches!(
+        report.candidate,
+        CandidateStatus::Tracked(CandidateHealth::Failing { .. })
+    ) || report
+        .previous_handoff
+        .as_ref()
+        .is_some_and(|previous| previous.problem() == Some(Problem::Changed))
 }
 
 pub(crate) fn supported(cx: &App) -> bool {
@@ -2570,7 +2689,13 @@ pub(crate) mod test_support {
             launched: false,
             empty_start: None,
             card: false,
+            engine_failed: false,
+            painted: false,
         });
+    }
+
+    pub(crate) fn confirm_by_quit(cx: &mut App) {
+        super::confirm_by_quit(cx);
     }
 
     pub(crate) fn launched(cx: &App) -> bool {
@@ -2920,6 +3045,22 @@ mod tests {
     }
 
     #[test]
+    fn an_incomplete_windows_installation_is_repaired_with_setup() {
+        let mut report = startup_marker_report("0.1.631", 1.);
+        report.legacy = None;
+        report.previous_handoff = Some(PreviousHandoff::Windows {
+            outcome: "recovery-required".into(),
+            problem: Some(Problem::Incomplete),
+            relaunched: None,
+            raw: String::new(),
+        });
+        let Some(UpdateToastKind::Error { key, retry, .. }) = startup_report_toast(&report) else {
+            panic!("it says nothing")
+        };
+        assert_eq!((key, retry), ("updates.setupIncomplete", None));
+    }
+
+    #[test]
     fn a_release_replaced_while_the_launcher_ran_is_no_failure() {
         let mut report = startup_marker_report("0.1.626", 4.0);
         report.legacy = None;
@@ -3124,6 +3265,7 @@ mod tests {
                 "updates.installDidNotStart",
                 "updates.installInterrupted",
                 "updates.installRestartComputer",
+                "updates.setupIncomplete",
                 "updates.installSuppressed",
                 "errors.runtime.details",
                 "updates.networkUnavailable",

@@ -2442,6 +2442,8 @@ export default {
             'De laatste update is niet voltooid: uw systeem is deze nog aan het installeren. Wacht een paar minuten en open de app dan opnieuw. Als dit niet eindigt, start u de computer opnieuw op.',
         installIncomplete:
             'De update is halverwege gestopt, dus de app gaat misschien niet meer open. Maak ruimte vrij als de schijf vol is. Open daarna een terminal en voer “sudo dpkg --configure -a” uit. Gaat de app nog steeds niet open, installeer deze dan opnieuw vanaf de website.',
+        setupIncomplete:
+            'De laatste update is niet voltooid. Uw documenten zijn veilig. Download het installatieprogramma van de website en voer het uit om de update te voltooien.',
         packagesBusy:
             'Een ander programma is op dit moment software aan het installeren, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw, of download de versie en installeer deze zelf.',
         dependenciesMissing:
@@ -2455,7 +2457,7 @@ export default {
         installUpdateFolder:
             'EVB Viewer mag niet schrijven in de map waarin updates worden bewaard, maar uw huidige versie blijft werken: vraag een beheerder om toegang tot die map, of download de nieuwe versie en installeer deze zelf.',
         installStillRunning:
-            'De app was nog niet helemaal afgesloten, dus de update is niet geïnstalleerd, maar uw huidige versie blijft werken: probeer het opnieuw en start uw computer opnieuw op als het nog een keer gebeurt.',
+            'Een ander programma gebruikte de bestanden van de app nog, dus de update is niet geïnstalleerd, maar uw huidige versie blijft werken: sluit programma’s die met EVB Viewer werken, zoals een AI-assistent, en probeer het opnieuw.',
         installUnverified:
             'De update kon niet worden gecontroleerd en is daarom niet geïnstalleerd, maar uw huidige versie blijft werken: zoek opnieuw naar updates.',
         installChanged:

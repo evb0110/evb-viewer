@@ -5676,11 +5676,11 @@ impl Render for WorkspaceWindow {
         let root = div()
             .id("workspace")
             .relative()
-            .when(crate::application::update::card_unpainted(cx), |root| {
+            .when(crate::application::update::start_is_open(cx), |root| {
                 root.child(
                     canvas(
                         |_, _, _| (),
-                        |_, (), _, cx| crate::application::update::page_ready(cx),
+                        |_, (), _, cx| crate::application::update::window_painted(cx),
                     )
                     .absolute()
                     .size_0(),

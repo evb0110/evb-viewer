@@ -105,10 +105,34 @@ pub enum PreviousHandoff {
     Linux(Reply),
 }
 
+/// What the Windows launcher calls an installation that it could not finish.
+const GAVE_UP: &str = "recovery-required";
+
 impl PreviousHandoff {
     /// Asked again in this session, and nothing may be staged or discarded.
     fn is_open(&self) -> bool {
         matches!(self, Self::Finalizing | Self::Unsettled(_))
+    }
+
+    /// The version that runs is not all there, or its launcher gave up on it. That
+    /// it runs is then no proof of an update.
+    pub fn unfinished(&self) -> bool {
+        matches!(self, Self::Windows { outcome, problem: Some(_), .. } if outcome == GAVE_UP)
+    }
+
+    /// Says nothing about the version that was to be installed, so its request is
+    /// not counted against it.
+    fn withdraws(&self) -> bool {
+        match self {
+            Self::Linux(reply) => *reply != Reply::Installed,
+            _ => {
+                self.unfinished()
+                    || self.problem().is_some_and(|problem| {
+                        problem.keeps_download()
+                            || matches!(problem, Problem::Changed | Problem::Incomplete)
+                    })
+            }
+        }
     }
 
     /// Why the version that was asked for is not in place.
@@ -187,6 +211,26 @@ type Release = Box<dyn FnOnce() -> Result<(), Blocked> + Send>;
 /// Can be repeated until it settles: [`PreviousHandoff::Finalizing`] and errors
 /// mean that the replaced version is still kept.
 pub type Confirmation = Box<dyn Fn() -> Result<Option<PreviousHandoff>, String> + Send>;
+
+/// Looks again at a handoff that a setup keeps open. `None` as long as it does.
+pub type Look = Box<dyn Fn() -> Result<Option<Settled>, String> + Send>;
+
+/// What the last update left. The start or [`Updates::settle_handoff`] applies it,
+/// and only then is a result that is `told` once given up.
+#[derive(Debug, PartialEq)]
+pub struct Settled {
+    receipt: Option<Receipt>,
+    told: bool,
+}
+
+impl Settled {
+    fn kept(previous: PreviousHandoff, attempted: Option<ReleaseTag>) -> Self {
+        Self {
+            receipt: Some((previous, attempted)),
+            told: false,
+        }
+    }
+}
 
 /// One attempt to install, as its worker sees it. Cancel and the first step that
 /// cannot be taken back exclude each other: whichever comes first wins. Most
@@ -283,9 +327,35 @@ trait Installer: Send + Sync {
     }
     /// Settles an earlier handoff, but never counts this start as successful.
     fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String>;
+    /// Whether a setup that this app did not start is at work on it. Nothing is
+    /// staged or handed over beside it.
+    fn setup_runs(&self) -> bool {
+        false
+    }
+    /// Whether an open handoff ends without a usable page. Then nothing is
+    /// confirmed, and only [`Updates::look_again`] reads it after the start.
+    fn ends_by_itself(&self) -> bool {
+        false
+    }
+    /// [`Self::recover`] for a system whose result stays until it is applied.
+    fn read(&self, running: &ReleaseTag) -> Result<Settled, String> {
+        Ok(Settled {
+            receipt: self.recover(running)?,
+            told: false,
+        })
+    }
+    /// What the last [`Self::read`] found has been applied.
+    fn acknowledge(&self) -> Result<(), String> {
+        Ok(())
+    }
     /// Reports that this version is usable, which can take seconds.
     fn confirm(&self, _running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
         Ok(None)
+    }
+    /// The part of [`Self::confirm`] that an app can still do while it quits:
+    /// it leaves the word, and an installer that waits or the next start acts on it.
+    fn report(&self, _running: &ReleaseTag) -> Result<(), String> {
+        Ok(())
     }
     fn prepare(
         &self,
@@ -617,26 +687,24 @@ impl Updates {
         // Let the macOS helper resolve any interrupted exchange before
         // allowing the selector to discard or stage another update.
         let recovery = installer.and_then(|i| {
-            let (previous, attempted) = i.recover(&running)?.unzip();
-            Ok((i, previous, attempted.flatten()))
+            let Settled { receipt, told } = i.read(&running)?;
+            let (previous, attempted) = receipt.unzip();
+            Ok((i, previous, attempted.flatten(), told))
         });
         let unconfirmed = match &recovery {
-            Ok((installer, Some(previous), _)) if previous.is_open() => {
+            Ok((installer, Some(previous), ..)) if previous.is_open() => {
                 Some((installer.clone(), running.clone()))
             }
             _ => None,
         };
         // None of this says anything about the version that was to be installed.
         let withdrawn = match &recovery {
-            Ok((_, Some(PreviousHandoff::Linux(reply)), _)) => *reply != Reply::Installed,
-            Ok((_, Some(previous), _)) => previous
-                .problem()
-                .is_some_and(|problem| problem.keeps_download() || problem == Problem::Changed),
+            Ok((_, Some(previous), ..)) => previous.withdraws(),
             _ => false,
         };
         // Another version can have been asked for since.
         if withdrawn
-            && let Ok((_, _, Some(attempted))) = &recovery
+            && let Ok((_, _, Some(attempted), _)) = &recovery
             && let Err(error) = store.withdraw_install(attempted.version())
         {
             return disabled(Disabled::Health(error.to_string()), unconfirmed);
@@ -661,7 +729,10 @@ impl Updates {
             Err(error) => return disabled(Disabled::Health(error.to_string()), unconfirmed),
         };
         let mut previous_handoff = None;
-        let handoff = recovery.map(|(installer, previous, _)| {
+        let handoff = recovery.map(|(installer, previous, _, told)| {
+            if told && let Err(error) = installer.acknowledge() {
+                log::warn!("the last update will be reported again: {error}");
+            }
             let applied = startup
                 .legacy
                 .as_ref()
@@ -671,7 +742,7 @@ impl Updates {
                     &previous,
                     Some(PreviousHandoff::Windows { problem: None, .. })
                 );
-            if applied && !previous.as_ref().is_some_and(PreviousHandoff::is_open) {
+            if applied && !(previous.as_ref()).is_some_and(|it| it.is_open() || it.unfinished()) {
                 let _ = Updater::discard(installer.dir());
             }
             previous_handoff = previous;
@@ -722,6 +793,13 @@ impl Updates {
 
     pub fn startup_report(&self) -> Option<&StartupReport> {
         self.health.as_ref().map(|h| &h.report)
+    }
+
+    /// The same once it can be told: nothing is certain about the last update, nor
+    /// about a start that failed, before the setup beside this app has ended.
+    pub fn told_report(&self) -> Option<&StartupReport> {
+        self.startup_report()
+            .filter(|_| self.look_again().is_none())
     }
 
     /// Why the offer leads to the download page instead of to a download.
@@ -794,6 +872,7 @@ impl Updates {
         }
         let open = (self.startup_report()?.previous_handoff.as_ref())
             .is_some_and(PreviousHandoff::is_open);
+        let waits = self.look_again().is_some();
         let usable = self.usable;
         let attempt = self.new_attempt();
         let engine = self.engine.clone()?;
@@ -826,7 +905,11 @@ impl Updates {
                         Err(error) => damaged(error),
                     }
                 });
-                if open {
+                // Its result has one reader, see [`Updates::look_again`].
+                if waits {
+                    return Err(Refusal::Busy);
+                }
+                if open && !engine.installer.ends_by_itself() {
                     let previous = if usable {
                         engine.installer.confirm(&engine.running)
                     } else {
@@ -928,6 +1011,9 @@ impl Updates {
             work: Box::new(move || {
                 if engine.installer.ready_made(&candidate.tag).is_some() {
                     return Ok(Done::Staged(candidate));
+                }
+                if engine.installer.setup_runs() {
+                    return Err(Refusal::Busy);
                 }
                 let mut switches = 0;
                 loop {
@@ -1246,6 +1332,9 @@ impl Updates {
                         Ok(selection) => return Ok(engine.checked(selection)),
                         Err(refusal) => return Ok(Done::Kept(refusal)),
                     };
+                    if engine.installer.setup_runs() {
+                        return Ok(Done::Kept(Refusal::Busy));
+                    }
                     let staged = engine.updater.stage(
                         &request,
                         &candidate,
@@ -1322,7 +1411,61 @@ impl Updates {
     pub fn confirm_start(&mut self) -> Option<Confirmation> {
         self.usable = true;
         let (installer, running) = self.unconfirmed.clone()?;
-        Some(Box::new(move || installer.confirm(&running)))
+        (!installer.ends_by_itself())
+            .then(|| Box::new(move || installer.confirm(&running)) as Confirmation)
+    }
+
+    /// For a background thread, from the start on: an app that is not complete may
+    /// never draw a page. While there is one, nothing is said about the last update.
+    pub fn look_again(&self) -> Option<Look> {
+        let (installer, running) =
+            (self.unconfirmed.clone()).filter(|(installer, _)| installer.ends_by_itself())?;
+        Some(Box::new(move || {
+            let at_work = installer.setup_runs();
+            match installer.read(&running) {
+                Ok(settled) => {
+                    let open = matches!(settled.receipt, Some((PreviousHandoff::Finalizing, _)));
+                    Ok((!open).then_some(settled))
+                }
+                Err(error) if at_work => Err(error),
+                // No setup ends that, so it is told and stays for the next start.
+                Err(error) => Ok(Some(Settled::kept(PreviousHandoff::Unsettled(error), None))),
+            }
+        }))
+    }
+
+    /// Does at the end of the wait what a start does with a result that is there.
+    pub fn settle_handoff(&mut self, settled: Settled) -> Option<&StartupReport> {
+        let health = self.health.as_mut()?;
+        let (installer, _) = self.unconfirmed.take()?;
+        let (previous, attempted) = settled.receipt.unzip();
+        let report = &mut health.report;
+        let mut applied = Ok(());
+        if previous.as_ref().is_some_and(PreviousHandoff::withdraws)
+            && let Some(attempted) = attempted.flatten()
+        {
+            applied = (health.store.withdraw_install(attempted.version()))
+                .map_err(|error| error.to_string());
+            report.legacy = report.legacy.take().filter(|legacy| {
+                ReleaseTag::parse_version(&legacy.marker.pending_version) != Some(attempted)
+            });
+        }
+        if settled.told {
+            applied = applied.and_then(|()| installer.acknowledge());
+        }
+        if let Err(error) = applied {
+            log::warn!("the last update will be reported again: {error}");
+        }
+        report.previous_handoff = previous;
+        Some(report)
+    }
+
+    /// Instead of [`Self::confirm_start`] in an app that quits before a usable page.
+    pub fn report_start(&self) -> Result<(), String> {
+        match &self.unconfirmed {
+            Some((installer, running)) => installer.report(running),
+            None => Ok(()),
+        }
     }
 
     pub fn record_launch(&self) -> Option<Result<LaunchReport, HealthError>> {

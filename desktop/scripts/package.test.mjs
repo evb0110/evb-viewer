@@ -925,9 +925,9 @@ test('setup takes the prefix of the launcher off its own path before it does any
 test('setup ends only an MCP proxy of its own app, and only when nothing else runs', () => {
     const languages = setupLanguages();
     // The two starts that the app itself takes for a proxy.
-    const proxy = readFileSync(new URL('../src/assistant/proxy.rs', import.meta.url), 'utf8');
+    const proxy = readFileSync(new URL('../updater/src/mcp_proxy.rs', import.meta.url), 'utf8');
     const native = proxy.match(/NATIVE_ARG: &str = "([^"]+)"/u)[1];
-    const legacy = `\\${proxy.match(/SUFFIX: &str = "([^"]+)"/u)[1].replaceAll('/', '\\')}`;
+    const legacy = `\\${proxy.match(/LEGACY_SCRIPT: &str = "([^"]+)"/u)[1].replaceAll('/', '\\')}`;
     for (const macros of setupMacros()) {
         const running = macros.evbClearFunctions.match(/Function \$\{UN\}evbIsRunning[\s\S]*?FunctionEnd/u)[0];
         // A failed look at the processes means open, also for the folders asked about.
