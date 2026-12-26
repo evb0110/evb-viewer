@@ -1,6 +1,7 @@
 //! Linux default-app queries and registration via `xdg-mime` with GLib (`gio mime`) fallback.
 
 use super::{MakeDefaultOutcome, Status};
+use crate::assistant::providers::executable;
 use crate::bounded_command;
 use crate::version::Identity;
 use std::{
@@ -88,18 +89,28 @@ fn parse_desktop_exec(contents: &str) -> Option<String> {
     None
 }
 
-fn exec_matches_current_exe(exec: &str, current_exe: &Path) -> bool {
-    let exec_path = Path::new(exec);
-    if exec_path.is_absolute() {
-        if exec_path == current_exe {
-            return true;
-        }
-        return match (fs::canonicalize(exec_path), fs::canonicalize(current_exe)) {
-            (Ok(a), Ok(b)) => a == b,
-            _ => false,
-        };
-    }
-    current_exe.file_name() == Some(OsStr::new(exec))
+/// Whether the program of an `Exec=` line is this very file. The desktop looks
+/// a bare name up in `path`, which may hold another copy of the app first.
+fn exec_matches_current_exe(exec: &str, current_exe: &Path, path: Option<&OsStr>) -> bool {
+    let exec = Path::new(exec);
+    let program = if exec.is_absolute() {
+        Some(exec.to_path_buf())
+    } else if exec.components().count() == 1 {
+        path.and_then(|path| {
+            env::split_paths(path)
+                .map(|dir| dir.join(exec))
+                .find(|program| program.is_absolute() && executable(program))
+        })
+    } else {
+        None
+    };
+    program.is_some_and(|program| {
+        program == current_exe
+            || matches!(
+                (fs::canonicalize(program), fs::canonicalize(current_exe)),
+                (Ok(a), Ok(b)) if a == b
+            )
+    })
 }
 
 fn find_installed_desktop_entry(current_exe: Option<&Path>) -> Option<PathBuf> {
@@ -113,7 +124,7 @@ fn find_installed_desktop_entry(current_exe: Option<&Path>) -> Option<PathBuf> {
         };
         let exec = parse_desktop_exec(&contents)?;
         if let Some(exe) = current_exe
-            && !exec_matches_current_exe(&exec, exe)
+            && !exec_matches_current_exe(&exec, exe, env::var_os("PATH").as_deref())
         {
             return None;
         }
@@ -228,6 +239,39 @@ mod tests {
             parse_desktop_exec(unquoted).as_deref(),
             Some("/usr/bin/evb-viewer-next")
         );
+    }
+
+    #[test]
+    fn a_bare_program_name_is_the_first_one_in_path() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        let root = tempfile::tempdir().unwrap();
+        let dir = |name: &str| {
+            let dir = root.path().join(name);
+            fs::create_dir(&dir).unwrap();
+            dir
+        };
+        let copy = |dir: &Path, mode| {
+            let file = dir.join("evb-viewer");
+            fs::write(&file, "").unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+            file
+        };
+        let [own, bin, other, notes, empty] = ["own", "bin", "other", "notes", "empty"].map(dir);
+        let exe = copy(&own, 0o755);
+        symlink(&exe, bin.join("evb-viewer")).unwrap();
+        copy(&other, 0o755);
+        copy(&notes, 0o644);
+        let matches = |exec: &str, dirs: &[&PathBuf]| {
+            let path = env::join_paths(dirs).unwrap();
+            exec_matches_current_exe(exec, &exe, Some(&path))
+        };
+        assert!(matches("evb-viewer", &[&empty, &notes, &bin, &other]));
+        assert!(!matches("evb-viewer", &[&other, &bin]), "another copy");
+        assert!(!matches("evb-viewer", &[&empty]), "not in PATH");
+        assert!(!exec_matches_current_exe("evb-viewer", &exe, None));
+        assert!(!matches("own/evb-viewer", &[&root.path().to_path_buf()]));
+        assert!(matches(bin.join("evb-viewer").to_str().unwrap(), &[]));
+        assert!(!matches(other.join("evb-viewer").to_str().unwrap(), &[]));
     }
 
     #[test]

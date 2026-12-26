@@ -352,6 +352,16 @@ impl Run {
         [l + c, ly + d, r + c, ry + d, l, ly, r, ry]
     }
 
+    /// `range` with every cluster of this run that it cuts taken whole.
+    pub fn whole(&self, range: &Range<usize>) -> Range<usize> {
+        self.clusters
+            .iter()
+            .filter(|cluster| range.start < cluster.bytes.end && range.end > cluster.bytes.start)
+            .fold(range.clone(), |whole, cluster| {
+                whole.start.min(cluster.bytes.start)..whole.end.max(cluster.bytes.end)
+            })
+    }
+
     pub fn append_quads(
         &self,
         range: &Range<usize>,
@@ -393,17 +403,38 @@ fn clusters(item: &Item, style: &Style, offset: usize) -> Option<Vec<Cluster>> {
     let [a, b, c, d, ..] = item.transform;
     let em = a.hypot(b);
     let vertical = item.dir == Direction::Ttb;
-    let mut clusters = Vec::new();
+    let mut clusters: Vec<Cluster> = Vec::new();
+    // A glyph that stands for several letters gives none of them a width: the
+    // index of its cluster and the letters in it.
+    let mut unknown: Vec<(usize, usize)> = Vec::new();
     for (i, g) in item.str.grapheme_indices(true) {
         let advance = if vertical {
             c.hypot(d)
         } else if g == " " {
             item.space_width?
         } else {
-            let mut width = 0.0;
-            for ch in g.chars() {
-                width += f64::from(*style.char_widths.get(&ch)?);
-            }
+            let width: Option<f64> = g
+                .chars()
+                .map(|ch| style.char_widths.get(&ch).copied().map(f64::from))
+                .sum();
+            let Some(width) = width else {
+                let bytes = offset + i..offset + i + g.len();
+                match unknown.last_mut() {
+                    Some((at, letters)) if *at + 1 == clusters.len() => {
+                        clusters[*at].bytes.end = bytes.end;
+                        *letters += 1;
+                    }
+                    _ => {
+                        unknown.push((clusters.len(), 1));
+                        clusters.push(Cluster {
+                            bytes,
+                            rtl: false,
+                            end: 0.0,
+                        });
+                    }
+                }
+                continue;
+            };
             width * em / 1000.0
         };
         if advance <= 0.0 {
@@ -414,6 +445,17 @@ fn clusters(item: &Item, style: &Style, offset: usize) -> Option<Vec<Cluster>> {
             rtl: false,
             end: advance,
         });
+    }
+    if !unknown.is_empty() {
+        // Such glyphs share what the others leave of the item's width.
+        let rest = item.width - clusters.iter().map(|cluster| cluster.end).sum::<f64>();
+        if rest.is_nan() || rest <= 0.0 {
+            return None;
+        }
+        let all: usize = unknown.iter().map(|(_, letters)| letters).sum();
+        for (at, letters) in unknown {
+            clusters[at].end = rest * letters as f64 / all as f64;
+        }
     }
     if !vertical {
         let level = if item.dir == Direction::Rtl {

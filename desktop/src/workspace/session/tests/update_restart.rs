@@ -566,7 +566,7 @@ fn the_restart_asks_when_the_lost_work_cannot_be_written_again(cx: &mut gpui::Te
 #[gpui::test]
 fn the_restart_asks_when_the_file_under_the_drafts_changed(cx: &mut gpui::TestAppContext) {
     crate::store::fsio::NO_CLONE.set(true);
-    crate::store::NO_ROOM.set(true);
+    crate::store::ROOM.set(Some(false));
     let kinds = [
         "untouched",
         "changed",
@@ -617,12 +617,13 @@ fn the_restart_asks_when_the_file_under_the_drafts_changed(cx: &mut gpui::TestAp
         std::fs::remove_dir_all(&profile.root).unwrap();
     }
     crate::store::fsio::NO_CLONE.set(false);
-    crate::store::NO_ROOM.set(false);
+    crate::store::ROOM.set(None);
 }
 
 /// With a private copy the drafts do not need the person's file, whatever happened to it.
 #[gpui::test]
 fn the_restart_keeps_work_on_a_private_copy_when_the_file_changed(cx: &mut gpui::TestAppContext) {
+    crate::store::ROOM.set(Some(true));
     let profile = Profile::new("w45-outside-copy");
     let path = profile.root.join("one.pdf");
     let (writes, shared) = cx.update(|cx| {
@@ -643,6 +644,7 @@ fn the_restart_keeps_work_on_a_private_copy_when_the_file_changed(cx: &mut gpui:
     let ready = ask_restart(cx);
     settle(&writes, &profile.checkpoints, cx);
     assert_eq!((ready.get(), dialogs(cx)), (Some(true), 0));
+    crate::store::ROOM.set(None);
     std::fs::remove_dir_all(&profile.root).unwrap();
 }
 

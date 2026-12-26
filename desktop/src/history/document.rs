@@ -103,6 +103,7 @@ impl Default for DocumentHistory {
 }
 
 /// A Save in progress: what it writes, frozen when it started.
+#[derive(Clone)]
 pub struct PendingSave {
     frontier: Frontier,
     pub plan: Plan,
@@ -295,6 +296,25 @@ impl DocumentHistory {
         }
         self.record(command);
         Ok(self.ledger.last_applied_key())
+    }
+
+    pub fn step_key(&self) -> Option<u64> {
+        self.ledger.last_applied_key()
+    }
+
+    /// Makes one Undo step of the annotation edits recorded after the step `key`.
+    pub fn join_steps(&mut self, key: Option<u64>) {
+        let mut shared = Vec::new();
+        self.ledger.join_applied(key, |first, next| {
+            let (Command::Annotation(first), Command::Annotation(next)) = (first, next) else {
+                unreachable!("only annotation edits are made as one step");
+            };
+            shared.push(first.join(next));
+            first.bytes
+        });
+        for ids in shared {
+            self.annotations.release(&ids);
+        }
     }
 
     pub fn batch(

@@ -15,6 +15,7 @@ use std::{
 };
 
 use crate::page_geometry::inherited_owner;
+use crate::text_layer::decode_stream_strict;
 use crate::{
     classify_pdf_load_error, domain_error, intersect_rect, reclassify_domain_error,
     resolve_inherited_box, resolve_page_rotation_with_ancestors, resolve_page_user_unit,
@@ -937,6 +938,26 @@ fn painted_digest<S: ByteSource>(
     Some(hash.0.finalize().into())
 }
 
+/// Whether the content stream `id` paints nothing because nothing is in it. One that cannot be decoded has
+/// something in it.
+fn has_only_white_space<S: ByteSource>(
+    source: &SourcePdf<S>,
+    id: ObjectId,
+    stream: &Stream,
+) -> bool {
+    source
+        .with_bytes(id, stream, MAX_DECOMPRESSED_PDF_STREAM_BYTES)
+        .ok()
+        .and_then(|stream| {
+            decode_stream_strict(&source.document, &stream, MAX_DECOMPRESSED_PDF_STREAM_BYTES)
+        })
+        .is_some_and(|content| {
+            content
+                .iter()
+                .all(|byte| matches!(byte, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' '))
+        })
+}
+
 impl<'a, S: ByteSource> PageMarks<'a, S> {
     fn new(source: &'a SourcePdf<S>) -> Self {
         let mut objects = HashMap::new();
@@ -960,8 +981,8 @@ impl<'a, S: ByteSource> PageMarks<'a, S> {
     /// inherited, and the layers of the document, whatever their object numbers. This tells the pages of a
     /// scanned book apart, also where the scans begin alike, and knows a page again at another place. Pages
     /// that share one resource dictionary all get other marks when anything in it changes, and so do all
-    /// pages when the layers change. `None` where the page has no stream, or not all it paints from is
-    /// known. Annotations and the colour profile of the document have no part in it.
+    /// pages when the layers change. `None` where the page has no content but white space, or not all it
+    /// paints from is known. Annotations and the colour profile of the document have no part in it.
     fn mark(&mut self, page_id: ObjectId) -> Option<String> {
         let source = self.source;
         let page = source.document.get_dictionary(page_id).ok()?;
@@ -975,10 +996,15 @@ impl<'a, S: ByteSource> PageMarks<'a, S> {
         }
         let mut hash = Sha256::new();
         hash.update(self.layers?);
+        let mut is_empty = true;
         for part in parts {
             let id = part.as_reference().ok()?;
-            source.document.get_object(id).ok()?.as_stream().ok()?;
+            let stream = source.document.get_object(id).ok()?.as_stream().ok()?;
+            is_empty = is_empty && has_only_white_space(source, id, stream);
             hash.update(self.digest(part)?);
+        }
+        if is_empty {
+            return None;
         }
         if let Some(owner) = inherited_owner(source, page_id, b"Resources", None).ok()? {
             let digest = match self.resources.get(&owner) {

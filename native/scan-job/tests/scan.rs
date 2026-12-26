@@ -576,6 +576,35 @@ fn desktop_cli_summaries() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// The renderer takes no page with more than 64 MiB of picture data.
+#[test]
+fn a_page_with_too_much_picture_data_is_named_in_the_error(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("scan-large-page-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let rgb = vec![224u8; 4_800 * 5_000 * 3];
+    assert!(rgb.len() > 64 * 1024 * 1024);
+    let host = Files {
+        src: dir.join("source.pdf"),
+        dir: dir.clone(),
+    };
+    fs::write(
+        &host.src,
+        build_image_and_text_pdf(&rgb, 4_800, 5_000, 576., 600., None, None),
+    )?;
+    drop(rgb);
+    let detection = DetectOptions {
+        settings: serde_json::json!({"layoutMode":"force-single","outputMode":"color","crop":true,"matchPageSize":false,"marginsMm":{"leftMm":5,"topMm":5,"rightMm":5,"bottomMm":5},"pageOverrides":{}}),
+    };
+    let Err(error) = detect(&host, &detection) else {
+        panic!("the page is refused");
+    };
+    assert!(error.to_string().starts_with("Page 1: "), "{error}");
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
 fn write_pdf_objects(objects: &[(u32, Vec<u8>)], root_id: u32) -> Vec<u8> {
     let mut pdf = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let max_id = objects.iter().map(|(id, _)| *id).max().unwrap_or(0);
@@ -3154,5 +3183,124 @@ fn margin_reuse_cases(
         }
     }
     fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+/// Hidden text inside a form cannot be copied to the cleaned page. It used to stop the whole book at
+/// its last step.
+#[test]
+fn a_book_is_cleaned_and_only_the_page_with_form_text_loses_its_text(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("scan-form-text-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let (width, height) = (300usize, 400usize);
+    let mut picture = vec![245u8; width * height * 3];
+    for line in 0..12 {
+        for y in 40 + line * 26..46 + line * 26 {
+            picture[(y * width + 40) * 3..(y * width + 260) * 3].fill(20);
+        }
+    }
+    let stream = |entries: &str, data: &[u8]| {
+        let mut body = format!("<< {entries} /Length {} >>\nstream\n", data.len()).into_bytes();
+        body.extend_from_slice(data);
+        body.extend_from_slice(b"\nendstream");
+        body
+    };
+    let hidden = |word: &str| format!("BT 3 Tr /F1 10 Tf 40 300 Td ({word}) Tj ET");
+    let page = |contents: u32| {
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Contents {contents} 0 R \
+             /Resources << /XObject << /Im0 4 0 R /Fm0 5 0 R >> /Font << /F1 6 0 R >> >> >>"
+        )
+        .into_bytes()
+    };
+    let image = "q 300 0 0 400 0 0 cm /Im0 Do Q ";
+    let src = dir.join("book.pdf");
+    fs::write(
+        &src,
+        write_pdf_objects(
+            &[
+                (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+                (
+                    2,
+                    b"<< /Type /Pages /Kids [7 0 R 8 0 R 9 0 R] /Count 3 >>".to_vec(),
+                ),
+                (
+                    4,
+                    stream(
+                        "/Type /XObject /Subtype /Image /Width 300 /Height 400 \
+                         /ColorSpace /DeviceRGB /BitsPerComponent 8",
+                        &picture,
+                    ),
+                ),
+                (
+                    5,
+                    stream(
+                        "/Type /XObject /Subtype /Form /BBox [0 0 300 400] \
+                         /Resources << /Font << /F1 6 0 R >> >>",
+                        hidden("Second").as_bytes(),
+                    ),
+                ),
+                (
+                    6,
+                    b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+                ),
+                (7, page(10)),
+                (8, page(11)),
+                (9, page(12)),
+                (
+                    10,
+                    stream("", format!("{image}{}", hidden("First")).as_bytes()),
+                ),
+                (11, stream("", format!("{image}/Fm0 Do").as_bytes())),
+                (
+                    12,
+                    stream("", format!("{image}{}", hidden("Third")).as_bytes()),
+                ),
+            ],
+            1,
+        ),
+    )?;
+    let host = Files {
+        dir: dir.clone(),
+        src,
+    };
+    let settings = serde_json::json!({
+        "layoutMode": "force-single",
+        "outputMode": "bw",
+        "crop": false,
+        "matchPageSize": false,
+        "pageOverrides": {}
+    });
+    detect(
+        &host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
+    host.rename("output", "records")?;
+    let report = convert(
+        &host,
+        &ConvertOptions {
+            settings,
+            detection: Some(true),
+            ..Default::default()
+        },
+    )?;
+    let summary = report.summary.expect("expected summary");
+    assert_eq!(summary.output_pages, 3);
+    assert_eq!(
+        summary.source_text_omission,
+        Some(serde_json::json!({"count": 1, "pages": [2]}))
+    );
+    let text = std::process::Command::new("pdftotext")
+        .arg(dir.join("output"))
+        .arg("-")
+        .output()?;
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains("First") && text.contains("Third"), "{text}");
+    assert!(!text.contains("Second"), "{text}");
+    fs::remove_dir_all(dir)?;
     Ok(())
 }

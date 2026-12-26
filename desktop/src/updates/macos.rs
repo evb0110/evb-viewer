@@ -2,11 +2,13 @@ use super::*;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use evb_updater::macos::{
-    self, HandoffChannel, HandoffManifest, HelperHandle, Journal, MacVerifier, Recovery,
+    self, HandoffChannel, HandoffManifest, HelperHandle, Journal, MacVerifier, Placed, Recovery,
 };
 
 pub(super) struct Mac {
     pub(super) dir: PathBuf,
+    /// The user's own copy, which takes the update instead of the running app.
+    pub(super) own_copy: Option<PathBuf>,
     pub(super) verifier: MacVerifier,
     /// Whether the earlier handoff is settled. A late `confirm` must not
     /// discard what was downloaded since.
@@ -40,18 +42,23 @@ pub(super) fn for_this_process() -> Result<Arc<dyn Installer>, String> {
         .ok_or("not running in an application bundle")?;
     Ok(Arc::new(Mac {
         dir: macos::staging_dir(bundle).map_err(|e| e.to_string())?,
+        own_copy: None,
         verifier: MacVerifier::new(bundle.to_owned()),
         settled: Mutex::default(),
     }))
 }
 
 // An abandoned ready message (cancel, marker failure, closed UI) must also
-// release the helper's staging lock and reap the waiting child.
-struct Waiting(Option<HelperHandle>);
+// release the helper's staging lock and reap the waiting child. The copy that
+// was made for the update is dropped after that.
+struct Waiting {
+    helper: Option<HelperHandle>,
+    placed: Option<Placed>,
+}
 
 impl Drop for Waiting {
     fn drop(&mut self) {
-        if let Some(helper) = self.0.take() {
+        if let Some(helper) = self.helper.take() {
             let _ = helper.cancel();
         }
     }
@@ -67,7 +74,60 @@ impl Installer for Mac {
     }
 
     fn obstacle(&self, _: &ReleaseTag) -> Option<Blocked> {
-        macos::obstacle(self.verifier.installed(), &self.dir)
+        let target = self.own_copy.as_deref();
+        macos::obstacle(target.unwrap_or(self.verifier.installed()), &self.dir)
+    }
+
+    fn for_this_user(&self) -> Option<Arc<dyn Installer>> {
+        if self.own_copy.is_some() {
+            return None;
+        }
+        let copy = macos::own_copy(self.verifier.installed())?;
+        Some(Arc::new(Self {
+            dir: macos::staging_dir(&copy).ok()?,
+            own_copy: Some(copy),
+            verifier: self.verifier.clone(),
+            settled: Mutex::default(),
+        }))
+    }
+
+    fn folder(&self) -> Option<PathBuf> {
+        Some(self.verifier.installed().parent()?.to_owned())
+    }
+
+    fn with_administrator(&self) -> Option<Arc<dyn Installer>> {
+        let place = macos::image_place(self.verifier.installed())?;
+        Some(Arc::new(successor::ByHand(place)))
+    }
+
+    fn has_own_copy(&self) -> bool {
+        macos::own_copy(self.verifier.installed()).is_some_and(|copy| copy.exists())
+    }
+
+    fn newer_copy(&self) -> Option<Native> {
+        macos::newer_copy(self.verifier.installed()).unwrap_or_else(|error| {
+            log::warn!("the newer copy of this user is not used: {error}");
+            None
+        })
+    }
+
+    fn did_not_start(&self, copy: &Path) -> bool {
+        macos::staging_dir(copy)
+            .is_ok_and(|staging| macos::start_is_awaited(copy, &staging) == Ok(true))
+    }
+
+    fn ready_made(&self, tag: &ReleaseTag) -> Option<Native> {
+        self.newer_copy()
+            .filter(|copy| copy.version.as_ref().is_some_and(|version| version >= tag))
+    }
+
+    /// Both copies share the profile, so the other one starts after the quit.
+    fn start(&self, app: &Path, _: &Attempt) -> Result<Release, Blocked> {
+        let (app, running) = (app.to_owned(), self.verifier.installed().to_owned());
+        Ok(Box::new(move || {
+            macos::open_copy(&app, &running)
+                .map_err(|error| Blocked::new(Problem::DidNotStart, error.to_string()))
+        }))
     }
 
     fn running(&self) -> bool {
@@ -75,6 +135,9 @@ impl Installer for Mac {
     }
 
     fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String> {
+        let bundle = self.verifier.installed();
+        let image = macos::recover_image(bundle, running).map(|why| (Problem::NotOpened, why));
+        let copy = macos::copy_not_opened(bundle).map(|why| (Problem::DidNotStart, why));
         let mut settled = self.settled();
         // A bundle or a file that cannot be read now may be readable later.
         let previous = macos::recover(&self.dir).map_or_else(
@@ -82,6 +145,21 @@ impl Installer for Mac {
             previous,
         );
         *settled = !previous.as_ref().is_some_and(PreviousHandoff::is_open);
+        // The app that opened this copy waits for its first page.
+        let awaited = || {
+            macos::start_is_awaited(bundle, &self.dir).unwrap_or_else(|error| {
+                log::warn!("asked again later: {error}");
+                true
+            })
+        };
+        if *settled && awaited() {
+            *settled = false;
+            return Ok(Some((PreviousHandoff::Finalizing, None)));
+        }
+        // The person asked for either after whatever else is settled here.
+        if *settled && let Some((problem, why)) = copy.or(image) {
+            return Ok(Some((PreviousHandoff::NotOpened(problem, why), None)));
+        }
         let attempted = Journal::load(&self.dir)
             .ok()
             .flatten()
@@ -102,15 +180,24 @@ impl Installer for Mac {
         Ok(previous.map(|previous| (previous, attempted)))
     }
 
+    fn report(&self, running: &ReleaseTag) -> Result<(), String> {
+        let bundle = self.verifier.installed();
+        macos::report_copy_started(bundle, &self.dir)
+            .and_then(|()| macos::report_launch(&self.dir, bundle, running.version()))
+            .map(drop)
+            .map_err(|error| error.to_string())
+    }
+
     fn confirm(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
         let mut settled = self.settled();
         if *settled {
             return Ok(None);
         }
-        let previous =
-            macos::acknowledge_launch(&self.dir, self.verifier.installed(), running.version())
-                .map(previous)
-                .map_err(|e| e.to_string())?;
+        let bundle = self.verifier.installed();
+        let previous = macos::report_copy_started(bundle, &self.dir)
+            .and_then(|()| macos::acknowledge_launch(&self.dir, bundle, running.version()))
+            .map(previous)
+            .map_err(|e| e.to_string())?;
         if matches!(previous, Some(PreviousHandoff::Mac(_))) {
             let _ = Updater::discard(&self.dir);
         }
@@ -125,28 +212,44 @@ impl Installer for Mac {
         policy: &PublisherPolicy,
         attempt: &Attempt,
     ) -> Result<Release, Blocked> {
+        let running = self.verifier.installed();
+        let placed = self
+            .own_copy
+            .as_deref()
+            .map(|copy| macos::place_copy(running, copy, &self.dir))
+            .transpose()?
+            .flatten();
+        let target = self.own_copy.as_deref().unwrap_or(running);
         let manifest = HandoffManifest {
             schema: macos::HANDOFF_SCHEMA,
-            target: self.verifier.installed().to_owned(),
+            target: target.to_owned(),
             version: stage.tag().version().to_owned(),
             channel: match request.channel {
                 Channel::Stable => HandoffChannel::Stable,
                 Channel::Nightly => HandoffChannel::Nightly,
             },
             cohort: request.cohort.map(str::to_owned),
+            app: self.own_copy.as_ref().map(|_| std::process::id()),
         };
         macos::prepare_helper(&self.dir, &manifest, &self.verifier, policy)?;
         // The helper takes the selector lock and independently rechecks.
         drop(stage);
-        let mut helper = macos::spawn_helper(&self.dir)?;
+        let mut waiting = Waiting {
+            helper: None,
+            placed,
+        };
+        let helper = waiting.helper.insert(macos::spawn_helper(&self.dir)?);
         let ready = helper.wait_ready(&|| !attempt.cancelled())?;
-        let mut waiting = Waiting(Some(helper));
         if ready != manifest.version {
             return Err("helper prepared a different release".into());
         }
         Ok(Box::new(move || {
-            let mut helper = waiting.0.take().expect("one handoff decision");
-            Ok(helper.commit()?)
+            let mut helper = waiting.helper.take().expect("one handoff decision");
+            helper.commit()?;
+            if let Some(placed) = waiting.placed.take() {
+                placed.keep();
+            }
+            Ok(())
         }))
     }
 }

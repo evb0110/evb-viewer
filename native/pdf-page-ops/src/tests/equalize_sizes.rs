@@ -1992,6 +1992,54 @@ mod equalize_sizes_tests {
         let _ = remove_file(&moved);
     }
 
+    /// An empty content stream tells no page from another, however it is stored.
+    #[test]
+    fn a_page_with_nothing_in_its_contents_has_no_mark() {
+        let packed = |content: &[u8]| {
+            let mut stream = Stream::new(Dictionary::new(), content.to_vec());
+            stream.compress().unwrap();
+            stream
+        };
+        let plain = |content: &[u8]| Stream::new(Dictionary::new(), content.to_vec());
+        let space = [b' '; 4096];
+        assert!(packed(&space).dict.has(b"Filter"));
+        let pages = [
+            (vec![plain(b"")], false),
+            (vec![plain(b"\0\t\n\x0c\r ")], false),
+            (vec![packed(&space)], false),
+            (vec![plain(b""), packed(&space)], false),
+            (vec![plain(b""), plain(b"0 0 9 9 re f")], true),
+            (vec![packed(&[&space[..], b"0 0 9 9 re f"].concat())], true),
+        ];
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let (mut kids, mut expected) = (Vec::new(), Vec::new());
+        for (streams, has_mark) in pages {
+            let contents: Vec<Object> = streams
+                .into_iter()
+                .map(|stream| doc.add_object(stream).into())
+                .collect();
+            kids.push(Object::from(doc.add_object(dictionary! {
+                "Type" => "Page", "Parent" => pages_id, "Contents" => contents,
+                "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+                "Resources" => Dictionary::new(),
+            })));
+            expected.push(has_mark);
+        }
+        let count = i64::try_from(kids.len()).unwrap();
+        doc.set_object(
+            pages_id,
+            dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => count },
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog);
+        let path = temp_pdf_path("marks-empty");
+        doc.save(&path).unwrap();
+        let found: Vec<_> = marks(&path, 1).iter().map(Option::is_some).collect();
+        let _ = remove_file(&path);
+        assert_eq!(found, expected);
+    }
+
     /// A mark covers all the page paints from, or there is none: a part that changed unseen would let a
     /// draft show on other printed content.
     #[test]

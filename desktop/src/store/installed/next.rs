@@ -322,8 +322,7 @@ fn file_of(root: &Path, id: &str) -> Option<String> {
 fn is_present(root: &Path, dir: &str, name: &str) -> bool {
     let path = root.join(dir).join(name);
     if dir == DOCUMENTS_DIR {
-        is_file(&path.join(manifest::MANIFEST_NAME))
-            && matches!(inspection::document(&path), Ok(true))
+        manifest::is_in(&path).unwrap_or(false) && matches!(inspection::document(&path), Ok(true))
     } else {
         inspection::window(&path).is_ok()
     }
@@ -591,7 +590,7 @@ pub(super) fn run_in(
         .filter(|receipt| !receipt.placed)
         .collect();
     let absent = || -> io::Result<Option<Notice>> {
-        let linked = next.is_dir() && !fsio::same_file(next, profile);
+        let linked = next.is_dir() && !fsio::leads_to_one_file(next, profile);
         Ok(untold(next, profile)?.or_else(|| linked.then(|| Notice::Linked(next.to_owned()))))
     };
     if pending.is_empty() && !is_folder(next)? {
@@ -701,7 +700,7 @@ fn shared(next: &Path, profile: &Path, namespace: &Path) -> io::Result<Option<Pa
         }
     }
     let [theirs, ours] = boards;
-    Ok(fsio::same_file(&theirs, &ours).then_some(ours))
+    Ok(fsio::leads_to_one_file(&theirs, &ours).then_some(ours))
 }
 
 /// `dir`, or the link at its top, that leads into `other`.
@@ -1461,6 +1460,10 @@ fn spellings(from: &Path, to: &Path, names: &mut Names) -> io::Result<()> {
             kept_notices::normalize_key(from),
             kept_notices::normalize_key(to),
         ),
+        (
+            kept_notices::earlier_key(from),
+            kept_notices::normalize_key(to),
+        ),
     ] {
         names.entry(quoted(&from)).or_insert_with(|| quoted(&to));
     }
@@ -1605,7 +1608,7 @@ fn fits(from: &Path, to: &Path, names: &Names) -> io::Result<bool> {
         Err(error) => Err(error),
         Ok(meta) if !meta.is_file() => Ok(false),
         // Two names of one file are not two copies.
-        Ok(_) if fsio::same_file(from, to) => Ok(false),
+        Ok(_) if fsio::leads_to_one_file(from, to) => Ok(false),
         Ok(_) if is_journal(from) => {
             let journal = fs::read(from)?;
             Ok(replace::is_same_journal(
@@ -1933,7 +1936,7 @@ fn copy_store(
     for (id, target) in &documents {
         let source = from.join(DOCUMENTS_DIR).join(id);
         // No app opens it like this, so the user has to know where it is.
-        if !is_file(&source.join(manifest::MANIFEST_NAME)) && inspection::holds_work(&source)? {
+        if !manifest::is_in(&source)? && inspection::holds_work(&source)? {
             left.push(format!("{DOCUMENTS_DIR}/{id}"));
         }
         let target = staged.join(DOCUMENTS_DIR).join(target);
