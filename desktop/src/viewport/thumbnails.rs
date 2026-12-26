@@ -900,7 +900,7 @@ impl Viewer {
                 // Respect manual rail scrolling without yanking back once the cooldown ends.
                 self.rail.followed = self.page;
                 self.rail.follow_settle_task = None;
-            } else if !self.motion().moving {
+            } else if !self.wheel.motion(cx.background_executor().now()).moving {
                 let page_idx = self.page.wrapping_sub(1);
                 if page_idx < self.rail.page_count
                     && let Some(next_scroll) = resolve_reveal_scroll_top(
@@ -2591,6 +2591,45 @@ mod tests {
         viewer.page = 40;
     }
 
+    /// The grip takes the free strip beside the page list up to its scrollbar, and not the bar.
+    #[gpui::test]
+    fn the_sidebar_edge_is_caught_up_to_the_scrollbar_of_the_page_list(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("rail-edge", cx);
+        cx.simulate_resize(size(px(1200.0), px(700.0)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.toggle_sidebar(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        let (id, rail) = cx.read(|cx| {
+            let viewer = view.read(cx);
+            (viewer.sidebar_sash_id(), viewer.rail.shown.expect("rail"))
+        });
+        let line = cx
+            .read(|cx| crate::ui::sash::painted_sash(id.clone(), cx).unwrap())
+            .line;
+        for (x, caught) in [
+            (rail.right() - px(0.5), false),
+            (rail.right() + px(0.5), true),
+            (line.left() - px(0.5), true),
+            (line.right() + px(7.5), true),
+            (line.right() + px(8.5), false),
+        ] {
+            let at = point(x, rail.center().y);
+            cx.simulate_mouse_down(at, MouseButton::Left, gpui::Modifiers::none());
+            let held = cx.read(|cx| crate::ui::Sash::is_dragging(id.clone(), cx));
+            assert_eq!(
+                held,
+                caught,
+                "{x:?}, list to {:?}, line {line:?}",
+                rail.right()
+            );
+            cx.simulate_mouse_up(at, MouseButton::Left, gpui::Modifiers::none());
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The moving sidebar edge asks for sharper pictures in a few steps ahead of the shown
     /// width, never for rows out of sight, and keeps the current page in its place.
     #[gpui::test]
@@ -2799,8 +2838,8 @@ mod tests {
             assert!(viewer.rail.follow_settle_task.is_none());
 
             // Simulate active wheel motion during a fast viewport fling to page 20.
-            viewer.wheel.zoom(Instant::now());
-            assert!(viewer.motion().moving);
+            viewer.wheel.zoom(cx.background_executor().now());
+            assert!(viewer.wheel.motion(cx.background_executor().now()).moving);
             viewer.page = 20;
             viewer.rested = true;
             viewer.prepare_rail(rail_bounds, 2.0, cx);
@@ -2815,7 +2854,7 @@ mod tests {
 
             // Once wheel motion ends, the next prepare scrolls to page 20 and clears `rested`.
             viewer.wheel.fence();
-            assert!(!viewer.motion().moving);
+            assert!(!viewer.wheel.motion(cx.background_executor().now()).moving);
             viewer.prepare_rail(rail_bounds, 2.0, cx);
             assert_eq!(viewer.rail.followed, 20);
             assert!(viewer.rail.follow_settle_task.is_none());
