@@ -424,18 +424,6 @@ pub(super) fn image_bytes(image: &RenderImage) -> u64 {
 }
 
 impl Rendered {
-    pub(super) fn from_parts(
-        key: Key,
-        original: &Arc<RenderImage>,
-        page_metadata: &Value,
-        outputs: Vec<job::PreviewOutput>,
-        detected: bool,
-    ) -> Self {
-        let rotation = page_metadata["rotationDegrees"].as_u64().unwrap_or(0) as u16 % 360;
-        let original = turned_image(original, rotation);
-        Self::from_turned_parts(key, original, rotation, page_metadata, outputs, detected)
-    }
-
     pub(super) fn from_turned_parts(
         key: Key,
         original: Arc<RenderImage>,

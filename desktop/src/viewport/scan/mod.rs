@@ -152,6 +152,9 @@ pub(super) struct RawKey {
     pub(super) records: usize,
 }
 
+pub(super) type TurnedOriginals = Vec<(u16, Arc<RenderImage>)>;
+pub(super) type RawCandidates = (Option<Arc<RenderImage>>, TurnedOriginals);
+
 /// Identifies a high-DPI detail tile render over a retained base preview (PR-S12).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) struct DetailKey {
@@ -519,10 +522,7 @@ impl Workspace {
 
     /// Looks up cached raw (`0°`) and already-turned (`90°`/`180°`/`270°`) originals for `raw_key`
     /// without disturbing LRU order for angles not currently needed.
-    pub(super) fn raw_candidates(
-        &mut self,
-        raw_key: &RawKey,
-    ) -> (Option<Arc<RenderImage>>, Vec<(u16, Arc<RenderImage>)>) {
+    pub(super) fn raw_candidates(&mut self, raw_key: &RawKey) -> RawCandidates {
         let unturned = self.raw_cache.get(&(raw_key.clone(), 0));
         let turned = self
             .raw_cache
@@ -1963,9 +1963,11 @@ mod tests {
         page.put_pixel(0, 0, image::Rgba([1, 2, 3, 255]));
         let raw = image_of(page.clone(), 0);
         let build = |degrees: u16| {
-            Rendered::from_parts(
+            let turned = preview::resolve_turned_original(&[], Some(&raw), degrees).unwrap();
+            Rendered::from_turned_parts(
                 key.clone(),
-                &raw,
+                turned,
+                degrees,
                 &json!({"rotationDegrees": degrees}),
                 Vec::new(),
                 true,
@@ -1991,9 +1993,10 @@ mod tests {
                 generation: 0,
             };
             let raw = image_of(image::RgbaImage::new(4, 4), 0);
-            let shown = Arc::new(Rendered::from_parts(
+            let shown = Arc::new(Rendered::from_turned_parts(
                 key.clone(),
-                &raw,
+                raw.clone(),
+                0,
                 &json!({}),
                 Vec::new(),
                 true,
@@ -2717,14 +2720,15 @@ mod tests {
         });
         let raw = image_of(image::RgbaImage::new(1600, 1000), 0);
         let out_img = image::RgbaImage::from_pixel(800, 1000, image::Rgba([255, 255, 255, 255]));
-        let rendered = Rendered::from_parts(
+        let rendered = Rendered::from_turned_parts(
             Key {
                 page: 1,
                 settings: String::new(),
                 records: 0,
                 generation: 0,
             },
-            &raw,
+            raw.clone(),
+            0,
             &json!({"rotationDegrees": 0}),
             vec![job::PreviewOutput {
                 metadata,
@@ -5566,6 +5570,8 @@ mod tests {
                     .insert(key, built.clone(), built.bytes(), limit);
                 variants.push(built);
             }
+            let mut unique_ptrs = std::collections::HashSet::new();
+            let mut unique_bytes = 0u64;
             for built in &variants {
                 assert!(
                     Arc::ptr_eq(&built.original, &variants[0].original),
@@ -5573,7 +5579,12 @@ mod tests {
                 );
                 assert_eq!(built.original.size(0), expected.size(0));
                 assert_eq!(built.original.as_bytes(0), expected.as_bytes(0));
+                if unique_ptrs.insert(Arc::as_ptr(&built.original) as usize) {
+                    unique_bytes += preview::image_bytes(&built.original);
+                }
             }
+            assert_eq!(unique_ptrs.len(), 1);
+            assert_eq!(unique_bytes, preview::image_bytes(&expected));
         }
 
         // Bounded eviction: when a single page's turned original exceeds half the byte limit,
@@ -5595,123 +5606,6 @@ mod tests {
         assert!(cached_raw.is_none());
         let reused = preview::resolve_turned_original(&cached_turned, None, 90).unwrap();
         assert!(Arc::ptr_eq(&reused, &turned90));
-
-        // Alternating benchmark (7 pairs): 10 settings variants of a 1500x2100 90°-rotated page.
-        // Before: Rendered::from_parts rotates and allocates a new 12.6 MB copy for every variant.
-        // After: raw_cache holds one turned copy; variants 2..10 reuse Arc::clone with 0 rotations.
-        let mut big = image::RgbaImage::new(1500, 2100);
-        for (x, y, pixel) in big.enumerate_pixels_mut() {
-            *pixel = image::Rgba([(x & 255) as u8, (y & 255) as u8, 128, 255]);
-        }
-        let big_raw = preview::image_of(big, 0);
-        let big_bytes = preview::image_bytes(&big_raw);
-        let big_limit = 512 * 1024 * 1024;
-        let meta90 = json!({"rotationDegrees": 90});
-
-        let measure = |shared: bool| -> (usize, u64, f64) {
-            let mut ws = Workspace::default();
-            let mut variants = Vec::with_capacity(10);
-            let start = std::time::Instant::now();
-            for variant in 0..10 {
-                let key = Key {
-                    page: 1,
-                    settings: format!("bench-{variant}"),
-                    records: 0,
-                    generation: 1,
-                };
-                let built = if shared {
-                    let (cached_raw, cached_turned) = ws.raw_candidates(&raw_key);
-                    let (src_raw, turned) = match preview::resolve_turned_original(
-                        &cached_turned,
-                        cached_raw.as_ref(),
-                        90,
-                    ) {
-                        Some(turned) => (cached_raw, turned),
-                        None => {
-                            let turned =
-                                preview::resolve_turned_original(&[], Some(&big_raw), 90).unwrap();
-                            (Some(big_raw.clone()), turned)
-                        }
-                    };
-                    ws.cache_original(raw_key.clone(), src_raw, &turned, 90, big_limit);
-                    Arc::new(Rendered::from_turned_parts(
-                        key,
-                        turned,
-                        90,
-                        &meta90,
-                        Vec::new(),
-                        true,
-                    ))
-                } else {
-                    Arc::new(Rendered::from_parts(
-                        key,
-                        &big_raw,
-                        &meta90,
-                        Vec::new(),
-                        true,
-                    ))
-                };
-                variants.push(built);
-            }
-            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-            let mut unique_ptrs = std::collections::HashSet::new();
-            let mut unique_bytes = 0u64;
-            for built in &variants {
-                if unique_ptrs.insert(Arc::as_ptr(&built.original) as usize) {
-                    unique_bytes += preview::image_bytes(&built.original);
-                }
-            }
-            (unique_ptrs.len(), unique_bytes, elapsed_ms)
-        };
-
-        let mut before = Vec::new();
-        let mut after = Vec::new();
-        for pair in 0..7 {
-            let order = if pair % 2 == 0 {
-                [false, true]
-            } else {
-                [true, false]
-            };
-            for shared in order {
-                let sample = measure(shared);
-                if shared {
-                    after.push(sample);
-                } else {
-                    before.push(sample);
-                }
-            }
-        }
-        let summarize = |samples: &[(usize, u64, f64)]| {
-            let mut ms: Vec<f64> = samples.iter().map(|s| s.2).collect();
-            ms.sort_by(f64::total_cmp);
-            (
-                samples[0].0,
-                samples[0].1,
-                ms[ms.len() / 2],
-                ms[0],
-                *ms.last().unwrap(),
-            )
-        };
-        let b = summarize(&before);
-        let a = summarize(&after);
-        eprintln!(
-            "PERF_SCAN_ROTATED_BEFORE unique_originals={} unique_bytes={} median_ms={:.2} spread_ms={:.2}..{:.2}",
-            b.0, b.1, b.2, b.3, b.4
-        );
-        eprintln!(
-            "PERF_SCAN_ROTATED_AFTER  unique_originals={} unique_bytes={} median_ms={:.2} spread_ms={:.2}..{:.2}",
-            a.0, a.1, a.2, a.3, a.4
-        );
-        assert_eq!(b.0, 10);
-        assert_eq!(b.1, big_bytes * 10);
-        assert_eq!(a.0, 1);
-        assert_eq!(a.1, big_bytes);
-        assert!(
-            a.2 * 3.0 < b.2,
-            "expected >=3x CPU time reduction across 10 rotated variants (before={:.2}ms, after={:.2}ms)",
-            b.2,
-            a.2
-        );
     }
 
     #[gpui::test]
@@ -5740,16 +5634,18 @@ mod tests {
                 high_dpi: false,
                 records: 0,
             };
-            let shown = Arc::new(Rendered::from_parts(
+            let shown = Arc::new(Rendered::from_turned_parts(
                 shown_key.clone(),
-                &raw_shown,
+                raw_shown.clone(),
+                0,
                 &json!({}),
                 Vec::new(),
                 true,
             ));
-            let extra = Arc::new(Rendered::from_parts(
+            let extra = Arc::new(Rendered::from_turned_parts(
                 extra_key.clone(),
-                &raw_extra,
+                raw_extra.clone(),
+                0,
                 &json!({}),
                 Vec::new(),
                 true,
