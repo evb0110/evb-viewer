@@ -525,6 +525,12 @@ pub(crate) fn install_for_test(interactive: bool, status: Status, cx: &mut App) 
 }
 
 #[cfg(test)]
+pub(crate) fn refresh_requests_for_test(cx: &App) -> usize {
+    cx.try_global::<DefaultApp>()
+        .map_or(0, |state| state.refresh_requests_for_test)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;

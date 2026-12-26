@@ -3460,6 +3460,7 @@ export default {
         completeTitle: 'Ihre Arbeit aus EVB Viewer Next ist jetzt in EVB Viewer.',
         completeDescription: 'Sie können EVB Viewer Next löschen.',
         checkPersonalFiles: 'Prüfen Sie vor dem Löschen, ob die App eigene Dateien von Ihnen enthält.',
+        chooseDefaultBeforeRemoving: 'Wählen Sie vor dem Entfernen EVB Viewer für PDF-Dateien unter Einstellungen > Allgemein.',
         checkFolder:
             'Der Ordner {path} enthält Einträge, die nicht zur App gehören. Verschieben Sie Ihre Dateien vor der Deinstallation von EVB Viewer Next in einen anderen Ordner.',
         unreadable:

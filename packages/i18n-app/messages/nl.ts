@@ -3414,6 +3414,7 @@ export default {
         completeTitle: 'Uw werk uit EVB Viewer Next staat nu in EVB Viewer.',
         completeDescription: 'U kunt EVB Viewer Next verwijderen.',
         checkPersonalFiles: 'Controleer voor het verwijderen of de app persoonlijke bestanden bevat.',
+        chooseDefaultBeforeRemoving: 'Kies voor het verwijderen EVB Viewer voor PDF-bestanden onder Instellingen > Algemeen.',
         checkFolder:
             'De map {path} bevat onderdelen die niet bij de app horen. Verplaats uw bestanden naar een andere map voordat u EVB Viewer Next verwijdert.',
         unreadable:
