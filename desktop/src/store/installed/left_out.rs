@@ -501,12 +501,12 @@ fn mark_folder(place: &Path) -> io::Result<()> {
 
 /// `mark_folder` for a directory that is to return to the store. Where it cannot be told whether the old app
 /// would delete it, it has to stay set aside. A link returns as it is: the old app removes only the link.
+/// The caller has made sure that no link leads to `place`.
 fn mark_returning(place: &Path) -> io::Result<()> {
     let meta = place.symlink_metadata()?;
     if meta.is_symlink() {
         return Ok(());
     }
-    fsio::assert_no_symlink(place)?;
     if !meta.is_dir() {
         return Err(io::ErrorKind::NotADirectory.into());
     }
