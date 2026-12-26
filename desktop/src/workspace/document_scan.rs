@@ -2476,7 +2476,7 @@ mod tests {
             stored
                 .store_drafts(&revision, &Default::default(), &writer)
                 .unwrap();
-            // Whether this machine's disk has room for the copy does not matter here.
+            // Not what this machine's disk has: a nearly full one makes no copy.
             crate::store::ROOM.set(Some(true));
             edits.clone().keep_copy();
             crate::store::ROOM.set(None);
