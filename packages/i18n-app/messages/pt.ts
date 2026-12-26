@@ -2863,6 +2863,8 @@ export default {
             sessionRestoreDescription: 'Não foi possível reabrir os separadores da última sessão. Os dados de recuperação foram mantidos.',
             hearNoMore: 'Não voltar a avisar',
             documentLeftOut: 'Não foi possível recuperar um documento de uma sessão anterior. Os seus ficheiros foram mantidos em {path}.',
+            documentExposed:
+                'Não foi possível recuperar um documento de uma sessão anterior. Os seus ficheiros estão em {path}. Não inicie uma versão anterior do EVB Viewer até que estes ficheiros sejam movidos para outra pasta, porque ela os eliminaria.',
             changesLeftOut:
                 'Não foi possível ler algumas alterações não guardadas. As restantes estão abertas e foi mantida uma cópia completa em {path}.',
             windowLeftOut: 'Não foi possível reabrir os separadores de uma janela anterior. Os respetivos dados foram mantidos em {path}.',

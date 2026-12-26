@@ -1,7 +1,7 @@
 //! A startup error can precede GPUI or leave it without a window to prompt in.
 use crate::{
     shell::catalog::{Strings, language},
-    store::fsio,
+    store::{fsio, installed::left_out},
     workspace::session::Trace,
 };
 use std::{
@@ -42,6 +42,16 @@ fn language_in(settings: &[u8]) -> Option<usize> {
 
 /// What the user can do about `error`, and the system's own words for support.
 fn describe(strings: &Strings, error: &io::Error) -> String {
+    let (error, exposed) = left_out::exposed_by(error);
+    let mut text = describe_cause(strings, error);
+    for folder in exposed {
+        text += "\n\n";
+        text += &left_out::notice(strings, "errors.workspace.documentExposed", folder);
+    }
+    text
+}
+
+fn describe_cause(strings: &Strings, error: &io::Error) -> String {
     use io::ErrorKind::*;
     let key = match error.kind() {
         WouldBlock => return strings.text("errors.runtime.startupInUse").to_owned(),
@@ -504,6 +514,20 @@ mod tests {
             }
             assert_eq!(texts.len(), 4, "{code}");
         }
+        // Work that an older version would delete is named too, and the cause stays the first.
+        let work = Path::new("/store/documents/work");
+        let full = || io::Error::new(io::ErrorKind::StorageFull, "system words");
+        let text = describe(
+            &Strings::default(),
+            &left_out::with_exposed(full(), vec![work.to_owned()]),
+        );
+        let warning = left_out::notice(
+            &Strings::default(),
+            "errors.workspace.documentExposed",
+            work,
+        );
+        let cause = describe(&Strings::default(), &full());
+        assert_eq!(text, format!("{cause}\n\n{warning}"));
         // The folder that refused is named, or the one that does not let it be made.
         let base = crate::store::testing::scratch("refused");
         for folder in [base.clone(), base.join("missing").join("store")] {

@@ -1609,6 +1609,52 @@ fn unreadable_checkpoint_surfaces_session_restore_notice(cx: &mut gpui::TestAppC
     delete_profile(&root, cx);
 }
 
+/// A disk that was full at the start can have room a minute later.
+#[gpui::test]
+fn work_the_start_could_not_keep_from_electron_is_kept_during_the_session(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::store::drill::testing as hooks;
+    let root = crate::store::testing::scratch("left-out-later");
+    let store_dir = root.join("document-store");
+    let work = store_dir.join("documents").join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("r2.pdf"), b"private bytes").unwrap();
+    std::fs::create_dir(store_dir.join("left-out")).unwrap();
+    let list = br#"{"documents":{"work":"settled"}}"#;
+    std::fs::write(store_dir.join("left-out/left-out.json"), list).unwrap();
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().store = Some(Store::open(&store_dir).unwrap());
+        options
+    });
+    hooks::on("left-out-mark", || {
+        Err(std::io::ErrorKind::StorageFull.into())
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    let warning = cx.read(|cx| {
+        let strings = &cx.global::<Settings>().active.strings;
+        left_out::unproved_notice(strings, &work)
+    });
+    let notices = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
+    assert_eq!(notices, [warning]);
+    let marker = work.join(crate::store::manifest::MANIFEST_NAME);
+    let wait = |cx: &mut gpui::TestAppContext, seconds| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(seconds));
+        cx.run_until_parked();
+    };
+    wait(cx, 61);
+    assert!(!marker.exists());
+    hooks::clear();
+    wait(cx, 121);
+    assert_eq!(std::fs::read(&marker).unwrap(), b"");
+    assert!(work.join("r2.pdf").exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// A draft that is there but cannot be read is not lost, and the reader learns where it is.
 #[gpui::test]
 fn an_unreadable_draft_is_reported_as_kept_with_its_folder(cx: &mut gpui::TestAppContext) {
