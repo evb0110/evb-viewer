@@ -3287,17 +3287,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(_tab_dir);
     }
 
-    #[test]
+    #[gpui::test]
     #[ignore = "requires evb-engine beside the test executable"]
-    fn inline_page_list_comment_reads_through_real_engine() {
+    fn inline_page_list_comment_reads_through_real_engine(cx: &mut gpui::TestAppContext) {
+        use crate::pilot_edit::{PageOp, PilotEdit};
+        use crate::viewport::agent::Run;
         let dir = crate::store::testing::scratch("inline-annot-engine");
         let path = dir.join("inline-note.pdf");
         let mut pdf = String::from("%PDF-1.4\n");
         let mut offsets = Vec::new();
         let objects = [
             "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
-            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>\nendobj\n",
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>\nendobj\n",
             "3 0 obj\n<< /Type /Page /Parent 2 0 R /Annots [<< /Type /Annot /Subtype /Text /Rect [20 140 40 160] /NM (inline-direct-note) /Contents (Direct comment in page list) /T (Alice) >>] >>\nendobj\n",
+            "4 0 obj\n<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>\nendobj\n",
+            "5 0 obj\n<< /Type /Annot /Subtype /Text /Rect [20 140 40 160] /NM (ordinary) /Contents (Indirect note) >>\nendobj\n",
         ];
         for obj in objects {
             offsets.push(pdf.len());
@@ -3319,18 +3323,82 @@ mod tests {
 
         let (entities, inventory, _metadata) = crate::pilot_edit::kinds::read_inventory(
             &path,
-            1,
+            2,
             1,
             &crate::jobs::Stop::default(),
             crate::pilot_edit::MAX_ANNOTATION_RECORDS,
         )
         .expect("reading inline /Text annotation must succeed");
         assert!(inventory.complete);
-        assert_eq!(entities.len(), 1);
+        assert_eq!(entities.len(), 2);
         assert_eq!(entities[0].kind, Kind::Note);
         assert_eq!(entities[0].identity.id, "inline-direct-note");
         assert_eq!(entities[0].identity.pdf_ref, None);
         assert!(crate::pilot_edit::locked(&entities[0]));
+
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let store = crate::store::Store::open(&dir.join("store")).unwrap();
+        let mut edits = PilotEdit::new(path, Some(store));
+        edits.import(entities, &revision).unwrap();
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 200., 200.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let move_page = PageOp::Move {
+            pages: vec![1],
+            insert_at: 0,
+        };
+        let ticket = edits
+            .begin_pages(move_page, &revision, [page; 2].into())
+            .unwrap();
+        edits.finish_pages(ticket.run()).unwrap();
+        assert_ne!(edits.bytes(), 0);
+
+        let (tab_dir, view, cx) = crate::viewport::tab::tests::editable_tab("moved-notes", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.commit_edits(edits, cx);
+                let Run::Done(reply) = viewer
+                    .agent_action(
+                        "annotation.list_notes",
+                        &serde_json::Map::new(),
+                        false,
+                        window,
+                        cx,
+                    )
+                    .unwrap()
+                else {
+                    panic!("expected notes");
+                };
+                let notes = reply["notes"].as_array().unwrap();
+                let moved = notes.iter().find(|note| note["id"] == "ordinary").unwrap();
+                assert_eq!(moved["pageIndex"], 0);
+                let key = &moved["stableKey"];
+                let id = &moved["annotationId"];
+                let mut focus = |request: Value| {
+                    viewer.agent_action(
+                        "annotation.focus",
+                        request.as_object().unwrap(),
+                        false,
+                        window,
+                        cx,
+                    )
+                };
+                assert!(focus(json!({"annotationId": id})).is_err());
+                assert!(
+                    focus(json!({"stableKey": key, "annotationId": "inline-direct-note"})).is_err()
+                );
+                let Run::Done(focused) =
+                    focus(json!({"stableKey": key, "annotationId": id})).unwrap()
+                else {
+                    panic!("expected focused note");
+                };
+                assert_eq!(focused["comment"]["stableKey"], *key);
+                assert_eq!(focused["comment"]["text"], "Indirect note");
+            });
+        });
+        let _ = std::fs::remove_dir_all(tab_dir);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -946,7 +946,12 @@ where
             let inline_key = format!("inline:{page_index}:{slot_index}");
             // A slot identifies the direct dictionary, but is not a reserved
             // name: another annotation can legally use that string as /NM.
-            let name = resolve_or_mint_name(dict, existing_names, page_index, (0, 0), &inline_key);
+            let name =
+                if read_annotation_name(dict).is_none() && !existing_names.contains(&inline_key) {
+                    inline_key.clone()
+                } else {
+                    resolve_or_mint_name(dict, existing_names, page_index, (0, 0), &inline_key)
+                };
             existing_names.insert(name.clone());
             let kind = parsed_annotation_subtype(&subtype);
             let is_note = (kind == "Text"

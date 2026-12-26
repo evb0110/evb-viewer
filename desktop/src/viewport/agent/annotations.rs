@@ -277,27 +277,38 @@ impl Viewer {
     /// `findAgentAnnotationComment`.
     fn agent_find(&self, input: &Map<String, Value>) -> Result<Entity, String> {
         let edits = self.agent_edits()?;
-        let mut found = None;
+        let matches_alias = |entity: &Entity, key: &str| {
+            entity.identity.id == key || entity.identity.pdf_ref.as_deref() == Some(key)
+        };
+        let typed = string(input, "stableKey").filter(|key| key.starts_with("evb:"));
+        let mut found: Option<&Entity> = None;
         for field in ["stableKey", "annotationId", "id"] {
             let Some(key) = string(input, field) else {
                 continue;
             };
+            // A current typed key establishes identity. Further selectors only
+            // confirm it, even when a rewrite has made raw aliases unsafe alone.
+            if let (Some(_), Some(entity)) = (typed, found) {
+                if !matches_alias(entity, key) {
+                    return Err("Ambiguous annotation. Use the current stable key.".into());
+                }
+                continue;
+            }
             let mut candidates = edits.live().filter(|entity| {
-                if field == "stableKey" && key.starts_with("evb:") {
+                if typed.is_some() {
                     return key == stable_key(entity, edits.bytes());
                 }
                 // A page rewrite can reassign both /NM and object numbers.
                 // Only keys from the current read may select a PDF row then.
                 (edits.bytes() == 0
                     || (entity.identity.pdf_ref.is_none() && !crate::pilot_edit::locked(entity)))
-                    && (entity.identity.id == key
-                        || entity.identity.pdf_ref.as_deref() == Some(key))
+                    && matches_alias(entity, key)
             });
             let candidate = candidates
                 .next()
                 .ok_or("Annotation is no longer here. List annotations again.")?;
             if candidates.next().is_some()
-                || found.is_some_and(|other: &Entity| other.identity.id != candidate.identity.id)
+                || found.is_some_and(|other| other.identity.id != candidate.identity.id)
             {
                 return Err("Ambiguous annotation. Use the current stable key.".into());
             }
