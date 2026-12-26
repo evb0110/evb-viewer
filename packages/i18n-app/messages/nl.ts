@@ -470,6 +470,7 @@ export default {
         },
         completedTitle: 'Scanopschoning voltooid',
         completedPartialTitle: "Geselecteerde pagina's opgeschoond",
+        settingsReset: 'De opgeslagen instellingen voor opschonen waren onleesbaar. De standaardinstellingen zijn gebruikt.',
         choicesNotStored: {
             title: 'Deze opschooninstellingen worden niet opgeslagen',
             fileChanged: 'Het bestand is na het openen gewijzigd. Uw instellingen gelden totdat u het sluit.',

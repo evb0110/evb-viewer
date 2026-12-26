@@ -47,6 +47,8 @@ type Unknown = BTreeMap<String, Box<RawValue>>;
 #[derive(Clone, Debug, Default)]
 pub struct Saved {
     pub preferences: Options,
+    /// The settings file existed but could not be decoded. Never written back.
+    pub used_defaults: bool,
     other_settings: Unknown,
     other_blocks: Unknown,
 }
@@ -200,6 +202,7 @@ fn decode(bytes: &[u8]) -> Option<Saved> {
         .retain(|key, _| known.get(key).is_none() && !REPLACED_SETTINGS.contains(&key.as_str()));
     Some(Saved {
         preferences,
+        used_defaults: false,
         other_settings,
         other_blocks,
     })
@@ -224,7 +227,10 @@ pub fn load(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
                 &file,
                 PathBuf::from(format!("{}.{now_ms:.0}.corrupt", file.display())),
             );
-            Ok(Saved::default())
+            Ok(Saved {
+                used_defaults: true,
+                ..Saved::default()
+            })
         }
     }
 }
@@ -1027,7 +1033,10 @@ mod tests {
     fn a_bad_file_is_moved_aside_and_defaults_are_used() {
         let dir = scratch("corrupt");
         std::fs::write(path(&dir), b"{ not json").unwrap();
-        assert_eq!(load(&dir, 7.0).unwrap().preferences, Options::default());
+        let reset = load(&dir, 7.0).unwrap();
+        assert!(reset.used_defaults);
+        assert_eq!(reset.preferences, Options::default());
+        assert!(!load(&dir, 8.0).unwrap().used_defaults);
         assert!(!path(&dir).exists());
         assert!(dir.join(format!("{FILE_NAME}.7.corrupt")).exists());
         std::fs::remove_dir_all(&dir).unwrap();

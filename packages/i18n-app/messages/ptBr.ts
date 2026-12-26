@@ -471,6 +471,7 @@ export default {
         },
         completedTitle: 'Limpeza de digitalização concluída',
         completedPartialTitle: 'Páginas selecionadas limpas',
+        settingsReset: 'Não foi possível ler as configurações de limpeza salvas. Foram usadas as configurações padrão.',
         choicesNotStored: {
             title: 'Estas configurações de limpeza não são salvas',
             fileChanged: 'O arquivo foi alterado depois de aberto. Suas configurações valem até você fechá-lo.',

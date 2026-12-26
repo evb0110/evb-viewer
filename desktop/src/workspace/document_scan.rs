@@ -595,14 +595,16 @@ impl SharedDocument {
             drop(lease);
             let (own, found) = found.unzip();
             let hashed = on_disk.map(|known| (known.file.revision, found.flatten()));
+            let reset = saved.as_ref().is_some_and(|saved| saved.used_defaults);
             let general = saved.map(|saved| saved.preferences);
-            Ok::<_, std::io::Error>((general, own.flatten(), hashed))
+            Ok::<_, std::io::Error>((general, own.flatten(), hashed, reset))
         });
         cx.spawn(async move |this, cx| {
             let read = read.await;
             let _ = this.update(cx, |document, cx| {
                 // A Save replaced the file meanwhile and takes its choices along: read them there.
-                let is_saved = read.as_ref().is_ok_and(|(_, _, hashed)| {
+                let is_saved = read.as_ref().is_ok_and(|(_, _, hashed, reset)| {
+                    document.scan.settings_reset |= *reset;
                     let now = document.scan.on_disk.as_ref().map(|now| &now.file.revision);
                     hashed.as_ref().is_some_and(|(read, _)| Some(read) != now)
                 });
@@ -612,7 +614,7 @@ impl SharedDocument {
                     return;
                 }
                 let due = std::mem::take(&mut document.scan.choices_due);
-                let read = read.map(|(general, own, hashed)| {
+                let read = read.map(|(general, own, hashed, _)| {
                     if let Some((revision, found)) = hashed {
                         document.know_file_hash(&revision, found);
                         if let Some(on_disk) = &mut document.scan.on_disk
@@ -929,8 +931,10 @@ impl SharedDocument {
         };
         // Hashing a large file has no place here: the read under way still brings the document's own
         // choices if it stays open, and a write puts the edits on the stored ones on its worker.
-        let saved =
-            preferences::load(&profile, preferences::now_ms()).map(|saved| Some(saved.preferences));
+        let saved = preferences::load(&profile, preferences::now_ms()).map(|saved| {
+            self.scan.settings_reset |= saved.used_defaults;
+            Some(saved.preferences)
+        });
         let general = saved.as_ref().ok().cloned().flatten();
         let saved = saved.map(|saved| saved.map(|general| (general, Gone::new())));
         if let Some(on_disk) = &mut self.scan.on_disk {

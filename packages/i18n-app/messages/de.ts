@@ -474,6 +474,8 @@ export default {
         },
         completedTitle: 'Scanbereinigung abgeschlossen',
         completedPartialTitle: 'Ausgewählte Seiten bereinigt',
+        settingsReset:
+            'Die gespeicherten Einstellungen für die Bereinigung konnten nicht gelesen werden. Die Standardeinstellungen wurden verwendet.',
         choicesNotStored: {
             title: 'Diese Bereinigungseinstellungen werden nicht gespeichert',
             fileChanged: 'Die Datei wurde nach dem Öffnen geändert. Ihre Einstellungen gelten, bis Sie die Datei schließen.',

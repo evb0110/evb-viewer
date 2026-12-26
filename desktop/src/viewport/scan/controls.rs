@@ -2632,6 +2632,24 @@ impl Viewer {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&handles.scroll)
+            .when(
+                self.shared()
+                    .is_some_and(|doc| doc.read(cx).scan.settings_reset),
+                |el| {
+                    let notice = strings.text("scanCleanup.settingsReset").to_owned();
+                    el.child(
+                        div()
+                            .flex_none()
+                            .px(s(tokens::SPACE_12XL))
+                            .pt(s(tokens::SPACE_3XL))
+                            .message(Voice::Status, notice.clone())
+                            .text_color(theme.warning)
+                            .text_size(s(tokens::TEXT_SIZE_BODY_SM))
+                            .whitespace_normal()
+                            .child(notice),
+                    )
+                },
+            )
             .child(
                 div()
                     .flex_none()
@@ -5896,5 +5914,39 @@ mod tests {
                 .set_scale_override_for_test(None);
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod reset_tests {
+    use crate::{
+        application::grant::Grant,
+        scan::preferences,
+        viewport::tab::tests::{install, test_tab},
+        workspace::document::SharedDocument,
+    };
+    use gpui::prelude::*;
+
+    #[gpui::test]
+    fn unreadable_settings_are_explained_inside_scan_cleanup(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.pdf");
+        std::fs::write(&path, b"%PDF-1.4").unwrap();
+        std::fs::write(preferences::path(dir.path()), b"{").unwrap();
+        let grant = Grant::acquire(path.clone()).unwrap();
+        install(cx, Some(dir.path().to_owned()), None);
+        cx.update(crate::field::install);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let shared = cx.new(|cx| SharedDocument::new(path, "rev-1".into(), None, cx));
+            test_tab("scan-reset", shared, &grant, window, cx)
+        });
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(1000.)));
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("We used the defaults"));
+        assert!(!preferences::path(dir.path()).exists());
     }
 }

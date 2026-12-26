@@ -470,6 +470,7 @@ export default {
         },
         completedTitle: 'Pulizia delle scansioni completata',
         completedPartialTitle: 'Pagine selezionate pulite',
+        settingsReset: 'Impossibile leggere le impostazioni di pulizia salvate. Sono state usate quelle predefinite.',
         choicesNotStored: {
             title: 'Queste impostazioni di pulizia non vengono salvate',
             fileChanged: 'Il file è stato modificato dopo l’apertura. Le tue impostazioni valgono finché non lo chiudi.',

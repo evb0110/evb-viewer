@@ -1236,6 +1236,7 @@ export default {
         },
         completedTitle: 'Scan cleanup complete',
         completedPartialTitle: 'Selected pages cleaned',
+        settingsReset: 'We could not read the saved cleanup settings. We used the defaults.',
         choicesNotStored: {
             title: 'These cleanup settings are not saved',
             fileChanged: 'The file was changed after it was opened. Your settings apply until you close it.',
