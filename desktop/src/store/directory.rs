@@ -17,7 +17,7 @@
 //! does not name, and settles a publish whose outcome is unknown.
 
 use super::installed::{inspection, next};
-use super::kept_notices::{KeptCause, KeptOriginal};
+use super::kept_notices::{self, KeptCause, KeptOriginal};
 use super::lease::{self, Leases, ReadLease};
 use super::manifest::{
     self, DOCUMENTS_DIR, Foreign, HistoryRevision, MANIFEST_NAME, Manifest, PendingPublish,
@@ -1988,6 +1988,18 @@ impl DocumentDirectory {
                         progress.borrow_mut().staged = true;
                         Ok(())
                     },
+                    owe: &mut |kept, from, cause, is_owed| {
+                        let mut this = this.borrow_mut();
+                        let owed =
+                            PendingPublish::owed(destination_text.clone(), kept, cause, from);
+                        let mut next = this.manifest.clone();
+                        if is_owed {
+                            next.owe(vec![owed]);
+                        } else {
+                            next.pay(&owed);
+                        }
+                        this.commit(next).map_err(io::Error::other)
+                    },
                 },
                 &mut kept_originals,
             )
@@ -1997,6 +2009,41 @@ impl DocumentDirectory {
                 .into_iter()
                 .map(|kept| KeptOriginal::new(&destination, kept, KeptCause::FailedSave)),
         );
+        let mut owed = Vec::new();
+        for kept in &self.kept_originals {
+            if kept_notices::is_owed(&kept.kept) {
+                let destination = destination_text.clone();
+                owed.push(PendingPublish::owed(
+                    destination,
+                    &kept.kept,
+                    kept.cause,
+                    None,
+                ));
+            }
+        }
+        if let Ok(
+            publication::Outcome::Published { kept_original, .. }
+            | publication::Outcome::Conflict { kept_original },
+        ) = &published
+        {
+            // The file is saved, so these wait for the record that says so.
+            if let Some(kept) = kept_original
+                .as_ref()
+                .filter(|it| kept_notices::is_owed(it))
+            {
+                let (destination, cause) = (destination_text.clone(), KeptCause::OtherProgram);
+                owed.push(PendingPublish::owed(destination, kept, cause, None));
+            }
+        } else if !owed.is_empty() {
+            let mut next = self.manifest.clone();
+            next.owe(std::mem::take(&mut owed));
+            if next != self.manifest {
+                // The reader hears of the Save itself, not of this.
+                if let Err(error) = self.commit(next) {
+                    log::warn!("a kept version is written down nowhere: {error}");
+                }
+            }
+        }
         let Progress {
             own,
             attempted,
@@ -2054,11 +2101,12 @@ impl DocumentDirectory {
             None => {
                 // The staged witness named a file the destination did not end up holding.
                 if staged {
-                    let next = Manifest {
+                    let mut next = Manifest {
                         current: Some(current),
                         pending_publish: left_staged.clone(),
                         ..self.manifest.clone()
                     };
+                    next.owe(owed);
                     if let Err(error) = self.commit(next) {
                         return Ok(SaveResult::Conflict {
                             kept_original,
@@ -2092,6 +2140,7 @@ impl DocumentDirectory {
                     let unsettled = next.unsettled.get_or_insert_default();
                     unsettled.push(left.installed());
                 }
+                next.owe(owed);
                 // The file is saved and the version before it may be gone, so a failure from here on only
                 // leaves the record for the next start: the Save still counts as done.
                 let acknowledged = acknowledged
@@ -2490,7 +2539,7 @@ impl DocumentDirectory {
                 settled
                     .kept_originals
                     .into_iter()
-                    .map(|kept| KeptOriginal::new(destination, kept, KeptCause::FailedSave)),
+                    .map(|(kept, cause)| KeptOriginal::new(destination, kept, cause)),
             );
             Some(settled.witness)
         };

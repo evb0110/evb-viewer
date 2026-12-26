@@ -1029,7 +1029,12 @@ fn every_kept_copy_is_known_under_its_new_name() {
     write(&theirs.join(BOARD), b"%PDF-1.7 drawn by hand");
     for (copy, cause) in copies {
         write(&theirs.join(copy), copy.as_bytes());
-        kept_notices::remember(&pair.next, &notice(&theirs, copy, cause)).unwrap();
+        let notice = notice(&theirs, copy, cause);
+        // The first as a Save leaves it that was cut right after.
+        match cause {
+            KeptCause::FailedSave => drop(kept_notices::note(&pair.next, &notice).unwrap()),
+            _ => kept_notices::remember(&pair.next, &notice).unwrap(),
+        }
     }
     let ours = boards(&pair.profile);
     write(&ours.join(BOARD), b"%PDF-1.7 drawn by hand");
@@ -1042,6 +1047,96 @@ fn every_kept_copy_is_known_under_its_new_name() {
     assert!(found.contains(&own));
     for (copy, cause) in copies {
         assert!(found.contains(&notice(&ours, copy, cause)), "{found:?}");
+    }
+}
+
+/// The takeover is cut after the list was written, and the next one reads the same list again. Its entries can be
+/// of a build that wrote no receipts, and the list here can have the same copy without one.
+#[test]
+fn a_notice_dismissed_after_a_cut_import_does_not_come_back() {
+    for has_receipt in [false, true] {
+        for is_here_already in [false, true] {
+            for is_dismissed_between in [false, true] {
+                let pair = Pair::filled();
+                let (book, kept) = (
+                    pair.base.join("Told.pdf"),
+                    pair.base.join("Told (original).pdf"),
+                );
+                write(&book, b"%PDF-1.7 told");
+                write(&kept, b"%PDF-1.7 before");
+                let entry = json!({ kept_notices::normalize_key(&book): text(&kept) }).to_string();
+                let list = kept_notices::path(&pair.next);
+                if has_receipt {
+                    fs::remove_file(&list).unwrap();
+                    let notice = KeptOriginal::new(&book, kept.clone(), KeptCause::OtherProgram);
+                    kept_notices::remember(&pair.next, &notice).unwrap();
+                } else {
+                    write(&list, entry.as_bytes());
+                }
+                if is_here_already {
+                    write(&kept_notices::path(&pair.profile), entry.as_bytes());
+                }
+                let find = || kept_notices::find(&pair.profile, &book);
+                let dismiss = || kept_notices::forget(&pair.profile, &find()[0]).unwrap();
+
+                hooks::on("next-merged", || Err(io::ErrorKind::Interrupted.into()));
+                assert!(pair.run().is_err());
+                hooks::clear();
+                assert_eq!(find().len(), 1);
+                if is_dismissed_between {
+                    dismiss();
+                }
+                assert!(pair.run().unwrap());
+                assert_eq!(find().len(), usize::from(!is_dismissed_between));
+                if !is_dismissed_between {
+                    dismiss();
+                }
+                let case = (has_receipt, is_here_already, is_dismissed_between);
+                assert_eq!(find(), [], "{case:?}");
+            }
+        }
+    }
+}
+
+/// Dismissing a legacy imported notice suppresses only that verified version: a newer version under the same
+/// name, or an unreadable/missing file whose version cannot be established during the retry, is shown.
+#[test]
+fn a_dismissed_legacy_notice_does_not_hide_a_new_or_unverified_version() {
+    for is_unverified in [false, true] {
+        let pair = Pair::filled();
+        let (book, kept) = (
+            pair.base.join("Told.pdf"),
+            pair.base.join("Told (original).pdf"),
+        );
+        write(&book, b"%PDF-1.7 told");
+        write(&kept, b"%PDF-1.7 before");
+        let entry = json!({ kept_notices::normalize_key(&book): text(&kept) }).to_string();
+        write(&kept_notices::path(&pair.next), entry.as_bytes());
+        let find = || kept_notices::find(&pair.profile, &book);
+        let dismiss = || kept_notices::forget(&pair.profile, &find()[0]).unwrap();
+
+        hooks::on("next-merged", || Err(io::ErrorKind::Interrupted.into()));
+        assert!(pair.run().is_err());
+        hooks::clear();
+        assert_eq!(find().len(), 1);
+        dismiss();
+        assert_eq!(find(), []);
+
+        let away = pair.base.join("away.pdf");
+        if is_unverified {
+            fs::rename(&kept, &away).unwrap();
+        } else {
+            write(&kept, b"%PDF-1.7 newer");
+        }
+        assert!(pair.run().unwrap());
+        if is_unverified {
+            fs::rename(&away, &kept).unwrap();
+        }
+        assert_eq!(
+            find().len(),
+            1,
+            "is_unverified={is_unverified}: dismissed legacy notice must not suppress a new or unverified copy"
+        );
     }
 }
 

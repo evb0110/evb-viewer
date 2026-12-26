@@ -498,18 +498,7 @@ fn mark_folder(place: &Path) -> io::Result<()> {
     // A manifest that comes back meanwhile stays as it is.
     options.write(true).create(true).truncate(false);
     fsio::sync_file(&options.open(place.join(MANIFEST_NAME))?)?;
-    match drill::point("left-out-mark-flush").and_then(|()| fsio::sync_dir(place)) {
-        // Some file systems never flush a folder. The mark is as safe there as any file.
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
-            ) =>
-        {
-            Ok(())
-        }
-        flushed => flushed,
-    }
+    fsio::where_able(drill::point("left-out-mark-flush").and_then(|()| fsio::sync_dir(place)))
 }
 
 /// `mark_folder` for a directory that is to return to the store. Where it cannot be told whether the old app

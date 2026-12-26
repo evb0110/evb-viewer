@@ -602,7 +602,7 @@ fn restore(path: &Path, target: &Path, exported: bool, kept: &mut Vec<Kept>) -> 
         }
         kept.push(Kept {
             target: target.to_owned(),
-            copy: publication::keep_original_beside(path, target)?,
+            copy: publication::keep_original_beside(path, target, None)?,
             exported,
         });
     }
