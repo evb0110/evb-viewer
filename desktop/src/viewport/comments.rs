@@ -1805,7 +1805,7 @@ mod tests {
             &entity("text", 0, Kind::TextBox, json!({"text": "Example"})),
             &Strings::default(),
         );
-        assert_eq!(Strings::default().text(textbox.kind), "Text");
+        assert_eq!(Strings::default().text(textbox.kind), "Text Box");
         let color: gpui::Hsla = gpui::rgb(0xab1234).into();
         for (subtype, highlight, underline, strikeout) in [
             ("Highlight", Some(color.opacity(0.45)), None, None),
@@ -1952,7 +1952,7 @@ mod tests {
         assert!(at("TextRun") < at("Mark"), "{read:#?}");
         assert_eq!(read[at("Mark")]["label"], format!("Highlight · {words}"));
         let button = &read[at("Button")];
-        assert_eq!(button["label"], "Pop-up Note · Check this");
+        assert_eq!(button["label"], "Note · Check this");
         let actions = button["on_action"].as_array().unwrap();
         for action in ["Click", "Focus"] {
             assert!(actions.iter().any(|on| on == action), "{actions:?}");

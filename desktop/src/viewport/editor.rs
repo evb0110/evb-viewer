@@ -210,6 +210,23 @@ pub(super) const SWATCHES: [&str; 9] = [
     "#ec4899",
 ];
 
+/// The text key of the name of an offered colour: a swatch above or a bookmark preset.
+/// Any other colour has no name and is shown by its code.
+pub(super) fn color_name(hex: &str) -> Option<&'static str> {
+    Some(match hex {
+        "#111827" | "#1f2937" => "annotationProperties.picker.colors.black",
+        "#ef4444" | "#b91c1c" => "annotationProperties.picker.colors.red",
+        "#f59e0b" | "#c2410c" => "annotationProperties.picker.colors.orange",
+        "#ffd400" => "annotationProperties.picker.colors.yellow",
+        "#22c55e" | "#047857" => "annotationProperties.picker.colors.green",
+        "#06b6d4" => "annotationProperties.picker.colors.cyan",
+        "#3b82f6" | "#1d4ed8" => "annotationProperties.picker.colors.blue",
+        "#8b5cf6" | "#7c3aed" => "annotationProperties.picker.colors.purple",
+        "#ec4899" => "annotationProperties.picker.colors.pink",
+        _ => return None,
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BusyKind {
     /// A Save / Save As publish is running on a worker (`SharedDocument::saving` is true).
