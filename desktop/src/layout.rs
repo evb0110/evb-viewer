@@ -254,12 +254,11 @@ pub fn normalize_same_shape_outlier_pages(pages: &[(f64, f64)]) -> (Vec<(f64, f6
 /// every row contributes its widest width.
 fn continuous_fit_width_shapes(
     widths: &[f64],
-    view_mode: ViewMode,
+    row_bounds: &[(usize, usize)],
     ignore_outliers: bool,
 ) -> Vec<(usize, f64)> {
-    let total = widths.len();
     let mut grouped: Vec<(usize, Vec<f64>)> = Vec::new();
-    for (start, end) in view_mode.rows(total) {
+    for &(start, end) in row_bounds {
         let columns = end - start + 1;
         let width: f64 = (start..=end)
             .map(|p| widths.get(p - 1).copied().unwrap_or(0.0))
@@ -326,7 +325,8 @@ pub fn fit_width_scale(
     view_mode: ViewMode,
 ) -> f64 {
     if continuous {
-        let shapes = continuous_fit_width_shapes(widths, view_mode, true);
+        let row_bounds = view_mode.rows(widths.len());
+        let shapes = continuous_fit_width_shapes(widths, &row_bounds, true);
         if let Some(scale) = scale_from_fit_width_shapes(&shapes, raw_width) {
             return scale;
         }
@@ -430,6 +430,105 @@ struct GeometryKey {
     trailing_height_bits: u64,
 }
 
+fn sanitize_dimension(value: f64) -> f64 {
+    if value.is_finite() && value > 0.0 {
+        value
+    } else {
+        0.0
+    }
+}
+
+/// Immutable, scale-independent document geometry metrics computed once per
+/// `(document, pages_generation, rotation, equalize_widths, outlier_mode, view_mode)`.
+#[derive(Clone, Debug, PartialEq)]
+struct DocumentMetrics {
+    /// Sanitized (`finite && > 0.0`, else `0.0`) page widths at scale 1.
+    widths: Vec<f64>,
+    /// Sanitized (`finite && > 0.0`, else `0.0`) page heights at scale 1.
+    heights: Vec<f64>,
+    /// 1-based inclusive `(start_page, end_page)` bounds for each row.
+    row_bounds: Vec<(usize, usize)>,
+    /// Maximum sanitized height of each row.
+    row_heights: Vec<f64>,
+    /// Prefix sums of unscaled `row_heights` (length `row_bounds.len() + 1`).
+    unscaled_height_sums: Vec<f64>,
+    /// `Some(min)` when every positive row height is within `1e-9` of `max`.
+    uniform_row_height: Option<f64>,
+}
+
+impl DocumentMetrics {
+    fn from_sizes(pages: &[(f64, f64)], view_mode: ViewMode) -> Self {
+        let mut widths = Vec::with_capacity(pages.len());
+        let mut heights = Vec::with_capacity(pages.len());
+        for &(w, h) in pages {
+            widths.push(sanitize_dimension(w));
+            heights.push(sanitize_dimension(h));
+        }
+        Self::from_sanitized(widths, heights, view_mode)
+    }
+
+    fn from_sanitized(widths: Vec<f64>, heights: Vec<f64>, view_mode: ViewMode) -> Self {
+        let count = heights.len();
+        let row_bounds = view_mode.rows(count);
+        let row_count = row_bounds.len();
+        let mut row_heights = Vec::with_capacity(row_count);
+        let mut unscaled_height_sums = Vec::with_capacity(row_count + 1);
+        unscaled_height_sums.push(0.0);
+        let mut running_height = 0.0;
+        let mut min_positive = f64::INFINITY;
+        let mut max_height = 0.0_f64;
+
+        for &(start, end) in &row_bounds {
+            debug_assert!(end >= start && end - start <= 1);
+            let rh = if start == end {
+                heights[start - 1]
+            } else {
+                heights[start - 1].max(heights[end - 1])
+            };
+            row_heights.push(rh);
+            running_height += rh;
+            unscaled_height_sums.push(running_height);
+            if rh > 0.0 && rh < min_positive {
+                min_positive = rh;
+            }
+            if rh > max_height {
+                max_height = rh;
+            }
+        }
+        let uniform_row_height = (min_positive.is_finite()
+            && (max_height - min_positive).abs() <= 1e-9)
+            .then_some(min_positive);
+
+        Self {
+            widths,
+            heights,
+            row_bounds,
+            row_heights,
+            unscaled_height_sums,
+            uniform_row_height,
+        }
+    }
+
+    fn page_count(&self) -> usize {
+        self.widths.len()
+    }
+
+    /// Extracts a 1-row metrics slice for paged mode without copying the book.
+    fn single_row_slice(&self, first: usize, last: usize) -> Self {
+        let start_idx = first.max(1) - 1;
+        let end_idx = last.min(self.widths.len());
+        let slice_len = end_idx.saturating_sub(start_idx);
+        let mode = if slice_len > 1 {
+            ViewMode::Facing
+        } else {
+            ViewMode::Single
+        };
+        let widths = self.widths[start_idx..end_idx].to_vec();
+        let heights = self.heights[start_idx..end_idx].to_vec();
+        Self::from_sanitized(widths, heights, mode)
+    }
+}
+
 /// Constant-time (O(1) on cache hit) layout and fit-scale cache for large documents
 /// (V-R12, L06). Precomputes turned/equalized page metrics and per-shape widest row
 /// widths once per `(document, pages_generation, rotation, equalize_widths, view_mode)`,
@@ -437,7 +536,7 @@ struct GeometryKey {
 #[derive(Default)]
 pub struct LayoutCache {
     metrics_key: Option<MetricsKey>,
-    sizes: Vec<(f64, f64)>,
+    metrics: Option<Arc<DocumentMetrics>>,
     page_scales: Vec<f64>,
     /// Widest base row width for each column count `(columns, widest_width)` in first-seen order.
     fit_width_shapes: Vec<(usize, f64)>,
@@ -452,7 +551,7 @@ impl LayoutCache {
     }
     pub fn clear(&mut self) {
         self.metrics_key = None;
-        self.sizes.clear();
+        self.metrics = None;
         self.page_scales.clear();
         self.fit_width_shapes.clear();
         self.geometry_key = None;
@@ -479,7 +578,12 @@ impl LayoutCache {
             normalize_same_shape_outliers,
             view_mode,
         };
-        if self.metrics_key == Some(key) && self.sizes.len() == pages.len() {
+        if self.metrics_key == Some(key)
+            && self
+                .metrics
+                .as_ref()
+                .is_some_and(|metrics| metrics.page_count() == pages.len())
+        {
             return key;
         }
         let raw: Vec<(f64, f64)> = pages
@@ -494,9 +598,10 @@ impl LayoutCache {
             let ones = vec![1.0; raw.len()];
             (raw, ones)
         };
-        let widths: Vec<f64> = sizes.iter().map(|s| s.0).collect();
-        let shapes = continuous_fit_width_shapes(&widths, view_mode, !equalize_widths);
-        self.sizes = sizes;
+        let metrics = Arc::new(DocumentMetrics::from_sizes(&sizes, view_mode));
+        let shapes =
+            continuous_fit_width_shapes(&metrics.widths, &metrics.row_bounds, !equalize_widths);
+        self.metrics = Some(metrics);
         self.page_scales = page_scales;
         self.fit_width_shapes = shapes;
         self.metrics_key = Some(key);
@@ -565,7 +670,10 @@ impl LayoutCache {
         {
             return scale;
         }
-        let total = self.sizes.len();
+        let Some(metrics) = self.metrics.as_ref() else {
+            return 1.0;
+        };
+        let total = metrics.page_count();
         let current = if total == 0 {
             (1, 1)
         } else {
@@ -576,8 +684,7 @@ impl LayoutCache {
             0.0
         } else {
             (current.0..=current.1)
-                .map(|p| self.sizes.get(p - 1).map_or(0.0, |s| s.0))
-                .filter(|w| w.is_finite() && *w > 0.0)
+                .map(|p| metrics.widths.get(p - 1).copied().unwrap_or(0.0))
                 .sum()
         };
         if base > 0.0 && available > 0.0 {
@@ -609,14 +716,17 @@ impl LayoutCache {
             false,
             view_mode,
         );
-        let total = self.sizes.len();
+        let Some(metrics) = self.metrics.as_ref() else {
+            return 1.0;
+        };
+        let total = metrics.page_count();
         let (first, last) = view_mode.row_bounds(page, total);
-        let height = self
-            .sizes
+        let height = metrics
+            .heights
             .get(first.max(1) - 1..last.min(total))
             .unwrap_or_default()
             .iter()
-            .map(|size| size.1)
+            .copied()
             .fold(0.0, f64::max);
         fit_height_scale(height, raw_height)
     }
@@ -645,7 +755,7 @@ impl LayoutCache {
         } else {
             None
         };
-        let metrics = self.ensure_metrics(
+        let metrics_key = self.ensure_metrics(
             document_id,
             pages_generation,
             pages,
@@ -654,7 +764,11 @@ impl LayoutCache {
             continuous && !equalize_widths && target_row_height.is_none(),
             view_mode,
         );
-        let (first, last) = view_mode.row_bounds(page, self.sizes.len());
+        let metrics = self
+            .metrics
+            .as_ref()
+            .expect("ensure_metrics populates metrics");
+        let (first, last) = view_mode.row_bounds(page, metrics.page_count());
         let row_start = if continuous { 0 } else { first };
         let trailing_height = if !pages.is_empty() && (continuous || last == pages.len()) {
             self.trailing_height
@@ -662,7 +776,7 @@ impl LayoutCache {
             0.
         };
         let key = GeometryKey {
-            metrics,
+            metrics: metrics_key,
             continuous,
             row_start,
             scale_bits: if target_row_height.is_some() {
@@ -682,23 +796,7 @@ impl LayoutCache {
         {
             return Arc::clone(cached);
         }
-        let (shown, effective_mode) = if continuous {
-            (self.sizes.clone(), view_mode)
-        } else {
-            let row = self
-                .sizes
-                .get(first.max(1) - 1..last.min(self.sizes.len()))
-                .unwrap_or_default()
-                .to_vec();
-            let mode = if row.len() > 1 {
-                ViewMode::Facing
-            } else {
-                ViewMode::Single
-            };
-            (row, mode)
-        };
-        let mut built = Geometry::layout(&LayoutInput {
-            pages: shown,
+        let params = LayoutParams {
             scale,
             target_row_height,
             gap: GUTTER,
@@ -709,8 +807,13 @@ impl LayoutCache {
             viewport_height: viewport.1,
             padding_inline: GUTTER,
             navigation_top_inset,
-            view_mode: effective_mode,
-        });
+        };
+        let mut built = if continuous {
+            Geometry::layout_from_metrics(metrics, &params)
+        } else {
+            let row_metrics = metrics.single_row_slice(first, last);
+            Geometry::layout_from_metrics(&row_metrics, &params)
+        };
         if trailing_height > 0. {
             built.physical_scroll_height += trailing_height;
             built.content_height = built.viewport_height.max(built.physical_scroll_height);
@@ -746,31 +849,27 @@ impl LayoutCache {
             false,
             view_mode,
         );
-        let (first, last) = view_mode.row_bounds(page, self.sizes.len());
-        let row = self
-            .sizes
-            .get(first.max(1) - 1..last.min(self.sizes.len()))
-            .unwrap_or_default()
-            .to_vec();
-        let effective_mode = if row.len() > 1 {
-            ViewMode::Facing
-        } else {
-            ViewMode::Single
-        };
-        Geometry::layout(&LayoutInput {
-            pages: row,
-            scale,
-            target_row_height: None,
-            gap: GUTTER,
-            scale_row_gap: false,
-            padding: GUTTER,
-            round_step: Some(1.0 / f64::from(scale_factor)),
-            viewport_width: viewport.0,
-            viewport_height: viewport.1,
-            padding_inline: GUTTER,
-            navigation_top_inset: 0.0,
-            view_mode: effective_mode,
-        })
+        let metrics = self
+            .metrics
+            .as_ref()
+            .expect("ensure_metrics populates metrics");
+        let (first, last) = view_mode.row_bounds(page, metrics.page_count());
+        let row_metrics = metrics.single_row_slice(first, last);
+        Geometry::layout_from_metrics(
+            &row_metrics,
+            &LayoutParams {
+                scale,
+                target_row_height: None,
+                gap: GUTTER,
+                scale_row_gap: false,
+                padding: GUTTER,
+                round_step: Some(1.0 / f64::from(scale_factor)),
+                viewport_width: viewport.0,
+                viewport_height: viewport.1,
+                padding_inline: GUTTER,
+                navigation_top_inset: 0.0,
+            },
+        )
     }
 }
 
@@ -1083,53 +1182,71 @@ pub struct Geometry {
     pub row_scales: Vec<f64>,
 }
 
+struct LayoutParams {
+    scale: f64,
+    target_row_height: Option<f64>,
+    gap: f64,
+    scale_row_gap: bool,
+    padding: f64,
+    round_step: Option<f64>,
+    viewport_width: f64,
+    viewport_height: f64,
+    padding_inline: f64,
+    navigation_top_inset: f64,
+}
+
 impl Geometry {
     /// One row per page, as `buildPageLayoutMetrics` and
     /// `createPdfViewportGeometryFromLayout` lay out single view mode.
     pub fn layout(input: &LayoutInput) -> Self {
-        let scale = positive_or_one(input.scale);
-        let per_row_target = input
+        let metrics = DocumentMetrics::from_sizes(&input.pages, input.view_mode);
+        Self::layout_from_metrics(
+            &metrics,
+            &LayoutParams {
+                scale: input.scale,
+                target_row_height: input.target_row_height,
+                gap: input.gap,
+                scale_row_gap: input.scale_row_gap,
+                padding: input.padding,
+                round_step: input.round_step,
+                viewport_width: input.viewport_width,
+                viewport_height: input.viewport_height,
+                padding_inline: input.padding_inline,
+                navigation_top_inset: input.navigation_top_inset,
+            },
+        )
+    }
+
+    fn layout_from_metrics(metrics: &DocumentMetrics, params: &LayoutParams) -> Self {
+        let scale = positive_or_one(params.scale);
+        let per_row_target = params
             .target_row_height
             .filter(|height| height.is_finite() && *height > 0.0);
-        let gap = if input.gap.is_finite() {
-            input.gap.max(0.0)
+        let gap = if params.gap.is_finite() {
+            params.gap.max(0.0)
         } else {
             0.0
         };
-        let padding = if input.padding.is_finite() {
-            input.padding.max(0.0)
+        let padding = if params.padding.is_finite() {
+            params.padding.max(0.0)
         } else {
             0.0
         };
-        let step = input
+        let step = params
             .round_step
             .filter(|step| step.is_finite() && *step > 0.0);
-        let dimension = |value: f64| {
-            if value.is_finite() && value > 0.0 {
-                value
-            } else {
-                0.0
-            }
-        };
-        let widths: Vec<f64> = input.pages.iter().map(|page| dimension(page.0)).collect();
-        let heights: Vec<f64> = input.pages.iter().map(|page| dimension(page.1)).collect();
+        let widths = &metrics.widths;
+        let heights = &metrics.heights;
+        let bounds = &metrics.row_bounds;
+        let row_heights = &metrics.row_heights;
         // Per-row continuous Fit Height has no uniform zoom, so it keeps the
         // unscaled gutter between rows (`buildPageLayoutMetrics.ts`).
-        let row_gap = if per_row_target.is_none() && input.scale_row_gap {
+        let row_gap = if per_row_target.is_none() && params.scale_row_gap {
             (gap * scale * 64.0).round() / 64.0
         } else {
             gap
         };
         let count = heights.len();
-        let bounds = input.view_mode.rows(count);
-        let row_heights: Vec<f64> = bounds
-            .iter()
-            .map(|&(start, end)| {
-                (start..=end)
-                    .map(|page| heights[page - 1])
-                    .fold(0.0, f64::max)
-            })
-            .collect();
         let row_count = bounds.len();
         let row_scales: Vec<f64> = match per_row_target {
             Some(target) => row_heights
@@ -1164,22 +1281,17 @@ impl Geometry {
         } else {
             match step {
                 None => {
-                    let mut running = 0.0;
-                    for height in &row_heights {
-                        running += height;
-                        sums.push(running * scale);
+                    for &unscaled in &metrics.unscaled_height_sums[1..] {
+                        sums.push(unscaled * scale);
                     }
                 }
                 Some(_) => {
-                    let positive = row_heights.iter().copied().filter(|height| *height > 0.0);
-                    let min = positive.clone().fold(f64::INFINITY, f64::min);
-                    let max = row_heights.iter().copied().fold(0.0, f64::max);
-                    if min.is_finite() && (max - min).abs() <= 1e-9 {
+                    if let Some(min) = metrics.uniform_row_height {
                         let snapped = snap(min * scale, step);
                         sums.extend((1..=row_count).map(|rows| rows as f64 * snapped));
                     } else {
                         let mut running = 0.0;
-                        for height in &row_heights {
+                        for height in row_heights {
                             running += snap(height * scale, step);
                             sums.push(running);
                         }
@@ -1192,7 +1304,7 @@ impl Geometry {
             padding + padding + sums[row_count] + row_count.saturating_sub(1) as f64 * row_gap;
         let page_width = |row: usize, index: usize| snap(widths[index] * row_scale(row), step);
         let page_height = |row: usize, index: usize| snap(heights[index] * row_scale(row), step);
-        let padding_inline = input.padding_inline.max(0.0);
+        let padding_inline = params.padding_inline.max(0.0);
         let row_width = |row: usize, &(start, end): &(usize, usize)| {
             (start..=end)
                 .map(|page| page_width(row, page - 1))
@@ -1215,7 +1327,7 @@ impl Geometry {
                 .map(|(row, range)| row_width(row, range))
                 .fold(0.0, f64::max),
         };
-        let content_width = input.viewport_width.max(widest + padding_inline * 2.0);
+        let content_width = params.viewport_width.max(widest + padding_inline * 2.0);
         let mut page_rects = Vec::with_capacity(count);
         let mut rows = Vec::with_capacity(row_count);
         for (row_index, range) in bounds.iter().enumerate() {
@@ -1254,15 +1366,15 @@ impl Geometry {
             row_gap: Some(row_gap),
             inset_inline: Some(padding_inline),
             navigation_top_inset: Some(
-                input
+                params
                     .navigation_top_inset
-                    .min(input.viewport_height)
+                    .min(params.viewport_height)
                     .max(0.0),
             ),
-            viewport_width: input.viewport_width,
-            viewport_height: input.viewport_height,
+            viewport_width: params.viewport_width,
+            viewport_height: params.viewport_height,
             content_width,
-            content_height: input.viewport_height.max(0.0 + content_height),
+            content_height: params.viewport_height.max(0.0 + content_height),
             physical_scroll_origin: 0.0,
             physical_scroll_height: 0.0 + content_height,
             page_rects,
