@@ -1034,10 +1034,12 @@ fn a_blocked_backup_handles_each_pair_of_names() {
                 if visible == Link {
                     fs::write(&target, ORIGINAL).unwrap();
                 }
-                if !make_link(&target, &kept) {
-                    assert!(cfg!(windows), "could not create test symlink");
+                let created = make_link(&target, &kept);
+                if cfg!(windows) && !created {
+                    // Windows may require a privilege the test account lacks.
                     continue;
                 }
+                assert!(created, "could not create test symlink");
             }
             Unreadable => hooks::hide_entry(&kept, io::ErrorKind::PermissionDenied),
         }
