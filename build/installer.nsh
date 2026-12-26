@@ -1,8 +1,7 @@
-; The app reads why its setup has failed. These two pass by themselves, so the
-; version is offered again: ERROR_SHARING_VIOLATION and ERROR_DISK_FULL of Windows.
-; Any other failure is 2.
+; Windows errors that tell the app how to try again.
 !define EVB_IN_USE 32
 !define EVB_DISK_FULL 112
+!define EVB_NOT_LOGGED_ON 1245
 
 ; electron-builder's default running-app check stops and eventually force-kills
 ; processes from the installation directory. EVB Viewer must finish its own
@@ -1726,16 +1725,19 @@
       Push $R4
       StrCpy $R0 ""
       StrCpy $R1 ""
-      System::Call 'wtsapi32::WTSQuerySessionInformation(p 0, i -1, i 5, *t .R0, *i .R2) i .R3'
-      System::Call 'wtsapi32::WTSQuerySessionInformation(p 0, i -1, i 7, *t .R1, *i .R2) i .R4'
+      ; Session zero belongs to services. The setup process's account is never
+      ; a substitute for a person signed in to this session.
+      System::Call 'kernel32::GetCurrentProcessId() i .R2'
+      System::Call 'kernel32::ProcessIdToSessionId(i R2, *i .R3) i .R4'
+      ${if} $R4 != 0
+      ${andIf} $R3 != 0
+        System::Call 'wtsapi32::WTSQuerySessionInformation(p 0, i -1, i 5, *t .R0, *i .R2) i .R3'
+        System::Call 'wtsapi32::WTSQuerySessionInformation(p 0, i -1, i 7, *t .R1, *i .R2) i .R4'
+      ${endIf}
       ${if} $R3 = 0
       ${orIf} $R4 = 0
+      ${orIf} $R0 == ""
         StrCpy $R0 ""
-      ${elseif} $R0 == ""
-        ; Nobody signed in to this session, for example a service.
-        Call evbOwnSid
-        Pop $R1
-        Pop $R0
       ${else}
         StrCpy $R1 "$R1\$R0"
         StrCpy $R0 ""
@@ -2160,9 +2162,18 @@
   ${if} $installMode == "all"
     Call evbPersonSid
     Pop $evbPerson
+    ${if} $evbPerson != ""
+      ; Open only an existing hive. Writing RunOnce must not create a substitute.
+      System::Call 'advapi32::RegOpenKeyEx(p 0x80000003, t "$evbPerson", i 0, i 0x20119, *p .R3) i .R4'
+      ${if} $R4 == 0
+        System::Call 'advapi32::RegCloseKey(p R3)'
+      ${else}
+        StrCpy $evbPerson ""
+      ${endIf}
+    ${endIf}
     ${if} $evbPerson == ""
-      MessageBox MB_OK|MB_ICONEXCLAMATION "Setup could not identify the signed-in user. The installed version was not changed." /SD IDOK
-      SetErrorLevel 2
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Sign in to Windows and try again." /SD IDOK
+      SetErrorLevel ${EVB_NOT_LOGGED_ON}
       Quit
     ${endIf}
   ${endIf}

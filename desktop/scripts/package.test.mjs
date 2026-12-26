@@ -875,8 +875,9 @@ test('an earlier repair cannot find the record of a new setup', () => {
         // Without someone to notify, even an earlier setup's folders must stay untouched.
         inOrder(macros.customSectionStart, [
             '${if} $installMode == "all"\n    Call evbPersonSid',
-            'Pop $evbPerson\n    ${if} $evbPerson == ""',
-            'SetErrorLevel 2\n      Quit',
+            'RegOpenKeyEx(p 0x80000003, t "$evbPerson"',
+            '${if} $evbPerson == ""',
+            'SetErrorLevel ${EVB_NOT_LOGGED_ON}\n      Quit',
             'Call evbAskRecord',
             'ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder',
             'Call evbPutBack',
@@ -938,10 +939,11 @@ test('two names that lead nowhere are not the same folder', () => {
     }
 });
 
-test('setup tells the app which failures pass by themselves', () => {
+test('setup tells the app how to retry an update', () => {
     const script = readFileSync(new URL('../../build/installer.nsh', import.meta.url), 'utf8');
     assert.match(script, /^!define EVB_IN_USE 32$/mu);
     assert.match(script, /^!define EVB_DISK_FULL 112$/mu);
+    assert.match(script, /^!define EVB_NOT_LOGGED_ON 1245$/mu);
     for (const macros of setupMacros()) {
         assert.equal(
             macros.customCheckAppRunning.match(/SetErrorLevel \$\{EVB_IN_USE\}\n(?:\s+!insertmacro evbSayNotUpdated\n)?\s+Abort/gu).length,

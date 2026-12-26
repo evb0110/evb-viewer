@@ -993,7 +993,7 @@ switch ($Part) {
         Invoke-Setup $Setup "/S /currentuser /D=$second"
         Add-UserFiles $second
 
-        # A second administrator, whose tasks run with full rights in another session.
+        # A second administrator runs a task with full rights but no interactive sign-in.
         $password = [guid]::NewGuid().ToString() + 'aA1!'
         $null = New-LocalUser -Name evbsecond -Password (ConvertTo-SecureString $password -AsPlainText -Force)
         Add-LocalGroupMember -SID 'S-1-5-32-544' -Member evbsecond
@@ -1007,32 +1007,36 @@ switch ($Part) {
                 Assert ($watch.Elapsed.TotalSeconds -lt 180) 'the setup of the second administrator did not end'
                 Start-Sleep -Milliseconds 300
             }
-            Assert ($result -eq 0) "the setup of the second administrator ended with $result"
+            Assert ($result -eq 1245) "expected a sign-in request from the noninteractive setup, got $result"
         }
 
         # From one user to all users, killed while it unpacks. Nothing starts by itself.
         Stop-Setup "/S /allusers /D=$third" $third 'new' $second
-        Assert-Notice 'A killed setup for all users'
+        $notice = Value $runOnce "!$id-setup-all"
+        $repair = Value $machine Repair
+        $stage = @(Get-Leftovers $third)
+        Assert ($notice -and $repair -and $stage.Count -eq 1) 'the interrupted setup left no notice, record or stage'
         Assert ((Value $machine User) -eq $person) 'the record does not name the first user'
 
-        # The second administrator starts setup first. The version of the first user stays
-        # complete until that user runs a setup.
+        # A task in session zero must not recover the earlier setup or take its notice.
         Invoke-AsSecond $Setup "/S /allusers /D=$third"
-        Assert-NoEntry 'The setup of a second administrator'
-        Assert ($null -eq (Value $machine Folder)) 'the setup of a second administrator left its record'
-        Assert ((Value "HKLM:\Software\$id" InstallLocation) -eq $third) 'the second setup did not register the app for all users'
-        Assert (Test-Path -LiteralPath (Join-Path $third 'EVB Viewer.exe')) 'the second setup left no app for all users'
+        Assert ((Value $runOnce "!$id-setup-all") -eq $notice) 'the task changed the sign-in notice'
+        Assert-Notice 'A killed setup for all users'
+        Assert ((Value $machine Folder) -eq $third -and (Value $machine Repair) -eq $repair) 'the task changed the repair record'
+        Assert (Test-Path -LiteralPath $stage[0].FullName) 'the task cleared the staging folder'
+        Assert ($null -eq (Value "HKLM:\Software\$id" InstallLocation)) 'the task registered the app for all users'
+        Assert (-not (Test-Path -LiteralPath (Join-Path $third 'EVB Viewer.exe'))) 'the task installed the app for all users'
         foreach ($name in 'EVB Viewer.exe', 'evb-engine.exe', 'Uninstall EVB Viewer.exe') {
             Assert (Test-Path -LiteralPath (Join-Path $second $name)) "a second administrator removed $name of the first user"
         }
         Assert ((Value "HKCU:\Software\$id" InstallLocation) -eq $second) 'a second administrator changed the entries of the first user'
         Assert ((Value "HKCU:\$uninstall" DisplayVersion) -eq $Version) 'a second administrator removed the entry of the first user'
-        Assert-UserFiles $second 'The repair of a second administrator'
-        Assert ((Value $machine User) -eq $person) 'the repair of a second administrator forgot the first user'
-        Write-Host 'ok: a second administrator leaves the first user alone'
+        Assert-UserFiles $second 'The noninteractive setup'
+        Assert ((Value $machine User) -eq $person) 'the task forgot the first user'
+        Write-Host 'ok: a noninteractive administrator cannot take over an interrupted setup'
 
-        # The first user completes the change.
-        Test-OneToAll '--updated /S /allusers'
+        # The signed-in user can still complete the change.
+        Test-OneToAll "/S /allusers /D=$third"
     }
 
     'one-to-all' {
