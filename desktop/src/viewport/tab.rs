@@ -199,7 +199,7 @@ pub struct ViewState {
     view_mode: ViewMode,
     anchor: Option<Anchor>,
     history: History,
-    sidebar: Option<(bool, String, usize, Panel)>,
+    sidebar: Option<(bool, String, usize, Panel, super::search_all::SearchScope)>,
     /// The scan cleanup workspace stands in for the pages (`surfaceMode: 'scan-cleanup'`).
     scan: bool,
 }
@@ -1037,7 +1037,7 @@ impl Viewer {
                 .tab
                 .sidebar
                 .as_ref()
-                .map(|s| (s.open, s.text.clone(), s.selected, s.panel)),
+                .map(|s| (s.open, s.text.clone(), s.selected, s.panel, s.search_scope)),
             scan: self.scan_open(),
         }
     }
@@ -1399,7 +1399,7 @@ impl Viewer {
             if view.scan {
                 self.scan_restore(cx);
             }
-            if let Some((open, text, selected, panel)) = view.sidebar {
+            if let Some((open, text, selected, panel, scope)) = view.sidebar {
                 match &mut self.tab.sidebar {
                     // A reopen keeps the sidebar as it is now, with its focus handles, so the page
                     // list or the results list keeps the keyboard (M18). Results named the old
@@ -1411,13 +1411,18 @@ impl Viewer {
                         sidebar.text = text;
                         sidebar.selected = selected;
                         sidebar.panel = panel;
+                        sidebar.search_scope = scope;
                         self.resume_search(cx);
                     }
                     None => {
                         let mut sidebar = Sidebar::new(open, text, selected, cx);
                         sidebar.panel = panel;
+                        sidebar.search_scope = scope;
                         self.tab.sidebar = Some(sidebar);
                     }
+                }
+                if self.in_all_search() {
+                    self.ensure_all_search_observed(cx);
                 }
             }
         } else if self.is_whiteboard(cx) {

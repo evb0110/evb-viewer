@@ -92,6 +92,7 @@ impl PendingAllJump {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum DocState {
+    Deferred,
     Queued,
     Searching,
     Done,
@@ -532,7 +533,7 @@ pub(super) struct AllSearch {
     pub entries: Vec<DocEntry>,
     origin: Option<DocKey>,
     origin_viewer: Option<WeakEntity<Viewer>>,
-    user_picked: bool,
+    membership_changed: bool,
     pub current: Option<(DocKey, usize)>,
     pub header: Option<DocKey>,
     pub cancelled: bool,
@@ -866,7 +867,7 @@ impl AllSearch {
         self.entries.clear();
         self.origin = origin_key;
         self.origin_viewer = Some(origin_viewer.clone());
-        self.user_picked = false;
+        self.membership_changed = false;
         self.current = None;
         self.header = None;
         self.cancelled = false;
@@ -1003,6 +1004,7 @@ impl AllSearch {
         if !self.entries[idx].is_alive() {
             self.entries[idx].cancel_worker();
             self.entries.remove(idx);
+            self.membership_changed = true;
             if self.current.is_some_and(|(key, _)| key == doc_key) {
                 self.current = None;
             }
@@ -1101,15 +1103,16 @@ impl AllSearch {
                 }
                 // Gently select the first match in the document where the search started,
                 // never yanking the reader into another tab automatically.
-                if !self.user_picked
-                    && self.current.is_none()
-                    && Some(doc_key) == self.origin
-                    && let Some(first) = self.entries[idx].results.first()
-                {
-                    let page = first.page_number as usize;
-                    self.current = Some((doc_key, 0));
-                    if let Some(viewer) = self.origin_viewer.clone() {
-                        auto_jump_origin = Some((viewer, page));
+                if Some(doc_key) == self.origin {
+                    if self.current.is_none()
+                        && let Some(first) = self.entries[idx].results.first()
+                        && let Some(viewer) = self.origin_viewer.take()
+                    {
+                        self.current = Some((doc_key, 0));
+                        auto_jump_origin = Some((viewer, first.page_number as usize));
+                    }
+                    if !provisional {
+                        self.origin_viewer = None;
                     }
                 }
             }
@@ -1133,7 +1136,16 @@ impl AllSearch {
             cx.defer(move |cx| {
                 if let Some(viewer) = viewer_weak.upgrade() {
                     viewer.update(cx, |viewer, cx| {
-                        if viewer.in_all_search() && viewer.doc_key(cx) == Some(doc_key) {
+                        if viewer.pane_visible
+                            && viewer.search_visible()
+                            && viewer.in_all_search()
+                            && viewer.doc_key(cx) == Some(doc_key)
+                            && AllSearch::try_entity(cx).is_some_and(|all| {
+                                let state = all.read(cx);
+                                state.generation == generation
+                                    && state.current == Some((doc_key, 0))
+                            })
+                        {
                             viewer.jump_to_all_match_here(page, cx);
                         }
                     });
@@ -1189,6 +1201,7 @@ impl AllSearch {
         let Some(entity) = Self::try_entity(cx) else {
             return;
         };
+        Self::reconcile_consumers(cx);
         if last_view {
             entity.update(cx, |state, cx| {
                 if let DocKey::Shared(id) = closed_key {
@@ -1197,6 +1210,7 @@ impl AllSearch {
                 if let Some(pos) = state.entries.iter().position(|e| e.key == closed_key) {
                     state.entries[pos].cancel_worker();
                     state.entries.remove(pos);
+                    state.membership_changed = true;
                     state.cut.clear();
                     if state.current.is_some_and(|(key, _)| key == closed_key) {
                         state.current = None;
@@ -1211,7 +1225,6 @@ impl AllSearch {
                     cx.notify();
                 }
             });
-            Self::cancel_if_unused(cx);
             return;
         }
         let needs_rebind = entity
@@ -1249,8 +1262,8 @@ impl AllSearch {
         }
     }
 
-    /// Cancels running searches if no visible Search panel anywhere still uses `All` scope.
-    pub(super) fn cancel_if_unused(cx: &mut App) {
+    /// Inspect workspaces after pane changes settle, outside their update callbacks.
+    pub(super) fn reconcile_consumers(cx: &mut App) {
         let Some(entity) = Self::try_entity(cx) else {
             return;
         };
@@ -1272,8 +1285,23 @@ impl AllSearch {
                         })
                 })
             });
-            if !any_visible_all && !session::workspaces(cx).is_empty() {
+            if any_visible_all || session::workspaces(cx).is_empty() {
                 entity.update(cx, |all, cx| {
+                    let mut resumed = false;
+                    for entry in &mut all.entries {
+                        if entry.state == DocState::Deferred {
+                            entry.state = DocState::Queued;
+                            resumed = true;
+                        }
+                    }
+                    if resumed {
+                        all.pump_queue(cx);
+                        cx.notify();
+                    }
+                });
+            } else {
+                entity.update(cx, |all, cx| {
+                    all.origin_viewer = None;
                     if all.is_searching() {
                         all.cancel_run(cx);
                     }
@@ -1305,6 +1333,7 @@ impl AllSearch {
         }
         let removed = self.entries.len() != before;
         if removed {
+            self.membership_changed = true;
             self.cut.clear();
         }
         removed
@@ -1582,7 +1611,10 @@ impl Viewer {
         }
     }
 
-    fn ensure_all_search_observed(&mut self, cx: &mut Context<Self>) -> Entity<AllSearch> {
+    pub(super) fn ensure_all_search_observed(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Entity<AllSearch> {
         self.remember_viewer_id(cx);
         let all = AllSearch::entity(cx);
         if let Some(sidebar) = &mut self.tab.sidebar
@@ -1682,7 +1714,7 @@ impl Viewer {
             SearchScope::Current => {
                 sidebar.all_search_obs = None;
                 sidebar.all_reveal = false;
-                AllSearch::cancel_if_unused(cx);
+                AllSearch::reconcile_consumers(cx);
                 let resolved = resolve(&text);
                 let needs_run = self.found().map_or(!resolved.is_empty(), |found| {
                     found.query.text != resolved || found.error.is_some()
@@ -1892,8 +1924,8 @@ impl Viewer {
             }
             state.cut.clear();
             if !state.query.text.is_empty() && !state.cancelled && state.error.is_none() {
-                state.entries[pos].state = DocState::Queued;
-                state.pump_queue(cx);
+                state.entries[pos].state = DocState::Deferred;
+                AllSearch::reconcile_consumers(cx);
             } else {
                 state.entries[pos].state = DocState::Done;
             }
@@ -1981,7 +2013,33 @@ impl Viewer {
         if needs_run {
             self.run_all_search(&text, cx);
         } else {
-            self.step_all_match(forward, cx);
+            // Discovery reads workspace tabs, so wait until the action releases its workspace.
+            let origin = cx.entity().downgrade();
+            let all = AllSearch::entity(cx);
+            let generation = all.read(cx).generation;
+            cx.defer(move |cx| {
+                let state = all.read(cx);
+                if generation != state.generation || state.pending_scan {
+                    return;
+                }
+                let docs = collect_open_documents(&origin, cx);
+                let changed = state.membership_changed
+                    || docs.len() != state.entries.len()
+                    || docs
+                        .iter()
+                        .any(|doc| !state.entries.iter().any(|e| e.key == doc.key));
+                if let Some(view) = origin.upgrade() {
+                    view.update(cx, |v, cx| {
+                        if v.in_all_search() {
+                            if changed {
+                                v.run_all_search(&text, cx);
+                            } else {
+                                v.step_all_match(forward, cx);
+                            }
+                        }
+                    });
+                }
+            });
         }
     }
 
@@ -2066,7 +2124,7 @@ impl Viewer {
             let ordinal = hit.match_index;
             entry.folded = false;
             state.current = Some((doc_key, hit_idx));
-            state.user_picked = true;
+            state.origin_viewer = None;
             state.header = None;
             let pending = PendingAllJump {
                 doc_key,
@@ -3088,6 +3146,229 @@ mod tests {
             });
         });
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn hidden_save_refreshes_only_on_return_without_repeating_the_first_jump(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, requests) = cx.update(|cx| {
+            let options = test_session(cx);
+            let (doc, seed, requests) = make_pdf_seed(dir.path(), "long.pdf", 24, cx);
+            window::open(options, vec![seed], None, cx);
+            (doc, requests)
+        });
+        cx.run_until_parked();
+        let win = cx.read(|cx| session::workspaces(cx)[0]);
+        let view = cx.read(|cx| win.read(cx).unwrap().agent_tabs().1[0].3.clone());
+        let key = DocKey::Shared(shared.entity_id());
+        win.update(cx, |_, window, cx| {
+            view.update(cx, |v, cx| {
+                v.focus_search(window, cx);
+                v.set_search_scope(SearchScope::All, window, cx);
+                v.run_search("target", cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(requests().is_some());
+        deliver_results(key, vec![hit(2, 0, 0, "target")], false, cx);
+        assert_eq!(cx.read(|cx| view.read(cx).page), 2);
+        win.update(cx, |_, window, cx| {
+            view.update(cx, |v, cx| {
+                v.toggle_sidebar(window, cx);
+                v.sidebar_jump(20, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let revision = crate::engine::file_revision(&dir.path().join("long.pdf")).unwrap();
+        for hidden in [true, false] {
+            let next =
+                cx.update(|cx| shared.update(cx, |doc, _| doc.search.observe_requests(&revision)));
+            cx.update(|cx| {
+                shared.update(cx, |doc, cx| {
+                    doc.commit_moved(crate::history::pages::PageMap::touch(24, &[0]).unwrap(), cx);
+                })
+            });
+            cx.run_until_parked();
+            assert!(!cx.read(|cx| view.read(cx).reopening()));
+            if hidden {
+                assert!(next().is_none());
+                assert_eq!(cx.read(|cx| view.read(cx).page), 20);
+                win.update(cx, |_, window, cx| {
+                    view.update(cx, |v, cx| v.toggle_sidebar(window, cx))
+                })
+                .unwrap();
+                cx.run_until_parked();
+            }
+            assert!(next().is_some());
+            deliver_results(key, vec![hit(3, 0, 0, "target")], false, cx);
+            cx.read(|cx| {
+                assert_eq!(view.read(cx).page, 20);
+                assert_eq!(
+                    AllSearch::try_entity(cx).unwrap().read(cx).entries[0].results[0].page_number,
+                    3
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn resubmit_discovers_new_books_but_stepping_keeps_the_snapshot(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (options, a, requests) = cx.update(|cx| {
+            let options = test_session(cx);
+            let (a, seed, requests) = make_pdf_seed(dir.path(), "a.pdf", 3, cx);
+            window::open(options.clone(), vec![seed], None, cx);
+            (options, a, requests)
+        });
+        cx.run_until_parked();
+        let win = cx.read(|cx| session::workspaces(cx)[0]);
+        let view = cx.read(|cx| win.read(cx).unwrap().agent_tabs().1[0].3.clone());
+        let submit = |cx: &mut gpui::TestAppContext| {
+            win.update(cx, |_, window, cx| {
+                view.update(cx, |v, cx| {
+                    v.focus_search(window, cx);
+                    v.set_search_scope(SearchScope::All, window, cx);
+                    v.sync_query_field_text("target", window, cx);
+                    v.submit_search(true, cx);
+                })
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        submit(cx);
+        assert!(requests().is_some());
+        while requests().is_some() {}
+        let key = DocKey::Shared(a.entity_id());
+        deliver_results(key, vec![], false, cx);
+        let mut added = Vec::new();
+        for name in ["b.pdf", "c.pdf"] {
+            let (doc, req) = cx.update(|cx| {
+                let (doc, seed, req) = make_pdf_seed(dir.path(), name, 3, cx);
+                window::open(options.clone(), vec![seed], None, cx);
+                (doc, req)
+            });
+            cx.run_until_parked();
+            cx.update(|cx| view.update(cx, |v, cx| v.step_match(true, cx)));
+            cx.run_until_parked();
+            assert!(req().is_none());
+            assert!(requests().is_none());
+            submit(cx);
+            assert!(requests().is_some());
+            deliver_results(key, vec![hit(1, 0, 0, "target")], false, cx);
+            added.push((doc, req));
+            for (doc, _) in &added {
+                deliver_results(
+                    DocKey::Shared(doc.entity_id()),
+                    vec![hit(2, 0, 0, "target")],
+                    false,
+                    cx,
+                );
+            }
+            assert!(added.last().unwrap().1().is_some());
+            assert_eq!(
+                cx.read(|cx| AllSearch::try_entity(cx).unwrap().read(cx).total_hits()),
+                added.len() + 1
+            );
+        }
+        let last = cx.read(|cx| *session::workspaces(cx).last().unwrap());
+        last.update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::shell::commands::Close), cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        submit(cx);
+        assert!(requests().is_some());
+        assert_eq!(
+            cx.read(|cx| AllSearch::try_entity(cx).unwrap().read(cx).entries.len()),
+            2
+        );
+    }
+
+    #[gpui::test]
+    fn closing_a_linked_search_pane_and_transferring_the_survivor(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let req = cx.update(|cx| {
+            let options = test_session(cx);
+            let (_, seed, req) = make_pdf_seed(dir.path(), "linked.pdf", 3, cx);
+            window::open(options, vec![seed, Seed::blank()], None, cx);
+            req
+        });
+        cx.run_until_parked();
+        let win = cx.read(|cx| session::workspaces(cx)[0]);
+        let (id, view) = cx.read(|cx| {
+            let (id, _, _, view) = win.read(cx).unwrap().agent_tabs().1[0];
+            (id.clone(), view.clone())
+        });
+        for keep in [false, true] {
+            win.update(cx, |ws, window, cx| {
+                ws.activate_tab(&id, window, cx);
+                if keep {
+                    view.update(cx, |v, cx| {
+                        v.focus_search(window, cx);
+                        v.set_search_scope(SearchScope::All, window, cx);
+                    });
+                }
+                ws.choose_split_for_test(crate::workspace::layout::Direction::Right, window, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            win.update(cx, |ws, window, cx| {
+                let (active, tabs) = ws.agent_tabs();
+                assert_eq!(tabs.len(), 3);
+                let other = tabs.iter().find(|t| Some(t.0) == active).unwrap().3;
+                assert_ne!(other.entity_id(), view.entity_id());
+                other.update(cx, |v, cx| {
+                    v.focus_search(window, cx);
+                    v.set_search_scope(SearchScope::All, window, cx);
+                    v.run_search(if keep { "second" } else { "first" }, cx);
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            let mut stop = req().unwrap();
+            while let Some(newer) = req() {
+                stop = newer;
+            }
+            win.update(cx, |_, window, cx| {
+                window.dispatch_action(Box::new(crate::shell::commands::Close), cx)
+            })
+            .unwrap();
+            cx.run_until_parked();
+            assert_eq!(cx.read(|cx| win.read(cx).unwrap().agent_tabs().1.len()), 2);
+            assert_eq!(stop.load(Ordering::Relaxed), !keep);
+            if keep {
+                win.update(cx, |ws, window, cx| {
+                    ws.transfer(&id, window::Target::NewWindow, window, cx)
+                })
+                .unwrap();
+                cx.run_until_parked();
+                let dest = cx.read(|cx| {
+                    session::workspaces(cx)
+                        .into_iter()
+                        .find(|w| w.window_id() != win.window_id())
+                        .unwrap()
+                });
+                assert!(!stop.load(Ordering::Relaxed));
+                dest.update(cx, |ws, window, cx| {
+                    let moved = ws.agent_tabs().1[0].3;
+                    assert!(moved.read(cx).focus_handle(cx).contains_focused(window, cx));
+                    moved.update(cx, |v, cx| {
+                        assert!(v.in_all_search() && v.search_visible());
+                        v.toggle_sidebar(window, cx);
+                    });
+                })
+                .unwrap();
+                cx.run_until_parked();
+                assert!(stop.load(Ordering::Relaxed));
+            }
+        }
     }
 
     #[gpui::test]

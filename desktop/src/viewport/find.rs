@@ -923,6 +923,74 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn a_current_answer_and_revision_repeat_stay_dormant_in_all(cx: &mut gpui::TestAppContext) {
+        use super::super::search_all::{AllSearch, SearchScope};
+        let (linked, cx) = super::super::tab::tests::linked(cx, "search-dormant");
+        let (shared, view, dir) = cx.update(|_, cx| {
+            let pair = linked.read(cx);
+            (pair.shared.clone(), pair.a.clone(), pair.dir.clone())
+        });
+        let revision = crate::engine::file_revision(&dir.join("pages.pdf")).unwrap();
+        let requests = cx.update(|window, cx| {
+            let requests = shared.update(cx, |doc, _| doc.search.observe_requests("rev-1"));
+            view.update(cx, |v, cx| {
+                v.focus_search(window, cx);
+                v.run_search("Row", cx);
+            });
+            requests
+        });
+        cx.run_until_parked();
+        assert!(requests().is_some());
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.set_search_scope(SearchScope::All, window, cx);
+                v.run_search("other", cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let all = AllSearch::try_entity(cx).unwrap();
+            all.update(cx, |state, cx| {
+                let generation = state.generation;
+                state.on_event(
+                    generation,
+                    state.entries[0].key,
+                    super::Event::Results {
+                        generation,
+                        provisional: false,
+                        elapsed: Default::default(),
+                        window: super::search::Window {
+                            results: vec![hit(3, 0, 0, "other")],
+                            truncated: false,
+                            page_count: 4,
+                            coverage: None,
+                        },
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| view.read(cx).page), 3);
+        three_matches(&view, cx, false);
+        assert_eq!(cx.update(|_, cx| view.read(cx).page), 3);
+        let next =
+            cx.update(|_, cx| shared.update(cx, |doc, _| doc.search.observe_requests(&revision)));
+        change_the_document(&view, cx, |_, _| {});
+        assert!(next().is_some(), "All open refreshes the revised document");
+        assert!(next().is_none());
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.set_search_scope(SearchScope::Current, window, cx)
+            })
+        });
+        cx.run_until_parked();
+        assert!(next().is_some());
+        assert_eq!(state(&view, cx).0, "other");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn clearing_all_documents_does_not_restore_old_local_matches(cx: &mut gpui::TestAppContext) {
         use super::super::search_all::{AllSearch, SearchScope};
         let (dir, view, cx) = super::super::tab::tests::editable_tab("search-scope-clear", cx);
@@ -1583,8 +1651,8 @@ impl Viewer {
     /// resumes at its own offset when the reader returns to this pane.
     pub(super) fn search_visibility_changed(&mut self, cx: &mut Context<Self>) {
         let visible = self.search_visible();
-        if !visible {
-            super::search_all::AllSearch::cancel_if_unused(cx);
+        if !visible || self.in_all_search() {
+            super::search_all::AllSearch::reconcile_consumers(cx);
         }
         let single_document = visible && !self.in_all_search();
         let Some(document) = &mut self.document else {
@@ -1803,7 +1871,7 @@ impl Viewer {
             "search",
             json!({"query": query.text, "generation": generation}),
         );
-        if searching && self.search_visible() {
+        if searching && self.search_visible() && !self.in_all_search() {
             if let Some(worker) = self.search_worker(cx) {
                 worker.query(Request {
                     generation,
@@ -1818,6 +1886,9 @@ impl Viewer {
     }
 
     fn search_event(&mut self, document: u64, event: Event, cx: &mut Context<Self>) {
+        if self.in_all_search() {
+            return;
+        }
         let visuals = if matches!(&event, Event::Results { .. }) {
             self.document
                 .as_ref()
@@ -2362,7 +2433,11 @@ impl Viewer {
                         .hover(move |s| s.bg(hover_bg))
                         .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                             viewer.input("search-step", json!({"forward": forward}));
-                            viewer.submit_search(forward, cx)
+                            if viewer.in_all_search() {
+                                viewer.step_all_match(forward, cx)
+                            } else {
+                                viewer.submit_search(forward, cx)
+                            }
                         }))
                 })
         };

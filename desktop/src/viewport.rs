@@ -1106,8 +1106,8 @@ impl Viewer {
     }
 
     pub(crate) fn reconcile_search_visibility(&self, shown: bool, cx: &mut gpui::App) {
-        if self.pane_visible && !shown && self.in_all_search() {
-            search_all::AllSearch::cancel_if_unused(cx);
+        if self.pane_visible != shown && self.in_all_search() {
+            search_all::AllSearch::reconcile_consumers(cx);
         }
     }
 
