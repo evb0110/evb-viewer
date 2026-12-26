@@ -222,7 +222,16 @@ fn normal_quit_offers_last_session_on_start_and_reopens_panes_pages_and_zoom(
     assert!(!cx.read(has_last_session));
     assert!(!profile.join(LAST_SESSION_FILE).exists());
 
-    let restored: Vec<(String, String, Option<u64>, Option<f64>, Option<usize>)> = cx.read(|cx| {
+    #[derive(Debug)]
+    struct RestoredTab {
+        pane: String,
+        title: String,
+        page: Option<u64>,
+        zoom: Option<f64>,
+        reopened_page: Option<usize>,
+    }
+
+    let restored: Vec<RestoredTab> = cx.read(|cx| {
         let workspace = start_handle.read(cx).unwrap();
         workspace
             .agent_tabs()
@@ -231,38 +240,38 @@ fn normal_quit_offers_last_session_on_start_and_reopens_panes_pages_and_zoom(
             .map(|(tab_id, pane_id, _, viewer)| {
                 let v = viewer.read(cx);
                 let state = v.checkpoint_tab(tab_id, pane_id, cx);
-                (
-                    pane_id.to_owned(),
-                    v.title(cx),
-                    state.current_page,
-                    state.zoom,
-                    v.reopened_page_for_test(),
-                )
+                RestoredTab {
+                    pane: pane_id.to_owned(),
+                    title: v.title(cx),
+                    page: state.current_page,
+                    zoom: state.zoom,
+                    reopened_page: v.reopened_page_for_test(),
+                }
             })
             .collect()
     });
     assert_eq!(restored.len(), 2);
-    let panes: HashSet<&str> = restored.iter().map(|(pane, ..)| pane.as_str()).collect();
+    let panes: HashSet<&str> = restored.iter().map(|row| row.pane.as_str()).collect();
     assert_eq!(panes.len(), 2, "split panes must be restored");
     let find = |name: &str| {
         restored
             .iter()
-            .find(|(_, title, ..)| title == name)
+            .find(|row| row.title == name)
             .unwrap_or_else(|| panic!("missing restored tab {name}: {restored:?}"))
     };
     let alpha_row = find("alpha.pdf");
-    assert_eq!(alpha_row.2, Some(3));
-    assert!((alpha_row.3.unwrap() - 1.25).abs() < 0.01);
+    assert_eq!(alpha_row.page, Some(3));
+    assert!((alpha_row.zoom.unwrap() - 1.25).abs() < 0.01);
     assert_eq!(
-        alpha_row.4, None,
+        alpha_row.reopened_page, None,
         "session reopen must not show quiet page line"
     );
 
     let beta_row = find("beta.pdf");
-    assert_eq!(beta_row.2, Some(6));
-    assert!((beta_row.3.unwrap() - 1.5).abs() < 0.01);
+    assert_eq!(beta_row.page, Some(6));
+    assert!((beta_row.zoom.unwrap() - 1.5).abs() < 0.01);
     assert_eq!(
-        beta_row.4, None,
+        beta_row.reopened_page, None,
         "session reopen must not show quiet page line"
     );
 }
