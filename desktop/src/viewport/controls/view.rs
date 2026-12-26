@@ -4,6 +4,7 @@ use super::{Action, Command, Origin, Panel, Settings, Status, Viewer, applicatio
 use crate::application::update;
 use crate::bounded_json::shown;
 use crate::engine::XfaForm;
+use crate::shell::catalog::NoticeText;
 use crate::shell::status::{Message as _, Voice};
 use crate::shell::{
     commands::Focus,
@@ -264,7 +265,7 @@ pub(super) fn file_type_icon(kind: FileTypeKind, dark: bool, scale: f32) -> AnyE
 /// Stable's `StartRecentFiles.vue` `@container (max-width: 40rem)` compact
 /// table threshold: below `640 px * scale`, Location and the table header row
 /// collapse into a stacked list so column headers never wrap letter-by-letter.
-fn recent_table_is_compact(main_width: f32, scale: f32) -> bool {
+pub(super) fn recent_table_is_compact(main_width: f32, scale: f32) -> bool {
     main_width <= 640.0 * scale
 }
 
@@ -566,11 +567,7 @@ impl Viewer {
         let primary_enabled = save_state.enabled && !focus.saving;
         let trigger_enabled = primary_enabled || save_as_state.enabled;
 
-        let save_label = if focus.save_failed {
-            text(cx, "status.saveFailed")
-        } else {
-            text(cx, "toolbar.save")
-        };
+        let save_label = text(cx, "toolbar.save");
         let save_shortcut = save.hint();
         let options_label = text(cx, "toolbar.saveOptions");
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
@@ -2572,10 +2569,13 @@ impl Viewer {
                 )
             }
         };
-        if let Some(key) = notice_key
+        // Page failures use Unchanged and never offer a save action. A failed Save
+        // always asks for a fresh choice, even if a linked view has since saved.
+        if let NoticeText::Key(key) | NoticeText::EditsOpen(key) = notice
             && matches!(
-                key,
-                "errors.save.originalChanged"
+                *key,
+                "errors.file.onlineOnly"
+                    | "errors.save.originalChanged"
                     | "errors.save.fileChanged"
                     | "errors.save.fileReadOnly"
                     | "errors.save.permissionDenied"
@@ -3018,8 +3018,9 @@ impl Viewer {
                         .track_scroll(scroll)
                 });
 
-            if !compact_table {
-                let col_head = div()
+            // Above the list, not in it: the headings stay while the rows scroll.
+            let col_head = (!compact_table).then(|| {
+                div()
                     .id("recent-table-head")
                     .debug_selector(|| "recent-table-head".into())
                     .flex()
@@ -3064,9 +3065,8 @@ impl Viewer {
                             .truncate()
                             .child(text(cx, "emptyState.columnOpened")),
                     )
-                    .child(div().w(px(actions_width)).flex_none());
-                list = list.child(col_head);
-            }
+                    .child(div().w(px(actions_width)).flex_none())
+            });
 
             let remove_label = text(cx, "emptyState.removeFromRecent");
             let reveal_label = text(cx, "status.showInFolder");
@@ -3363,11 +3363,20 @@ impl Viewer {
                         .when(!page_scrolls, |d| d.flex_1().min_h_0().overflow_hidden())
                         .border_t_1()
                         .border_color(divider)
-                        .child(list);
+                        .children(col_head);
                     if page_scrolls {
-                        frame.into_any_element()
+                        frame.child(list).into_any_element()
                     } else {
-                        crate::ui::vertical_scrollbar(frame, scroll).into_any_element()
+                        let rows = div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .child(list);
+                        frame
+                            .child(crate::ui::vertical_scrollbar(rows, scroll))
+                            .into_any_element()
                     }
                 })
                 .when(!compact_table, |d| {
@@ -3435,13 +3444,8 @@ impl Viewer {
         let subtitle = text(cx, "emptyState.openSubtitle");
         let pane_width = self.effective_pane_width(window);
         let start_layout = super::settings_page::start_layout(pane_width, scale);
-        let recent = self.start_recent(
-            theme,
-            scale,
-            start_layout.main_width,
-            !start_layout.side_rail,
-            cx,
-        );
+        let page_scrolls = self.recent_page_scrolls(window, cx);
+        let recent = self.start_recent(theme, scale, start_layout.main_width, page_scrolls, cx);
         let open_panel = div()
             .id("start-open-panel")
             .flex()
@@ -3546,6 +3550,9 @@ impl Viewer {
         }
         if matches!(dialog.panel, Panel::Crop(_)) {
             return Some(self.crop_overlay(dialog, window, cx));
+        }
+        if let Panel::Extract(extract) = &dialog.panel {
+            return Some(self.extract_overlay(dialog, extract, window, cx));
         }
         if matches!(dialog.panel, Panel::Equalize(_)) {
             return Some(self.equalize_overlay(cx));
@@ -3772,18 +3779,35 @@ impl Viewer {
                             ],
                         )
                     }
-                    Panel::ConfirmClose { scope, changes, .. } => {
+                    Panel::ConfirmClose {
+                        scope,
+                        changes,
+                        save,
+                        ..
+                    } => {
                         let (title, mut description, rows) = if !without_save {
                             let (title, description) = self.confirm_close_copy(*scope, cx);
-                            (
-                                title,
-                                description,
-                                vec![
-                                    text(cx, "common.cancel"),
-                                    text(cx, "status.saveChanges"),
-                                    text(cx, "tabs.discardChanges"),
-                                ],
-                            )
+                            let mut rows = vec![text(cx, "common.cancel")];
+                            match save {
+                                super::CloseSave::Current => {
+                                    rows.push(text(cx, "status.saveChanges"))
+                                }
+                                super::CloseSave::Copy { original } => {
+                                    rows.push(text(cx, "status.retryCopy"));
+                                    if let Some(path) = original {
+                                        let name =
+                                            path.file_name().unwrap_or_default().to_string_lossy();
+                                        rows.push(
+                                            text(cx, "status.saveOriginal").replace(
+                                                "{name}",
+                                                &format!("\u{2068}{name}\u{2069}"),
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                            rows.push(text(cx, "tabs.discardChanges"));
+                            (title, description, rows)
                         } else if !changes.jobs.is_empty() {
                             let (title, description) = self.confirm_stop_copy(changes, cx);
                             (
@@ -3859,17 +3883,19 @@ impl Viewer {
                 } else {
                     modal.body_description(description).close_ring(false)
                 };
+                let last = rows.len() - 1;
                 for (index, label) in rows.into_iter().enumerate() {
                     let button = match (clear || without_save, index) {
                         (true, 0) => crate::ui::DialogButton::secondary(label, row(index)),
                         (true, _) => crate::ui::DialogButton::danger(label, row(index)),
                         (false, 0) => crate::ui::DialogButton::ghost(label, row(index)),
-                        (false, 2) => crate::ui::DialogButton::new(
+                        (false, i) if i == last => crate::ui::DialogButton::new(
                             crate::ui::dialog::ButtonKind::DangerGhost,
                             label,
                             row(index),
                         )
                         .leading(),
+                        (false, 2) => crate::ui::DialogButton::secondary(label, row(index)),
                         _ => crate::ui::DialogButton::primary(label, row(index)),
                     };
                     modal = modal.button(button);
@@ -3878,6 +3904,7 @@ impl Viewer {
             }
             Panel::Ocr(_)
             | Panel::Crop(_)
+            | Panel::Extract(_)
             | Panel::Equalize(_)
             | Panel::Output(_)
             | Panel::Password(_)
@@ -4097,6 +4124,71 @@ mod tests {
                     cx.debug_bounds("recent-col-head-name").unwrap().left(),
                     name_left
                 );
+            }
+        }
+    }
+
+    /// The column headings keep their place while the rows move under them, with the rail beside the
+    /// table and above it, and the wheel over the headings moves the rows too.
+    #[gpui::test]
+    fn recent_headings_stay_while_the_rows_scroll(cx: &mut gpui::TestAppContext) {
+        use crate::viewport::{chrome::ChromeViewerHost, tab::tests::test_options};
+        use crate::workspace::recent::Recent;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut recent = Recent::load(None, false).unwrap();
+        for index in 0..40 {
+            let file = dir.path().join(format!("sample-{index}.pdf"));
+            std::fs::write(&file, b"%PDF-1.4\n").unwrap();
+            assert!(recent.opened(&file).unwrap());
+        }
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            crate::field::install(cx);
+            application::install_test_workspace(cx);
+            session::install(None, None, recent, test_options(), (1280., 800.), cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let viewer = cx.new(|cx| Viewer::new(test_options(), "start".into(), window, cx));
+            ChromeViewerHost::new(viewer, window, cx)
+        });
+        let handle = cx.update(|window, _| window.window_handle());
+        for (width, side_rail) in [(1280., true), (900., false)] {
+            assert_eq!(
+                super::super::settings_page::start_layout(width, 1.).side_rail,
+                side_rail
+            );
+            cx.simulate_window_resize(handle, gpui::size(px(width), px(800.)));
+            // The page learns its new width in the first frame, then starts from the first row.
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            }
+            let head = cx.debug_bounds("recent-table-head").unwrap();
+            cx.simulate_event(gpui::ScrollEvent {
+                position: point(head.center().x, head.bottom() + px(90.)),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(5000.))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let row = cx.debug_bounds("recent-row-0").unwrap();
+            assert_eq!(row.top(), head.bottom(), "{width}");
+            for (at, moved) in [
+                (point(row.center().x, row.top() + px(90.)), 60.),
+                (head.center(), 120.),
+            ] {
+                cx.simulate_event(gpui::ScrollEvent {
+                    position: at,
+                    delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-60.))),
+                    ..Default::default()
+                });
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                assert_eq!(cx.debug_bounds("recent-table-head"), Some(head), "{width}");
+                let now = cx.debug_bounds("recent-row-0").unwrap();
+                assert_eq!(now.top(), row.top() - px(moved), "{width}");
             }
         }
     }
@@ -5269,6 +5361,7 @@ mod tests {
                     view.update(cx, |viewer, cx| {
                         viewer.show_panel(
                             Panel::ConfirmClose {
+                                save: crate::viewport::controls::CloseSave::Current,
                                 target: viewer.next_document,
                                 scope,
                                 changes: Default::default(),
@@ -7129,7 +7222,11 @@ mod tests {
             window.resize(gpui::size(px(1440.), px(900.)));
             view.update(cx, |viewer, cx| {
                 viewer.status = crate::viewport::Status::Open;
-                // Extract works on the selected pages.
+                // A known plain catalog takes Extract straight to the system picker.
+                let doc = viewer.document.as_mut().unwrap();
+                doc.reader = crate::viewport::reader::Readers::default()
+                    .inert_pdf_catalog(doc.path.clone(), doc.pages[0], serde_json::json!({}))
+                    .reader;
                 viewer
                     .rail
                     .selection
