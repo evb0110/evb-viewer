@@ -41,6 +41,51 @@ use gpui::*;
 /// loop drops it instead of turning window activation into a bare `Alt` tap.
 pub(crate) const SYNTHETIC_ACTIVATE_ALT_EXTRA_INFO: usize = 0x4750_5549;
 
+thread_local! {
+    static ATTENTION_GEN: Cell<u64> = const { Cell::new(0) };
+    static FLASHING_HWNDS: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
+}
+
+fn track_attention(hwnd: HWND) {
+    FLASHING_HWNDS.with_borrow_mut(|windows| {
+        if !windows.contains(&hwnd) {
+            windows.push(hwnd);
+        }
+    });
+}
+
+/// EVB Viewer patch: whether `window` is the system foreground window and not
+/// minimized (unlike `GetActiveWindow`, which reflects only this thread's queue).
+pub fn is_window_in_front(window: &gpui::Window) -> bool {
+    let Ok(handle) = rwh::HasWindowHandle::window_handle(window) else {
+        return window.is_window_active();
+    };
+    let rwh::RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return window.is_window_active();
+    };
+    let hwnd = HWND(handle.hwnd.get() as *mut std::ffi::c_void);
+    unsafe { GetForegroundWindow() == hwnd && !IsIconic(hwnd).as_bool() }
+}
+
+/// EVB Viewer patch: stops any active taskbar flash requested via `request_attention`
+/// and invalidates any queued flash not yet dispatched.
+pub fn cancel_attention() {
+    ATTENTION_GEN.set(ATTENTION_GEN.get().wrapping_add(1));
+    let windows = FLASHING_HWNDS.with_borrow_mut(std::mem::take);
+    for hwnd in windows {
+        if unsafe { IsWindow(Some(hwnd)).as_bool() } {
+            let info = FLASHWINFO {
+                cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+                hwnd,
+                dwFlags: FLASHW_STOP,
+                uCount: 0,
+                dwTimeout: 0,
+            };
+            let _ = unsafe { FlashWindowEx(&info) };
+        }
+    }
+}
+
 pub(crate) struct WindowsWindow {
     inner: Rc<WindowsWindowInner>,
 }
@@ -282,6 +327,11 @@ impl WindowsWindowInner {
         if let Some(platform) = self.platform.upgrade() {
             platform.unregister_window(self.hwnd);
         }
+    }
+
+    pub(crate) fn untrack_attention(&self) {
+        let hwnd = self.hwnd;
+        FLASHING_HWNDS.with_borrow_mut(|windows| windows.retain(|&w| w != hwnd));
     }
 
     pub(crate) fn request_frame(&self) {
@@ -878,9 +928,10 @@ impl PlatformWindow for WindowsWindow {
                         return;
                     }
 
-                    // If the window is minimized, restore it.
+                    // If the window is minimized, restore it synchronously on our UI thread
+                    // before requesting foreground activation.
                     if IsIconic(hwnd).as_bool() {
-                        ShowWindowAsync(hwnd, SW_RESTORE).ok().log_err();
+                        let _ = ShowWindow(hwnd, SW_RESTORE);
                     }
 
                     SetActiveWindow(hwnd).ok();
@@ -933,22 +984,33 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn request_attention(&self) {
-        if self.is_active() {
+        let hwnd = self.inner.hwnd;
+        if unsafe { GetForegroundWindow() == hwnd && !IsIconic(hwnd).as_bool() } {
             return;
         }
-
-        let hwnd = self.inner.hwnd;
+        let generation = ATTENTION_GEN.get();
         self.inner
             .executor
             .spawn(async move {
+                if ATTENTION_GEN.get() != generation {
+                    return;
+                }
+                if !unsafe { IsWindow(Some(hwnd)).as_bool() }
+                    || unsafe { GetForegroundWindow() } == hwnd
+                {
+                    return;
+                }
+                // EVB Viewer patch: flash continuously until the window comes to the
+                // foreground or `cancel_attention` sends `FLASHW_STOP`.
                 let info = FLASHWINFO {
                     cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
                     hwnd,
-                    dwFlags: FLASHW_ALL,
-                    uCount: 1,
+                    dwFlags: FLASHW_ALL | FLASHW_TIMERNOFG,
+                    uCount: 0,
                     dwTimeout: 0,
                 };
-                unsafe { FlashWindowEx(&info).ok().log_err() };
+                let _ = unsafe { FlashWindowEx(&info) };
+                track_attention(hwnd);
             })
             .detach();
     }
