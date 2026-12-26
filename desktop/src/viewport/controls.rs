@@ -2916,6 +2916,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let failed = (self.shared()).and_then(|shared| shared.read(cx).failed_save);
         let Some(dialog) = &mut self.controls.dialog else {
             return;
         };
@@ -2952,9 +2953,7 @@ impl Viewer {
                         CloseSave::Copy {
                             original: Some(path),
                         } if index == 2 => protected::Saving::Original(path.clone()),
-                        CloseSave::Copy { .. } => protected::Saving::another_copy(
-                            self.shared().and_then(|shared| shared.read(cx).failed_save),
-                        ),
+                        CloseSave::Copy { .. } => protected::Saving::another_copy(failed),
                     };
                     let (scope, changes) = (*scope, changes.clone());
                     if let Some(dialog) = self.controls.dialog.take() {
