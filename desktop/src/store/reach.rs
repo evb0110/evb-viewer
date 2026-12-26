@@ -942,6 +942,19 @@ mod tests {
         assert!(file.exists() && aside.exists());
     }
 
+    /// The first question was answered, and then the drive stops in the middle of a read.
+    #[test]
+    fn a_look_at_a_file_ends_soon_after_its_drive_stops() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("own.pdf");
+        std::fs::write(&file, vec![0; 100_000]).unwrap();
+        assert_eq!(while_it_delivers(&file, || 7), Some(7));
+        let drive = drills::Dead::in_reads(&file);
+        assert_eq!(while_it_delivers(&file, || 7), None);
+        assert!(!is_silent(&file), "a later start or a click asks it again");
+        drive.answer();
+    }
+
     /// A file of the cloud refuses each piece while it is on its way.
     #[cfg(unix)]
     #[test]

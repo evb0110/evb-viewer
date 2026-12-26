@@ -999,6 +999,11 @@ mod tests {
             preserve_page_error(&op, Error::new("online-only", "remote.pdf")).code,
             "online-only"
         );
+        let number = if cfg!(windows) { 112 } else { 28 };
+        for code in ["online-only", "online-only-part"] {
+            let classified = Error::new(code, format!("Scan (os error {number}).png"));
+            assert_eq!(preserve_page_error(&op, classified.clone()), classified);
+        }
         let part = Error::new("online-only-part", "component read timed out");
         assert_eq!(preserve_page_error(&op, part.clone()), part);
         // A single PDF passes through one_pdf unchanged. Only the insert job reads it.

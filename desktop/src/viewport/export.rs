@@ -1592,6 +1592,53 @@ mod tests {
         }
     }
 
+    /// The name was free when the chooser gave it, so nobody was asked about the file that took it since.
+    #[gpui::test]
+    fn an_export_never_replaces_a_file_that_came_after_the_chooser(cx: &mut gpui::TestAppContext) {
+        use crate::store::drill::testing;
+        for (name, format) in [("free.docx", None), ("free.png", Some(output::Format::Png))] {
+            let (dir, view, cx) = editable_tab(name, cx);
+            cx.executor().allow_parking();
+            let dir = dir.canonicalize().unwrap();
+            let path = dir.join(name);
+            cx.update(|window, cx| {
+                cx.global_mut::<crate::workspace::session::Session>().store =
+                    Some(crate::store::Store::open(&dir.join("store")).unwrap());
+                view.update(cx, |viewer, cx| {
+                    let generation = viewer.page_targets().generation;
+                    match format {
+                        None => viewer.export_docx_pages(vec![1], generation, cx),
+                        Some(format) => {
+                            let request = output::Export {
+                                format,
+                                pages: vec![1],
+                                conversion: Default::default(),
+                                bookmarks: false,
+                            };
+                            viewer.choose_output(request, generation, window, cx);
+                        }
+                    }
+                })
+            });
+            let late = path.clone();
+            testing::on("chooser-closed", move || {
+                // chance-ok: the clock of the file system goes in steps, and the file must be newer
+                std::thread::sleep(Duration::from_millis(30));
+                fs::write(&late, b"of another program")
+            });
+            cx.simulate_new_path_selection(|_| Some(path.clone()));
+            cx.run_until_parked();
+            testing::clear();
+            cx.update(|_, cx| {
+                let viewer = view.read(cx);
+                assert!(!viewer.exporting());
+                assert!(viewer.export.outcome.as_ref().unwrap().warn, "{name}");
+            });
+            assert_eq!(fs::read(&path).unwrap(), b"of another program", "{name}");
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
     #[gpui::test]
     fn multipage_tiff_shows_the_page_count_and_the_current_phase(cx: &mut gpui::TestAppContext) {
         crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
