@@ -150,6 +150,47 @@ fn page_edits_leave_the_pictures_and_fonts_of_removed_pages_behind() {
 }
 
 #[test]
+fn page_edits_distinguish_a_stamp_state_and_an_image_named_p_from_a_page_link() {
+    let mut pdf = SharedResources::new();
+    let visible = pdf.picture("KEPTMARK");
+    let discarded = pdf.picture("DISCARD!");
+    pdf.name("XObject", "Visible", visible);
+    pdf.name("XObject", "P", discarded);
+    // Separate dictionaries both list the two images.
+    let first = pdf.page(drawing("/P Do"));
+    pdf.document.get_dictionary_mut(first).unwrap().set(
+        "Resources",
+        dictionary! { "XObject" => dictionary! { "Visible" => visible, "P" => discarded } },
+    );
+    let second = pdf.page(drawing(""));
+    let appearance = pdf.document.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Form", "Resources" => pdf.resources,
+            "BBox" => vec![0.into(), 0.into(), 9.into(), 9.into()],
+        },
+        b"/Visible Do".to_vec(),
+    ));
+    let stamp = pdf.document.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Stamp", "P" => second,
+        "Rect" => vec![0.into(), 0.into(), 9.into(), 9.into()],
+        "AP" => dictionary! { "N" => dictionary! { "P" => appearance } }, "AS" => "P",
+    });
+    pdf.document
+        .get_dictionary_mut(second)
+        .unwrap()
+        .set("Annots", vec![Object::Reference(stamp)]);
+    let input = pdf.save();
+    let split = ws09_split_instructions(&[(1, 100.0, 100.0)]);
+    for output in [
+        extract_browser_pdf_pages(&input, &[2]).unwrap().data,
+        split_pages_bytes(&input, &split).unwrap().data,
+    ] {
+        assert!(holds(&output, "KEPTMARK"));
+        assert!(!holds(&output, "DISCARD!"));
+    }
+}
+
+#[test]
 fn page_edits_keep_what_kept_pages_draw_through_forms_patterns_fonts_and_appearances() {
     let mut pdf = SharedResources::new();
     // Each picture is named by the shared dictionary only, and each holder

@@ -149,12 +149,10 @@ pub(crate) fn objects_reached_by_pages(
     reached
 }
 
-/// The values of a dictionary, without the links back to pages and fields.
+/// Resource names can be anything, including /P and /Parent. The walk stops
+/// at page objects themselves and visits each indirect object only once.
 fn outgoing(dictionary: &Dictionary) -> impl Iterator<Item = &Object> {
-    dictionary
-        .iter()
-        .filter(|(key, _)| !matches!(key.as_slice(), b"Parent" | b"P"))
-        .map(|(_, value)| value)
+    dictionary.iter().map(|(_, value)| value)
 }
 
 /// Drops from the resource dictionaries of `pages` the names no kept content
@@ -436,7 +434,7 @@ impl<R: Fn(ObjectId, &Stream) -> Option<Stream>> Walk<'_, R> {
             let mut appearances = Vec::new();
             for key in [b"AP".as_slice(), b"MK"] {
                 if let Ok(value) = annotation.get(key) {
-                    appearances.extend(self.drawn_below(value, &scope));
+                    appearances.extend(self.drawn_below(value, Some(&scope)));
                 }
             }
             // A reader that draws the text anew takes the font from the
@@ -517,14 +515,13 @@ impl<R: Fn(ObjectId, &Stream) -> Option<Stream>> Walk<'_, R> {
         let Ok(catalog) = self.document.catalog() else {
             return;
         };
-        let scope = Scope::default();
         if let Ok(names) = catalog.get(b"Names") {
-            self.drawn_below(names, &scope);
+            self.drawn_below(names, None);
         }
         let Ok(form) = catalog.get(b"AcroForm") else {
             return;
         };
-        self.drawn_below(form, &scope);
+        self.drawn_below(form, None);
         let resources = match self.document.dereference(form) {
             Ok((Some(id), _)) => Place::object(id).child(self.document, b"DR"),
             Ok((None, Object::Dictionary(_))) => self
@@ -545,8 +542,9 @@ impl<R: Fn(ObjectId, &Stream) -> Option<Stream>> Walk<'_, R> {
 
     /// Draws each form `object` leads to without passing a page or a form, and
     /// gives them.
-    fn drawn_below(&mut self, object: &Object, scope: &Scope) -> Vec<ObjectId> {
+    fn drawn_below(&mut self, object: &Object, page_scope: Option<&Scope>) -> Vec<ObjectId> {
         let document = self.document;
+        let scope = page_scope.cloned().unwrap_or_default();
         let mut drawn = Vec::new();
         let mut seen = HashSet::new();
         let mut pending = vec![object];
@@ -559,7 +557,7 @@ impl<R: Fn(ObjectId, &Stream) -> Option<Stream>> Walk<'_, R> {
             }
             match (id, object) {
                 (Some(id), Object::Stream(_)) => {
-                    self.draw(XOBJECT, Place::object(id), scope);
+                    self.draw(XOBJECT, Place::object(id), &scope);
                     drawn.push(id);
                 }
                 (_, Object::Array(items)) => pending.extend(items),
@@ -567,6 +565,9 @@ impl<R: Fn(ObjectId, &Stream) -> Option<Stream>> Walk<'_, R> {
                     match (id, name_of(document, dictionary, b"Type")) {
                         (Some(id), Some(b"Template")) => self.page(id),
                         (_, Some(b"Page" | b"Pages" | b"Template")) => {}
+                        // An appearance state named /P, /DR, etc. is a drawing,
+                        // not a link back to a page or a catalog entry.
+                        _ if page_scope.is_some() => pending.extend(outgoing(dictionary)),
                         _ => pending.extend(
                             dictionary
                                 .iter()
