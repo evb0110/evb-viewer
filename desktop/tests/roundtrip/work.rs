@@ -205,11 +205,12 @@ fn add(edits: &mut PilotEdit, added: &Added, typing: bool) -> Option<NoteDraft> 
             draft
         }
         Kind::Note => {
-            let [left, _, _, top] = rect(&fields["position"]).pdf(PAGE).unwrap();
-            let mut draft =
-                NoteDraft::sticky(*page_index, PAGE, [left, top], &text(fields, "color"))
-                    .unwrap()
-                    .authored(added.author.clone());
+            // The tool puts the note around the clicked place.
+            let [left, bottom, right, top] = rect(&fields["position"]).pdf(PAGE).unwrap();
+            let clicked = [(left + right) / 2., (bottom + top) / 2.];
+            let mut draft = NoteDraft::sticky(*page_index, PAGE, clicked, &text(fields, "color"))
+                .unwrap()
+                .authored(added.author.clone());
             draft.text = text(fields, "contents");
             draft
         }

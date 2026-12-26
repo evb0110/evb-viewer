@@ -168,7 +168,11 @@ pub(crate) fn now_ms() -> u64 {
 
 /// Streams a document file in 64 KiB chunks to compute its SHA-256 content hash.
 pub(crate) fn hash_file(path: &Path) -> io::Result<String> {
-    let mut file = File::open(path)?;
+    hash_reader(File::open(path)?)
+}
+
+/// `hash_file` of what is left to read of `file`.
+pub(crate) fn hash_reader(mut file: impl Read) -> io::Result<String> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
@@ -233,7 +237,7 @@ pub(crate) fn open_document_with_hash(
                 .to_str()
                 .is_some_and(|s| s.starts_with('p') && s.ends_with(".jpg"))
             {
-                let _ = fs::remove_file(entry.path());
+                let _ = fsio::remove(&entry.path());
             }
         }
     }
@@ -289,7 +293,7 @@ pub(crate) fn remove_other_versions(root: &Path) {
             && entry.file_name().to_str().is_some_and(is_valid_hash)
             && !is_current(&entry.path())
         {
-            let _ = fs::remove_dir_all(entry.path());
+            let _ = fsio::remove(&entry.path());
         }
     }
 }
@@ -314,7 +318,7 @@ fn remove_files(dir: &Path) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         if entry.file_type()?.is_file() && entry.file_name().to_str().is_some_and(is_cache_file) {
-            removed = removed.and(fs::remove_file(entry.path()));
+            removed = removed.and(fsio::remove(&entry.path()));
         }
     }
     // Anything else in it keeps the folder.
@@ -440,7 +444,7 @@ pub(crate) fn prune(
         let touched = read_touched_ms(&path);
         let bytes = dir_size(&path);
         if keep_hash != Some(name.as_str()) && now.saturating_sub(touched) > max_age_ms {
-            let _ = fs::remove_dir_all(&path);
+            let _ = fsio::remove(&path);
             continue;
         }
         docs.push((name, path, touched, bytes));
@@ -458,7 +462,7 @@ pub(crate) fn prune(
         if kept_count <= max_docs && total_bytes <= max_bytes {
             break;
         }
-        if fs::remove_dir_all(&path).is_ok() {
+        if fsio::remove(&path).is_ok() {
             kept_count = kept_count.saturating_sub(1);
             total_bytes = total_bytes.saturating_sub(bytes);
         }
@@ -494,7 +498,7 @@ fn trim_active_dir_pages(dir: &Path, mut excess: u64) {
         if excess == 0 {
             break;
         }
-        if fs::remove_file(&path).is_ok() {
+        if fsio::remove(&path).is_ok() {
             excess = excess.saturating_sub(len);
         }
     }

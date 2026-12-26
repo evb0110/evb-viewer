@@ -307,6 +307,7 @@ fn write_journal(destination: &Path, value: &Value) -> io::Result<()> {
     let path = journal_path(destination);
     let temp = sibling_temp(&path);
     let written = (|| {
+        super::reach::still_wanted()?;
         let mut bytes = serde_json::to_vec(value)?;
         bytes.push(b'\n');
         fs::write(&temp, bytes)?;
@@ -362,7 +363,8 @@ pub fn recover(destination: &Path) -> io::Result<bool> {
                 }
                 assert_matches(&journal.backup, &journal.destination, content_only)?;
             }
-            let linked = require_backup && fsio::same_file(destination, &journal.backup);
+            let linked = require_backup
+                && fsio::is_proved_same_file(destination, &journal.backup).unwrap_or(false);
             if !linked {
                 let relaxed = Match {
                     allow_backup_metadata_change: true,
@@ -411,6 +413,31 @@ pub fn recover(destination: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Runs `read`, and if `path`, one of our own files, is missing settles a present replacement journal before reading once
+/// more. A journal that cannot be settled returns an `ErrorKind::Other` error so callers treat the
+/// file as unreadable, never as missing or damaged content. Files that are not missing are
+/// untouched.
+pub fn read_recovered<T>(
+    path: &Path,
+    mut read: impl FnMut() -> io::Result<T>,
+) -> io::Result<Option<T>> {
+    match read() {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if fsio::is_missing(&error) => {
+            let recovered = super::gate::write().and_then(|_write| recover(path));
+            if !recovered.map_err(io::Error::other)? {
+                return Ok(None);
+            }
+            match read() {
+                Ok(value) => Ok(Some(value)),
+                Err(error) if fsio::is_missing(&error) => Ok(None),
+                Err(error) => Err(error),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
 // ---- Replacement.
 
 /// Gives the staged copy the replaced file's permissions and makes its bytes durable.
@@ -455,6 +482,14 @@ pub(crate) fn exchange(temp: &Path, destination: &Path) -> Exchange {
         ) else {
             return Exchange::Refused;
         };
+        #[cfg(target_vendor = "apple")]
+        if !evb_updater::macos::can_swap(destination) {
+            return Exchange::Refused;
+        }
+        // The looks above can have waited for the drive.
+        if super::reach::still_wanted().is_err() {
+            return Exchange::Refused;
+        }
         let _ = drill::point("s4-swap");
         #[cfg(target_os = "linux")]
         // SAFETY: both arguments are valid NUL-terminated paths that outlive the call.
@@ -467,10 +502,6 @@ pub(crate) fn exchange(temp: &Path, destination: &Path) -> Exchange {
                 libc::RENAME_EXCHANGE,
             )
         };
-        #[cfg(target_vendor = "apple")]
-        if !evb_updater::macos::can_swap(destination) {
-            return Exchange::Refused;
-        }
         #[cfg(target_vendor = "apple")]
         // SAFETY: both arguments are valid NUL-terminated paths that outlive the call.
         let _ = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) };
@@ -519,6 +550,8 @@ pub enum Target<'a> {
     /// A replaceable model cache keeps the staged file's usable permissions.
     Cache,
     Missing,
+    /// As `Missing`, and only on a volume that itself refuses to replace a file.
+    New,
     BackUp(&'a Path),
 }
 
@@ -597,6 +630,13 @@ pub fn atomic_replace(
         }
         return installed(lost_rights);
     }
+    if matches!(target, Target::New) {
+        if let Err(error) = fsio::create_from(temp, destination) {
+            log::warn!("The volume did not create the file: {error}");
+            return Err(changed());
+        }
+        return installed(lost_rights);
+    }
     if let Target::BackUp(backup) = target {
         fsio::assert_no_symlink(backup)?;
         let staged = witness::path_fact(temp)?;
@@ -634,7 +674,13 @@ pub fn atomic_replace(
             fsio::sync_parent(destination);
             return Ok(Replaced { lost_rights, stamp });
         }
-        retry_before_displacement(|| fs::rename(destination, backup), assert_current)?;
+        retry_before_displacement(
+            || {
+                drill::point("s4-displace")?;
+                fs::rename(destination, backup)
+            },
+            assert_current,
+        )?;
         fsync_path(backup);
         drill::point("s4-displaced")?;
         (_, lost_rights) = follow(backup, temp)?;
@@ -692,7 +738,7 @@ fn journaled_replace(
     if let Err(promotion) = promoted {
         match (inspect(&backup), inspect(destination)) {
             (PathState::Missing, PathState::File) => {
-                let _ = fs::remove_file(journal_path(destination));
+                let _ = fsio::remove_on_drive(&journal_path(destination));
             }
             (PathState::Unsafe, _) | (_, PathState::Unsafe) => {}
             _ => {
@@ -715,10 +761,58 @@ fn journaled_replace(
         )));
     }
     fsio::sync_parent(destination);
-    if fsio::remove(&backup).is_ok() {
-        let _ = fs::remove_file(journal_path(destination));
+    if fsio::remove_on_drive(&backup).is_ok() {
+        let _ = fsio::remove_on_drive(&journal_path(destination));
     }
     Ok(())
+}
+
+/// Simulates a power cut during Electron 0.1.637's journaled Windows atomic replace
+/// (`electron/utils/atomicReplace.ts`): writes the exact v1 journal beside `destination`,
+/// then renames `destination` to its owned `.bak-<16 hex>` backup before the staged file moves in.
+#[cfg(test)]
+pub(crate) fn write_cut_01637_replace(
+    destination: &Path,
+    old_bytes: &[u8],
+    new_bytes: &[u8],
+) -> (PathBuf, PathBuf) {
+    let parent = destination.parent().expect("parent dir");
+    fs::create_dir_all(parent).unwrap();
+    let staged = parent.join(".0123456789abcdef.tmp");
+    let backup = PathBuf::from(format!(
+        "{}.bak-0123456789abcdef",
+        destination.to_string_lossy()
+    ));
+    let journal = journal_path(destination);
+    fs::write(destination, old_bytes).unwrap();
+    fs::write(&staged, new_bytes).unwrap();
+    let snapshot_of = |path: &Path, bytes: &[u8]| {
+        let stat = witness::path_stat(path).unwrap().unwrap();
+        assert!(bytes.len() as u64 <= SAMPLE_BYTES);
+        let mut hasher = Sha256::new();
+        hasher.update(format!("0:{}:", bytes.len()).as_bytes());
+        hasher.update(bytes);
+        json!({
+            "ctimeNs": stat.ctime_ns.to_string(),
+            "deviceId": stat.dev.to_string(),
+            "inode": stat.ino.to_string(),
+            "linkCount": stat.nlink.to_string(),
+            "mtimeNs": stat.mtime_ns.to_string(),
+            "sampleSha256": witness::hex(&hasher.finalize()),
+            "size": stat.size.to_string(),
+        })
+    };
+    let record = json!({
+        "version": 1,
+        "sourcePath": staged.to_string_lossy(),
+        "destinationPath": destination.to_string_lossy(),
+        "backupPath": backup.to_string_lossy(),
+        "destinationSnapshot": snapshot_of(destination, old_bytes),
+        "sourceSnapshot": snapshot_of(&staged, new_bytes),
+    });
+    fs::write(&journal, format!("{record}\n")).unwrap();
+    fs::rename(destination, &backup).unwrap();
+    (backup, journal)
 }
 
 #[cfg(all(test, unix))]

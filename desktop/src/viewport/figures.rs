@@ -7,6 +7,7 @@ use crate::{
     djvu::answer,
     engine::{Error, Reply},
     history::annotations::{Entity, Kind},
+    jobs::files,
     pilot_edit::geometry::marker_point,
     session::{Session, TileRequest},
     shell::commands::Action,
@@ -79,7 +80,7 @@ impl Sketch {
         fields
     }
 
-    fn large_enough(&self) -> bool {
+    pub(super) fn large_enough(&self) -> bool {
         let (w, h) = (
             (self.end[0] - self.start[0]).abs(),
             (self.end[1] - self.start[1]).abs(),
@@ -420,10 +421,10 @@ impl Viewer {
             pictures.pending.insert((id, key.clone()));
             let (path, revision) = (doc.path.clone(), doc.revision.to_string());
             cx.spawn(async move |this, cx| {
-                let read = cx
-                    .background_executor()
-                    .spawn(async move { read_saved(path, revision, page, object, pixels) })
-                    .await;
+                let read = files::run(path.clone(), cx.background_executor(), move || {
+                    read_saved(path, revision, page, object, pixels)
+                })
+                .await;
                 let _ = this.update(cx, |viewer, cx| viewer.picture_read(id, key, read, cx));
             })
             .detach();
@@ -482,8 +483,8 @@ impl Viewer {
         let Some(Tool::Shape(figure)) = self.editor.tool else {
             return false;
         };
-        let Some(doc) = &self.document else {
-            return false;
+        let Some(doc) = self.document.as_ref().filter(|_| self.can_annotate()) else {
+            return true;
         };
         if let Some((number, pdf)) = doc.text.pdf_point(position) {
             let at = marker_point(doc.pages[number - 1], pdf);
@@ -768,9 +769,10 @@ impl Viewer {
                             return;
                         }
                         Some(
-                            cx.background_executor()
-                                .spawn(async move { crate::pilot_edit::read_image(&path) })
-                                .await,
+                            files::run(path.clone(), cx.background_executor(), move || {
+                                crate::pilot_edit::read_image(&path)
+                            })
+                            .await,
                         )
                     }
                     None => None,

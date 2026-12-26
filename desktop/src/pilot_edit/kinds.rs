@@ -125,6 +125,26 @@ fn cancelled() -> Error {
     Error::new("cancelled", "Annotation read cancelled")
 }
 
+/// What the read of a whole document gives its history: the annotations, how complete the read is
+/// and the labels, bookmarks and opening page.
+pub(crate) type Inventoried = (Vec<Entity>, AnnotationInventory, Metadata);
+
+/// What `read_inventory` finds in a blank document of `pages` pages.
+pub(crate) fn blank_inventory(pages: usize) -> Inventoried {
+    let catalog = json!({"pageLabels": [], "bookmarks": []});
+    (
+        Vec::new(),
+        AnnotationInventory {
+            complete: true,
+            omissions: Vec::new(),
+            scanned_page_count: pages,
+            total_page_count: pages,
+            total_records: 0,
+        },
+        Metadata::from_catalog(&catalog, pages as u32),
+    )
+}
+
 /// Read the catalog and one complete annotation stream in the same cancellable task. The parser resolves duplicate names and
 /// replies across all pages.
 pub(crate) fn read_inventory(
@@ -133,7 +153,7 @@ pub(crate) fn read_inventory(
     owner: jobs::OwnerId,
     stop: &Stop,
     max_records: usize,
-) -> Result<(Vec<Entity>, AnnotationInventory, Metadata), Error> {
+) -> Result<Inventoried, Error> {
     read_inventory_in(&jobs::app()?, path, total_pages, owner, stop, max_records)
 }
 
@@ -145,7 +165,7 @@ pub(crate) fn read_inventory_in(
     owner: jobs::OwnerId,
     stop: &Stop,
     max_records: usize,
-) -> Result<(Vec<Entity>, AnnotationInventory, Metadata), Error> {
+) -> Result<Inventoried, Error> {
     let run = |job| {
         if stop.stopped() {
             return Err(cancelled());
@@ -166,7 +186,13 @@ pub(crate) fn read_inventory_in(
     };
     // A failure can pass. A catalog that stays unreadable must remain unavailable for editing.
     let metadata = catalog().or_else(|_| catalog()).unwrap_or_default();
-    let (output, _) = run(annotation_job())?;
+    let (output, _) = run(annotation_job()).or_else(|error| {
+        if stop.stopped() {
+            Err(error)
+        } else {
+            run(annotation_job())
+        }
+    })?;
     let output = output.ok_or_else(|| Error::new("protocol", "Missing annotation parse"))?;
     let (entities, inventory) = parse_bounded_stream(
         BufReader::new(File::open(&output.path)?),
@@ -248,8 +274,11 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
     let mut put = |key: &str, value: Value| {
         fields.insert(key.to_owned(), value);
     };
-    put("createdAt", take("createdAt"));
-    put("modifiedAt", take("modifiedAt"));
+    // The writers know no date before 1970. Without one they leave the date in the file as it is.
+    for key in ["createdAt", "modifiedAt"] {
+        let date = entry.get(key).filter(|date| date.as_u64().is_some());
+        put(key, date.cloned().unwrap_or(Value::Null));
+    }
     if let Some(replies) = entry.get("replies").filter(|r| r.is_array()) {
         put("replies", replies.clone());
     }
@@ -270,6 +299,9 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
         Kind::Note => {
             for key in ["contents", "position", "color", "open"] {
                 put(key, take(key));
+            }
+            if entry.get("readOnly") == Some(&Value::Bool(true)) {
+                put("readOnly", Value::Bool(true));
             }
             if let Some(value) = entry.get("recoveryData") {
                 put("recoveryData", value.clone());
@@ -1164,12 +1196,21 @@ pub(crate) fn clamp_delta(bounds: Rect, (dx, dy): (f64, f64)) -> (f64, f64) {
 }
 
 /// The fields that move a movable annotation by `dx`, `dy` of its page, kept on the page.
+/// The box of a label turned by 90 or 270 degrees may leave the page while its text is on it
+/// (`Rect::valid_label`), so there the caller's limit by `Frame::visible` is the only one.
 pub(crate) fn moved(entity: &Entity, dx: f64, dy: f64) -> Option<Map<String, Value>> {
     if !movable(entity) {
         return None;
     }
     let bounds = bounds(entity)?;
-    let (dx, dy) = clamp_delta(bounds, (dx, dy));
+    let rotation = entity.fields.get("rotation").and_then(Value::as_f64);
+    let on_its_side =
+        entity.kind == Kind::TextBox && rotation.is_some_and(|turn| turn == 90. || turn == 270.);
+    let (dx, dy) = if on_its_side {
+        (dx, dy)
+    } else {
+        clamp_delta(bounds, (dx, dy))
+    };
     if dx == 0. && dy == 0. {
         return None;
     }
@@ -1245,6 +1286,19 @@ mod tests {
     /// Entries the engine's parse wrote for one page of each kind (`exp1` of the M17 notes).
     fn parsed() -> Vec<Value> {
         serde_json::from_str(include_str!("kinds.parse.json")).unwrap()
+    }
+
+    #[test]
+    fn a_date_before_1970_is_no_date_and_stops_no_save() {
+        for entry in parsed() {
+            for key in ["createdAt", "modifiedAt"] {
+                let mut old = entry.clone();
+                old[key] = json!(-86_400_000_i64);
+                assert_eq!(field(&from_parse(&old).unwrap(), key), Value::Null);
+                old[key] = json!(86_400_000);
+                assert_eq!(field(&from_parse(&old).unwrap(), key), 86_400_000);
+            }
+        }
     }
 
     #[test]
@@ -1586,6 +1640,14 @@ mod tests {
         assert_eq!(line.identity.pdf_ref.as_deref(), Some("17 0 R"));
         assert_eq!(line.fields["tool"], "draw");
         assert!(line.fields["strokes"].is_array());
+        // Locked in the file: kept as such, so nothing changes it.
+        let mut locked = parsed()
+            .into_iter()
+            .find(|entry| entry["kind"] == "note")
+            .unwrap();
+        locked["readOnly"] = json!(true);
+        let locked = from_parse(&locked).unwrap();
+        assert!(crate::pilot_edit::locked(&locked) && !movable(&locked));
         // A foreign record is not taken.
         assert!(
             from_parse(&json!({"kind": "foreign", "name": "x", "objectNumber": 3,
@@ -1632,6 +1694,29 @@ mod tests {
         assert!(
             moved(&entities[4], 0.1, 0.1).is_none(),
             "markup stays with its text"
+        );
+    }
+
+    #[test]
+    fn a_label_on_its_side_does_not_jump_when_it_moves_at_the_page_edge() {
+        let left_after = |rotation: u16| {
+            let label = new_entity(
+                Kind::TextBox,
+                "label",
+                json!({
+                    "text": "x", "rotation": rotation,
+                    "rect": {"left": 0.813, "top": 0.4, "width": 0.333, "height": 0.025},
+                }),
+            );
+            moved(&label, 0., 0.01).unwrap()["rect"]["left"]
+                .as_f64()
+                .unwrap()
+        };
+        assert_eq!(left_after(90), 0.813);
+        assert_eq!(left_after(270), 0.813);
+        assert!(
+            (left_after(0) - 0.667).abs() < 1e-9,
+            "an upright label stays on the page"
         );
     }
 

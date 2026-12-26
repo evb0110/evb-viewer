@@ -229,6 +229,8 @@ const noteSchema = v.strictObject(
         contents: nonEmptyString('annotation parse note.contents', true),
         color: v.optional(v.nullable(rgbColorSchema('annotation parse note.color')), null),
         open: v.boolean('annotation parse note.open must be a boolean'),
+        // Locked, read-only or grouped in the file: shown, never changed.
+        readOnly: v.optional(v.literal(true)),
         replies: repliesSchema,
     },
     'contains unsupported field',

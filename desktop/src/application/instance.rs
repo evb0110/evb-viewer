@@ -14,8 +14,9 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     thread,
     time::{Duration, Instant},
@@ -31,7 +32,8 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 const COMBINE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct Instance {
-    predecessor: Option<predecessor::Claim>,
+    predecessor: Mutex<Option<predecessor::Claim>>,
+    is_released: AtomicBool,
     lock: File,
     stopping: Arc<AtomicBool>,
     endpoint: PathBuf,
@@ -72,6 +74,20 @@ fn listen(endpoint: &Path) -> io::Result<UnixListener> {
 fn deadline(stream: &UnixStream, timeout: Duration) -> io::Result<()> {
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))
+}
+
+/// `UnixStream::connect` waits without a limit while the queue of the other process is full. A thread
+/// that connects after `timeout` has sent nothing, and closes the connection again.
+fn connect(endpoint: &Path, timeout: Duration) -> io::Result<UnixStream> {
+    let (tx, rx) = mpsc::channel();
+    let endpoint = endpoint.to_owned();
+    thread::Builder::new()
+        .name("evb-connect".into())
+        .spawn(move || {
+            let _ = tx.send(UnixStream::connect(endpoint));
+        })?;
+    rx.recv_timeout(timeout)
+        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
 }
 
 fn receive(mut stream: UnixStream, sender: &UnboundedSender<Activation>) -> io::Result<()> {
@@ -136,7 +152,10 @@ fn forward(ready: &Path, paths: &[PathBuf], combine: bool) -> io::Result<()> {
             if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(io::Error::other("invalid instance identity"));
             }
-            UnixStream::connect(activation_path(&id))
+            connect(
+                &activation_path(&id),
+                timeout.saturating_sub(start.elapsed()),
+            )
         });
         match opened {
             Ok(stream) => break stream,
@@ -159,7 +178,45 @@ impl Instance {
     /// Only an installed owner also holds the predecessor's claim. Use its
     /// own profile path as the sole input to installed store selection.
     pub(crate) fn installed_profile(&self) -> Option<&Path> {
-        self.predecessor.as_ref().and(self.ready.parent())
+        let predecessor = self
+            .predecessor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        predecessor.as_ref().and(self.ready.parent())
+    }
+
+    /// Lets the next start have the profile. Only once: afterwards these files are that start's.
+    pub(crate) fn release(&self) {
+        if self.is_released.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let predecessor = self
+            .predecessor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        drop(predecessor);
+        self.stopping.store(true, Ordering::Release);
+        let _ = fs::remove_file(&self.ready);
+        // Wakes the thread that listens, unless its queue is full: then it is awake or it hangs.
+        let _ = connect(&self.endpoint, Duration::from_millis(250));
+        let _ = fs::remove_file(&self.endpoint);
+        let _ = fs::remove_dir(self.endpoint.parent().unwrap());
+        // A fork in another thread, or a thread that hangs in a drive while the process ends, keeps the
+        // file open. Release the profile here, after removing the old endpoint, even then.
+        let _ = self.lock.unlock();
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn claim_for_test(profile: &Path) -> io::Result<Option<Self>> {
+        let (sender, _) = futures::channel::mpsc::unbounded();
+        Self::claim(profile, &[], false, sender)
+    }
+
+    /// Lets a child process keep the lock's file open, as a thread that hangs does.
+    #[cfg(all(test, unix))]
+    pub(crate) fn share_lock_for_test(&self) {
+        crate::store::testing::share_with_children(&self.lock);
     }
 
     /// None if the running app took the files, or the user chose to quit.
@@ -218,7 +275,8 @@ impl Instance {
         let endpoint = activation_path(&id);
         let stopping = Arc::new(AtomicBool::new(false));
         let mut owner = Self {
-            predecessor: None,
+            predecessor: Mutex::default(),
+            is_released: AtomicBool::new(false),
             lock,
             endpoint,
             ready,
@@ -246,7 +304,7 @@ impl Instance {
             if claim.is_none() {
                 return Ok(None);
             }
-            owner.predecessor = claim;
+            owner.predecessor = Mutex::new(claim);
         }
         let Some(listener) = listener else {
             return Ok(Some(owner));
@@ -273,15 +331,7 @@ impl Instance {
 
 impl Drop for Instance {
     fn drop(&mut self) {
-        drop(self.predecessor.take());
-        self.stopping.store(true, Ordering::Release);
-        let _ = fs::remove_file(&self.ready);
-        let _ = UnixStream::connect(&self.endpoint);
-        let _ = fs::remove_file(&self.endpoint);
-        let _ = fs::remove_dir(self.endpoint.parent().unwrap());
-        // A fork in another thread can keep the file open until exec. Release
-        // the profile here, after removing the old endpoint, even in that case.
-        let _ = self.lock.unlock();
+        self.release();
     }
 }
 
@@ -392,6 +442,68 @@ mod tests {
             assert!(rx.try_recv().is_err(), "{payload}");
         }
         drop(first);
+        fs::remove_dir_all(profile).unwrap();
+    }
+
+    /// A process that hangs: the next connection to `endpoint` waits until these are gone. macOS
+    /// refuses it instead.
+    #[cfg(target_os = "linux")]
+    pub(super) fn full_queue(endpoint: &Path) -> (UnixListener, UnixStream) {
+        use std::os::fd::AsRawFd;
+        let listener = listen(endpoint).unwrap();
+        // SAFETY: the listener owns this socket. A second call only changes the length of the queue.
+        assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+        let first = UnixStream::connect(endpoint).unwrap();
+        (listener, first)
+    }
+
+    /// The answer of `work`, which must not wait for good.
+    #[cfg(target_os = "linux")]
+    pub(super) fn soon<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || tx.send(work()));
+        rx.recv_timeout(Duration::from_secs(20))
+            .expect("it waits for a process that hangs")
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_start_beside_an_app_that_hangs_says_that_it_is_open() {
+        let profile = crate::store::testing::scratch("instance-hangs");
+        let lock = File::create(profile.join("native-instance.lock")).unwrap();
+        lock.try_lock().unwrap();
+        let id = fsio::random_hex(16);
+        fs::write(profile.join("native-instance"), &id).unwrap();
+        let endpoint = activation_path(&id);
+        let hung = full_queue(&endpoint);
+        let start = profile.clone();
+        let error = soon(move || {
+            let (tx, _) = mpsc::unbounded();
+            Instance::claim(&start, &[], false, tx).err().unwrap()
+        });
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        drop(hung);
+        fs::remove_dir_all(endpoint.parent().unwrap()).unwrap();
+        fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_app_ends_while_its_own_queue_is_full() {
+        let profile = crate::store::testing::scratch("instance-end");
+        let endpoint = activation_path(&fsio::random_hex(16));
+        let hung = full_queue(&endpoint);
+        let owner = Instance {
+            predecessor: Mutex::default(),
+            is_released: AtomicBool::new(false),
+            lock: File::create(profile.join("native-instance.lock")).unwrap(),
+            stopping: Arc::default(),
+            ready: profile.join("native-instance"),
+            endpoint: endpoint.clone(),
+        };
+        soon(move || drop(owner));
+        assert!(!endpoint.exists());
+        drop(hung);
         fs::remove_dir_all(profile).unwrap();
     }
 

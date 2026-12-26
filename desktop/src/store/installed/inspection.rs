@@ -1,13 +1,13 @@
 //! Validate the whole store before DocumentDirectory::open may truncate an
 //! append, retire an orphan, or settle an interrupted publication. A document
 //! that fails is refused alone: the session opens without touching its files.
-use super::left_out::Notice;
+use super::left_out::{self, Notice};
 use crate::{
     pilot_edit::recovery,
     store::{
         drill, fsio,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME, PendingPublish},
-        publication, reach, replace, signed, witness,
+        meanwhile, publication, reach, replace, signed, witness,
     },
     workspace::checkpoint::{Stored, WORKSPACES_DIR},
 };
@@ -64,18 +64,20 @@ pub(super) struct Checked {
     pub write_budget: u64,
     /// Documents this session must not open, by id.
     pub refused: BTreeSet<String>,
-    /// Those of them whose file is on a drive that does not answer. Nothing says that they are damaged.
-    pub silent: BTreeSet<String>,
     /// Documents whose PDF has another size or time than their drafts were made on.
     pub changed: BTreeSet<String>,
-    /// Documents without a manifest that no cleanup may take.
+    /// Documents without a manifest that no cleanup may take. `Notice::Due` names an unproved one.
     pub left_out: BTreeMap<String, Notice>,
     /// Window records that cannot be read.
     pub unread_windows: Vec<PathBuf>,
     /// Folders of the store that cannot be read, or the store itself.
     pub unread_folders: Vec<PathBuf>,
+    /// Folders set aside earlier that keep a document until it can be marked (`left_out::take_back`).
+    pub unmarked: Vec<PathBuf>,
     /// Documents whose signed-original record cannot be read, and the original each one protects.
     pub unread_originals: BTreeMap<String, PathBuf>,
+    /// The publishes of each document to a place that cannot be told, which may have left a version of the file.
+    pub publishes: BTreeMap<String, Vec<String>>,
     /// Document directories without a manifest.
     pub unclaimed: BTreeSet<String>,
     /// Documents a window names.
@@ -123,6 +125,12 @@ fn is_json_record(name: &str) -> bool {
         .is_some_and(manifest::is_store_id)
 }
 
+/// Whether a document directory has work whose manifest is not there. A network or synced folder can show
+/// the files before their manifest, and until it is back nothing says whether the reader's file has them.
+pub(in crate::store) fn is_unproved(dir: &Path) -> bool {
+    !manifest::is_in(dir).unwrap_or(true) && !matches!(is_without_work(dir), Ok(true))
+}
+
 /// Whether a directory without a manifest holds a revision or a draft.
 pub(super) fn holds_work(dir: &Path) -> io::Result<bool> {
     Ok(fsio::list(dir)?.iter().any(|name| {
@@ -148,11 +156,10 @@ pub(super) fn is_without_work(dir: &Path) -> io::Result<bool> {
     if !names.iter().all(|name| is_known_file(name)) {
         return Ok(false);
     }
-    if !names.iter().any(|name| name == MANIFEST_NAME) {
+    if !manifest::is_in(dir)? {
         return Ok(!holds_work(dir)?);
     }
-    let manifest =
-        manifest::decode_bytes(&read(&dir.join(MANIFEST_NAME))?).map_err(fsio::invalid)?;
+    let manifest = manifest_of(dir)?;
     Ok(manifest.is_unedited_prepared_open()
         || (!manifest.is_dirty()
             && manifest.destination.is_some()
@@ -163,23 +170,33 @@ pub(super) fn is_without_work(dir: &Path) -> io::Result<bool> {
 /// not there, for example on a drive that was unplugged, or is not proved to have the same bytes. Another
 /// program can put back another file with the size and time of the saved one.
 pub(super) fn is_only_copy(dir: &Path) -> io::Result<bool> {
-    if !dir.join(MANIFEST_NAME).try_exists()? {
+    if !manifest::is_in(dir)? {
         return Ok(false);
     }
-    let manifest =
-        manifest::decode_bytes(&read(&dir.join(MANIFEST_NAME))?).map_err(fsio::invalid)?;
+    let manifest = manifest_of(dir)?;
     // The copy an open made of its own is the reader's version once it was saved.
     let is_saved_open =
         !manifest.is_dirty() && manifest.current.as_ref().is_some_and(|r| r.open_only);
     if manifest.has_no_user_edits() && !is_saved_open {
         return Ok(false);
     }
-    let Some(destination) = manifest.destination.as_deref().map(Path::new) else {
+    let Some(destination) = manifest.destination.as_deref().map(PathBuf::from) else {
         return Ok(true);
     };
-    if reach::is_silent(destination) {
-        return Ok(true);
-    }
+    let (dir, file) = (dir.to_owned(), destination.clone());
+    // Nothing tells what the file of a silent drive has.
+    reach::work(&[destination], move || {
+        is_out_of_reach(&dir, &manifest, &file)
+    })
+    .unwrap_or(Ok(true))
+}
+
+/// Whether `destination` cannot be read, or may have other bytes than the document in `dir`.
+fn is_out_of_reach(
+    dir: &Path,
+    manifest: &manifest::Manifest,
+    destination: &Path,
+) -> io::Result<bool> {
     // A file that cannot be read is as far away as a missing one.
     let Some(saved) = &manifest.current else {
         // The file itself was the last version, and only its witness is known here.
@@ -227,6 +244,14 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
     fs::read(path)
 }
 
+/// The manifest as the next open takes it (`meanwhile::read_manifest`), read with this pass's bounds.
+fn manifest_of(dir: &Path) -> io::Result<manifest::Manifest> {
+    let bytes = read(&dir.join(MANIFEST_NAME))?;
+    let manifest = manifest::decode_bytes(&bytes).map_err(fsio::invalid)?;
+    let adopted = meanwhile::adopted(dir, &fsio::list(dir)?, &manifest)?;
+    Ok(adopted.unwrap_or(manifest))
+}
+
 pub(super) fn interrupted_write(name: &str) -> Option<&str> {
     let (base, uuid) = name.strip_suffix(".tmp")?.rsplit_once('.')?;
     (uuid.len() == 36
@@ -253,12 +278,38 @@ fn external(path: &Path) -> io::Result<Option<u64>> {
     }
 }
 
+/// Whether nothing of the document in `dir` can be shown before the drive of its file answers.
+pub(crate) fn waits_for_drive(dir: &Path) -> bool {
+    let manifest = read(&dir.join(MANIFEST_NAME))
+        .ok()
+        .and_then(|bytes| manifest::decode_bytes(&bytes).ok());
+    let Some(manifest) = manifest else {
+        return false;
+    };
+    let destination = manifest.destination.as_deref().map(Path::new);
+    if !destination.is_some_and(reach::is_known_silent) {
+        return false;
+    }
+    let is_here = manifest.current.is_some() || taken_copy(dir, &manifest).is_some();
+    // Before such a repaired copy opens, its original is looked at, to protect it.
+    let is_protected = || {
+        let root = dir.parent().and_then(Path::parent);
+        let id = dir.file_name().and_then(|name| name.to_str());
+        root.zip(id)
+            .is_some_and(|(root, id)| signed::read(root, id).is_some())
+    };
+    !is_here || manifest.pages_missing() && !is_protected()
+}
+
 /// The original of a document, which this pass only reads. The predecessor keeps the path as the user
 /// opened it, so a folder on the way can be a link. Where it cannot be reached the work still opens; a
 /// Save goes to the resolved path (`DocumentDirectory::open`) and refuses a link there.
 fn original(path: &Path) -> io::Result<()> {
     if !path.is_absolute() || path.file_name().is_none() {
         return Err(fsio::invalid("invalid document reference"));
+    }
+    if reach::is_known_silent(path) {
+        return Ok(());
     }
     match fs::metadata(path) {
         Ok(meta) if !meta.is_file() => Err(fsio::invalid("document reference is not a file")),
@@ -268,6 +319,10 @@ fn original(path: &Path) -> io::Result<()> {
 
 fn publication_files(record: &PendingPublish) -> io::Result<()> {
     let destination = Path::new(&record.destination);
+    // The save stays unsettled until its drive answers.
+    if reach::is_known_silent(destination) {
+        return Ok(());
+    }
     external(destination)?;
     external(&publication::displaced_path(destination))?;
     external(&replace::journal_path(destination))?;
@@ -290,7 +345,7 @@ fn publication_files(record: &PendingPublish) -> io::Result<()> {
 
 /// The user's files that the document in `dir` belongs to, for a look at their drives before anything
 /// here reads them. A manifest that cannot be read names none.
-fn destinations(dir: &Path) -> Vec<PathBuf> {
+pub(super) fn destinations(dir: &Path) -> Vec<PathBuf> {
     let Some(manifest) = read(&dir.join(MANIFEST_NAME))
         .ok()
         .and_then(|bytes| manifest::decode_bytes(&bytes).ok())
@@ -311,11 +366,6 @@ fn destinations(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Whether a file of the document is on a drive that does not answer.
-pub(super) fn is_silent(dir: &Path) -> bool {
-    !reach::silent(destinations(dir)).is_empty()
-}
-
 /// The whole copy of the opened bytes that a takeover left without its commit. The next one uses it, so the
 /// file it was made of can be gone or have other bytes.
 fn taken_copy(dir: &Path, manifest: &manifest::Manifest) -> Option<PathBuf> {
@@ -327,6 +377,7 @@ fn taken_copy(dir: &Path, manifest: &manifest::Manifest) -> Option<PathBuf> {
 
 /// Whether the PDF its drafts were made on is still there, as far as size and time tell. Only
 /// `PilotEdit::recover` decides whether they fit another one; when they do not, it leaves the directory as it is.
+/// What needs a drive that does not answer is not judged.
 pub(super) fn document(dir: &Path) -> io::Result<bool> {
     let names = files(dir)?;
     for name in &names {
@@ -334,13 +385,12 @@ pub(super) fn document(dir: &Path) -> io::Result<bool> {
             return Err(fsio::invalid("unrecognized working copy file"));
         }
     }
-    if !names.iter().any(|name| name == MANIFEST_NAME) {
+    if !manifest::is_in(dir)? {
         // A create can die before its first manifest, after its first revision.
         // Nothing claims this directory, and recovery skips it.
         return Ok(true);
     }
-    let manifest =
-        manifest::decode_bytes(&read(&dir.join(MANIFEST_NAME))?).map_err(fsio::invalid)?;
+    let manifest = manifest_of(dir)?;
     for revision in manifest
         .current
         .iter()
@@ -378,6 +428,9 @@ pub(super) fn document(dir: &Path) -> io::Result<bool> {
         let copy = taken_copy(dir, &manifest);
         if current.is_none() && copy.is_none() {
             let path = destination.ok_or_else(|| fsio::invalid("draft has no source"))?;
+            if reach::is_known_silent(path) {
+                return Ok(true);
+            }
             // Reading all of it could hold up the first window, so nothing is compared here.
             fs::File::open(path)?;
             let fact = witness::path_fact(path)?;
@@ -413,12 +466,13 @@ pub(super) fn inspect(root: &Path) -> Checked {
         checkpoints: 0,
         write_budget: 2 * 4096,
         refused: BTreeSet::new(),
-        silent: BTreeSet::new(),
         changed: BTreeSet::new(),
         left_out: BTreeMap::new(),
         unread_windows: Vec::new(),
         unread_folders: Vec::new(),
+        unmarked: Vec::new(),
         unread_originals: BTreeMap::new(),
+        publishes: BTreeMap::new(),
         unclaimed: BTreeSet::new(),
         named: BTreeSet::new(),
         patience: Patience::default(),
@@ -457,23 +511,26 @@ pub(super) fn inspect(root: &Path) -> Checked {
         .iter()
         .map(|id| (id.clone(), destinations(&documents.join(id))))
         .collect();
-    // All of them at once: they share the time that the start waits for silent drives.
-    let silent = reach::silent(files.values().flatten().cloned());
+    // All of them at once, with those that the tabs only show: they share the time that the start waits
+    // for silent drives.
+    let shown = windows
+        .iter()
+        .filter_map(|name| window(&root.join(WORKSPACES_DIR).join(name)).ok())
+        .flat_map(|(stored, _)| stored.sources());
+    reach::silent(files.values().flatten().cloned().chain(shown));
     let mut ids = BTreeSet::new();
     for id in candidates {
         let dir = documents.join(&id);
-        if files[&id].iter().any(|file| silent.contains(file)) {
-            checked.silent.insert(id.clone());
-            checked.refused.insert(id.clone());
-            ids.insert(id);
-            continue;
-        }
         // Work lives in directories only.
         if dir.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
             stderr_line!("evb-viewer-next: recovery skips a file it does not know: {id:?}");
             continue;
         }
-        match document(&dir) {
+        let found = {
+            let dir = dir.clone();
+            reach::without_silent(&files[&id], move || document(&dir))
+        };
+        match found {
             Ok(true) => {}
             Ok(false) => {
                 checked.changed.insert(id.clone());
@@ -483,10 +540,28 @@ pub(super) fn inspect(root: &Path) -> Checked {
                 checked.refused.insert(id.clone());
             }
         }
+        let publishes = read(&dir.join(MANIFEST_NAME))
+            .map(|bytes| manifest::unplaced_publishes(&bytes))
+            .unwrap_or_default();
+        for (destination, temp) in publishes {
+            if publication::may_have_left(&destination, temp.as_deref()) {
+                let publish = left_out::publish(&destination, temp.as_deref());
+                checked
+                    .publishes
+                    .entry(id.clone())
+                    .or_default()
+                    .push(publish);
+            }
+        }
         // A directory that cannot be read can have a manifest.
-        if dir.join(MANIFEST_NAME).try_exists().unwrap_or(true) {
+        if manifest::is_in(&dir).unwrap_or(true) {
             ids.insert(id);
         } else {
+            // Its window can be closed already, so it is named whether or not a window names it.
+            if is_unproved(&dir) {
+                stderr_line!("evb-viewer-next: document {id} has no manifest and stays as it is");
+                checked.left_out.insert(id.clone(), Notice::Due);
+            }
             checked.unclaimed.insert(id);
         }
     }
@@ -545,13 +620,10 @@ pub(super) fn inspect(root: &Path) -> Checked {
                 stderr_line!("evb-viewer-next: a window names document {id}, which is gone");
                 continue;
             }
-            stderr_line!("evb-viewer-next: document {id} has no manifest and stays as it is");
-            let notice = if holds_work(&documents.join(id)).unwrap_or(true) {
-                Notice::Due
-            } else {
-                Notice::Settled
-            };
-            checked.left_out.insert(id.clone(), notice);
+            checked
+                .left_out
+                .entry(id.clone())
+                .or_insert(Notice::Settled);
         }
         checked.checkpoints += 1;
         checked.write_budget = checked.write_budget.saturating_add(bytes + 4096);

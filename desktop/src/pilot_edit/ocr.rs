@@ -48,7 +48,7 @@ impl OcrBasis {
 impl PilotEdit {
     /// The bytes an OCR run reads now: what the views show.
     pub fn ocr_basis(&self) -> Result<OcrBasis, Error> {
-        let slot = self.document.directory.lock().unwrap();
+        let slot = self.document.hold();
         let document = slot.as_ref();
         if let Some(document) = document
             && let Some(current) = document.state().current
@@ -64,12 +64,28 @@ impl PilotEdit {
         let input = document
             .and_then(|document| document.state().destination)
             .map_or_else(|| self.source.clone(), PathBuf::from);
+        // The drive is asked without the directory.
+        drop(slot);
         Ok(OcrBasis {
             file_revision: Some(engine::file_revision(&input)?),
             input,
             expected: None,
             lease: None,
         })
+    }
+
+    /// Whether the document is still the one the run read, for a result that commits nothing.
+    /// `adopt_ocr` asks the same of a copy, under the directory lock. Call it on a worker.
+    pub fn ocr_holds(&self, basis: &OcrBasis) -> bool {
+        let slot = self.document.directory.lock().unwrap();
+        let current = slot
+            .as_ref()
+            .and_then(|document| document.state().current)
+            .map_or(1, |current| current.id);
+        current == basis.expected.unwrap_or(1)
+            && basis.file_revision.as_ref().is_none_or(|read| {
+                engine::file_revision(&basis.input).is_ok_and(|now| now == *read)
+            })
     }
 
     /// Commits `candidate` as the working revision. `revision` is the file revision the document's
@@ -83,7 +99,7 @@ impl PilotEdit {
         stopped: &dyn Fn() -> bool,
     ) -> Result<Adopted, Error> {
         let changed = || Error::new("revision", "The document changed while OCR ran.");
-        let mut slot = self.document.directory.lock().unwrap();
+        let mut slot = self.document.hold();
         let document = ensure_directory(&mut slot, &self.document, &self.source, revision)?;
         let state = document.state();
         // The run can have read the destination before its private copy became revision 1.

@@ -176,6 +176,7 @@ pub struct PagesDone {
 pub enum Paged {
     Done {
         text_lost: Vec<super::combine::LostText>,
+        change: super::Committed,
     },
     /// The engine found nothing to change (a crop removal on uncropped pages).
     Unchanged,
@@ -310,9 +311,13 @@ impl PilotEdit {
                 Some(format!("r{after}")),
                 &pages,
             )
-            .map_err(|error| Error::new("history", error))?;
+            // The store holds the new pages already.
+            .map_err(|error| {
+                Error::new("history", error).with_reason(crate::engine::UserReason::ChangeUncertain)
+            })?;
         history.limit_file_bytes(&self.document.revision_bytes.lock().unwrap());
         self.unpublished = true;
+        let before = self.content();
         self.generation += 1;
         self.bytes += 1;
         self.moved = Some((self.bytes, super::PageChange::Moved(map, Some(key))));
@@ -321,7 +326,13 @@ impl PilotEdit {
                 changed: true,
                 outcome,
             },
-            None => Paged::Done { text_lost },
+            None => Paged::Done {
+                text_lost,
+                change: super::Committed {
+                    before,
+                    after: self.content(),
+                },
+            },
         })
     }
 
@@ -623,7 +634,7 @@ impl PageTicket {
         if cancelled.load(Ordering::Relaxed) {
             return Err(Error::new("cancelled", "Cancelled"));
         }
-        let mut slot = document.directory.lock().unwrap();
+        let mut slot = document.hold();
         crate::store::drill::delay_at("page-operation");
         let directory = ensure_directory(&mut slot, &document, &source, &revision)?;
         let expected = directory.state().current.map(|current| current.id);

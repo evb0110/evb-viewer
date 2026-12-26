@@ -8,7 +8,9 @@
 //! holds its anchor through that as through any resize.
 use super::{Document, Error, Opened, PilotEdit, Status, Viewer, Zoom};
 use crate::{
+    bounded_json::shown,
     field::{self, Field},
+    jobs::files,
     layout::{Anchor, ViewMode},
     ledger::Tier,
     pilot_edit::{NoteDraft, combine::LostText},
@@ -98,6 +100,8 @@ pub struct TabSeed {
     /// How many windows took this tab from another one (`TabState::holders`).
     pub holders: u64,
     pub lost_work: Option<LostWork>,
+    /// The drive of the file does not answer: nothing opens it before the reader asks for it.
+    pub silent: Option<Silent>,
     /// The Settings, Combine or Task Manager page of a moved tab.
     pub tool: Option<super::controls::ToolPage>,
 }
@@ -109,6 +113,20 @@ pub struct LostWork {
     pub directory: String,
     pub source_ref: Option<String>,
 }
+
+/// A tab whose file is on a drive that does not answer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Silent {
+    /// The unsaved work of the tab waits for the drive too.
+    pub unsaved: bool,
+    /// The drive is being asked again.
+    pub asking: bool,
+    /// The file is on its way (`reach::is_arriving`), and the tab opens when it has come.
+    pub arrives: bool,
+}
+
+/// How often a tab looks whether its file has arrived.
+const ARRIVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub struct PreviewSeed {
     pub(in crate::viewport) cache: Option<std::sync::Arc<crate::preview_cache::DocCache>>,
@@ -282,6 +300,37 @@ impl ViewState {
     }
 }
 
+/// What a checkpoint keeps of a file that is still opening. Without a `view` the next start opens it as
+/// any file, where the reader left it.
+pub(crate) fn opening_state(
+    path: &std::path::Path,
+    owner: Option<&SharedDocument>,
+    view: Option<&ViewState>,
+) -> TabState {
+    let named = owner.map_or_else(|| path.to_path_buf(), SharedDocument::destination);
+    TabState {
+        source_ref: owner
+            .map_or(Some(path), SharedDocument::published_path)
+            .map(|path| path.to_string_lossy().into_owned()),
+        file_name: named
+            .file_name()
+            .map(|name| shown(&name.to_string_lossy()).into_owned()),
+        requires_save_as_on_first_save: owner.filter(|owner| owner.requires_save_as).map(|_| true),
+        was_encrypted: owner.map(|owner| owner.protected),
+        current_page: view.map(|v| v.page as u64),
+        zoom: view.map(|v| match v.zoom {
+            Zoom::Manual(z) => z,
+            _ => 1.0,
+        }),
+        zoom_mode: view.map(|v| zoom_mode(v.zoom).to_owned()),
+        continuous_scroll: view.map(|v| v.continuous),
+        view_mode: view.map(|v| view_mode_str(v.view_mode).to_owned()),
+        view_rotation: view.map(|v| v.rotation),
+        anchor: view.and_then(|v| v.anchor),
+        ..TabState::default()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WorkspaceContext {
     pub tabs: usize,
@@ -313,6 +362,10 @@ pub enum TabEvent {
     Chosen(usize),
     /// The protected PDF at this path needs the window for its password question (M18).
     Unlock(PathBuf),
+    /// Files dropped on this view's page open in its pane, whichever window was in front.
+    Dropped(Vec<PathBuf>),
+    /// This view's password question waits for the reader, or a typed password is being tried.
+    PasswordQuestion,
     /// A page change needs the window for the question whether to stop OCR.
     StopOcr,
     /// An explicit command such as Combine opens its result in front.
@@ -468,6 +521,7 @@ pub(super) struct Tab {
     opened_ok: bool,
     holders: u64,
     lost_work: Option<LostWork>,
+    silent: Option<Silent>,
     page_seen: usize,
     /// The reading position the settle debounce last saw (document, page, scroll, zoom).
     settle_mark: Option<(u64, usize, i64, i64, u64)>,
@@ -551,6 +605,7 @@ impl Viewer {
             export_outcome,
             holders,
             lost_work,
+            silent,
             tool,
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
@@ -563,7 +618,6 @@ impl Viewer {
         };
         if super::pool_tier(cx) == Tier::Constrained
             && let (Some(checkpoint), Some(path), Some(view)) = (cold_checkpoint, &path, &view)
-            && path.is_file()
         {
             viewer.tab.cold = Some(ColdTab {
                 path: path.clone(),
@@ -571,10 +625,8 @@ impl Viewer {
                 view: view.clone(),
                 selection: Default::default(),
                 title: checkpoint.file_name.clone().unwrap_or_else(|| {
-                    path.file_name()
-                        .unwrap_or(path.as_os_str())
-                        .to_string_lossy()
-                        .into_owned()
+                    let name = path.file_name().unwrap_or(path.as_os_str());
+                    shown(&name.to_string_lossy()).into_owned()
                 }),
                 is_djvu: checkpoint.is_djvu,
                 zoom_scale: checkpoint.zoom.unwrap_or(1.0),
@@ -600,37 +652,20 @@ impl Viewer {
             viewer.tab.history = view.history.clone();
         }
         if let Some(path) = &path {
-            let owner = shared.as_ref().map(|s| s.read(cx));
-            let source = owner.map_or_else(|| path.clone(), SharedDocument::destination);
-            viewer.tab.restoring = Some(TabState {
-                source_ref: owner
-                    .map_or(Some(path.as_path()), SharedDocument::published_path)
-                    .map(|path| path.to_string_lossy().into_owned()),
-                file_name: source
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned()),
-                requires_save_as_on_first_save: shared
-                    .as_ref()
-                    .filter(|s| s.read(cx).requires_save_as)
-                    .map(|_| true),
-                was_encrypted: owner.map(|shared| shared.protected),
-                current_page: view.as_ref().map(|v| v.page as u64),
-                zoom: view.as_ref().map(|v| match v.zoom {
-                    Zoom::Manual(z) => z,
-                    _ => 1.0,
-                }),
-                zoom_mode: view.as_ref().map(|v| zoom_mode(v.zoom).to_owned()),
-                continuous_scroll: view.as_ref().map(|v| v.continuous),
-                view_mode: view.as_ref().map(|v| view_mode_str(v.view_mode).to_owned()),
-                view_rotation: view.as_ref().map(|v| v.rotation),
-                anchor: view.as_ref().and_then(|v| v.anchor),
-                ..TabState::default()
-            });
+            let owner = shared.as_ref().map(|shared| shared.read(cx));
+            viewer.tab.restoring = Some(opening_state(path, owner, view.as_ref()));
         }
         viewer.tab.pending_view = view;
         viewer.tab.pending_note = note;
         viewer.tab.shared = shared;
         viewer.tab.from_disk = from_disk;
+        if silent.is_some() {
+            viewer.options.file = path;
+            viewer.tab.silent = silent;
+            viewer.tab.settled = true;
+            viewer.await_arrival(cx);
+            return viewer;
+        }
         // Opening attaches this tab to its shared owner. Install the seed first
         // so a synchronous open cannot lose that owner to an empty seed.
         if let Some(Err(error)) = initial {
@@ -793,6 +828,97 @@ impl Viewer {
         self.tab.shared.as_ref()
     }
 
+    pub(crate) fn silent(&self) -> Option<Silent> {
+        self.tab.silent
+    }
+
+    /// The directory of the unsaved work that waits with this tab.
+    pub(crate) fn silent_work(&self) -> Option<&str> {
+        let lost = self.tab.lost_work.as_ref();
+        lost.filter(|_| self.tab.silent.is_some_and(|silent| silent.unsaved))
+            .map(|lost| lost.directory.as_str())
+    }
+
+    pub(crate) fn silent_file(&self) -> Option<&std::path::Path> {
+        self.options
+            .file
+            .as_deref()
+            .filter(|_| self.tab.silent.is_some())
+    }
+
+    pub(crate) fn was_encrypted(&self) -> bool {
+        let tab = self.tab.restoring.as_ref();
+        tab.is_some_and(|tab| tab.was_encrypted == Some(true))
+    }
+
+    pub(crate) fn set_asking_drive(&mut self, asking: bool, cx: &mut Context<Self>) {
+        let file = self.options.file.as_deref();
+        if let Some(silent) = &mut self.tab.silent {
+            silent.asking = asking;
+            if !asking {
+                silent.arrives = file.is_some_and(crate::store::reach::is_arriving);
+                self.await_arrival(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Opens the tab once the work that waits for its file has ended.
+    fn await_arrival(&self, cx: &mut Context<Self>) {
+        if !self.tab.silent.is_some_and(|silent| silent.arrives) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(ARRIVAL).await;
+                let Some(viewer) = this.upgrade() else { return };
+                let is_done = cx.update(|cx| {
+                    let shown = viewer.read(cx);
+                    let Some(silent) = shown.tab.silent.filter(|silent| !silent.asking) else {
+                        return true;
+                    };
+                    let file = shown.silent_file();
+                    if !silent.arrives || file.is_some_and(crate::store::reach::is_waited_for) {
+                        return !silent.arrives;
+                    }
+                    session::ask_drive_again(&viewer, cx);
+                    true
+                });
+                if is_done {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The drive of this tab's file answers: opens the tab as the start does, on `shared` when its unsaved
+    /// work came back.
+    pub(crate) fn drive_answered(
+        &mut self,
+        shared: Option<Entity<SharedDocument>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tab.silent.take().is_none() {
+            return;
+        }
+        let path = match &shared {
+            Some(shared) => {
+                let shared = shared.read(cx);
+                self.tab.pending_note = shared.note(&self.tab.id).cloned();
+                self.tab.joins_at = Some(shared.generation);
+                self.tab.from_disk = false;
+                self.tab.lost_work = None;
+                Some(shared.view_path())
+            }
+            None => self.options.file.clone(),
+        };
+        self.tab.shared = shared;
+        if let Some(path) = path {
+            self.start_open(path, cx);
+        }
+    }
+
     /// The document the next open joins: the working copy an open prepared (M18).
     pub(super) fn set_owner(&mut self, shared: Entity<SharedDocument>) {
         if self.tab.shared.as_ref().map(|owner| owner.entity_id()) != Some(shared.entity_id()) {
@@ -806,7 +932,7 @@ impl Viewer {
             return shared.read(cx).shows(grant);
         }
         if let Some(cold) = &self.tab.cold {
-            return crate::store::fsio::same_file(&cold.path, &grant.path);
+            return grant.names(&cold.path, None);
         }
         !self.tab.settled
             && self
@@ -814,9 +940,7 @@ impl Viewer {
                 .restoring
                 .as_ref()
                 .and_then(|tab| tab.source_ref.as_deref())
-                .is_some_and(|path| {
-                    crate::store::fsio::same_file(std::path::Path::new(path), &grant.path)
-                })
+                .is_some_and(|path| grant.names(std::path::Path::new(path), None))
     }
 
     pub fn settled(&self) -> bool {
@@ -890,6 +1014,16 @@ impl Viewer {
             || self.has_unsaved_note(cx)
             || self.has_typed_value(cx)
             || self.shared().is_some_and(|shared| shared.read(cx).dirty())
+    }
+
+    /// Whether the tab and the status bar mark the document as unsaved: also after a change the disk did not
+    /// confirm, which Close and Save do not ask about.
+    pub fn shows_unsaved(&self, cx: &gpui::App) -> bool {
+        self.unsaved(cx)
+            || self.shared().is_some_and(|shared| {
+                let edits = shared.read(cx).edits.as_ref();
+                edits.is_some_and(crate::pilot_edit::PilotEdit::uncertain)
+            })
     }
 
     #[cfg(test)]
@@ -977,6 +1111,7 @@ impl Viewer {
             && !self.combine_busy()
             && !matches!(self.status, Status::Opening)
             && !self.tab.reopening
+            && !self.tab.silent.is_some_and(|silent| silent.asking)
     }
 
     /// What a move to another window carries, or `None` while the view is busy.
@@ -997,6 +1132,8 @@ impl Viewer {
                 shared.is_none().then(|| cold.path.clone()),
                 Some(cold.view.clone()),
             )
+        } else if self.tab.silent.is_some() {
+            (self.options.file.clone(), self.tab.pending_view.clone())
         } else {
             (None, None)
         };
@@ -1009,6 +1146,7 @@ impl Viewer {
             export_outcome: self.export.outcome.clone(),
             holders: self.tab.holders,
             lost_work: self.tab.lost_work.clone(),
+            silent: self.tab.silent,
             tool: self.tool_page(),
             ..TabSeed::default()
         })
@@ -1152,10 +1290,23 @@ impl Viewer {
                     ..TabState::default()
                 };
             }
+            // A file chosen in a Start tab, or read again, is named by its open alone.
+            let opening = self.options.file.as_ref().filter(|path| {
+                matches!(self.status, Status::Opening)
+                    && path.to_str().is_some()
+                    && (self.tab.settled || self.tab.restoring.is_none())
+            });
+            let state = match opening {
+                Some(path) => {
+                    let owner = self.shared().map(|shared| shared.read(cx));
+                    opening_state(path, owner, self.tab.pending_view.as_ref())
+                }
+                None => self.tab.restoring.clone().unwrap_or_default(),
+            };
             return TabState {
                 tab_id: tab.to_owned(),
                 pane_id: Some(pane.to_owned()),
-                ..self.tab.restoring.clone().unwrap_or_default()
+                ..state
             };
         };
         let shared = self.shared().map(|shared| shared.read(cx));
@@ -1258,11 +1409,12 @@ impl Viewer {
             // A recovered, transferred or linked view continues an existing tab.
             // Only an explicit open should repopulate a cleared Recent list.
             if explicit
-                && let Some(path) = self
-                    .shared()
-                    .and_then(|shared| shared.read(cx).saved_path())
+                && let Some(shared) = self.shared().map(|shared| shared.read(cx))
+                && let Some(path) = shared.saved_path()
             {
-                if let Some(view) = session::reading_view(path, cx)
+                // The view of a protected PDF reads its decrypted copy, not the file.
+                let now = shared.version().map_or_else(|| grant.fact(), str::to_owned);
+                if let Some(view) = session::reading_view(path, &now, cx)
                     && view.fits(self.pages().len())
                 {
                     self.tab.pending_view = Some(ViewState::from_reading(view));
@@ -1298,19 +1450,17 @@ impl Viewer {
             }
             if let Some((open, text, selected, panel)) = view.sidebar {
                 match &mut self.tab.sidebar {
-                    // A reopen keeps the sidebar and its focus handles, so the page list or the
-                    // results list keeps the keyboard (M18). Results named the old bytes; a search
-                    // a page operation moved runs again. A tab that wakes up asks for its own again.
+                    // A reopen keeps the sidebar as it is now, with its focus handles, so the page
+                    // list or the results list keeps the keyboard (M18). Results named the old
+                    // bytes; the search runs again.
+                    Some(sidebar) if self.tab.reopening => sidebar.found = None,
+                    // A tab that wakes up asks for its own again.
                     Some(sidebar) => {
                         sidebar.open = open;
                         sidebar.text = text;
                         sidebar.selected = selected;
                         sidebar.panel = panel;
-                        if self.tab.reopening {
-                            sidebar.found = None;
-                        } else {
-                            self.resume_search(cx);
-                        }
+                        self.resume_search(cx);
                     }
                     None => {
                         let mut sidebar = Sidebar::new(open, text, selected, cx);
@@ -1549,27 +1699,28 @@ impl Viewer {
         if !matches!(moved, Ok(None)) && self.scan_open() {
             self.scan_drop_gestures();
         }
-        let rerun = self
-            .found()
-            .filter(|found| {
-                !found.cancelled && found.error.is_none() && !found.query.text.is_empty()
-            })
-            .map(|found| found.rerun());
         let readers = cx.global::<session::Session>().readers.clone();
         let lease = self.owner().and_then(|owner| owner.read(cx).lease());
         #[cfg(test)]
         let gate = readers.take_open_gate();
-        let task = cx.background_executor().spawn(async move {
-            #[cfg(test)]
-            if let Some(gate) = gate
-                && let Ok(Err(error)) = gate.await
-            {
-                return Err(error);
-            }
-            Opened::open(path, None, readers, lease)
-        });
         cx.spawn(async move |this, cx| {
-            let opened = task.await;
+            #[cfg(test)]
+            let refused = match gate {
+                Some(gate) => gate.await.ok().and_then(Result::err),
+                None => None,
+            };
+            #[cfg(not(test))]
+            let refused = None;
+            let opened = match refused {
+                Some(error) => Err(error),
+                None => {
+                    let open = {
+                        let path = path.clone();
+                        move || Opened::open(path, None, readers, lease)
+                    };
+                    files::run(path, cx.background_executor(), open).await
+                }
+            };
             let _ = this.update(cx, |viewer, cx| match opened {
                 Ok(opened) => {
                     // The same document: its page list keeps the pages chosen, wherever the change put
@@ -1601,6 +1752,8 @@ impl Viewer {
                     let old_tiles = viewer.close_session_for_reopen();
                     viewer.next_document += 1;
                     viewer.tab.pending_view = Some(view);
+                    // What the reader searched or cleared while the new bytes opened counts.
+                    let repeat = viewer.search_to_repeat();
                     viewer.opened(viewer.next_document, Ok(opened), cx);
                     if let (Some(mut pictures), Some(doc)) = (pictures, viewer.document.as_mut()) {
                         pictures.reset_reads();
@@ -1656,8 +1809,8 @@ impl Viewer {
                     viewer.refresh_review(cx);
                     viewer.record(json!({"event": "reopened", "page": viewer.page,
                         "pageSelection": viewer.rail.selection.pages.iter().collect::<Vec<_>>()}));
-                    if let Some((query, ordinal)) = rerun {
-                        viewer.search_from(query, ordinal, cx);
+                    if let Some(repeat) = repeat {
+                        viewer.repeat_search(repeat, cx);
                     }
                     // A change made while this one was read: read it too.
                     if viewer
@@ -1670,10 +1823,7 @@ impl Viewer {
                 Err(error) => {
                     let was_reopening = std::mem::replace(&mut viewer.tab.reopening, false);
                     if matches!(moved, Ok(None)) {
-                        viewer.editor.feedback_key_with_detail(
-                            "errors.save.reopenFailed",
-                            error.to_string(),
-                        );
+                        viewer.reopen_failed(error.to_string(), cx);
                     } else {
                         viewer.editor.disarm();
                         viewer.editor.feedback_key("errors.pageOps.changed");
@@ -1700,8 +1850,12 @@ impl Viewer {
     pub fn close_confirmed(&mut self, cx: &mut Context<Self>) {
         self.tab.cold = None;
         self.remember(cx);
-        let discard = self.unsaved(cx);
-        self.discard_open_note(cx);
+        // A Save that is left behind: what is written beside it stays as it is, with the open note.
+        let leaves_save = self.save_hangs(cx);
+        let discard = self.unsaved(cx) && !leaves_save;
+        if !leaves_save {
+            self.discard_open_note(cx);
+        }
         self.close_document(discard, cx);
     }
 
@@ -2762,6 +2916,12 @@ pub(super) mod tests {
         (dir, view, cx)
     }
 
+    /// The reading position kept for the file that is at `path` now.
+    fn kept_view(path: &std::path::Path, cx: &gpui::App) -> Option<ReadingView> {
+        let now = Grant::acquire(path.to_owned()).unwrap().fact();
+        session::reading_view(path, &now, cx)
+    }
+
     #[gpui::test]
     fn prepared_open_uses_the_original_file_in_recent(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
@@ -2775,8 +2935,12 @@ pub(super) mod tests {
             Viewer::new(test_options(), "prepared".into(), window, cx)
         });
         let open = |viewer: &mut Viewer, cx: &mut Context<Viewer>| {
-            let shared =
-                document::prepared(source.clone(), PilotEdit::new(source.clone(), None), cx);
+            let shared = document::prepared(
+                source.clone(),
+                None,
+                PilotEdit::new(source.clone(), None),
+                cx,
+            );
             let opened = cx
                 .global::<session::Session>()
                 .readers
@@ -2830,8 +2994,12 @@ pub(super) mod tests {
             Viewer::new(test_options(), "protected".into(), window, cx)
         });
         view.update_in(cx, |viewer, _, cx| {
-            let shared =
-                document::prepared(source.clone(), PilotEdit::new(source.clone(), None), cx);
+            let shared = document::prepared(
+                source.clone(),
+                None,
+                PilotEdit::new(source.clone(), None),
+                cx,
+            );
             shared.update(cx, |shared, _| shared.protected = true);
             let readers = &cx.global::<session::Session>().readers;
             let opened = readers.inert_pdf_pages(working.clone(), vec![PAGE; 4]);
@@ -2869,7 +3037,7 @@ pub(super) mod tests {
         });
     }
 
-    fn page_bounds(
+    pub(in crate::viewport) fn page_bounds(
         view: &Entity<Viewer>,
         cx: &mut gpui::VisualTestContext,
     ) -> Option<gpui::Bounds<gpui::Pixels>> {
@@ -3285,6 +3453,8 @@ pub(super) mod tests {
                 doc.begin_save(crate::workspace::document::FailedSave::Save, &revision, Arc::from([PAGE]), cx),
                 Some(Err(error)) if error.code == "busy"
             ));
+            assert!(doc.importing_annotations(), "a Save starts the read it waits for");
+            doc.cancel_import(cx);
         });
         cx.run_until_parked();
         drop(shared);
@@ -3814,7 +3984,7 @@ pub(super) mod tests {
         cx.update(|_, cx| {
             a.update(cx, |viewer, cx| {
                 let targets = viewer.page_targets();
-                viewer.delete_pages(targets, cx);
+                viewer.delete_pages(targets, None, cx);
             })
         });
         assert_eq!(
@@ -4156,7 +4326,7 @@ pub(super) mod tests {
             b.update(cx, |viewer, cx| {
                 let targets = viewer.page_targets();
                 assert_eq!(targets.pages, [1]);
-                viewer.delete_pages(targets, cx);
+                viewer.delete_pages(targets, None, cx);
             })
         });
         assert!(
@@ -4556,7 +4726,7 @@ pub(super) mod tests {
             shared.update(cx, |doc, cx| {
                 let edits = doc.edits.as_mut().unwrap();
                 assert_eq!(edits.live().count(), 2);
-                assert!(edits.needs_import_for_save());
+                assert!(!edits.needs_import_for_save(), "both are new");
                 let mut saved = NoteDraft::sticky(3, PAGE, [62., 188.], "#00ffff")
                     .unwrap()
                     .annotation()
@@ -4718,7 +4888,7 @@ pub(super) mod tests {
             b.update(cx, |viewer, cx| {
                 let targets = viewer.page_targets();
                 assert_eq!(targets.pages, [0]);
-                viewer.delete_pages(targets, cx);
+                viewer.delete_pages(targets, None, cx);
             })
         });
         assert!(!cx.update(|_, cx| shared.read(cx).paging), "nothing starts");
@@ -5140,24 +5310,18 @@ pub(super) mod tests {
             cx.run_until_parked();
         };
         remember(ViewMode::FacingFirstSingle, cx);
-        assert!(
-            cx.update(|_, cx| session::reading_view(&path, cx))
-                .is_some()
-        );
+        assert!(cx.update(|_, cx| kept_view(&path, cx)).is_some());
         let shown = fs::read(&path).unwrap();
         let time = fs::metadata(&path).unwrap().modified().unwrap();
         fs::write(&path, b"%PDF-1.4\n% another document\n%%EOF\n").unwrap();
         remember(ViewMode::Single, cx);
-        assert!(
-            cx.update(|_, cx| session::reading_view(&path, cx))
-                .is_none()
-        );
+        assert!(cx.update(|_, cx| kept_view(&path, cx)).is_none());
         // Nor did it displace the position in the file the reader did read.
         fs::write(&path, shown).unwrap();
         let file = fs::File::options().write(true).open(&path).unwrap();
         file.set_modified(time).unwrap();
         drop(file);
-        let kept = cx.update(|_, cx| session::reading_view(&path, cx)).unwrap();
+        let kept = cx.update(|_, cx| kept_view(&path, cx)).unwrap();
         assert_eq!(kept.view_mode, "facing-first-single");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -5176,9 +5340,7 @@ pub(super) mod tests {
                 })
             });
             cx.run_until_parked();
-            cx.update(|_, cx| session::reading_view(&path, cx))
-                .unwrap()
-                .view_mode
+            cx.update(|_, cx| kept_view(&path, cx)).unwrap().view_mode
         };
         assert_eq!(
             remember(ViewMode::FacingFirstSingle, cx),
@@ -5229,7 +5391,7 @@ pub(super) mod tests {
             ViewMode::FacingFirstSingle
         );
 
-        let remembered = cx.update(|_, cx| session::reading_view(&path, cx));
+        let remembered = cx.update(|_, cx| kept_view(&path, cx));
         let remembered = remembered.expect("recent reading view persisted");
         assert_eq!(remembered.view_mode, "facing-first-single");
         assert_eq!(

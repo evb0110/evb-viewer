@@ -12,7 +12,8 @@ use crate::{
         directory::{DocumentDirectory, Init, Name},
         fsio,
         kept_notices::KeptOriginal,
-        manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME, Manifest},
+        manifest::{self, DOCUMENTS_DIR, Manifest},
+        meanwhile, reach,
     },
     workspace::checkpoint::{Checkpoints, Stored, holds_unsaved_work},
 };
@@ -45,14 +46,27 @@ fn real(path: &Path) -> PathBuf {
 /// The result `path` names: a PDF in a folder of its own under one of `roots`, as the old app makes them.
 /// The file can be gone already.
 fn result(path: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
-    let path = real(path);
-    let pdf = path.extension()?.eq_ignore_ascii_case("pdf");
+    let path = real_of_result(path)?;
     let inside = |root: &Path| {
         let folder = path.strip_prefix(root).ok().and_then(Path::parent);
         folder.and_then(Path::to_str).is_some_and(is_uuid)
     };
     let found = roots.iter().any(|root| inside(&real(root)));
-    (pdf && found).then_some(path)
+    found.then_some(path)
+}
+
+/// `real` of a path that is spelled like one of a result. No other file is asked for, because its drive
+/// may never answer.
+fn real_of_result(path: &Path) -> Option<PathBuf> {
+    let folder = path.parent().and_then(Path::file_name);
+    if !path.extension()?.eq_ignore_ascii_case("pdf")
+        || !folder.and_then(|name| name.to_str()).is_some_and(is_uuid)
+    {
+        return None;
+    }
+    let path = path.to_owned();
+    let asked = path.clone();
+    reach::work(&[path], move || real(&asked))
 }
 
 /// The result an entry names. A journal is only a file, so no other path is opened for it.
@@ -75,12 +89,7 @@ fn save(journal: &Path, entries: &[Value]) -> io::Result<()> {
 }
 
 fn manifest_of(store: &Store, id: &str) -> Option<Manifest> {
-    let path = store
-        .root()
-        .join(DOCUMENTS_DIR)
-        .join(id)
-        .join(MANIFEST_NAME);
-    manifest::decode_bytes(&fs::read(path).ok()?).ok()
+    meanwhile::read_manifest(&store.root().join(DOCUMENTS_DIR).join(id)).ok()
 }
 
 fn stays(what: &str, error: &dyn std::fmt::Display) {
@@ -108,7 +117,7 @@ impl Waiting {
 
     /// The key in `results` of the file a tab names.
     pub fn result(&self, source: Option<&str>) -> Option<PathBuf> {
-        let path = Path::new(source?).canonicalize().ok()?;
+        let path = real_of_result(Path::new(source?))?;
         self.results.contains_key(&path).then_some(path)
     }
 }
@@ -215,6 +224,12 @@ impl Takeover<'_> {
         }
     }
 
+    fn open(&self, id: &str) -> Result<DocumentDirectory, StoreError> {
+        let name = id.to_owned();
+        self.store
+            .on_drive(id, move |store| DocumentDirectory::open(store, &name))
+    }
+
     /// Without the old file there is nothing to wait for.
     fn wait(&mut self, path: &Path, holder: Option<String>) {
         if path.is_file() {
@@ -225,7 +240,7 @@ impl Takeover<'_> {
     }
 
     fn held(&mut self, id: &str, path: &Path) -> Held {
-        let Ok(mut document) = DocumentDirectory::open(self.store, id) else {
+        let Ok(mut document) = self.open(id) else {
             return Held::Broken;
         };
         self.done.kept.extend(document.take_kept_originals());
@@ -242,7 +257,7 @@ impl Takeover<'_> {
 
     /// Whether the copy `id` holds the result's bytes on its own now.
     fn leave(&mut self, id: &str, path: &Path) -> Result<bool, StoreError> {
-        let mut document = DocumentDirectory::open(self.store, id)?;
+        let mut document = self.open(id)?;
         self.done.kept.extend(document.take_kept_originals());
         // Settling a Save As can have given the document a place of its own.
         let place = document.snapshot().destination.clone();
@@ -336,8 +351,7 @@ impl Takeover<'_> {
                 continue;
             };
             let own = stored.directories.get(&tab.tab_id).filter(|id| {
-                let manifest = self.store.root().join(DOCUMENTS_DIR).join(id);
-                manifest.join(MANIFEST_NAME).exists()
+                manifest::is_in(&self.store.root().join(DOCUMENTS_DIR).join(id)).unwrap_or(true)
             });
             if let Some(id) = own {
                 let held = self.held(id, &path);
@@ -398,11 +412,11 @@ impl Takeover<'_> {
     fn take_journal(&mut self) -> io::Result<()> {
         let root = self.roots[0].clone();
         let journal = root.join(JOURNAL);
-        let mut entries: Vec<Value> = match fs::read(&journal) {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(error) if fsio::is_missing(&error) => return Ok(()),
-            Err(error) => return Err(error),
+        let Some(bytes) = crate::store::replace::read_recovered(&journal, || fs::read(&journal))?
+        else {
+            return Ok(());
         };
+        let mut entries: Vec<Value> = crate::bounded_json::from_slice(&bytes)?;
         let mut index = 0;
         while index < entries.len() {
             let Some(path) = output(&entries[index], &root) else {
@@ -441,7 +455,9 @@ pub(crate) mod testing {
     }
 
     pub(crate) fn journal(profile: &Path) -> PathBuf {
-        profile.join("scan-cleanup/output").join(JOURNAL)
+        // Spelled as the app spells it: a replacement record names exactly this path, on Windows with a backslash.
+        let output = profile.join("scan-cleanup").join("output");
+        output.join(JOURNAL)
     }
 }
 
@@ -491,6 +507,28 @@ mod tests {
         assert!(!journal(&profile).exists());
     }
 
+    /// The drive of an ordinary file is not asked, so a dead one costs the start nothing here.
+    #[test]
+    fn no_other_file_is_asked_for() {
+        use crate::store::reach::{self, drills};
+        let dir = tempfile::tempdir().unwrap();
+        let roots = [dir.path().join("scan-cleanup/output")];
+        let share = dir.path().join("share");
+        let plain = share.join("report.pdf");
+        let alike = share.join(ID).join("report.pdf");
+        let drives = [&plain, &alike].map(|file| drills::Dead::new(file));
+        assert_eq!(result(&plain, &roots), None);
+        assert!(!reach::is_known_silent(&plain));
+        // One that is spelled like a result is asked for, and not for long.
+        assert_eq!(result(&alike, &roots), None);
+        assert!(reach::is_known_silent(&alike));
+        let waiting = Waiting::default();
+        assert_eq!(waiting.result(plain.to_str()), None);
+        assert!(!reach::is_known_silent(&plain));
+        drop(drives);
+        drills::next_start(&alike);
+    }
+
     #[test]
     fn a_damaged_journal_is_not_touched() {
         let dir = tempfile::tempdir().unwrap();
@@ -502,5 +540,42 @@ mod tests {
         bring_in(dir.path(), &checkpoints);
         assert_eq!(fs::read(journal(dir.path())).unwrap(), b"[{");
         assert_eq!(documents(&store), 0);
+    }
+
+    #[test]
+    fn cut_01637_replace_recovers_completed_outputs_and_refuses_unsettleable_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("store")).unwrap();
+        let checkpoints = Checkpoints::new(store.clone());
+        let profile = dir.path().join("profile");
+        let bytes = crate::whiteboard::build_blank_pdf(1);
+        let good = finished(&profile, ID, "Book-clean.pdf", &bytes);
+        let file = journal(&profile);
+        let old = json!([good]).to_string();
+        let (backup, replace_journal) =
+            crate::store::replace::write_cut_01637_replace(&file, old.as_bytes(), b"[]");
+        assert!(!file.exists());
+        bring_in(&profile, &checkpoints);
+        assert_eq!(documents(&store), 1);
+        assert!(!replace_journal.exists());
+        assert!(!backup.exists());
+
+        // Unsettleable replacement journal leaves everything untouched.
+        let blocked = dir.path().join("blocked");
+        let blocked_store = Store::open(&dir.path().join("blocked-store")).unwrap();
+        let blocked_checkpoints = Checkpoints::new(blocked_store.clone());
+        let good2 = finished(&blocked, ID, "Book2-clean.pdf", &bytes);
+        let blocked_file = journal(&blocked);
+        let (backup, replace_journal) = crate::store::replace::write_cut_01637_replace(
+            &blocked_file,
+            json!([good2]).to_string().as_bytes(),
+            b"[]",
+        );
+        fs::remove_file(&backup).unwrap();
+        let before = fs::read(&replace_journal).unwrap();
+        bring_in(&blocked, &blocked_checkpoints);
+        assert_eq!(documents(&blocked_store), 0);
+        assert!(!blocked_file.exists());
+        assert_eq!(fs::read(&replace_journal).unwrap(), before);
     }
 }

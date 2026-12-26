@@ -1,51 +1,149 @@
 //! Whether the drives of the user's files answer.
 //!
 //! The start reads the files that stored work belongs to before there is a window. A network drive that
-//! never answers would hold every start for good, because such a read has no time limit of its own. So
-//! the start asks here first, before it reads any of these files, and leaves out what does not answer.
+//! never answers would hold every start for good, because such a read has no time limit of its own.
 //!
-//! Each file is asked on a thread of its own, which may stay behind when its drive never answers. It
-//! only looks at the file and opens it for reading, which follows links and folders there and not
-//! before. When it answers late, nobody listens any more. A file that is still in the cloud is not
-//! fetched for this question.
+//! `silent` asks all these files at once whether they are there, each on a thread of its own. It only
+//! looks at the file and opens it for reading, which follows links and folders there and not before. A
+//! file that is still in the cloud is not fetched for this question.
+//!
+//! A drive can answer that from memory and never deliver a byte. So what the start then does with a file
+//! runs in `work`, on a thread that may stay behind. While it takes long, a second thread reads small
+//! pieces from all over the file. As long as they come the drive works, and the work has all the time
+//! it needs, also when the engine or this computer is what is slow. A file that is still on its way from the
+//! cloud gives an error for a piece instead. The start does not wait for it, but it is not given up
+//! (`is_arriving`): its tab opens when it has come. A thread that stayed behind changes
+//! nothing any more: `still_wanted` stops it at every change of a file (`fsio`), so it leaves a document as
+//! a crash at that point would.
+use super::{fsio, gate};
 use std::{
-    collections::BTreeSet,
-    io,
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    io::{self, Read as _, Seek as _, SeekFrom},
+    panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError, mpsc},
+    sync::{
+        Arc, Mutex, PoisonError, Weak,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Ends when no file at all has made progress for this long, so many slow drives have time and many
-/// dead ones cost this once. What is read later, and the engine, are not timed here.
+/// dead ones cost this once.
 const SILENCE: Duration = Duration::from_secs(10);
+/// The same once a drive was found silent: the start has waited long enough for the first one.
+const LATER: Duration = Duration::from_secs(2);
+/// Between two pieces that show whether a drive still delivers.
+const PULSE: Duration = Duration::from_millis(200);
+const PIECE: u64 = 4096;
+/// How long one question to the drive of an open document may hold up what the reader does (`within`).
+pub(crate) const BRIEF: Duration = Duration::from_secs(2);
 
-/// What did not answer in this process. It is not waited for again, and it stays left out when it
-/// answers late: the start has gone on without it.
-static SILENT: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+/// What did not answer in this process. It is not waited for again until `ask_again`, also when it answers
+/// late: the start has gone on without it.
+static SILENT: Mutex<BTreeMap<PathBuf, Left>> = Mutex::new(BTreeMap::new());
+
+#[derive(Default)]
+struct Left {
+    /// The work that still waits for it.
+    work: Vec<Weak<()>>,
+    /// Its drive says something, but nothing that tells whether the bytes come.
+    arrives: bool,
+}
+
+impl Left {
+    fn waits(&self) -> bool {
+        self.work.iter().any(|work| work.strong_count() > 0)
+    }
+}
+
+thread_local! {
+    /// Whether anyone still waits for the work of this thread. None on every other thread.
+    static WANTED: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+}
+
+/// Who waits for the work of a thread.
+pub(crate) struct Waiter(Option<Arc<AtomicBool>>);
+
+pub(crate) fn waiter() -> Waiter {
+    Waiter(WANTED.with_borrow(Clone::clone))
+}
+
+impl Waiter {
+    /// The start has gone on without the thread.
+    pub(crate) fn is_left(&self) -> bool {
+        let wanted = self.0.as_ref();
+        wanted.is_some_and(|wanted| !wanted.load(Ordering::SeqCst))
+    }
+}
+
+/// Fails on a thread that stayed behind, which must not change anything, and on every thread once the app
+/// has ended.
+pub(crate) fn still_wanted() -> io::Result<()> {
+    if gate::is_closed() {
+        return Err(gate::refusal());
+    }
+    if waiter().is_left() {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "the start has gone on without this drive",
+        ));
+    }
+    Ok(())
+}
 
 /// Those of `files` whose drive does not answer. A missing file and one that may not be read answer.
 pub(crate) fn silent(files: impl IntoIterator<Item = PathBuf>) -> BTreeSet<PathBuf> {
-    let known = |file: &PathBuf| lock().contains(file);
+    let known = |file: &PathBuf| is_known_silent(file);
     let (mut silent, ask): (BTreeSet<_>, BTreeSet<_>) = files.into_iter().partition(known);
     if ask.is_empty() {
         return silent;
     }
     let found = asked(ask, limit(), look);
     for file in &found {
-        stderr_line!(
-            "evb-viewer-next: this start goes on without {}, whose drive does not answer",
-            file.display()
-        );
+        leave_out(file, None, false);
     }
-    lock().extend(found.iter().cloned());
     silent.extend(found);
     silent
 }
 
 pub(crate) fn is_silent(file: &Path) -> bool {
     !silent([file.to_owned()]).is_empty()
+}
+
+/// Whether this start has found the drive of `file` silent. Asks nothing.
+pub(crate) fn is_known_silent(file: &Path) -> bool {
+    lock().contains_key(file)
+}
+
+/// Whether `file` can still come, though the start did not wait for it: a file of the cloud on its way to this
+/// computer looks like that. The work that wants it goes on (`is_waited_for`).
+pub(crate) fn is_arriving(file: &Path) -> bool {
+    lock().get(file).is_some_and(|left| left.arrives)
+}
+
+/// Whether an earlier work still waits for `file`.
+pub(crate) fn is_waited_for(file: &Path) -> bool {
+    lock().get(file).is_some_and(Left::waits)
+}
+
+/// The next question about `files` asks their drives again. Not while an earlier work still waits for one
+/// of them: it could go on beside the new one.
+pub(crate) fn ask_again(files: &[PathBuf]) -> bool {
+    let mut silent = lock();
+    let is_waiting = files
+        .iter()
+        .filter_map(|file| silent.get(file))
+        .any(Left::waits);
+    if !is_waiting {
+        for file in files {
+            silent.remove(file);
+        }
+    }
+    !is_waiting
 }
 
 /// For a step that needs `file` and can wait for another start.
@@ -57,7 +155,254 @@ pub(crate) fn require(file: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn lock() -> std::sync::MutexGuard<'static, BTreeSet<PathBuf>> {
+/// What `work` finds, which uses `files`. None when one of their drives does not answer or stops to: the
+/// work is given up then, wherever it is.
+pub(crate) fn work<T: Send + 'static>(
+    files: &[PathBuf],
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    if files.is_empty() {
+        return Some(work());
+    }
+    if !silent(files.iter().cloned()).is_empty() {
+        return None;
+    }
+    // A test of anything else keeps its work on its own thread, where its hooks are.
+    #[cfg(test)]
+    if drills::limit().is_none() {
+        return Some(work());
+    }
+    watched(files, limit(), work)
+        .map_err(|(file, work, arrives)| leave_out(&file, Some(work), arrives))
+        .ok()
+}
+
+/// What `work` finds without the drives that do not answer: it is run again when one of them stops to.
+/// `work` asks `is_known_silent` before it uses one of `files`.
+pub(crate) fn without_silent<T: Send + 'static>(
+    files: &[PathBuf],
+    work: impl Fn() -> T + Clone + Send + 'static,
+) -> T {
+    loop {
+        // Each round that finds nothing has found one more silent drive.
+        let mut asked = files.to_vec();
+        asked.retain(|file| !is_known_silent(file));
+        if let Some(found) = self::work(&asked, work.clone()) {
+            return found;
+        }
+    }
+}
+
+/// What `work` finds, which uses `file`. None when it takes longer than `limit`: it is given up then. That
+/// says nothing about the drive, which can be slow.
+pub(crate) fn within<T: Send + 'static>(
+    file: &Path,
+    limit: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    #[cfg(test)]
+    if drills::limit().is_none() {
+        return Some(work());
+    }
+    let (tx, rx) = mpsc::channel();
+    let wanted = Arc::new(AtomicBool::new(true));
+    let asked = wanted.clone();
+    #[cfg(test)]
+    let file = file.to_owned();
+    #[cfg(not(test))]
+    let _ = file;
+    let worker = thread::Builder::new()
+        .name("evb-within".into())
+        .spawn(move || {
+            WANTED.set(Some(asked));
+            #[cfg(test)]
+            {
+                drills::wait(&file);
+                drills::read(&file);
+            }
+            let _ = tx.send(panic::catch_unwind(AssertUnwindSafe(work)));
+        })
+        .ok()?;
+    let done = rx.recv_timeout(limit);
+    wanted.store(false, Ordering::SeqCst);
+    match done {
+        Ok(done) => Some(done.unwrap_or_else(|panic| panic::resume_unwind(panic))),
+        Err(_) => {
+            let_go(&worker);
+            None
+        }
+    }
+}
+
+fn leave_out(file: &Path, work: Option<Weak<()>>, arrives: bool) {
+    let why = if arrives {
+        "which has not arrived"
+    } else {
+        "whose drive does not answer"
+    };
+    stderr_line!(
+        "evb-viewer-next: this start goes on without {}, {why}",
+        file.display()
+    );
+    let mut silent = lock();
+    let left = silent.entry(file.to_owned()).or_default();
+    left.work.extend(work);
+    left.arrives = arrives;
+}
+
+enum News<T> {
+    /// A piece of the files came.
+    Moved,
+    Done(thread::Result<T>),
+}
+
+/// Runs `work` as long as it or its files make progress. Else names the silent file, the work that stays
+/// behind, and whether the file can still arrive.
+fn watched<T: Send + 'static>(
+    files: &[PathBuf],
+    silence: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, (PathBuf, Weak<()>, bool)> {
+    let (tx, rx) = mpsc::channel();
+    let wanted = Arc::new(AtomicBool::new(true));
+    let alive = Arc::new(());
+    let still = Arc::downgrade(&alive);
+    let worker = {
+        let (tx, wanted) = (tx.clone(), wanted.clone());
+        #[cfg(test)]
+        let files = files.to_vec();
+        thread::Builder::new()
+            .name("start-work".into())
+            .spawn(move || {
+                let _alive = alive;
+                WANTED.set(Some(wanted));
+                #[cfg(test)]
+                files.iter().for_each(|file| drills::read(file));
+                let done = panic::catch_unwind(AssertUnwindSafe(work));
+                let _ = tx.send(News::Done(done));
+            })
+    };
+    let Ok(worker) = worker else {
+        // Without a thread nothing could end the wait.
+        return Err((files[0].clone(), still, false));
+    };
+    let asking = Arc::new(AtomicUsize::new(0));
+    let unclear = Arc::new(AtomicBool::new(false));
+    let mut pulse = None;
+    let mut heard = Instant::now();
+    loop {
+        // Most work is done before the drive has to show anything.
+        let wait = match &pulse {
+            None => silence / 10,
+            Some(_) => silence.saturating_sub(heard.elapsed()),
+        };
+        match rx.recv_timeout(wait) {
+            Ok(News::Done(done)) => {
+                wanted.store(false, Ordering::SeqCst);
+                return Ok(done.unwrap_or_else(|panic| panic::resume_unwind(panic)));
+            }
+            Ok(News::Moved) => heard = Instant::now(),
+            Err(_) if pulse.is_none() => {
+                let (tx, files) = (tx.clone(), files.to_vec());
+                let (wanted, asking) = (wanted.clone(), asking.clone());
+                let unclear = unclear.clone();
+                pulse = Some(
+                    thread::Builder::new()
+                        .name("reach".into())
+                        .stack_size(256 << 10)
+                        .spawn(move || {
+                            feel(&files, &wanted, (&asking, &unclear), &|| {
+                                let _ = tx.send(News::Moved);
+                            });
+                        }),
+                );
+            }
+            Err(_) => break,
+        }
+    }
+    wanted.store(false, Ordering::SeqCst);
+    let_go(&worker);
+    if let Some(Ok(pulse)) = &pulse {
+        let_go(pulse);
+    }
+    let file = files[asking.load(Ordering::SeqCst)].clone();
+    Err((file, still, unclear.load(Ordering::SeqCst)))
+}
+
+/// Calls `moved` each time every one of `files` has delivered a piece, until nobody waits any more.
+/// `asking` is the place of the one it waits for, and `unclear` says that its drive has refused a piece.
+fn feel(
+    files: &[PathBuf],
+    wanted: &AtomicBool,
+    (asking, unclear): (&AtomicUsize, &AtomicBool),
+    moved: &dyn Fn(),
+) {
+    #[cfg(target_os = "macos")]
+    leave_in_the_cloud();
+    let mut turn = 0_u64;
+    while wanted.load(Ordering::SeqCst) {
+        let delivered = files.iter().enumerate().all(|(place, file)| {
+            asking.store(place, Ordering::SeqCst);
+            let delivered = delivers(file, turn);
+            unclear.store(!delivered, Ordering::SeqCst);
+            delivered
+        });
+        if delivered {
+            moved();
+        }
+        turn += 1;
+        thread::sleep(PULSE);
+    }
+}
+
+/// Reads a piece of `file`, each turn at another place, because what was read before can be in memory.
+fn delivers(file: &Path, turn: u64) -> bool {
+    #[cfg(test)]
+    {
+        drills::read(file);
+        drills::copy(file);
+    }
+    let piece = || -> io::Result<()> {
+        let meta = std::fs::metadata(file)?;
+        // The open of a pipe could wait for something else than a drive.
+        if !meta.is_file() {
+            return Ok(());
+        }
+        let pieces = meta.len() / PIECE + 1;
+        // Goes through all of them before it comes to one again, for any usual size.
+        let place = turn.wrapping_mul(0x9E37_79B1) % pieces * PIECE;
+        let mut file = open(file)?;
+        file.seek(SeekFrom::Start(place))?;
+        file.read(&mut [0; PIECE as usize]).map(drop)
+    };
+    match piece() {
+        Ok(()) => true,
+        Err(error) => is_answer(&error),
+    }
+}
+
+/// Whether only a drive that works gives `error`. Any other tells nothing: a file that is only in the cloud
+/// gives one too, and so does a server that is gone.
+fn is_answer(error: &io::Error) -> bool {
+    // ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION: another program has the file.
+    fsio::is_missing(error)
+        || error.kind() == io::ErrorKind::PermissionDenied
+        || cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33))
+}
+
+/// Opens `file` for reading and fetches nothing from the cloud.
+fn open(file: &Path) -> io::Result<std::fs::File> {
+    let mut open = std::fs::File::options();
+    open.read(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(
+        &mut open,
+        windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_NO_RECALL,
+    );
+    open.open(file)
+}
+
+fn lock() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, Left>> {
     SILENT.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -106,7 +451,7 @@ fn asked(
 /// Windows ends a process only when the last request to a dead share has ended, and until then the
 /// process holds its locks. So the request is given up now.
 #[cfg(windows)]
-fn let_go(thread: &thread::JoinHandle<()>) {
+pub(crate) fn let_go(thread: &thread::JoinHandle<()>) {
     use std::os::windows::io::AsRawHandle as _;
     // SAFETY: the handle belongs to `thread`, which is borrowed here. Without a request that waits
     // the call only fails.
@@ -127,14 +472,7 @@ fn look(file: &Path, progress: &dyn Fn()) {
     progress();
     // The open of a pipe or a device could wait for something else than a drive.
     if is_file {
-        let mut open = std::fs::File::options();
-        open.read(true);
-        #[cfg(windows)]
-        std::os::windows::fs::OpenOptionsExt::custom_flags(
-            &mut open,
-            windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_NO_RECALL,
-        );
-        drop(open.open(file));
+        drop(open(file));
     }
 }
 
@@ -164,14 +502,18 @@ fn leave_in_the_cloud() {
 
 #[cfg(not(test))]
 fn limit() -> Duration {
-    SILENCE
+    after(!lock().is_empty())
+}
+
+fn after(is_one_silent: bool) -> Duration {
+    if is_one_silent { LATER } else { SILENCE }
 }
 
 #[cfg(test)]
 fn limit() -> Duration {
     // A test of a silent drive does not wait as long. All others keep the real limit, because a busy
     // computer is no silent drive.
-    drills::limit().unwrap_or(SILENCE)
+    drills::limit().unwrap_or(after(false))
 }
 
 /// Drives that do not answer, for tests.
@@ -180,7 +522,16 @@ pub(crate) mod drills {
     use super::*;
     use std::{cell::Cell, sync::Condvar};
 
-    static DEAD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    /// What a drive does not do: tell whether the file is there, deliver its bytes, or do so once a copy
+    /// of them is under way.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    enum Step {
+        Look,
+        Read,
+        Copy,
+    }
+
+    static DEAD: Mutex<BTreeSet<(Step, PathBuf)>> = Mutex::new(BTreeSet::new());
     static ANSWERED: Condvar = Condvar::new();
     thread_local!(static LIMIT: Cell<Option<Duration>> = const { Cell::new(None) });
 
@@ -188,27 +539,53 @@ pub(crate) mod drills {
         LIMIT.get()
     }
 
-    fn dead() -> std::sync::MutexGuard<'static, BTreeSet<PathBuf>> {
+    fn dead() -> std::sync::MutexGuard<'static, BTreeSet<(Step, PathBuf)>> {
         DEAD.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn wait(file: &Path) {
-        let dead = dead();
+    fn wait_for(step: Step, file: &Path) {
+        let asked = (step, file.to_owned());
         drop(
             ANSWERED
-                .wait_while(dead, |dead| dead.contains(file))
+                .wait_while(dead(), |dead| dead.contains(&asked))
                 .unwrap_or_else(PoisonError::into_inner),
         );
     }
 
+    pub(super) fn wait(file: &Path) {
+        wait_for(Step::Look, file);
+    }
+
+    pub(super) fn read(file: &Path) {
+        wait_for(Step::Read, file);
+    }
+
+    pub(crate) fn copy(source: &Path) {
+        wait_for(Step::Copy, source);
+    }
+
     /// Everything that asks for `file` waits until it is dropped. The limit of this thread is short.
-    pub(crate) struct Dead(PathBuf);
+    pub(crate) struct Dead(Step, PathBuf);
 
     impl Dead {
         pub(crate) fn new(file: &Path) -> Self {
-            dead().insert(file.to_owned());
+            Self::at(Step::Look, file)
+        }
+
+        /// The file is there and opens, and no read of it ever ends.
+        pub(crate) fn in_reads(file: &Path) -> Self {
+            Self::at(Step::Read, file)
+        }
+
+        /// The file can be read until a copy of it begins.
+        pub(crate) fn in_copies(file: &Path) -> Self {
+            Self::at(Step::Copy, file)
+        }
+
+        fn at(step: Step, file: &Path) -> Self {
+            dead().insert((step, file.to_owned()));
             LIMIT.set(Some(Duration::from_millis(1500)));
-            Self(file.to_owned())
+            Self(step, file.to_owned())
         }
 
         /// The drive answers now, and those that still wait go on.
@@ -217,7 +594,7 @@ pub(crate) mod drills {
 
     impl Drop for Dead {
         fn drop(&mut self) {
-            dead().remove(&self.0);
+            dead().remove(&(self.0, self.1.clone()));
             ANSWERED.notify_all();
         }
     }
@@ -290,6 +667,133 @@ mod tests {
         assert_eq!(std::fs::read(&file).unwrap(), b"late");
         drills::next_start(&file);
         assert!(!is_silent(&file));
+    }
+
+    /// Every open works, and the first read never ends.
+    #[test]
+    fn work_on_a_drive_that_opens_and_never_delivers_is_left_behind_and_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let [dead, good, late] = ["dead.pdf", "good.pdf", "late"].map(|name| dir.path().join(name));
+        for file in [&dead, &good] {
+            std::fs::write(file, b"bytes").unwrap();
+        }
+        let drive = drills::Dead::in_reads(&dead);
+        let (tx, answers) = mpsc::channel();
+        let since = Instant::now();
+        let target = late.clone();
+        let found = work(&[good.clone(), dead.clone()], move || {
+            let _ = tx.send(fsio::write_atomic(&target, b"late").map_err(|error| error.kind()));
+        });
+        assert!(found.is_none());
+        assert!(
+            since.elapsed() < Duration::from_secs(8),
+            "{:?}",
+            since.elapsed()
+        );
+        assert!(is_known_silent(&dead) && !is_known_silent(&good));
+        // While it still waits, no second work may start beside it.
+        assert!(!ask_again(std::slice::from_ref(&dead)));
+        assert!(work(std::slice::from_ref(&dead), || ()).is_none());
+        drive.answer();
+        let answer = answers.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(answer, Err(io::ErrorKind::TimedOut));
+        assert!(!late.exists());
+        while !ask_again(std::slice::from_ref(&dead)) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(work(&[dead], || 7), Some(7));
+    }
+
+    /// The app has gone on and made a file where the copy was to go.
+    #[test]
+    fn a_copy_that_goes_on_late_leaves_the_file_that_has_its_name_by_then() {
+        for is_gone in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = dir.path().join("store");
+            std::fs::create_dir(&store).unwrap();
+            let (far, target) = (dir.path().join("far.pdf"), store.join("r2.pdf"));
+            std::fs::write(&far, b"from the drive").unwrap();
+            let drive = drills::Dead::in_copies(&far);
+            let (tx, answers) = mpsc::channel();
+            let (from, to) = (far.clone(), target.clone());
+            let found = work(std::slice::from_ref(&far), move || {
+                let _ = tx.send(fsio::copy_new_working(&from, &to).is_err());
+            });
+            assert!(found.is_none());
+            std::fs::write(&target, b"of the running app").unwrap();
+            if is_gone {
+                std::fs::remove_file(&far).unwrap();
+            }
+            drive.answer();
+            assert!(answers.recv_timeout(Duration::from_secs(30)).unwrap());
+            assert_eq!(std::fs::read(&target).unwrap(), b"of the running app");
+            assert_eq!(fsio::list(&store).unwrap(), ["r2.pdf"]);
+            drills::next_start(&far);
+        }
+    }
+
+    #[test]
+    fn slow_work_on_a_drive_that_delivers_has_as_long_as_it_needs() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("slow.pdf");
+        std::fs::write(&file, vec![0; 100_000]).unwrap();
+        let slow = || {
+            thread::sleep(SHORT * 3);
+            still_wanted().is_ok()
+        };
+        assert_eq!(
+            watched(std::slice::from_ref(&file), SHORT, slow).ok(),
+            Some(true)
+        );
+        // A file that is not there is an answer as well.
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(watched(&[file], SHORT, slow).ok(), Some(true));
+    }
+
+    /// A file of the cloud refuses each piece while it is on its way.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_refuses_pieces_is_not_given_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("arrives.pdf");
+        // Its error tells no more than that of such a file.
+        std::os::unix::fs::symlink(&file, &file).unwrap();
+        let (comes, wait) = mpsc::channel::<()>();
+        let (left, work, arrives) = watched(std::slice::from_ref(&file), SHORT, move || {
+            let _ = wait.recv();
+        })
+        .unwrap_err();
+        assert_eq!((left.clone(), arrives), (file.clone(), true));
+        leave_out(&left, Some(work), arrives);
+        assert!(is_arriving(&file) && is_waited_for(&file));
+        assert!(!ask_again(std::slice::from_ref(&file)));
+        drop(comes);
+        while is_waited_for(&file) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(is_arriving(&file) && ask_again(std::slice::from_ref(&file)));
+        assert!(!is_known_silent(&file));
+    }
+
+    #[test]
+    fn work_goes_on_without_the_drives_that_stop_to_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = ["dead-1.pdf", "good.pdf", "dead-2.pdf"].map(|name| dir.path().join(name));
+        for file in &files {
+            std::fs::write(file, b"bytes").unwrap();
+        }
+        let drives = [0, 2].map(|place| drills::Dead::in_reads(&files[place]));
+        let known = files.clone();
+        let found = without_silent(&files, move || {
+            known.each_ref().map(|file| is_known_silent(file))
+        });
+        assert_eq!(found, [true, false, true]);
+        drop(drives);
+    }
+
+    #[test]
+    fn a_second_silent_drive_costs_less_than_the_first() {
+        assert_eq!((after(false), after(true)), (SILENCE, LATER));
     }
 
     #[test]

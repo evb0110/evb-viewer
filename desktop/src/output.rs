@@ -390,6 +390,9 @@ impl Export {
                 if publication::is_unsettled(&error) {
                     return publication::Failure::from(error).report(strings);
                 }
+                if crate::store::guard::is_whiteboard_refusal(&error) {
+                    return publication::Failure::Failed(error).report(strings);
+                }
                 self.failed(error.into(), strings)
             })
     }
@@ -548,6 +551,9 @@ impl publication::Failure {
             ),
         };
         let key = match reason.kind() {
+            _ if crate::store::guard::is_whiteboard_refusal(&reason) => {
+                "errors.export.whiteboardName"
+            }
             io::ErrorKind::PermissionDenied => "errors.export.permissionDenied",
             io::ErrorKind::StorageFull => "errors.export.diskFull",
             io::ErrorKind::ResourceBusy => "errors.export.fileBusy",

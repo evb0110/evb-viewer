@@ -40,14 +40,15 @@ mod scrollbar;
 mod stretched;
 mod styles;
 pub(crate) use chrome::SharedChrome;
-pub(crate) use controls::{ChoiceRow, RestartState};
+pub(crate) use controls::{AgentSaveAnswer, ChoiceRow, RestartState};
 pub(crate) use export::text_lost_in_files;
 pub(crate) use reader::Readers;
 mod tab;
 pub(crate) use tab::SIDEBAR_MIN_DOCUMENT_WIDTH;
+pub(crate) use tab::opening_state;
 pub use tab::{
-    LostWork, TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState, WorkspaceContext,
-    resolve_tab_lifecycle,
+    LostWork, Silent, TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState,
+    WorkspaceContext, resolve_tab_lifecycle,
 };
 pub(crate) mod pilot;
 mod thumbnails;
@@ -59,13 +60,14 @@ use crate::{
     djvu,
     engine::{self, Error, Reply},
     field,
+    jobs::files,
     layout::{
         self, Anchor, Geometry, PageBox, Scroll, page_transform, pixel_grid, read_edge_hold,
         step_zoom,
     },
     ledger::{Ledger, Pool, Tier},
     page_labels::PageLabels,
-    pilot_edit::PilotEdit,
+    pilot_edit::{OpenedFile, PilotEdit},
     selection::layer::{Layer, PageData, Placement, Press, paint_mark},
     session::{Session, TileRequest},
     shell::{settings::Settings, theme::Theme},
@@ -402,6 +404,11 @@ enum Source {
 
 pub(crate) use crate::ui::motion::DelayedLoading;
 #[cfg(test)]
+thread_local! {
+    /// A file a tab reads now never answers, as on a drive that is waking up.
+    pub(crate) static SLOW_FILES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+#[cfg(test)]
 pub(crate) use crate::ui::motion::{LOADING_REVEAL_DELAY, NO_LOADING_INDICATORS};
 
 impl Source {
@@ -434,6 +441,8 @@ pub struct Opened {
     pages: Vec<PageBox>,
     reader: Arc<reader::Reader>,
     source: Source,
+    /// For the edits of a PDF. None where the view shares those of another one.
+    file: Option<OpenedFile>,
 }
 
 impl Opened {
@@ -531,6 +540,9 @@ impl Opened {
         grant.recheck()?;
         let source = reader.djvu.clone().map_or(Source::Pdf(slice), Source::Djvu);
         let pages = reader.pages();
+        let file = matches!(source, Source::Pdf(_))
+            .then(|| OpenedFile::open(&path))
+            .flatten();
         Ok(Self {
             grant,
             path,
@@ -538,6 +550,7 @@ impl Opened {
             pages,
             reader,
             source,
+            file,
         })
     }
 }
@@ -1278,6 +1291,11 @@ impl Viewer {
         self.opening_delay.active(true, cx);
         self.next_document += 1;
         let id = self.next_document;
+        #[cfg(test)]
+        if SLOW_FILES.get() {
+            cx.notify();
+            return;
+        }
         let edits = self.options.edits.clone();
         let readers = cx
             .global::<crate::workspace::session::Session>()
@@ -1285,13 +1303,19 @@ impl Viewer {
             .clone();
         let lease = self.owner().and_then(|owner| owner.read(cx).lease());
         self.stop_awaiting();
+        #[cfg(test)]
+        let gate = readers.take_start_gate();
         let source = path.clone();
-        let task = cx.background_executor().spawn(async move {
+        let task = files::run(path.clone(), cx.background_executor(), move || {
             // Asked first: the file can come back while the open fails.
             let unsettled = crate::output::unsettled_target(&path);
             (Opened::open(path, edits, readers, lease), unsettled)
         });
         cx.spawn(async move |this, cx| {
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
             let (opened, unsettled) = task.await;
             let _ = this.update(cx, |viewer, cx| {
                 if id == viewer.next_document
@@ -1320,6 +1344,7 @@ impl Viewer {
             pages,
             reader,
             source,
+            file,
         } = match opened {
             Ok(opened) => opened,
             Err(error) => {
@@ -1387,11 +1412,12 @@ impl Viewer {
             && self.options.edits.is_none()
             && self.options.script.is_empty())
         .then(|| {
-            PilotEdit::new(
+            PilotEdit::on(
                 path,
                 cx.global::<crate::workspace::session::Session>()
                     .store
                     .clone(),
+                file,
             )
         });
         // The view joins its shared document only further down.
@@ -1412,18 +1438,16 @@ impl Viewer {
             let page_count = pages.len();
             let profile = crate::workspace::session::profile(cx);
             Some(cx.spawn(async move |this, cx| {
-                let opened = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let root = crate::preview_cache::cache_root(profile.as_deref())?;
-                        crate::preview_cache::open_document(
-                            &root,
-                            &doc_path,
-                            page_count,
-                            crate::preview_cache::now_ms(),
-                        )
-                    })
-                    .await;
+                let opened = files::run(doc_path.clone(), cx.background_executor(), move || {
+                    let root = crate::preview_cache::cache_root(profile.as_deref())?;
+                    crate::preview_cache::open_document(
+                        &root,
+                        &doc_path,
+                        page_count,
+                        crate::preview_cache::now_ms(),
+                    )
+                })
+                .await;
                 let Ok(opened) = opened else {
                     return;
                 };
@@ -1875,6 +1899,7 @@ impl Viewer {
         // its lost request. Other views keep their queued work.
         let restarted = document.session.process_id() != 0;
         if !restarted {
+            self.health.start_refused = Some(self.generation);
             self.editor
                 .feedback_key_with_detail("common.pageRenderFailed", why.to_owned());
         }
@@ -2885,6 +2910,19 @@ impl Viewer {
             cx.stop_propagation();
             return;
         }
+        if event.keystroke.key == "escape"
+            && self.editor.composing_sticky_note()
+            && let Some(note) = self.editor.draft_focus(cx)
+        {
+            // Text beside the open note was selected: Escape leaves it and returns to the note.
+            if let Some(document) = &mut self.document {
+                document.text.clear();
+            }
+            window.focus(&note, cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         // Local text and composition never enter the document shortcuts or log.
         let modifiers = event.keystroke.modifiers;
         if self.editor.composing()
@@ -3752,7 +3790,10 @@ impl Viewer {
             // A reply for the old plan raced an edit. Prepare the next frame first.
             return;
         }
-        if document.session.process_id() == 0 {
+        // A request starts a process again, but not over and over for the same plan.
+        if document.session.process_id() == 0
+            && (!document.session.answers() || self.health.start_refused == Some(generation))
+        {
             return;
         }
         // SB-T4: expire any thumbnail render that exceeded the 30 s timeout.
@@ -4496,6 +4537,8 @@ impl Viewer {
             }
             self.rested_unavailable = true;
             self.rested = true;
+            // The engine answered and its card is painted, so this app works.
+            crate::application::update::page_ready(cx);
             self.record(json!({"event": "unavailable", "page": self.page}));
             self.advance_script(cx);
             return;
@@ -4751,6 +4794,7 @@ impl Viewer {
             pages: doc.pages.clone(),
             reader: Arc::clone(&doc.reader),
             source: doc.source.clone(),
+            file: None,
         })
     }
 
@@ -5469,7 +5513,7 @@ impl Render for Viewer {
                     if viewer.is_combine_page() {
                         viewer.combine_add_paths(paths.paths().to_vec(), cx);
                     } else {
-                        application::submit(paths.paths().to_vec(), cx);
+                        cx.emit(TabEvent::Dropped(paths.paths().to_vec()));
                     }
                 }
             }))
@@ -6382,12 +6426,13 @@ mod tests {
             let anchor = doc
                 .note_anchor(&draft)
                 .expect("note anchor on scaled outlier page");
-            // `note_anchor` returns the top-right corner of the 20-pt sticky icon at [2478, 3520].
-            let icon_w_px = (20.0 * 2.0 * (559.0 / 4956.0)) as f32;
+            // `note_anchor` returns the top-right corner of the 20-pt sticky icon around
+            // [2478, 3520].
+            let half = (20.0 * (559.0 / 4956.0)) as f32;
             assert!(
-                (f32::from(anchor.x) - (f32::from(center.x) + icon_w_px)).abs() <= 1.5
-                    && (f32::from(anchor.y) - f32::from(center.y)).abs() <= 1.5,
-                "real PDF sticky note top-right must map to scaled screen center+{icon_w_px}px, got {anchor:?} vs {center:?}"
+                (f32::from(anchor.x) - (f32::from(center.x) + half)).abs() <= 1.5
+                    && (f32::from(anchor.y) - (f32::from(center.y) - half)).abs() <= 1.5,
+                "real PDF sticky note must stand around the scaled screen center, {half}px each way, got {anchor:?} vs {center:?}"
             );
         });
     }
@@ -6754,6 +6799,40 @@ mod tests {
                 assert_eq!(tiles.next_visible_request(102, &viewer.ledger), Some(key));
             });
         });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// With full memory a new view process can be refused for a while.
+    #[gpui::test]
+    fn retry_asks_a_reader_without_a_process_which_the_same_plan_asked_once(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = tab::tests::editable_tab("refused-start", cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let (wake, _asked) = std::sync::mpsc::sync_channel(1);
+        view.update(cx, |viewer, cx| {
+            let document = viewer.document.as_mut().unwrap();
+            let id = document.id;
+            document.reader =
+                reader::Reader::stopped(document.grant.clone(), document.pages.clone(), wake);
+            document.session = document.reader.subscribe().0;
+            let refused = Error::new("io", "Cannot allocate memory");
+            viewer.reply(id, None, Err(refused), None, cx);
+        });
+        let asked = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_millis(300));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let document = view.read(cx).document.as_ref().unwrap();
+                document.reader.active_requests()
+            })
+        };
+        assert_eq!(asked(cx), 0, "the same plan");
+        view.update(cx, |viewer, cx| viewer.retry_render(cx));
+        assert!(asked(cx) > 0, "Retry");
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -7805,6 +7884,14 @@ mod tests {
         let length = word.encode_utf16().count();
         let (dir, view, cx) = tab::tests::editable_tab("held-turn-marks", cx);
         let mut generation = 1000;
+        // Takes the search request, so that no search thread replaces the match given below.
+        let _search = view.update(cx, |viewer, cx| {
+            let revision = viewer.document.as_ref().unwrap().revision.clone();
+            viewer
+                .shared()
+                .unwrap()
+                .update(cx, |shared, _| shared.search.observe_requests(&revision))
+        });
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let document = viewer.document.as_mut().unwrap();
@@ -9578,6 +9665,8 @@ mod tests {
         let mut delay = DelayedLoading::default();
         assert!(!delay.is_shown());
         delay.force_elapsed_for_test(LOADING_REVEAL_DELAY - Duration::from_millis(1));
+        // The set time stands still, however long a slow machine takes to look.
+        std::thread::sleep(Duration::from_millis(5));
         assert!(!delay.is_shown());
         delay.force_elapsed_for_test(LOADING_REVEAL_DELAY);
         assert!(delay.is_shown());

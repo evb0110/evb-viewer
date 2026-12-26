@@ -27,6 +27,9 @@ actions!(
         CheckForUpdates,
         About,
         Acknowledgements,
+        Guide,
+        KeyboardShortcuts,
+        ReportProblem,
         TaskManager,
         ShowLog,
         SaveLog,
@@ -34,6 +37,7 @@ actions!(
         HideOthers,
         ShowAll,
         Minimize,
+        ZoomWindow,
         CloseWindow,
         BringAllToFront,
         Save,
@@ -242,6 +246,8 @@ pub struct Focus {
     /// A new annotation may be made while the original PDF is being read.
     pub can_annotate: bool,
     pub has_selection: bool,
+    /// Next and Previous Match can step now (`Viewer::can_step_match`).
+    pub can_step_match: bool,
     pub has_path: bool,
     /// An annotation is selected in the document (M17).
     pub annotation: bool,
@@ -252,6 +258,8 @@ pub struct Focus {
     pub redo: bool,
     pub composition: Option<Composition>,
     pub busy: bool,
+    /// The file of this tab still opens, which a silent drive can make last.
+    pub loading: bool,
     pub modal: bool,
     pub fullscreen: bool,
     pub continuous: bool,
@@ -611,6 +619,15 @@ impl Action {
         )
     }
 
+    /// What stays available while the file of the tab still opens: leaving the tab, or closing it.
+    fn beside_open(self) -> bool {
+        use Action::*;
+        matches!(
+            self,
+            Close | CloseWindow | NewTab | ReopenClosedTab | NextTab | PreviousTab | Quit
+        )
+    }
+
     /// Commands that first commit an open note/label before running.
     /// Save, Save As, Repair and view/zoom controls keep the note open; local
     /// text-field commands (`Undo`, `Redo`, `Copy`, `SelectAll`) stay with the field.
@@ -797,7 +814,7 @@ impl Action {
             | InsertPagesBefore
             | InsertPagesAfter => (focus.pdf, editing && !focus.saving),
             AddWhiteboardPage => (focus.pdf && focus.whiteboard, editing),
-            ExtractPages => (focus.pdf, editing),
+            ExtractPages => (focus.pdf, editing && !focus.exporting),
             // The page list's Alt+Up and Alt+Down; the menu leaves them out.
             MovePagesUp | MovePagesDown => (focus.pdf, editing && !focus.saving),
             NumberPages => (focus.pdf, editing && focus.labels),
@@ -837,7 +854,7 @@ impl Action {
             ReopenClosedTab => (true, focus.can_reopen_closed_tab),
             NextTab | PreviousTab => (true, focus.tabs > 1),
             NewPaneRight | NewPaneDown => (true, focus.can_split),
-            SplitRight | SplitDown => (focus.pdf, focus.can_split),
+            SplitRight | SplitDown => (open, focus.can_split),
             ToggleAssistant => (
                 focus.assistant_enabled,
                 focus.assistant_enabled && open && !composing,
@@ -856,6 +873,7 @@ impl Action {
                 && available
                 && !focus.modal
                 && !focus.busy
+                && (!focus.loading || self.beside_open())
                 && (!focus.scan || self.beside_scan()),
         }
     }
@@ -1232,6 +1250,8 @@ pub(crate) fn shortcut_reference(cx: &App) -> Vec<(&'static str, Vec<String>)> {
             "search.previousMatch"
         } else if action.is::<Minimize>() {
             "menu.minimizeWindow"
+        } else if action.is::<Guide>() {
+            "menu.guide"
         } else if let Some(command) = Action::from_gpui_action(binding.action()) {
             command.descriptor().1
         } else {
@@ -1405,6 +1425,7 @@ fn install_key_bindings(cx: &mut App) {
         load_binding("ctrl-y", field::Redo, context, cx),
         load_binding("ctrl-shift-z", field::Redo, context, cx),
         load_binding("ctrl-shift-w", CloseWindow, context, cx),
+        load_binding("f1", Guide, context, cx),
         // Preserve Alt+Left/Right for bookmark promote/demote in Edit mode.
         load_binding("alt-left", gpui::NoAction, Some("BookmarkTree"), cx),
         load_binding("alt-right", gpui::NoAction, Some("BookmarkTree"), cx),
@@ -1502,6 +1523,10 @@ mod tests {
         );
         for state in [
             Focus { busy: true, ..pdf },
+            Focus {
+                loading: true,
+                ..pdf
+            },
             Focus {
                 composition: Some(Composition::Review),
                 ..pdf
@@ -2293,6 +2318,7 @@ mod tests {
                     find_keys("menu.closeWindow"),
                     Some(format!("{primary}+{shift}+W"))
                 );
+                assert_eq!(find_keys("menu.guide"), Some("F1".to_owned()));
             }
         });
     }

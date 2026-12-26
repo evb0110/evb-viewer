@@ -7,21 +7,30 @@
 //! - `directory`: one document directory, its recovery and its Save transaction (section 10.2, S0 to S6).
 //! - `publication` and `replace`: publication to a user's file, kept originals, the replacement journal.
 //! - `lease`: destination locks and read leases on revision files.
+//! - `claims`: the destination locks that the next start sees.
 //! - `reach`: whether the drives of the user's files answer, asked before a start reads them.
 //! - `signed`: protected signed originals.
 //! - `guard`: no write to a live profile.
+//! - `gate`: the end of this process's right to write into its store.
+//! - `held`: the user's files that stay open with their document.
 
 mod access;
 mod attributes;
+pub(crate) mod claims;
 pub mod directory;
 pub mod drill;
 pub mod fsio;
+pub(crate) mod gate;
 pub mod guard;
+pub(crate) mod held;
 pub(crate) mod installed;
+#[cfg(test)]
+pub use installed::space::ROOM;
 pub use installed::space::leaves_room;
 pub mod kept_notices;
 pub mod lease;
 pub mod manifest;
+pub mod meanwhile;
 pub mod publication;
 pub(crate) mod reach;
 pub mod replace;
@@ -35,6 +44,7 @@ use manifest::PendingPublish;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -43,12 +53,17 @@ pub enum StoreError {
     Invalid(String),
     /// The unsaved work is in a revision file that is missing or cut short (`DamagedDocumentError`).
     Damaged(String),
-    /// The directory lost track of its manifest and refuses every call until it is opened again.
+    /// The start's inspection refused the working copy, and it stays as it is.
     Refused(String),
+    /// A commit failed and the disk shows neither manifest, so the change may have landed. The directory
+    /// refuses every call until it is opened again.
+    Uncertain(String),
     /// Save As would replace a protected signed original.
     SignedOriginal,
     /// Save As would replace a damaged original that may hold pages the working copy lacks.
     IncompleteOriginal,
+    /// Save As to a name where a file stands that must not be replaced.
+    NameTaken,
     /// Save As to a path the store reserves or cannot publish to.
     ReservedTarget(String),
     /// The store root lies in a live profile of an installed EVB Viewer.
@@ -87,15 +102,17 @@ impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(error) => write!(f, "{error}"),
-            Self::Invalid(reason) | Self::Damaged(reason) | Self::Refused(reason) => {
-                f.write_str(reason)
-            }
+            Self::Invalid(reason)
+            | Self::Damaged(reason)
+            | Self::Refused(reason)
+            | Self::Uncertain(reason) => f.write_str(reason),
             Self::SignedOriginal => f.write_str(
                 "Cannot overwrite the signed original PDF; choose a different file location.",
             ),
             Self::IncompleteOriginal => f.write_str(
                 "Cannot overwrite the damaged original PDF, which may hold more pages; choose a different file location.",
             ),
+            Self::NameTaken => f.write_str("A file with this name is already there."),
             Self::ReservedTarget(reason) => write!(f, "Invalid file path: {reason}"),
             Self::LiveProfile(root) => write!(
                 f,
@@ -127,18 +144,65 @@ impl From<serde_json::Error> for StoreError {
 pub struct Store {
     root: PathBuf,
     /// Documents the start's inspection found damaged or unfamiliar. Opening one could change its files.
-    refused: std::sync::Arc<std::collections::BTreeSet<String>>,
-    /// Those of them that are only left out because the drive of their file does not answer.
-    silent: std::sync::Arc<std::collections::BTreeSet<String>>,
+    refused: Arc<std::collections::BTreeSet<String>>,
     // A background checkpoint or Save can outlive the last window.
-    owner: Option<std::sync::Arc<Ownership>>,
+    owner: Option<Arc<Ownership>>,
 }
 
 struct Ownership {
     // Released before the profile, so the next start finds both free.
-    _store: Option<installed::lock::StoreLock>,
-    _instance: crate::application::Instance,
+    store: Option<installed::lock::StoreLock>,
+    instance: crate::application::Instance,
     activation: Option<installed::Activation>,
+    unrecorded: installed::left_out::Untold,
+}
+
+static OWNED: Mutex<Weak<Ownership>> = Mutex::new(Weak::new());
+
+/// Gives the store and the profile back as the last step of every exit. Work that hangs in a dead drive
+/// keeps its share of the ownership, and on Unix the process with all its files, until the drive answers;
+/// the next start must not wait for that. No thread writes into the store any more by then (`gate`). A write
+/// that does not end in time keeps everything: the system gives it back when the process is gone.
+/// Waits at most two seconds for this computer's own disk.
+pub(crate) fn release_owned() {
+    let owned = OWNED.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let Some(owned) = owned.upgrade() else {
+        return;
+    };
+    gate::close();
+    if !gate::has_drained(std::time::Duration::from_secs(1)) {
+        return;
+    }
+    let (done, released) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("evb-release".into())
+        .spawn(move || {
+            if let Some(store) = &owned.store {
+                store.release();
+            }
+            owned.instance.release();
+            let _ = done.send(());
+        });
+    let _ = released.recv_timeout(std::time::Duration::from_secs(1));
+}
+
+/// AppKit ends the process inside its run loop, and other exits have their own ways: this is after all.
+#[cfg(unix)]
+extern "C" fn release_at_exit() {
+    release_owned();
+}
+
+impl Ownership {
+    fn until_exit(self) -> Arc<Self> {
+        let owned = Arc::new(self);
+        *OWNED.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&owned);
+        #[cfg(unix)]
+        // SAFETY: the function takes nothing, does not unwind and ends within two seconds.
+        unsafe {
+            libc::atexit(release_at_exit);
+        }
+        owned
+    }
 }
 
 impl Store {
@@ -151,7 +215,6 @@ impl Store {
         Ok(Self {
             root,
             refused: Default::default(),
-            silent: Default::default(),
             owner: None,
         })
     }
@@ -165,7 +228,6 @@ impl Store {
         Ok(Self {
             root: crate::application::state_root(None)?.join("document-store"),
             refused: Default::default(),
-            silent: Default::default(),
             owner: None,
         })
     }
@@ -187,31 +249,48 @@ impl Store {
         let Some(owner) = owner else {
             return Self::diagnostic(named()).map(Some);
         };
-        let (mut store, activation, lock) =
+        let (mut store, activation, lock, unrecorded) =
             if let Some((profile, chosen)) = owner.installed_profile().zip(chosen) {
+                claims::begin(chosen.namespace());
                 let prepared = installed::prepare(profile, chosen)?;
                 let store = Self {
                     root: prepared.root,
                     refused: prepared.refused.into(),
-                    silent: prepared.silent.into(),
                     owner: None,
                 };
-                (store, prepared.activation, prepared.lock)
+                (
+                    store,
+                    prepared.activation,
+                    prepared.lock,
+                    prepared.unrecorded,
+                )
             } else if crate::version::product_name() == crate::version::NEXT_NAME {
                 let root = match named() {
                     Some(root) => root,
                     None => crate::application::profile_root()?.join("document-store"),
                 };
-                (Self::open(&root).map_err(io::Error::other)?, None, None)
+                let store = Self::open(&root).map_err(io::Error::other)?;
+                claims::begin(&crate::application::profile_root()?);
+                (store, None, None, Default::default())
             } else {
                 return Ok(None);
             };
-        store.owner = Some(std::sync::Arc::new(Ownership {
-            _store: lock,
-            _instance: owner,
+        let owned = Ownership {
+            store: lock,
+            instance: owner,
             activation,
-        }));
+            unrecorded,
+        };
+        store.owner = Some(owned.until_exit());
         Ok(Some(store))
+    }
+
+    /// What this start left out and could not record on disk.
+    pub(crate) fn unrecorded(&self) -> installed::left_out::Untold {
+        self.owner
+            .as_ref()
+            .map(|owner| owner.unrecorded.clone())
+            .unwrap_or_default()
     }
 
     pub fn needs_activation_inspection(&self) -> bool {
@@ -234,11 +313,45 @@ impl Store {
     /// Whether this session leaves the document alone. Even its file must not be touched.
     pub(crate) fn leaves_alone(&self, id: &str) -> bool {
         self.refused.contains(id)
+            || self
+                .files_of(id)
+                .iter()
+                .any(|file| reach::is_known_silent(file))
     }
 
-    /// Whether the document waits for a start at which the drive of its file answers.
+    /// Whether this start does not open the document at all.
+    pub(crate) fn stays_closed(&self, id: &str) -> bool {
+        self.refused.contains(id) || self.waits_for_drive(id)
+    }
+
+    /// Whether the document cannot be shown before the drive of its file answers. One whose bytes are all
+    /// here opens without it.
     pub(crate) fn waits_for_drive(&self, id: &str) -> bool {
-        self.silent.contains(id)
+        installed::waits_for_drive(&self.directory(id))
+    }
+
+    fn directory(&self, id: &str) -> PathBuf {
+        self.root.join(manifest::DOCUMENTS_DIR).join(id)
+    }
+
+    /// The user's files that the document belongs to.
+    pub(crate) fn files_of(&self, id: &str) -> Vec<PathBuf> {
+        installed::files_of(&self.directory(id))
+    }
+
+    /// What `work` finds with the document `id`, which goes on without the drives of its files that do not
+    /// answer. The store that `work` gets does not keep the profile, so the next start need not wait for
+    /// a thread that stayed behind.
+    pub(crate) fn on_drive<T: Send + 'static>(
+        &self,
+        id: &str,
+        work: impl Fn(&Self) -> T + Clone + Send + 'static,
+    ) -> T {
+        let store = Self {
+            owner: None,
+            ..self.clone()
+        };
+        reach::without_silent(&self.files_of(id), move || work(&store))
     }
 
     pub fn root(&self) -> &Path {
@@ -270,5 +383,139 @@ pub mod testing {
             std::env::temp_dir().join(format!("evb-store-{label}-{}", super::fsio::random_hex(6)));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// The child processes started from now on keep `file` open.
+    #[cfg(unix)]
+    pub fn share_with_children(file: &std::fs::File) {
+        use std::os::fd::AsRawFd as _;
+        // SAFETY: the descriptor is open.
+        assert_eq!(
+            unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) },
+            0
+        );
+    }
+
+    /// Runs `/usr/bin/hdiutil`, retrying a few times only when it exits with code 16
+    /// (macOS DiskImages `EBUSY` on a busy host). Any other failure returns an
+    /// error at once with stdout and stderr. When `cleanup_image` is set, a
+    /// half-made image is removed before the next attempt.
+    #[cfg(target_os = "macos")]
+    fn run_hdiutil(
+        arguments: &[&std::ffi::OsStr],
+        cleanup_image: Option<&std::path::Path>,
+    ) -> Result<(), String> {
+        const PROGRAM: &str = "/usr/bin/hdiutil";
+        const EBUSY_EXIT_CODE: i32 = 16;
+        const MAX_ATTEMPTS: usize = 8;
+        let mut last = None;
+        for attempt in 0..MAX_ATTEMPTS {
+            let done = std::process::Command::new(PROGRAM)
+                .args(arguments)
+                .output()
+                .map_err(|err| format!("{PROGRAM} {arguments:?} failed to spawn: {err}"))?;
+            if done.status.success() {
+                return Ok(());
+            }
+            let busy = done.status.code() == Some(EBUSY_EXIT_CODE);
+            last = Some(done);
+            if !busy || attempt + 1 == MAX_ATTEMPTS {
+                break;
+            }
+            if let Some(image) = cleanup_image {
+                let _ = std::fs::remove_file(image);
+            }
+            let pause_ms = 250 * (attempt as u64 + 1).min(4);
+            // chance-ok: macOS DiskImages returns exit 16 (EBUSY) transiently with no readiness event.
+            std::thread::sleep(std::time::Duration::from_millis(pause_ms));
+        }
+        let done = last.unwrap();
+        Err(format!(
+            "{PROGRAM} {arguments:?} failed (status {:?}):\nstdout: {}\nstderr: {}",
+            done.status.code(),
+            String::from_utf8_lossy(&done.stdout),
+            String::from_utf8_lossy(&done.stderr),
+        ))
+    }
+
+    /// A macOS disk image created and attached for a test, guaranteed to detach on drop.
+    #[cfg(target_os = "macos")]
+    pub struct MountedDiskImage {
+        mountpoint: PathBuf,
+        detached: bool,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl MountedDiskImage {
+        /// Creates a 40 MiB image with filesystem `fs` and attaches it at `mountpoint`,
+        /// retrying `hdiutil` only on transient exit code 16 (`EBUSY`).
+        pub fn create_and_attach(
+            image: &std::path::Path,
+            mountpoint: &std::path::Path,
+            fs: &str,
+        ) -> Self {
+            use std::ffi::OsStr;
+            let create = [
+                OsStr::new("create"),
+                OsStr::new("-size"),
+                OsStr::new("40m"),
+                OsStr::new("-fs"),
+                OsStr::new(fs),
+                OsStr::new("-volname"),
+                OsStr::new("EVBTEST"),
+                image.as_os_str(),
+            ];
+            if let Err(err) = run_hdiutil(&create, Some(image)) {
+                panic!("{err}");
+            }
+            let attach = [
+                OsStr::new("attach"),
+                OsStr::new("-nobrowse"),
+                OsStr::new("-mountpoint"),
+                mountpoint.as_os_str(),
+                image.as_os_str(),
+            ];
+            if let Err(err) = run_hdiutil(&attach, None) {
+                let _ = std::fs::remove_file(image);
+                panic!("{err}");
+            }
+            Self {
+                mountpoint: mountpoint.to_path_buf(),
+                detached: false,
+            }
+        }
+
+        /// Detaches the mounted image, retrying only on transient exit code 16 (`EBUSY`).
+        pub fn detach(mut self) {
+            self.detached = true;
+            let detach = [
+                std::ffi::OsStr::new("detach"),
+                std::ffi::OsStr::new("-force"),
+                self.mountpoint.as_os_str(),
+            ];
+            if let Err(err) = run_hdiutil(&detach, None) {
+                panic!("{err}");
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for MountedDiskImage {
+        fn drop(&mut self) {
+            if self.detached {
+                return;
+            }
+            let detach = [
+                std::ffi::OsStr::new("detach"),
+                std::ffi::OsStr::new("-force"),
+                self.mountpoint.as_os_str(),
+            ];
+            if let Err(err) = run_hdiutil(&detach, None) {
+                if !std::thread::panicking() {
+                    panic!("{err}");
+                }
+                eprintln!("{err}");
+            }
+        }
     }
 }

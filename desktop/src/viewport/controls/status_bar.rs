@@ -14,8 +14,7 @@ use crate::{
     ui::{TooltipExt as _, tokens},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, MouseButton, Role, SharedString, Window, div, prelude::*,
-    px,
+    AnyElement, ClickEvent, Context, MouseButton, Role, SharedString, Window, div, prelude::*, px,
 };
 use std::time::Duration;
 
@@ -161,14 +160,9 @@ fn divider(theme: Theme, scale: f32) -> gpui::Div {
 }
 
 impl Viewer {
-    pub(super) fn document_file_bytes(&self, cx: &App) -> Option<u64> {
-        if let Some(doc) = &self.document
-            && let Some(bytes) = revision_file_bytes(&doc.revision)
-        {
-            return Some(bytes);
-        }
-        let path = self.file(cx)?;
-        std::fs::metadata(path).ok().map(|meta| meta.len())
+    pub(super) fn document_file_bytes(&self) -> Option<u64> {
+        // While it draws, the window asks no drive.
+        revision_file_bytes(&self.document.as_ref()?.revision)
     }
 
     /// Renders Stable's 1.9 rem status bar at the bottom of the reader pane.
@@ -270,7 +264,7 @@ impl Viewer {
 
         let mut has_metric = false;
         if has_document && !visual_pending && !compact {
-            let size_text = match self.document_file_bytes(cx) {
+            let size_text = match self.document_file_bytes() {
                 Some(bytes) => strings
                     .text("status.fileSizeValue")
                     .replace("{size}", &format_bytes(bytes, &strings)),
@@ -303,7 +297,7 @@ impl Viewer {
             visual_pending,
             focus.saving,
             focus.save_failed,
-            focus.dirty,
+            self.shows_unsaved(cx),
         );
         if save_state != SaveDotState::Idle {
             if has_metric {
@@ -490,6 +484,7 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pilot_edit::PilotEdit;
 
     #[test]
     fn save_dot_precedence_matches_stable_saving_failed_dirty_clean() {
@@ -526,6 +521,47 @@ mod tests {
             resolve_save_dot_state(true, false, false, false, false),
             SaveDotState::Clean
         );
+    }
+
+    /// The change can be on the disk or not: "Saved" would be a guess.
+    #[gpui::test]
+    fn a_change_the_disk_did_not_confirm_is_not_called_saved(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("status-uncertain", cx);
+        cx.simulate_accessibility_activation();
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |_, cx| cx.notify());
+                window.draw(cx).clear(cx);
+                let strings = cx.global::<Settings>().active.strings.clone();
+                let nodes = crate::ui::a11y_nodes(window);
+                ["status.allSaved", "status.saveChanges"].map(|key| {
+                    let label = strings.text(key);
+                    nodes.values().any(|node| {
+                        node["aria"]["role"] == "Button" && node["aria"]["label"] == label
+                    })
+                })
+            })
+        };
+        let store = crate::store::Store::open(&dir.join("store")).unwrap();
+        let path = dir.join("sample.pdf");
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path, Some(store));
+        edits.import(vec![], &revision).unwrap();
+        view.update(cx, |viewer, cx| {
+            let shared = viewer.shared().unwrap().clone();
+            shared.update(cx, |shared, _| shared.edits = Some(edits.clone()));
+        });
+        assert_eq!(shown(cx), [true, false]);
+
+        let access = edits.lose_change_for_test(b"\n% changed\n%%EOF\n", &revision, true);
+        assert_eq!(shown(cx), [false, true]);
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.shows_unsaved(cx));
+            assert!(!viewer.unsaved(cx), "a close asks no question about it");
+        });
+        access();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -698,6 +734,7 @@ mod tests {
                 (
                     StateSummary::Held {
                         version: "0.1.638".into(),
+                        refusal: false,
                     },
                     Origin::Manual,
                     false,

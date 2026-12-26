@@ -9,9 +9,10 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[cfg(test)]
@@ -21,18 +22,32 @@ use super::limits::{MAX_HTTP_BODY, READ_TIMEOUT};
 pub const MAX_BODY: usize = MAX_HTTP_BODY;
 const MAX_HEADER: usize = 16 * 1024;
 const MAX_CONNECTIONS: usize = 32;
+/// How long `stop` waits for the port.
+const STOP_LIMIT: Duration = Duration::from_secs(2);
 
 /// Set once: the client went away, or the server is stopping.
 #[derive(Clone, Default)]
-pub struct Cancel(Arc<AtomicBool>);
+pub struct Cancel {
+    set: Arc<AtomicBool>,
+    /// The server's, for a request: it ends every request at the same moment.
+    server: Option<Arc<AtomicBool>>,
+}
 
 impl Cancel {
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.set.store(true, Ordering::SeqCst);
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        let set = |flag: &Arc<AtomicBool>| flag.load(Ordering::SeqCst);
+        set(&self.set) || self.server.as_ref().is_some_and(set)
+    }
+
+    fn of_request(server: &Self) -> Self {
+        Self {
+            set: Arc::default(),
+            server: Some(server.set.clone()),
+        }
     }
 }
 
@@ -79,35 +94,49 @@ pub trait Handler: Send + Sync + 'static {
 }
 
 struct Shared {
-    stopping: AtomicBool,
+    stopping: Cancel,
     connections: AtomicUsize,
-    active: Mutex<Vec<Cancel>>,
 }
 
 pub struct Server {
     address: SocketAddr,
     shared: Arc<Shared>,
-    accept: Option<thread::JoinHandle<()>>,
+    /// Ends with the accept thread, which holds the port.
+    accept: Mutex<Option<mpsc::Receiver<()>>>,
+    /// So that the handler ends with the server's owner, not on the accept thread.
+    _handler: Arc<dyn Handler>,
 }
 
 impl Server {
     /// Port 0 picks a free port.
     /// `handler` learns the bound port before the first request.
     pub fn bind(port: u16, handler: impl FnOnce(u16) -> Arc<dyn Handler>) -> io::Result<Self> {
+        Self::bind_until(Cancel::default(), port, handler)
+    }
+
+    /// Cancelling `stopping` ends the access at once: nothing more is served, and every request in
+    /// flight is cancelled. Its holder needs no `Server` for that.
+    pub fn bind_until(
+        stopping: Cancel,
+        port: u16,
+        handler: impl FnOnce(u16) -> Arc<dyn Handler>,
+    ) -> io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
         let address = listener.local_addr()?;
         let handler = handler(address.port());
         let shared = Arc::new(Shared {
-            stopping: AtomicBool::new(false),
+            stopping,
             connections: AtomicUsize::new(0),
-            active: Mutex::new(Vec::new()),
         });
-        let state = shared.clone();
-        let accept = thread::Builder::new()
+        let (state, serves) = (shared.clone(), handler.clone());
+        let (serving, accept) = mpsc::channel::<()>();
+        thread::Builder::new()
             .name("evb-mcp-accept".into())
             .spawn(move || {
+                let _serving = serving;
+                let (listener, handler) = (listener, serves);
                 for stream in listener.incoming() {
-                    if state.stopping.load(Ordering::SeqCst) {
+                    if state.stopping.is_cancelled() {
                         break;
                     }
                     let Ok(stream) = stream else { continue };
@@ -135,7 +164,8 @@ impl Server {
         Ok(Self {
             address,
             shared,
-            accept: Some(accept),
+            accept: Mutex::new(Some(accept)),
+            _handler: handler,
         })
     }
 
@@ -147,25 +177,23 @@ impl Server {
         self.shared.connections.load(Ordering::Relaxed)
     }
 
-    /// Stops accepting, cancels every request in flight and releases the port.
-    pub fn stop(&mut self) {
-        if self.shared.stopping.swap(true, Ordering::SeqCst) {
-            return;
+    /// Ends the access and releases the port. After `STOP_LIMIT` it leaves the port to the accept
+    /// thread, which serves nothing any more.
+    pub fn stop(&self) {
+        self.shared.stopping.cancel();
+        let accept = self.accept.lock().ok().and_then(|mut a| a.take());
+        let Some(accept) = accept else { return };
+        let deadline = Instant::now() + STOP_LIMIT;
+        while Instant::now() < deadline {
+            // Wake the accept loop so it drops the listener.
+            let _ = TcpStream::connect_timeout(&self.address, Duration::from_millis(250));
+            if let Err(mpsc::RecvTimeoutError::Disconnected) =
+                accept.recv_timeout(Duration::from_millis(250))
+            {
+                return;
+            }
         }
-        for cancel in self
-            .shared
-            .active
-            .lock()
-            .map(|a| a.clone())
-            .unwrap_or_default()
-        {
-            cancel.cancel();
-        }
-        // Wake the accept loop so it drops the listener.
-        let _ = TcpStream::connect_timeout(&self.address, Duration::from_millis(250));
-        if let Some(accept) = self.accept.take() {
-            let _ = accept.join();
-        }
+        crate::app_log::error("an MCP server did not release its port in time");
     }
 }
 
@@ -309,12 +337,9 @@ fn serve(stream: TcpStream, handler: &dyn Handler, shared: &Shared) {
         }
         Err(_) => return,
     };
-    let cancel = Cancel::default();
-    if let Ok(mut active) = shared.active.lock() {
-        active.push(cancel.clone());
-    }
-    if shared.stopping.load(Ordering::SeqCst) {
-        cancel.cancel();
+    let cancel = Cancel::of_request(&shared.stopping);
+    if shared.stopping.is_cancelled() {
+        return;
     }
     // A client that closes its end cancels the request it sent.
     let watcher = stream.try_clone().ok().map(|watch| {
@@ -332,9 +357,6 @@ fn serve(stream: TcpStream, handler: &dyn Handler, shared: &Shared) {
         let _ = respond(&stream, &response);
     }
     let _ = stream.shutdown(Shutdown::Both);
-    if let Ok(mut active) = shared.active.lock() {
-        active.retain(|c| !Arc::ptr_eq(&c.0, &cancel.0));
-    }
     if let Some(watcher) = watcher {
         let _ = watcher.join();
     }
@@ -505,7 +527,7 @@ mod tests {
     #[test]
     fn serves_bounded_bodies_and_cancels_on_disconnect_and_stop() {
         let (send, receive) = mpsc::channel();
-        let mut server = Server::bind(0, |_| Arc::new(Echo(Mutex::new(send)))).unwrap();
+        let server = Server::bind(0, |_| Arc::new(Echo(Mutex::new(send)))).unwrap();
         let port = server.port();
         let (status, body) = post(port, "/", &[], b"{\"a\":1}", Duration::from_secs(5)).unwrap();
         assert_eq!((status, body.as_slice()), (200, &b"{\"a\":1}"[..]));
@@ -560,5 +582,30 @@ mod tests {
         assert_eq!(next(), Wait::Cancelled(true));
         assert!(!serves_http(port));
         let _ = held.flush();
+    }
+
+    /// Whoever started the server may not have it yet. The port is still to be released.
+    #[test]
+    fn the_end_of_the_access_ends_running_requests_without_the_server() {
+        let (send, receive) = mpsc::channel();
+        let access = Cancel::default();
+        let server = Server::bind_until(access.clone(), 0, |_| Arc::new(Echo(Mutex::new(send))));
+        let server = server.unwrap();
+        let next = || receive.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut held = TcpStream::connect(("127.0.0.1", server.port())).unwrap();
+        held.write_all(b"POST /wait HTTP/1.1\r\nContent-Length: 0\r\n\r\n")
+            .unwrap();
+        assert_eq!(next(), Wait::Started);
+        // Accepted, with a request that comes after the end.
+        let mut late = TcpStream::connect(("127.0.0.1", server.port())).unwrap();
+        while server.active_requests() < 2 {
+            thread::yield_now();
+        }
+        access.cancel();
+        assert_eq!(next(), Wait::Cancelled(true));
+        let _ = late.write_all(b"POST /wait HTTP/1.1\r\nContent-Length: 0\r\n\r\n");
+        assert_eq!(late.read(&mut [0; 8]).unwrap_or(0), 0);
+        assert!(!serves_http(server.port()));
+        assert!(receive.try_recv().is_err());
     }
 }

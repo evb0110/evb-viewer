@@ -2169,7 +2169,7 @@ mod tests {
         cx.update(|_, cx| {
             let mut edits = PilotEdit::new(board.clone(), None);
             edits.import(Vec::new(), "rev-1").unwrap();
-            let shared = crate::workspace::document::prepared(board, edits, cx);
+            let shared = crate::workspace::document::prepared(board, None, edits, cx);
             for (view, width) in [(a, 350.), (b, 800.)] {
                 view.update(cx, |viewer, cx| {
                     viewer.continuous = true;
@@ -2219,7 +2219,7 @@ mod tests {
             a.update(cx, |viewer, cx| {
                 let mut edits = PilotEdit::new(board.clone(), None);
                 edits.import(Vec::new(), "rev-1").unwrap();
-                let shared = crate::workspace::document::prepared(board.clone(), edits, cx);
+                let shared = crate::workspace::document::prepared(board.clone(), None, edits, cx);
                 viewer.set_owner(shared);
                 viewer.add_whiteboard_page(cx);
                 viewer.add_whiteboard_page(cx); // immediate second press is a no-op
@@ -2751,7 +2751,11 @@ mod tests {
         press(gpui::point(px(40.), px(700.)), cx);
         assert_eq!(field("strokeWidth", cx), 6.5);
         type_color("#22c55e", cx);
-        press(gpui::point(px(40.), px(700.)), cx);
+        // Beside the open picker: a press on the picker itself chooses nothing yet.
+        let picker = cx.debug_bounds("style-color-popover-content").unwrap();
+        let beside = gpui::point(px(8.), px(700.));
+        assert!(!picker.contains(&beside));
+        press(beside, cx);
         assert_eq!(field("strokeColor", cx), "#22c55e");
         cx.read(|cx| assert!(view.read(cx).editor.style_entry.is_none()));
 

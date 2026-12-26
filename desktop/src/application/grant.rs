@@ -1,7 +1,11 @@
 //! A read grant names one regular local file selected by the user. Hold the
 //! handle for this document's lifetime. Recheck both the name and the handle
 //! before crossing into another engine job, even when size and mtime match.
-use crate::{engine::Error, store::witness};
+use crate::{
+    bounded_json::{is_place, shown},
+    engine::Error,
+    store::{fsio, held, witness},
+};
 use std::{
     fs::{self, File},
     io,
@@ -14,6 +18,8 @@ pub struct Grant {
     pub path: PathBuf,
     handle: Arc<File>,
     source: witness::Stat,
+    /// `path` as the store spells a destination.
+    real: PathBuf,
     /// The `witness::approval` of the file as it was granted.
     version: String,
 }
@@ -26,15 +32,24 @@ impl Grant {
                 "The file path is not valid UTF-8",
             ));
         }
+        if path.to_str().is_some_and(|path| !is_place(path)) {
+            let shown = shown(&path.to_string_lossy()).into_owned();
+            return Err(Error::new(
+                "not-found",
+                format!("The place of this file is unknown: {shown}"),
+            ));
+        }
         if !fs::metadata(&path).map_err(acquire_error)?.is_file() {
             return Err(Error::new("invalid-source", "Choose a document file"));
         }
-        let handle = Arc::new(File::open(&path).map_err(acquire_error)?);
+        let handle = File::open(&path).map_err(acquire_error)?;
         let source = witness::stat(&handle)?;
         let version = witness::approval_of(&handle, &source);
+        let real = fsio::resolve_destination(&path)?;
         Ok(Self {
             path,
-            handle,
+            real,
+            handle: Arc::new(held::held(handle)),
             source,
             version,
         })
@@ -59,15 +74,13 @@ impl Grant {
         (self.source.dev, self.source.ino) == (other.source.dev, other.source.ino)
     }
 
-    /// Match an unpinned destination against the file selected by this grant.
-    pub fn names(&self, path: &Path) -> bool {
-        witness::path_stat(path).ok().flatten().is_some_and(|stat| {
-            if self.source.ino == 0 || stat.ino == 0 {
-                self.path == path
-            } else {
-                (self.source.dev, self.source.ino) == (stat.dev, stat.ino)
-            }
-        })
+    /// Whether this file is the one an unpinned document at `path` has in `version`. The window thread
+    /// asks for every open document, so no file is touched: the drive of any of them can hang.
+    pub fn names(&self, path: &Path, version: Option<&str>) -> bool {
+        let fact = self.fact();
+        [&self.path, &self.real]
+            .into_iter()
+            .any(|own| one_file(own, Some(&fact), path, version))
     }
 
     pub fn recheck(&self) -> Result<(), Error> {
@@ -81,6 +94,24 @@ impl Grant {
         }
         Ok(())
     }
+}
+
+/// Whether two names are known to lead to one file: they are the same name, or were found to lead to the same
+/// version. A file with the id alone may have taken it over from a deleted one.
+pub(crate) fn one_file(
+    path: &Path,
+    version: Option<&str>,
+    other: &Path,
+    other_version: Option<&str>,
+) -> bool {
+    if path == other {
+        return true;
+    }
+    let id = |version: Option<&str>| witness::file_id(version?);
+    let named = path.file_name().is_some() && path.file_name() == other.file_name();
+    id(version).is_some()
+        && id(version) == id(other_version)
+        && (named || witness::same(version, other_version))
 }
 
 // Classify only failures to acquire the selected file. A missing helper

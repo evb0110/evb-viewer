@@ -11,7 +11,7 @@ use std::{
     path::{Component, Path, PathBuf},
     process::{self, Child, ChildStdin, Command, Stdio},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -56,6 +56,7 @@ pub struct PageSizes {
 pub enum UserReason {
     AnnotationGone,
     ReadOnlyLabel,
+    LockedNote,
     FreeTextEmpty,
     TextBoxMoved,
     FreeTextDraftKept,
@@ -84,10 +85,17 @@ pub enum UserReason {
     HistoryAfterSave,
     HistoryFileChanged,
     SaveReadingAnnotations,
+    AnnotationsUnreadable,
     SaveApplyingOcr,
     BookmarkDepth(usize),
     RecoveryNoteTooLong,
     PublicationUncertain,
+    /// The disk with the app's own data has no room. Another place for the file does not help.
+    AppDiskFull(PathBuf),
+    /// The disk with the temporary files has no room for a Save. The app may still protect the edits.
+    TemporaryDiskFull(PathBuf),
+    /// Nobody can say whether the working copy took the change.
+    ChangeUncertain,
     CapturePixels(usize),
     CaptureMiB(usize),
 }
@@ -218,6 +226,12 @@ pub fn handle_revision(file: &fs::File) -> Result<String, Error> {
     revision_of(&file.metadata()?)
 }
 
+/// `file_revision` of the file version that a store witness names.
+pub fn witness_revision(witness: &str) -> Option<String> {
+    let (size, modified) = crate::store::witness::size_and_mtime(witness)?;
+    Some(format!("{size}-{modified}"))
+}
+
 fn revision_of(metadata: &fs::Metadata) -> Result<String, Error> {
     let modified = metadata
         .modified()?
@@ -294,9 +308,11 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
             let _ = sender.send(event);
         },
     )?;
+    // An engine whose exit is not proven may still write to its scratch.
+    let gone = |ended: Result<(), Error>| ended.inspect_err(|_| scratch.keep());
     let result = loop {
         if stopped() {
-            let _ = process.kill();
+            let _ = gone(process.kill());
             return Err(Error::new("cancelled", "Cancelled"));
         }
         match events.recv_timeout(Duration::from_millis(40)) {
@@ -313,11 +329,11 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
     // A `run` engine exits after its result. Letting it, rather than closing
     // the job under it, also lets the Windows launcher exit cleanly.
     match &result {
-        Ok(_) => process.finish(RUN_EXIT_TIMEOUT)?,
+        Ok(_) => gone(process.finish(RUN_EXIT_TIMEOUT))?,
         Err(error) => {
             log_failed_job(&job, error);
             process.report_failure(&job_name(&job), error);
-            process.kill()?;
+            gone(process.kill())?;
         }
     }
     let result = result?;
@@ -522,12 +538,14 @@ impl RunProcess {
         let mut engine = Engine::spawn(engine, "run")?;
         let mut stdin = engine.child.stdin.take().expect("piped stdin");
         let stdout = engine.child.stdout.take().expect("piped stdout");
-        stdin.write_all(&line)?;
-        drop(stdin);
         let catalog = catalog_job(job);
         thread::Builder::new()
             .name("evb-run-events".into())
             .spawn(move || {
+                // Only here, where the caller already holds the engine: one that does not read holds
+                // this write until it is killed. What went wrong is in the reply or its absence.
+                let _ = stdin.write_all(&line);
+                drop(stdin);
                 let reader = BufReader::new(stdout.take(MAX_REPLY_BYTES));
                 let result = parse_job_reply::<R>(
                     reader,
@@ -604,6 +622,35 @@ fn catalog_job(job: &Value) -> bool {
     job["kind"] == "pdf-operation" && job["options"]["operation"] == "readCatalog"
 }
 
+/// Whether an engine of this process has said anything that could be read.
+static ANSWERED: AtomicBool = AtomicBool::new(false);
+
+/// An engine that has answered once can start, whatever a file did to it since.
+#[cfg(not(test))]
+pub(crate) fn answered() -> bool {
+    ANSWERED.load(Ordering::Relaxed)
+}
+
+/// The tests of one process share the engines, but not what they expect of them.
+#[cfg(test)]
+pub(crate) fn answered() -> bool {
+    ANSWERED_HERE.get()
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ANSWERED_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Our own codes for a reply that never came or cannot be read count as silence.
+/// An engine can use them too, which then only counts for less.
+fn is_answer<R>(result: &Result<JobResult<R>, Error>) -> bool {
+    match result {
+        Ok(_) => true,
+        Err(error) => !matches!(error.code.as_str(), "exited" | "io" | "protocol"),
+    }
+}
+
 /// Only the complete catalog carries recursive bookmark trees. Keep ordinary
 /// typed job replies streaming; capture this report raw before bounded decode.
 fn parse_job_reply<R: DeserializeOwned + Send>(
@@ -612,9 +659,13 @@ fn parse_job_reply<R: DeserializeOwned + Send>(
     catalog: bool,
 ) -> Result<JobResult<R>, Error> {
     if !catalog {
-        return parse_reply_typed(reader, progress);
+        let result = parse_reply_typed(reader, progress);
+        ANSWERED.fetch_or(is_answer(&result), Ordering::Relaxed);
+        return result;
     }
-    let raw = parse_reply_typed::<Box<serde_json::value::RawValue>>(reader, progress)?;
+    let raw = parse_reply_typed::<Box<serde_json::value::RawValue>>(reader, progress);
+    ANSWERED.fetch_or(is_answer(&raw), Ordering::Relaxed);
+    let raw = raw?;
     let report = crate::bounded_json::from_slice(raw.report.get().as_bytes())
         .map_err(|error| Error::new("protocol", error))?;
     Ok(JobResult {
@@ -1165,6 +1216,9 @@ impl ViewProcess {
                 let mut reader = BufReader::with_capacity(1 << 16, stdout);
                 loop {
                     let reply = read_reply(&mut reader);
+                    if reply.is_ok() {
+                        ANSWERED.store(true, Ordering::Relaxed);
+                    }
                     let last = reply.is_err();
                     if replies.send((epoch, reply)).is_err() || last {
                         break;
@@ -1224,6 +1278,8 @@ pub struct Scratch(
     PathBuf,
     // Held for its lock.
     Option<OwnedScratch>,
+    // Whether dropping it leaves the files.
+    AtomicBool,
 );
 
 impl Scratch {
@@ -1231,7 +1287,11 @@ impl Scratch {
     /// of the document.
     pub fn create() -> io::Result<Self> {
         match OwnedScratch::create(&crate::jobs::root()) {
-            Ok(owned) => Ok(Self(owned.path().to_owned(), Some(owned))),
+            Ok(owned) => Ok(Self(
+                owned.path().to_owned(),
+                Some(owned),
+                AtomicBool::new(false),
+            )),
             // Documents still open where the shared root cannot be used or locked.
             Err(_) => Self::unlocked(),
         }
@@ -1260,7 +1320,7 @@ impl Scratch {
                 crate::jobs::scratch::UNLOCKED_PREFIX
             ));
             match builder.create(&path) {
-                Ok(()) => return Ok(Self(path, None)),
+                Ok(()) => return Ok(Self(path, None, AtomicBool::new(false))),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error),
             }
@@ -1270,10 +1330,21 @@ impl Scratch {
     pub fn path(&self) -> &Path {
         &self.0
     }
+
+    /// Dropping it leaves the files, locked while this process runs.
+    fn keep(&self) {
+        self.2.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
+        if *self.2.get_mut() {
+            if let Some(owned) = self.1.take() {
+                owned.retain();
+            }
+            return;
+        }
         // The owner of a locked folder removes it.
         if self.1.is_none() {
             let _ = fs::remove_dir_all(&self.0);
@@ -1357,6 +1428,16 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(error.code, "request");
+    }
+
+    #[test]
+    fn scratch_of_an_engine_that_may_still_run_stays() {
+        let scratch = Scratch::create().unwrap();
+        let path = scratch.path().to_owned();
+        scratch.keep();
+        drop(scratch);
+        assert!(path.exists());
+        fs::remove_dir_all(&path).unwrap();
     }
 
     #[test]
@@ -1755,6 +1836,25 @@ mod tests {
                 error,
                 Error::new("protocol", "inconsistent DjVu page sizes")
             );
+        }
+    }
+
+    #[test]
+    fn only_a_reply_shows_that_the_engine_can_start() {
+        for (reply, answers) in [
+            (
+                r#"{"type":"result","result":{"output":null,"report":{}}}"#,
+                true,
+            ),
+            (
+                r#"{"type":"error","code":"corrupt-xref","message":"broken"}"#,
+                true,
+            ),
+            ("", false),
+            ("Segmentation fault", false),
+        ] {
+            let result = parse_reply(reply.as_bytes(), &mut |_| ());
+            assert_eq!(is_answer(&result), answers, "{reply}");
         }
     }
 

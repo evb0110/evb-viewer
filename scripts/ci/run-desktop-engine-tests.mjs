@@ -22,10 +22,15 @@ export const ENGINE_TEST_MODULES = Object.freeze([
     'pilot_edit::page_process_tests',
     'pilot_edit::combine_process_tests',
     'pilot_edit::protected_process_tests',
+    'viewport::reader::tests',
+    ...(process.platform === 'win32' ? ['assistant::process::tree_process_tests'] : []),
 ]);
 
 const TEST_TIMEOUT_MS = 10 * 60 * 1000;
 const SHOWN_LINES = 40;
+/** How long a stop took, which is worth seeing in a green run too. */
+const MEASURED = /stopped in |Engine job .* stopped:/u;
+const MEASURED_WIDTH = 160;
 
 /** @param {string} listing What the test program prints for `--list`. @returns {string[]} */
 export function readTestNames(listing) {
@@ -94,7 +99,10 @@ export function runEngineTests({ program, tools, work }) {
         const output = `${result.stdout}\n${result.stderr}${result.error ? `\n${result.error.message}` : ''}`;
         writeFileSync(path.resolve(work, `${index}.log`), `${name}\n${output}`);
         if (ranOneTest(result)) {
-            process.stdout.write(`ok ${name} (${seconds} s)\n`);
+            const measured = output.split(/\r?\n/u).filter((line) => MEASURED.test(line));
+            process.stdout.write(
+                [`ok ${name} (${seconds} s)`, ...measured.map((line) => `    ${line.slice(0, MEASURED_WIDTH)}`), ''].join('\n'),
+            );
         } else {
             failed.push(name);
             process.stdout.write(`FAILED ${name} (${seconds} s)\n${output.trimEnd().split('\n').slice(-SHOWN_LINES).join('\n')}\n`);

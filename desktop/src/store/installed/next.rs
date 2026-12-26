@@ -55,14 +55,16 @@ const DISPLACED: &str = ".evb-replaced";
 const PREVIEWS: &str = "preview-cache";
 /// What Next keeps for itself: locks, marks of one run and caches. Whatever is at the top of its
 /// profile and neither here nor carried over may be the user's, so it is left and named.
-pub(super) const OWN: [&str; 16] = [
+pub(super) const OWN: [&str; 18] = [
     LOCK,
+    crate::store::claims::FOLDER,
     "native-instance",
     HANDOVER_FILE,
     TOKEN,
     stable_import::MARKER_FILE,
     evb_updater::health::LEGACY_MARKER_FILE,
     evb_updater::health::CANDIDATE_RECORD_FILE,
+    evb_updater::health::FEED_SILENCE_FILE,
     ".last-panic",
     ".graphics-start",
     // How many files a Combine from the file manager missed.
@@ -322,8 +324,13 @@ fn file_of(root: &Path, id: &str) -> Option<String> {
 fn is_present(root: &Path, dir: &str, name: &str) -> bool {
     let path = root.join(dir).join(name);
     if dir == DOCUMENTS_DIR {
-        is_file(&path.join(manifest::MANIFEST_NAME))
-            && (inspection::is_silent(&path) || matches!(inspection::document(&path), Ok(true)))
+        manifest::is_in(&path).unwrap_or(false)
+            && matches!(
+                reach::without_silent(&inspection::destinations(&path), move || {
+                    inspection::document(&path)
+                }),
+                Ok(true)
+            )
     } else {
         inspection::window(&path).is_ok()
     }
@@ -597,7 +604,7 @@ pub(super) fn run_in(
         .filter(|receipt| !receipt.placed)
         .collect();
     let absent = || -> io::Result<Option<Notice>> {
-        let linked = next.is_dir() && !fsio::same_file(next, profile);
+        let linked = next.is_dir() && !fsio::leads_to_one_file(next, profile);
         Ok(untold(next, profile)?.or_else(|| linked.then(|| Notice::Linked(next.to_owned()))))
     };
     if pending.is_empty() && !is_folder(next)? {
@@ -707,7 +714,7 @@ fn shared(next: &Path, profile: &Path, namespace: &Path) -> io::Result<Option<Pa
         }
     }
     let [theirs, ours] = boards;
-    Ok(fsio::same_file(&theirs, &ours).then_some(ours))
+    Ok(fsio::leads_to_one_file(&theirs, &ours).then_some(ours))
 }
 
 /// `dir`, or the link at its top, that leads into `other`.
@@ -773,8 +780,18 @@ fn aside(next: &Path, id: &str) -> PathBuf {
     next.with_file_name(format!("{} moved {id}", crate::version::NEXT_NAME))
 }
 
+/// The lock of Next's profile, held while its work is copied.
+struct ProfileLock(File);
+
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        // A fork in another thread can keep the file open until exec.
+        let _ = self.0.unlock();
+    }
+}
+
 /// Next holds this lock while it runs. A Next that is just handing over gets time to quit.
-fn claim(next: &Path) -> io::Result<Option<File>> {
+fn claim(next: &Path) -> io::Result<Option<ProfileLock>> {
     let path = next.join(LOCK);
     fsio::assert_no_symlink(&path)?;
     let lock = OpenOptions::new()
@@ -789,7 +806,7 @@ fn claim(next: &Path) -> io::Result<Option<File>> {
     let start = Instant::now();
     loop {
         match lock.try_lock() {
-            Ok(()) => return Ok(Some(lock)),
+            Ok(()) => return Ok(Some(ProfileLock(lock))),
             Err(fs::TryLockError::WouldBlock)
                 if handing_over && start.elapsed() < HANDOVER_WAIT =>
             {
@@ -866,7 +883,7 @@ fn prepare(
     left.extend(
         checked
             .refused
-            .difference(&checked.silent)
+            .iter()
             .chain(&checked.changed)
             .map(|id| format!("{DOCUMENTS_DIR}/{id}")),
     );
@@ -942,7 +959,7 @@ fn prepare(
     Ok(receipt)
 }
 
-fn commit(next: &Path, id: &str, lock: File) -> io::Result<()> {
+fn commit(next: &Path, id: &str, lock: ProfileLock) -> io::Result<()> {
     // Windows does not rename a folder with an open file in it, so Next's own open files
     // guard this moment there. Elsewhere the lock is held across the rename.
     let held = if cfg!(windows) {
@@ -1457,6 +1474,10 @@ fn spellings(from: &Path, to: &Path, names: &mut Names) -> io::Result<()> {
             kept_notices::normalize_key(from),
             kept_notices::normalize_key(to),
         ),
+        (
+            kept_notices::earlier_key(from),
+            kept_notices::normalize_key(to),
+        ),
     ] {
         names.entry(quoted(&from)).or_insert_with(|| quoted(&to));
     }
@@ -1601,7 +1622,7 @@ fn fits(from: &Path, to: &Path, names: &Names) -> io::Result<bool> {
         Err(error) => Err(error),
         Ok(meta) if !meta.is_file() => Ok(false),
         // Two names of one file are not two copies.
-        Ok(_) if fsio::same_file(from, to) => Ok(false),
+        Ok(_) if fsio::leads_to_one_file(from, to) => Ok(false),
         Ok(_) if is_journal(from) => {
             let journal = fs::read(from)?;
             Ok(replace::is_same_journal(
@@ -1929,7 +1950,7 @@ fn copy_store(
     for (id, target) in &documents {
         let source = from.join(DOCUMENTS_DIR).join(id);
         // No app opens it like this, so the user has to know where it is.
-        if !is_file(&source.join(manifest::MANIFEST_NAME)) && inspection::holds_work(&source)? {
+        if !manifest::is_in(&source)? && inspection::holds_work(&source)? {
             left.push(format!("{DOCUMENTS_DIR}/{id}"));
         }
         let target = staged.join(DOCUMENTS_DIR).join(target);

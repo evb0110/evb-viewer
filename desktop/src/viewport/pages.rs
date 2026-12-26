@@ -3,6 +3,7 @@
 //! an operation's page-identity delta. The operation itself belongs to the shared document.
 use super::{
     Source, Viewer,
+    agent::PageReceipt,
     controls::{AfterOcr, Choice},
 };
 use crate::{
@@ -297,6 +298,17 @@ impl Viewer {
     /// Runs `op`, chosen on the bytes of `generation`, through the shared document; every view reads the
     /// result where its pages went.
     pub(super) fn run_page_op(&mut self, op: PageOp, generation: u64, cx: &mut Context<Self>) {
+        self.run_page_op_for(op, generation, None, cx);
+    }
+
+    /// `run_page_op`, answering `agent` with this operation's own end.
+    pub(super) fn run_page_op_for(
+        &mut self,
+        op: PageOp,
+        generation: u64,
+        agent: Option<PageReceipt>,
+        cx: &mut Context<Self>,
+    ) {
         if self.editor.busy() {
             return;
         }
@@ -310,7 +322,7 @@ impl Viewer {
             return;
         };
         if self.ocr_reading(cx) {
-            return self.ask_after_ocr(AfterOcr::Pages(op, generation), cx);
+            return self.ask_after_ocr(AfterOcr::Pages(op, generation, agent), cx);
         }
         let name = op.name();
         let id = self.document.as_ref().map(|doc| doc.id);
@@ -330,8 +342,16 @@ impl Viewer {
         };
         self.editor.feedback_key("pageOps.operationInProgress");
         cx.notify();
+        let document = shared.clone();
         cx.spawn(async move |this, cx| {
             let result = task.await;
+            // The document took it or not, whatever became of this view.
+            if let Some(receipt) = agent
+                && let Ok(Paged::Done { change, .. }) = &result
+            {
+                document.update(cx, |document, cx| document.changed_by_agent(generation, cx));
+                receipt.committed(*change);
+            }
             let _ = this.update(cx, |viewer, cx| {
                 if viewer.document.as_ref().map(|doc| doc.id) != id && result.is_err() {
                     return;
@@ -351,7 +371,7 @@ impl Viewer {
     ) {
         match result {
             // The selection follows its pages when this view reads the new bytes.
-            Ok(Paged::Done { text_lost }) => {
+            Ok(Paged::Done { text_lost, .. }) => {
                 self.editor.feedback_key("");
                 if !text_lost.is_empty() {
                     cx.emit(super::TabEvent::DjvuTextLost(text_lost));
@@ -376,43 +396,47 @@ impl Viewer {
         error: &Error,
         cx: &mut Context<Self>,
     ) {
-        let key = match error.code.as_str() {
-            // A refusal names its catalog key.
-            "busy" if error.message == "errors.pageOps.prepare" => Some("errors.pageOps.prepare"),
-            "busy" => Some("pageOps.operationInProgress"),
-            "stale" => Some("errors.pageOps.changed"),
-            "note" | "picture" | "revision" | "extract" => None,
-            _ if error.message.contains("Cannot delete all pages") => {
-                Some("errors.pageOps.deleteAll")
-            }
-            _ => Some(match name {
-                "rotate" => "errors.pageOps.rotate",
-                "delete" => "errors.pageOps.delete",
-                "reorder" => "errors.pageOps.reorder",
-                "insert" => "errors.pageOps.insertFile",
-                "crop" => "errors.pageOps.crop",
-                "removeCrop" => "errors.pageOps.removeCrop",
-                "equalizeSizes" => "errors.pageOps.equalizeSizes",
-                _ => "errors.pageOps.extract",
-            }),
-        };
         let detail = format!("[{}] {}", error.code, error.message);
         if !matches!(error.code.as_str(), "busy" | "stale") {
             crate::app_log::error(&format!("page operation '{name}' refused: {detail}"));
         }
-        match key {
-            Some(key) if !matches!(error.code.as_str(), "busy" | "stale") => {
-                self.editor.feedback_key_with_detail(key, detail)
+        match error.code.as_str() {
+            // A refusal names its catalog key.
+            "busy" if error.message == "errors.pageOps.prepare" => {
+                self.editor.feedback_key("errors.pageOps.prepare")
             }
-            Some(key) => self.editor.feedback_key(key),
-            None => self.editor.feedback_error(
-                match error.code.as_str() {
-                    "note" => "errors.annotation.finishNote",
-                    "picture" => "errors.annotation.finishPicture",
-                    "revision" => "errors.pageOps.changed",
+            "busy" if error.message == "annotations.inventoryIncompleteDocumentParseFailure" => {
+                self.editor
+                    .feedback_key("annotations.inventoryIncompleteDocumentParseFailure")
+            }
+            "busy" => self.editor.feedback_key("pageOps.operationInProgress"),
+            "stale" => self.editor.feedback_key("errors.pageOps.changed"),
+            "note" => self
+                .editor
+                .feedback_error("errors.annotation.finishNote", error),
+            "picture" => self
+                .editor
+                .feedback_error("errors.annotation.finishPicture", error),
+            "revision" => self.editor.feedback_error("errors.pageOps.changed", error),
+            _ if error.message.contains("Cannot delete all pages") => self
+                .editor
+                .feedback_key_with_detail("errors.pageOps.deleteAll", detail),
+            _ if error.user_reason == Some(crate::engine::UserReason::ChangeUncertain) => self
+                .editor
+                .feedback_error("errors.pageOps.uncertain", error),
+            // Every other refusal comes before the store took the new pages.
+            _ => self.editor.feedback_unchanged(
+                match name {
+                    "rotate" => "errors.pageOps.rotate",
+                    "delete" => "errors.pageOps.delete",
+                    "reorder" => "errors.pageOps.reorder",
+                    "insert" => "errors.pageOps.insertFile",
+                    "crop" => "errors.pageOps.crop",
+                    "removeCrop" => "errors.pageOps.removeCrop",
+                    "equalizeSizes" => "errors.pageOps.equalizeSizes",
                     _ => "errors.pageOps.extract",
                 },
-                error,
+                Some(detail),
             ),
         }
         self.record(json!({"event": "page-operation-refused", "operation": name,
@@ -424,16 +448,22 @@ impl Viewer {
         &mut self,
         clockwise: bool,
         targets: Targets,
+        agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
         let Targets { pages, generation } = targets;
         let angle = if clockwise { 90 } else { 270 };
-        self.run_page_op(PageOp::Rotate { pages, angle }, generation, cx);
+        self.run_page_op_for(PageOp::Rotate { pages, angle }, generation, agent, cx);
     }
 
-    pub(super) fn delete_pages(&mut self, targets: Targets, cx: &mut Context<Self>) {
+    pub(super) fn delete_pages(
+        &mut self,
+        targets: Targets,
+        agent: Option<PageReceipt>,
+        cx: &mut Context<Self>,
+    ) {
         let Targets { pages, generation } = targets;
-        self.run_page_op(PageOp::Delete { pages }, generation, cx);
+        self.run_page_op_for(PageOp::Delete { pages }, generation, agent, cx);
     }
 
     /// Moves the targets one place up or down, as Alt+Up and Alt+Down in the page list do. A selection
@@ -483,13 +513,14 @@ impl Viewer {
         pages: Vec<u32>,
         margins: Option<Margins>,
         generation: u64,
+        agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
         let op = match margins {
             Some(margins) => PageOp::Crop { pages, margins },
             None => PageOp::RemoveCrop { pages },
         };
-        self.run_page_op(op, generation, cx);
+        self.run_page_op_for(op, generation, agent, cx);
     }
 
     /// Insert Pages Before or After: a PDF from the picker goes before the first target or after the
@@ -501,7 +532,7 @@ impl Viewer {
         } else {
             pages.last().map_or(0, |page| page + 1)
         };
-        self.insert_pages_at(after, before, generation, cx);
+        self.insert_pages_at(after, before, generation, None, cx);
     }
 
     /// Inserts dropped files directly after the first `after` pages of the bytes of
@@ -649,7 +680,7 @@ impl Viewer {
         ));
         if let Err(error) = std::fs::write(&temp_path, crate::whiteboard::build_blank_pdf(1)) {
             self.editor
-                .feedback_key_with_detail("errors.pageOps.insert", error.to_string());
+                .feedback_unchanged("errors.pageOps.insert", Some(error.to_string()));
             cx.notify();
             return;
         }
@@ -719,6 +750,7 @@ impl Viewer {
         after: u32,
         before: bool,
         generation: u64,
+        agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
         if self.editor.busy() {
@@ -742,7 +774,8 @@ impl Viewer {
                                 .iter()
                                 .all(|path| crate::pilot_edit::combine::combinable(path)) =>
                     {
-                        viewer.run_page_op(PageOp::Insert { after, sources }, generation, cx);
+                        let op = PageOp::Insert { after, sources };
+                        viewer.run_page_op_for(op, generation, agent, cx);
                     }
                     Ok(Ok(None)) => {}
                     _ => viewer.page_op_failed("insert", &Error::new("dialog", ""), cx),
@@ -759,21 +792,14 @@ impl Viewer {
     pub(super) fn extract_pages(
         &mut self,
         targets: Targets,
-        agent: Option<(super::agent::Answer, serde_json::Value)>,
+        agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
-        let fail = |agent: Option<(super::agent::Answer, serde_json::Value)>| {
-            if let Some((answer, _)) = agent {
-                answer.send(Err("The page operation did not complete.".into()));
-            }
-        };
         if self.editor.busy() {
-            fail(agent);
             return;
         }
         let (Some(shared), Some(source)) = (self.shared().cloned(), self.output_source(cx)) else {
             self.page_op_failed("extract", &Error::new("busy", "errors.pageOps.prepare"), cx);
-            fail(agent);
             return;
         };
         let Targets { pages, generation } = targets;
@@ -789,8 +815,7 @@ impl Viewer {
         let id = self.document.as_ref().map(|doc| doc.id);
         cx.spawn(async move |this, cx| {
             let choice = destination.await;
-            let fallback = agent.as_ref().map(|(answer, _)| answer.clone());
-            let updated = this.update(cx, |viewer, cx| {
+            let _ = this.update(cx, |viewer, cx| {
                 // The reader approved the file as it is now, not as the worker finds it.
                 let strings = &cx.global::<Settings>().active.strings;
                 let choice = choice.map(|choice| {
@@ -798,19 +823,16 @@ impl Viewer {
                 });
                 viewer.controls.set_picker(false);
                 if viewer.document.as_ref().map(|doc| doc.id) != id {
-                    fail(agent);
                     return;
                 }
                 let copy = match choice {
                     Ok(Ok(Some(copy))) => copy,
                     Ok(Ok(None)) => {
                         viewer.record(json!({"event": "extract-cancelled"}));
-                        fail(agent);
                         return;
                     }
                     _ => {
                         viewer.page_op_failed("extract", &Error::new("dialog", ""), cx);
-                        fail(agent);
                         return;
                     }
                 };
@@ -824,34 +846,21 @@ impl Viewer {
                 let task = match started {
                     Ok(task) => task,
                     Err(error) => {
-                        viewer.page_op_failed("extract", &error, cx);
-                        fail(agent);
+                        viewer.finish_extract_pages(Err(error), agent, cx);
                         return;
                     }
                 };
                 viewer.editor.feedback_key("pageOps.operationInProgress");
                 cx.spawn(async move |this, cx| {
                     let written = task.await;
-                    let fallback = agent.as_ref().map(|(answer, _)| answer.clone());
-                    let updated = this.update(cx, |viewer, cx| {
+                    let _ = this.update(cx, |viewer, cx| {
                         viewer.finish_extract_pages(written, agent, cx);
                         cx.notify();
                     });
-                    if updated.is_err()
-                        && let Some(answer) = fallback
-                    {
-                        answer
-                            .finish_if_pending(Err("The page operation did not complete.".into()));
-                    }
                 })
                 .detach();
                 cx.notify();
             });
-            if updated.is_err()
-                && let Some(answer) = fallback
-            {
-                answer.finish_if_pending(Err("The page operation did not complete.".into()));
-            }
         })
         .detach();
         cx.notify();
@@ -860,22 +869,21 @@ impl Viewer {
     pub(super) fn finish_extract_pages(
         &mut self,
         written: Result<std::path::PathBuf, Error>,
-        agent: Option<(super::agent::Answer, serde_json::Value)>,
+        agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
         match written {
             Ok(path) => {
                 self.extracted_pages_saved(path, cx);
-                if let Some((answer, payload)) = agent {
-                    answer.send(Ok(payload));
+                if let Some(receipt) = agent {
+                    receipt.written();
                 }
             }
-            Err(error) => {
-                self.page_op_failed("extract", &error, cx);
-                if let Some((answer, _)) = agent {
-                    answer.send(Err("The page operation did not complete.".into()));
-                }
+            Err(error) if error.code == "cancelled" => {
+                self.editor.feedback_key("");
+                self.record(json!({"event": "extract-cancelled"}));
             }
+            Err(error) => self.page_op_failed("extract", &error, cx),
         }
     }
 }
@@ -1096,6 +1104,49 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_failed_page_operation_says_the_document_is_unchanged(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.page_op_failed("delete", &Error::new("io", "ENGINE_SENTINEL"), cx);
+            let toast = viewer
+                .collect_toasts("t", &cx.entity(), cx)
+                .into_iter()
+                .find(|toast| toast.id.as_ref() == "viewer-editor-t")
+                .unwrap();
+            assert_eq!(
+                toast.title.as_ref(),
+                "Could not delete the pages. The document is unchanged."
+            );
+            assert!(toast.details.unwrap().contains("ENGINE_SENTINEL"));
+        });
+    }
+
+    /// The store cannot say whether it took the new pages, so the reader hears that and what to do.
+    #[gpui::test]
+    fn a_page_operation_that_may_have_landed_does_not_say_unchanged(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let error = Error::new("store", "ENGINE_SENTINEL")
+                .with_reason(crate::engine::UserReason::ChangeUncertain);
+            viewer.page_op_failed("delete", &error, cx);
+            let toast = viewer
+                .collect_toasts("t", &cx.entity(), cx)
+                .into_iter()
+                .find(|toast| toast.id.as_ref() == "viewer-editor-t")
+                .unwrap();
+            let strings = &cx.global::<Settings>().active.strings;
+            assert_eq!(
+                toast.title.as_ref(),
+                strings.text("errors.pageOps.uncertain")
+            );
+            assert!(
+                !toast
+                    .title
+                    .contains(strings.text("errors.pageOps.unchanged"))
+            );
+            assert!(toast.title.contains(strings.text("pageOps.extractPages")));
+        });
+    }
+
+    #[gpui::test]
     fn extracted_pages_success_shows_success_toast_not_error(cx: &mut gpui::TestAppContext) {
         use crate::ui::ToastTone;
         crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
@@ -1156,6 +1207,10 @@ mod tests {
                     "insert",
                     Ok(Paged::Done {
                         text_lost: Vec::new(),
+                        change: crate::pilot_edit::Committed {
+                            before: 0,
+                            after: 1,
+                        },
                     }),
                     cx,
                 );
@@ -1182,6 +1237,10 @@ mod tests {
                             file: "book.djvu".into(),
                             pages: vec![1],
                         }],
+                        change: crate::pilot_edit::Committed {
+                            before: 1,
+                            after: 2,
+                        },
                     }),
                     cx,
                 );
