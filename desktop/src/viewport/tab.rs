@@ -1367,6 +1367,15 @@ impl Viewer {
         self.zoom = zoom;
     }
 
+    #[cfg(test)]
+    pub(crate) fn jump_and_zoom_for_test(&mut self, page: usize, zoom: Zoom) {
+        if self.viewport.0 <= 0.0 || self.viewport.1 <= 0.0 {
+            self.viewport = (1000.0, 760.0);
+        }
+        self.zoom = zoom;
+        self.jump(page);
+    }
+
     /// A second view of this document for a split (`linkDocumentView`).
     pub fn linked_seed(&self, cx: &gpui::App) -> Option<TabSeed> {
         let mut seed = self.document_seed(false, cx)?;

@@ -130,7 +130,7 @@ fn normal_quit_offers_last_session_on_start_and_reopens_panes_pages_and_zoom(
         let viewer_a = workspace.agent_tabs().1[0].3.clone();
         viewer_a.update(cx, |v, cx| {
             v.commit_open_for_test(cx);
-            v.set_view_for_test(3, Zoom::Manual(1.25));
+            v.jump_and_zoom_for_test(3, Zoom::Manual(1.25));
         });
         let pane_b = workspace
             .split_open_files_for_test(
@@ -151,7 +151,7 @@ fn normal_quit_offers_last_session_on_start_and_reopens_panes_pages_and_zoom(
             if viewer.read(cx).title(cx) == "beta.pdf" {
                 viewer.update(cx, |v, cx| {
                     v.commit_open_for_test(cx);
-                    v.set_view_for_test(6, Zoom::Manual(1.5));
+                    v.jump_and_zoom_for_test(6, Zoom::Manual(1.5));
                 });
             }
         }
@@ -161,6 +161,24 @@ fn normal_quit_offers_last_session_on_start_and_reopens_panes_pages_and_zoom(
     // 2. Normal quit writes last-session.json and keeps crash checkpoints empty.
     clean_quit(cx);
     assert!(profile.join(LAST_SESSION_FILE).exists());
+    let saved_session = LastSession::load(Some(&profile)).expect("saved last-session.json");
+    assert_eq!(saved_session.document_count(), 2);
+    assert_eq!(saved_session.windows.len(), 1);
+    assert_eq!(saved_session.windows[0].panes.len(), 2);
+    let saved_alpha = saved_session.windows[0]
+        .tabs
+        .iter()
+        .find(|tab| tab.file_name == "alpha.pdf")
+        .expect("saved alpha.pdf");
+    assert_eq!(saved_alpha.current_page, 3);
+    assert!((saved_alpha.zoom - 1.25).abs() < 0.01);
+    let saved_beta = saved_session.windows[0]
+        .tabs
+        .iter()
+        .find(|tab| tab.file_name == "beta.pdf")
+        .expect("saved beta.pdf");
+    assert_eq!(saved_beta.current_page, 6);
+    assert!((saved_beta.zoom - 1.5).abs() < 0.01);
     let store_workspaces = profile.join("store").join("workspaces");
     let checkpoint_count = std::fs::read_dir(&store_workspaces)
         .map(|entries| entries.count())
