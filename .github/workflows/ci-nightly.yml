@@ -282,10 +282,14 @@ jobs:
             cache_key: arm64-native-test-fast
             save_cache: false
             needs_pdf_tools: false
+            needs_tessdata: false
+            needs_ocr_inference: false
           - shard: workspace-other
             cache_key: arm64-native-test-fast
             save_cache: true
             needs_pdf_tools: true
+            needs_tessdata: true
+            needs_ocr_inference: true
 
     steps:
       - name: Checkout
@@ -338,6 +342,12 @@ jobs:
           path: ~/.cache/evb-qpdf
           key: ${{ steps.qpdf-cache.outputs.cache-primary-key }}
 
+      - name: Stage OCR language data
+        if: ${{ matrix.needs_tessdata }}
+        uses: ./.github/actions/setup-tessdata
+        with:
+          save-cache: ${{ matrix.save_cache }}
+
       - name: Restore cargo-nextest archive (arm64)
         id: nextest_arm64_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -384,6 +394,16 @@ jobs:
           else
             cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast --workspace --exclude evb-scan-cleanup
           fi
+
+      - name: OCR staged-model tests
+        if: ${{ matrix.needs_tessdata }}
+        run: cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast -p evb-ocr --features staged-models --test staged
+
+      - name: OCR inference tests
+        if: ${{ matrix.needs_ocr_inference }}
+        run: |
+          cargo test --manifest-path native/evb-ocr-inference/Cargo.toml --offline --target-dir "$RUNNER_TEMP/evb-ocr-inference-target"
+          rm -f native/evb-ocr-inference/Cargo.lock
 
   nightly_rust_fuzz:
     name: Native Parser Fuzz Canaries

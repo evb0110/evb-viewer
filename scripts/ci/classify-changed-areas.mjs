@@ -454,7 +454,7 @@ const PRESENTATION_LEAVES = new Map([
 ]);
 
 /** @typedef {{runId: string, attempt: string, wasmAttempt: string, commit: string}} IReusedBaseline */
-/** @typedef {{shard: string, cache_key: string, save_cache: boolean, crates: string[], exclude: string[], targets: 'all' | 'lib' | 'lib-bins' | 'suite' | 'suite-bins', workspace_checks: boolean, needs_pdf_tools: boolean}} IRustShard */
+/** @typedef {{shard: string, cache_key: string, save_cache: boolean, crates: string[], exclude: string[], targets: 'all' | 'lib' | 'lib-bins' | 'suite' | 'suite-bins', workspace_checks: boolean, needs_pdf_tools: boolean, needs_tessdata: boolean, needs_ocr_inference: boolean}} IRustShard */
 /** @typedef {{rust_crates: string[], rust_catastrophe: boolean}} IRustTestSelection */
 /** @typedef {{file: string | null, pattern: string, selected: string}} IFallbackReason */
 /** @typedef {{os: string, target: string, mode: 'full' | 'check' | 'tests' | 'clippy', label: string}} IDesktopNativeMatrixEntry */
@@ -682,6 +682,8 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
                 targets: 'lib',
                 workspace_checks: false,
                 needs_pdf_tools: false,
+                needs_tessdata: false,
+                needs_ocr_inference: false,
             },
             {
                 shard: 'scan-cleanup-suite',
@@ -692,6 +694,8 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
                 targets: 'suite-bins',
                 workspace_checks: false,
                 needs_pdf_tools: false,
+                needs_tessdata: false,
+                needs_ocr_inference: false,
             },
         );
     }
@@ -705,6 +709,8 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
             targets: 'all',
             workspace_checks: false,
             needs_pdf_tools: true,
+            needs_tessdata: false,
+            needs_ocr_inference: false,
         });
     }
     if (engineCrates.length > 0) {
@@ -717,9 +723,12 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
             targets: 'all',
             workspace_checks: false,
             needs_pdf_tools: true,
+            needs_tessdata: fullWorkspace || engineCrates.includes('evb-engine'),
+            needs_ocr_inference: false,
         });
     }
     if (includeOther) {
+        const needsOcr = fullWorkspace || otherCrates.includes('evb-ocr');
         shards.push({
             shard: 'other',
             cache_key: 'native-test-fast-v3',
@@ -729,6 +738,8 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
             targets: 'all',
             workspace_checks: false,
             needs_pdf_tools: true,
+            needs_tessdata: needsOcr,
+            needs_ocr_inference: needsOcr,
         });
     }
     // One shard lints every selected crate: the first one that is not already the
