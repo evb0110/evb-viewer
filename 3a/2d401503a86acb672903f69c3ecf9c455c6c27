@@ -1,0 +1,11 @@
+desktop/src/viewport/editor.rs
+  ai_agent 1713-1719
+desktop/src/workspace/session/tests/recovery.rs
+  ai_agent 728-730,807,809-810
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "3a2d401503a86acb672903f69c3ecf9c455c6c27",
+  "prompts": {}
+}
