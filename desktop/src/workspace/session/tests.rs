@@ -14581,6 +14581,129 @@ fn refused_error_reports_that_are_not_on_disk_hold_a_restart(cx: &mut gpui::Test
     holds_a_restart_and_asks_once_at_a_quit(PreferenceEdit::ErrorReports(Consent::Denied), cx);
 }
 
+fn external_edit_after_failed_folder_flush_holds_close_and_restart(
+    choice: &str,
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::{crash_report::Consent, shell::settings::PreferenceEdit, store::drill::testing};
+
+    let profile = tempfile::tempdir().unwrap();
+    let file = profile.path().join("settings.json");
+    std::fs::write(
+        &file,
+        r#"{"locale":"en","clientDiagnosticsPreference":"denied","usageCountEnabled":false,"agentMcpEnabled":false,"theme":"light"}"#,
+    )
+    .unwrap();
+    let set = |yes, cx: &mut App| match choice {
+        "reports" => Settings::set_preference(
+            PreferenceEdit::ErrorReports(if yes {
+                Consent::Granted
+            } else {
+                Consent::Denied
+            }),
+            cx,
+        ),
+        "usage" => Settings::set_preference(PreferenceEdit::UsageCount(yes), cx),
+        _ => Settings::set_agent_mcp(yes, cx),
+    };
+    let enabled = |dir: &std::path::Path| {
+        let active = Settings::load(Some(dir)).active;
+        match choice {
+            "reports" => active.error_reports == Consent::Granted,
+            "usage" => active.usage_count,
+            _ => active.agent_mcp,
+        }
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.set_global(Settings::load(Some(profile.path())));
+        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+
+    testing::on("atomic-directory-sync", || {
+        Err(std::io::ErrorKind::StorageFull.into())
+    });
+    cx.update(|cx| {
+        set(true, cx);
+        set(false, cx);
+    });
+    cx.run_until_parked();
+    testing::clear();
+    assert!(enabled(profile.path()), "{choice}: grant installed");
+
+    let mut other: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    other["theme"] = serde_json::json!("dark");
+    let external = serde_json::to_vec(&other).unwrap();
+    std::fs::write(&file, &external).unwrap();
+
+    // A drain on update restart fails against the competing write and must still hold restart.
+    assert!(!restart_goes_on(cx), "{choice}: restart held before Retry");
+    assert_eq!(std::fs::read(&file).unwrap(), external, "{choice}");
+
+    // A failing Retry reconciles onto the competing write without dropping the warning.
+    testing::on("manifest-temp-written", || {
+        Err(std::io::ErrorKind::StorageFull.into())
+    });
+    cx.update(Settings::reload);
+    cx.run_until_parked();
+    assert!(
+        !restart_goes_on(cx),
+        "{choice}: restart held after failed Retry"
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), external, "{choice}");
+
+    if !cfg!(target_os = "macos") {
+        let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+        assert!(!view.simulate_close(), "{choice}: last-window close held");
+        cx.run_until_parked();
+        assert!(refusal_notice(handle, cx), "{choice}: close notice");
+    }
+    cx.update(quit);
+    cx.run_until_parked();
+    assert_eq!(cx.read(workspaces).len(), 1, "{choice}: quit held");
+    assert!(!cx.read(is_quitting), "{choice}");
+    assert!(refusal_notice(handle, cx), "{choice}: quit notice");
+
+    testing::clear();
+    cx.update(Settings::reload);
+    cx.run_until_parked();
+    let loaded = Settings::load(Some(profile.path()));
+    assert!(
+        !enabled(profile.path()),
+        "{choice}: refusal durable on reload"
+    );
+    assert!(loaded.active.dark, "{choice}: other writer's theme kept");
+    assert!(restart_goes_on(cx), "{choice}: restart allowed once saved");
+    cx.update(quit);
+    cx.run_until_parked();
+    assert!(cx.read(workspaces).is_empty(), "{choice}: clean quit");
+}
+
+#[gpui::test]
+fn an_external_edit_after_a_failed_folder_flush_still_holds_reports_refusal(
+    cx: &mut gpui::TestAppContext,
+) {
+    external_edit_after_failed_folder_flush_holds_close_and_restart("reports", cx);
+}
+
+#[gpui::test]
+fn an_external_edit_after_a_failed_folder_flush_still_holds_usage_refusal(
+    cx: &mut gpui::TestAppContext,
+) {
+    external_edit_after_failed_folder_flush_holds_close_and_restart("usage", cx);
+}
+
+#[gpui::test]
+fn an_external_edit_after_a_failed_folder_flush_still_holds_mcp_refusal(
+    cx: &mut gpui::TestAppContext,
+) {
+    external_edit_after_failed_folder_flush_holds_close_and_restart("mcp", cx);
+}
+
 #[gpui::test]
 fn a_refusal_saved_by_the_next_try_holds_nothing(cx: &mut gpui::TestAppContext) {
     use crate::shell::settings::PreferenceEdit;

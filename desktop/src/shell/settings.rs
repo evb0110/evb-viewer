@@ -935,6 +935,47 @@ struct Refused {
     agent_mcp: bool,
 }
 
+/// Privacy permissions that an unconfirmed write or post-error read may have
+/// left allowed on disk until a later write syncs the directory.
+#[derive(Clone, Copy, Default)]
+struct Unconfirmed {
+    usage_count: bool,
+    error_reports: bool,
+    agent_mcp: bool,
+}
+
+impl Unconfirmed {
+    fn from_bytes(bytes: Option<&[u8]>) -> Self {
+        let on_disk = bytes
+            .and_then(|bytes| serde_json::from_slice(bytes).ok())
+            .unwrap_or_else(|| json!({}));
+        Self {
+            usage_count: crate::assistant::usage::State::from_settings(&on_disk).enabled,
+            error_reports: Consent::from_settings(&on_disk) != Consent::Denied,
+            agent_mcp: consent::given(&on_disk),
+        }
+    }
+
+    fn union(&mut self, other: Self) {
+        self.usage_count |= other.usage_count;
+        self.error_reports |= other.error_reports;
+        self.agent_mcp |= other.agent_mcp;
+    }
+
+    fn conflicts_with(self, active: &Preferences) -> bool {
+        (!active.usage_count && self.usage_count)
+            || (active.error_reports == Consent::Denied && self.error_reports)
+            || (!active.agent_mcp && self.agent_mcp)
+    }
+}
+
+/// What a failed write left visible. Even another writer's file (or its
+/// absence) can restore permission at the next start. Only our own can be retried.
+struct Observed {
+    bytes: Option<Vec<u8>>,
+    ours: bool,
+}
+
 pub struct Settings {
     pub active: Preferences,
     pub error: Option<&'static str>,
@@ -944,6 +985,8 @@ pub struct Settings {
     path: Option<PathBuf>,
     data: Value,
     saved: Option<Vec<u8>>,
+    observed: Option<Observed>,
+    unconfirmed: Unconfirmed,
     writable: bool,
     /// `active.usage_count` for a count about to go out on another thread.
     usage_consent: Arc<AtomicBool>,
@@ -980,7 +1023,16 @@ fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
 }
 
 fn write(path: &Path, before: Option<&[u8]>, bytes: &[u8]) -> io::Result<()> {
-    if read(path)?.as_deref() != before {
+    let current = read(path)?;
+    if current.as_deref() == Some(bytes) {
+        // A previous rename may have succeeded while flushing its folder failed.
+        // No new file (or space for one) is needed to finish that write.
+        return fsio::sync_dir(
+            path.parent()
+                .ok_or_else(|| io::Error::other("no settings folder"))?,
+        );
+    }
+    if current.as_deref() != before {
         return Err(io::Error::other("settings changed outside this session"));
     }
     fsio::write_atomic(path, bytes)
@@ -1133,14 +1185,34 @@ impl Settings {
         }
     }
 
-    /// Re-runs `Settings::load` against the profile directory used at startup,
-    /// replacing the global `Settings` and notifying observers and windows.
+    fn unflushed(&self) -> Option<&Vec<u8>> {
+        self.observed
+            .as_ref()
+            .filter(|file| file.ours)
+            .and_then(|file| file.bytes.as_ref())
+    }
+
+    /// Reconcile queued refusals with the current file. Only when the
+    /// installed file is still ours can we retry all queued preferences.
     pub fn reload(cx: &mut App) {
-        let (profile, prev_language, refused, waiters) = {
-            let store = cx.global_mut::<Self>();
+        let retry_ours = {
+            let store = cx.global::<Self>();
             if store.saving {
                 return;
             }
+            store.pending
+                && store.path.as_deref().is_some_and(|path| {
+                    store
+                        .unflushed()
+                        .is_some_and(|bytes| read(path).ok().flatten().as_ref() == Some(bytes))
+                })
+        };
+        if retry_ours {
+            Self::flush(cx);
+            return;
+        }
+        let (profile, prev_language, refused, waiters) = {
+            let store = cx.global_mut::<Self>();
             (
                 store.profile.clone(),
                 store.active.strings.language,
@@ -1190,15 +1262,10 @@ impl Settings {
         if self.path.is_none() || (!self.pending && !self.saving) {
             return false;
         }
-        let saved = self.saved.as_deref();
-        let on_disk = saved
-            .and_then(|bytes| serde_json::from_slice(bytes).ok())
-            .unwrap_or_else(|| json!({}));
-        let counts = crate::assistant::usage::State::from_settings(&on_disk).enabled;
-        (!self.active.usage_count && counts)
-            || (self.active.error_reports == Consent::Denied
-                && Consent::from_settings(&on_disk) != Consent::Denied)
-            || (!self.active.agent_mcp && consent::given(&on_disk))
+        // A failed folder flush leaves two possible settings at the next
+        // start. A refusal must be safe under both, also during Retry.
+        Unconfirmed::from_bytes(self.saved.as_deref()).conflicts_with(&self.active)
+            || self.unconfirmed.conflicts_with(&self.active)
     }
 
     /// A refusal that could not be saved still holds, whatever the file says, and is written again.
@@ -1259,6 +1326,8 @@ impl Settings {
             error_detail,
             startup_notice,
             saved,
+            observed: None,
+            unconfirmed: Unconfirmed::default(),
             writable,
             saving: false,
             pending: false,
@@ -1690,12 +1759,15 @@ impl Settings {
         }
         let granted = Consent::from_settings(&snapshot) == Consent::Granted;
         let bytes = serde_json::to_vec_pretty(&snapshot).expect("settings object");
-        let before = store.saved.clone();
+        let before = store.unflushed().or(store.saved.as_ref()).cloned();
         store.saving = true;
         let edited = std::mem::take(&mut store.pending);
-        let task = cx
-            .background_executor()
-            .spawn(async move { write(&path, before.as_deref(), &bytes).map(|()| bytes) });
+        let task = cx.background_executor().spawn(async move {
+            match write(&path, before.as_deref(), &bytes) {
+                Ok(()) => Ok(bytes),
+                Err(error) => Err((error, bytes, read(&path))),
+            }
+        });
         cx.spawn(async move |cx| {
             let result = task.await;
             cx.update(|cx| {
@@ -1704,7 +1776,10 @@ impl Settings {
                 match result {
                     Ok(bytes) => {
                         store.saved = Some(bytes);
+                        store.observed = None;
+                        store.unconfirmed = Unconfirmed::default();
                         store.error = None;
+                        store.error_detail = None;
                         // The user may have refused while this was written.
                         if granted && store.active.error_reports == Consent::Granted {
                             crash_report::obey(Consent::Granted);
@@ -1721,7 +1796,28 @@ impl Settings {
                             }
                         }
                     }
-                    Err(error) => {
+                    Err((error, bytes, installed)) => {
+                        match installed {
+                            Ok(now) => {
+                                store
+                                    .unconfirmed
+                                    .union(Unconfirmed::from_bytes(now.as_deref()));
+                                store.observed = Some(Observed {
+                                    ours: now.as_ref().is_some_and(|now| {
+                                        *now == bytes || Some(now) == store.unflushed()
+                                    }),
+                                    bytes: now,
+                                });
+                            }
+                            Err(_) => {
+                                // Could not read back after the failure: the write may have
+                                // renamed `bytes` before failing, and ownership is unknown.
+                                store
+                                    .unconfirmed
+                                    .union(Unconfirmed::from_bytes(Some(&bytes)));
+                                store.observed = None;
+                            }
+                        }
                         let detail = error.to_string();
                         crate::app_log::error(&format!("cannot save settings: {detail}"));
                         store.pending |= edited;
@@ -1750,6 +1846,385 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_retry_after_a_failed_folder_flush_protects_other_writers() {
+        use crate::store::drill::testing;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let before = br#"{"theme":"light"}"#;
+        let pending = br#"{"theme":"dark"}"#;
+        fs::write(&file, before).unwrap();
+        testing::on("atomic-directory-sync", || {
+            Err(io::ErrorKind::StorageFull.into())
+        });
+        let error = write(&file, Some(before), pending).unwrap_err();
+        testing::clear();
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+        assert_eq!(fs::read(&file).unwrap(), pending);
+        write(&file, Some(before), pending).unwrap();
+        fs::write(&file, b"other settings").unwrap();
+        assert!(write(&file, Some(before), pending).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"other settings");
+    }
+
+    #[gpui::test]
+    fn settings_retry_includes_edits_queued_during_the_failed_flush(cx: &mut gpui::TestAppContext) {
+        use crate::store::drill::testing;
+        let dir = tempfile::tempdir().unwrap();
+        testing::on("atomic-directory-sync", || {
+            Err(io::ErrorKind::StorageFull.into())
+        });
+        let mut first = cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            Settings::change(1, 1, cx);
+            Settings::change(3, 1, cx);
+            Settings::drain(cx)
+        });
+        cx.run_until_parked();
+        testing::clear();
+        assert_eq!(first.try_recv().unwrap(), Some(false));
+        cx.update(Settings::reload);
+        let mut retry = cx.update(Settings::drain);
+        cx.run_until_parked();
+        assert_eq!(retry.try_recv().unwrap(), Some(true));
+        let reloaded = Settings::load(Some(dir.path()));
+        assert!(reloaded.active.dark);
+        assert_eq!(reloaded.data["defaultZoomPreset"], "fit-height");
+    }
+
+    #[gpui::test]
+    fn settings_retry_keeps_each_refusal_until_it_is_durable(cx: &mut gpui::TestAppContext) {
+        use crate::store::drill::testing;
+        for choice in ["reports", "usage", "mcp"] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("settings.json");
+            fs::write(&file, r#"{"clientDiagnosticsPreference":"denied","usageCountEnabled":false,"agentMcpEnabled":false}"#).unwrap();
+            let set = |yes, cx: &mut App| match choice {
+                "reports" => Settings::set_preference(
+                    PreferenceEdit::ErrorReports(if yes {
+                        Consent::Granted
+                    } else {
+                        Consent::Denied
+                    }),
+                    cx,
+                ),
+                "usage" => Settings::set_preference(PreferenceEdit::UsageCount(yes), cx),
+                _ => Settings::set_agent_mcp(yes, cx),
+            };
+            let enabled = || {
+                let active = Settings::load(Some(dir.path())).active;
+                match choice {
+                    "reports" => active.error_reports == Consent::Granted,
+                    "usage" => active.usage_count,
+                    _ => active.agent_mcp,
+                }
+            };
+            testing::on("atomic-directory-sync", || {
+                Err(io::ErrorKind::StorageFull.into())
+            });
+            cx.update(|cx| {
+                cx.set_global(Settings::load(Some(dir.path())));
+                set(true, cx);
+                set(false, cx);
+            });
+            cx.run_until_parked();
+            testing::clear();
+            assert!(enabled(), "{choice} was installed");
+            testing::on("manifest-temp-written", || {
+                Err(io::ErrorKind::StorageFull.into())
+            });
+            cx.update(Settings::reload);
+            let during_retry = cx.read(|cx| cx.global::<Settings>().refusal_unsaved());
+            cx.run_until_parked();
+            let mut drain = cx.update(Settings::drain);
+            cx.run_until_parked();
+            testing::clear();
+            assert_eq!(drain.try_recv().unwrap(), Some(false));
+            assert!(enabled());
+            assert!(
+                cx.read(|cx| cx.global::<Settings>().refusal_unsaved()),
+                "{choice} after failed Retry"
+            );
+            assert!(during_retry, "{choice} while retrying");
+            cx.update(Settings::reload);
+            cx.run_until_parked();
+            assert!(!enabled(), "{choice} after successful Retry");
+            assert!(!cx.read(|cx| cx.global::<Settings>().refusal_unsaved()));
+        }
+    }
+
+    #[gpui::test]
+    fn settings_retry_reconciles_a_refusal_with_another_writers_theme(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::store::drill::testing;
+        for choice in ["reports", "usage", "mcp"] {
+            let set = |yes, cx: &mut App| match choice {
+                "reports" => Settings::set_preference(
+                    PreferenceEdit::ErrorReports(if yes {
+                        Consent::Granted
+                    } else {
+                        Consent::Denied
+                    }),
+                    cx,
+                ),
+                "usage" => Settings::set_preference(PreferenceEdit::UsageCount(yes), cx),
+                _ => Settings::set_agent_mcp(yes, cx),
+            };
+            let enabled = |dir: &Path| {
+                let active = Settings::load(Some(dir)).active;
+                match choice {
+                    "reports" => active.error_reports == Consent::Granted,
+                    "usage" => active.usage_count,
+                    _ => active.agent_mcp,
+                }
+            };
+            for external_kind in ["theme", "newline"] {
+                for drain_first in [false, true] {
+                    let case = format!("{choice}/{external_kind}/drain_first={drain_first}");
+                    let dir = tempfile::tempdir().unwrap();
+                    let file = dir.path().join("settings.json");
+                    fs::write(
+                        &file,
+                        r#"{"clientDiagnosticsPreference":"denied","usageCountEnabled":false,"agentMcpEnabled":false,"theme":"light"}"#,
+                    )
+                    .unwrap();
+                    testing::on("atomic-directory-sync", || {
+                        Err(io::ErrorKind::StorageFull.into())
+                    });
+                    cx.update(|cx| {
+                        cx.set_global(Settings::load(Some(dir.path())));
+                        set(true, cx);
+                        set(false, cx);
+                    });
+                    cx.run_until_parked();
+                    testing::clear();
+                    assert!(enabled(dir.path()), "{case}: grant installed");
+                    let external = if external_kind == "theme" {
+                        let mut other: Value =
+                            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+                        other["theme"] = json!("dark");
+                        serde_json::to_vec(&other).unwrap()
+                    } else {
+                        let mut bytes = fs::read(&file).unwrap();
+                        bytes.push(b'\n');
+                        bytes
+                    };
+                    fs::write(&file, &external).unwrap();
+                    let drain = |cx: &mut gpui::TestAppContext| {
+                        let mut result = cx.update(Settings::drain);
+                        cx.run_until_parked();
+                        assert_eq!(result.try_recv().unwrap(), Some(false), "{case}");
+                        assert_eq!(fs::read(&file).unwrap(), external, "{case}");
+                        assert!(
+                            cx.read(|cx| cx.global::<Settings>().refusal_unsaved()),
+                            "{case}: refusal warning must stay visible"
+                        );
+                    };
+                    if drain_first {
+                        // Seeing a competing write does not authorize overwriting it.
+                        drain(cx);
+                        drain(cx);
+                    }
+                    testing::on("manifest-temp-written", || {
+                        Err(io::ErrorKind::StorageFull.into())
+                    });
+                    cx.update(Settings::reload);
+                    cx.run_until_parked();
+                    drain(cx);
+                    testing::clear();
+                    cx.update(Settings::reload);
+                    cx.run_until_parked();
+                    let loaded = Settings::load(Some(dir.path()));
+                    assert!(!enabled(dir.path()), "{case}: refusal durable");
+                    assert_eq!(
+                        loaded.active.dark,
+                        external_kind == "theme",
+                        "{case}: other writer's theme preserved"
+                    );
+                    assert!(
+                        !cx.read(|cx| cx.global::<Settings>().refusal_unsaved()),
+                        "{case}: settled"
+                    );
+                }
+            }
+            // Deleting the file restores default consent for reports and usage.
+            if choice != "mcp" {
+                let dir = tempfile::tempdir().unwrap();
+                let file = dir.path().join("settings.json");
+                fs::write(
+                    &file,
+                    r#"{"clientDiagnosticsPreference":"denied","usageCountEnabled":false,"agentMcpEnabled":false}"#,
+                )
+                .unwrap();
+                testing::on("atomic-directory-sync", || {
+                    Err(io::ErrorKind::StorageFull.into())
+                });
+                cx.update(|cx| {
+                    cx.set_global(Settings::load(Some(dir.path())));
+                    set(true, cx);
+                    set(false, cx);
+                });
+                cx.run_until_parked();
+                testing::clear();
+                fs::remove_file(&file).unwrap();
+                let mut result = cx.update(Settings::drain);
+                cx.run_until_parked();
+                assert_eq!(result.try_recv().unwrap(), Some(false));
+                assert!(
+                    cx.read(|cx| cx.global::<Settings>().refusal_unsaved()),
+                    "{choice}: deleted settings file restores default permission"
+                );
+                cx.update(Settings::reload);
+                cx.run_until_parked();
+                assert!(
+                    !enabled(dir.path()),
+                    "{choice}: refusal rewritten after delete"
+                );
+                assert!(!cx.read(|cx| cx.global::<Settings>().refusal_unsaved()));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn unreadable_settings_after_failed_folder_flush_still_holds_refusal(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::store::drill::testing;
+        for choice in ["reports", "usage", "mcp"] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("settings.json");
+            fs::write(
+                &file,
+                r#"{"clientDiagnosticsPreference":"denied","usageCountEnabled":false,"agentMcpEnabled":false,"theme":"light"}"#,
+            )
+            .unwrap();
+            let set = |yes, cx: &mut App| match choice {
+                "reports" => Settings::set_preference(
+                    PreferenceEdit::ErrorReports(if yes {
+                        Consent::Granted
+                    } else {
+                        Consent::Denied
+                    }),
+                    cx,
+                ),
+                "usage" => Settings::set_preference(PreferenceEdit::UsageCount(yes), cx),
+                _ => Settings::set_agent_mcp(yes, cx),
+            };
+            let target = file.clone();
+            let aside = dir.path().join("grant-snapshot.json");
+            let snapshot = aside.clone();
+            testing::on("atomic-directory-sync", move || {
+                // Simulate post-rename read(&path) failing (sharing violation, EIO, or
+                // corrupt replacement journal) after the granted bytes were renamed in.
+                let _ = fs::rename(&target, &snapshot);
+                let _ = fs::write(crate::store::replace::journal_path(&target), b"{invalid");
+                Err(io::ErrorKind::StorageFull.into())
+            });
+            cx.update(|cx| {
+                cx.set_global(Settings::load(Some(dir.path())));
+                set(true, cx);
+                set(false, cx);
+            });
+            cx.run_until_parked();
+            testing::clear();
+            assert!(
+                cx.read(|cx| cx.global::<Settings>().refusal_unsaved()),
+                "{choice}: unreadable post-error read must not drop grant risk"
+            );
+            // Restore the file and remove the corrupt journal; Retry settles cleanly.
+            fs::remove_file(crate::store::replace::journal_path(&file)).unwrap();
+            fs::rename(&aside, &file).unwrap();
+            cx.update(Settings::reload);
+            cx.run_until_parked();
+            let active = Settings::load(Some(dir.path())).active;
+            let allowed = match choice {
+                "reports" => active.error_reports == Consent::Granted,
+                "usage" => active.usage_count,
+                _ => active.agent_mcp,
+            };
+            assert!(!allowed, "{choice}: refusal durable after Retry");
+            assert!(!cx.read(|cx| cx.global::<Settings>().refusal_unsaved()));
+        }
+        // Control: a non-privacy change whose post-error read fails must not hold Close/Restart.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        fs::write(
+            &file,
+            r#"{"clientDiagnosticsPreference":"denied","usageCountEnabled":false,"agentMcpEnabled":false,"theme":"light"}"#,
+        )
+        .unwrap();
+        let target = file.clone();
+        testing::on("atomic-directory-sync", move || {
+            let _ = fs::remove_file(&target);
+            let _ = fs::write(crate::store::replace::journal_path(&target), b"{invalid");
+            Err(io::ErrorKind::StorageFull.into())
+        });
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            Settings::change(1, 1, cx);
+        });
+        cx.run_until_parked();
+        testing::clear();
+        assert!(
+            !cx.read(|cx| cx.global::<Settings>().refusal_unsaved()),
+            "a theme-only failure while all privacy preferences are denied must not hold"
+        );
+    }
+
+    #[gpui::test]
+    fn repeated_failed_folder_flush_after_grant_still_holds_refusal(cx: &mut gpui::TestAppContext) {
+        use crate::store::drill::testing;
+        for choice in ["reports", "usage", "mcp"] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("settings.json");
+            fs::write(
+                &file,
+                r#"{"clientDiagnosticsPreference":"denied","usageCountEnabled":false,"agentMcpEnabled":false}"#,
+            )
+            .unwrap();
+            let set = |yes, cx: &mut App| match choice {
+                "reports" => Settings::set_preference(
+                    PreferenceEdit::ErrorReports(if yes {
+                        Consent::Granted
+                    } else {
+                        Consent::Denied
+                    }),
+                    cx,
+                ),
+                "usage" => Settings::set_preference(PreferenceEdit::UsageCount(yes), cx),
+                _ => Settings::set_agent_mcp(yes, cx),
+            };
+            testing::on("atomic-directory-sync", || {
+                Err(io::ErrorKind::StorageFull.into())
+            });
+            cx.update(|cx| {
+                cx.set_global(Settings::load(Some(dir.path())));
+                set(true, cx);
+                set(false, cx);
+            });
+            cx.run_until_parked();
+            // Retry writes the refusal bytes, then also fails directory sync.
+            cx.update(Settings::reload);
+            cx.run_until_parked();
+            assert!(
+                cx.read(|cx| cx.global::<Settings>().refusal_unsaved()),
+                "{choice}: refusal is still unsynced after a second failed folder flush"
+            );
+            testing::clear();
+            cx.update(Settings::reload);
+            cx.run_until_parked();
+            let active = Settings::load(Some(dir.path())).active;
+            let allowed = match choice {
+                "reports" => active.error_reports == Consent::Granted,
+                "usage" => active.usage_count,
+                _ => active.agent_mcp,
+            };
+            assert!(!allowed, "{choice}: durable once folder sync succeeds");
+            assert!(!cx.read(|cx| cx.global::<Settings>().refusal_unsaved()));
+        }
+    }
 
     #[test]
     fn skipping_a_next_version_preserves_unrelated_settings() {
