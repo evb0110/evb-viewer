@@ -9,10 +9,12 @@ pub(super) const RULE: u32 = u32::MAX >> 1;
 /// free even if every pixel gets its own component label.
 pub(super) const POSSIBLE: u32 = 1 << 31;
 
-/// Only traces within both limits may be cut away from touching ink.
-struct Cut {
+struct Search<'a> {
     min_span: usize,
-    max_pen: usize,
+    gap: usize,
+    // A zero limit makes this search evidence against joining only.
+    cut_pen: usize,
+    stop: Stop<'a>,
 }
 
 #[derive(Clone, Copy)]
@@ -44,18 +46,20 @@ impl Track {
         self,
         end: usize,
         pen: usize,
-        cut: &Cut,
+        search: &Search<'_>,
         width: usize,
         dark: &[bool],
         labels: &mut [u32],
-    ) {
+    ) -> Result<(), String> {
         let span = self.last - self.first + 1;
-        // The sparsest dots cover one row in four, less the dots hidden
-        // where print touches the rule.
         let repeated = self.breaks >= 2;
-        let strong = span >= cut.min_span && pen <= cut.max_pen;
-        if self.rows * 5 < span || !strong && (!repeated || 3 * span < cut.min_span) {
-            return;
+        let strong = span >= search.min_span && pen <= search.cut_pen;
+        // Three equal dashes can be clipped at both ends, leaving
+        // one full dash and two spaces. Across shorter gaps also allow
+        // sparse dotted rules with some dots obscured by print.
+        let coverage = if search.cut_pen == 0 { 3 } else { 5 };
+        if self.rows * coverage < span || !strong && (!repeated || 3 * span < search.min_span) {
+            return Ok(());
         }
         let column = |y: usize| {
             let f = (y - self.first) as f64 / (span - 1) as f64;
@@ -82,6 +86,9 @@ impl Track {
         let mut start = self.first;
         let mut remove = strong && !repeated;
         for y in self.first..=self.last {
+            if y % 256 == 0 {
+                search.stop.check()?;
+            }
             let x = column(y);
             if strong && repeated {
                 let row = &dark[y * width..][..width];
@@ -92,6 +99,9 @@ impl Track {
                     }
                 } else if !remove && (x > 0 && row[x - 1] || x + pen < width && row[x + pen]) {
                     for prior in start..y {
+                        if prior % 256 == 0 {
+                            search.stop.check()?;
+                        }
                         labels[prior * width + column(prior)..][..pen].fill(RULE);
                     }
                     remove = true;
@@ -105,6 +115,7 @@ impl Track {
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -126,20 +137,43 @@ pub(super) fn mark_rules(
     // 20-pixel letter height leaves a 14-row gap when one dot touches
     // type. At three degrees the next visible dot may shift one pixel.
     let gap = (letters * 0.7).ceil() as usize;
-    let slope = 3_f64.to_radians().tan();
-    let reach = ((gap + 1) as f64 * slope).ceil() as usize;
     // A divider next to a large digit can be thicker than the body
     // text suggests. Track the same pen ratio up to the largest eligible
     // digit, but only as evidence against joining across repeated strokes.
     let pen_limit = |height: f64| (height / 10.).ceil() as usize;
-    let cut = Cut {
+    let largest = MAX_DIGIT_HEIGHT * letters;
+    let pens = pen_limit(largest);
+    let strict = Search {
         min_span: span,
-        max_pen: pen_limit(letters),
+        gap,
+        cut_pen: pen_limit(letters),
+        stop,
     };
-    let pens = pen_limit(MAX_DIGIT_HEIGHT * letters);
+    trace(dark, width, pens, labels, &strict)?;
+
+    // A dash can be as tall as a digit, with an equal space after it.
+    // Track those repetitions separately so extending across a long gap
+    // can neither cut ink nor displace a shorter, reliable track.
+    let dashed = Search {
+        gap: largest.ceil() as usize,
+        cut_pen: 0,
+        ..strict
+    };
+    trace(dark, width, pens, labels, &dashed)
+}
+
+fn trace(
+    dark: &[bool],
+    width: usize,
+    pens: usize,
+    labels: &mut [u32],
+    search: &Search<'_>,
+) -> Result<(), String> {
+    let slope = 3_f64.to_radians().tan();
+    let reach = ((search.gap + 1) as f64 * slope).ceil() as usize;
     let mut active: Vec<Option<Track>> = vec![None; width * pens];
     for (y, row) in dark.chunks_exact(width).enumerate() {
-        stop.check()?;
+        search.stop.check()?;
         let mut x = 0;
         while x < width {
             if !row[x] {
@@ -160,7 +194,7 @@ pub(super) fn mark_rules(
                     let track = tracks[i]?;
                     let dy = y - track.last;
                     if dy == 0
-                        || dy > gap + 1
+                        || dy > search.gap + 1
                         || i.abs_diff(left) > (dy as f64 * slope).ceil() as usize
                     {
                         return None;
@@ -183,13 +217,16 @@ pub(super) fn mark_rules(
                 }
             };
             if let Some(done) = tracks[left].replace(next) {
-                done.mark(left, pen, &cut, width, dark, labels);
+                done.mark(left, pen, search, width, dark, labels)?;
             }
         }
     }
     for (i, track) in active.into_iter().enumerate() {
+        if i % 256 == 0 {
+            search.stop.check()?;
+        }
         if let Some(done) = track {
-            done.mark(i % width, 1 + i / width, &cut, width, dark, labels);
+            done.mark(i % width, 1 + i / width, search, width, dark, labels)?;
         }
     }
     Ok(())

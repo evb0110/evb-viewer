@@ -146,7 +146,7 @@ fn check_cells(
 
 /// The eight other words set the body height independently of the digits.
 fn small_entry(
-    one_height: Option<usize>,
+    middle: impl Fn(usize) -> bool,
     left_read: bool,
     pen: usize,
     body_height: i32,
@@ -158,12 +158,7 @@ fn small_entry(
         stamp(&mut page, width, scale, x * scale, 48 * scale, &TWO);
     }
     for y in 0..112 * scale {
-        let row = y / scale;
-        let dark = match one_height {
-            Some(h) => (48..48 + h).contains(&row),
-            None => (row + 15) % 21 < 14,
-        };
-        if dark {
+        if middle(y / scale) {
             page[y * width + 40 * scale..][..pen * scale].fill(0);
         }
     }
@@ -219,14 +214,37 @@ fn small_entry(
 
 #[test]
 fn short_dashes_neither_extend_a_word_nor_insert_a_number_across_cells() {
-    for (pen, body, scale) in [(1, 36, 1), (2, 10, 1), (2, 10, 2), (2, 11, 1), (2, 11, 2)] {
+    for (pen, body, scale) in [
+        (1, 36, 1),
+        (2, 10, 1),
+        (2, 10, 2),
+        (2, 11, 1),
+        (2, 11, 2),
+        (2, 8, 1),
+    ] {
         let bbox = [29, 48, 39, 78].map(|x| x * scale as i32);
-        let left = small_entry(None, true, pen, body, scale);
-        let missing = small_entry(None, false, pen, body, scale);
+        let dashes = |row: usize| (row + 15) % 21 < 14;
+        let left = small_entry(dashes, true, pen, body, scale);
+        let missing = small_entry(dashes, false, pen, body, scale);
         assert_eq!(
             (left, missing),
             (vec![("٢".into(), bbox)], vec![]),
             "pen {pen}, body {body}, scale {scale}"
+        );
+    }
+}
+
+#[test]
+fn widely_spaced_dashes_do_not_join_two_cells() {
+    // Start a full dash at row 48. At pitch 31 both outer dashes are clipped.
+    for pitch in [31, 32] {
+        let dashes = |row: usize| (row + 2 * pitch - 48) % pitch < 16;
+        let left = small_entry(dashes, true, 2, 20, 1);
+        let missing = small_entry(dashes, false, 2, 20, 1);
+        assert_eq!(
+            (left, missing),
+            (vec![("٢".into(), [29, 48, 39, 78])], vec![]),
+            "pitch {pitch}"
         );
     }
 }
@@ -240,10 +258,18 @@ fn a_single_one_between_twos_can_still_complete_the_word() {
         (2, 10, 1, 14),
         (2, 10, 1, 16),
         (2, 10, 2, 16),
+        (2, 20, 1, 16),
+        (2, 8, 1, 14),
     ] {
         let bbox = [29, 48, 51 + pen as i32, 78].map(|x| x * scale as i32);
         assert_eq!(
-            small_entry(Some(height), true, pen, body, scale),
+            small_entry(
+                |row| (48..48 + height).contains(&row),
+                true,
+                pen,
+                body,
+                scale
+            ),
             [("٢١٢".into(), bbox)],
             "pen {pen}, body {body}, scale {scale}"
         );
@@ -252,34 +278,41 @@ fn a_single_one_between_twos_can_still_complete_the_word() {
 
 #[test]
 fn aligned_stems_keep_their_ink_without_supplying_new_digits() {
-    let mut page = vec![255; 80 * 96];
-    for top in [0, 24, 48, 72] {
-        for y in top..top + 16 {
-            page[y * 80 + 40..][..2].fill(0);
+    for pitch in [24, 32] {
+        let mut page = vec![255; 80 * 4 * pitch];
+        let tops = [0, pitch, 2 * pitch, 3 * pitch];
+        for top in tops {
+            for y in top..top + 16 {
+                page[y * 80 + 40..][..2].fill(0);
+            }
         }
-    }
-    for contact in [false, true] {
-        if contact {
-            page[32 * 80 + 42..][..6].fill(0);
+        for contact in [false, true] {
+            if contact {
+                page[(pitch + 8) * 80 + 42..][..6].fill(0);
+            }
+            let stop = Stop::default();
+            let ink = shapes::Ink::new(
+                ArabicDigits::shared().unwrap(),
+                &page,
+                [80, 4 * pitch],
+                3.,
+                60.,
+                stop,
+            )
+            .unwrap();
+            let boxes: Vec<_> = ink.shapes.iter().map(|s| s.bbox).collect();
+            let mut expected = tops.map(|y| [40, y as i32, 42, y as i32 + 16]);
+            if contact {
+                // The longer gaps allow no cutting, even at a contact.
+                if pitch == 32 {
+                    expected[1][2] = 48;
+                } else {
+                    expected[1] = [42, 32, 48, 33];
+                }
+            }
+            assert_eq!(boxes, expected);
+            assert!(numbers::find(&ink, 20., &[], stop).unwrap().is_empty());
         }
-        let stop = Stop::default();
-        let ink = shapes::Ink::new(
-            ArabicDigits::shared().unwrap(),
-            &page,
-            [80, 96],
-            3.,
-            60.,
-            stop,
-        )
-        .unwrap();
-        let boxes: Vec<_> = ink.shapes.iter().map(|s| s.bbox).collect();
-        let mut expected = [0, 24, 48, 72].map(|y| [40, y, 42, y + 16]);
-        if contact {
-            // Only the horizontal stroke remains on the contacted row.
-            expected[1] = [42, 32, 48, 33];
-        }
-        assert_eq!(boxes, expected);
-        assert!(numbers::find(&ink, 20., &[], stop).unwrap().is_empty());
     }
 }
 
