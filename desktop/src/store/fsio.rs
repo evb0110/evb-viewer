@@ -538,7 +538,7 @@ pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
 /// Windows starts with a rename it is asked to write through: after a link or a plain rename, a loss of power
 /// could take the new name back although the old version is already removed.
 pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool) -> io::Result<()> {
-    match move_entry(source, target, plain)? {
+    match move_entry(source, target, rename_plain)? {
         Some(error) if !keep_source_on_error => Err(error),
         _ => Ok(()),
     }
@@ -570,12 +570,12 @@ pub(super) fn move_for_keep(
 ) -> io::Result<Option<PathBuf>> {
     let last = match kind {
         Keep::New => reserve_new,
-        Keep::Restore => plain,
+        Keep::Restore => rename_plain,
     };
     Ok(move_entry(source, target, last)?.map(|_| source.to_owned()))
 }
 
-fn plain(source: &Path, target: &Path) -> io::Result<()> {
+fn rename_plain(source: &Path, target: &Path) -> io::Result<()> {
     super::reach::still_wanted()?;
     fs::rename(source, target)
 }
@@ -601,7 +601,7 @@ fn reserve_new(source: &Path, target: &Path) -> io::Result<()> {
     if !ours()? {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
-    plain(source, target).inspect_err(|_| {
+    rename_plain(source, target).inspect_err(|_| {
         // A server may report a failure after it moved the file.
         if made.told_ino() != 0 && regular_file(source).unwrap_or(false) {
             let _ = unlink(
