@@ -57,12 +57,7 @@ impl Viewer {
         next: Metadata,
         cx: &mut Context<Self>,
     ) -> Result<bool, String> {
-        let (_, mut edits) = self.edit_snapshot().ok_or_else(|| {
-            format!(
-                "Tab {} does not have an editable document yet.",
-                self.tab.id
-            )
-        })?;
+        let mut edits = self.agent_snapshot(cx)?;
         let changed = edits.set_metadata(next).map_err(|error| error.message)?;
         if changed {
             self.commit_edits(edits, cx);

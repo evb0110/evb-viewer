@@ -4407,7 +4407,12 @@ impl WorkspaceWindow {
         if crate::application::update::exiting(cx) {
             return;
         }
-        if crate::application::update::held(cx) {
+        if crate::application::update::held(cx)
+            && self
+                .tabs
+                .values()
+                .any(|viewer| viewer.read(cx).updates_dialog_open())
+        {
             attention::present(window, attention::Reason::UpdateRestart, cx);
             return;
         }

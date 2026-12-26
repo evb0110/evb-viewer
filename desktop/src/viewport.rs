@@ -1019,7 +1019,7 @@ impl Viewer {
             .clone();
         let mut viewer = Self {
             controls: controls::Controls::new(cx),
-            editor: editor::Editor::default(),
+            editor: editor::Editor::new(cx),
             link_tip: Default::default(),
             pilot: options.pilot.then(|| pilot::Pilot::start(window, cx)),
             // The workspace focuses the selected tab. A new view can also open behind it.
@@ -1144,6 +1144,7 @@ impl Viewer {
         })
         .detach();
         viewer.watch_visibility_probe(cx);
+        crate::application::update::on_change(cx, Self::sync_note_lock);
         cx.observe_global::<Settings>(|viewer, cx| {
             let equalize = cx.global::<Settings>().active.equalize_page_widths;
             if equalize != viewer.equalize_widths {
@@ -1183,6 +1184,7 @@ impl Viewer {
             self.health.clear_rest_watch();
             self.pause_task_manager_sampling();
             self.scan_clear_compare_original();
+            self.scan_cancel_drag();
             let _ = self.scan.clear_caches();
         }
         if visible && !self.rested {

@@ -111,6 +111,10 @@ impl Confirmations {
         self.reviews.get(&key) == Some(&generation)
     }
 
+    pub fn covers_scan(&self, key: u64, generation: u64) -> bool {
+        self.scan.get(&key) == Some(&generation)
+    }
+
     pub fn covers_note(&self, tab: &str, note: &NoteDraft) -> bool {
         self.notes.get(tab) == Some(note)
     }

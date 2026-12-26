@@ -592,6 +592,9 @@ impl Viewer {
             || self.controls.picker
             || self.controls.closing.is_some()
             || self.editor.busy()
+            || self.editor.annotation_button().is_some()
+            || self.scan_edit_drag_active()
+            || std::sync::Arc::strong_count(&self.editor.agent_labels) > 1
             || self.has_unsaved_note(cx)
             || self.exporting()
             || self.converting()
@@ -1430,6 +1433,19 @@ impl Viewer {
                 // Cancel a held restart just like Escape, returning focus to
                 // the editor whose work prevented the restart.
                 self.dismiss(window, cx);
+            }
+            update::DialogAction::Command(update::Command::Install) if update::held(cx) => {
+                // Close the held dialog without letting `dismiss` emit `Command::Cancel`.
+                if let Some(dialog) = self.controls.dialog.take() {
+                    window.focus(&dialog.previous, cx);
+                    crate::workspace::attention::cancel_for(
+                        window.window_handle().window_id(),
+                        crate::workspace::attention::Reason::UpdateRestart,
+                        cx,
+                    );
+                }
+                update::perform(update::Command::Install, cx);
+                cx.notify();
             }
             update::DialogAction::Command(command) => {
                 if matches!(

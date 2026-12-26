@@ -23,6 +23,7 @@ export const ENGINE_TEST_MODULES = Object.freeze([
     'pilot_edit::combine_process_tests',
     'pilot_edit::protected_process_tests',
     'viewport::reader::tests',
+    'workspace::session::tests::update_restart',
     ...(process.platform === 'win32' ? ['assistant::process::tree_process_tests'] : []),
 ]);
 

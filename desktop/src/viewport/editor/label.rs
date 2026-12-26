@@ -184,7 +184,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.editor_busy(cx)
-            && !self.note_waits_for_pages(cx)
+            && !self.note_waits(cx)
             && let Some(draft) = &mut self.editor.draft
             && !draft.note.sticky_note()
         {

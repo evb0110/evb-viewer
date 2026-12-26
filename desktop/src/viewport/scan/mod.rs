@@ -734,6 +734,9 @@ impl Viewer {
     }
 
     pub(super) fn scan_history_available(&self, cx: &App) -> (bool, bool) {
+        if !self.editor.access.allowed() {
+            return (false, false);
+        }
         self.shared().map_or((false, false), |shared| {
             let scan = &shared.read(cx).scan;
             (scan.can_undo(), scan.can_redo())
@@ -819,7 +822,9 @@ impl Viewer {
 
     /// Whether the picture is only to look at: its tools wait for a cleanup or the saved choices.
     fn scan_stage_held(&self, cx: &App) -> bool {
-        self.scan_run_in_progress(cx) || self.scan_geometry_wait(cx).is_some()
+        !self.editor.access.allowed()
+            || self.scan_run_in_progress(cx)
+            || self.scan_geometry_wait(cx).is_some()
     }
 
     fn scan_selected_pages(&self) -> Vec<u32> {
@@ -892,9 +897,17 @@ impl Viewer {
         self.scan.rail.thumb_drag = None;
     }
 
-    /// Escape during a drag on the preview ends only that drag: nothing is committed on
+    /// Only edits affect restart safety. Panning the preview changes no saved choices.
+    pub(super) fn scan_edit_drag_active(&self) -> bool {
+        self.scan.drag.is_some()
+            || self.scan.cutter_drag.is_some()
+            || self.scan.zone_drag.is_some()
+            || self.scan.placement_drag.is_some()
+    }
+
+    /// Escape or losing capture ends only the drag: nothing is committed on
     /// release, and a dragged view returns to where it was.
-    fn scan_cancel_drag(&mut self) -> bool {
+    pub(super) fn scan_cancel_drag(&mut self) -> bool {
         let pan = self.scan.preview_ui.pan_drag.take();
         if let Some(pan) = pan {
             self.scan.pan = pan.start_pan;
@@ -1577,6 +1590,9 @@ impl Viewer {
         let content = div()
             .id("scan-cleanup")
             .role(Role::Region)
+            .when(!self.editor.access.allowed(), |panel| {
+                panel.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
             .aria_label(SharedString::from(text(cx, "scanCleanup.workspaceTitle")))
             .when_some(self.scan.focus.clone(), |s, focus| s.track_focus(&focus))
             .flex()
@@ -1595,9 +1611,23 @@ impl Viewer {
                 .min_w_0()
                 .min_h_0()
                 .bg(theme.chrome)
+                .when(self.scan_edit_drag_active(), |panel| {
+                    panel.on_mouse_move(cx.listener(
+                        |viewer, event: &gpui::MouseMoveEvent, _, cx| {
+                            if event.pressed_button.is_none() && viewer.scan_cancel_drag() {
+                                cx.notify();
+                            }
+                        },
+                    ))
+                })
                 .child(content)
                 .children(foot)
                 .children(self.scan_menu_layer(cx))
+                .when(!self.editor.access.allowed(), |panel| {
+                    panel
+                        .opacity(tokens::OPACITY_DISABLED)
+                        .child(div().absolute().inset_0().occlude())
+                })
                 .into_any_element(),
         )
     }
@@ -3665,6 +3695,76 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    impl Viewer {
+        /// Starts a crop drag on the left edge of the content box of page 1.
+        pub(crate) fn drag_test_crop(&mut self, cx: &mut Context<Self>) -> gpui::MouseDownEvent {
+            let img = preview::image_of(image::RgbaImage::new(200, 300), 0);
+            let fitted = Bounds::new(point(px(100.), px(50.)), size(px(400.), px(600.)));
+            self.scan.set_shown_rendered(Arc::new(Rendered {
+                key: Key {
+                    page: 1,
+                    settings: String::new(),
+                    records: 0,
+                    generation: 0,
+                },
+                original: img.clone(),
+                turned: (200, 300),
+                rotation: 0,
+                outputs: vec![Shown {
+                    half: Half::Full,
+                    image: img,
+                    canvas_size: (400.0, 600.0),
+                    mode: OutputMode::Bw,
+                    region: Area {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 1.0,
+                        h: 1.0,
+                    },
+                    content: Some(Area {
+                        x: 0.1,
+                        y: 0.1,
+                        w: 0.8,
+                        h: 0.8,
+                    }),
+                    canvas_content: Area {
+                        x: 0.1,
+                        y: 0.1,
+                        w: 0.8,
+                        h: 0.8,
+                    },
+                    fold_clip: (0.0, 0.0),
+                    margin_geometry: None,
+                }],
+                detected: true,
+                layout_known: true,
+                layout: Default::default(),
+            }));
+            self.scan.image = Some(fitted);
+            // The box is painted at x = 100 + 40 = 140..460, y = 50 + 60 = 110..590 in the
+            // default output mode too. 32 px of the 400 px page are 0.08.
+            let press = gpui::MouseDownEvent {
+                button: MouseButton::Left,
+                position: point(px(140.), px(350.)),
+                modifiers: gpui::Modifiers::none(),
+                click_count: 1,
+                first_mouse: false,
+            };
+            assert!(self.scan_press(&press, cx));
+            let move_ev = gpui::MouseMoveEvent {
+                position: point(px(172.), px(350.)),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: gpui::Modifiers::none(),
+            };
+            self.scan_move(&move_ev, cx);
+            press
+        }
+
+        pub(crate) fn release_test_crop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+            self.scan_release(&MouseUpEvent::default(), window, cx);
+        }
+    }
+
     #[gpui::test]
     fn a_crop_drag_on_the_original_writes_the_box_and_a_click_in_it_does_not(
         cx: &mut gpui::TestAppContext,
@@ -3674,66 +3774,8 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
-                let img = preview::image_of(image::RgbaImage::new(200, 300), 0);
-                let fitted = Bounds::new(point(px(100.), px(50.)), size(px(400.), px(600.)));
-                viewer.scan.set_shown_rendered(Arc::new(Rendered {
-                    key: Key {
-                        page: 1,
-                        settings: String::new(),
-                        records: 0,
-                        generation: 0,
-                    },
-                    original: img.clone(),
-                    turned: (200, 300),
-                    rotation: 0,
-                    outputs: vec![Shown {
-                        half: Half::Full,
-                        image: img,
-                        canvas_size: (400.0, 600.0),
-                        mode: OutputMode::Bw,
-                        region: Area {
-                            x: 0.0,
-                            y: 0.0,
-                            w: 1.0,
-                            h: 1.0,
-                        },
-                        content: Some(Area {
-                            x: 0.1,
-                            y: 0.1,
-                            w: 0.8,
-                            h: 0.8,
-                        }),
-                        canvas_content: Area {
-                            x: 0.1,
-                            y: 0.1,
-                            w: 0.8,
-                            h: 0.8,
-                        },
-                        fold_clip: (0.0, 0.0),
-                        margin_geometry: None,
-                    }],
-                    detected: true,
-                    layout_known: true,
-                    layout: Default::default(),
-                }));
-                viewer.scan.image = Some(fitted);
-
-                // The box is painted at x = 100 + 40 = 140..460, y = 50 + 60 = 110..590 in the
-                // default output mode too. 32 px of the 400 px page are 0.08.
-                let press = gpui::MouseDownEvent {
-                    button: MouseButton::Left,
-                    position: point(px(140.), px(350.)),
-                    modifiers: gpui::Modifiers::none(),
-                    click_count: 1,
-                    first_mouse: false,
-                };
-                assert!(viewer.scan_press(&press, cx));
-                let move_ev = gpui::MouseMoveEvent {
-                    position: point(px(172.), px(350.)),
-                    pressed_button: Some(MouseButton::Left),
-                    modifiers: gpui::Modifiers::none(),
-                };
-                viewer.scan_move(&move_ev, cx);
+                let press = viewer.drag_test_crop(cx);
+                let fitted = viewer.scan.image.unwrap();
                 // Escape ends only the drag: Scan Cleanup stays open and nothing is written.
                 let escape = gpui::KeyDownEvent {
                     keystroke: gpui::Keystroke::parse("escape").unwrap(),

@@ -121,6 +121,7 @@ impl FailedSave {
 }
 
 pub struct SharedDocument {
+    edit_access: session::EditAccess,
     /// Unique for the process; the key of each view's navigation history.
     pub key: u64,
     /// The file as opened, until a save writes another one.
@@ -334,6 +335,10 @@ impl SharedDocument {
         });
         Self {
             key: session::next_key(cx),
+            edit_access: cx
+                .try_global::<session::Session>()
+                .map(|session| session.edit_access.clone())
+                .unwrap_or_default(),
             grant: None,
             destination: projection.destination,
             published_destination: projection.published_destination,
@@ -951,6 +956,9 @@ impl SharedDocument {
 
     /// Replaces the history after a change made in one view; every view projects it.
     pub fn set_edits(&mut self, tab: &str, mut edits: PilotEdit, cx: &mut Context<Self>) {
+        if !self.edit_access.allowed() {
+            return;
+        }
         // Editing waits while a page operation runs; its result replaces the live state.
         if self.paging {
             session::log(
@@ -1153,6 +1161,12 @@ impl SharedDocument {
         author: Option<String>,
         cx: &mut Context<Self>,
     ) -> Result<PilotEdit, Error> {
+        if !self.edit_access.allowed() {
+            return Err(Error::new(
+                "busy",
+                "EVB Viewer is restarting to install an update.",
+            ));
+        }
         if self.paging {
             return Err(Error::new(
                 "busy",
@@ -1234,6 +1248,9 @@ impl SharedDocument {
         change: impl FnOnce(&mut crate::ocr::review::Draft),
         cx: &mut Context<Self>,
     ) {
+        if !self.edit_access.allowed() {
+            return;
+        }
         self.review.edit_shared(page, base, change);
         self.persist_drafts(cx);
         cx.notify();
@@ -1247,19 +1264,9 @@ impl SharedDocument {
             || self.placed_pictures().next().is_some()
     }
 
-    /// PDF edits and review drafts share one directory. Never retire it for a
-    /// partial answer or after another view changed either kind of work.
-    pub(super) fn discard_confirmed(&self, answers: &super::close::Confirmations) -> bool {
-        let review = self.review.pending();
-        let dirty = self.edits.as_ref().filter(|edits| edits.dirty());
-        (dirty.is_some() || review.is_some())
-            && dirty.is_none_or(|edits| answers.covers_document(self.key, edits.generation()))
-            && review.is_none_or(|generation| answers.covers_review(self.key, generation))
-    }
-
-    /// Unsaved work that is not on the disk, apart from what the reader chose in `answers` not to keep.
-    pub(super) fn at_risk(&self, answers: &super::close::Confirmations) -> bool {
-        let kept = self.edits.as_ref().is_some_and(|edits| {
+    /// Whether anything unsaved here is not what the reader chose in `answers` not to keep.
+    fn unasked(&self, answers: &super::close::Confirmations) -> bool {
+        self.edits.as_ref().is_some_and(|edits| {
             edits.dirty() && !answers.covers_document(self.key, edits.generation())
         }) || self
             .notes
@@ -1269,7 +1276,36 @@ impl SharedDocument {
                 .review
                 .pending()
                 .is_some_and(|generation| !answers.covers_review(self.key, generation))
+            || self.placed_pictures().next().is_some()
+    }
+
+    /// PDF edits, review drafts, notes and placed pictures share one directory. Never retire it
+    /// for a partial answer or after another view changed any kind of work.
+    pub(super) fn discard_confirmed(&self, answers: &super::close::Confirmations) -> bool {
+        (self.dirty() || self.review.pending().is_some()) && !self.unasked(answers)
+    }
+
+    /// Whether a restart loses nothing here but what the reader chose in `answers` not to keep.
+    pub(super) fn comes_back(&self, answers: &super::close::Confirmations) -> bool {
+        let edits_unasked = self.edits.as_ref().is_some_and(|edits| {
+            edits.dirty()
+                && !self.leaves_waiting()
+                && !answers.covers_document(self.key, edits.generation())
+        });
+        let extra_unasked = self
+            .notes
+            .iter()
+            .any(|(tab, note)| note.has_local_changes() && !answers.covers_note(tab, note))
+            || self
+                .review
+                .pending()
+                .is_some_and(|generation| !answers.covers_review(self.key, generation))
             || self.placed_pictures().next().is_some();
+        (!edits_unasked && !extra_unasked) || self.unsaved_work_proven()
+    }
+
+    /// Unsaved work that is not on the disk, apart from what the reader chose in `answers` not to keep.
+    pub(super) fn at_risk(&self, answers: &super::close::Confirmations) -> bool {
         // A write that runs can still replace `stored` on the disk. So can the change of the pages, and
         // the end of a Save.
         let settled = !self.saving && !self.paging && !self.drafts.writing;
@@ -1279,7 +1315,7 @@ impl SharedDocument {
                 .edits
                 .as_ref()
                 .is_some_and(|edits| self.drafts.stored.as_ref() == Some(&self.drafting(edits)));
-        kept && !is_stored
+        self.unasked(answers) && !is_stored
     }
 
     /// Writes the drafts now, if they changed, and resolves once the directory holds the latest
