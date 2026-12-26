@@ -452,6 +452,7 @@ fn ocr_checkpoint_resume_writer_and_supersession_roundtrip() {
         recognizer: evb_ocr::REVISION,
         page_number: 1,
         layer: Some(sample_layer("CheckpointTextWitness")),
+        blank: false,
         text: "CheckpointTextWitness".into(),
         words: vec![OcrCheckpointWord {
             text: "CheckpointTextWitness".into(),
@@ -537,6 +538,7 @@ fn ocr_checkpoint_of_another_reader_is_not_reused() {
             recognizer: evb_ocr::REVISION,
             page_number: 1,
             layer: Some(sample_layer("SavedText")),
+            blank: false,
             text: "SavedText".into(),
             words: vec![],
             mean_confidence: None,
@@ -589,6 +591,7 @@ fn ocr_empty_replacement_guard_and_page_failure_isolation() {
         recognizer: evb_ocr::REVISION,
         page_number: 1,
         layer: None,
+        blank: false,
         text: String::new(),
         words: vec![],
         mean_confidence: None,
@@ -630,6 +633,7 @@ fn ocr_empty_replacement_guard_and_page_failure_isolation() {
         recognizer: evb_ocr::REVISION,
         page_number: 1,
         layer: Some(sample_layer("IsolatedPageOne")),
+        blank: false,
         text: "IsolatedPageOne".into(),
         words: vec![OcrCheckpointWord {
             text: "IsolatedPageOne".into(),
@@ -1469,4 +1473,147 @@ fn text_that_only_strict_readers_refused_counts_as_existing_text() {
         assert_eq!(report.outcome, OcrOutcome::NoPagesToProcess);
         assert_eq!(report.diagnostics[0].severity, OcrDiagnosticSeverity::Info);
     }
+}
+
+#[test]
+fn ocr_distinguishes_proven_blank_pages_from_unrecognized_non_blank_pages() {
+    let Some(eng) = read_model("eng") else {
+        eprintln!("skipping: resources/tesseract/tessdata/eng.traineddata missing");
+        return;
+    };
+    // Build a 3-page PDF:
+    //  1) readable text in an unmapped font (OCR recognizes words),
+    //  2) truly blank white page (proven blank by pixels -> no NoTextRecognized diagnostic),
+    //  3) non-blank geometric blocks with no text (emits NoTextRecognized for page 3).
+    let stream = |data: &[u8]| {
+        [
+            format!("<< /Length {} >>\nstream\n", data.len()).as_bytes(),
+            data,
+            b"\nendstream",
+        ]
+        .concat()
+    };
+    let map = to_unicode("1 beginbfrange <61> <7A> <D800> endbfrange");
+    let bodies: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R /Resources << /Font << /F2 9 0 R >> >> >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 7 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 8 0 R >>".to_vec(),
+        stream(b"BT /F2 24 Tf 72 700 Td (Readable harvest notes) Tj ET"),
+        stream(b""),
+        stream(b"0.15 0.15 0.15 rg 120 300 360 220 re f 0.8 0.1 0.1 rg 140 200 320 40 re f"),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /ToUnicode 10 0 R >>".to_vec(),
+        stream(&map),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, body) in bodies.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend(format!("{} 0 obj\n", index + 1).bytes());
+        pdf.extend(body);
+        pdf.extend(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).bytes());
+    for offset in &offsets {
+        pdf.extend(format!("{offset:010} 00000 n \n").bytes());
+    }
+    pdf.extend(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            offsets.len() + 1
+        )
+        .bytes(),
+    );
+
+    let options_for = |pages| OcrOptions {
+        pages,
+        models: vec!["eng".into()],
+        render_dpi: Some(150),
+        quality_profile: Some(OcrQualityProfile::Balanced),
+        preprocessing_mode: Some(OcrPreprocessingMode::Off),
+        page_segmentation_mode: None,
+        supersession_policy: Some(OcrSupersessionPolicy::ReplaceAll),
+        replace_all_acknowledged: Some(true),
+        select_only: None,
+    };
+
+    // Mixed run: page 1 recognized, page 2 proven blank (no diagnostic), page 3 reported without text.
+    let host = MemoryHost::new(vec![pdf.clone(), eng.clone()], 1);
+    let report = run(
+        &host,
+        &options_for(OcrPageSelection::All {
+            page_count: Some(3),
+            languages: vec!["eng".into()],
+        }),
+    )
+    .unwrap();
+    assert_eq!(report.outcome, OcrOutcome::Written, "{report:?}");
+    assert_eq!(report.recognized_pages, 1, "{report:?}");
+    let no_text_pages: Vec<Option<u32>> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == OcrDiagnosticCode::NoTextRecognized)
+        .map(|d| d.page_number)
+        .collect();
+    assert_eq!(no_text_pages, vec![Some(3)], "{report:?}");
+    let cp2: OcrCheckpoint =
+        serde_json::from_slice(&host.scratch_bytes("page-2.json").unwrap()).unwrap();
+    assert!(cp2.blank, "page 2 checkpoint must record proven blank");
+    let cp3: OcrCheckpoint =
+        serde_json::from_slice(&host.scratch_bytes("page-3.json").unwrap()).unwrap();
+    assert!(
+        !cp3.blank,
+        "page 3 checkpoint must not mark non-blank page blank"
+    );
+
+    // Running OCR on only the truly blank page ends calmly with NoPagesToProcess and no alarm.
+    let blank_host = MemoryHost::new(vec![pdf.clone(), eng.clone()], 1);
+    let blank_report = run(
+        &blank_host,
+        &options_for(OcrPageSelection::Range {
+            first_page: 2,
+            last_page: 2,
+            languages: vec!["eng".into()],
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        blank_report.outcome,
+        OcrOutcome::NoPagesToProcess,
+        "{blank_report:?}"
+    );
+    assert!(blank_report.errors.is_empty(), "{blank_report:?}");
+    assert!(
+        !blank_report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == OcrDiagnosticCode::NoTextRecognized),
+        "{blank_report:?}"
+    );
+
+    // Running OCR on only the non-blank drawing page reports NoTextRecognized naming page 3.
+    let drawing_host = MemoryHost::new(vec![pdf, eng], 1);
+    let drawing_report = run(
+        &drawing_host,
+        &options_for(OcrPageSelection::Range {
+            first_page: 3,
+            last_page: 3,
+            languages: vec!["eng".into()],
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        drawing_report.outcome,
+        OcrOutcome::NoTextRecognized,
+        "{drawing_report:?}"
+    );
+    assert!(
+        drawing_report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == OcrDiagnosticCode::NoTextRecognized && d.page_number == Some(3)),
+        "{drawing_report:?}"
+    );
 }

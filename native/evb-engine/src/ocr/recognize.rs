@@ -303,6 +303,7 @@ pub(crate) struct EarlyPrintResume {
     pub(crate) active_raster: OcrRaster,
     pub(crate) pages: Vec<Page>,
     pub(crate) dpi: f64,
+    pub(crate) proven_blank: bool,
     pub(crate) page_diagnostics: Vec<OcrDiagnostic>,
     pub(crate) languages: Vec<String>,
     pub(crate) ordered_models: Vec<String>,
@@ -332,6 +333,7 @@ pub(crate) fn recognize_page_cpu(
     let page_number = request.page_number;
     let plan = recognition::plan(&request.languages)?;
     let (raw_w, raw_h, raw_rgb) = prepared.into_rgb().map_err(|e| e.to_string())?;
+    let proven_blank = evb_scan_cleanup::ocr::is_blank_ocr_rgb(raw_w, raw_h, &raw_rgb, dpi);
     let raw = OcrRaster::from_rgb(raw_w, raw_h, raw_rgb);
 
     let mut rendered_raster = match config.preprocessing_mode {
@@ -452,6 +454,7 @@ pub(crate) fn recognize_page_cpu(
                         active_raster,
                         pages,
                         dpi,
+                        proven_blank,
                         page_diagnostics,
                         languages: pass.languages.clone(),
                         ordered_models: pass.models.clone(),
@@ -510,6 +513,7 @@ pub(crate) fn recognize_page_cpu(
         &active_raster,
         &plan,
         dpi,
+        proven_blank,
         pages,
         edits,
         page_diagnostics,
@@ -561,6 +565,7 @@ pub(crate) fn resume_early_print_page(
         &resume.active_raster,
         &plan,
         resume.dpi,
+        resume.proven_blank,
         pages,
         edits,
         page_diagnostics,
@@ -576,6 +581,7 @@ fn finalize_page_checkpoint(
     active_raster: &OcrRaster,
     plan: &recognition::Plan,
     dpi: f64,
+    proven_blank: bool,
     mut pages: Vec<Page>,
     mut edits: Edits,
     mut page_diagnostics: Vec<OcrDiagnostic>,
@@ -712,17 +718,21 @@ fn finalize_page_checkpoint(
     }
 
     let Some(final_layer) = built_layer.into_replacement() else {
-        page_diagnostics.push(OcrDiagnostic {
-            code: OcrDiagnosticCode::NoTextRecognized,
-            severity: OcrDiagnosticSeverity::Warning,
-            page_number: Some(page_number),
-            message: "No text was recognized on the page; it keeps its existing text layer".into(),
-        });
+        if !proven_blank {
+            page_diagnostics.push(OcrDiagnostic {
+                code: OcrDiagnosticCode::NoTextRecognized,
+                severity: OcrDiagnosticSeverity::Warning,
+                page_number: Some(page_number),
+                message: "No text was recognized on the page; it keeps its existing text layer"
+                    .into(),
+            });
+        }
         return Ok(PageCpuOutcome::Done(Box::new(OcrCheckpoint {
             version: CHECKPOINT_VERSION,
             recognizer: evb_ocr::REVISION,
             page_number,
             layer: None,
+            blank: proven_blank,
             text: String::new(),
             words: Vec::new(),
             mean_confidence: None,
@@ -745,6 +755,7 @@ fn finalize_page_checkpoint(
         recognizer: evb_ocr::REVISION,
         page_number,
         layer: Some(final_layer),
+        blank: false,
         text,
         words: checkpoint_words,
         mean_confidence,
@@ -962,6 +973,7 @@ fn a_failed_optional_read_can_finish_an_empty_page_unless_cancelled() {
             &raster,
             &plan,
             240.,
+            false,
             Vec::new(),
             Edits::new(),
             Vec::new(),

@@ -61,8 +61,8 @@ pub(crate) fn prepare_note_copy(
         == Some(b"Text".as_slice())
         && !annotation.has(b"IRT");
     let admitted_text = text_root
-        && resolved(b"Rect")
-            .and_then(|value| parse_rect(value).ok())
+        && read_annotation_rect(document, annotation)
+            .ok()
             .is_some_and(|rect| {
                 let view = resolve_page_view(source, source_page_id);
                 let rotation = resolve_page_rotation(source, source_page_id);
@@ -86,11 +86,7 @@ pub(crate) fn fit_note_to_view(
     page_rotation: i64,
     source_note: bool,
 ) -> Result<()> {
-    let Some(rect) = annotation
-        .get(b"Rect")
-        .ok()
-        .and_then(|value| parse_rect(value).ok())
-    else {
+    let Some(rect) = read_annotation_rect(document, annotation).ok() else {
         return Ok(());
     };
     let subtype = annotation

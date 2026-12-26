@@ -350,6 +350,9 @@ pub struct OcrCheckpoint {
     pub page_number: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer: Option<Layer>,
+    /// True when pixel analysis proved the page blank and no text was found.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub blank: bool,
     pub text: String,
     #[serde(default)]
     pub words: Vec<OcrCheckpointWord>,
@@ -434,6 +437,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                 page_count,
                 requested_pages,
                 false,
+                false,
                 warnings,
                 errors,
                 diagnostics,
@@ -456,6 +460,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
     }
 
     let had_target_pages = !selected.is_empty();
+    let mut had_blank_pages = false;
     let skipped_count = requested_pages.saturating_sub(selected.len() as u32);
     let mut completed = skipped_count;
     host.progress(completed, requested_pages)?;
@@ -468,6 +473,8 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
             diagnostics.extend(restored.diagnostics);
             if restored.layer.is_some() {
                 accepted_pages.push(page.page_number);
+            } else if restored.blank {
+                had_blank_pages = true;
             }
             completed = completed.saturating_add(1);
             host.progress(completed, requested_pages)?;
@@ -578,6 +585,8 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                         }
                         if checkpoint.layer.is_some() {
                             accepted_pages.push(page.page_number);
+                        } else if checkpoint.blank {
+                            had_blank_pages = true;
                         }
                         break;
                     }
@@ -891,6 +900,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
             page_count,
             requested_pages,
             had_target_pages,
+            had_blank_pages,
             warnings,
             errors,
             diagnostics,
@@ -1452,6 +1462,7 @@ fn build_empty_report(
     page_count: u32,
     requested_pages: u32,
     had_target_pages: bool,
+    had_blank_pages: bool,
     warnings: MessageCollector<String>,
     errors: MessageCollector<String>,
     diagnostics: MessageCollector<OcrDiagnostic>,
@@ -1464,10 +1475,12 @@ fn build_empty_report(
         .iter()
         .any(|d| d.code == OcrDiagnosticCode::NoTextRecognized);
     let no_page_errors = errors.items.is_empty() && errors.omitted == 0;
+    let all_blank =
+        had_blank_pages && warnings.items.is_empty() && no_page_errors && !has_no_text_diag;
     let (completion_messages, omitted_count) =
         collect_completion_messages(warnings, errors, &diagnostics);
 
-    if all_have_text {
+    if all_have_text || all_blank {
         return OcrReport {
             outcome: OcrOutcome::NoPagesToProcess,
             page_count,
@@ -1539,7 +1552,7 @@ fn an_unreadable_page_after_a_full_list_of_pages_with_text_is_reported() {
             });
         }
         let errors = MessageCollector::default();
-        let report = build_empty_report(pages, pages, false, warnings, errors, diagnostics);
+        let report = build_empty_report(pages, pages, false, false, warnings, errors, diagnostics);
         assert_eq!(report.omitted_count, 1);
         report
     };
@@ -1547,4 +1560,38 @@ fn an_unreadable_page_after_a_full_list_of_pages_with_text_is_reported() {
     let unreadable = report(true);
     assert_eq!(unreadable.outcome, OcrOutcome::Failed);
     assert_eq!(unreadable.errors, ["Skipped page 10001"]);
+}
+
+#[test]
+fn proven_blank_pages_report_no_pages_to_process_without_alarm() {
+    let report = build_empty_report(
+        2,
+        2,
+        true,
+        true,
+        MessageCollector::default(),
+        MessageCollector::default(),
+        MessageCollector::default(),
+    );
+    assert_eq!(report.outcome, OcrOutcome::NoPagesToProcess);
+    assert!(report.errors.is_empty());
+    assert!(report.diagnostics.is_empty());
+
+    let mut diags = MessageCollector::default();
+    diags.push(OcrDiagnostic {
+        code: OcrDiagnosticCode::NoTextRecognized,
+        severity: OcrDiagnosticSeverity::Warning,
+        message: "No text was recognized on the page".into(),
+        page_number: Some(2),
+    });
+    let non_blank = build_empty_report(
+        2,
+        2,
+        true,
+        true,
+        MessageCollector::default(),
+        MessageCollector::default(),
+        diags,
+    );
+    assert_eq!(non_blank.outcome, OcrOutcome::NoTextRecognized);
 }

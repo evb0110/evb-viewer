@@ -323,3 +323,87 @@ pub fn preprocess_ocr_rgb(
         inverse_transform,
     })
 }
+
+/// Returns `true` only when the raw rendered RGB page pixels are proven blank
+/// by scan-cleanup's calibrated luminance, tonal, edge, and chroma detector.
+/// Evaluates the raw page before illumination normalization so genuine empty
+/// pages are separated from pages with faint print, drawings, or marks.
+pub fn is_blank_ocr_rgb(width: usize, height: usize, rgb: &[u8], dpi: f64) -> bool {
+    const ANALYSIS_DPI_CEILING: f64 = 150.0;
+    if width == 0
+        || height == 0
+        || width.checked_mul(height).and_then(|n| n.checked_mul(3)) != Some(rgb.len())
+    {
+        return false;
+    }
+    let source = InMemoryRgbSource { width, height, rgb };
+    let Ok(gray) = source.to_gray() else {
+        return false;
+    };
+    let effective_dpi = if dpi.is_finite() && dpi > 0.0 {
+        dpi
+    } else {
+        300.0
+    };
+    let analysis =
+        crate::engine::prepare::build_analysis_level(&gray, effective_dpi, ANALYSIS_DPI_CEILING);
+    let color_has_chroma = rgb
+        .chunks_exact(3)
+        .any(|px| px[0] != px[1] || px[1] != px[2]);
+    let analysis_rgb = if color_has_chroma {
+        RgbImage::from_vec(width, height, rgb.to_vec()).map(|full| {
+            full.resample_to_dimensions(analysis.image.width(), analysis.image.height())
+        })
+    } else {
+        None
+    };
+    crate::mode_select::is_blank_scan_candidate(&analysis.image, analysis_rgb.as_ref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_blank_ocr_rgb_detects_blank_pages_and_rejects_marks_or_text() {
+        let (w, h) = (320, 440);
+        let white = vec![255u8; w * h * 3];
+        assert!(is_blank_ocr_rgb(w, h, &white, 150.0));
+
+        // Uniform warm paper flyleaf with gentle illumination gradient is still blank.
+        let mut paper = Vec::with_capacity(w * h * 3);
+        for y in 0..h {
+            for x in 0..w {
+                let shade = ((x + y) % 8 == 0) as u8;
+                paper.extend_from_slice(&[246 - shade, 242 - shade, 234 - shade]);
+            }
+        }
+        assert!(is_blank_ocr_rgb(w, h, &paper, 150.0));
+
+        // A page with dark strokes / text-like marks is NOT blank.
+        let mut with_strokes = white.clone();
+        for y in 120..180 {
+            for x in 60..260 {
+                if (x / 6) % 2 == 0 && (y / 14) % 2 == 0 {
+                    let idx = (y * w + x) * 3;
+                    with_strokes[idx..idx + 3].copy_from_slice(&[30, 30, 30]);
+                }
+            }
+        }
+        assert!(!is_blank_ocr_rgb(w, h, &with_strokes, 150.0));
+
+        // A page with a colored mark / stamp on white paper is NOT blank.
+        let mut with_color = white;
+        for y in 180..230 {
+            for x in 120..200 {
+                let idx = (y * w + x) * 3;
+                with_color[idx..idx + 3].copy_from_slice(&[210, 40, 40]);
+            }
+        }
+        assert!(!is_blank_ocr_rgb(w, h, &with_color, 150.0));
+
+        // Invalid dimensions fail safe (not blank).
+        assert!(!is_blank_ocr_rgb(0, 0, &[], 150.0));
+        assert!(!is_blank_ocr_rgb(10, 10, &[255; 3], 150.0));
+    }
+}

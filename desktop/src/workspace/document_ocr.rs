@@ -270,8 +270,13 @@ impl SharedDocument {
             let revision = self.edits.as_ref().map_or(1, PilotEdit::file_revision);
             offer.cover(revision, outline.pages_with_text());
             // The errors name no page that a later run could be asked for: such a run covers none.
-            if outline.errors.is_empty() {
-                offer.cover(revision, run.pages.numbers());
+            // Pages where OCR found no text stay uncovered so the offer still stands for them.
+            if outline.errors.is_empty() && !outline.has_unpaged_no_text() {
+                let no_text = outline.no_text_page_set();
+                offer.cover(
+                    revision,
+                    run.pages.numbers().filter(|page| !no_text.contains(page)),
+                );
             }
         }
         self.finish_ocr(run, Outcome::Applied { outline }, cx);
@@ -779,6 +784,60 @@ mod tests {
             "the run read other bytes than the document has now"
         );
         assert!(!nothing_to_do(Pages::All { count: 2 }, 1));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn pages_without_recognized_text_keep_the_scan_cleanup_ocr_offer_open(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (root, document) = cleaned("no-text-keeps-ocr-offer", cx);
+        let candidate = root.join("recognized.pdf");
+        let commit =
+            |pages: Pages, outline: run::Outline, tag: &str, cx: &mut gpui::TestAppContext| {
+                std::fs::write(&candidate, format!("%PDF-1.7 {tag}\n%%EOF\n")).unwrap();
+                cx.update(|cx| {
+                    document.update(cx, |document, cx| {
+                        let edits = document.edits.clone().unwrap();
+                        let basis = edits.ocr_basis().unwrap();
+                        let adopted = edits
+                            .adopt_ocr(
+                                &basis,
+                                &document.revision,
+                                &candidate,
+                                &Default::default(),
+                                &|| false,
+                            )
+                            .unwrap();
+                        let run = document.admit_ocr_for_test(pages);
+                        document.ocr_committed(&run, adopted, outline, cx);
+                        document.offers_ocr()
+                    })
+                })
+            };
+        // OCR ran on both pages, but page 2 stayed without text: the offer must still stand.
+        let outline_with_missing = run::Outline {
+            diagnostics: vec![run::Diagnostic {
+                code: "OCR_NO_TEXT_RECOGNIZED".into(),
+                info: false,
+                page: Some(2),
+            }],
+            ..Default::default()
+        };
+        assert!(
+            commit(Pages::All { count: 2 }, outline_with_missing, "pass-1", cx),
+            "a page with OCR_NO_TEXT_RECOGNIZED must not count as covered"
+        );
+        // Once page 2 is recognized (or proven blank with no diagnostic), the offer closes.
+        assert!(
+            !commit(
+                Pages::Ranges(vec![(2, 2)]),
+                run::Outline::default(),
+                "pass-2",
+                cx
+            ),
+            "covering the remaining page closes the offer"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }

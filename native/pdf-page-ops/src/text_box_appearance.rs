@@ -50,7 +50,7 @@ impl TextBoxSourceDescriptor {
             .and_then(|g| g.as_dict().ok()?.get(b"Rect").ok())
             .or_else(|| dict.get(b"Rect").ok());
         let settlement_rect = stored
-            .and_then(|r| parse_rect(r).ok())
+            .and_then(|r| read_annotation_rect_object(source, r).ok())
             .map(|r| [r.x1, r.y1, r.x2, r.y2]);
         let raw_rd = dict
             .get(b"RD")
@@ -287,7 +287,7 @@ pub(crate) fn build_text_box_appearance_pdf(
                 &editor,
                 "D:19700101000000Z",
             )?;
-            rect = parse_rect(document.get_dictionary(id)?.get(b"Rect")?)?;
+            rect = read_annotation_rect(&document, document.get_dictionary(id)?)?;
             entries.push(TextBoxAppearanceEntry {
                 stable_key: editor.stable_key.clone(),
                 annotation_id: format!("{}R", id.0),
@@ -883,7 +883,11 @@ pub(crate) fn validate_text_box_document_postconditions_with_index(
                 return Err("FreeText editor creation timestamp did not match".into());
             }
         }
-        let actual_rect = parse_rect(dict.get(b"Rect")?)?;
+        let actual_rect = if editor.original_appearance.is_some() {
+            read_annotation_rect(document, dict)?
+        } else {
+            parse_rect(dict.get(b"Rect")?)?
+        };
         validate_rect_approximately(actual_rect, expected_rect, "FreeText editor Rect")?;
         let page_rotation = resolve_page_rotation(document, page_id)?;
         let rotation = i64::from(editor.rotation);
@@ -995,7 +999,11 @@ pub(crate) fn settled(annotation: &Dictionary, rect: PdfRect) -> PdfRect {
     let stored = text_box_font::editor_geometry(annotation)
         .and_then(|g| g.as_dict().ok()?.get(b"Rect").ok());
     let written = stored.or(annotation.get(b"Rect").ok());
-    settled_rect(written.and_then(|written| parse_rect(written).ok()), rect)
+    let empty = Document::new();
+    settled_rect(
+        written.and_then(|written| read_annotation_rect_object(&empty, written).ok()),
+        rect,
+    )
 }
 
 pub(crate) fn settled_rect(written: Option<PdfRect>, rect: PdfRect) -> PdfRect {
