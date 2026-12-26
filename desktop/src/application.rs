@@ -17,7 +17,9 @@ pub(crate) use instance::Instance;
 use crate::{
     engine::Error,
     field,
+    output::pdf_copy::Written,
     shell::settings::Settings,
+    store::witness,
     viewport::{Opened, Options, Readers},
     workspace::session,
 };
@@ -31,6 +33,7 @@ use std::{
     collections::VecDeque,
     ffi::OsString,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::Duration,
 };
 
@@ -127,6 +130,8 @@ struct Request<G, T> {
     new_tab: bool,
     /// Explicit destination window and pane when initiated from a pane action.
     target: Option<OpenTarget>,
+    /// The `content-v2` fact of a file this app just wrote. Another file under its name is not opened.
+    written: Option<String>,
     grant: Option<G>,
     result: Option<T>,
 }
@@ -161,7 +166,7 @@ impl<G, T> Queue<G, T> {
 
     #[cfg(test)]
     fn enqueue(&mut self, paths: Vec<PathBuf>) -> Result<u64, usize> {
-        self.enqueue_with(paths, None, false)
+        self.enqueue_with(paths, None, false, None)
     }
 
     fn enqueue_with(
@@ -169,13 +174,16 @@ impl<G, T> Queue<G, T> {
         paths: Vec<PathBuf>,
         target: Option<OpenTarget>,
         new_tab: bool,
+        written: Option<String>,
     ) -> Result<u64, usize> {
         let mut paths = distinct(paths);
         paths.retain(|path| {
-            !self
-                .items
-                .iter()
-                .any(|p| p.path == *path && p.target == target && p.new_tab == new_tab)
+            !self.items.iter().any(|p| {
+                p.path == *path
+                    && p.target == target
+                    && p.new_tab == new_tab
+                    && p.written == written
+            })
         });
         let attempted = self.items.len() + paths.len();
         if attempted > MAX_FILES {
@@ -190,6 +198,7 @@ impl<G, T> Queue<G, T> {
                 skippable: false,
                 new_tab,
                 target: target.clone(),
+                written: written.clone(),
                 grant: None,
                 result: None,
             });
@@ -208,6 +217,10 @@ impl<G, T> Queue<G, T> {
                 (request.id, request.path.clone())
             })
             .collect()
+    }
+
+    fn written(&self, id: u64) -> Option<String> {
+        self.items.iter().find(|r| r.id == id)?.written.clone()
     }
 
     fn probed(&mut self, id: u64, grant: G) {
@@ -307,6 +320,22 @@ pub fn pending_file(cx: &App) -> Option<&std::ffi::OsStr> {
     cx.global::<Workspace>().queue.single_file()
 }
 
+/// The files still being read for their first view, which no tab names yet: each with its target and
+/// whether it takes a tab of its own. An image is left out, since it opens as a new document, and a path
+/// that is not Unicode, since no file opens by one.
+pub(crate) fn unpresented(cx: &App) -> Vec<(PathBuf, Option<OpenTarget>, bool)> {
+    let Some(workspace) = cx.try_global::<Workspace>() else {
+        return Vec::new();
+    };
+    let items = workspace.queue.items.iter();
+    items
+        .filter(|item| {
+            item.path.to_str().is_some() && !crate::pilot_edit::combine::is_image(&item.path)
+        })
+        .map(|item| (item.path.clone(), item.target.clone(), item.new_tab))
+        .collect()
+}
+
 pub fn cancel(cx: &mut App) {
     let workspace = cx.global_mut::<Workspace>();
     workspace.queue.items.clear();
@@ -347,11 +376,17 @@ pub(crate) fn queued_requests_for_test(cx: &App) -> Vec<(PathBuf, bool, Option<O
 /// Opens `path` in a tab of its own, which appears only once there is a document for it: a file that
 /// cannot open leaves the tabs as they are.
 pub fn submit_in_new_tab(path: PathBuf, cx: &mut App) {
-    submit_with(vec![path], None, true, cx);
+    submit_with(vec![path], None, true, None, cx);
+}
+
+/// Opens a PDF this app just wrote in a new tab of `target`, unless another file has its name by then.
+pub(crate) fn submit_written(target: OpenTarget, written: Written, cx: &mut App) {
+    let Written { path, content } = written;
+    submit_with(vec![path], Some(target), true, Some(content), cx);
 }
 
 pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {
-    submit_with(paths, None, false, cx);
+    submit_with(paths, None, false, None, cx);
 }
 
 /// Adds files to the Combine list, where the user puts them in order and starts it. Each process that
@@ -373,10 +408,16 @@ pub(crate) fn submit_in_pane(paths: Vec<PathBuf>, target: OpenTarget, cx: &mut A
     if paths.is_empty() {
         return;
     }
-    submit_with(paths, Some(target), false, cx);
+    submit_with(paths, Some(target), false, None, cx);
 }
 
-fn submit_with(paths: Vec<PathBuf>, target: Option<OpenTarget>, new_tab: bool, cx: &mut App) {
+fn submit_with(
+    paths: Vec<PathBuf>,
+    target: Option<OpenTarget>,
+    new_tab: bool,
+    written: Option<String>,
+    cx: &mut App,
+) {
     if paths.is_empty() {
         session::reopen(cx);
         return;
@@ -387,7 +428,10 @@ fn submit_with(paths: Vec<PathBuf>, target: Option<OpenTarget>, new_tab: bool, c
     update::interrupt_install(cx);
     let workspace = cx.global_mut::<Workspace>();
     workspace.ahead.opening(&paths);
-    let last = match workspace.queue.enqueue_with(paths, target, new_tab) {
+    let last = match workspace
+        .queue
+        .enqueue_with(paths, target, new_tab, written)
+    {
         Ok(last) => last,
         Err(attempted) => {
             cx.defer(move |cx| report_limit(attempted, cx));
@@ -436,6 +480,40 @@ fn probe(path: PathBuf) -> Result<Grant, Error> {
     Ok(grant)
 }
 
+/// Whether the file at `path` has the bytes `written`. Only other bytes prove another file.
+fn check_written(path: &Path, written: &str) -> Result<(), Error> {
+    match witness::read_once(path, witness::content_of_file) {
+        Ok(Some((content, _))) if content == written => Ok(()),
+        Ok(Some(_)) => Err(Error::new("replaced", "Another file has the name by now")),
+        Ok(None) => Err(unverified("The file keeps changing")),
+        Err(error) => Err(unverified(error)),
+    }
+}
+
+fn unverified(why: impl std::fmt::Display) -> Error {
+    Error::new("unverified", why)
+}
+
+/// `probe` for a file this app wrote with the bytes `written`. The grant then keeps to that file.
+fn probe_written(path: PathBuf, written: &str) -> Result<Grant, Error> {
+    let grant = probe(path).map_err(unverified)?;
+    check_written(&grant.path, written)?;
+    grant.recheck().map_err(unverified)?;
+    Ok(grant.just_written(written))
+}
+
+/// Why `grant` did not open. The PDF this app wrote is whole and has no password, so it never needs the
+/// working copy, which would open whatever has the name by now.
+fn refused(grant: &Grant, error: Error) -> Error {
+    let Some(written) = grant.written() else {
+        return error;
+    };
+    if !crate::pilot_edit::opens_prepared(&error.code) && grant.recheck().is_ok() {
+        return error;
+    }
+    check_written(&grant.path, written).map_or_else(|other| other, |()| unverified(error))
+}
+
 /// Opens a file for its first view, whether it was clicked or only pointed at. Its page is read at once,
 /// as laying it out takes the UI a few frames.
 fn open_granted(
@@ -443,7 +521,8 @@ fn open_granted(
     readers: Readers,
     recent: Option<std::sync::Arc<[crate::workspace::recent::Entry]>>,
 ) -> Result<Opened, Error> {
-    let opened = Opened::from_grant(grant, None, readers, None)?;
+    let opened = Opened::from_grant(grant.clone(), None, readers, None)
+        .map_err(|error| refused(&grant, error))?;
     opened.prepare_first_page(recent.as_deref().unwrap_or_default());
     Ok(opened)
 }
@@ -454,6 +533,8 @@ pub(crate) fn open_error_key(code: &str, path: Option<&Path>) -> &'static str {
         "not-found" => "errors.file.openNotFound",
         "permission-denied" => "errors.file.openPermissionDenied",
         "file-type" | "invalid-source" => "errors.file.unsupportedFileType",
+        "replaced" => "errors.file.replacedAfterExtract",
+        "unverified" => "errors.file.extractedUnchecked",
         "revision" | "stale-revision" => "errors.file.changedWhileOpening",
         "empty-pdf" => "errors.file.emptyPdf",
         "no-pages" => "errors.file.noPages",
@@ -497,11 +578,15 @@ fn pump(cx: &mut App) {
     // A filesystem can block opening a handle indefinitely. Keep these
     // bounded probes off GPUI's executor and out of the four reader slots.
     for (id, path) in cx.global_mut::<Workspace>().queue.start_probes() {
+        let written = cx.global::<Workspace>().queue.written(id);
         let (tx, rx) = oneshot::channel();
         let worker = std::thread::Builder::new()
             .name("evb-open-probe".into())
             .spawn(move || {
-                let _ = tx.send(probe(path));
+                let _ = tx.send(match written {
+                    Some(written) => probe_written(path, &written),
+                    None => probe(path),
+                });
             });
         cx.spawn(async move |cx| {
             let result = match worker {
@@ -583,12 +668,35 @@ fn pump(cx: &mut App) {
     }
 }
 
-/// One per-user location for the instance lock, settings and native store.
-pub fn profile_root() -> std::io::Result<PathBuf> {
+/// The profile folder by the name Electron uses, which can lead through links.
+pub(crate) fn profile_spelling() -> std::io::Result<PathBuf> {
     let config = dirs::config_dir()
         .filter(|dir| dir.is_absolute())
         .ok_or_else(|| std::io::Error::other("missing configuration folder"))?;
-    Ok(crate::store::fsio::resolve_linked_directory(config)?.join(crate::version::product_name()))
+    Ok(config.join(crate::version::product_name()))
+}
+
+/// One per-user location for the instance lock, settings and native store.
+/// Users move it to another disk with a link, and Electron follows that.
+pub fn profile_root() -> std::io::Result<PathBuf> {
+    crate::store::fsio::resolve_linked_directory(profile_spelling()?)
+}
+
+/// Where a session keeps state: in the profile it claimed, or, for a diagnostic one, in a private
+/// folder of this process. A later start sweeps that folder with the job scratch.
+pub(crate) fn state_root(profile: Option<&Path>) -> std::io::Result<PathBuf> {
+    static OWN: Mutex<Option<PathBuf>> = Mutex::new(None);
+    if let Some(profile) = profile {
+        return Ok(profile.to_path_buf());
+    }
+    let mut own = OWN.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some(path) = &*own {
+        return Ok(path.clone());
+    }
+    let scratch = crate::jobs::scratch::OwnedScratch::create(&crate::jobs::root())?;
+    let path = scratch.path().to_path_buf();
+    scratch.retain();
+    Ok(own.insert(path).clone())
 }
 
 #[cfg(target_os = "macos")]
@@ -674,6 +782,17 @@ pub fn run(
     for name in unknown_switches {
         stderr_line!("evb-viewer-next: unknown option {name}");
     }
+    // Before anything reads this profile, so that the first window shows what moved here.
+    let takes_over_next = crate::version::Identity::THIS_BUILD == crate::version::Identity::Stable;
+    let installed_profile = owner.as_ref().and_then(|owner| owner.installed_profile());
+    let mut chosen = installed_profile.map(crate::store::installed::Chosen::find);
+    let (next_import, next_exports) = match (installed_profile, &mut chosen) {
+        (Some(profile), Some(Ok(chosen))) if takes_over_next => {
+            crate::store::installed::next::run(profile, chosen)
+        }
+        // Without a store the start ends below, and says why.
+        _ => Default::default(),
+    };
     let stable_import = profile
         .as_deref()
         .map(crate::stable_import::run_sync_default);
@@ -682,18 +801,22 @@ pub fn run(
     let crash_reports = profile.as_deref().and_then(crate::crash_report::start);
     crate::ledger::resources::set_start_mode(settings.active.performance_mode);
     let failure = |error| startup::Failure(error, settings.active.strings.clone());
-    let recent = crate::workspace::recent::Recent::load(
-        profile.as_deref(),
-        owner
-            .as_ref()
-            .is_some_and(|owner| owner.installed_profile().is_some()),
-    )
-    .map_err(failure)?;
-    let store = crate::store::Store::for_session(owner, settings.error).map_err(failure)?;
+    let is_installed = installed_profile.is_some();
+    // Before anything else that can end the start: it keeps unsaved work from an older version.
+    let chosen = chosen.transpose().map_err(failure)?;
+    let store = crate::store::Store::for_session(owner, chosen).map_err(failure)?;
+    let recent = crate::workspace::recent::Recent::load(profile.as_deref(), is_installed)
+        .map_err(failure)?;
+    let store_root = store.as_ref().map(|store| store.root().to_owned());
     let updates = match update::start(profile.clone(), &settings) {
         Some(evb_desktop::updates::Launch::YieldToInstaller) => {
             #[cfg(windows)]
             startup::installing_notice(store, &settings.active.strings);
+            return Ok(());
+        }
+        Some(evb_desktop::updates::Launch::StillInstalling) => {
+            #[cfg(target_os = "linux")]
+            startup::still_installing(&settings.active.strings);
             return Ok(());
         }
         Some(evb_desktop::updates::Launch::Run(updates)) => Some(updates),
@@ -726,21 +849,55 @@ pub fn run(
         cx.set_global(settings);
         crate::ui::install(cx);
         crate::ui::motion::follow_system(cx);
+        crate::ui::contrast::follow_system(cx);
         if let Some(updates) = updates {
             update::install(updates, cx);
         }
         // M14: windows, tabs, checkpoints and restore. Diagnostic runs keep no session.
         session::install(profile, store, recent, options.clone(), window_size, cx);
+        if diagnostic {
+            session::log_folders(cx);
+        }
         if let Some(import_outcome) = stable_import {
             session::set_stable_import(import_outcome, cx);
         }
+        if let Some(notice) = next_import {
+            session::set_next_import(notice, cx);
+        }
+        session::set_next_exports(next_exports, cx);
         shutdown::install(cx);
         crate::default_app::install(!diagnostic, cx);
+        if takes_over_next && let Some((profile, root)) = session::profile(cx).zip(store_root) {
+            let retired = cx.background_executor().spawn(async move {
+                crate::store::installed::next::remove_previews(&profile);
+                crate::store::installed::next::take_models(&profile);
+                crate::store::installed::next::retire_app(&profile, &root)
+            });
+            cx.spawn(async move |cx| {
+                if let Some(notice) = retired.await {
+                    cx.update(|cx| session::tell_about_next_app(notice, cx));
+                }
+            })
+            .detach();
+        }
         stay_awake_for_jobs(crate::jobs::when_started(), cx);
-        // The first use sweeps what a session that crashed left in job scratch.
+        // The first use sweeps what a session that crashed left in job scratch. The previews of
+        // protected PDFs that older versions stored go too.
         if !diagnostic {
+            let profile = session::profile(cx);
             cx.background_executor()
-                .spawn(async { drop(crate::jobs::app()) })
+                .spawn({
+                    let executor = cx.background_executor().clone();
+                    async move {
+                        let jobs = crate::jobs::app();
+                        if let Ok(root) = crate::preview_cache::cache_root(profile.as_deref()) {
+                            crate::preview_cache::remove_other_versions(&root);
+                        }
+                        if let Ok(jobs) = jobs {
+                            crate::jobs::keep_swept(jobs, executor).await;
+                        }
+                    }
+                })
                 .detach();
         }
         update::observe_session(cx);
@@ -945,6 +1102,59 @@ mod tests {
         assert_eq!(received, bad);
         assert_eq!(probe(received).err().unwrap().code, "invalid-source");
         drop(owner);
+    }
+
+    /// The working copy of a locked or damaged PDF would open whatever has the name by now.
+    #[test]
+    fn a_file_that_replaced_the_written_one_never_opens_through_a_working_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pages.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let picked = Grant::acquire(path.clone()).unwrap();
+        let content = witness::content_of_path(&path, 9).unwrap();
+        let written = picked.clone().just_written(&content);
+        let elsewhere = picked.clone().just_written("content-v2:9:");
+        for code in ["encrypted", "corrupt-xref"] {
+            assert!(crate::pilot_edit::opens_prepared(code));
+            let code_of = |grant| refused(grant, Error::new(code, "")).code;
+            assert_eq!(code_of(&picked), code);
+            assert_eq!(code_of(&written), "unverified");
+            assert_eq!(code_of(&elsewhere), "replaced");
+        }
+        let other = || Error::new("io", "no process");
+        assert_eq!(refused(&written, other()).code, "io");
+        std::fs::write(&path, b"another file").unwrap();
+        assert_eq!(refused(&written, other()).code, "replaced");
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(refused(&written, other()).code, "unverified");
+    }
+
+    /// Only bytes that were read prove another file.
+    #[test]
+    fn a_written_file_that_cannot_be_read_is_not_called_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pages.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let content = witness::content_of_path(&path, 9).unwrap();
+        let code = |written: &str| probe_written(path.clone(), written).err().map(|it| it.code);
+        assert_eq!(code(&content), None);
+        assert_eq!(code("content-v2:9:").as_deref(), Some("replaced"));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(code(&content).as_deref(), Some("unverified"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+            std::fs::set_permissions(&path, PermissionsExt::from_mode(0o0)).unwrap();
+            // The superuser reads it all the same.
+            if std::fs::File::open(&path).is_err() {
+                assert_eq!(code(&content).as_deref(), Some("unverified"));
+            }
+        }
+        assert_eq!(
+            open_error_key("unverified", Some(&path)),
+            "errors.file.extractedUnchecked"
+        );
     }
 
     #[test]

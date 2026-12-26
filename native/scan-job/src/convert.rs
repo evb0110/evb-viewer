@@ -627,7 +627,10 @@ impl<H: Host> Conversion<'_, '_, H> {
                 .into_iter()
                 .flatten()
                 .filter(|p| {
-                    p["evbOcrLayer"] == true || p["paintedText"] == true || p["hiddenText"] == true
+                    p["evbOcrLayer"] == true
+                        || p["paintedText"] == true
+                        || p["hiddenText"] == true
+                        || p["uncertain"].is_string()
                 })
                 .map(|p| num(&p["pageNumber"]) as u32)
                 .collect();
@@ -1320,31 +1323,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
     conversion.records.clear();
     conversion.records.shrink_to_fit();
     let pdf = conversion.assemble(&leaves, &mut summary, &stamp)?;
-    let source_bytes = host.input_len(0)?;
     let settings = &options.settings;
-    if total == count
-        && settings["outputMode"] == "auto"
-        && settings["preserveOriginalQuality"] != true
-        && settings["pageOverrideDefaults"]["outputModeOverride"].is_null()
-        && settings["pageOverrides"]
-            .as_object()
-            .is_none_or(|m| m.values().all(|v| v["outputModeOverride"].is_null()))
-        && conversion
-            .sheets
-            .iter()
-            .filter(|s| s.binary && s.background.is_some())
-            .count()
-            * 2
-            >= count as usize
-    {
-        let budget = source_bytes
-            .saturating_mul(5)
-            .div_ceil(2)
-            .max(source_bytes.saturating_add(8 * 1024 * 1024));
-        if pdf.len() as u64 > budget {
-            return Err(format!("Automatic scan cleanup refused to publish a compact layered source that expanded from {source_bytes} to {} bytes (budget {budget} bytes)",pdf.len()).into());
-        }
-    }
     let output = ScanSource::open(&pdf)?;
     if output.page_count() != summary.output_pages {
         return Err("Scan PDF page count mismatch".into());

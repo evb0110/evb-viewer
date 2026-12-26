@@ -106,10 +106,18 @@ impl Outline {
 
     /// `countKeptExistingTextPages`.
     pub fn kept_pages(&self) -> usize {
+        self.kept().count()
+    }
+
+    /// The pages that were read and seen to have text of their own.
+    pub fn pages_with_text(&self) -> impl Iterator<Item = u32> {
+        self.kept().filter_map(|d| d.page)
+    }
+
+    fn kept(&self) -> impl Iterator<Item = &Diagnostic> {
         self.diagnostics
             .iter()
             .filter(|d| d.info && d.code == "OCR_EXISTING_TEXT_SKIPPED")
-            .count()
     }
 
     /// Warnings worth showing after a run that wrote text: a page read without words is not one.
@@ -157,7 +165,7 @@ pub struct Request {
 }
 
 /// A running OCR. Dropping it does not stop the run; `cancel` does.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Handle {
     cancel: Cancel,
     job: jobs::Stop,
@@ -221,6 +229,12 @@ pub fn engine_options(
     json!({"kind": "ocr", "options": options})
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The next run started on this thread waits for its cancel before it does anything.
+    pub static HOLD_UNTIL_CANCELLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Starts the run on its own thread; `events` hears its phases and then exactly one `Finished`.
 pub fn start(
     request: Request,
@@ -233,7 +247,13 @@ pub fn start(
         job: jobs::Stop::default(),
     };
     let run = handle.clone();
+    #[cfg(test)]
+    let held = HOLD_UNTIL_CANCELLED.take();
     thread::spawn(move || {
+        #[cfg(test)]
+        while held && !run.cancelled() {
+            thread::sleep(std::time::Duration::from_millis(1));
+        }
         let finish = recognize(&request, &models, &supervisor, &run, &events);
         let finish = if run.cancelled() {
             Finish::Cancelled
@@ -606,6 +626,8 @@ print(json.dumps({"type":"result","result":{"report":{"data":{"pageCount":1,"pag
             .args([
                 "--exact",
                 "ocr::run::tests::ocr_p10_stopping_during_geometry_does_not_read_the_candidate",
+                // Lets the copy find the stand-in engine beside it.
+                "--include-ignored",
                 "--nocapture",
             ])
             .env(CHILD, dir.path())

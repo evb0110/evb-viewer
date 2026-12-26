@@ -1,5 +1,9 @@
 //! A startup error can precede GPUI or leave it without a window to prompt in.
-use crate::{shell::catalog::Strings, store::fsio, workspace::session::Trace};
+use crate::{
+    shell::catalog::{Strings, language},
+    store::{fsio, installed::left_out},
+    workspace::session::Trace,
+};
 use std::{
     fs::{self, OpenOptions},
     io::{self, Seek as _, SeekFrom, Write as _},
@@ -11,50 +15,103 @@ use std::{
 pub(crate) struct Failure(pub(super) io::Error, pub(super) Strings);
 
 impl From<io::Error> for Failure {
-    // A profile or instance claim can fail before we know the user's language.
+    // A profile or instance claim can fail before the settings are loaded.
     fn from(error: io::Error) -> Self {
-        Self(error, Strings::default())
+        Self(error, saved_language())
     }
+}
+
+fn saved_language() -> Strings {
+    super::profile_root()
+        .map(|profile| language_of(&profile))
+        .unwrap_or_default()
+}
+
+/// Only reads. A settings file that another process owns must stay as it is.
+fn language_of(profile: &Path) -> Strings {
+    fs::read(profile.join("settings.json"))
+        .ok()
+        .and_then(|bytes| language_in(&bytes))
+        .map_or_else(Strings::default, Strings::new)
+}
+
+fn language_in(settings: &[u8]) -> Option<usize> {
+    let settings: serde_json::Value = crate::bounded_json::from_slice(settings).ok()?;
+    Some(language(settings["locale"].as_str()?))
+}
+
+/// What the user can do about `error`, and the system's own words for support.
+fn describe(strings: &Strings, error: &io::Error) -> String {
+    let (error, exposed) = left_out::exposed_by(error);
+    let mut text = describe_cause(strings, error);
+    for folder in exposed {
+        text += "\n\n";
+        text += &left_out::notice(strings, "errors.workspace.documentExposed", folder);
+    }
+    text
+}
+
+fn describe_cause(strings: &Strings, error: &io::Error) -> String {
+    use io::ErrorKind::*;
+    let key = match error.kind() {
+        WouldBlock => return strings.text("errors.runtime.startupInUse").to_owned(),
+        StorageFull | QuotaExceeded => "errors.runtime.startupDiskFull",
+        PermissionDenied | ReadOnlyFilesystem => "errors.runtime.startupNoAccess",
+        _ => "errors.runtime.startupFailed",
+    };
+    let folder = fsio::folder_of(error)
+        .map(Path::to_owned)
+        .or_else(|| super::profile_root().ok())
+        // The folder a link leads to can be the one that refuses.
+        .or_else(|| super::profile_spelling().ok())
+        .map(|folder| present(&folder).display().to_string())
+        .unwrap_or_default();
+    format!(
+        "{}\n\n{error}",
+        strings.text(key).replace("{path}", &folder)
+    )
+}
+
+/// The user cannot change a folder that is not there, only the one that refuses it.
+fn present(folder: &Path) -> &Path {
+    folder
+        .ancestors()
+        .find(|path| path.symlink_metadata().is_ok())
+        .unwrap_or(folder)
 }
 
 impl Failure {
     pub(crate) fn report(self, log: Option<&Path>) {
         let Self(error, strings) = self;
         stderr_line!("evb-viewer-next: {error}");
-        show(&strings, log.and_then(Trace::open).as_deref());
+        show(&strings, &error, log.and_then(Trace::open).as_deref());
     }
 }
 
-pub(crate) fn show(strings: &Strings, log: Option<&Trace>) {
+pub(crate) fn show(strings: &Strings, error: &io::Error, log: Option<&Trace>) {
     let title = strings.text("errors.runtime.startupTitle");
+    let description = describe(strings, error);
     #[cfg(windows)]
     let description = if super::graphics::software_failed() {
-        super::graphics::CANNOT_DRAW_KEY
+        strings.text(super::graphics::CANNOT_DRAW_KEY).to_owned()
     } else {
-        "errors.runtime.startupDescription"
+        description
     };
-    #[cfg(not(windows))]
-    let description = "errors.runtime.startupDescription";
-    let description = strings.text(description);
     stderr_line!("{title}. {description}");
     if let Some(log) = log {
         log.record(serde_json::json!({
             "event": "startup-failed", "title": title, "description": description,
         }));
     }
-    dialog(title, description);
+    // The message can wait for the user, or never come.
+    crate::app_log::flush();
+    dialog(title, &description);
 }
 
 /// Says once how many files did not reach the Combine list. Explorer starts one process for each.
 pub(super) fn not_added(profile: &Path, files: usize) -> io::Result<()> {
     count_missed(profile, files, Duration::from_secs(3), |files| {
-        // Another process owns the settings: read the language, change nothing.
-        let settings: serde_json::Value = fs::read(profile.join("settings.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        let code = settings["locale"].as_str().unwrap_or_default();
-        let strings = Strings::new(crate::shell::catalog::language(code));
+        let strings = language_of(profile);
         dialog(
             strings.text("combinePdf.title"),
             &strings.count("combinePdf.notAdded", files),
@@ -122,7 +179,7 @@ fn count_missed(
 /// stands for one with the name of this computer.
 #[cfg(unix)]
 pub(super) fn open_anyway(computer: Option<&str>) -> bool {
-    let strings = Strings::default();
+    let strings = saved_language();
     let question = match computer {
         Some(name) => strings
             .text("errors.runtime.startupOtherComputer")
@@ -146,13 +203,55 @@ pub(super) fn open_anyway(_: Option<&str>) -> bool {
     false
 }
 
+/// The longest wait for a helper or service that has shown the user nothing yet.
+#[cfg(target_os = "linux")]
+const UNSEEN: Duration = Duration::from_secs(3);
+
+/// Asks with a desktop helper. None if the user saw nothing, as the helper is
+/// missing, hangs, crashed or has no display: then it cannot even tell its version.
+/// Escape also ends with an error, but is an answer.
+/// Without a `bus` that answers it is told of none: it would wait for it before its window.
+#[cfg(target_os = "linux")]
+fn helper(program: impl AsRef<std::ffi::OsStr>, args: &[&str], bus: bool) -> Option<i32> {
+    use std::{
+        process::{Command, Stdio},
+        time::Instant,
+    };
+    let command = || {
+        let mut command = Command::new(program.as_ref());
+        if !bus {
+            command.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/dev/null");
+        }
+        command
+    };
+    let mut version = command()
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let end = Instant::now() + UNSEEN;
+    let works = loop {
+        match version.try_wait().ok()? {
+            Some(status) => break status.success(),
+            None if Instant::now() >= end => {
+                let _ = version.kill();
+                let _ = version.wait();
+                break false;
+            }
+            None => thread::sleep(Duration::from_millis(10)),
+        }
+    };
+    works.then(|| command().args(args).status().ok()?.code())?
+}
+
 #[cfg(target_os = "linux")]
 fn confirm(title: &str, question: &str, open: &str, quit: &str) -> bool {
-    use std::process::{Command, Stdio};
-    // None if the helper is missing or crashed, so the user saw no question.
-    let ask = |program: &str, args: &[&str]| Command::new(program).args(args).status().ok()?.code();
+    let bus = zbus::connection::Builder::session()
+        .and_then(session_bus)
+        .is_ok();
     // Return presses kdialog's "yes" button, so that one has to be Quit.
-    let answer = ask(
+    let answer = helper(
         "kdialog",
         &[
             "--title",
@@ -164,18 +263,12 @@ fn confirm(title: &str, question: &str, open: &str, quit: &str) -> bool {
             "--warningyesno",
             question,
         ],
+        bus,
     );
     if let Some(code) = answer {
-        // kdialog also ends with 1 when it loses the display, at a logout for
-        // example. Without a display it cannot even tell its version.
-        return code == 1
-            && Command::new("kdialog")
-                .arg("--version")
-                .stdout(Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success());
+        return code == 1;
     }
-    ask(
+    helper(
         "zenity",
         &[
             "--question",
@@ -190,6 +283,7 @@ fn confirm(title: &str, question: &str, open: &str, quit: &str) -> bool {
             "--text",
             question,
         ],
+        bus,
     ) == Some(0)
 }
 
@@ -215,28 +309,91 @@ fn confirm(title: &str, question: &str, open: &str, quit: &str) -> bool {
     })
 }
 
+/// Not a dialog, which would keep this process and the profile.
+#[cfg(target_os = "linux")]
+pub(super) fn still_installing(strings: &Strings) {
+    let text = strings.text("updates.stillInstalling");
+    stderr_line!("{text}");
+    evb_updater::linux::tell(text);
+}
+
 #[cfg(target_os = "linux")]
 fn dialog(title: &str, description: &str) {
-    use std::process::Command;
-    // Both desktop helpers are optional. Do not show a second dialog if
-    // the user closed the first one with Escape (a non-zero exit status).
-    if std::env::var_os("PATH").is_some()
-        && Command::new("kdialog")
-            .args(["--title", title, "--error", description])
-            .status()
-            .is_err()
+    let zenity = [
+        "--error",
+        "--no-markup",
+        "--title",
+        title,
+        "--text",
+        description,
+    ];
+    let bus = zbus::connection::Builder::session().and_then(session_bus);
+    let answers = bus.is_ok();
+    // All helpers are optional. The first one that the user saw is the last.
+    if helper(
+        "kdialog",
+        &["--title", title, "--error", description],
+        answers,
+    )
+    .is_none()
+        && helper("zenity", &zenity, answers).is_none()
+        && let Err(error) = bus.and_then(|bus| notify(bus, title, description))
     {
-        let _ = Command::new("zenity")
-            .args([
-                "--error",
-                "--no-markup",
-                "--title",
-                title,
-                "--text",
-                description,
-            ])
+        stderr_line!("Could not show the message: {error}");
+        crate::app_log::flush();
+        let text = format!("{title}\n\n{description}");
+        let _ = std::process::Command::new("xmessage")
+            .args(["-center", &text])
             .status();
     }
+}
+
+/// A bus or service that does not answer is left behind on its thread.
+#[cfg(target_os = "linux")]
+fn answer<T: Send + 'static>(
+    call: impl Future<Output = zbus::Result<T>> + Send + 'static,
+) -> zbus::Result<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || tx.send(futures_lite::future::block_on(call)));
+    rx.recv_timeout(UNSEEN)
+        .unwrap_or_else(|_| Err(io::Error::from(io::ErrorKind::TimedOut).into()))
+}
+
+#[cfg(target_os = "linux")]
+fn session_bus(address: zbus::connection::Builder<'static>) -> zbus::Result<zbus::Connection> {
+    answer(async { address.build().await })
+}
+
+/// A desktop notification that stays until the user closes it.
+#[cfg(target_os = "linux")]
+fn notify(bus: zbus::Connection, title: &str, description: &str) -> zbus::Result<()> {
+    use std::collections::HashMap;
+    use zbus::zvariant::Value;
+    let title = title.to_owned();
+    // The text may hold markup.
+    let text = description.replace('&', "&amp;").replace('<', "&lt;");
+    answer(async move {
+        let critical = HashMap::from([("urgency", Value::from(2_u8))]);
+        let name = "org.freedesktop.Notifications";
+        bus.call_method(
+            Some(name),
+            "/org/freedesktop/Notifications",
+            Some(name),
+            "Notify",
+            &(
+                crate::version::product_name(),
+                0_u32,
+                "evb-viewer",
+                title.as_str(),
+                text.as_str(),
+                [""; 0].as_slice(),
+                critical,
+                0_i32,
+            ),
+        )
+        .await?;
+        Ok(())
+    })
 }
 
 /// On a thread of its own, as the modal call would otherwise run the messages of
@@ -338,6 +495,99 @@ pub(super) fn installing_notice(store: Option<crate::store::Store>, strings: &St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_language_says_what_to_do_about_each_cause() {
+        for (code, _) in crate::shell::catalog::LANGUAGES {
+            let settings = format!(r#"{{"version":1,"locale":"{code}"}}"#);
+            let strings = Strings::new(language_in(settings.as_bytes()).unwrap());
+            let mut texts = std::collections::BTreeSet::new();
+            for kind in [
+                io::ErrorKind::WouldBlock,
+                io::ErrorKind::StorageFull,
+                io::ErrorKind::PermissionDenied,
+                io::ErrorKind::Other,
+            ] {
+                let text = describe(&strings, &io::Error::new(kind, "system words"));
+                assert!(!text.contains("errors.") && !text.contains('{'), "{text}");
+                texts.insert(text);
+            }
+            assert_eq!(texts.len(), 4, "{code}");
+        }
+        // Work that an older version would delete is named too, and the cause stays the first.
+        let work = Path::new("/store/documents/work");
+        let full = || io::Error::new(io::ErrorKind::StorageFull, "system words");
+        let text = describe(
+            &Strings::default(),
+            &left_out::with_exposed(full(), vec![work.to_owned()]),
+        );
+        let warning = left_out::notice(
+            &Strings::default(),
+            "errors.workspace.documentExposed",
+            work,
+        );
+        let cause = describe(&Strings::default(), &full());
+        assert_eq!(text, format!("{cause}\n\n{warning}"));
+        // The folder that refused is named, or the one that does not let it be made.
+        let base = crate::store::testing::scratch("refused");
+        for folder in [base.clone(), base.join("missing").join("store")] {
+            let error = fsio::at(&folder, io::ErrorKind::PermissionDenied.into());
+            let error = fsio::at(Path::new("/later"), error);
+            let text = describe(&Strings::default(), &error);
+            let named = text.lines().next().unwrap();
+            assert!(named.ends_with(&*base.to_string_lossy()), "{text}");
+        }
+        std::fs::remove_dir_all(base).unwrap();
+        assert_eq!(language_in(b"\0\0"), None);
+        let half = br#"{"authorName":"half \ud83d","locale":"de"}"#;
+        assert_eq!(language_in(half), language_in(br#"{"locale":"de"}"#));
+        let german = Strings::new(language_in(br#"{"locale":"de"}"#).unwrap());
+        assert!(describe(&german, &io::ErrorKind::Other.into()).starts_with("Die App"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_helper_that_showed_its_window_has_an_answer() {
+        let folder = tempfile::tempdir().unwrap();
+        let version = |code| format!("[ \"$1\" = --version ] && exit {code}\n");
+        for (name, script, answer) in [
+            ("return", version(0) + "exit 0", Some(0)),
+            ("escape", version(0) + "exit 2", Some(2)),
+            ("no-display", version(1) + "exit 1", None),
+            ("no-library", "exit 127".to_owned(), None),
+            ("crash", "kill -ABRT $$".to_owned(), None),
+            ("hangs", "exec sleep 60".to_owned(), None),
+        ] {
+            let program = folder.path().join(name);
+            // Written by another process: a file this one has open for writing cannot start.
+            let written = std::process::Command::new("sh")
+                .args([
+                    "-c",
+                    "printf '#!/bin/sh\\n%s\\n' \"$1\" >\"$2\"; chmod +x \"$2\"",
+                    "sh",
+                ])
+                .arg(script)
+                .arg(&program)
+                .status();
+            assert!(written.unwrap().success());
+            assert_eq!(helper(&program, &["--error"], true), answer, "{name}");
+        }
+        assert_eq!(helper(folder.path().join("missing"), &[], true), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_session_bus_that_never_answers_does_not_hold_the_message() {
+        let folder = tempfile::tempdir().unwrap();
+        let socket = folder.path().join("bus");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        thread::spawn(move || listener.incoming().collect::<Vec<_>>());
+        let address = format!("unix:path={}", socket.display());
+        let bus = zbus::connection::Builder::address(address.as_str()).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || tx.send(session_bus(bus).is_err()));
+        assert_eq!(rx.recv_timeout(UNSEEN * 3), Ok(true));
+    }
 
     #[test]
     fn processes_that_reach_no_app_share_one_message() {

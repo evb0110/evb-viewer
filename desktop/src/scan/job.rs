@@ -300,6 +300,20 @@ pub struct Basis {
     pub file_revision: Option<String>,
     /// The document's generation of bytes when they were read.
     pub generation: u64,
+    /// The file revision whose bytes a private copy holds unchanged: the first note or mark moves the
+    /// document there without changing its pages.
+    pub copy_of: Option<String>,
+}
+
+impl Basis {
+    /// Whether both name the same bytes of the document, in its file or in the private copy of it.
+    fn same_bytes(&self, other: &Self) -> bool {
+        let opened = |basis: &Self| basis.file_revision.clone().or(basis.copy_of.clone());
+        self == other
+            || (self.generation == other.generation
+                && opened(self).is_some()
+                && opened(self) == opened(other))
+    }
 }
 
 fn matched_size_override_signature(page: &PageOverride) -> Value {
@@ -359,7 +373,7 @@ impl Records {
     /// Whether these records were measured on `basis` under `options`: only then may a preview or a
     /// run read them. A later change of either makes them stale, never partly current.
     pub fn fits(&self, basis: &Basis, options: &Options) -> bool {
-        self.basis == *basis && self.detection == options.detection_signature()
+        self.basis.same_bytes(basis) && self.detection == options.detection_signature()
     }
 
     pub fn page(&self, page: u32) -> Option<&PageRecord> {
@@ -962,7 +976,10 @@ pub fn convert(
         return Err(None);
     }
     let (_scratch, input) = match output_edits {
-        Some(edits) => edits.apply(&basis.input).map_err(Some)?,
+        Some(edits) => edits.apply(&basis.input, stop).map_err(|error| {
+            // Stopped by the reader, which is no failure.
+            (!stop.stopped()).then_some(error)
+        })?,
         None => (None, basis.input.clone()),
     };
     let (output, report) = supervisor.run_with_progress(

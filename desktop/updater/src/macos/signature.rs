@@ -11,10 +11,14 @@ use std::time::Duration;
 use super::bundle::{self, BundleInfo};
 use super::process::run_tool;
 use super::{Error, HELPER_EXECUTABLE, Reason};
-use crate::{Arch, Os, PublisherPolicy, PublisherVerifier, ReleaseTag, Target};
+use crate::selector::disk_image_of;
+use crate::{Arch, Identity, Os, PublisherPolicy, PublisherVerifier, ReleaseTag, Target};
 
 const CODESIGN: &str = "/usr/bin/codesign";
 const SPCTL: &str = "/usr/sbin/spctl";
+const HDIUTIL: &str = "/usr/bin/hdiutil";
+/// It reads the whole image to check it.
+const HDIUTIL_TIMEOUT: Duration = Duration::from_secs(120);
 const CODESIGN_TIMEOUT: Duration = Duration::from_secs(120);
 /// `spctl` may ask Apple's notarization service; it never prompts.
 const SPCTL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -103,6 +107,20 @@ impl Trust {
     pub(super) fn assesses(self) -> bool {
         matches!(self, Self::DeveloperId { .. })
     }
+
+    /// Whether `bundle` is the edition without a helper or an acknowledgement.
+    pub(super) fn is_electron_edition(self, bundle: &Path) -> bool {
+        self.has_electron_edition() && bundle::is_electron(bundle)
+    }
+
+    /// Only EVB Viewer itself has an Electron edition to go back to.
+    fn has_electron_edition(self) -> bool {
+        match self {
+            Self::DeveloperId { bundle_id, .. } => bundle_id == Identity::Stable.bundle_id(),
+            #[cfg(feature = "fixture")]
+            Self::Fixture { bundle_id } => bundle_id == super::fixture::BUNDLE_ID,
+        }
+    }
 }
 
 /// The macOS [`PublisherVerifier`]. It reads the installed bundle's signature
@@ -172,6 +190,8 @@ impl MacVerifier {
 
     /// Full check of an app bundle: identity, the pinned and the installed
     /// requirement, nested code, hardened runtime and, in production, Gatekeeper.
+    /// Every bundle must bring its own update helper, except the Electron
+    /// edition of EVB Viewer, which updates itself without one.
     pub(crate) fn verify_bundle(
         &self,
         candidate: &Path,
@@ -200,7 +220,10 @@ impl MacVerifier {
         })?;
         let main = candidate.join("Contents/MacOS").join(&info.executable);
         let helper = candidate.join("Contents/MacOS").join(HELPER_EXECUTABLE);
-        self.verify_helper(&helper, trust)?;
+        let brings_helper = !trust.is_electron_edition(candidate);
+        if brings_helper {
+            self.verify_helper(&helper, trust)?;
+        }
         if !hardened_arm64(&main)? {
             return Err(Error::new(
                 Reason::Untrusted,
@@ -211,7 +234,7 @@ impl MacVerifier {
         for code in bundle::macho_files(candidate)
             .map_err(|error| Error::io("listing bundle code", error))?
         {
-            if code == main || code == helper {
+            if code == main || (brings_helper && code == helper) {
                 continue;
             }
             verify_code(&code, nested.as_deref(), false).map_err(|detail| {
@@ -223,7 +246,7 @@ impl MacVerifier {
             })?;
         }
         if trust.assesses() {
-            assess(candidate)?;
+            assess(candidate, &["--type", "execute"])?;
         }
         Ok(info)
     }
@@ -259,13 +282,74 @@ impl PublisherVerifier for MacVerifier {
         scratch: &Path,
         policy: &PublisherPolicy,
     ) -> Result<String, String> {
-        let trust = self.trust(policy).map_err(|error| error.to_string())?;
-        let staged = bundle::extract(artifact, scratch).map_err(|error| error.to_string())?;
         let installed = self
             .installed_requirement()
             .map_err(|error| error.to_string())?;
+        self.verify_archive(artifact, scratch, policy, Some(&installed))
+    }
+}
+
+impl MacVerifier {
+    /// As [`PublisherVerifier::verify`] for a first installation: there is no
+    /// installed bundle whose identity the new one must keep, only the pins.
+    pub(super) fn verify_new(
+        &self,
+        artifact: &Path,
+        scratch: &Path,
+        policy: &PublisherPolicy,
+    ) -> Result<String, String> {
+        self.verify_archive(artifact, scratch, policy, None)
+    }
+
+    /// The disk image of a release at `image`, and the app in it, opened at
+    /// `mount` for as long as this looks at it.
+    pub(super) fn verify_image(
+        &self,
+        image: &Path,
+        mount: &Path,
+        policy: &PublisherPolicy,
+        installed: Option<&str>,
+    ) -> Result<String, Error> {
+        let trust = self.trust(policy)?;
+        verify_code(image, trust.nested_requirement().as_deref(), false).map_err(|detail| {
+            Error::new(
+                Reason::Untrusted,
+                format!("disk image signature refused: {detail}"),
+            )
+        })?;
+        if trust.assesses() {
+            assess(
+                image,
+                &["--type", "open", "--context", "context:primary-signature"],
+            )?;
+        }
+        let attached = Attached::at(image, mount)?;
+        let app = bundle::app_in_image(mount)?;
+        let pinned = trust.app_requirement();
+        let info = self.verify_bundle(&app, trust, installed.unwrap_or(&pinned))?;
+        drop(attached);
+        let expected = archive_name(&info.version).and_then(|name| disk_image_of(&name));
+        if image.file_name() != expected.as_deref().map(OsStr::new) {
+            return Err(Error::new(
+                Reason::Version,
+                "bundle version does not match the authenticated disk image name",
+            ));
+        }
+        Ok(trust.subject())
+    }
+
+    fn verify_archive(
+        &self,
+        artifact: &Path,
+        scratch: &Path,
+        policy: &PublisherPolicy,
+        installed: Option<&str>,
+    ) -> Result<String, String> {
+        let trust = self.trust(policy).map_err(|error| error.to_string())?;
+        let staged = bundle::extract(artifact, scratch).map_err(|error| error.to_string())?;
+        let pinned = trust.app_requirement();
         let info = self
-            .verify_bundle(&staged, trust, &installed)
+            .verify_bundle(&staged, trust, installed.unwrap_or(&pinned))
             .map_err(|error| error.to_string())?;
         let expected = archive_name(&info.version).ok_or("the bundle version is not a release")?;
         if artifact.file_name() != Some(OsStr::new(&expected)) {
@@ -333,6 +417,31 @@ fn designated_requirement(path: &Path) -> Result<String, Error> {
     }
 }
 
+/// The hash of the code directory, which seals this exact bundle.
+pub(super) fn code_hash(path: &Path) -> Option<String> {
+    let args = [
+        OsStr::new("-d"),
+        OsStr::new("--verbose=4"),
+        OsStr::new("--arch"),
+        OsStr::new("arm64"),
+        path.as_os_str(),
+    ];
+    let output = run_tool(CODESIGN, &args, CODESIGN_TIMEOUT).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_code_hash(&output.stderr)
+}
+
+fn parse_code_hash(details: &str) -> Option<String> {
+    details
+        .lines()
+        .find_map(|line| line.strip_prefix("CDHash="))
+        .map(str::trim)
+        .filter(|hash| !hash.is_empty())
+        .map(str::to_owned)
+}
+
 /// Parses the `CodeDirectory … flags=0x10000(runtime)` line of `codesign -dv`.
 fn runtime_flag(details: &str) -> bool {
     let flags = details
@@ -371,14 +480,10 @@ fn hardened_arm64(path: &Path) -> Result<bool, Error> {
 }
 
 /// Gatekeeper's own decision, which includes notarization.
-fn assess(path: &Path) -> Result<(), Error> {
-    let args = [
-        OsStr::new("--assess"),
-        OsStr::new("--type"),
-        OsStr::new("execute"),
-        OsStr::new("--verbose=2"),
-        path.as_os_str(),
-    ];
+fn assess(path: &Path, kind: &[&str]) -> Result<(), Error> {
+    let mut args = vec![OsStr::new("--assess"), OsStr::new("--verbose=2")];
+    args.extend(kind.iter().map(OsStr::new));
+    args.push(path.as_os_str());
     let output =
         run_tool(SPCTL, &args, SPCTL_TIMEOUT).map_err(|error| Error::io("spctl", error))?;
     if output.status.success() {
@@ -387,10 +492,54 @@ fn assess(path: &Path) -> Result<(), Error> {
         Err(Error::new(
             Reason::Untrusted,
             format!(
-                "Gatekeeper refused the bundle: {}",
+                "Gatekeeper refused {}: {}",
+                path.display(),
                 last_line(&output.stderr)
             ),
         ))
+    }
+}
+
+/// A disk image that is open for reading and shown nowhere.
+struct Attached<'a>(&'a Path);
+
+impl<'a> Attached<'a> {
+    fn at(image: &Path, mount: &'a Path) -> Result<Self, Error> {
+        let args = [
+            OsStr::new("attach"),
+            OsStr::new("-readonly"),
+            OsStr::new("-nobrowse"),
+            OsStr::new("-noautoopen"),
+            OsStr::new("-mountpoint"),
+            mount.as_os_str(),
+            image.as_os_str(),
+        ];
+        // From here on, because an attach that takes too long can still finish.
+        let attached = Self(mount);
+        let output = run_tool(HDIUTIL, &args, HDIUTIL_TIMEOUT)
+            .map_err(|error| Error::io("opening the disk image", error))?;
+        if output.status.success() {
+            Ok(attached)
+        } else {
+            Err(Error::new(
+                Reason::Invalid,
+                format!(
+                    "the disk image does not open: {}",
+                    last_line(&output.stderr)
+                ),
+            ))
+        }
+    }
+}
+
+impl Drop for Attached<'_> {
+    fn drop(&mut self) {
+        let args = [
+            OsStr::new("detach"),
+            OsStr::new("-force"),
+            self.0.as_os_str(),
+        ];
+        let _ = run_tool(HDIUTIL, &args, HDIUTIL_TIMEOUT);
     }
 }
 
@@ -435,6 +584,24 @@ mod tests {
             Some(developer_id("ABCDE12345").as_str())
         );
         assert!(trust.assesses());
+    }
+
+    #[test]
+    fn the_code_hash_is_the_chosen_one_and_never_empty() {
+        let details = "CandidateCDHash sha256=aa11\nCDHash=bb22\nSignature size=9\n";
+        assert_eq!(parse_code_hash(details).as_deref(), Some("bb22"));
+        assert_eq!(parse_code_hash("CandidateCDHash sha256=aa11\n"), None);
+        assert_eq!(parse_code_hash("CDHash=\n"), None);
+    }
+
+    #[test]
+    fn only_evb_viewer_itself_has_an_electron_edition() {
+        let trust = |bundle_id| Trust::DeveloperId {
+            team: "ABCDE12345",
+            bundle_id,
+        };
+        assert!(trust("com.evb.viewer").has_electron_edition());
+        assert!(!trust("com.evb.viewer.next").has_electron_edition());
     }
 
     #[test]

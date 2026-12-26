@@ -1,7 +1,7 @@
 //! The helper's side: one install transaction per staging directory.
 
 use std::any::Any;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
@@ -13,11 +13,12 @@ use serde::{Deserialize, Serialize};
 use super::bundle::{self, EXTRACTED_DIR};
 use super::handoff::HandoffManifest;
 use super::journal::{Journal, Phase, SWAP_APP};
-use super::process::{processes_inside, run_tool, shipit_install_running};
-use super::signature::{MacVerifier, Trust};
-use super::swap::{classify, exchange, sync_exchange, write_durable};
-use super::{ACK_FILE, Error, LOCK_FILE, Reason, SCRATCH_DIR};
-use crate::{PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag};
+use super::process::{app_processes, image, run_tool, shipit_install_running};
+use super::signature::{MacVerifier, Trust, code_hash};
+use super::successor::{check_new, exists};
+use super::swap::{classify, exchange, sync_dir, sync_exchange, write_durable};
+use super::{ACK_FILE, Error, JOURNAL_FILE, LOCK_FILE, Reason, SCRATCH_DIR};
+use crate::{Blocked, Problem, PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Timeouts {
@@ -29,9 +30,29 @@ pub struct Timeouts {
     /// How long a launched version may take to appear, and a failed one to
     /// leave, before the previous bundle is swapped back.
     pub launch_grace: Duration,
-    /// How long the helper waits for the new version's acknowledgement.
+    /// How long the helper stays with a new version that runs without an
+    /// acknowledgement. If that version ends before, the previous one returns.
     pub ack: Duration,
+    /// How long one main process of the Electron edition, which never
+    /// acknowledges, has to run before its launch counts as confirmed.
+    pub stays_up: Duration,
     pub poll: Duration,
+    /// The slower pace after `launch_grace`, because `ack` is long.
+    pub watch_poll: Duration,
+}
+
+impl Timeouts {
+    /// Next still runs beside the app that is replaced, and gives up on the new
+    /// one before the system's first look at it can take much longer. So nothing
+    /// may be exchanged long after that, and a slow start gets the same time.
+    pub fn of_a_move() -> Self {
+        Self {
+            app_exit: Duration::from_secs(5),
+            shipit: Duration::from_secs(5),
+            launch_grace: Duration::from_secs(60),
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for Timeouts {
@@ -40,8 +61,10 @@ impl Default for Timeouts {
             app_exit: Duration::from_secs(60),
             shipit: Duration::from_secs(5 * 60),
             launch_grace: Duration::from_secs(20),
-            ack: Duration::from_secs(120),
+            ack: Duration::from_secs(4 * 60 * 60),
+            stays_up: Duration::from_secs(10),
             poll: Duration::from_millis(250),
+            watch_poll: Duration::from_secs(2),
         }
     }
 }
@@ -99,7 +122,7 @@ impl Error {
             Refusal::NotNewer { .. } | Refusal::Withdrawn { .. } | Refusal::Superseded { .. } => {
                 Reason::Version
             }
-            Refusal::Storage(_) => Reason::Io,
+            Refusal::Storage(_) => Reason::NoSpace,
             _ => Reason::Untrusted,
         };
         Self::new(reason, refusal.to_string())
@@ -109,7 +132,8 @@ impl Error {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "kebab-case")]
 pub enum Outcome {
-    /// The new version runs and acknowledged its launch.
+    /// The new version runs and acknowledged its launch, or is the Electron
+    /// edition, which cannot acknowledge, and kept running.
     Installed { version: String },
     /// The new version was installed, then the previous one put back.
     RolledBack { reason: Reason, detail: String },
@@ -128,11 +152,28 @@ impl Outcome {
             Self::Pending { .. } => 12,
         }
     }
+
+    /// Why the version that was asked for is not in place. A quit that was
+    /// cancelled is no failure.
+    pub fn problem(&self) -> Option<Problem> {
+        match self {
+            Self::Installed { .. }
+            | Self::NotApplied {
+                reason: Reason::Cancelled,
+                ..
+            } => None,
+            Self::NotApplied { reason, .. } => Some((*reason).into()),
+            Self::RolledBack { .. } => Some(Problem::DidNotStart),
+            Self::Pending { .. } => Some(Problem::Interrupted),
+        }
+    }
 }
 
+/// Written by an app that runs from the target. Only this exact bundle counts.
 #[derive(Serialize, Deserialize)]
 struct Ack {
     version: String,
+    code_hash: Option<String>,
 }
 
 fn same_version(left: &str, right: &str) -> bool {
@@ -145,11 +186,14 @@ fn same_version(left: &str, right: &str) -> bool {
     }
 }
 
-fn ack_matches(dir: &Path, version: &str) -> bool {
-    fs::read(dir.join(ACK_FILE))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Ack>(&bytes).ok())
-        .is_some_and(|ack| same_version(&ack.version, version))
+/// The version at `target`, if exactly that bundle has reported its own start.
+fn reported_start(dir: &Path, target: &Path) -> Option<String> {
+    let ack: Ack = serde_json::from_slice(&fs::read(dir.join(ACK_FILE)).ok()?).ok()?;
+    let installed = installed_version(target)?;
+    (same_version(&ack.version, &installed)
+        && ack.code_hash.is_some()
+        && ack.code_hash == code_hash(target))
+    .then_some(installed)
 }
 
 fn wait_until(timeout: Duration, poll: Duration, mut done: impl FnMut() -> bool) -> bool {
@@ -166,20 +210,92 @@ fn wait_until(timeout: Duration, poll: Duration, mut done: impl FnMut() -> bool)
 }
 
 /// Listing failures count as "still running": never move a bundle blind.
-fn bundle_idle(target: &Path) -> bool {
-    processes_inside(target).is_ok_and(|found| found.is_empty())
+pub(super) fn bundle_idle(target: &Path) -> bool {
+    app_processes(target).is_ok_and(|found| found.is_empty())
+}
+
+/// Watches for one process that keeps running the bundle's main executable.
+/// It reads the kernel's image path, and nothing runs from the target when the
+/// bundles are exchanged, so such a process runs the new version.
+struct SteadyProcess {
+    bundle: PathBuf,
+    main: PathBuf,
+    seen: Option<(u32, Instant)>,
+}
+
+impl SteadyProcess {
+    fn of(bundle: &Path) -> Option<Self> {
+        let info = bundle::info(bundle).ok()?;
+        Some(Self {
+            bundle: bundle.to_owned(),
+            main: bundle.join("Contents/MacOS").join(info.executable),
+            seen: None,
+        })
+    }
+
+    fn has_run_for(&mut self, wanted: Duration) -> bool {
+        let running: Vec<u32> = app_processes(&self.bundle)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, image)| *image == self.main)
+            .map(|(pid, _)| pid)
+            .collect();
+        self.seen = self
+            .seen
+            .filter(|(pid, _)| running.contains(pid))
+            .or_else(|| running.first().map(|&pid| (pid, Instant::now())));
+        self.seen
+            .is_some_and(|(_, since)| since.elapsed() >= wanted)
+    }
 }
 
 fn installed_version(bundle: &Path) -> Option<String> {
     bundle::info(bundle).ok().map(|info| info.version)
 }
 
+/// The version a finished transaction left at the target, and the other one,
+/// which lies at the swap path.
+fn settled_versions(journal: &Journal) -> (&str, &str) {
+    match journal.phase {
+        Phase::RolledBack | Phase::NotApplied => (&journal.old_version, &journal.new_version),
+        _ => (&journal.new_version, &journal.old_version),
+    }
+}
+
 /// The fixed swap path is owned by this transaction and outside selector scratch.
-/// A terminal journal must be durable before its backup or ack can disappear.
-fn cleanup(dir: &Path, journal: &Journal) {
-    if journal.phase.is_terminal() && installed_version(&journal.target).is_some() {
-        let _ = fs::remove_dir_all(dir.join(SWAP_APP));
-        let _ = fs::remove_file(dir.join(ACK_FILE));
+/// A terminal journal must be durable before its backup or ack can disappear,
+/// and `check` must have passed the whole installed bundle just now: a journal
+/// says nothing about what happened to the bundle since. What cannot be removed
+/// is an error, because the next update does not start over it.
+fn cleanup(
+    dir: &Path,
+    journal: &Journal,
+    check: impl FnOnce() -> Result<(), Error>,
+) -> Result<(), Error> {
+    if journal.phase.is_terminal() {
+        check()?;
+        let swap = dir.join(SWAP_APP);
+        let removed = match swap.symlink_metadata() {
+            Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(&swap),
+            Ok(_) => fs::remove_file(&swap),
+            Err(error) => Err(error),
+        };
+        match removed {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(Error::io(&format!("removing {}", swap.display()), error));
+            }
+            _ => remove_ack(dir)?,
+        }
+    }
+    Ok(())
+}
+
+/// Whether anything is at `path`. Only a missing entry means no.
+pub(super) fn is_left(path: &Path) -> Result<bool, Error> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(Error::io(&format!("checking {}", path.display()), error)),
     }
 }
 
@@ -191,8 +307,78 @@ fn remove_ack(dir: &Path) -> Result<(), Error> {
     }
 }
 
+/// What will still be in the way of replacing `target` after the download, or
+/// of putting it there for the first time, so that it is told with the offer.
+/// Whatever can pass by then is not told.
+pub fn obstacle(target: &Path, staging: &Path) -> Option<Blocked> {
+    lasting(staging, || {
+        if exists(target) {
+            check_target(target, staging)
+        } else {
+            check_new(target, staging)
+        }
+    })
+}
+
+/// The answer of `check`, then of the staging directory itself, if it is about
+/// the place of the app or the rights of the user. Creates nothing.
+fn lasting(staging: &Path, check: impl FnOnce() -> Result<(), Error>) -> Option<Blocked> {
+    check()
+        .and_then(|()| Room::of(staging)?.check_usable())
+        .err()
+        .map(Blocked::from)
+        .filter(|blocked| {
+            matches!(
+                blocked.problem,
+                Problem::Misplaced | Problem::NeedsAdministrator | Problem::UpdateFolder
+            )
+        })
+}
+
+/// A staging directory as it is, or as it would be if it were made now.
+pub(super) struct Room {
+    /// The directory itself, or the nearest one above it that exists.
+    dir: PathBuf,
+    pub(super) device: u64,
+    owner: u32,
+}
+
+impl Room {
+    pub(super) fn of(staging: &Path) -> Result<Self, Error> {
+        for dir in staging.ancestors() {
+            match fs::metadata(dir) {
+                Ok(metadata) => {
+                    return Ok(Self {
+                        device: metadata.dev(),
+                        owner: if dir == staging {
+                            metadata.uid()
+                        } else {
+                            super::swap::this_user()
+                        },
+                        dir: dir.to_owned(),
+                    });
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(Self::closed(dir, &error)),
+            }
+        }
+        Err(Error::new(Reason::Invalid, "the staging path is relative"))
+    }
+
+    fn check_usable(&self) -> Result<(), Error> {
+        super::swap::check_usable(&self.dir).map_err(|error| Self::closed(&self.dir, &error))
+    }
+
+    fn closed(dir: &Path, error: &io::Error) -> Error {
+        Error::new(
+            Reason::Staging,
+            format!("cannot keep updates in {}: {error}", dir.display()),
+        )
+    }
+}
+
 /// Where the bundle may be replaced from, checked before the app quits.
-fn check_target(target: &Path, staging: &Path) -> Result<(), Error> {
+pub(super) fn check_target(target: &Path, staging: &Path) -> Result<(), Error> {
     if target
         .extension()
         .is_none_or(|extension| extension != "app")
@@ -221,15 +407,15 @@ fn check_target(target: &Path, staging: &Path) -> Result<(), Error> {
     let metadata = |path: &Path| {
         fs::metadata(path).map_err(|error| Error::io("inspecting the installation", error))
     };
-    let (target_meta, parent_meta, staging_meta) =
-        (metadata(target)?, metadata(parent)?, metadata(staging)?);
-    if parent_meta.dev() != staging_meta.dev() || target_meta.dev() != staging_meta.dev() {
+    let (target_meta, parent_meta, room) =
+        (metadata(target)?, metadata(parent)?, Room::of(staging)?);
+    if parent_meta.dev() != room.device || target_meta.dev() != room.device {
         return Err(Error::new(
             Reason::CrossVolume,
             "the staging directory is on another volume",
         ));
     }
-    if target_meta.uid() != staging_meta.uid() {
+    if target_meta.uid() != room.owner {
         return Err(Error::new(
             Reason::NeedsAuthorization,
             "the app bundle belongs to another user",
@@ -248,11 +434,17 @@ fn check_target(target: &Path, staging: &Path) -> Result<(), Error> {
 
 pub(super) struct Session {
     dir: PathBuf,
-    _stage: Box<dyn Any>,
+    stage: Box<dyn Any>,
     verifier: MacVerifier,
     trust: Trust,
     installed_requirement: String,
     bundle_id: String,
+    /// The app that has to quit, if it does not run from the target.
+    app: Option<u32>,
+    /// What opens again if the new version does not stay.
+    previous: PathBuf,
+    /// Another app installs this one and stays open.
+    moves: bool,
     journal: Journal,
 }
 
@@ -263,6 +455,7 @@ impl Session {
         dir: &Path,
         helper: &Path,
         policy: &PublisherPolicy,
+        own: &PublisherPolicy,
         recheck: &dyn Recheck,
         make_verifier: fn(PathBuf) -> MacVerifier,
     ) -> Result<Self, Error> {
@@ -285,7 +478,7 @@ impl Session {
         check_target(&target, &dir)?;
         let verifier = make_verifier(target.clone());
         let trust = verifier.trust(policy)?;
-        verifier.verify_helper(helper, trust)?;
+        verifier.verify_helper(helper, verifier.trust(own)?)?;
         let installed_requirement = verifier.installed_requirement()?;
         let installed = verifier.verify_bundle(&target, trust, &installed_requirement)?;
         let old = ReleaseTag::parse_version(&installed.version).ok_or_else(|| {
@@ -296,7 +489,12 @@ impl Session {
         })?;
         let wanted = ReleaseTag::parse_version(&handoff.version)
             .ok_or_else(|| Error::new(Reason::Invalid, "the handoff version is not a release"))?;
-        if trust.assesses() && ReleaseTag::this_build().as_ref() != Some(&old) {
+        // The helper of Next, or of the app for all users, replaces an app of any version.
+        if own == policy
+            && handoff.app.is_none()
+            && trust.assesses()
+            && ReleaseTag::this_build().as_ref() != Some(&old)
+        {
             return Err(Error::new(
                 Reason::Version,
                 "helper does not match the installed version",
@@ -329,16 +527,20 @@ impl Session {
             ));
         }
         let swap = dir.join(SWAP_APP);
-        if swap
-            .try_exists()
-            .map_err(|error| Error::io("checking the rollback location", error))?
-        {
+        if is_left(&swap)? {
             return Err(Error::new(
                 Reason::Interrupted,
                 "the rollback location is occupied",
             ));
         }
         remove_ack(&dir)?;
+        // An older copy could not read what the app that asked has written.
+        let previous = handoff
+            .app
+            .and_then(image)
+            .and_then(|image| image.ancestors().nth(3).map(Path::to_owned))
+            .filter(|app| app.extension().is_some_and(|extension| extension == "app"))
+            .unwrap_or_else(|| target.clone());
         let journal = Journal::new(
             target,
             swap,
@@ -350,11 +552,14 @@ impl Session {
             .map_err(|error| Error::io("reserving the swap copy", error))?;
         Ok(Self {
             dir,
-            _stage: rechecked.guard,
+            stage: rechecked.guard,
             verifier,
             trust,
             installed_requirement,
             bundle_id: installed.identifier,
+            app: handoff.app,
+            previous,
+            moves: policy != own,
             journal,
         })
     }
@@ -391,19 +596,55 @@ impl Session {
         detail: String,
         relaunch: Option<&dyn Launcher>,
     ) -> Outcome {
-        if let Err(error) = self.record(Phase::NotApplied, Some(reason), Some(detail.clone())) {
-            return Outcome::Pending {
+        let outcome = match self.record(Phase::NotApplied, Some(reason), Some(detail.clone())) {
+            Ok(()) => {
+                self.clean_up();
+                Outcome::NotApplied { reason, detail }
+            }
+            Err(error) => Outcome::Pending {
                 phase: self.journal.phase,
                 detail: error.detail,
-            };
-        }
-        cleanup(&self.dir, &self.journal);
+            },
+        };
+        // Whatever keeps the target from opening says nothing about another app.
         if let Some(launcher) = relaunch
-            && self.can_replace()
+            && (self.asked_by_another()
+                || matches!(outcome, Outcome::NotApplied { .. }) && self.can_replace())
         {
-            let _ = launcher.launch(&self.journal.target);
+            self.relaunch(launcher);
         }
-        Outcome::NotApplied { reason, detail }
+        outcome
+    }
+
+    /// Whether the app that asked is not the one that is replaced. Then it has
+    /// quit and is as it was, whatever became of the target.
+    fn asked_by_another(&self) -> bool {
+        self.previous != self.journal.target
+    }
+
+    /// Opens the previous version. At its start it asks whether an installer
+    /// still works here and ends itself if so, so the lock goes first. The
+    /// journal is terminal by now and nothing else needs it.
+    fn relaunch(&mut self, launcher: &dyn Launcher) {
+        self.stage = Box::new(());
+        if self.asked_by_another()
+            && self
+                .verifier
+                .verify_bundle(&self.previous, self.trust, &self.installed_requirement)
+                .is_err()
+        {
+            return;
+        }
+        let _ = launcher.launch(&self.previous);
+    }
+
+    /// A copy that stays here is dealt with, and named, by the next recovery.
+    fn clean_up(&self) {
+        #[cfg(feature = "fixture")]
+        fixture::checkpoint("settled");
+        let _ = cleanup(&self.dir, &self.journal, || {
+            self.verify_version(&self.journal.target, settled_versions(&self.journal).0)
+        });
     }
 
     fn can_replace(&self) -> bool {
@@ -429,35 +670,51 @@ impl Session {
         let target = self.journal.target.clone();
         let staged = self.journal.staged.clone();
         if let Err(error) = self.record(Phase::Committed, None, None) {
-            return self.not_applied(error.reason, error.detail, None);
+            let other = self.asked_by_another()
+                && wait_until(timeouts.app_exit, timeouts.poll, || {
+                    self.app.and_then(image).is_none()
+                });
+            return self.not_applied(error.reason, error.detail, other.then_some(launcher));
         }
         #[cfg(feature = "fixture")]
         fixture::checkpoint("committed");
-        if !wait_until(timeouts.app_exit, timeouts.poll, || bundle_idle(&target)) {
-            return self.not_applied(
-                Reason::AppStillRunning,
-                "a process from the app did not exit".into(),
-                None,
-            );
+        if !wait_until(timeouts.app_exit, timeouts.poll, || {
+            bundle_idle(&target) && self.app.and_then(image).is_none()
+        }) {
+            let left = app_processes(&target).unwrap_or_default().into_iter();
+            let left = left.map(|(_, image)| image).next();
+            let left = left.or_else(|| self.app.and_then(image));
+            let name = left.as_deref().and_then(Path::file_name);
+            let name = name.map_or("a process".into(), |name| name.to_string_lossy());
+            let detail = format!("{name} from the app did not exit");
+            let outcome = self.not_applied(Reason::AppStillRunning, detail, None);
+            // The user asked for a restart. What still runs is a worker, or the
+            // app itself, which then only comes to the front.
+            if !self.moves {
+                self.relaunch(launcher);
+            }
+            return outcome;
         }
+        // The target itself does not open in these cases.
+        let other = self.asked_by_another().then_some(launcher);
         if !wait_until(timeouts.shipit, timeouts.poll, || {
             shipit_install_running(&self.bundle_id).is_ok_and(|active| !active)
         }) {
             return self.not_applied(
                 Reason::ShipItActive,
                 "a ShipIt install is still running".into(),
-                None,
+                other,
             );
         }
         // The staged files are the user's to change while the helper waited.
         if let Err(error) = self.verify_version(&target, &self.journal.old_version) {
-            return self.not_applied(error.reason, error.detail, None);
+            return self.not_applied(error.reason, error.detail, other);
         }
         if let Err(error) = self.verify_version(&staged, &self.journal.new_version) {
             return self.not_applied(error.reason, error.detail, Some(launcher));
         }
         if !self.can_replace() {
-            return self.not_applied(Reason::Busy, "the installation became busy".into(), None);
+            return self.not_applied(Reason::Busy, "the installation became busy".into(), other);
         }
         if let Err(error) = self.record(Phase::Swapping, None, None) {
             return self.not_applied(error.reason, error.detail, Some(launcher));
@@ -488,34 +745,63 @@ impl Session {
         let _ = self.record(Phase::Launched, None, None);
         #[cfg(feature = "fixture")]
         fixture::checkpoint("launched");
+        // `open` succeeding only means that LaunchServices took the request.
+        let mut electron = self
+            .trust
+            .is_electron_edition(&target)
+            .then(|| SteadyProcess::of(&target))
+            .flatten();
         let started = Instant::now();
         loop {
-            if ack_matches(&self.dir, &self.journal.new_version) {
+            let elapsed = started.elapsed();
+            // First whether it has ended: it can leave its word right before that.
+            let ended = elapsed >= timeouts.launch_grace && bundle_idle(&target);
+            if reported_start(&self.dir, &target)
+                .is_some_and(|started| same_version(&started, &self.journal.new_version))
+                || electron
+                    .as_mut()
+                    .is_some_and(|process| process.has_run_for(timeouts.stays_up))
+            {
                 return self.installed();
             }
-            let elapsed = started.elapsed();
-            if elapsed >= timeouts.launch_grace && bundle_idle(&target) {
+            if ended {
                 let detail = "the new version exited without acknowledging its launch".to_owned();
                 return self.roll_back(Reason::LaunchFailed, detail, launcher, timeouts);
             }
+            // Never end it: it may hold work, and both bundles are still there.
             if elapsed >= timeouts.ack {
                 return Outcome::Pending {
                     phase: Phase::Launched,
                     detail: "the new version runs but has not acknowledged".into(),
                 };
             }
-            thread::sleep(timeouts.poll);
+            thread::sleep(if elapsed < timeouts.launch_grace {
+                timeouts.poll
+            } else {
+                timeouts.watch_poll
+            });
         }
     }
 
+    /// The sign of life names the code, not every file it seals, so the bundle
+    /// is checked once more before the previous one goes.
     fn installed(&mut self) -> Outcome {
+        if let Err(error) = self.verify_version(&self.journal.target, &self.journal.new_version) {
+            return Outcome::Pending {
+                phase: self.journal.phase,
+                detail: format!(
+                    "the new version started but did not pass its check: {}",
+                    error.detail
+                ),
+            };
+        }
         if let Err(error) = self.record(Phase::Installed, None, None) {
             return Outcome::Pending {
                 phase: Phase::Launched,
                 detail: error.detail,
             };
         }
-        cleanup(&self.dir, &self.journal);
+        self.clean_up();
         Outcome::Installed {
             version: self.journal.new_version.clone(),
         }
@@ -564,8 +850,8 @@ impl Session {
                 detail: error.detail,
             };
         }
-        cleanup(&self.dir, &self.journal);
-        let _ = launcher.launch(&target);
+        self.clean_up();
+        self.relaunch(launcher);
         Outcome::RolledBack { reason, detail }
     }
 }
@@ -576,7 +862,7 @@ pub enum Recovery {
     Idle,
     /// A live helper holds the staging lock; an old version should yield.
     HelperRunning,
-    /// The new version runs and has not acknowledged; nothing was moved.
+    /// The new version is not confirmed yet; nothing was moved.
     Pending { phase: Phase },
     /// The transaction is finished, now or earlier. Discard the directory.
     Resolved(Outcome),
@@ -598,19 +884,130 @@ fn outcome_of(journal: &Journal) -> Outcome {
 /// Resolves an interrupted transaction from what is on disk. Takes the
 /// staging lock, so it never races a live helper. Never launches anything.
 pub fn recover(dir: &Path) -> Result<Recovery, Error> {
-    recover_with(dir, MacVerifier::new, || {
-        let target = crate::Target::this_build()
-            .ok_or_else(|| Error::new(Reason::Untrusted, "unknown build target"))?;
-        PublisherPolicy::for_this_build(target).map_err(|error| Error::from_refusal(&error))
-    })
+    recover_with(dir, MacVerifier::new, own_policy, false)
+}
+
+/// As [`recover`], from EVB Viewer Next in the staging directory of EVB Viewer.
+/// It has the helper that began the move, so it may put any version back.
+pub(super) fn recover_move(dir: &Path) -> Result<Recovery, Error> {
+    recover_with(
+        dir,
+        MacVerifier::new,
+        || Ok(own_policy()?.of_product(crate::Identity::Stable)),
+        true,
+    )
+}
+
+/// Drops the result of a finished transaction, so that it is reported once. It
+/// stays while a copy is left that only the journal can name.
+pub fn forget(dir: &Path) -> Result<(), Error> {
+    let lock = File::open(dir.join(LOCK_FILE))
+        .map_err(|error| Error::io("opening the staging lock", error))?;
+    let _lock = crate::StageLock::try_lock(lock)
+        .map_err(|_| Error::new(Reason::Busy, "the staging directory is in use"))?;
+    let finished = Journal::load(dir)?.is_some_and(|journal| journal.phase.is_terminal());
+    if !finished || is_left(&dir.join(SWAP_APP))? {
+        return Ok(());
+    }
+    fs::remove_file(dir.join(JOURNAL_FILE))
+        .and_then(|()| sync_dir(dir))
+        .map_err(|error| Error::io("removing the update journal", error))
+}
+
+pub(super) fn own_policy() -> Result<PublisherPolicy, Error> {
+    let target = crate::Target::this_build()
+        .ok_or_else(|| Error::new(Reason::Untrusted, "unknown build target"))?;
+    PublisherPolicy::for_this_build(target).map_err(|error| Error::from_refusal(&error))
+}
+
+/// The complete check of the installed bundle, which must be `version`. The
+/// previous bundle sets the requirement as long as it can still name one. After
+/// a rollback the swap path holds the refused bundle, which sets nothing.
+fn verify_installed(
+    journal: &Journal,
+    version: &str,
+    make_verifier: fn(PathBuf) -> MacVerifier,
+    policy: &PublisherPolicy,
+) -> Result<(), Error> {
+    let verifier = make_verifier(journal.target.clone());
+    let trust = verifier.trust(policy)?;
+    let requirement = match journal.phase {
+        Phase::RolledBack | Phase::NotApplied => verifier.installed_requirement(),
+        _ => make_verifier(journal.staged.clone())
+            .installed_requirement()
+            .or_else(|_| verifier.installed_requirement()),
+    }?;
+    let info = verifier.verify_bundle(&journal.target, trust, &requirement)?;
+    if same_version(&info.version, version) {
+        Ok(())
+    } else {
+        Err(Error::new(
+            Reason::Version,
+            "bundle version changed during its check",
+        ))
+    }
+}
+
+/// The previous bundle after its complete check, ready to be put back.
+struct Kept {
+    verifier: MacVerifier,
+    trust: Trust,
+    requirement: String,
+    identifier: String,
+}
+
+impl Kept {
+    fn verify(
+        journal: &Journal,
+        make_verifier: fn(PathBuf) -> MacVerifier,
+        policy: &PublisherPolicy,
+    ) -> Result<Self, Error> {
+        if !journal
+            .staged
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_dir())
+        {
+            return Err(Error::new(Reason::Invalid, "missing rollback bundle"));
+        }
+        // The kept copy sets the requirement: the installed one may be bad.
+        let verifier = make_verifier(journal.staged.clone());
+        let trust = verifier.trust(policy)?;
+        let requirement = verifier.installed_requirement()?;
+        let old = verifier.verify_bundle(&journal.staged, trust, &requirement)?;
+        if old.version != journal.old_version {
+            return Err(Error::new(
+                Reason::Version,
+                "the rollback copy has the wrong version",
+            ));
+        }
+        Ok(Self {
+            verifier,
+            trust,
+            requirement,
+            identifier: old.identifier,
+        })
+    }
+
+    /// Exchanges the bundles, unless the installation is in use.
+    fn put_back(&self, journal: &Journal) -> Result<bool, Error> {
+        if !matches!(shipit_install_running(&self.identifier), Ok(false))
+            || !bundle_idle(&journal.target)
+        {
+            return Ok(false);
+        }
+        exchange(&journal.staged, &journal.target)?;
+        sync_exchange(&journal.staged, &journal.target)?;
+        Ok(true)
+    }
 }
 
 fn recover_with(
     dir: &Path,
     make_verifier: fn(PathBuf) -> MacVerifier,
-    policy: impl FnOnce() -> Result<PublisherPolicy, Error>,
+    policy: impl Fn() -> Result<PublisherPolicy, Error>,
+    of_next: bool,
 ) -> Result<Recovery, Error> {
-    if !dir.is_dir() {
+    if !is_left(dir)? {
         return Ok(Recovery::Idle);
     }
     let lock = OpenOptions::new()
@@ -630,11 +1027,34 @@ fn recover_with(
     let Some(mut journal) = Journal::load(dir)? else {
         return Ok(Recovery::Idle);
     };
-    if journal.phase.is_terminal() {
-        if dir.join(SWAP_APP).is_dir() {
-            cleanup(dir, &journal);
+    // Also reached long after the transaction ended, if it was interrupted
+    // before its last step. The target can be anything by then.
+    let settle = |journal: &Journal| -> Result<Recovery, Error> {
+        if is_left(&dir.join(SWAP_APP))? {
+            let (settled, other) = settled_versions(journal);
+            let version = match installed_version(&journal.target) {
+                Some(found) if !same_version(&found, settled) => {
+                    if reported_start(dir, &journal.target).as_ref() != Some(&found) {
+                        return Ok(Recovery::Pending {
+                            phase: journal.phase,
+                        });
+                    }
+                    found
+                }
+                _ => settled.to_owned(),
+            };
+            cleanup(dir, journal, || {
+                policy()
+                    .and_then(|policy| verify_installed(journal, &version, make_verifier, &policy))
+                    .map_err(|error| Error::new(Reason::Invalid, damaged(journal, other, &error)))
+            })?;
+        } else {
+            remove_ack(dir)?;
         }
-        return Ok(Recovery::Resolved(outcome_of(&journal)));
+        Ok(Recovery::Resolved(outcome_of(journal)))
+    };
+    if journal.phase.is_terminal() {
+        return settle(&journal);
     }
     let resolve = |journal: &mut Journal,
                    phase: Phase,
@@ -645,8 +1065,7 @@ fn recover_with(
         journal.reason = reason;
         journal.detail = Some(detail.to_owned());
         journal.store(dir)?;
-        cleanup(dir, journal);
-        Ok(Recovery::Resolved(outcome_of(journal)))
+        settle(journal)
     };
     let interrupted = Some(Reason::Interrupted);
     let at_target = installed_version(&journal.target);
@@ -655,6 +1074,24 @@ fn recover_with(
             .as_deref()
             .is_some_and(|version| same_version(version, wanted))
     };
+    // The installed version itself says that it runs, so the previous one is no
+    // longer needed once the whole bundle has passed its check too. It may be
+    // another version than this transaction brought. In doubt both stay.
+    if !matches!(journal.phase, Phase::Verified | Phase::Committed)
+        && !is(&at_target, &journal.old_version)
+        && let Some(started) = reported_start(dir, &journal.target)
+        && policy()
+            .and_then(|policy| verify_installed(&journal, &started, make_verifier, &policy))
+            .is_ok()
+    {
+        journal.new_version = started;
+        return resolve(
+            &mut journal,
+            Phase::Installed,
+            None,
+            "the installed version acknowledged its launch",
+        );
+    }
     match journal.phase {
         Phase::Verified | Phase::Committed => resolve(
             &mut journal,
@@ -676,23 +1113,20 @@ fn recover_with(
             )
         }
         _ if is(&at_target, &journal.new_version) => {
-            if ack_matches(dir, &journal.new_version) {
-                return resolve(
-                    &mut journal,
-                    Phase::Installed,
-                    None,
-                    "the new version acknowledged its launch",
-                );
-            }
             if !bundle_idle(&journal.target) {
                 return Ok(Recovery::Pending {
                     phase: journal.phase,
                 });
             }
             check_target(&journal.target, dir)?;
-            let verifier = make_verifier(journal.target.clone());
-            let trust = verifier.trust(&policy()?)?;
-            if trust.assesses()
+            let policy = policy()?;
+            // As with Next, the app that asked is not the one it replaced.
+            let of_another =
+                of_next || HandoffManifest::load(dir).is_ok_and(|handoff| handoff.app.is_some());
+            if !of_another
+                && make_verifier(journal.staged.clone())
+                    .trust(&policy)?
+                    .assesses()
                 && ReleaseTag::this_build()
                     .is_none_or(|version| version.version() != journal.old_version)
             {
@@ -701,33 +1135,25 @@ fn recover_with(
                     "run recovery from the original helper",
                 ));
             }
-            if !journal
-                .staged
-                .symlink_metadata()
-                .is_ok_and(|metadata| metadata.is_dir())
-            {
-                return Err(Error::new(Reason::Invalid, "missing rollback bundle"));
-            }
-            let old = verifier.verify_bundle(
-                &journal.staged,
-                trust,
-                &verifier.installed_requirement()?,
-            )?;
-            if old.version != journal.old_version {
-                return Err(Error::new(
-                    Reason::Version,
-                    "the rollback copy has the wrong version",
-                ));
-            }
-            if !matches!(shipit_install_running(&old.identifier), Ok(false))
-                || !bundle_idle(&journal.target)
+            let kept = Kept::verify(&journal, make_verifier, &policy)?;
+            // Electron never acknowledges, so its silence proves nothing. If it
+            // is intact it stays, and so does the previous bundle, until a later
+            // version starts here. Anything else is put back.
+            if kept.trust.is_electron_edition(&journal.target)
+                && kept
+                    .verifier
+                    .verify_bundle(&journal.target, kept.trust, &kept.requirement)
+                    .is_ok_and(|info| same_version(&info.version, &journal.new_version))
             {
                 return Ok(Recovery::Pending {
                     phase: journal.phase,
                 });
             }
-            exchange(&journal.staged, &journal.target)?;
-            sync_exchange(&journal.staged, &journal.target)?;
+            if !kept.put_back(&journal)? {
+                return Ok(Recovery::Pending {
+                    phase: journal.phase,
+                });
+            }
             resolve(
                 &mut journal,
                 Phase::RolledBack,
@@ -735,44 +1161,78 @@ fn recover_with(
                 "the new version never acknowledged its launch",
             )
         }
-        _ => Err(Error::new(
-            Reason::Invalid,
-            "cannot tell which version is installed",
-        )),
+        // Electron or the user has replaced the app since. Until that version
+        // starts, the kept bundle is the last one that is known to run.
+        _ if at_target.is_some() => Ok(Recovery::Pending {
+            phase: journal.phase,
+        }),
+        // Nothing can start from here any more, so any build of this app may
+        // put the previous bundle back once it has passed its complete check.
+        _ => {
+            let put_back = check_target(&journal.target, dir)
+                .and_then(|()| Kept::verify(&journal, make_verifier, &policy()?))
+                .and_then(|kept| kept.put_back(&journal));
+            match put_back {
+                Ok(true) => resolve(
+                    &mut journal,
+                    Phase::RolledBack,
+                    interrupted,
+                    "the installed version was unreadable",
+                ),
+                Ok(false) => Ok(Recovery::Pending {
+                    phase: journal.phase,
+                }),
+                Err(error) => Err(Error::new(
+                    Reason::Invalid,
+                    damaged(&journal, &journal.old_version, &error),
+                )),
+            }
+        }
     }
 }
 
-/// Called by the app early at startup, before any window and before the
-/// selector touches the staging directory. If this process is the version
-/// being installed it acknowledges the launch; then any interrupted
-/// transaction is resolved.
+/// For the user, who has to repair this by hand.
+fn damaged(journal: &Journal, version: &str, error: &Error) -> String {
+    let kept = if matches!(is_left(&journal.staged), Ok(false)) {
+        "no other version is kept".to_owned()
+    } else {
+        format!("version {version} is kept at {}", journal.staged.display())
+    };
+    format!(
+        "the app at {} is missing or damaged and was not replaced ({}); {kept}",
+        journal.target.display(),
+        error.detail
+    )
+}
+
+/// How long the app waits for the live helper to finish after its receipt.
+const FINISH_WAIT: Duration = Duration::from_secs(30);
+
+/// Called by the app once it is usable, never before: afterwards the previous
+/// bundle is gone. If this process runs from the bundle that an open
+/// transaction replaced, it reports its start, and the live helper or else this
+/// process checks the bundle and finishes. It can take seconds, so it does not
+/// belong on the UI thread. At startup the app only calls [`recover`], which
+/// moves nothing while the app runs from the installed bundle.
 pub fn acknowledge_launch(
     dir: &Path,
     own_bundle: &Path,
     own_version: &str,
 ) -> Result<Recovery, Error> {
-    if !dir.is_dir() {
+    acknowledge_with(dir, own_bundle, own_version, recover)
+}
+
+fn acknowledge_with(
+    dir: &Path,
+    own_bundle: &Path,
+    own_version: &str,
+    recover: fn(&Path) -> Result<Recovery, Error>,
+) -> Result<Recovery, Error> {
+    if !is_left(dir)? {
         return Ok(Recovery::Idle);
     }
-    if let Some(journal) = Journal::load(dir)?
-        && matches!(
-            journal.phase,
-            Phase::Swapping | Phase::Swapped | Phase::Launched
-        )
-        && same_version(own_version, &journal.new_version)
-        && own_bundle
-            .canonicalize()
-            .is_ok_and(|own| own == journal.target)
-    {
-        let ack = serde_json::to_vec(&Ack {
-            version: own_version.to_owned(),
-        })
-        .map_err(|error| Error::new(Reason::Io, error.to_string()))?;
-        write_durable(&dir.join(ACK_FILE), &ack)
-            .map_err(|error| Error::io("writing the launch acknowledgement", error))?;
-        // Let the live helper durably finish before startup decides whether
-        // this session can stage another update. Never wait on the old app.
-        let deadline = Instant::now() + Duration::from_secs(3);
+    if report_launch(dir, own_bundle, own_version)? {
+        let deadline = Instant::now() + FINISH_WAIT;
         loop {
             let result = recover(dir)?;
             if result != Recovery::HelperRunning || Instant::now() >= deadline {
@@ -784,17 +1244,52 @@ pub fn acknowledge_launch(
     recover(dir)
 }
 
+/// Leaves the word that this version works, without waiting for the helper. Says
+/// whether anybody needs it.
+pub fn report_launch(dir: &Path, own_bundle: &Path, own_version: &str) -> Result<bool, Error> {
+    if !is_left(dir)? {
+        return Ok(false);
+    }
+    if let Some(journal) = Journal::load(dir)?
+        && match journal.phase {
+            Phase::Verified | Phase::Committed => false,
+            Phase::Swapping | Phase::Swapped | Phase::Launched => {
+                !same_version(own_version, &journal.old_version)
+            }
+            // Finished, but another version at the target has to release the copy.
+            Phase::Installed | Phase::RolledBack | Phase::NotApplied => {
+                is_left(&dir.join(SWAP_APP))?
+            }
+        }
+        && own_bundle
+            .canonicalize()
+            .is_ok_and(|own| own == journal.target)
+    {
+        let ack = serde_json::to_vec(&Ack {
+            version: own_version.to_owned(),
+            code_hash: code_hash(own_bundle),
+        })
+        .map_err(|error| Error::new(Reason::Io, error.to_string()))?;
+        write_durable(&dir.join(ACK_FILE), &ack)
+            .map_err(|error| Error::io("writing the launch acknowledgement", error))?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 #[cfg(feature = "fixture")]
 pub mod fixture {
     //! Test doubles for ad-hoc signed bundles in temporary directories. Never
     //! LaunchServices, never a window: fixture bundles hold command-line tools.
 
+    use std::io::Write as _;
     use std::path::Path;
+    use std::process::{Command, Stdio};
     use std::time::Duration;
     use std::{fs, io};
 
     use super::{Launcher, Recheck, Rechecked, Timeouts};
-    use crate::macos::{HandoffManifest, LOCK_FILE, SCRATCH_DIR};
+    use crate::macos::{HandoffManifest, LOCK_FILE, MacVerifier, SCRATCH_DIR, handoff};
     use crate::{PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag};
 
     /// Fixture bundles never use the production identifier, so nothing in
@@ -804,12 +1299,35 @@ pub mod fixture {
         team_id: "FIXTURE001",
         bundle_id: BUNDLE_ID,
     };
+    /// An app without an Electron edition, like EVB Viewer Next.
+    pub const NEXT_BUNDLE_ID: &str = "com.evb.viewer.updater-fixture.next";
+    pub const NEXT_POLICY: PublisherPolicy = PublisherPolicy::MacDeveloperId {
+        team_id: "FIXTURE001",
+        bundle_id: NEXT_BUNDLE_ID,
+    };
     /// Set on a helper process to stop it right after the named step.
     pub const STOP_ENV: &str = "EVB_UPDATE_HELPER_FIXTURE_STOP";
     pub const STOP_EXIT_CODE: i32 = 86;
+    /// Set on a helper process to launch the bundle's main executable, which
+    /// has to be this crate's helper, for so many milliseconds.
+    pub const RUN_ENV: &str = "EVB_UPDATE_HELPER_FIXTURE_RUN_MS";
+    /// A file for one line per started app: whether the staging lock was free.
+    pub const LAUNCHES_ENV: &str = "EVB_UPDATE_HELPER_FIXTURE_LAUNCHES";
+    pub const RUN_FLAG: &str = "--fixture-run";
 
     pub fn artifact_name(version: &str) -> String {
         super::super::signature::archive_name(version).expect("a release version")
+    }
+
+    /// What the way through an administrator checks before it opens the image.
+    pub fn verify_image(image: &Path, installed: &Path) -> Result<String, super::Error> {
+        let verifier = crate::macos::MacVerifier::fixture(installed.to_owned());
+        let requirement = verifier.installed_requirement()?;
+        crate::macos::image::verify(&verifier, image, &POLICY, Some(&requirement))
+    }
+
+    pub fn quarantine(image: &Path) -> Result<(), super::Error> {
+        crate::macos::image::quarantine(image)
     }
 
     pub(crate) fn checkpoint(step: &str) {
@@ -854,17 +1372,57 @@ pub mod fixture {
         }
     }
 
-    /// The test process acknowledges from outside or deliberately does not.
-    pub struct NoLaunch;
+    /// Like `open`, it succeeds whether or not the app then runs. Without
+    /// [`RUN_ENV`] nothing starts, and the test process may acknowledge.
+    pub struct FixtureLaunch;
 
-    impl Launcher for NoLaunch {
-        fn launch(&self, _: &Path) -> io::Result<()> {
+    impl Launcher for FixtureLaunch {
+        fn launch(&self, bundle: &Path) -> io::Result<()> {
+            if let Some(log) = std::env::var_os(LAUNCHES_ENV) {
+                let dir = std::env::current_exe()?;
+                let lock = fs::File::open(dir.with_file_name(LOCK_FILE))?;
+                let free = crate::StageLock::try_lock(lock).is_ok();
+                let mut log = fs::OpenOptions::new().create(true).append(true).open(log)?;
+                writeln!(log, "{}", if free { "free" } else { "held" })?;
+            }
+            if let Some(time) = std::env::var_os(RUN_ENV) {
+                let _ = Command::new(bundle.join("Contents/MacOS/fixture"))
+                    .arg(RUN_FLAG)
+                    .arg(time)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+            }
             Ok(())
         }
     }
 
     pub fn recover(dir: &Path) -> Result<super::Recovery, super::Error> {
-        super::recover_with(dir, super::MacVerifier::fixture, || Ok(POLICY))
+        super::recover_with(dir, super::MacVerifier::fixture, || Ok(POLICY), false)
+    }
+
+    /// Prepares `next` to replace the app that `manifest` names.
+    pub fn prepare_move(
+        dir: &Path,
+        manifest: &HandoffManifest,
+        next: &Path,
+    ) -> Result<std::path::PathBuf, super::Error> {
+        let next = MacVerifier::fixture(next.to_owned());
+        handoff::place_helper(dir, manifest, &next, &NEXT_POLICY)
+    }
+
+    /// As the recovery that EVB Viewer Next runs.
+    pub fn recover_move(dir: &Path) -> Result<super::Recovery, super::Error> {
+        super::recover_with(dir, super::MacVerifier::fixture, || Ok(POLICY), true)
+    }
+
+    pub fn acknowledge_launch(
+        dir: &Path,
+        own_bundle: &Path,
+        own_version: &str,
+    ) -> Result<super::Recovery, super::Error> {
+        super::acknowledge_with(dir, own_bundle, own_version, recover)
     }
 
     /// Short timeouts for tests.
@@ -874,7 +1432,24 @@ pub mod fixture {
             shipit: Duration::from_secs(5),
             launch_grace: Duration::from_millis(1500),
             ack: Duration::from_secs(10),
+            stays_up: Duration::from_secs(1),
             poll: Duration::from_millis(50),
+            watch_poll: Duration::from_millis(50),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_missing_entry_counts_as_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        assert_eq!(is_left(&file), Ok(false));
+        fs::write(&file, b"").unwrap();
+        assert_eq!(is_left(&file), Ok(true));
+        assert!(is_left(&file.join("below")).is_err());
     }
 }

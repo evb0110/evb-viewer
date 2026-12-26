@@ -12,12 +12,16 @@
 #[cfg(all(feature = "fixture", not(debug_assertions)))]
 compile_error!("the `fixture` feature trusts a test CA and must never reach an optimized build");
 
+mod durable;
 pub mod health;
 mod identity;
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod mcp_proxy;
+mod problem;
 mod selector;
+pub mod successor;
 mod transport;
 mod version;
 pub mod windows;
@@ -25,7 +29,9 @@ pub mod windows;
 use std::fmt;
 use std::path::Path;
 
+pub use durable::{sync_file, sync_file_with};
 pub use identity::Identity;
+pub use problem::{Blocked, Problem};
 pub use selector::{
     Candidate, CheckRequest, STAGE_LOCK_FILE, Selection, StageLock, Updater, VerifiedStage,
 };
@@ -168,6 +174,17 @@ impl PublisherPolicy {
             option_env!("EVB_MACOS_DEVELOPER_TEAM_ID"),
             option_env!("EVB_WINDOWS_UPDATER_PUBLISHER"),
         )
+    }
+
+    /// The same publisher, for another of its products.
+    pub(crate) fn of_product(self, product: Identity) -> Self {
+        match self {
+            Self::MacDeveloperId { team_id, .. } => Self::MacDeveloperId {
+                team_id,
+                bundle_id: product.bundle_id(),
+            },
+            other => other,
+        }
     }
 
     fn from_pins(
@@ -364,6 +381,8 @@ pub mod fixture {
         pub policy: PublisherPolicy,
         /// The only channel this updater follows.
         pub channel: Channel,
+        /// As `Updater::for_successor`: only releases with the native app.
+        pub native_only: bool,
     }
 }
 
@@ -402,6 +421,15 @@ mod tests {
                 team_id: "ABCDE12345",
                 bundle_id: Identity::THIS_BUILD.bundle_id()
             })
+        );
+        assert_eq!(
+            PublisherPolicy::from_pins(MAC, Some("ABCDE12345"), None)
+                .unwrap()
+                .of_product(Identity::Stable),
+            PublisherPolicy::MacDeveloperId {
+                team_id: "ABCDE12345",
+                bundle_id: "com.evb.viewer"
+            }
         );
         assert_eq!(
             PublisherPolicy::from_pins(WIN_ARM, None, Some("")),

@@ -199,7 +199,7 @@ describe('verify CLI and plan selection', () => {
             mergeBase: 'abc1234',
         });
         expect(scopedRustPlan.prerequisites).toEqual([]);
-        expect(scopedRustPlan.checks.map((step) => step.name)).toEqual(['rust:fmt', 'lint:rust', 'test:rust']);
+        expect(scopedRustPlan.checks.map((step) => step.name)).toEqual(['chance-tests', 'rust:fmt', 'lint:rust', 'test:rust']);
         const rustFmt = scopedRustPlan.checks.find((step) => step.name === 'rust:fmt');
         const lintRust = scopedRustPlan.checks.find((step) => step.name === 'lint:rust');
         const testRust = scopedRustPlan.checks.find((step) => step.name === 'test:rust');
@@ -560,4 +560,17 @@ it('checks desktop locale keys and visible text from full and incremental verifi
         });
         expect(plan.checks).toContainEqual({ name: 'check:locales', command: 'pnpm', args: ['run', 'check:locales'] });
     }
+});
+
+it('checks changed test files for results that depend on chance', () => {
+    const chanceStep = (files: string[] | null, mergeBase: string | null) =>
+        verifyModule
+            .buildVerifyPlan({ files, mergeBase, env: {}, fileExists: () => true, noTests: true })
+            .checks.find((step) => step.name === 'chance-tests')?.args;
+    const args = ['scripts/check-chance-tests.mjs', 'abc1234'];
+    expect(chanceStep(['desktop/src/viewport.rs'], 'abc1234')).toEqual(args);
+    expect(chanceStep(['tests/unit/a.test.ts'], 'abc1234')).toEqual(args);
+    expect(chanceStep(null, 'abc1234')).toEqual(args);
+    expect(chanceStep(['app/a.vue', 'docs/a.md'], 'abc1234')).toBeUndefined();
+    expect(chanceStep(null, null)).toBeUndefined();
 });

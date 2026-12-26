@@ -346,6 +346,13 @@ mod platform {
     }
 
     #[test]
+    fn a_computer_without_print_commands_has_no_print_service() {
+        let missing = Command::new("/nonexistent/lpstat");
+        let error = queue_listing(missing, &crate::jobs::Stop::default()).unwrap_err();
+        assert_eq!(error.code, "no-service");
+    }
+
+    #[test]
     fn stopped_printer_discovery_does_not_start_the_command() {
         let root = tempfile::tempdir().unwrap();
         let marker = root.path().join("started");
@@ -366,18 +373,28 @@ mod platform {
         let marker = root.path().join("started");
         let stop = crate::jobs::Stop::default();
         let mut command = Command::new("/bin/sh");
+        // The command writes its process number whole, then outlives any wait of
+        // this test, so only the stop can end it.
         command
-            .args(["-c", "printf x > \"$1\"; exec /bin/sleep 2", "sh"])
+            .args([
+                "-c",
+                "printf %s $$ > \"$1.part\"; mv \"$1.part\" \"$1\"; exec /bin/sleep 600",
+                "sh",
+            ])
             .arg(&marker);
         let cancel = stop.clone();
         let running = std::thread::spawn(move || queue_listing(command, &cancel));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !marker.exists() && std::time::Instant::now() < deadline {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !marker.exists() && !running.is_finished() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(marker.exists());
         stop.stop();
         assert_eq!(running.join().unwrap().err().unwrap().code, "cancelled");
+        let pid = std::fs::read_to_string(&marker).expect("the command never started");
+        assert!(
+            !Path::new("/proc").join(&pid).exists(),
+            "command {pid} outlived the stop"
+        );
     }
 
     fn portal_error(error: zbus::Error) -> Error {
@@ -537,7 +554,11 @@ mod platform {
         if let Some(queue) = queue {
             lp.args(["-d", queue]);
         }
-        let output = lp.args(["-t", title, "--"]).arg(path).output()?;
+        let output = lp
+            .args(["-t", title, "--"])
+            .arg(path)
+            .output()
+            .map_err(|e| Error::new("no-service", e))?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -560,7 +581,7 @@ mod platform {
         Graphics::Gdi::{
             BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateDCW, DIB_RGB_COLORS, DeleteDC,
             GET_DEVICE_CAPS_INDEX, GetDeviceCaps, HALFTONE, HDC, HORZRES, LOGPIXELSX, LOGPIXELSY,
-            PHYSICALHEIGHT, PHYSICALOFFSETX, PHYSICALOFFSETY, PHYSICALWIDTH, SRCCOPY,
+            PHYSICALHEIGHT, PHYSICALOFFSETX, PHYSICALOFFSETY, PHYSICALWIDTH, RGBQUAD, SRCCOPY,
             SetBrushOrgEx, SetStretchBltMode, StretchDIBits, VERTRES,
         },
         Storage::Xps::{AbortDoc, DOCINFOW, EndDoc, EndPage, StartDocW, StartPage},
@@ -598,15 +619,23 @@ mod platform {
         }
         raster::draw(
             sheets,
+            raster::resolution(&printer.paper()),
             &request.stop,
             |scratch, job| engine::run(&[path], scratch, job),
-            |png, size| printer.page(png, size),
+            |png, size, dpi| printer.page(png, size, dpi),
         )
         .and_then(|()| printer.finish())
         .inspect_err(|_| unsafe {
             AbortDoc(printer.0);
         })?;
         Ok(json!({ "route": "gdi", "pages": sheets, "device": device }))
+    }
+
+    /// A `BITMAPINFO` with room for all greys.
+    #[repr(C)]
+    struct Greys {
+        header: BITMAPINFOHEADER,
+        colors: [RGBQUAD; 256],
     }
 
     struct Printer(HDC);
@@ -640,6 +669,16 @@ mod platform {
             })
         }
 
+        fn paper(&self) -> raster::Paper {
+            let cap = |index| f64::from(self.cap(index));
+            raster::Paper {
+                dpi: (cap(LOGPIXELSX), cap(LOGPIXELSY)),
+                size: (cap(PHYSICALWIDTH), cap(PHYSICALHEIGHT)),
+                printable: (cap(HORZRES), cap(VERTRES)),
+                offset: (cap(PHYSICALOFFSETX), cap(PHYSICALOFFSETY)),
+            }
+        }
+
         fn finish(&self) -> Result<(), Error> {
             if unsafe { EndDoc(self.0) } <= 0 {
                 return Err(Error::new("printer", std::io::Error::last_os_error()));
@@ -647,35 +686,29 @@ mod platform {
             Ok(())
         }
 
-        fn page(&self, png: &[u8], size: &raster::PageSize) -> Result<(), Error> {
-            let image = image::load_from_memory_with_format(png, image::ImageFormat::Png)
-                .map_err(|error| Error::new("protocol", error))?
-                .into_rgba8();
-            let (width, height) = image.dimensions();
-            let mut bgra = image.into_raw();
-            for pixel in bgra.as_chunks_mut::<4>().0 {
-                pixel.swap(0, 2);
+        /// Prints one page, or answers `false` if it would fill the print queue at this resolution.
+        fn page(&self, png: &[u8], size: &raster::PageSize, dpi: u32) -> Result<bool, Error> {
+            let place = raster::place(size, &self.paper());
+            let page = raster::bitmap(png, place.turned)?;
+            let areas = page.areas(&place);
+            if dpi > raster::LEAST_DPI && raster::Bitmap::queued(&areas) > raster::QUEUE {
+                return Ok(false);
             }
-            let cap = |index| f64::from(self.cap(index));
-            let (area_w, area_h) = (cap(HORZRES), cap(VERTRES));
-            let natural_w = size.width_pts / 72.0 * cap(LOGPIXELSX);
-            let natural_h = size.height_pts / 72.0 * cap(LOGPIXELSY);
-            let scale = (area_w / natural_w).min(area_h / natural_h).min(1.0);
-            let (w, h) = (natural_w * scale, natural_h * scale);
-            let (x, y) = ((area_w - w) / 2.0, (area_h - h) / 2.0);
             let header = BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width as i32,
-                // Negative: rows run top-down, as the engine writes them.
-                biHeight: -(height as i32),
                 biPlanes: 1,
-                biBitCount: 32,
                 biCompression: BI_RGB,
                 ..Default::default()
             };
-            let bitmap = BITMAPINFO {
-                bmiHeader: header,
-                ..Default::default()
+            // The colours that the bytes of a grey strip stand for.
+            let mut bitmap = Greys {
+                header,
+                colors: std::array::from_fn(|level| RGBQUAD {
+                    rgbBlue: level as u8,
+                    rgbGreen: level as u8,
+                    rgbRed: level as u8,
+                    rgbReserved: 0,
+                }),
             };
             unsafe {
                 if StartPage(self.0) <= 0 {
@@ -683,26 +716,37 @@ mod platform {
                 }
                 SetStretchBltMode(self.0, HALFTONE);
                 SetBrushOrgEx(self.0, 0, 0, ptr::null_mut());
-                let drawn = StretchDIBits(
-                    self.0,
-                    x.round() as i32,
-                    y.round() as i32,
-                    w.round() as i32,
-                    h.round() as i32,
-                    0,
-                    0,
-                    width as i32,
-                    height as i32,
-                    bgra.as_ptr().cast(),
-                    &bitmap,
-                    DIB_RGB_COLORS,
-                    SRCCOPY,
-                );
-                if drawn == 0 || drawn == -1 || EndPage(self.0) <= 0 {
+                for area in &areas {
+                    let (across, count) = (area.columns.len() as i32, area.rows.len() as i32);
+                    let bytes = page.cut(area);
+                    bitmap.header.biBitCount = if area.grey { 8 } else { 24 };
+                    bitmap.header.biWidth = across;
+                    // Negative: rows run top-down, as the engine writes them.
+                    bitmap.header.biHeight = -count;
+                    let drawn = StretchDIBits(
+                        self.0,
+                        area.across.start,
+                        area.down.start,
+                        area.across.len() as i32,
+                        area.down.len() as i32,
+                        0,
+                        0,
+                        across,
+                        count,
+                        bytes.as_ptr().cast(),
+                        ptr::from_ref(&bitmap).cast::<BITMAPINFO>(),
+                        DIB_RGB_COLORS,
+                        SRCCOPY,
+                    );
+                    if drawn == 0 || drawn == -1 {
+                        return Err(Error::new("printer", std::io::Error::last_os_error()));
+                    }
+                }
+                if EndPage(self.0) <= 0 {
                     return Err(Error::new("printer", std::io::Error::last_os_error()));
                 }
             }
-            Ok(())
+            Ok(true)
         }
     }
 

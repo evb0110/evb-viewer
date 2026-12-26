@@ -37,3 +37,9 @@ export function canonicalJson(value: unknown): string {
 export const jsonDigest = (value: unknown) => digestOf(new TextEncoder().encode(canonicalJson(value)));
 
 export const DRAFT = { entities: [{ kind: 'note', text: 'draft one' }] } as const;
+
+/** Window records beside the good one: one names a document that is gone, one has a format neither app knows. */
+export const STALE_RECORDS = {
+    'webcontents-5': { version: 1, tabs: { gone: { directory: 'gone-document', view: null } }, layout: null },
+    'webcontents-6': { version: 999, tabs: {}, layout: null },
+} as const;

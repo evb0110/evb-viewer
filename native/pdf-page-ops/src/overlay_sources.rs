@@ -149,7 +149,13 @@ fn append_overlay_pages(
     let mut omitted = Vec::new();
     for &(source_id, target_id, instruction, _) in pages.iter().filter(|p| !p.2.link_only) {
         let on_page = |error| named(instruction.source_page_index, error);
-        crate::ocr_layer_contents::form_text_omission(source, source_id).map_err(on_page)?;
+        // Text inside a form cannot be copied. Such a page goes on without its text: refusing it
+        // would refuse the whole document.
+        let form_text = match crate::ocr_layer_contents::form_text_omission(source, source_id) {
+            Err(error) if is_too_large_error(error.as_ref()) => return Err(on_page(error)),
+            Err(error) => Some(error.to_string()),
+            Ok(()) => None,
+        };
         // The new-document object map already owns materialization.
         if let Some(base) = base.filter(|_| !target.has_object(target_id)) {
             prepare_overlay_page(base, target, target_id).map_err(on_page)?;
@@ -163,15 +169,18 @@ fn append_overlay_pages(
             (&pages, &remap),
         )
         .map_err(on_page)?;
-        let skipped = append_text_layer(
-            target,
-            source,
-            target_id,
-            source_id,
-            instruction,
-            &mut copied,
-        )
-        .map_err(on_page)?;
+        let skipped = match form_text {
+            Some(reason) => Some(reason),
+            None => append_text_layer(
+                target,
+                source,
+                target_id,
+                source_id,
+                instruction,
+                &mut copied,
+            )
+            .map_err(on_page)?,
+        };
         if let Some(reason) = skipped {
             eprintln!(
                 "{}",
@@ -235,10 +244,15 @@ fn prepare_overlay_page(base: &Document, target: &mut Document, page_id: ObjectI
     page.set("Resources", Object::Dictionary(resources));
 
     if let Ok(annotations) = page.get(b"Annots") {
-        page.set(
-            "Annots",
-            base.dereference(annotations)?.1.as_array()?.clone(),
-        );
+        // Null, or a reference to nothing, is a page without annotations, as for every viewer.
+        let list = base
+            .dereference(annotations)
+            .ok()
+            .and_then(|(_, list)| list.as_array().ok().cloned());
+        match list {
+            Some(list) => page.set("Annots", list),
+            None => drop(page.remove(b"Annots")),
+        }
     }
 
     // Normalize nested /Contents arrays while the base structure is available.
@@ -293,7 +307,7 @@ pub(crate) fn overlay_page_number(index: usize, label: &str) -> Result<u32> {
     u32::try_from(number).map_err(|_| format!("overlay-text {label} is too large").into())
 }
 
-fn is_too_large_error(error: &(dyn Error + 'static)) -> bool {
+pub(crate) fn is_too_large_error(error: &(dyn Error + 'static)) -> bool {
     error
         .downcast_ref::<NativeError>()
         .is_some_and(|error| error.code == NativeErrorCode::TooLarge)

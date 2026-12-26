@@ -46,7 +46,11 @@ sourceTextLostPages: Array<number>, };
 
 export type DjvuTextZoneReport = { type: string, lineId: number, xmin: number, ymin: number, xmax: number, ymax: number, text: string, };
 
-export type Event = { "type": "progress", completed: number, total: number, phase?: string, page?: number, } | { "type": "result", result: JobResult, } | { "type": "error", code: string, message: string, };
+export type Event = { "type": "progress", completed: number, total: number, phase?: string, page?: number,
+/**
+ * The input the phase, page and pages belong to, counted from 0.
+ */
+input?: number, pages?: number, } | { "type": "result", result: JobResult, } | { "type": "error", code: string, message: string, };
 
 export type ExportDpiLimit = { requestedDpi: number, usedDpi: number, pageCount: number, };
 
@@ -54,7 +58,11 @@ export type ExportFile = { suffix: string, offset: number, length: number, };
 
 export type ExportFormat = "jpeg" | "png" | "tiff" | "multipage-tiff" | "zip";
 
-export type ExportOptions = { source: ExportSource, format: ExportFormat, pageNumbers?: Array<number>, desktop: boolean, print?: boolean, maxPartBytes?: number, components?: Array<string>, };
+export type ExportOptions = { source: ExportSource, format: ExportFormat, pageNumbers?: Array<number>, desktop: boolean, print?: boolean,
+/**
+ * The resolution wanted for a print job. The pixel limits may lower it.
+ */
+printDpi?: number, maxPartBytes?: number, components?: Array<string>, };
 
 export type ExportPageSize = { widthPts: number, heightPts: number, };
 
@@ -62,7 +70,7 @@ export type ExportReport = { files: Array<ExportFile>, pageSizes?: Array<ExportP
 
 export type ExportSource = "pdf" | "djvu" | { "rgba": Array<RasterSize> };
 
-export type FileOperation = "textBoxAppearance" | "saveMutations" | "saveMutationsReported" | "ocrTextLayer" | "parseAnnotationsToSink" | "annotationNameIndex" | "readPageSizesSidecar" | "decryptFile" | "recompressImagesFile" | "replacePageImagesFile" | "splitPagesFile" | "overlayTextFile" | "printLayoutFile" | "embeddedShapeIndex" | "cropFile" | "removeCropFile" | "equalizePageSizes" | "repairPageTreeFile" | "extractMrcLayerFile" | "renderScanCleanupRasterFile" | "readPageDisplayList" | "decodePageImageFile" | "readViewerData" | "readViewerSlice" | "renderPageTile" | "extractMrcDecodedFile" | "getPageGeometry" | "readCatalog" | "readOpeningCatalog" | "conformance" | "ocrTextVisibility" | "readPageSizes" | "appendAdmission" | "inspectScanCleanupPdfFile" | "classifyPageImages" | "inspectPdfOptimize" | "sha256SourceFile" | "deletePages" | "deletePagesAndPruneBookmarks" | "extractPages" | "reorderPages" | "insertPages" | "mergePages";
+export type FileOperation = "textBoxAppearance" | "saveMutations" | "saveMutationsReported" | "ocrTextLayer" | "parseAnnotationsToSink" | "annotationNameIndex" | "readPageSizesSidecar" | "decryptFile" | "recompressImagesFile" | "replacePageImagesFile" | "splitPagesFile" | "overlayTextFile" | "printLayoutFile" | "embeddedShapeIndex" | "placedImageSource" | "cropFile" | "removeCropFile" | "equalizePageSizes" | "repairPageTreeFile" | "extractMrcLayerFile" | "renderScanCleanupRasterFile" | "readPageDisplayList" | "decodePageImageFile" | "readViewerData" | "readViewerSlice" | "renderPageTile" | "extractMrcDecodedFile" | "getPageGeometry" | "readCatalog" | "readOpeningCatalog" | "conformance" | "ocrTextVisibility" | "readPageSizes" | "appendAdmission" | "inspectScanCleanupPdfFile" | "classifyPageImages" | "inspectPdfOptimize" | "sha256SourceFile" | "deletePages" | "deletePagesAndPruneBookmarks" | "extractPages" | "reorderPages" | "insertPages" | "mergePages";
 
 export type Fingerprint = { bytes: number, sha256: string, };
 
@@ -174,7 +182,7 @@ export type SearchTask = { "op": "clear" } | { "op": "index", revision: string, 
 
 export type StructureOperation = { "kind": "check" } | { "kind": "page-count" } | { "kind": "rewrite" } | { "kind": "conformance-repair" } | { "kind": "lossless-rewrite" } | { "kind": "optimize-rewrite", recompress: boolean, } | { "kind": "assemble-pages", primary: number | null, selections: Array<StructureSelection>, coalesce: boolean, } | { "kind": "rotate", rotations: Array<StructureRotation>, } | { "kind": "inspect", objects: Array<string>, };
 
-export type StructureReport = { pageCount: number, warnings: Array<string>, };
+export type StructureReport = { pageCount: number, warnings: Array<string>, pagesMissing?: boolean, };
 
 export type StructureRotation = { degrees: number, range: string, };
 

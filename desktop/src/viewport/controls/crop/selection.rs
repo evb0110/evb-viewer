@@ -408,7 +408,9 @@ impl Viewer {
                 }
                 let Ok(geometry) = result else {
                     viewer.dismiss(window, cx);
-                    viewer.editor.feedback_key("errors.pageOps.crop");
+                    viewer
+                        .editor
+                        .feedback_unchanged("errors.pageOps.crop", None);
                     return;
                 };
                 let margins_pt = geometry
@@ -452,11 +454,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let scale = active.scale();
         let pad = |value: f32| px(value * scale);
-        let palette = if active.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(active.dark);
         // Stable `PdfCropOverlay.vue`: `--app-crop-cutout-fill` dims outside the cutout.
         let cutout_fill = rgba(palette.bg).opacity(if active.dark { 0.48 } else { 0.55 });
         let hint = text(cx, "toolbar.cropHint");

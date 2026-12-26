@@ -13,8 +13,18 @@ Its `picker` gives `prompt_for_paths` a title and the file types to list.
 including its visual selection test in a new test module for 0.3.0.
 On X11 without a compositing manager, prefer an opaque visual so Mesa
 23.2 lavapipe can present the window. Keep the transparent visual when the
-screen has a compositing manager. This does not address the composited case
-in [GPUI #192](https://github.com/zed-industries/gpui/issues/192).
+screen has a compositing manager.
+
+**Software drawing under a compositor (EVB Viewer).** `src/linux/x11/window.rs`
+takes the opaque visual under a compositing manager too when the chosen adapter
+is Mesa's software renderer before 24.0: it presents nothing into an ARGB
+window, so the whole window showed the desktop behind it
+([GPUI #192](https://github.com/zed-industries/gpui/issues/192)). Seen with
+23.2.1; 24.0.5, 25.2.8 and 26.0.8 draw and keep the transparent visual, and an
+unknown version counts as old. Such a window gets the window manager's own
+frame, as without a compositor. The adapter is known once the first window has
+a renderer; if that window took the wrong visual, it is made again before it is
+shown.
 
 **XI2 tablet input (EVB Viewer, ED-05).** `src/linux/x11/client.rs` retains
 non-scrolling tablet devices. The XI2 source id distinguishes stylus, eraser
@@ -34,6 +44,11 @@ pixels to device pixels via `to_device_pixels(scale_factor)` before writing
 `WM_SIZE_HINTS.min_size`, matching `params.bounds` and preventing HiDPI X11
 displays from shrinking windows below their logical minimum size.
 
+**Smallest window (EVB Viewer).** The smallest size is never larger than the room on the window's
+monitor, and follows the window to another one. `src/linux/x11/window.rs` asks RandR and the window
+manager, `src/linux/wayland/window.rs` takes `configure_bounds` or the size of the output. Run the
+command above with the filter `a_window_has_the_room`.
+
 **Long file drops (EVB Viewer, A22.02).** `src/linux/x11/client.rs` reads the whole dropped file list,
 not only its first 4 KiB, and refuses a list the source sends in pieces.
 
@@ -45,6 +60,11 @@ gesture and returns to its start. Run the command above with the filter `pinch_t
 `text/plain;charset=utf-8` targets it advertises from the stored `UTF8_STRING`. Run the command
 above with the filter `served_format_tests`.
 
+**Wayland text copied with its picture (EVB Viewer).** `src/linux/wayland/clipboard.rs` asks the
+owner for one kind only, the one that `evb_pointer::clipboard::wanted` names, so a text field never
+waits for a picture and a picture is found beside its text. Run the command above with the filter
+`wayland::clipboard`.
+
 **X11 clipboard owner that does not answer (EVB Viewer).** `src/linux/x11/clipboard.rs` gives up
 after the first time-out (4 s) instead of asking for each of 15 formats in turn (up to a minute).
 
@@ -55,6 +75,10 @@ the filter `wheel_axis_is_used_only_without_step_counts`.
 **Lost graphics device (EVB Viewer).** `src/linux/graphics_fallback.rs` takes any adapter that
 draws, software included, after five failed tries to get a graphics card back. GPUI asked for a
 card forever and kept a dead window.
+
+**Digits with Ctrl (EVB Viewer).** `src/linux/platform.rs` gives a Ctrl shortcut the digit of a
+number-row key whose layout types digits with Shift, such as French AZERTY, so Ctrl+0, Ctrl+1 and
+Ctrl+2 work there.
 
 Remove each patch, and the local notice entry with the last one, when the
 pinned release contains it.

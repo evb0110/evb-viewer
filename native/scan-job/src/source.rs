@@ -1,4 +1,5 @@
 use crate::{policy::*, Result};
+use evb_native_support::{NativeError, NativeErrorEnvelope};
 use evb_pdf_page_ops::ScanSource;
 use evb_pdf_tile::{ImageBudget, SinglePageSlice, TileBackground, MAX_PDF_BYTES};
 use evb_scan_cleanup::{
@@ -1294,18 +1295,26 @@ pub fn raster(
     if w == 0 || h == 0 || w > EDGE || h > EDGE || w * h > max_pixels {
         return Err("the scanned picture is too large to process".into());
     }
+    // Name the page, so that a book with one unusable page tells which one it is.
+    let named = |error: Box<dyn std::error::Error>| {
+        let NativeErrorEnvelope { code, message } = NativeErrorEnvelope::from_error(error.as_ref());
+        NativeError::new(code, format!("Page {number}: {message}"))
+    };
     // Analysis of a reduced tonal page uses the desktop renderer's sampling
     // kernel. Native sample extraction remains valuable on the source grid
     // and for aligned bilevel layers.
     if s.binary || dpi as f64 >= s.dpi {
-        if let Some(bytes) = source.raster(number, dpi as f64, media, max_pixels)? {
+        if let Some(bytes) = source
+            .raster(number, dpi as f64, media, max_pixels)
+            .map_err(named)?
+        {
             return Ok(bytes);
         }
     }
     let scale = dpi as f64 / 72.;
     let width = (size.0 * scale).round().max(1.) as u64;
     let height = (size.1 * scale).round().max(1.) as u64;
-    region(
+    Ok(region(
         source,
         number,
         v,
@@ -1313,6 +1322,7 @@ pub fn raster(
         (0, 0, width, height),
         uncrop,
     )
+    .map_err(named)?)
 }
 
 /// Render only the requested source rectangle, preserving the page transform.
@@ -1345,7 +1355,7 @@ pub fn region(
             for px in rows.chunks_exact(4) {
                 data.extend_from_slice(&px[..3]);
             }
-            Ok::<_, evb_native_support::NativeError>(())
+            Ok::<_, NativeError>(())
         },
     )?;
     Ok(data)

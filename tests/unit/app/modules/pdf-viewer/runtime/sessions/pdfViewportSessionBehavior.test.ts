@@ -751,7 +751,7 @@ describe('PdfViewportSession behavior', () => {
                 if (typeof description !== 'function') {
                     throw new Error('Expected a failure description');
                 }
-                expect(await renderToString(description())).toContain('Unable to render this page');
+                expect(await renderToString(description())).toContain('Could not render this page');
                 const retry = toasts[0]!.actions?.find((action) => action.label === 'Retry');
                 expect(retry).toBeDefined();
                 await new Promise((resolve) => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)));

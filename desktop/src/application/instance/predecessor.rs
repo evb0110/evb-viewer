@@ -3,6 +3,14 @@
 //! Native-to-native launches use the ordinary instance protocol.
 use std::{io, path::Path};
 
+/// The startup error for this kind says that the app is already open.
+pub(super) fn busy() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "EVB Viewer profile is already in use",
+    )
+}
+
 #[cfg(windows)]
 pub(super) type Claim = std::fs::File;
 
@@ -13,8 +21,11 @@ pub(super) fn claim(
     _: &dyn Fn(Option<&str>) -> bool,
 ) -> io::Result<Option<Claim>> {
     use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    use windows_sys::Win32::{
+        Foundation::ERROR_SHARING_VIOLATION,
+        Storage::FileSystem::{
+            FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        },
     };
 
     let path = profile.join("lockfile");
@@ -29,14 +40,19 @@ pub(super) fn claim(
     // The open handle is the claim, for Chromium too: it writes without write
     // sharing, so one opener wins. After a power cut the file stays without
     // a handle, and the next start takes it over.
-    std::fs::OpenOptions::new()
+    let opened = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
+        .open(path);
+    opened
         .map(Some)
+        .map_err(|error| match error.raw_os_error().map(|code| code as u32) {
+            Some(ERROR_SHARING_VIOLATION) => busy(),
+            _ => error,
+        })
 }
 
 #[cfg(unix)]
@@ -59,7 +75,8 @@ fn chromium_lockfile_excludes_both_writers_and_disappears_on_close() {
             .open(&path)
     };
     let old = chromium().unwrap();
-    assert!(claim(&profile, &profile, &|_| false).is_err());
+    let refused = claim(&profile, &profile, &|_| false).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
     drop(old);
     let native = claim(&profile, &profile, &|_| false).unwrap();
     assert!(chromium().is_err());
@@ -107,7 +124,10 @@ fn a_lockfile_left_by_a_power_cut_is_taken_over_by_exactly_one_start() {
 #[cfg(unix)]
 mod posix {
     use super::*;
-    use crate::application::{Activation, MAX_FILES, argument};
+    use crate::application::{
+        Activation, MAX_FILES, argument,
+        instance::{TIMEOUT, connect},
+    };
     use futures::channel::mpsc::UnboundedSender;
     use std::{
         ffi::OsStr,
@@ -165,13 +185,6 @@ mod posix {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
-    }
-
-    fn busy() -> io::Error {
-        io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "EVB Viewer profile is already in use",
-        )
     }
 
     /// Electron 0.1.637 runs as `evb-viewer` on Linux and `EVB Viewer` on macOS.
@@ -289,7 +302,11 @@ mod posix {
     /// Chromium's rule: a lock counts while its socket answers or its process
     /// is the app. Unlike Chromium, never stop or wait out a silent owner.
     fn owner(host: &str, local: bool, lock: Option<&Path>, socket: Option<&Path>) -> Owner {
-        if socket.is_some_and(|socket| UnixStream::connect(socket).is_ok()) {
+        // One whose queue stays full is there too, although it hangs.
+        if let Some(socket) = socket
+            && connect(socket, TIMEOUT)
+                .map_or_else(|error| error.kind() == io::ErrorKind::TimedOut, |_| true)
+        {
             return Owner::Running;
         }
         let Some((name, pid)) = lock.and_then(Path::to_str).and_then(|s| s.rsplit_once('-')) else {
@@ -656,6 +673,24 @@ mod posix {
             fs::write(&lock, b"not a link").unwrap();
             assert!(start(&f).is_err());
             assert_eq!(fs::read(lock).unwrap(), b"not a link");
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn an_owner_that_hangs_with_a_full_queue_is_refused_in_time() {
+            let f = Fixture::new();
+            let endpoint = activation_path(&fsio::random_hex(16));
+            let hung = instance::tests::full_queue(&endpoint);
+            let socket = f.profile.join(SOCKET);
+            symlink(&endpoint, &socket).unwrap();
+            let profile = f.profile.clone();
+            let own = f.endpoint.clone();
+            let error =
+                instance::tests::soon(move || claim(&profile, &own, &|_| true).err().unwrap());
+            assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+            assert_eq!(fs::read_link(&socket).unwrap(), endpoint);
+            drop(hung);
+            fs::remove_dir_all(endpoint.parent().unwrap()).unwrap();
         }
 
         #[test]
