@@ -328,7 +328,21 @@ struct Extraction {
 const EXTRACTION_GRACE: Duration = Duration::from_secs(10);
 const EXTRACTION_STOP: Duration = Duration::from_secs(5);
 
+/// Shared by every window and document, including callbacks captured before installer handoff.
+/// Only the session can end editing. A postponed restart never reaches this point.
+#[derive(Clone, Default)]
+pub(crate) struct EditAccess {
+    ended: Rc<std::cell::Cell<bool>>,
+}
+
+impl EditAccess {
+    pub(crate) fn allowed(&self) -> bool {
+        !self.ended.get()
+    }
+}
+
 pub struct Session {
+    pub(crate) edit_access: EditAccess,
     writer: Option<Writer>,
     pub store: Option<Store>,
     profile: Option<PathBuf>,
@@ -413,6 +427,7 @@ pub fn install(
     };
     let recent = history::History::start(recent, cx);
     cx.set_global(Session {
+        edit_access: Default::default(),
         writer,
         store,
         recent,
@@ -759,16 +774,20 @@ pub(super) fn scan_writes(
 pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
     cx.global_mut::<Session>().orderly_end = true;
     // No close asked the fields.
-    for handle in workspaces(cx) {
-        let _ = handle.update(cx, |workspace, window, cx| {
-            workspace.keep_typed_values(window, cx);
-        });
-    }
+    keep_typed_values(cx);
     let preserved = preserve_each(SharedDocument::flush_drafts, cx);
     cx.spawn(async move |_| {
         let preserved = preserved.await;
         preserved.workspace && preserved.unwritten.is_empty()
     })
+}
+
+fn keep_typed_values(cx: &mut App) {
+    for handle in workspaces(cx) {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            workspace.keep_typed_values(window, cx);
+        });
+    }
 }
 
 /// What reached the disk: the documents' drafts are told apart, because a reader can still save or
@@ -911,6 +930,7 @@ fn restart_state(cx: &App) -> crate::viewport::RestartState {
     if !(session.settled || session.inspected.is_some())
         || session.quitting.is_some()
         || !session.extracting.is_empty()
+        || crate::field::composing(cx)
         || windows.is_empty()
         || windows.len() != cx.windows().len()
     {
@@ -2330,6 +2350,20 @@ fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
     }
 }
 
+/// Asked right before the installer is released, the last moment at which the update can be stopped:
+/// whether the next start still brings back all unsaved work that nobody chose to discard.
+pub(crate) fn restart_keeps_all(cx: &mut App) -> bool {
+    for handle in workspaces(cx) {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            workspace.commit_inline_editors(window, cx);
+        });
+    }
+    restart_state(cx) == crate::viewport::RestartState::Ready
+        && (cx.global::<Session>().restarting.as_ref()).is_some_and(|restarting| {
+            documents(cx).all(|document| document.read(cx).comes_back(&restarting.answers))
+        })
+}
+
 /// Cancels an update restart (user chose Cancel, Save failed, or an external
 /// event interrupted the install). Dismisses any open update-restart prompt
 /// and leaves every document's unsaved edits untouched.
@@ -2366,6 +2400,10 @@ pub fn finish_update_restart(cx: &mut App) {
     if !cx.has_global::<Session>() {
         return;
     }
+    // Commit fields opened before handoff while the views can still publish their edits.
+    keep_typed_values(cx);
+    cx.global::<Session>().edit_access.ended.set(true);
+    cx.refresh_windows();
     let Some(restarting) = cx.global_mut::<Session>().restarting.take() else {
         return;
     };

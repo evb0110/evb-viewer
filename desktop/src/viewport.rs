@@ -940,7 +940,7 @@ impl Viewer {
             .clone();
         let mut viewer = Self {
             controls: controls::Controls::new(cx),
-            editor: editor::Editor::default(),
+            editor: editor::Editor::new(cx),
             pilot: options.pilot.then(|| pilot::Pilot::start(window, cx)),
             // The workspace focuses the selected tab. A new view can also open behind it.
             focus: cx.focus_handle().tab_stop(true),
@@ -1055,6 +1055,7 @@ impl Viewer {
         })
         .detach();
         viewer.watch_visibility_probe(cx);
+        crate::application::update::on_change(cx, Self::sync_note_lock);
         cx.observe_global::<Settings>(|viewer, cx| {
             let equalize = cx.global::<Settings>().active.equalize_page_widths;
             if equalize != viewer.equalize_widths {

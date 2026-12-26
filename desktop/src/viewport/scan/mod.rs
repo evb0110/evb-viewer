@@ -656,6 +656,9 @@ impl Viewer {
     }
 
     pub(super) fn scan_history_available(&self, cx: &App) -> (bool, bool) {
+        if !self.editor.access.allowed() {
+            return (false, false);
+        }
         self.shared().map_or((false, false), |shared| {
             let scan = &shared.read(cx).scan;
             (scan.can_undo(), scan.can_redo())
@@ -741,7 +744,9 @@ impl Viewer {
 
     /// Whether the picture is only to look at: its tools wait for a cleanup or the saved choices.
     fn scan_stage_held(&self, cx: &App) -> bool {
-        self.scan_run_in_progress(cx) || self.scan_geometry_wait(cx).is_some()
+        !self.editor.access.allowed()
+            || self.scan_run_in_progress(cx)
+            || self.scan_geometry_wait(cx).is_some()
     }
 
     fn scan_selected_pages(&self) -> Vec<u32> {
@@ -1493,6 +1498,9 @@ impl Viewer {
         let content = div()
             .id("scan-cleanup")
             .role(Role::Region)
+            .when(!self.editor.access.allowed(), |panel| {
+                panel.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
             .aria_label(SharedString::from(text(cx, "scanCleanup.workspaceTitle")))
             .when_some(self.scan.focus.clone(), |s, focus| s.track_focus(&focus))
             .flex()
@@ -1514,6 +1522,11 @@ impl Viewer {
                 .child(content)
                 .children(foot)
                 .children(self.scan_menu_layer(cx))
+                .when(!self.editor.access.allowed(), |panel| {
+                    panel
+                        .opacity(tokens::OPACITY_DISABLED)
+                        .child(div().absolute().inset_0().occlude())
+                })
                 .into_any_element(),
         )
     }

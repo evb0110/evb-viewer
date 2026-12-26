@@ -422,7 +422,6 @@ impl Owner {
             Source::Mock(mock) => !matches!(
                 mock.state,
                 StateSummary::Preserving { .. }
-                    | StateSummary::Held { .. }
                     | StateSummary::Rechecking { .. }
                     | StateSummary::Exiting { .. }
             ),
@@ -1009,6 +1008,14 @@ pub(crate) fn supported(cx: &App) -> bool {
 pub(crate) fn accepting(cx: &App) -> bool {
     cx.try_global::<Owner>()
         .is_none_or(Owner::accepts_mutations)
+}
+
+/// Runs `act` on the view each time the updater can have begun or ended a restart.
+pub(crate) fn on_change<T: 'static>(
+    cx: &mut gpui::Context<T>,
+    act: impl Fn(&mut T, &mut gpui::Context<T>) + 'static,
+) {
+    cx.observe_global::<Owner>(act).detach();
 }
 
 pub(crate) fn progress(cx: &App) -> Option<Option<u8>> {
@@ -1822,11 +1829,18 @@ fn project_dialog(
             detail: None,
             error: true,
             progress: None,
-            actions: vec![cmd_item(
-                Command::Cancel,
-                DialogButtonRole::Secondary,
-                "common.cancel",
-            )],
+            actions: vec![
+                cmd_item(
+                    Command::Cancel,
+                    DialogButtonRole::Secondary,
+                    "common.cancel",
+                ),
+                cmd_item(
+                    Command::Install,
+                    DialogButtonRole::Primary,
+                    "updates.installAction",
+                ),
+            ],
         },
         StateSummary::Exiting { .. } => DialogPresentation {
             title: strings.text("settings.updates").to_owned(),
@@ -2351,7 +2365,7 @@ impl Command {
             Self::DownloadPage | Self::Defer | Self::Skip => {
                 matches!(state, Available { .. } | Ready { .. })
             }
-            Self::Install => matches!(state, Ready { .. }),
+            Self::Install => matches!(state, Ready { .. } | Held { .. }),
             Self::Cancel => matches!(
                 state,
                 Checking | Downloading { .. } | Preserving { .. } | Held { .. } | Rechecking { .. }
@@ -2412,7 +2426,8 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                 owner.last_error = None;
                 owner.clear_toast();
                 if let Source::Mock(mock) = &mut owner.source
-                    && let StateSummary::Ready { version } = &mock.state
+                    && let StateSummary::Ready { version } | StateSummary::Held { version, .. } =
+                        &mock.state
                 {
                     mock.state = StateSummary::Preserving {
                         version: version.clone(),
@@ -2611,7 +2626,7 @@ fn skip(tag: ReleaseTag, cx: &mut App) {
 }
 
 pub(crate) fn interrupt_install(cx: &mut App) {
-    if !accepting(cx) {
+    if !accepting(cx) || held(cx) {
         perform(Command::Cancel, cx);
     }
 }
@@ -2676,30 +2691,16 @@ fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &
         };
         reason.to_owned()
     });
-    let (step, held_version) = {
+    let step = {
         let owner = cx.global_mut::<Owner>();
         let Some(updates) = owner.source.live_mut() else {
             return;
         };
-        let step = updates.preservation_finished(ticket, result);
-        let held_version = match updates.state() {
-            State::Held { tag, .. } => Some(tag.version().to_owned()),
-            _ => None,
-        };
-        (step, held_version)
+        updates.preservation_finished(ticket, result)
     };
     match step {
         InstallStep::Stale => return,
-        // Keep Cancel actionable until the user acknowledges the refusal.
-        InstallStep::Held => {
-            session::clear_update_restart(cx);
-            session::close_updates_dialog(cx);
-            cx.global_mut::<Owner>()
-                .set_toast(UpdateToastKind::RestartHeld {
-                    version: held_version.unwrap_or_else(|| APP_VERSION.to_owned()),
-                    refusal,
-                });
-        }
+        InstallStep::Held => restart_held(refusal, cx),
         InstallStep::Recheck(job) => {
             cx.global_mut::<Owner>().check_origin = Origin::Manual;
             let (tx, mut rx) = mpsc::unbounded();
@@ -2715,6 +2716,19 @@ fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &
             run(job, cx);
         }
     }
+    cx.refresh_windows();
+}
+
+/// Keeps Cancel actionable until the user acknowledges the refusal.
+fn restart_held(refusal: bool, cx: &mut App) {
+    session::clear_update_restart(cx);
+    session::close_updates_dialog(cx);
+    let owner = cx.global_mut::<Owner>();
+    let version = match owner.source.live().map(Updates::state) {
+        Some(State::Held { tag, .. }) => tag.version().to_owned(),
+        _ => APP_VERSION.to_owned(),
+    };
+    owner.set_toast(UpdateToastKind::RestartHeld { version, refusal });
     cx.refresh_windows();
 }
 
@@ -2764,6 +2778,17 @@ fn run(job: Job, cx: &mut App) {
     cx.spawn(async move |cx| {
         let completion = work.await;
         cx.update(|cx| {
+            let updates = cx.global::<Owner>().source.live();
+            if updates.is_some_and(|updates| updates.releases(&completion))
+                && !session::restart_keeps_all(cx)
+            {
+                if let Some(updates) = cx.global_mut::<Owner>().source.live_mut() {
+                    updates.postpone(completion, "new work came after the last check".into());
+                }
+                crate::app_log::info("update postponed: new work came after the last check");
+                restart_held(false, cx);
+                return;
+            }
             let origin = cx.global::<Owner>().check_origin;
             let (event, download, installing, cohort, state_summary, offer_tag, offered_version) = {
                 let owner = cx.global_mut::<Owner>();
@@ -3591,7 +3616,7 @@ mod tests {
                 tag: version.clone(),
                 reason: "note".into()
             }),
-            [Command::Cancel]
+            [Command::Install, Command::Cancel]
         );
         assert_eq!(
             allowed(State::Rechecking(version.clone())),
@@ -4628,7 +4653,7 @@ mod tests {
                 cx,
             );
             assert!(held(cx));
-            assert!(!accepting(cx));
+            assert!(accepting(cx));
 
             let seq = toast(cx).unwrap().seq;
             // Expiry must not cancel a held restart.
@@ -4842,7 +4867,7 @@ mod tests {
             ]
         );
 
-        // Held: Cancel only, error tone.
+        // Held: Cancel or start over, error tone.
         let held = project_dialog(
             &StateSummary::Held {
                 version: "0.1.638".into(),
@@ -4859,7 +4884,10 @@ mod tests {
         assert!(held.error);
         assert_eq!(
             held.actions.iter().map(|a| a.action).collect::<Vec<_>>(),
-            vec![DialogAction::Command(Command::Cancel)]
+            vec![
+                DialogAction::Command(Command::Cancel),
+                DialogAction::Command(Command::Install)
+            ]
         );
 
         // Idle: Close (secondary) + Check for Updates (primary).

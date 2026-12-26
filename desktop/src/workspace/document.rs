@@ -60,6 +60,7 @@ pub enum FailedSave {
 }
 
 pub struct SharedDocument {
+    edit_access: session::EditAccess,
     /// Unique for the process; the key of each view's navigation history.
     pub key: u64,
     /// The file as opened, until a save writes another one.
@@ -243,6 +244,7 @@ impl SharedDocument {
         });
         Self {
             key: session::next_key(cx),
+            edit_access: cx.global::<session::Session>().edit_access.clone(),
             grant: None,
             destination: projection.destination,
             published_destination: projection.published_destination,
@@ -729,6 +731,9 @@ impl SharedDocument {
 
     /// Replaces the history after a change made in one view; every view projects it.
     pub fn set_edits(&mut self, tab: &str, mut edits: PilotEdit, cx: &mut Context<Self>) {
+        if !self.edit_access.allowed() {
+            return;
+        }
         // Editing waits while a page operation runs; its result replaces the live state.
         if self.paging {
             session::log(
@@ -996,15 +1001,30 @@ impl SharedDocument {
         self.dirty() || self.has_open_note() || self.placed_pictures().next().is_some()
     }
 
-    /// Unsaved work that is not on the disk, apart from what the reader chose in `answers` not to keep.
-    pub(super) fn at_risk(&self, answers: &super::close::Confirmations) -> bool {
-        let kept = self.edits.as_ref().is_some_and(|edits| {
+    /// Whether anything unsaved here is not what the reader chose in `answers` not to keep.
+    fn unasked(&self, answers: &super::close::Confirmations) -> bool {
+        self.edits.as_ref().is_some_and(|edits| {
             edits.dirty() && !answers.covers_document(self.key, edits.generation())
         }) || self
             .notes
             .iter()
             .any(|(tab, note)| note.has_local_changes() && !answers.covers_note(tab, note))
-            || self.placed_pictures().next().is_some();
+            || self.placed_pictures().next().is_some()
+    }
+
+    /// Whether the reader chose Don't Save for exactly the unsaved work that is here now, and not
+    /// before a note or a picture was begun.
+    pub(super) fn discard_agreed(&self, answers: &super::close::Confirmations) -> bool {
+        self.dirty() && !self.unasked(answers)
+    }
+
+    /// Whether a restart loses nothing here but what the reader chose in `answers` not to keep.
+    pub(super) fn comes_back(&self, answers: &super::close::Confirmations) -> bool {
+        self.leaves_waiting() || !self.unasked(answers) || self.unsaved_work_proven()
+    }
+
+    /// Unsaved work that is not on the disk, apart from what the reader chose in `answers` not to keep.
+    pub(super) fn at_risk(&self, answers: &super::close::Confirmations) -> bool {
         // A write that runs can still replace `stored` on the disk. So can the change of the pages, and
         // the end of a Save.
         let settled = !self.saving && !self.paging && !self.drafts.writing;
@@ -1014,7 +1034,7 @@ impl SharedDocument {
                 .edits
                 .as_ref()
                 .is_some_and(|edits| self.drafts.stored.as_ref() == Some(&self.drafting(edits)));
-        kept && !is_stored
+        self.unasked(answers) && !is_stored
     }
 
     /// Writes the drafts now, if they changed, and resolves once the directory holds the latest

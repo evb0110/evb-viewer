@@ -1137,7 +1137,8 @@ fn failed_checkpoint_cancel_late_callbacks_and_retry() {
         InstallStep::Held
     ));
     assert!(matches!(app.state(), State::Held { reason, .. } if reason == "active note"));
-    assert!(!app.accepts_mutations());
+    // The user can save now, and that belongs to the next try.
+    assert!(app.accepts_mutations());
     assert!(app.cancel_install());
     assert!(app.accepts_mutations());
     assert!(matches!(
@@ -1150,7 +1151,8 @@ fn failed_checkpoint_cancel_late_callbacks_and_retry() {
         app.preservation_finished(retry.clone(), Err("busy".into())),
         InstallStep::Held
     ));
-    let fresh = app.retry_preservation().unwrap();
+    let fresh = app.begin_install().unwrap();
+    assert!(!app.accepts_mutations());
     assert!(matches!(
         app.preservation_finished(retry, Ok(())),
         InstallStep::Stale
@@ -3588,4 +3590,26 @@ fn a_newer_next_is_offered_even_if_a_move_cannot_be_settled() {
             matches!(moving.app.state(), State::Available(offer, _) if offer.tag == release(NEWER))
         );
     }
+}
+
+/// Work that comes while the release is checked once more postpones the restart. The prepared
+/// installer never runs, and the same download can be installed later.
+#[test]
+fn a_prepared_installer_can_be_dropped_until_it_is_released() {
+    let (probe, server) = (Probe::new(), feed());
+    let mut app = probe.start(&server, "0.1.630");
+    ready(&mut app);
+    let ticket = app.begin_install().unwrap();
+    let job = preserved(&mut app, ticket);
+    let completion = job.run();
+    assert!(app.releases(&completion));
+    app.postpone(completion, "a new edit".into());
+    assert!(matches!(app.state(), State::Held { .. }));
+    assert!(app.accepts_mutations());
+    probe.uncharged();
+
+    let ticket = app.begin_install().unwrap();
+    let job = preserved(&mut app, ticket);
+    assert_eq!(app.finish(job.run()), Event::Exit);
+    assert_eq!(probe.releases.load(Ordering::SeqCst), 1);
 }

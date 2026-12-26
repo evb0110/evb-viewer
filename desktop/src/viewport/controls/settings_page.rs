@@ -2144,6 +2144,22 @@ impl Viewer {
                         update::Command::Cancel,
                     ));
                 }
+            } else if update::held(cx) {
+                actions = actions
+                    .child(action_btn(
+                        "settings-updates-install",
+                        t(update::Command::Install.label(cx)),
+                        true,
+                        update::Command::Install.enabled(cx),
+                        update::Command::Install,
+                    ))
+                    .child(action_btn(
+                        "settings-updates-cancel",
+                        t("common.cancel"),
+                        false,
+                        update::Command::Cancel.enabled(cx),
+                        update::Command::Cancel,
+                    ));
             } else if update::Command::Install.enabled(cx) {
                 actions = actions
                     .child(action_btn(
@@ -2208,14 +2224,6 @@ impl Viewer {
                         update::Command::Defer.enabled(cx),
                         update::Command::Defer,
                     ));
-            } else if update::held(cx) {
-                actions = actions.child(action_btn(
-                    "settings-updates-cancel",
-                    t("common.cancel"),
-                    false,
-                    update::Command::Cancel.enabled(cx),
-                    update::Command::Cancel,
-                ));
             } else {
                 // A click during an automatic check turns it into the user's.
                 let enabled = update::Command::Check.enabled(cx);

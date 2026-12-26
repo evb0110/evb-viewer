@@ -168,6 +168,16 @@ fn busy() -> Value {
     json!({"ok": false, "blocked": true, "reason": "document-busy", "retryable": true})
 }
 
+/// Refuses a change of a document or of what is shown while the app saves the work for an update restart
+/// and ends: no change that arrives then is sure to be on disk for the next start, and to show something
+/// else can end the restart.
+pub fn may_change(cx: &App) -> Result<(), String> {
+    if crate::application::update::accepting(cx) {
+        return Ok(());
+    }
+    Err("EVB Viewer is restarting to install an update, so nothing was changed or saved. Read the document again after the restart, then repeat the request.".into())
+}
+
 /// `policy.mutatesDocument` in `useDocumentWorkspaceAgent.ts`: these are refused while a job holds
 /// the document, as the toolbar refuses them.
 const LOCKED: &[&str] = &[
@@ -340,6 +350,18 @@ impl Viewer {
         }
     }
 
+    /// The document's edits as they are now, for a change that is committed in this same step.
+    fn agent_snapshot(&self, cx: &App) -> Result<PilotEdit, String> {
+        may_change(cx)?;
+        let (_, edits) = self.edit_snapshot().ok_or_else(|| {
+            format!(
+                "Tab {} does not have an editable document yet.",
+                self.tab.id
+            )
+        })?;
+        Ok(edits)
+    }
+
     /// A job holds the document: OCR, a page operation, a conversion, a note being saved.
     fn agent_locked(&self, cx: &App) -> bool {
         self.editor.busy()
@@ -412,6 +434,9 @@ impl Viewer {
                 done(json!({"showSidebar": self.agent_sidebar_open()}))
             }
             "ui.close_popups" => {
+                if self.updates_dialog_open() && crate::application::update::held(cx) {
+                    return Err("The update dialog stays open: to close it would cancel the postponed update, which only the user decides.".into());
+                }
                 self.dismiss(window, cx);
                 self.cancel_capture(cx);
                 cx.notify();

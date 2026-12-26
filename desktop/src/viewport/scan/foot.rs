@@ -249,7 +249,7 @@ impl Viewer {
                 )
                 .into_any_element()
         } else {
-            let ready = scope.pages > 0 && !loading;
+            let ready = self.editor.access.allowed() && scope.pages > 0 && !loading;
             let hover = theme.primary.opacity(0.90);
             place
                 .id("scan-run-button")

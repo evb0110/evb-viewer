@@ -281,12 +281,7 @@ impl Viewer {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut PilotEdit) -> Result<T, crate::engine::Error>,
     ) -> Result<T, String> {
-        let (_, mut edits) = self.edit_snapshot().ok_or_else(|| {
-            format!(
-                "Tab {} does not have an editable document yet.",
-                self.tab.id
-            )
-        })?;
+        let mut edits = self.agent_snapshot(cx)?;
         let value = change(&mut edits).map_err(|error| error.message)?;
         self.commit_edits(edits, cx);
         self.record(json!({"event": event, "source": "agent"}));
@@ -495,6 +490,7 @@ impl Viewer {
                 let (answer, wait) = later(Duration::from_secs(60));
                 let commit = Commit::default();
                 let committed = commit.clone();
+                let pending = self.editor.agent_labels.clone();
                 let task = cx.background_executor().spawn(async move { shape() });
                 cx.spawn(async move |this, cx| {
                     let prepared = task.await;
@@ -517,6 +513,7 @@ impl Viewer {
                             Err("The tab closed before the note was updated.".into())
                         });
                     answer.send(result);
+                    drop(pending);
                 })
                 .detach();
                 Ok(Run::Change(wait, commit))

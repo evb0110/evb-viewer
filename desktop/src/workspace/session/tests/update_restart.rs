@@ -6,6 +6,7 @@ use crate::store::{
     drill::testing as hooks,
     manifest::{DOCUMENTS_DIR, PreparedOpen},
 };
+use crate::viewport::Viewer;
 use std::{cell::Cell, rc::Rc};
 
 const PAGE: crate::layout::PageBox = crate::layout::PageBox {
@@ -721,4 +722,740 @@ fn the_restart_asks_when_a_picture_being_placed_cannot_be_kept(cx: &mut gpui::Te
         );
         std::fs::remove_dir_all(&profile.root).unwrap();
     }
+}
+
+/// The tab of the only document in the only window.
+fn only_viewer(
+    cx: &mut gpui::TestAppContext,
+) -> (WorkspaceHandle, Entity<crate::viewport::Viewer>) {
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = handle
+        .update(cx, |window, _, _| window.agent_tabs().1[0].3.clone())
+        .unwrap();
+    (handle, viewer)
+}
+
+/// A generated tab without a checkpoint writer cannot come back. Save must ask for a path,
+/// and cancelling the picker must leave both the tab and its unsaved work in this session.
+#[gpui::test]
+fn w45_generated_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
+    let profile = Profile::new("w45-generated-restart");
+    let generated = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        let (generated, seed) = profile.unnamed("Combined.pdf", cx);
+        window::open(options, vec![seed], None, cx);
+        generated
+    });
+    cx.run_until_parked();
+    let (handle, viewer) = only_viewer(cx);
+    let ready = ask_restart(cx);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close")
+    );
+    cx.simulate_keystrokes(handle.window(), "down enter");
+    assert!(
+        cx.did_prompt_for_new_path(),
+        "Save must open the Save As picker"
+    );
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    assert_eq!(ready.get(), None, "cancelled Save As must cancel restart");
+    assert!(cx.read(|cx| generated.read(cx).dirty()));
+    assert!(cx.read(can_restart));
+    std::fs::remove_dir_all(profile.root).unwrap();
+}
+
+/// A label as the file has it, without the engine that writes one.
+fn label_in_the_file(edits: &mut PilotEdit, revision: &str) {
+    let mut note = crate::pilot_edit::NoteDraft::sticky(0, PAGE, [40., 600.], "#1f2937").unwrap();
+    note.text = "Before".into();
+    let mut other = PilotEdit::new("label.pdf".into(), None);
+    other.accept_sticky(note).unwrap();
+    let mut label = other.live().next().unwrap().clone();
+    label.kind = crate::history::annotations::Kind::TextBox;
+    label.fields.remove("contents");
+    label.fields.insert("text".into(), "Before".into());
+    label.fields.insert("fontSize".into(), 14.into());
+    edits.import(vec![label], revision).unwrap();
+}
+
+/// The engine is not there, so the text of the label cannot be made: the restart waits all the same.
+#[gpui::test]
+fn the_restart_waits_for_a_label_of_the_assistant(cx: &mut gpui::TestAppContext) {
+    label_and_restart(false, cx);
+}
+
+#[gpui::test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn the_restart_brings_a_label_of_the_assistant_back_and_takes_no_later_one(
+    cx: &mut gpui::TestAppContext,
+) {
+    label_and_restart(true, cx);
+}
+
+/// An external client changes a label. Its text is still being shaped when the user restarts, and
+/// again when the same request comes while the app is ending.
+fn label_and_restart(engine: bool, cx: &mut gpui::TestAppContext) {
+    use crate::{
+        application::update::{StateSummary, test_support},
+        viewport::agent::Run,
+    };
+    use serde_json::{Value, json};
+
+    let profile = Profile::new("w45-assistant-label");
+    let (writes, shared, label) = cx.update(|cx| {
+        let (options, writes) = profile.app(cx);
+        let (shared, seed) = profile.changed("one.pdf", cx);
+        let label = shared.update(cx, |document, cx| {
+            let mut edits = document.edits.clone().unwrap();
+            if engine {
+                edits
+                    .free_text(0, PAGE, [40., 550., 300., 610.], 14., "Before")
+                    .unwrap();
+            } else {
+                let file = profile.root.join("one.pdf");
+                label_in_the_file(&mut edits, &crate::engine::file_revision(&file).unwrap());
+            }
+            let label = edits.live().next().unwrap().identity.id.clone();
+            document.set_edits("", edits, cx);
+            label
+        });
+        window::open(options, vec![seed], None, cx);
+        (writes, shared, label)
+    });
+    settle(&writes, &profile.checkpoints, cx);
+    let (handle, viewer) = only_viewer(cx);
+    let act = |cx: &mut gpui::TestAppContext, id: &str, input: Value| {
+        handle
+            .update(cx, |_, window, cx| {
+                viewer.update(cx, |viewer, cx| {
+                    viewer.agent_action(id, input.as_object().unwrap(), false, window, cx)
+                })
+            })
+            .unwrap()
+    };
+    let write = |cx: &mut gpui::TestAppContext, text: &str| {
+        let input = json!({"id": label.as_str(), "text": text});
+        match act(cx, "annotation.update_note", input) {
+            Ok(Run::Change(wait, _)) => wait,
+            Ok(_) => panic!("the label was not shaped first"),
+            Err(error) => panic!("{error}"),
+        }
+    };
+    let text = |cx: &mut gpui::TestAppContext| {
+        cx.read(|cx| {
+            let edits = shared.read(cx).edits.clone().unwrap();
+            edits.get(&label).unwrap().fields["text"].clone()
+        })
+    };
+    let state = |state: fn(String) -> StateSummary, cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| test_support::set_state(state("0.2.0".into()), cx));
+    };
+    cx.update(|cx| {
+        let version = "0.2.0".into();
+        test_support::install_mock(StateSummary::Ready { version }, cx);
+    });
+
+    // Nothing has run yet: the text is held in its worker.
+    let mut wait = write(cx, "Written in time");
+    assert_eq!(ask_restart(cx).get(), Some(false), "the edit is under way");
+    state(
+        |version| StateSummary::Held {
+            version,
+            refusal: false,
+        },
+        cx,
+    );
+    settle(&writes, &profile.checkpoints, cx);
+    let answer = cx.update(|cx| (wait.poll)(cx)).unwrap();
+    assert_eq!(answer.is_ok(), engine);
+    let kept = if engine { "Written in time" } else { "Before" };
+    assert_eq!(text(cx), kept);
+
+    let ready = ask_restart(cx);
+    state(|version| StateSummary::Preserving { version }, cx);
+    settle(&writes, &profile.checkpoints, cx);
+    assert_eq!((ready.get(), dialogs(cx)), (Some(true), 0));
+    let holds = |bytes: &Vec<u8>| bytes.windows(kept.len()).any(|at| at == kept.as_bytes());
+    assert_eq!(profile.stored().values().any(holds), engine);
+
+    // The last proof is over. A text that is ready only now is not taken any more.
+    state(|version| StateSummary::Rechecking { version }, cx);
+    let before = profile.stored();
+    let mut late = write(cx, "Written too late");
+    settle(&writes, &profile.checkpoints, cx);
+    let answer = cx.update(|cx| (late.poll)(cx)).unwrap();
+    assert_eq!(
+        answer.unwrap_err().contains("restarting to install"),
+        engine
+    );
+    let refused = act(cx, "document.set_opening_page", json!({"page": 1}));
+    assert!(refused.is_err_and(|error| error.contains("restarting to install")));
+    let refused = act(cx, "annotation.delete", json!({"id": label.as_str()}));
+    assert!(refused.is_err());
+    settle(&writes, &profile.checkpoints, cx);
+    assert_eq!(text(cx), kept);
+    assert_eq!(profile.stored(), before, "nothing changed after the proof");
+
+    // The restart is given up: the same request works again.
+    state(|version| StateSummary::Ready { version }, cx);
+    assert!(act(cx, "annotation.delete", json!({"id": label.as_str()})).is_ok());
+    std::fs::remove_dir_all(profile.root).unwrap();
+}
+
+/// The notice of a postponed restart asks for a Save. The second restart comes while that Save still
+/// writes, and the third once the file has it.
+#[gpui::test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn the_restart_goes_on_only_once_the_save_it_asked_for_is_in_the_file(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::application::update::{StateSummary, test_support};
+
+    let profile = Profile::new("w45-save-while-held");
+    let file = profile.root.join("one.pdf");
+    let (writes, shared, gate) = cx.update(|cx| {
+        let (options, writes) = profile.app(cx);
+        let (shared, seed) = profile.changed("one.pdf", cx);
+        window::open(options, vec![seed], None, cx);
+        let gate = cx.global::<Session>().readers.push_open_gate();
+        test_support::install_mock(
+            StateSummary::Held {
+                version: "0.2.0".into(),
+                refusal: false,
+            },
+            cx,
+        );
+        (writes, shared, gate)
+    });
+    settle(&writes, &profile.checkpoints, cx);
+    // The file has one page, and the engine refuses to open it at a second one.
+    edit(&shared, 0, cx);
+    settle(&writes, &profile.checkpoints, cx);
+    let (handle, viewer) = only_viewer(cx);
+
+    handle
+        .update(cx, |_, window, cx| {
+            viewer.update(cx, |viewer, cx| viewer.agent_save(window, cx));
+        })
+        .unwrap();
+    assert!(cx.read(|cx| shared.read(cx).saving));
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        blank(),
+        "nothing is written yet"
+    );
+    assert_eq!(ask_restart(cx).get(), Some(false), "the Save is under way");
+
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| shared.read(cx).dirty()));
+    let saved = std::fs::read(&file).unwrap();
+    assert_ne!(saved, blank(), "the Save is in the file");
+    // The view opens the new bytes with a reader that needs no engine thread.
+    let _shown = cx.update(|cx| {
+        let path = shared.read(cx).view_path();
+        cx.global::<Session>().readers.inert_pdf(path, PAGE)
+    });
+    gate.send(Ok(())).unwrap();
+    settle(&writes, &profile.checkpoints, cx);
+
+    let ready = ask_restart(cx);
+    settle(&writes, &profile.checkpoints, cx);
+    assert_eq!((ready.get(), dialogs(cx)), (Some(true), 0));
+    cx.update(finish_update_restart);
+    settle(&writes, &profile.checkpoints, cx);
+    let restored = claim(&profile.checkpoints).unwrap();
+    assert_eq!(
+        (restored.claim.documents(), restored.recovered.len()),
+        (1, 0),
+        "its tab reopens from the file, with nothing left to recover"
+    );
+    drop(restored);
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+    std::fs::remove_dir_all(profile.root).unwrap();
+}
+
+/// Don't Save is an answer about the work it was asked for. The user types on in another window
+/// of the same document while the updater looks at the download once more.
+fn type_after_dont_save(fenced: bool, cx: &mut gpui::TestAppContext) {
+    use crate::application::update::{StateSummary, test_support};
+    use serde_json::json;
+    const LATE: &str = "Written after the answer";
+
+    let profile = Profile::new(&format!("w45-late-note-{fenced}"));
+    let (writes, shared, note) = cx.update(|cx| {
+        let (options, writes) = profile.app(cx);
+        let (shared, first) = profile.changed("one.pdf", cx);
+        let note = shared.update(cx, |document, cx| {
+            let mut edits = document.edits.clone().unwrap();
+            let mut note =
+                crate::pilot_edit::NoteDraft::sticky(0, PAGE, [40., 600.], "#1f2937").unwrap();
+            note.text = "Before".into();
+            edits.accept_sticky(note).unwrap();
+            let id = edits.live().next().unwrap().identity.id.clone();
+            document.set_edits("", edits, cx);
+            id
+        });
+        let second = seed(&shared, cx);
+        window::open(options.clone(), vec![first], None, cx);
+        window::open(options, vec![second], None, cx);
+        let version = "0.2.0".into();
+        test_support::install_mock(StateSummary::Ready { version }, cx);
+        (writes, shared, note)
+    });
+    let first = cx.update(preserve);
+    settle(&writes, &profile.checkpoints, cx);
+    assert!(futures::executor::block_on(first));
+    let windows = cx.read(workspaces);
+    let viewers: Vec<_> = windows
+        .iter()
+        .map(|window| {
+            window
+                .update(cx, |window, _, _| window.agent_tabs().1[0].3.clone())
+                .unwrap()
+        })
+        .collect();
+    let open_note = |window: usize, cx: &mut gpui::TestAppContext| {
+        windows[window]
+            .update(cx, |_, window_, cx| {
+                viewers[window].update(cx, |viewer, cx| {
+                    let input = json!({"id": note.as_str()});
+                    let input = input.as_object().unwrap();
+                    viewer
+                        .agent_action("annotation.open_note", input, false, window_, cx)
+                        .map(|_| ())
+                })
+            })
+            .unwrap()
+    };
+
+    // The disk is full: the newest edit has no recovery copy, so the restart asks.
+    hooks::on("commit", || Err(std::io::ErrorKind::StorageFull.into()));
+    edit(&shared, 2, cx);
+    let ready = ask_restart(cx);
+    settle(&writes, &profile.checkpoints, cx);
+    assert_eq!((ready.get(), dialogs(cx)), (None, 1));
+    let asking = cx.read(|cx| {
+        let asks = |viewer: &Entity<Viewer>| viewer.read(cx).dialog_kind() == Some("confirm-close");
+        viewers.iter().position(asks).unwrap()
+    });
+    let other = 1 - asking;
+    // Its card is open and says what the document says: no work to ask about.
+    open_note(other, cx).unwrap();
+    cx.simulate_keystrokes(windows[asking].window(), "down down enter");
+    settle(&writes, &profile.checkpoints, cx);
+    assert_eq!((ready.get(), dialogs(cx)), (Some(true), 0));
+    hooks::clear();
+
+    if fenced {
+        let version = "0.2.0".into();
+        cx.update(|cx| test_support::set_state(StateSummary::Rechecking { version }, cx));
+    }
+    let mut typing = gpui::VisualTestContext::from_window(windows[other].window(), cx);
+    typing.update(|window, _| window.activate_window());
+    typing.run_until_parked();
+    typing.simulate_input(LATE);
+    typing.run_until_parked();
+    let text = |cx: &mut gpui::TestAppContext| {
+        cx.read(|cx| viewers[other].read(cx).note_draft(cx).unwrap().text)
+    };
+    let taken = text(cx).contains(LATE);
+    // The same card in the window that asked.
+    let opened = open_note(asking, cx).is_ok();
+
+    cx.update(finish_update_restart);
+    // The exit writes what is left.
+    let last = cx.update(preserve);
+    settle(&writes, &profile.checkpoints, cx);
+    assert!(futures::executor::block_on(last));
+    let on_disk = profile
+        .stored()
+        .values()
+        .any(|bytes| bytes.windows(LATE.len()).any(|at| at == LATE.as_bytes()));
+    assert_eq!(on_disk, taken, "typed text is lost");
+    assert_eq!(taken, !fenced, "the field takes text only without a fence");
+    assert_eq!(opened, !fenced, "a card opens only without a fence");
+    assert_eq!(
+        cx.read(|cx| shared.read(cx).dirty()),
+        !fenced,
+        "Don't Save still holds for what it was asked for"
+    );
+    std::fs::remove_dir_all(profile.root).unwrap();
+}
+
+#[gpui::test]
+fn a_note_takes_no_text_after_the_last_check_of_a_restart(cx: &mut gpui::TestAppContext) {
+    type_after_dont_save(true, cx);
+}
+
+#[gpui::test]
+fn dont_save_does_not_cover_a_text_typed_after_it(cx: &mut gpui::TestAppContext) {
+    type_after_dont_save(false, cx);
+}
+
+/// Two windows, each with one changed PDF. The second PDF has a note and a bookmark.
+fn two_windows(
+    profile: &Profile,
+    cx: &mut gpui::TestAppContext,
+) -> (
+    mpsc::Receiver<Job>,
+    Entity<SharedDocument>,
+    WorkspaceHandle,
+    Entity<Viewer>,
+) {
+    let (writes, shared) = cx.update(|cx| {
+        let (options, writes) = profile.app(cx);
+        let one = profile.changed("one.pdf", cx).1;
+        let (shared, two) = profile.changed("two.pdf", cx);
+        shared.update(cx, |document, cx| {
+            let mut edits = document.edits.clone().unwrap();
+            let mut note =
+                crate::pilot_edit::NoteDraft::sticky(0, PAGE, [40., 600.], "#1f2937").unwrap();
+            note.text = "Before".into();
+            edits.accept_sticky(note).unwrap();
+            let bookmark = serde_json::json!({"title": "Before", "pageIndex": 0, "items": []});
+            let next = Metadata {
+                bookmarks: Some(vec![
+                    bookmark,
+                    serde_json::json!({"title": "Second", "pageIndex": 0, "items": []}),
+                ]),
+                ..edits.metadata().clone()
+            };
+            assert!(edits.set_metadata(next).unwrap());
+            document.set_edits("", edits, cx);
+        });
+        window::open(options.clone(), vec![one], None, cx);
+        window::open(options, vec![two], None, cx);
+        (writes, shared)
+    });
+    settle(&writes, &profile.checkpoints, cx);
+    let handle = cx.read(|cx| workspaces(cx)[1]);
+    let viewer = handle
+        .update(cx, |window, _, _| window.agent_tabs().1[0].3.clone())
+        .unwrap();
+    (writes, shared, handle, viewer)
+}
+
+/// An input method composes in a field of the window that does not ask for the restart. Text that
+/// it takes up again equals the old one at first, and is no edit yet.
+#[gpui::test]
+fn the_restart_waits_for_text_that_is_still_composed(cx: &mut gpui::TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    for (index, title) in [true, false].into_iter().enumerate() {
+        let profile = Profile::new(&format!("w45-composed-{index}"));
+        let mut app = cx.new_app();
+        let (writes, shared, handle, viewer) = two_windows(&profile, &mut app);
+        let field = handle
+            .update(&mut app, |_, window, cx| {
+                viewer.update(cx, |viewer, cx| {
+                    if title {
+                        viewer.type_bookmark_title("Before", window, cx);
+                        return viewer.bookmark_title_field().unwrap();
+                    }
+                    let id = viewer_note(&shared, cx);
+                    let input = serde_json::json!({ "id": id });
+                    let input = input.as_object().unwrap();
+                    let opened =
+                        viewer.agent_action("annotation.open_note", input, false, window, cx);
+                    assert!(opened.is_ok());
+                    viewer.note_field().unwrap()
+                })
+            })
+            .unwrap();
+        let compose = |text: Option<&str>, app: &mut gpui::TestAppContext| {
+            handle
+                .update(app, |_, window, cx| {
+                    field.update(cx, |field, cx| match text {
+                        Some(text) => {
+                            field.replace_and_mark_text_in_range(Some(0..6), text, None, window, cx)
+                        }
+                        None => field.unmark_text(window, cx),
+                    });
+                })
+                .unwrap();
+            app.run_until_parked();
+        };
+        compose(Some("Before"), &mut app);
+        assert!(!app.read(|cx| viewer.read(cx).has_unsaved_note(cx)));
+        let ready = ask_restart(&mut app);
+        settle(&writes, &profile.checkpoints, &mut app);
+        assert_eq!(ready.get(), Some(false), "title: {title}");
+        assert!(
+            app.read(|cx| field.read(cx).is_composing()),
+            "nothing is taken away from the input method"
+        );
+
+        // The text is as it was: nothing is left to wait for.
+        compose(None, &mut app);
+        let ready = ask_restart(&mut app);
+        settle(&writes, &profile.checkpoints, &mut app);
+        assert_eq!(ready.get(), Some(true), "title: {title}");
+        assert!(app.update(restart_keeps_all));
+
+        // It begins again after the proof.
+        if title {
+            handle
+                .update(&mut app, |_, window, cx| {
+                    viewer.update(cx, |viewer, cx| {
+                        viewer.type_bookmark_title("Before", window, cx)
+                    });
+                })
+                .unwrap();
+            let field = app.read(|cx| viewer.read(cx).bookmark_title_field().unwrap());
+            handle
+                .update(&mut app, |_, window, cx| {
+                    field.update(cx, |field, cx| {
+                        field.replace_and_mark_text_in_range(None, "ni", None, window, cx)
+                    });
+                })
+                .unwrap();
+            assert!(!app.update(restart_keeps_all), "the update can still stop");
+        }
+        std::fs::remove_dir_all(profile.root).unwrap();
+    }
+}
+
+fn viewer_note(shared: &Entity<SharedDocument>, cx: &App) -> String {
+    let edits = shared.read(cx).edits.as_ref().unwrap();
+    edits.live().next().unwrap().identity.id.clone()
+}
+
+/// The updater looks at the download once more after the work was read back from the disk. An edit
+/// of that time was not, so the installer must not be released.
+#[gpui::test]
+fn an_edit_between_the_proof_and_the_hand_over_stops_the_update(cx: &mut gpui::TestAppContext) {
+    let profile = Profile::new("w45-late-edit");
+    let (writes, shared, handle, viewer) = two_windows(&profile, cx);
+    let restart = |cx: &mut gpui::TestAppContext| {
+        let ready = ask_restart(cx);
+        settle(&writes, &profile.checkpoints, cx);
+        assert_eq!(ready.get(), Some(true));
+    };
+    assert!(
+        !cx.update(restart_keeps_all),
+        "no restart has proven anything"
+    );
+    restart(cx);
+    assert!(cx.update(restart_keeps_all));
+    edit(&shared, 3, cx);
+    assert!(!cx.update(restart_keeps_all));
+
+    // The next restart proves that too. Then a finished title waits in its field.
+    cx.update(clear_update_restart);
+    restart(cx);
+    assert!(cx.update(restart_keeps_all));
+    handle
+        .update(cx, |_, window, cx| {
+            viewer.update(cx, |viewer, cx| {
+                viewer.type_bookmark_title("After the proof", window, cx)
+            });
+        })
+        .unwrap();
+    assert!(!cx.update(restart_keeps_all));
+    cx.read(|cx| {
+        let edits = shared.read(cx).edits.as_ref().unwrap();
+        let bookmarks = edits.metadata().bookmarks.as_ref().unwrap();
+        assert_eq!(
+            bookmarks[0]["title"], "After the proof",
+            "it is an edit now"
+        );
+    });
+    std::fs::remove_dir_all(profile.root).unwrap();
+}
+
+/// After the installer is released the windows still receive input while the final checkpoint waits.
+#[gpui::test]
+fn the_other_window_cannot_edit_after_installer_handoff(cx: &mut gpui::TestAppContext) {
+    use crate::application::update::{StateSummary, test_support};
+    use gpui::{Modifiers, MouseButton::Left, VisualTestContext};
+    let profile = Profile::new("w45-handoff");
+    let (writes, shared, handle, viewer) = two_windows(&profile, cx);
+    handle
+        .update(cx, |_, window, cx| {
+            viewer.update(cx, |viewer, cx| {
+                viewer.type_bookmark_title("Kept", window, cx)
+            });
+        })
+        .unwrap();
+    let version = String::from("0.2.1");
+    cx.update(|cx| {
+        test_support::install_mock(
+            StateSummary::Preserving {
+                version: version.clone(),
+            },
+            cx,
+        )
+    });
+    let ready = ask_restart(cx);
+    settle(&writes, &profile.checkpoints, cx);
+    assert_eq!(ready.get(), Some(true));
+    assert!(cx.update(restart_keeps_all));
+    let bookmarks = |cx: &App| {
+        shared
+            .read(cx)
+            .edits
+            .as_ref()
+            .unwrap()
+            .metadata()
+            .bookmarks
+            .clone()
+            .unwrap()
+    };
+    let kept = cx.read(bookmarks);
+    assert_eq!(kept[0]["title"], "Kept");
+    let mut other = VisualTestContext::from_window(handle.window(), cx);
+    other.update(|window, cx| window.draw(cx).clear(cx));
+    let first = other.debug_bounds("bookmark-row-0").unwrap().center();
+    let second = other.debug_bounds("bookmark-row-1").unwrap().center();
+    // Start a drag before release. Its drop callback runs only after the handoff.
+    other.simulate_mouse_down(first, Left, Modifiers::none());
+    other.simulate_mouse_move(second, Left, Modifiers::none());
+    let mut final_write = cx.update(|cx| {
+        test_support::set_state(StateSummary::Exiting { version }, cx);
+        finish_update_restart(cx);
+        preserve(cx)
+    });
+    cx.run_until_parked();
+    assert!(futures::FutureExt::now_or_never(&mut final_write).is_none());
+    other.simulate_mouse_up(second, Left, Modifiers::none());
+    other.run_until_parked();
+    assert_eq!(cx.read(bookmarks), kept, "drop");
+    other.simulate_click(first, Modifiers::none());
+    other.run_until_parked();
+    for key in ["f2", "insert", "delete"] {
+        cx.simulate_keystrokes(handle.window(), key);
+        cx.run_until_parked();
+        assert!(
+            !cx.read(|cx| viewer.read(cx).is_typing_bookmark_title()),
+            "{key}"
+        );
+        assert_eq!(cx.read(bookmarks), kept, "{key}");
+    }
+    other.simulate_mouse_down(first, Left, Modifiers::none());
+    other.simulate_mouse_move(second, Left, Modifiers::none());
+    other.simulate_mouse_up(second, Left, Modifiers::none());
+    other.run_until_parked();
+    assert_eq!(cx.read(bookmarks), kept, "drag");
+    settle(&writes, &profile.checkpoints, cx);
+    assert!(futures::executor::block_on(final_write));
+}
+
+#[gpui::test]
+fn a_stroke_in_the_other_window_postpones_handoff_until_release(cx: &mut gpui::TestAppContext) {
+    use crate::shell::commands::{Action, Origin};
+    use gpui::{Modifiers, MouseButton::Left, VisualTestContext, point, px, size};
+    let profile = Profile::new("w45-ink");
+    let (writes, shared, handle, viewer) = two_windows(&profile, cx);
+    let mut other = VisualTestContext::from_window(handle.window(), cx);
+    other.simulate_resize(size(px(1280.), px(800.)));
+    other.update(|window, cx| {
+        viewer.update(cx, |v, cx| {
+            v.run_action(Action::Draw, Origin::Toolbar, window, cx)
+        });
+    });
+    let ready = ask_restart(cx);
+    settle(&writes, &profile.checkpoints, cx);
+    assert_eq!(ready.get(), Some(true));
+    assert!(cx.update(restart_keeps_all));
+    let ink = |cx: &App| {
+        shared
+            .read(cx)
+            .edits
+            .as_ref()
+            .unwrap()
+            .live()
+            .filter(|e| e.fields.get("tool").is_some_and(|tool| tool == "draw"))
+            .count()
+    };
+    let start = point(px(620.), px(390.));
+    let end = point(px(690.), px(450.));
+    other.simulate_mouse_down(start, Left, Modifiers::none());
+    other.simulate_mouse_move(end, Left, Modifiers::none());
+    assert_eq!(cx.read(ink), 0);
+    let may_install = cx.update(restart_keeps_all);
+    other.simulate_mouse_up(end, Left, Modifiers::none());
+    other.run_until_parked();
+    assert_eq!(cx.read(ink), 1, "the admitted stroke must finish");
+    assert!(
+        !may_install,
+        "the proof missed the stroke still being drawn"
+    );
+    cx.update(clear_update_restart);
+    let ready = ask_restart(cx);
+    settle(&writes, &profile.checkpoints, cx);
+    assert_eq!(ready.get(), Some(true));
+    assert!(cx.update(restart_keeps_all));
+}
+
+#[gpui::test]
+fn scan_choices_in_the_other_window_stop_at_handoff(cx: &mut gpui::TestAppContext) {
+    use crate::scan::review::{Ended, LoadState};
+    use gpui::{Modifiers, VisualTestContext, px, size};
+    let profile = Profile::new("w45-scan");
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (writes, shared, handle, viewer) = two_windows(&profile, cx);
+    let mut other = VisualTestContext::from_window(handle.window(), cx);
+    other.simulate_resize(size(px(1440.), px(1600.)));
+    other.update(|window, cx| {
+        shared.update(cx, |doc, _| {
+            doc.scan.load_state = LoadState::Loaded;
+            let basis = doc.scan_basis().unwrap().0;
+            let serial = doc.scan.begin(basis, 1).serial;
+            assert!(doc.scan.settle(serial, Err(Ended::Stopped)));
+        });
+        viewer.update(cx, |v, cx| v.toggle_scan(window, cx));
+    });
+    let click = |other: &mut VisualTestContext, id: &'static str| {
+        other.run_until_parked();
+        other.update(|window, cx| window.draw(cx).clear(cx));
+        let at = other
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("{id}"))
+            .center();
+        other.simulate_click(at, Modifiers::none());
+        other.run_until_parked();
+    };
+    let choices = |cx: &App| {
+        let options = &shared.read(cx).scan.options;
+        (options.crop, options.match_page_size)
+    };
+    click(&mut other, "scan-advanced-trigger");
+    let before = cx.read(choices);
+    click(&mut other, "scan-doc-match-size");
+    let kept = cx.read(choices);
+    assert_ne!(before, kept);
+    let ready = ask_restart(cx);
+    settle(&writes, &profile.checkpoints, cx);
+    assert_eq!(ready.get(), Some(true));
+    assert!(cx.update(restart_keeps_all));
+    let mut final_write = cx.update(|cx| {
+        finish_update_restart(cx);
+        preserve(cx)
+    });
+    cx.run_until_parked();
+    assert!(futures::FutureExt::now_or_never(&mut final_write).is_none());
+    for id in ["scan-doc-crop", "scan-doc-match-size", "scan-cleanup"] {
+        click(&mut other, id);
+        assert_eq!(cx.read(choices), kept, "{id}");
+    }
+    shared.update(cx, |doc, cx| {
+        assert!(doc.scan.can_undo());
+        doc.step_scan(1, false, cx);
+        assert!(
+            doc.scan.can_undo(),
+            "undo must leave the last choice in place"
+        );
+        doc.edit_scan(1, |options| options.crop = !options.crop, cx);
+        assert!(doc.scan.run.is_none() && !doc.scan.has_queued_run());
+        assert_eq!(
+            doc.start_scan_run(None, [PAGE].into(), viewer.downgrade(), None, cx),
+            Err("updates.restartingStatus")
+        );
+    });
+    assert_eq!(cx.read(choices), kept);
+    settle(&writes, &profile.checkpoints, cx);
+    assert!(futures::executor::block_on(final_write));
 }

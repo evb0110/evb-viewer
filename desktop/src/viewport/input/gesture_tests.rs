@@ -1217,6 +1217,26 @@ fn drag_label(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>
 }
 
 #[gpui::test]
+fn a_restart_waits_for_a_drag_of_an_unchanged_label(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("restart-label-drag", cx);
+    reopen_label(&view, cx);
+    assert!(cx.read(|cx| view.read(cx).can_restart(cx)));
+    let grip = cx.debug_bounds("label-move").unwrap().center();
+    let end = grip + point(px(22.), px(35.));
+    cx.simulate_mouse_down(grip, Left, Modifiers::none());
+    cx.simulate_mouse_move(end, Left, Modifiers::none());
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert!(!viewer.has_unsaved_note(cx));
+        assert!(!viewer.can_restart(cx));
+    });
+    cx.simulate_mouse_up(end, Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.read(|cx| view.read(cx).has_unsaved_note(cx)));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn label_grips_move_and_resize_without_leaving_the_field(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("draft-label-grips", cx);
     cx.simulate_accessibility_activation();

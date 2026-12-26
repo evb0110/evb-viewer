@@ -987,10 +987,12 @@ impl Updates {
         self.engine.as_ref()?.cohort.as_deref()
     }
 
+    /// A held restart waits for the user to save, and starts over with what is
+    /// there then.
     pub fn accepts_mutations(&self) -> bool {
         !matches!(
             self.state,
-            State::Preserving(_) | State::Held { .. } | State::Rechecking(_) | State::Exiting(_)
+            State::Preserving(_) | State::Rechecking(_) | State::Exiting(_)
         )
     }
 
@@ -1440,19 +1442,11 @@ impl Updates {
 
     /// Stop new mutations and provider effects before taking any snapshots.
     pub fn begin_install(&mut self) -> Option<PreservationTicket> {
-        let State::Ready(tag) = &self.state else {
+        let (State::Ready(tag) | State::Held { tag, .. }) = &self.state else {
             return None;
         };
         self.state = State::Preserving(tag.clone());
         Some(PreservationTicket(self.new_attempt()))
-    }
-
-    pub fn retry_preservation(&mut self) -> Option<PreservationTicket> {
-        let State::Held { tag, .. } = &self.state else {
-            return None;
-        };
-        self.state = State::Ready(tag.clone());
-        self.begin_install()
     }
 
     /// Whether an install that has begun can still be cancelled.
@@ -1481,6 +1475,27 @@ impl Updates {
         }
         self.new_attempt();
         true
+    }
+
+    /// Whether [`Self::finish`] would release an installer that can still be stopped.
+    pub fn releases(&self, completion: &Completion) -> bool {
+        completion.attempt.ptr_eq(&Arc::downgrade(&self.attempt))
+            && matches!(self.state, State::Rechecking(_))
+            && self.can_cancel()
+            && matches!(completion.result, Ok(Done::Prepared(Ok(_))))
+    }
+
+    /// Drops the prepared installer, which then never installs, and holds the restart instead.
+    pub fn postpone(&mut self, completion: Completion, reason: String) {
+        if self.releases(&completion)
+            && let State::Rechecking(tag) = &self.state
+        {
+            self.state = State::Held {
+                tag: tag.clone(),
+                reason,
+            };
+            self.new_attempt();
+        }
     }
 
     pub fn preservation_finished(

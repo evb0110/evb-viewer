@@ -3786,12 +3786,7 @@ impl WorkspaceWindow {
             };
             let (confirmed, requires_save_as) = {
                 let doc = shared.read(cx);
-                let confirmed = doc
-                    .edits
-                    .as_ref()
-                    .filter(|edits| edits.dirty())
-                    .is_some_and(|edits| answers.covers_document(doc.key, edits.generation()));
-                (confirmed, doc.requires_save_as)
+                (doc.discard_agreed(answers), doc.requires_save_as)
             };
             if !confirmed {
                 continue;

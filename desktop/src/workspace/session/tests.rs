@@ -2788,7 +2788,7 @@ fn constrained_restore_defers_hidden_clean_tab_until_selected(cx: &mut gpui::Tes
 }
 
 /// W45: a dirty tab whose drafts cannot be written goes through the existing close-prompt
-/// flow (`prepare_close`) for Cancel, Don't Save and Save instead of silently discarding edits.
+/// flow (`prepare_close`) for Cancel and Don't Save instead of silently discarding edits.
 #[gpui::test]
 fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("w45-dirty-restart");
@@ -2912,53 +2912,8 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
     assert_eq!(restored.zoom, Some(1.25));
 
     crate::store::drill::testing::clear();
-    // 3. Save on a newly generated (requires_save_as) dirty tab opens the Save As picker;
-    //    cancelling the picker cancels the update restart without discarding the document.
-    //    Without a store nothing is on disk, so it asks.
-    cx.update(|cx| cx.global_mut::<Session>().writer = None);
-    let gen_source = root.join("generated-src.pdf");
-    std::fs::write(&gen_source, b"%PDF-1.4\n").unwrap();
-    let generated = cx.update(|cx| {
-        let name = root.join("Combined.pdf");
-        let edits = PilotEdit::generated_in(&store, name.clone(), &gen_source).unwrap();
-        let doc = document::recovered(name, edits, Default::default(), cx);
-        let working = doc.read(cx).view_path();
-        let opened = cx.global::<Session>().readers.inert_pdf(working, page);
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(doc.clone());
-        let options = cx.global::<Session>().options.clone();
-        window::open(options, vec![seed], None, cx);
-        doc
-    });
-    cx.run_until_parked();
-    let gen_handle = cx.read(|cx| workspaces(cx)[1]);
-    let save_ready = std::rc::Rc::new(std::cell::Cell::new(None));
-    cx.update(|cx| {
-        let save_ready = save_ready.clone();
-        begin_update_restart(move |written, _| save_ready.set(Some(written)), cx);
-    });
-    settle(cx);
-    let gen_viewer = gen_handle
-        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
-        .unwrap();
-    assert_eq!(
-        cx.read(|cx| gen_viewer.read(cx).dialog_kind()),
-        Some("confirm-close")
-    );
-    cx.simulate_keystrokes(gen_handle.window(), "down enter");
-    assert!(
-        cx.did_prompt_for_new_path(),
-        "Save on requires_save_as tab opens Save As picker"
-    );
-    cx.simulate_new_path_selection(|_| None);
-    cx.run_until_parked();
-    assert_eq!(
-        save_ready.get(),
-        None,
-        "cancelled Save As must cancel restart"
-    );
-    assert!(cx.read(|cx| generated.read(cx).dirty()));
-
+    // The installer has taken over. This session can no longer start another restart.
+    assert!(!cx.read(can_restart));
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -6450,7 +6405,7 @@ fn rehearsal_settings_updates_action_reaches_primary_button_across_states(
         "Ready (Settings tab backgrounded): SETTINGS_UPDATES_ACTION must focus search and trigger Install"
     );
 
-    // 4. Held (update::accepting(cx) == false!) -> Cancel
+    // 4. Held -> Install
     view.update(|_, cx| {
         test_support::set_state(
             StateSummary::Held {
@@ -6468,10 +6423,33 @@ fn rehearsal_settings_updates_action_reaches_primary_button_across_states(
             UpdateCommand::Check,
             UpdateCommand::Download,
             UpdateCommand::Install,
-            UpdateCommand::Cancel
+            UpdateCommand::Install
         ],
-        "Held (!update::accepting): SETTINGS_UPDATES_ACTION must trigger Cancel"
+        "Held: SETTINGS_UPDATES_ACTION must trigger Install"
     );
+    view.simulate_accessibility_activation();
+    view.update(|window, cx| {
+        test_support::set_state(
+            StateSummary::Held {
+                version: "0.0.1-nightly.20261222.3".into(),
+                refusal: false,
+            },
+            cx,
+        );
+        window.draw(cx).clear(cx);
+        let nodes = crate::ui::a11y_nodes(window);
+        let count = |label: &str| {
+            let named = nodes.values().filter(|node| node["aria"]["label"] == label);
+            named.count()
+        };
+        assert_eq!(count("Install and Restart"), 1);
+        assert_eq!(
+            count("Cancel"),
+            1,
+            "a postponed restart can be given up here"
+        );
+        assert_eq!(count("Skip This Version") + count("Later"), 0);
+    });
 
     std::fs::remove_dir_all(root).unwrap();
 }
