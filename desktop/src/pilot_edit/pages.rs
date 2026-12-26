@@ -81,30 +81,8 @@ impl Margins {
         }
     }
 
-    /// Converts visual display margins `(top, bottom, left, right)` back into physical MediaBox
-    /// margins for a page rotated clockwise by `rotation` degrees.
     fn from_display(display: Self, rotation: u16) -> Self {
-        match crate::layout::quarter(i64::from(rotation)) {
-            90 => Self {
-                top: display.right,
-                bottom: display.left,
-                left: display.top,
-                right: display.bottom,
-            },
-            180 => Self {
-                top: display.bottom,
-                bottom: display.top,
-                left: display.right,
-                right: display.left,
-            },
-            270 => Self {
-                top: display.left,
-                bottom: display.right,
-                left: display.bottom,
-                right: display.top,
-            },
-            _ => display,
-        }
+        display.to_display(crate::layout::quarter(-i64::from(rotation)))
     }
 
     /// Mirrors visual left and right margins drawn on a page at `ref_rotation` onto a facing
@@ -1083,177 +1061,61 @@ mod tests {
 
     #[test]
     fn mirrored_crop_swaps_visual_left_and_right_across_0_90_180_270_and_mixed_rotations() {
-        let box_with_rot = |rotation: u16| PageBox {
-            view_box: [0., 0., 300., 200.],
-            rotation,
-            user_unit: 1.,
-        };
         let margins = Margins {
             top: 10.,
             bottom: 60.,
             left: 15.,
             right: 25.,
         };
-
-        // 0° pages: visual left/right = physical left/right.
-        let flat = [box_with_rot(0); 4];
-        let (odd_ref, _, _) = jobs(
-            &PageOp::Crop {
-                pages: vec![0, 1, 2, 3],
-                margins,
-                mirror: CropMirror::OppositeFrom { reference_page: 0 },
-            },
-            4,
-            &flat,
-            None,
-        )
-        .unwrap();
-        assert_eq!(odd_ref.len(), 1);
-        let crops = odd_ref[0]["options"]["payload"]["pageCrops"]
-            .as_array()
+        // Expected engine edges in physical top, bottom, left, right order.
+        let unchanged = [10., 60., 15., 25.];
+        let swap_x = [10., 60., 25., 15.];
+        let swap_y = [60., 10., 15., 25.];
+        for (rotations, reference_page, expected) in [
+            ([0; 4], 0, [unchanged, swap_x, unchanged, swap_x]),
+            ([90; 4], 0, [unchanged, swap_y, unchanged, swap_y]),
+            ([270; 4], 1, [swap_y, unchanged, swap_y, unchanged]),
+            ([0, 180, 0, 180], 0, [unchanged, swap_y, unchanged, swap_y]),
+            (
+                [0, 90, 180, 270],
+                0,
+                [
+                    unchanged,
+                    [15., 25., 10., 60.],
+                    [60., 10., 25., 15.],
+                    [25., 15., 60., 10.],
+                ],
+            ),
+        ] {
+            let boxes = rotations.map(|rotation| PageBox {
+                view_box: [0., 0., 300., 200.],
+                rotation,
+                user_unit: 1.,
+            });
+            let (steps, _, _) = jobs(
+                &PageOp::Crop {
+                    pages: vec![0, 1, 2, 3],
+                    margins,
+                    mirror: CropMirror::OppositeFrom { reference_page },
+                },
+                4,
+                &boxes,
+                None,
+            )
             .unwrap();
-        assert_eq!(crops.len(), 4);
-        assert_eq!(
-            (
-                crops[0]["top"].as_f64(),
-                crops[0]["bottom"].as_f64(),
-                crops[0]["left"].as_f64(),
-                crops[0]["right"].as_f64()
-            ),
-            (Some(10.), Some(60.), Some(15.), Some(25.))
-        );
-        assert_eq!(
-            (
-                crops[1]["top"].as_f64(),
-                crops[1]["bottom"].as_f64(),
-                crops[1]["left"].as_f64(),
-                crops[1]["right"].as_f64()
-            ),
-            (Some(10.), Some(60.), Some(25.), Some(15.))
-        );
-
-        // 90° pages: visual left/right = physical bottom/top, so mirroring swaps top <-> bottom.
-        let rot90 = [box_with_rot(90); 4];
-        let (steps90, _, _) = jobs(
-            &PageOp::Crop {
-                pages: vec![0, 1, 2, 3],
-                margins,
-                mirror: CropMirror::OppositeFrom { reference_page: 0 },
-            },
-            4,
-            &rot90,
-            None,
-        )
-        .unwrap();
-        let crops90 = steps90[0]["options"]["payload"]["pageCrops"]
-            .as_array()
-            .unwrap();
-        assert_eq!(
-            (
-                crops90[0]["top"].as_f64(),
-                crops90[0]["bottom"].as_f64(),
-                crops90[0]["left"].as_f64(),
-                crops90[0]["right"].as_f64()
-            ),
-            (Some(10.), Some(60.), Some(15.), Some(25.))
-        );
-        assert_eq!(
-            (
-                crops90[1]["top"].as_f64(),
-                crops90[1]["bottom"].as_f64(),
-                crops90[1]["left"].as_f64(),
-                crops90[1]["right"].as_f64()
-            ),
-            (Some(60.), Some(10.), Some(15.), Some(25.))
-        );
-
-        // 270° pages: visual left/right = physical top/bottom, so mirroring also swaps top <-> bottom.
-        let rot270 = [box_with_rot(270); 4];
-        let (steps270, _, _) = jobs(
-            &PageOp::Crop {
-                pages: vec![0, 1, 2, 3],
-                margins,
-                mirror: CropMirror::OppositeFrom { reference_page: 1 },
-            },
-            4,
-            &rot270,
-            None,
-        )
-        .unwrap();
-        let crops270 = steps270[0]["options"]["payload"]["pageCrops"]
-            .as_array()
-            .unwrap();
-        assert_eq!(
-            (
-                crops270[0]["top"].as_f64(),
-                crops270[0]["bottom"].as_f64(),
-                crops270[0]["left"].as_f64(),
-                crops270[0]["right"].as_f64()
-            ),
-            (Some(60.), Some(10.), Some(15.), Some(25.))
-        );
-        assert_eq!(
-            (
-                crops270[1]["top"].as_f64(),
-                crops270[1]["bottom"].as_f64(),
-                crops270[1]["left"].as_f64(),
-                crops270[1]["right"].as_f64()
-            ),
-            (Some(10.), Some(60.), Some(15.), Some(25.))
-        );
-
-        // Mixed duplex (odd 0°, even 180°): even page's physical left/right are already inverted
-        // on screen, so visual mirroring keeps physical left/right and swaps physical top/bottom.
-        let mixed = [
-            box_with_rot(0),
-            box_with_rot(180),
-            box_with_rot(0),
-            box_with_rot(180),
-        ];
-        let duplex_margins = Margins {
-            top: 15.,
-            bottom: 25.,
-            left: 60.,
-            right: 10.,
-        };
-        let (steps_mixed, _, _) = jobs(
-            &PageOp::Crop {
-                pages: vec![0, 1, 2, 3],
-                margins: duplex_margins,
-                mirror: CropMirror::OppositeFrom { reference_page: 0 },
-            },
-            4,
-            &mixed,
-            None,
-        )
-        .unwrap();
-        let crops_mixed = steps_mixed[0]["options"]["payload"]["pageCrops"]
-            .as_array()
-            .unwrap();
-        assert_eq!(
-            (
-                crops_mixed[1]["top"].as_f64(),
-                crops_mixed[1]["bottom"].as_f64(),
-                crops_mixed[1]["left"].as_f64(),
-                crops_mixed[1]["right"].as_f64()
-            ),
-            (Some(25.), Some(15.), Some(60.), Some(10.))
-        );
-        // Verify visual display margins on the 180° even page are indeed visually mirrored.
-        let even_physical = Margins {
-            top: crops_mixed[1]["top"].as_f64().unwrap(),
-            bottom: crops_mixed[1]["bottom"].as_f64().unwrap(),
-            left: crops_mixed[1]["left"].as_f64().unwrap(),
-            right: crops_mixed[1]["right"].as_f64().unwrap(),
-        };
-        assert_eq!(
-            even_physical.to_display(180),
-            Margins {
-                top: 15.,
-                bottom: 25.,
-                left: 10.,
-                right: 60.,
+            assert_eq!(steps.len(), 1);
+            let crops = steps[0]["options"]["payload"]["pageCrops"]
+                .as_array()
+                .unwrap();
+            assert_eq!(crops.len(), 4);
+            for (page, [top, bottom, left, right]) in expected.into_iter().enumerate() {
+                assert_eq!(
+                    crops[page],
+                    json!({"pageIndex": page, "top": top, "bottom": bottom, "left": left,
+                        "right": right, "physical": true}),
+                    "rotations {rotations:?}, reference {reference_page}, page {page}"
+                );
             }
-        );
+        }
     }
 }

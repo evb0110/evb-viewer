@@ -5855,7 +5855,6 @@ fn mirrored_crop_writes_visually_mirrored_crop_boxes_on_rotated_pages() {
     } in &cases
     {
         let mut doc = check_pdf(name, |path| write_rotated(path, rots));
-        let initial_pages = boxes(&doc);
         run(
             &mut doc,
             PageOp::Crop {
@@ -5909,6 +5908,6 @@ fn mirrored_crop_writes_visually_mirrored_crop_boxes_on_rotated_pages() {
                 idx + 1
             );
         }
-        assert_eq!(initial_pages.len(), 4);
+        assert_eq!(undone_sizes.page_count, 4);
     }
 }

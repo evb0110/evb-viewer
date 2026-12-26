@@ -177,15 +177,6 @@ impl SharedDocument {
         cx.notify();
     }
 
-    #[cfg(test)]
-    pub fn intercept_page_op_for_test(
-        &mut self,
-        handler: impl FnOnce(&PageOp, &mut Self, &mut Context<Self>) -> Task<Result<Paged, Error>>
-            + 'static,
-    ) {
-        self.page_op_interceptor = Some(Box::new(handler));
-    }
-
     /// Why a page operation cannot start now, as an `errors` key, or `None`.
     pub fn pages_blocked(&self) -> Option<&'static str> {
         if self.edits.as_ref().is_none_or(|edits| !edits.ready()) {
@@ -253,10 +244,6 @@ impl SharedDocument {
                 "Finish or cancel the picture being placed first.",
             )
             .with_reason(crate::engine::UserReason::FinishPicture));
-        }
-        #[cfg(test)]
-        if let Some(interceptor) = self.page_op_interceptor.take() {
-            return Ok(interceptor(&op, self, cx));
         }
         let name = op.name();
         let revision = self.revision.clone();

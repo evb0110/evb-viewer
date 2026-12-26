@@ -362,10 +362,6 @@ impl Controls {
         }
     }
 
-    pub(super) fn picker_open(&self) -> bool {
-        self.picker
-    }
-
     /// The kind of the open dialog, as the diagnostic log names it (M23).
     pub(super) fn dialog_kind(&self) -> Option<&'static str> {
         Some(match &self.dialog.as_ref()?.panel {

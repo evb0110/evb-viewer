@@ -1701,6 +1701,7 @@ impl Viewer {
     /// Lets the view's share of its document go. A seed's document, not yet attached, stays for the open.
     pub(super) fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
         self.tab.blank_insert = None;
+        self.controls.page_op_notice = None;
         self.controls.mark_menu_stale();
         if !std::mem::take(&mut self.tab.attached) {
             return;

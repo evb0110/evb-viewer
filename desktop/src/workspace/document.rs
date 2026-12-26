@@ -133,18 +133,7 @@ pub struct SharedDocument {
     pub protected: bool,
     unprotected_ok: bool,
     unprotected_copy_ok: bool,
-    #[cfg(test)]
-    page_op_interceptor: Option<PageOpInterceptor>,
 }
-
-#[cfg(test)]
-type PageOpInterceptor = Box<
-    dyn FnOnce(
-        &crate::pilot_edit::PageOp,
-        &mut SharedDocument,
-        &mut Context<SharedDocument>,
-    ) -> gpui::Task<Result<crate::pilot_edit::Paged, Error>>,
->;
 
 /// A picture a view is placing. The view owns the lease; the document keeps the picture as it is
 /// placed now, so that the recovery record holds it.
@@ -283,8 +272,6 @@ impl SharedDocument {
             agent_step: None,
             unprotected_ok: false,
             unprotected_copy_ok: false,
-            #[cfg(test)]
-            page_op_interceptor: None,
         }
     }
 
