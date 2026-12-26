@@ -368,7 +368,7 @@ test('nothing starts by itself with administrator rights', () => {
         const raised = script.split('\n').filter((line) => /insertmacro evbArm (?!SHELL_CONTEXT)/u.test(line));
         assert.deepEqual(
             raised.map((line) => line.trim()),
-            ['!insertmacro evbArm HKU "$R0\\" "${EVB_ASK_ENTRY}" "--evb-unfinished=all"'],
+            ['!insertmacro evbArm HKU "$evbPerson\\" "${EVB_ASK_ENTRY}" "--evb-unfinished=all"'],
         );
         inOrder(macros.customReplace, [
             '${if} $installMode == "all"\n      !insertmacro evbRetireOther',
@@ -378,8 +378,8 @@ test('nothing starts by itself with administrator rights', () => {
         inOrder(macros.preInit, ['HKLM "${EVB_REPAIR_KEY}" Folder', '${if} $R1 == ""', 'quitSuccess', 'evbShowUnfinished']);
         inOrder(macros.evbForgetEntries, [
             'evbDropEntries SHELL_CONTEXT',
-            'Call evbPersonSid',
-            'HKU "$R0\\${EVB_RUN_ONCE}" "${EVB_ASK_ENTRY}"',
+            '${if} $evbPerson != ""',
+            'HKU "$evbPerson\\${EVB_RUN_ONCE}" "${EVB_ASK_ENTRY}"',
         ]);
         // The record of a person gives no permission to a process with more rights.
         inOrder(headerPart(macros, 'evbAskRecord'), ['"hand"', 'Call evbIsRaised', '${orIf} $R2 == "true"\n        Return', 'Repair']);
@@ -452,7 +452,7 @@ test('setup for all users leaves the version of a person to that person', () => 
         assert.doesNotMatch(macros.customReplace, /HKEY_CURRENT_USER|HKCU "\$\{(UN)?INSTALL_/u);
         inOrder(macros.customSectionStart, [
             'Call evbPersonSid',
-            'ReadRegStr $evbUserFolder HKU "$R0',
+            'ReadRegStr $evbUserFolder HKU "$evbPerson',
             'StrCpy $INSTDIR "$PROGRAMFILES64\\${APP_FILENAME}"',
         ]);
         const removal = macros.customHeader.slice(macros.customHeader.indexOf('Function evbRemoveUserVersion'));
@@ -872,8 +872,16 @@ test('an earlier repair cannot find the record of a new setup', () => {
         ]);
         inOrder(macros.evbTakeEntry, ['${if} $R1 != ""', 'evbArm']);
         inOrder(macros.evbRetireOther, ['Call evbSameFolder', 'evbDropEntries HKU', 'evbArm HKU', 'evbFlushKey 0x80000003']);
-        // Without a person there is no notice, and then setup does not begin.
-        inOrder(macros.evbRetireOther, ['Call evbPersonSid', '${if} $R0 != ""', 'evbArm HKU', '${else}\n    StrCpy $evbFlushed "false"']);
+        // Without someone to notify, even an earlier setup's folders must stay untouched.
+        inOrder(macros.customSectionStart, [
+            '${if} $installMode == "all"\n    Call evbPersonSid',
+            'Pop $evbPerson\n    ${if} $evbPerson == ""',
+            'SetErrorLevel 2\n      Quit',
+            'Call evbAskRecord',
+            'ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder',
+            'Call evbPutBack',
+            '!insertmacro evbClearFolders',
+        ]);
         inOrder(macros.evbDropEntries, ['DeleteRegValue', 'ReadRegStr', '${if} "$R3$R4" != ""', 'StrCpy $evbFlushed "false"']);
     }
 });
@@ -889,10 +897,9 @@ test('a proven folder settles the record of the other scope for it', () => {
         ]);
         const [all, user] = macros.evbForgetOtherScope.split('\n  ${else}\n');
         inOrder(all, [
-            'Call evbPersonSid',
-            'ReadRegStr $R0 HKU',
+            'ReadRegStr $R0 HKU "$evbPerson',
             'Call evbSameFolder',
-            '${andIf} $R2 == "true"',
+            '${if} $R2 == "true"',
             'evbDropEntries HKU',
             'evbForgetApp HKU',
         ]);
