@@ -642,6 +642,8 @@ impl ReviewRole {
 
 #[derive(Clone, Copy, Debug)]
 struct CroppedOutput {
+    // A tied maximum keeps its first label but loses its scale on disagreement.
+    margin_scale: Option<f64>,
     page_number: u32,
     half: CanvasHalf,
     width_points: f64,
@@ -736,21 +738,20 @@ impl ReviewTracker {
         let (axes, role) = if let Some(axes) = fitted {
             (axes, ReviewRole::FittedToCanvas)
         } else {
-            // Track the first page/half reaching the largest width and height
-            // in the sizing cohort so the UI can always explain the matched
-            // page dimensions, even when no page crosses the 1.2x outlier gate.
-            if self
-                .width_driver
-                .is_none_or(|best| size.0 > best.width_points)
-            {
-                self.width_driver = Some(output);
-            }
-            if self
-                .height_driver
-                .is_none_or(|best| size.1 > best.height_points)
-            {
-                self.height_driver = Some(output);
-            }
+            let consider =
+                |driver: &mut Option<CroppedOutput>, extent: fn(CroppedOutput) -> f64| match driver
+                {
+                    Some(best) if extent(*best) >= extent(output) => {
+                        if extent(*best) == extent(output)
+                            && best.margin_scale != output.margin_scale
+                        {
+                            best.margin_scale = None;
+                        }
+                    }
+                    _ => *driver = Some(output),
+                };
+            consider(&mut self.width_driver, |crop| crop.width_points);
+            consider(&mut self.height_driver, |crop| crop.height_points);
             // A moderately larger minority crop can enlarge the canvas, but
             // the threshold for fitting its peers stays fixed for the book.
             if size.0 > self.canvas.0 {
@@ -1045,6 +1046,7 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
                 let (cw, ch) = size(printed);
                 if cw.is_finite() && ch.is_finite() && cw > 0. && ch > 0. {
                     outputs.push(CroppedOutput {
+                        margin_scale: Some(scale),
                         page_number: (p.index + 1) as u32,
                         half,
                         width_points: cw,
@@ -1188,6 +1190,14 @@ impl CanvasAccumulator {
             tracker.push(cohort_key, output);
         }
     }
+    /// A cropped canvas can be much smaller than the source paper. Preserve
+    /// the margin units used to size it only if both maxima and all ties agree.
+    pub fn cropped_margin_scale(&self) -> Option<f64> {
+        let review = self.review.as_ref()?;
+        let width = review.width_driver?.margin_scale?;
+        (review.height_driver?.margin_scale == Some(width)).then_some(width)
+    }
+
     /// Finalizes the matched canvas using exact pass-1 cohort aggregates and
     /// pass-2 streaming review state prepared by `begin_review` / `add_review`.
     pub fn finish_with_review(mut self, settled: bool) -> (Option<DocumentCanvas>, Option<V>) {
@@ -1375,6 +1385,7 @@ mod tests {
         };
         let outputs = [
             CroppedOutput {
+                margin_scale: Some(1.),
                 page_number: 1,
                 half: CanvasHalf::Full,
                 width_points: 400.0,
@@ -1382,6 +1393,7 @@ mod tests {
                 annotated: (400.0, 600.0),
             },
             CroppedOutput {
+                margin_scale: Some(1.),
                 page_number: 2,
                 half: CanvasHalf::Left,
                 width_points: 440.0, // within 1.2x of ref_size, widest
@@ -1389,6 +1401,7 @@ mod tests {
                 annotated: (440.0, 610.0),
             },
             CroppedOutput {
+                margin_scale: Some(1.),
                 page_number: 3,
                 half: CanvasHalf::Right,
                 width_points: 410.0,

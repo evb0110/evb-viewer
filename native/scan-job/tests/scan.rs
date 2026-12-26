@@ -3719,3 +3719,143 @@ fn a_book_is_cleaned_and_only_the_page_with_form_text_loses_its_text(
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn cropped_paper_keeps_pocket_scan_margins() -> Result<(), Box<dyn std::error::Error>> {
+    // The 1100 × 1650 scan needs 59 px per side even after its cropped
+    // paper becomes smaller than 500 mm at one point per pixel.
+    check_cropped_paper("pocket", 1, None)
+}
+
+#[test]
+fn mixed_crop_scales_do_not_shrink_the_ordinary_page() -> Result<(), Box<dyn std::error::Error>> {
+    // Equal requests with different scales, then separate width and height
+    // setters. In all cases check the same ordinary page, including its PDF
+    // image transform: shrinking it can leave the outer paper unchanged.
+    check_cropped_paper("ordinary-first", 2, Some(2))?;
+    check_cropped_paper("tall-first", 2, Some(1))?;
+    check_cropped_paper("twenty-plus-one", 21, Some(21))
+}
+
+fn check_cropped_paper(
+    label: &str,
+    count: u32,
+    tall_page: Option<u32>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use evb_pdf_image_combine::*;
+    use serde_json::json;
+    let dir = std::env::temp_dir().join(format!("scan-crop-{label}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let host = Files {
+        src: dir.join("scan.pdf"),
+        dir,
+    };
+    let pocket = tall_page.is_none();
+    let (w, h) = if pocket { (1100, 1650) } else { (3000, 4000) };
+    let ordinary = make_lined_pgm(w, h);
+    let tall = tall_page.map(|_| make_lined_pgm(4500, 6000));
+    let mut settings = json!({
+        "layoutMode":"force-single", "outputMode":"grayscale", "pageAlignment":"top-left",
+        "crop":true, "matchPageSize":true, "preserveOriginalQuality":true, "pageOverrides":{}
+    });
+    let pages = (1..=count).map(|n| {
+        let (data, width_points, height_points, bw, bh, mm) = if Some(n) == tall_page {
+            if count == 2 {
+                (tall.as_ref().unwrap(), 4500., 6000., 0.5, 0.5, 5)
+            } else {
+                (tall.as_ref().unwrap(), 4500., 6000., 0.4, 0.5, 10)
+            }
+        } else {
+            (
+                &ordinary,
+                w as f64,
+                h as f64,
+                0.75,
+                0.75,
+                if pocket { 5 } else { 10 },
+            )
+        };
+        settings["pageOverrides"][n.to_string()] = json!({
+            "marginsMm":{"leftMm":mm,"topMm":mm,"rightMm":mm,"bottomMm":mm},
+            "manualContentBoxes":{"full":{
+                "xNormalized":(1.-bw)/2., "yNormalized":(1.-bh)/2.,
+                "widthNormalized":bw,"heightNormalized":bh,"rotationDegrees":0
+            }}
+        });
+        PageSpec::Image {
+            page_size: Some(PdfPageSize {
+                width_points,
+                height_points,
+            }),
+            placement: None,
+            rotation_degrees: 0,
+            image: ImageSpec {
+                source: InputSource::Bytes {
+                    file_name: "sheet.pgm",
+                    data,
+                },
+                compression: ImageCompression::Auto,
+                processing: ImageProcessing::None,
+                size_guardrail: None,
+            },
+            frames: FramePolicy::ExactlyOne,
+        }
+    });
+    fs::write(
+        &host.src,
+        write_pdf(Vec::new(), pages, &PdfBuildOptions::default(), |_| {})?,
+    )?;
+    let number = if tall_page == Some(1) { 2 } else { 1 };
+    let options = ConvertOptions {
+        settings,
+        pages: Some(vec![number]),
+        ..Default::default()
+    };
+    let report = convert(
+        &host,
+        &ConvertOptions {
+            preview: Some(number),
+            preview_stage: Some(PreviewStage::Cleaned),
+            ..options.clone()
+        },
+    )?;
+    let margin = if pocket { 5. } else { 10. } * 300. / 25.4;
+    let paper_width = w as f64 * 0.75 + 2. * margin;
+    let review = report.matched_size_review.unwrap();
+    let width = review["targetWidthPoints"].as_f64().unwrap();
+    assert!((width - paper_width).abs() < 0.5, "{label}: {review}");
+    let height = review["targetHeightPoints"].as_f64().unwrap();
+    let paper_height = h as f64 * 0.75
+        + if count == 21 {
+            4. * margin
+        } else {
+            2. * margin
+        };
+    assert!((height - paper_height).abs() < 0.5, "{label}: {review}");
+    let meta = &report.preview.unwrap()["outputs"][0]["metadata"];
+    let px_per_pt = meta["canvasWidthPx"].as_f64().unwrap() / paper_width;
+    let left = meta["placementOffsetXPx"].as_f64().unwrap();
+    let content = meta["matchedCanvasContentWidthPx"].as_f64().unwrap();
+    assert!(
+        (left - margin * px_per_pt).abs() < 3.,
+        "{label}: left {left}"
+    );
+    assert!(
+        (content - w as f64 * 0.75 * px_per_pt).abs() < 4.,
+        "{label}: content {content}"
+    );
+
+    convert(&host, &options)?;
+    let bytes = fs::read(host.dir.join("output"))?;
+    let mut pdf = evb_pdf_page_ops::ScanSource::open(&bytes)?;
+    let info: serde_json::Value = serde_json::from_slice(&pdf.inspect(1, 1)?)?;
+    let matrix = &info["pages"][0]["rasterUses"][0]["placement"];
+    let placed_width = matrix[0]
+        .as_f64()
+        .unwrap()
+        .hypot(matrix[1].as_f64().unwrap());
+    assert!((placed_width - w as f64).abs() < 4., "{label}: {matrix}");
+    fs::remove_dir_all(host.dir)?;
+    Ok(())
+}
