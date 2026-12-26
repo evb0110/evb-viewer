@@ -1455,31 +1455,27 @@ pub struct Accessible {
 /// Applies a screen-reader `Action::SetTextSelection` onto the current selection layer.
 impl Layer {
     pub fn select_accessible(&mut self, anchor: (usize, usize), focus: (usize, usize)) -> bool {
-        let (anchor_ceil, focus_ceil) = match anchor.cmp(&focus) {
-            std::cmp::Ordering::Less => (false, true),
-            std::cmp::Ordering::Greater => (true, false),
-            std::cmp::Ordering::Equal => (false, false),
+        let endpoint = |(page, byte)| {
+            let offset = self.resident(page)?.utf16_at_byte(byte)?;
+            Some(End { page, offset })
         };
-        let Some(anchor_offset) = self
-            .resident(anchor.0)
-            .and_then(|text| text.utf16_near_byte(anchor.1, anchor_ceil))
-        else {
+        let (Some(anchor_end), Some(focus_end)) = (endpoint(anchor), endpoint(focus)) else {
             return false;
         };
-        let Some(focus_offset) = self
-            .resident(focus.0)
-            .and_then(|text| text.utf16_near_byte(focus.1, focus_ceil))
-        else {
+        // A tagged scalar can fall inside an indivisible glyph or DjVu zone.
+        // Require the exact slice Copy and markup would use, without widening.
+        let (first, last) = (anchor_end.min(focus_end), anchor_end.max(focus_end));
+        let exact = |page| {
+            self.resident(page)
+                .and_then(|text| self.slice_page(text, page, first, last))
+                .is_some_and(|slice| {
+                    (page != first.page || slice.utf16.start == first.offset)
+                        && (page != last.page || slice.utf16.end == last.offset)
+                })
+        };
+        if !exact(first.page) || (first.page != last.page && !exact(last.page)) {
             return false;
-        };
-        let anchor_end = End {
-            page: anchor.0,
-            offset: anchor_offset,
-        };
-        let focus_end = End {
-            page: focus.0,
-            offset: focus_offset,
-        };
+        }
         self.end();
         self.set_focus(anchor_end, focus_end);
         true

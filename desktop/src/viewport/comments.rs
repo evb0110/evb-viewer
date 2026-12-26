@@ -1997,6 +1997,41 @@ mod tests {
                 viewer.dismiss(window, cx);
             })
         });
+        // A refused range across repeated content must retire the old keyboard target too.
+        let refuse = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let mut repeated = run.clone();
+                    repeated.id = accesskit::NodeId(u64::MAX - 1);
+                    let range = accesskit::TextSelection {
+                        anchor: accesskit::TextPosition {
+                            node: run.id,
+                            character_index: 0,
+                        },
+                        focus: accesskit::TextPosition {
+                            node: repeated.id,
+                            character_index: 1,
+                        },
+                    };
+                    viewer.select_page_text(
+                        viewer.document.as_ref().unwrap().id,
+                        &[run.clone(), repeated],
+                        Some(&accesskit::ActionData::SetTextSelection(range)),
+                        window,
+                        cx,
+                    );
+                })
+            });
+        };
+        focus_note(cx);
+        refuse(cx);
+        cx.simulate_keystrokes("delete");
+        assert_kept(cx);
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.focus_link(link, window, cx)));
+        let page = cx.read(|cx| view.read(cx).page);
+        refuse(cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(cx.read(|cx| view.read(cx).page), page);
         focus_note(cx);
         select(cx);
         assert_kept(cx);
@@ -2017,6 +2052,8 @@ mod tests {
                 );
             })
         });
+        refuse(cx);
+        cx.read(|cx| assert!(view.read(cx).note_draft(cx).is_some()));
         select(cx);
         cx.read(|cx| assert!(view.read(cx).note_draft(cx).is_some()));
         let _ = std::fs::remove_dir_all(dir);

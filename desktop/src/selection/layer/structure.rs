@@ -888,6 +888,7 @@ impl TaggedPlan {
             .map(|index| builder.synthetic_node_id((document, page_number, index)))
             .collect();
 
+        let mut emitted = vec![false; self.nodes.len()];
         for (index, planned) in self.nodes.iter().enumerate() {
             let id = ids[index];
             let mut node = accesskit::Node::new(planned.role);
@@ -949,20 +950,32 @@ impl TaggedPlan {
                 actions.push((id, Press::Link(link_key)));
             }
 
-            if builder.push_child(id, node)
-                && planned.role == Role::TextRun
+            emitted[index] = builder.push_child(id, node);
+        }
+
+        // Inline links may be allocated before the paragraph's preceding text.
+        // Map endpoints in the same order a reader walks the published tree.
+        let mut pending: Vec<_> = self.roots.iter().rev().copied().collect();
+        while let Some(index) = pending.pop() {
+            if !emitted[index] {
+                continue;
+            }
+            let planned = &self.nodes[index];
+            pending.extend(planned.children.iter().rev().copied());
+            if planned.role == Role::TextRun
                 && let Some(value) = planned.value.as_deref()
             {
+                let id = ids[index];
                 if let Some(sel) = selection.as_mut() {
                     sel.marked_spans(page_number, id, value, &planned.selection_spans);
                 }
-                if let Some(published) = reading::PublishedRun::from_marked(
+                if let Some(run) = reading::PublishedRun::from_marked(
                     page_number,
                     id,
                     value,
                     &planned.selection_spans,
                 ) {
-                    runs.push(published);
+                    runs.push(run);
                 }
             }
         }

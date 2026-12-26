@@ -5100,8 +5100,12 @@ fn rotate_render_image(image: &RenderImage, delta_degrees: u16) -> Option<Arc<Re
 }
 
 impl Viewer {
-    fn can_select_page_text(&self) -> bool {
+    fn can_select_page_text(&self, window: &Window, cx: &gpui::App) -> bool {
         self.document.is_some()
+            && !crate::assistant::panel::has_open_guide(
+                window.window_handle().window_id().as_u64(),
+                cx,
+            )
             && !self.scan_open()
             && !self.converting()
             && self.dialog_kind().is_none()
@@ -5115,17 +5119,32 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.can_select_page_text()
+        if self.can_select_page_text(window, cx)
             && let Some(accesskit::ActionData::SetTextSelection(selection)) = data
             && let Some(doc) = &mut self.document
             && doc.id == doc_id
-            && let Some((anchor, focus)) =
-                crate::selection::layer::resolve_text_selection(&doc.text, runs, selection)
-            && doc.text.select_accessible(anchor, focus)
         {
+            let accepted =
+                crate::selection::layer::resolve_text_selection(&doc.text, runs, selection)
+                    .is_some_and(|(anchor, focus)| doc.text.select_accessible(anchor, focus));
+            if !accepted {
+                // Foreign or obsolete positions do not replace a current selection.
+                if ![selection.anchor, selection.focus].iter().all(|pos| {
+                    runs.iter()
+                        .any(|run| run.id == pos.node && pos.character_index < run.offsets.len())
+                }) {
+                    return;
+                }
+                doc.text.clear();
+                self.editor.feedback_key("common.selectionUnavailable");
+            }
             doc.text.leave_link();
             self.release_annotation_focus();
             window.focus(&self.focus, cx);
+            if accepted {
+                // SetTextSelection submits a range atomically. A caret has no markup.
+                self.apply_armed_markup(cx);
+            }
             cx.notify();
         }
     }
@@ -5223,7 +5242,7 @@ impl Render for Viewer {
             .when(reading && conversion.is_none(), |area| {
                 area.track_focus(&self.focus)
             })
-            .when(self.can_select_page_text(), |area| {
+            .when(self.can_select_page_text(window, cx), |area| {
                 let text_runs = text_runs.clone();
                 let entity = entity.clone();
                 area.on_a11y_action(

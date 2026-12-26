@@ -1056,7 +1056,17 @@ fn model_picker_popover_and_image_lightbox_work_with_shared_controls(
             div()
                 .size_full()
                 .flex()
-                .justify_end()
+                .child(
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .debug_selector(|| "preview-reader".into())
+                        .track_focus(&self.viewer.read(cx).focus_handle(cx))
+                        .on_mouse_down(gpui::MouseButton::Left, {
+                            let focus = self.viewer.read(cx).focus_handle(cx);
+                            move |_, window, cx| window.focus(&focus, cx)
+                        }),
+                )
                 .when_some(mounted, |d, (el, _)| d.child(el))
         }
     }
@@ -1170,6 +1180,21 @@ fn model_picker_popover_and_image_lightbox_work_with_shared_controls(
         let panel = &cx.global::<Assistant>().panels[&owner];
         assert!(panel.expanded_image.is_none());
         assert!(panel.images[0].focus.is_focused(window));
+    });
+
+    visual.update(|window, cx| composer::open_image_preview(&owner, 0, window, cx));
+    check_preview(visual, 0, 0);
+    let reader = visual.debug_bounds("preview-reader").unwrap();
+    visual.simulate_click(reader.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert!(
+            panel.expanded_image.is_none(),
+            "leaving the preview reveals the panel"
+        );
+        assert!(!panel.images[0].focus.is_focused(window));
     });
 
     // Wide, Reasoning is a column beside the list. Below Stable's 640 px it

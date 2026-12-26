@@ -179,10 +179,11 @@ struct TimelineState {
     /// Session whose finalized assistant replies have already been recorded so
     /// switching tabs or reopening history never re-announces older answers.
     announced_session: Option<String>,
+    live_working_turn: Option<u64>,
     seen_finalized: HashSet<usize>,
     history_len: usize,
     /// Latest finalized assistant reply to announce via a polite live region.
-    live_reply: Option<(usize, String)>,
+    live_reply: Option<(usize, SharedString)>,
 }
 
 fn spoken_assistant_reply(message: &Message, strings: &Strings) -> Option<String> {
@@ -583,56 +584,52 @@ pub(super) fn render_timeline(
         scroll.scroll_to_bottom();
     }
 
-    let live_reply = {
-        let (msg_count, finalized_now): (usize, Vec<(usize, Option<String>)>) = conversation_key
-            .and_then(|key| {
-                cx.global::<Assistant>()
-                    .chats
-                    .as_ref()
-                    .and_then(|chats| chats.get(key))
-            })
-            .map(|c| {
-                (
-                    c.messages.len(),
-                    c.messages
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, m)| m.role == Role::Assistant && m.finalized)
-                        .map(|(idx, m)| (idx, spoken_assistant_reply(m, strings)))
-                        .collect(),
-                )
-            })
-            .unwrap_or_default();
-        timeline_state.update(cx, |state, _| {
-            if state.announced_session != session_key {
-                state.announced_session = session_key.clone();
-                state.history_len = msg_count;
-                state.seen_finalized.clear();
-                state.live_reply = None;
-                for (idx, _) in finalized_now {
-                    state.seen_finalized.insert(idx);
-                }
-            } else {
-                state.history_len = state.history_len.min(msg_count);
-                state.seen_finalized.retain(|&idx| idx < msg_count);
-                if state
-                    .live_reply
-                    .as_ref()
-                    .is_some_and(|(idx, _)| *idx >= msg_count)
-                {
-                    state.live_reply = None;
-                }
-                for (idx, spoken) in finalized_now {
-                    if state.seen_finalized.insert(idx)
-                        && let Some(reply) = spoken
-                    {
-                        state.live_reply = Some((idx, reply));
-                    }
-                }
+    let live_reply = timeline_state.update(cx, |state, cx| {
+        let conversation =
+            conversation_key.and_then(|key| cx.global::<Assistant>().chats.as_ref()?.get(key));
+        let count = conversation.map_or(0, |c| c.messages.len());
+        let active = window.is_a11y_active();
+        let changed = state.announced_session != session_key;
+        if changed {
+            state.announced_session = session_key;
+            state.history_len = count;
+            state.seen_finalized.clear();
+            state.live_reply = None;
+            state.live_working_turn = None;
+        }
+        state.history_len = state.history_len.min(count);
+        state.seen_finalized.retain(|&idx| idx < count);
+        if state
+            .live_reply
+            .as_ref()
+            .is_some_and(|(idx, _)| *idx >= count)
+        {
+            state.live_reply = None;
+        }
+        let c = conversation?;
+        state.live_working_turn = c.active_turn().filter(|&turn| {
+            active
+                && c.busy()
+                && !matches!(c.status, Status::Stopping)
+                && (state.live_working_turn == Some(turn)
+                    || c.announced_turn.replace(Some(turn)) != Some(turn))
+        });
+        // A provider can seal a message before reporting a tool call or failure.
+        // Wait for the turn outcome, then format only newly completed answers.
+        for (idx, message) in c.messages.iter().enumerate() {
+            if message.role == Role::Assistant
+                && message.finalized
+                && !(message.turn.is_some() && message.turn == c.active_turn())
+                && state.seen_finalized.insert(idx)
+                && active
+                && !changed
+                && let Some(reply) = spoken_assistant_reply(message, strings)
+            {
+                state.live_reply = Some((idx, reply.into()));
             }
-            state.live_reply.clone()
-        })
-    };
+        }
+        state.live_reply.clone()
+    });
 
     let conversation = conversation_key.and_then(|key| {
         cx.global::<Assistant>()
@@ -667,7 +664,7 @@ fn render_timeline_contents(
     scroll: &ScrollHandle,
     panel_copied: Option<CopiedTarget>,
     presets: Option<AnyElement>,
-    live_reply: Option<(usize, String)>,
+    live_reply: Option<(usize, SharedString)>,
     timeline_state: &Entity<TimelineState>,
     strings: &Strings,
     theme: Theme,
@@ -1263,11 +1260,7 @@ fn render_timeline_contents(
             )
     });
 
-    let live_working_turn = conversation.and_then(|c| {
-        (c.busy() && !matches!(c.status, Status::Stopping) && c.retry.is_none())
-            .then(|| c.active_turn())
-            .flatten()
-    });
+    let live_working_turn = timeline_state.read(cx).live_working_turn;
     let live_reply_el = live_reply.map(|(idx, reply)| {
         div()
             .id(("assistant-reply-status", idx))
@@ -2064,6 +2057,107 @@ mod tests {
                 window.painted_quads().len()
             );
         });
+    }
+
+    #[gpui::test]
+    fn working_stays_quiet_on_retry_and_remount(cx: &mut TestAppContext) {
+        let owner = DocumentTab {
+            tab: "tab-spoken-answers".into(),
+            document: Some(11),
+        };
+        let (key, _dir) = cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            runtime::install_with(None, false, Vec::new(), cx);
+            super::super::ensure(&owner, cx);
+            install_test_chat(
+                &owner,
+                vec![
+                    test_message(Role::User, "Earlier question", None),
+                    test_message(Role::Assistant, "Earlier finalized history.", None),
+                ],
+                Vec::new(),
+                cx,
+            )
+        });
+        let harness_owner = owner.clone();
+        let key_ref = key.clone();
+        let handle = cx.open_window(size(px(380.), px(440.)), move |_, _| TimelineHarness {
+            owner: harness_owner,
+            key: key_ref,
+            scroll: ScrollHandle::new(),
+            force_released: false,
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.simulate_accessibility_activation();
+        let draw_nodes = |visual: &mut VisualTestContext| {
+            visual.refresh().unwrap();
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                crate::ui::a11y_nodes(window)
+            })
+        };
+
+        let working = visual.read(|cx| {
+            cx.global::<Settings>()
+                .active
+                .strings
+                .text("assistant.working")
+                .to_owned()
+        });
+        let status = |visual: &mut VisualTestContext| {
+            draw_nodes(visual)
+                .values()
+                .find(|n| n["aria"]["role"] == "Status" && n["aria"]["value"] == working)
+                .map(|n| n["accesskit_id"].clone())
+        };
+        let update = |visual: &mut VisualTestContext, turn, retry| {
+            visual.update(|_, cx| {
+                let chat = cx
+                    .global_mut::<Assistant>()
+                    .chats
+                    .as_mut()
+                    .unwrap()
+                    .open_for_test(&key, Driver::Codex);
+                chat.set_turn_for_test(turn);
+                chat.status = Status::Streaming;
+                chat.retry = retry;
+                cx.refresh_windows();
+            })
+        };
+        update(&mut visual, 2, None);
+        let initial = status(&mut visual).expect("Working starts");
+        assert_eq!(status(&mut visual), Some(initial.clone()));
+        update(
+            &mut visual,
+            2,
+            Some(Retry {
+                attempt: 1,
+                max: 10,
+                status: Some(529),
+            }),
+        );
+        assert_eq!(
+            status(&mut visual),
+            Some(initial.clone()),
+            "retry must not remove and re-add Working"
+        );
+        update(&mut visual, 2, None);
+        assert_eq!(status(&mut visual), Some(initial));
+        visual.update(|window, _| window.remove_window());
+        let key_ref = key.clone();
+        let second = cx.open_window(size(px(380.), px(440.)), move |_, _| TimelineHarness {
+            owner,
+            key: key_ref,
+            scroll: ScrollHandle::new(),
+            force_released: false,
+        });
+        let mut reopened = VisualTestContext::from_window(second.into(), cx);
+        reopened.simulate_accessibility_activation();
+        assert_eq!(status(&mut reopened), None);
+        update(&mut reopened, 3, None);
+        assert!(status(&mut reopened).is_some());
     }
 
     #[gpui::test]

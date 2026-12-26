@@ -3116,3 +3116,86 @@ pub(crate) fn first_character_action(
         }),
     )
 }
+
+pub(crate) fn skipped_word_page() -> layer::Layer {
+    let mut layer = layer::Layer::default();
+    layer.place([placed(1)].into_iter());
+    layer.request(1, 1);
+    layer.receive(
+        1,
+        Some(layer::PageData::Text(marked_inventory(&[
+            ("a", "Alpha", 72., 720.),
+            ("b", "Secret", 72., 690.),
+            ("c", "Gamma", 72., 660.),
+        ]))),
+    );
+    layer
+}
+
+#[gpui::test]
+fn nested_link_selection_follows_spoken_children(cx: &mut gpui::TestAppContext) {
+    for (first, link) in [("b", "a"), ("a", "b")] {
+        let mut layer = skipped_word_page();
+        layer.request(2, 1);
+        layer.receive(2,layer::PageData::decode(json!({"kind":"structure","tree":{"role":"Root","children":[{"role":"P","children":[{"type":"content","id":first},{"role":"Link","children":[{"type":"content","id":link}]},{"type":"content","id":"c"}]}]}})));
+        let probe = A11yProbeView::new(layer.clone(), Default::default());
+        let runs = probe.runs.clone();
+        let echo = probe.selection.clone();
+        let (view, visual) = cx.add_window_view(move |_, _| probe);
+        visual.simulate_accessibility_activation();
+        let nodes = visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            crate::ui::a11y_nodes(window)
+        });
+        let position = |word: &str, character_index| {
+            let node = nodes
+                .values()
+                .find(|n| n["aria"]["role"] == "TextRun" && n["aria"]["value"] == word)
+                .unwrap();
+            accesskit::TextPosition {
+                node: accesskit::NodeId(node["accesskit_id"].as_str().unwrap().parse().unwrap()),
+                character_index,
+            }
+        };
+        let a = position("Alpha", 0);
+        let c = position("Gamma", 5);
+        for (anchor, focus) in [(a, c), (c, a)] {
+            let request = accesskit::TextSelection { anchor, focus };
+            let resolved = layer::resolve_text_selection(&layer, &runs.borrow(), &request);
+            if first == "b" {
+                assert!(
+                    resolved.is_none(),
+                    "Secret precedes Alpha in the spoken paragraph"
+                );
+                continue;
+            }
+            let (start, end) = resolved.unwrap();
+            assert!(layer.select_accessible(start, end));
+            assert_eq!(layer.copy_text(), "Alpha\nSecret\nGamma");
+            let mut drag = layer.clone();
+            drag.begin(pointer(73., 70.), 1);
+            drag.release(pointer(101., 130.));
+            assert_eq!(drag.copy_text(), layer.copy_text());
+            assert_eq!(layer.selected()[0].1.quads, drag.selected()[0].1.quads);
+            visual.update(|window, cx| {
+                view.update(cx, |probe, cx| {
+                    probe.layer = layer.clone();
+                    cx.notify();
+                });
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            assert_eq!(*echo.borrow(), Some(request));
+        }
+    }
+}
+
+#[test]
+fn partial_painted_cluster_is_not_a_whole_selection() {
+    let mut ligature = page_of(inventory("ligature"), json!([]));
+    assert!(ligature.select_accessible((1, 1), (1, 4)));
+    assert_eq!(ligature.copy_text(), "ﬃ");
+    let mut layer = skipped_word_page();
+    assert!(!layer.select_accessible((1, 0), (1, 2)));
+    assert_eq!(layer.copy_text(), "");
+}

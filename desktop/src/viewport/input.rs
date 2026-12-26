@@ -767,6 +767,107 @@ mod pointer_tests {
     }
 
     #[gpui::test]
+    fn accessible_armed_markup_commits_the_selected_passage(cx: &mut gpui::TestAppContext) {
+        use crate::shell::commands::Action::*;
+        let (dir, view, cx) = editable_tab("accessible-armed", cx);
+        for (action, subtype) in [
+            (Highlight, "Highlight"),
+            (Underline, "Underline"),
+            (StrikeOut, "StrikeOut"),
+            (Squiggly, "Squiggly"),
+        ] {
+            mount(&view, cx, false);
+            cx.update(|window, cx| {
+                view.update(cx, |v, cx| {
+                    let id = v.document.as_ref().unwrap().id;
+                    let (run, action_data) =
+                        crate::selection::tests::first_character_action(accesskit::NodeId(1));
+                    v.platform(action, window, cx);
+                    let mut caret = action_data.clone();
+                    if let accesskit::ActionData::SetTextSelection(range) = &mut caret {
+                        range.focus = range.anchor;
+                    }
+                    v.select_page_text(id, std::slice::from_ref(&run), Some(&caret), window, cx);
+                    assert_eq!(v.edit_snapshot().unwrap().1.live().count(), 0);
+                    v.select_page_text(id, &[run], Some(&action_data), window, cx);
+                    let (_, edits) = v.edit_snapshot().unwrap();
+                    assert_eq!(
+                        edits
+                            .live()
+                            .next()
+                            .expect("armed selection writes markup")
+                            .fields["subtype"],
+                        subtype
+                    );
+                    assert!(!action.state(v.focus_state(window, cx)).selected);
+                    v.history(false, cx);
+                })
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn setup_guide_blocks_delayed_page_selection(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("accessible-guide", cx);
+        mount(&view, cx, false);
+        cx.update(|window, cx| {
+            crate::assistant::runtime::install_with(None, false, Vec::new(), cx);
+            let (run, action) =
+                crate::selection::tests::first_character_action(accesskit::NodeId(1));
+            crate::assistant::panel::show_guide(window, cx);
+            let focus = window.focused(cx);
+            view.update(cx, |v, cx| {
+                let id = v.document.as_ref().unwrap().id;
+                v.select_page_text(id, &[run], Some(&action), window, cx);
+                assert_eq!(v.document.as_ref().unwrap().text.copy_text(), "");
+                assert_eq!(window.focused(cx), focus);
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn refused_replacement_cancels_previous_selection(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("accessible-replacement", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                let doc = v.document.as_mut().unwrap();
+                let id = doc.id;
+                doc.text = crate::selection::tests::skipped_word_page();
+                let (mut a, _) =
+                    crate::selection::tests::first_character_action(accesskit::NodeId(1));
+                a.offsets = (0..=5).collect();
+                let mut c = a.clone();
+                c.id = accesskit::NodeId(2);
+                c.offsets = (13..=18).collect();
+                let action = |node| {
+                    accesskit::ActionData::SetTextSelection(accesskit::TextSelection {
+                        anchor: accesskit::TextPosition {
+                            node,
+                            character_index: 0,
+                        },
+                        focus: accesskit::TextPosition {
+                            node: c.id,
+                            character_index: 5,
+                        },
+                    })
+                };
+                let runs = [a.clone(), c.clone()];
+                for node in [c.id, accesskit::NodeId(99)] {
+                    v.select_page_text(id, &runs, Some(&action(node)), window, cx);
+                    assert_eq!(v.document.as_ref().unwrap().text.copy_text(), "Gamma");
+                }
+                v.select_page_text(id, &runs, Some(&action(a.id)), window, cx);
+                assert_eq!(v.document.as_ref().unwrap().text.copy_text(), "");
+                v.platform(crate::shell::commands::Action::Highlight, window, cx);
+                assert_eq!(v.edit_snapshot().unwrap().1.live().count(), 0);
+            })
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn annotation_parity_markup_arms_before_a_selection_and_writes_on_release(
         cx: &mut gpui::TestAppContext,
     ) {

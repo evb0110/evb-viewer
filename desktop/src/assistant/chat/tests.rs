@@ -1874,3 +1874,26 @@ fn a_retry_shows_until_the_provider_goes_on() {
         }
     }
 }
+
+#[test]
+fn sealed_reply_before_failure_is_transcript_only() {
+    let mut rig = rig("");
+    let key = rig.key("pi", "tab-a");
+    rig.chats.open(&key, Driver::Pi).turn = Some(1);
+    for event in [
+        Event::Message {
+            item_id: None,
+            text: "Answer fragment".into(),
+        },
+        Event::Failed("Provider failed".into()),
+    ] {
+        assert!(rig.chats.apply_event(Tagged {
+            key: key.clone(),
+            generation: 0,
+            event: Ok(event)
+        }));
+    }
+    let reply = &rig.chats.get(&key).unwrap().messages[0];
+    assert_eq!(reply.text, "Answer fragment");
+    assert!(reply.incomplete);
+}

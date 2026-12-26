@@ -353,7 +353,7 @@ pub fn open_guide(window: &mut Window, cx: &mut App) {
     runtime::refresh_guide(cx);
 }
 
-pub(super) fn show_guide(window: &mut Window, cx: &mut App) {
+pub(crate) fn show_guide(window: &mut Window, cx: &mut App) {
     let id = window.window_handle().window_id().as_u64();
     let opener = window.focused(cx);
     let focus = cx.focus_handle();
@@ -403,6 +403,25 @@ fn mount_with_state(
     }
     ensure(&owner, cx);
     let theme = Theme::new(cx.global::<Settings>().active.dark);
+    // Moving focus to the reader dismisses the preview without taking focus back.
+    if cx
+        .global::<Assistant>()
+        .panels
+        .get(&owner)?
+        .expanded_image
+        .as_ref()
+        .is_some_and(|preview| {
+            !preview
+                .controls
+                .iter()
+                .any(|control| control.is_focused(window))
+        })
+    {
+        cx.global_mut::<Assistant>()
+            .panels
+            .get_mut(&owner)?
+            .expanded_image = None;
+    }
     let assistant = cx.global::<Assistant>();
     let panel = assistant.panels.get(&owner)?;
     if !panel.open {
