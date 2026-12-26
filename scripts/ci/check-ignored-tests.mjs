@@ -26,7 +26,10 @@ import { fileURLToPath } from 'node:url';
 /** @typedef {{ file: string, line: number, fnName: string, attribute: string }} IIgnoredTest */
 /** @typedef {{ kind: 'lane', workflow: string, jobId: string, needle: string, reason: string } | { kind: 'pending-pr', pr: number, reason: string } | { kind: 'no-tests', reason: string }} IExcludedManifestEntry */
 
-/** Ignored tests executed by a dedicated automated CI lane (keyed by `<repo-relative-file>::<fn>`). */
+/**
+ * Ignored tests executed by a dedicated automated CI lane (keyed by `<repo-relative-file>::<fn>`).
+ * @type {Readonly<Record<string, { readonly workflow: string, readonly jobId: string, readonly needle: string }>>}
+ */
 export const LANE_IGNORED_TESTS = Object.freeze({
     'native/scan-cleanup/src/bin/scan-cleanup-harness/main.rs::tracked_corpus_routes_reconciliation_and_leaf_resolution_are_dpi_identical':
         Object.freeze({
@@ -36,7 +39,10 @@ export const LANE_IGNORED_TESTS = Object.freeze({
         }),
 });
 
-/** Ignored helper tests invoked as child processes by non-ignored parent tests in the same crate. */
+/**
+ * Ignored helper tests invoked as child processes by non-ignored parent tests in the same crate.
+ * @type {Readonly<Record<string, string>>}
+ */
 export const SUBPROCESS_FIXTURE_TESTS = Object.freeze({
     // native/windows-job-launcher
     'native/windows-job-launcher/src/exchange_paths.rs::exchange_fixture': 'subprocess child spawned by exchanges_bare_sibling_names',
@@ -62,7 +68,10 @@ export const SUBPROCESS_FIXTURE_TESTS = Object.freeze({
     'desktop/updater/tests/windows_sys.rs::hold_image_briefly': 'subprocess child spawned by Windows updater image-lock tests',
 });
 
-/** Short list of tests explicitly meant for manual / hand use, each with a reason. */
+/**
+ * Short list of tests explicitly meant for manual / hand use, each with a reason.
+ * @type {Readonly<Record<string, string>>}
+ */
 export const MANUAL_IGNORED_TESTS = Object.freeze({
     // native/
     'native/evb-djvu/vendor/djvu-iw44/src/encode/loss_diagnostics.rs::print_band_table':
@@ -328,11 +337,13 @@ export function auditIgnoredTests(repoRoot, options = {}) {
     }
 
     // Fail closed on stale entries so deleted or un-ignored tests do not rot in the registry.
-    for (const [label, table] of [
+    /** @type {readonly [string, Readonly<Record<string, unknown>>][]} */
+    const registries = [
         ['LANE_IGNORED_TESTS', laneIgnoredTests],
         ['SUBPROCESS_FIXTURE_TESTS', subprocessFixtures],
         ['MANUAL_IGNORED_TESTS', manualIgnoredTests],
-    ]) {
+    ];
+    for (const [label, table] of registries) {
         for (const id of Object.keys(table)) {
             const file = id.split('::')[0] ?? '';
             if (!inScope(file, scope)) {
