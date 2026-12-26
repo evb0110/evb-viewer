@@ -1439,9 +1439,18 @@ impl Viewer {
         let running = Running::SystemPrint(None);
         self.export.running = Some((running, 0, prepared.sheets));
         self.export._task = Some(cx.spawn(async move |viewer, cx| {
-            let result = cx.background_executor().spawn(async move {
-                prepared.deliver(printer, #[cfg(windows)] stop, #[cfg(any(target_os="linux", windows))] parent)
-            }).await;
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    prepared.deliver(
+                        printer,
+                        #[cfg(windows)]
+                        stop,
+                        #[cfg(any(target_os = "linux", windows))]
+                        parent,
+                    )
+                })
+                .await;
             let _ = viewer.update(cx, |viewer, cx| {
                 viewer.finish_print_delivery(result, cx);
             });

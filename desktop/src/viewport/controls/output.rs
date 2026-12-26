@@ -455,11 +455,7 @@ impl OutputDialog {
                     .pt(pad(tokens::SPACE_12XL))
                     .border_t_1()
                     .border_color(theme.border)
-                    .child(group(
-                        "print-scaling-group",
-                        "print.scalingLabel",
-                        scalings,
-                    )),
+                    .child(group("print-scaling-group", "print.scalingLabel", scalings)),
             )
     }
 

@@ -668,7 +668,12 @@ mod tests {
                     .position(|row| row[..first.columns.len()].contains(&0))
                     .unwrap();
                 let ink = ink * first.down.len() / first.rows.len();
-                near(first.down.start + ink as i32, place.origin.1, mark[1].0, scale_y);
+                near(
+                    first.down.start + ink as i32,
+                    place.origin.1,
+                    mark[1].0,
+                    scale_y,
+                );
             }
         }
     }

@@ -1061,12 +1061,12 @@ pub(crate) fn print_layout_to_source<S: ByteSource, W: Write>(
 ) -> Result<(u32, bool, Vec<u8>)> {
     let (options, is_legacy) = parse_print_layout_options(tail)?;
     let appearance_only = pages.is_empty()
-        && ((is_legacy
-            && options.view_mode == PrintViewMode::Single
-            && options.orientation == PrintOrientation::Auto)
-            || (!is_legacy
-                && options.view_mode == PrintViewMode::Single
-                && options.target == TargetPaper::Natural));
+        && options.view_mode == PrintViewMode::Single
+        && if is_legacy {
+            options.orientation == PrintOrientation::Auto
+        } else {
+            options.target == TargetPaper::Natural
+        };
     if appearance_only {
         let (pages_out, changed) = write_print_appearances_to_source(source, len, append_revision)?;
         return Ok((

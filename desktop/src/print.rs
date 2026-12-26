@@ -158,8 +158,8 @@ fn print_windows_using<P>(
     let input = scratch.path().join("input.pdf");
     crate::store::fsio::copy_new_working(&grant.path, &input)?;
     grant.recheck()?;
-    let payload = crate::output::Print::default()
-        .payload_for(crate::output::PrintTarget::FixedFeed(paper));
+    let payload =
+        crate::output::Print::default().payload_for(crate::output::PrintTarget::FixedFeed(paper));
     let job = json!({
         "kind": "pdf-operation",
         "options": { "operation": "printLayoutFile", "payload": payload },
@@ -360,13 +360,7 @@ mod platform {
             return Err(Error::new("usage", "--printer is not used on macOS"));
         }
         let save_to = request.new_output()?;
-        let args = macos_helper_args(
-            path,
-            title,
-            request.orientation,
-            request.scaling,
-            save_to,
-        );
+        let args = macos_helper_args(path, title, request.orientation, request.scaling, save_to);
         let output = Command::new(env::current_exe()?.with_file_name("pdf-print-dialog"))
             .args(args)
             .output()?;
@@ -1087,9 +1081,8 @@ mod tests {
         let cancel = super::macos_helper_outcome(Some(2), "exit status: 2", b"", None).unwrap_err();
         assert_eq!(cancel.code, "cancelled");
 
-        let fail =
-            super::macos_helper_outcome(Some(1), "exit status: 1", b"print failed\n", None)
-                .unwrap_err();
+        let fail = super::macos_helper_outcome(Some(1), "exit status: 1", b"print failed\n", None)
+            .unwrap_err();
         assert_eq!(fail.code, "helper");
         assert!(fail.message.contains("print failed"), "{}", fail.message);
 
