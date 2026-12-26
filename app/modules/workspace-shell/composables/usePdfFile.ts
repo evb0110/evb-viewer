@@ -27,9 +27,7 @@ export const usePdfFile = (options: IPdfFileOptions) => {
 
     const { clearCache: clearOcrCache } = useOcrTextContent();
 
-    const { isDesktopRuntime } = useRuntimeEnvironment();
     const sessionState = createDocumentSessionState({
-        isDesktopRuntime,
         document: options.document,
         admitPdfSource: options.admitPdfSource,
     });

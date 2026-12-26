@@ -4,7 +4,7 @@ import { ref, shallowRef } from 'vue';
 import { subscribeBrowserMenuEvent, setBrowserMenuDocumentState } from '@app/platform/browserMenuBar';
 import { registerTabsMenuBindings } from '@app/modules/workspace-shell/menu/registerTabsMenuBindings';
 import { createWorkspaceExposeFixture } from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -623,7 +623,7 @@ describe('Android document handoffs that cannot finish', () => {
                 await pending.promise;
                 return action === 'save-as' ? a.handleSaveAs() : true;
             };
-            const api = createElectronPlatformApiFixture();
+            const api = createBrowserPlatformApiFixture();
             api.documentMenu.onMenuSaveAs = subscribeBrowserMenuEvent('onMenuSaveAs');
             const cleanup = registerTabsMenuBindings(api, {
                 isActive: ref(true),
@@ -638,8 +638,6 @@ describe('Android document handoffs that cannot finish', () => {
                 loadRecentFiles: vi.fn(),
                 checkForUpdates: vi.fn(),
                 openNewPane: vi.fn(),
-                handleWindowTabsAction: vi.fn(),
-                toggleAssistant: vi.fn(),
                 toggleMaximizedPane: vi.fn(),
                 togglePenTabletMode: vi.fn(),
                 openNewWhiteboard: vi.fn(),

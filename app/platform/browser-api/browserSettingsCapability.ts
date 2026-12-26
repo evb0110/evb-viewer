@@ -37,7 +37,7 @@ let diagnosticsPreferenceRevision = 0;
 const settingsListeners = new Set<(settings: ISettingsData) => void>();
 let settingsRecoveryNotice: ISettingsRecoveryNotice | null = null;
 
-// The same bound and entry shape as desktop's preload buffer (electron/preload/debugLogBuffer.ts).
+// The same bound and entry shape as desktop's preload buffer.
 const MAX_DEBUG_LOG_ENTRIES = 2000;
 const MAX_DEBUG_LOG_DATA_CHARS = 2_000;
 const DEBUG_LOG_LEVELS = {

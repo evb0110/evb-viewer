@@ -27,10 +27,7 @@
             />
         </SettingsFormField>
 
-        <SettingsFormField
-            :label="t('settings.uiScale')"
-            v-bind="showWindowsScaleHelp ? { help: t('settings.uiScaleDescription') } : {}"
-        >
+        <SettingsFormField :label="t('settings.uiScale')">
             <AppRadioGroup
                 class="settings-choice-group settings-scale-options"
                 :aria-label="t('settings.uiScale')"
@@ -43,22 +40,6 @@
                 @update:model-value="updateUiScale"
             />
         </SettingsFormField>
-
-        <div
-            v-if="showTitleBarSetting"
-            class="settings-field-row settings-field-row--offset app-inspector-row"
-        >
-            <div class="settings-field-control-col">
-                <AppSwitch
-                    id="settings-system-title-bar"
-                    class="settings-control"
-                    :model-value="settings.systemTitleBar === true"
-                    :label="t('settings.systemTitleBar')"
-                    size="sm"
-                    @update:model-value="emit('update:system-title-bar', $event)"
-                />
-            </div>
-        </div>
 
         <SettingsFormField
             :label="t('settings.author')"
@@ -103,12 +84,9 @@ defineProps<{
     settings: ISettingsData;
     localeItems: ILocaleItem[];
     selectedFlagIcon: string;
-    showTitleBarSetting?: boolean;
-    showWindowsScaleHelp?: boolean;
 }>();
 
 const emit = defineEmits<{
-    'update:system-title-bar': [value: boolean];
     'update:author-name': [value: string];
     'update:theme': [value: TAppTheme];
     'update:locale': [value: string | { value: string }];

@@ -1,8 +1,9 @@
+import { setBrowserPlatformApi } from '@app/utils/platform';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { nextTick, ref } from 'vue';
 import { usePageDragDrop } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePageDragDrop';
 import { requireDocumentRef } from '@contracts/documentRef';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 import { toastDescriptionContaining } from '@tests/helpers/toastDescription';
 
 const localeTranslator = vi.hoisted(() => ({ translate: (key: string): string => key }));
@@ -95,13 +96,12 @@ describe('usePageDragDrop', () => {
             new Promise<Array<ReturnType<typeof requireDocumentRef>>>((resolve) => {
                 finishRegistration = resolve;
             });
-        vi.stubGlobal('window', {
-            ...globalThis,
-            electronAPI: createElectronPlatformApiFixture({
+        setBrowserPlatformApi(
+            createBrowserPlatformApiFixture({
                 documentPicker: { registerFilesForOpen: pickerRegisterFilesForOpen },
                 documentWorkingCopy: { cleanupFile },
             }),
-        });
+        );
         let source = {};
         const onExternalFileDrop = vi.fn();
         const dragDrop = usePageDragDrop({
@@ -128,10 +128,7 @@ describe('usePageDragDrop', () => {
             requireDocumentRef('/docs/a.pdf'),
             requireDocumentRef('/docs/readme.txt'),
         ]);
-        vi.stubGlobal('window', {
-            ...globalThis,
-            electronAPI: createElectronPlatformApiFixture({ documentPicker: { registerFilesForOpen: pickerRegisterFilesForOpen } }),
-        });
+        setBrowserPlatformApi(createBrowserPlatformApiFixture({ documentPicker: { registerFilesForOpen: pickerRegisterFilesForOpen } }));
 
         const onExternalFileDrop = vi.fn();
         const dragDrop = usePageDragDrop({
@@ -157,10 +154,7 @@ describe('usePageDragDrop', () => {
             }
             return [requireDocumentRef('/docs/b.png')];
         });
-        vi.stubGlobal('window', {
-            ...globalThis,
-            electronAPI: createElectronPlatformApiFixture({ documentPicker: { registerFilesForOpen } }),
-        });
+        setBrowserPlatformApi(createBrowserPlatformApiFixture({ documentPicker: { registerFilesForOpen } }));
 
         const onExternalFileDrop = vi.fn();
         const dragDrop = usePageDragDrop({

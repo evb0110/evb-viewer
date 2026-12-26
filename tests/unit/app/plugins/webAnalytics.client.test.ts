@@ -3,7 +3,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-    hasElectronAPI: vi.fn<() => boolean>(() => false),
     analyticsEnabled: false as boolean | number,
     analyticsEndpoint: 'https://stats.evb-viewer.com/api/send',
     analyticsWebsiteId: '92a7e187-d86e-40e7-822d-e0836c563297',
@@ -12,15 +11,12 @@ const mocks = vi.hoisted(() => ({
     currentFullPath: '/?token=secret#page=4',
 }));
 
-vi.mock('@app/utils/platform', () => ({ hasElectronAPI: mocks.hasElectronAPI }));
-
 describe('webAnalytics.client plugin and trackWebEvent', () => {
     let fetchMock: ReturnType<typeof vi.fn>;
 
     beforeEach(() => {
         vi.resetModules();
         vi.clearAllMocks();
-        mocks.hasElectronAPI.mockReturnValue(false);
         mocks.analyticsEnabled = false;
         mocks.analyticsEndpoint = 'https://stats.evb-viewer.com/api/send';
         mocks.analyticsWebsiteId = '92a7e187-d86e-40e7-822d-e0836c563297';
@@ -91,17 +87,11 @@ describe('webAnalytics.client plugin and trackWebEvent', () => {
         });
     });
 
-    it('sends nothing when disabled or in Electron', async () => {
+    it('sends nothing when disabled', async () => {
         const { default: plugin } = await import('@app/plugins/webAnalytics.client');
         const { trackWebEvent } = await import('@app/utils/trackWebEvent');
 
         mocks.analyticsEnabled = false;
-        plugin({} as never);
-        trackWebEvent('document_opened', { documentKind: 'pdf', openMethod: 'picker' });
-        expect(fetchMock).not.toHaveBeenCalled();
-
-        mocks.analyticsEnabled = 1;
-        mocks.hasElectronAPI.mockReturnValue(true);
         plugin({} as never);
         trackWebEvent('document_opened', { documentKind: 'pdf', openMethod: 'picker' });
         expect(fetchMock).not.toHaveBeenCalled();

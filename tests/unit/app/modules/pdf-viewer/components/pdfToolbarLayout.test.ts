@@ -119,13 +119,11 @@ it('expands the page field for document labels instead of truncating page number
     expect(toolbar).toMatch(/@container \(max-width: 520px\) \{\s*\.toolbar-center \{\s*--pdf-toolbar-page-field-width: 4\.5rem;/u);
 });
 
-it('reserves time before actions in both Start recent-file layouts', () => {
+it('reserves time before actions in the Start recent-file table', () => {
     const source = readFileSync('app/modules/pdf-viewer/components/StartRecentFiles.vue', 'utf8');
-    const tableTracks = source.matchAll(/\.recent-table(?:--compact)? \{[^}]*grid-template-columns: ([^;]+);/gu);
+    const tableTracks = source.matchAll(/\.recent-table \{[^}]*grid-template-columns: ([^;]+);/gu);
     expect(Array.from(tableTracks, ([, tracks]) => tracks)).toEqual([
-        'minmax(0, 1.75fr) minmax(0, 1fr) var(--app-start-table-time-width) var(--recent-actions-width)',
         'minmax(0, 1fr) var(--app-start-table-time-width) var(--recent-actions-width)',
-        'minmax(0, 1fr) var(--recent-actions-width)',
     ]);
 });
 

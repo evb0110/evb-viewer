@@ -1,39 +1,20 @@
 import { getErrorMessage } from '@app/utils/error';
 import type { IRecentFile } from '@contracts/shared';
 import type { TDocumentRef } from '@contracts/documentRef';
-import { useRuntimeEnvironment } from '@app/composables/useRuntimeEnvironment';
-import { hasElectronAPI, shouldPreferDesktopPlatform } from '@app/utils/platform';
 import { take } from 'es-toolkit/array';
 import { readBrowserRecentFilesSnapshot, RECENT_FILES_LIMIT } from '@app/utils/recentFilesPersistence';
 import { usePlatformHydratedState } from '@app/composables/usePlatformHydratedState';
 import { useFailureToast } from '@app/composables/useFailureToast';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getFailureReceipt, type IExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
-import { getDocumentRecentFilesCapability as getPlatformDocumentRecentFilesCapability } from '@app/utils/platformDocuments';
+import { getDocumentRecentFilesCapability } from '@app/utils/platformDocuments';
 import { getDocumentRefBaseName } from '@app/utils/documentRef';
-
-const ELECTRON_RECENT_FILES_RETRY_DELAY_MS = 750;
-const ELECTRON_RECENT_FILES_MAX_AUTOMATIC_RETRIES = 5;
 
 export const useRecentFiles = () => {
     const { t } = useTypedI18n();
     const { presentFailureToast, presentNoticeToast } = useFailureToast();
-    const { isDesktopRuntime } = useRuntimeEnvironment();
-    const route = useRoute();
-    const shouldPreferElectronRuntime = computed(() => shouldPreferDesktopPlatform(route.path, isDesktopRuntime.value));
-    const initialSnapshot = shouldPreferElectronRuntime.value
-        ? { recentFiles: [], hasSnapshot: false, truncated: false }
-        : readBrowserRecentFilesSnapshot();
-    const hasResolvedInitialSnapshot = initialSnapshot.hasSnapshot && !initialSnapshot.truncated;
-    const hasUsableInitialSnapshot = computed(() => !shouldPreferElectronRuntime.value && hasResolvedInitialSnapshot);
-
-    function getDocumentRecentFilesCapability() {
-        if (shouldPreferElectronRuntime.value && !hasElectronAPI()) {
-            throw new Error('Electron API unavailable');
-        }
-
-        return getPlatformDocumentRecentFilesCapability();
-    }
+    const initialSnapshot = readBrowserRecentFilesSnapshot();
+    const hasUsableInitialSnapshot = initialSnapshot.hasSnapshot && !initialSnapshot.truncated;
 
     const {
         state: recentFiles,
@@ -42,24 +23,18 @@ export const useRecentFiles = () => {
         error,
         load: loadRecentFilesState,
         retryNow: retryRecentFilesState,
-        clearRetryTimer,
     } = usePlatformHydratedState<IRecentFile[]>({
         key: 'recentFiles',
         initialValue: () => take(initialSnapshot.recentFiles, RECENT_FILES_LIMIT),
-        initialResolved: !shouldPreferElectronRuntime.value && hasResolvedInitialSnapshot,
+        initialResolved: hasUsableInitialSnapshot,
         async loadValue() {
             return getDocumentRecentFilesCapability().recentFiles.get();
         },
         getErrorMessage(loadError) {
             return loadError instanceof Error ? getErrorMessage(loadError) : t('errors.recent.load');
         },
-        shouldRetry() {
-            return shouldPreferElectronRuntime.value;
-        },
-        retryDelayMs: ELECTRON_RECENT_FILES_RETRY_DELAY_MS,
-        maxAutomaticRetries: ELECTRON_RECENT_FILES_MAX_AUTOMATIC_RETRIES,
         markResolvedOnError() {
-            return !shouldPreferElectronRuntime.value;
+            return true;
         },
     });
 
@@ -130,7 +105,6 @@ export const useRecentFiles = () => {
             recentFiles.value = [];
             error.value = null;
             isResolved.value = true;
-            clearRetryTimer();
         } catch (e) {
             reportEditFailure(t('errors.recent.clear'), e);
         }

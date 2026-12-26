@@ -1,10 +1,9 @@
-# Electron build output
+# Build output
 dist/
-dist-electron/
 dist-chrome-extension/
 release/
 
-# Native resources (Electron-only)
+# Native engines and packaged resources
 native/
 resources/
 
@@ -20,8 +19,7 @@ resources/
 .vite/
 nuxt-output/
 
-# Electron-only source and tooling
-electron/
+# Desktop packaging, tests and the separate landing site
 build/
 tests/
 landing/

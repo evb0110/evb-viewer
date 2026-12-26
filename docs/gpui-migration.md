@@ -46,12 +46,12 @@
 
 ### 0.1 End state
 
-EVB Viewer Next ships alongside EVB Viewer on Windows, macOS and Linux. Replacing Electron remains a possible later step and requires a new owner decision.
+EVB Viewer Next ships alongside EVB Viewer on Windows, macOS and Linux. The native app has since replaced the Electron app as EVB Viewer itself, so this ledger's statements about a shipping Electron app are history. See [The last Electron app](electron-way-back.md).
 
 - **Rust UI process (`desktop/`):** windows, workspace, document sessions, the document store, viewport planning, presentation, input, commands, OS integration, updater and the assistant host.
 - **Rust engine (`native/`):** unchanged owner of every operation that reads or writes document bytes or pixels. It runs in separate processes, as it does under Electron today.
-- **Deferred to M30.** Retire Electron, Chromium, Node, preload and IPC adapters, the desktop Vue renderer and desktop WASM packaging only after approval and a consumer audit.
-- The web reader, the Chrome extension and Android stay on Vue and WASM. Electron keeps its existing Nightly, Stable and Store delivery.
+- **M30, done.** Electron, the preload and IPC adapters, the desktop Vue renderer and desktop WASM packaging are gone from `main`.
+- The web reader, the Chrome extension and Android stay on Vue and WASM. The Store package is still built from the kept Electron branch.
 
 The priority order in section 1.1 decides every trade. Document safety comes first, then OCR and text fidelity, then cost of ordinary reading, then download and startup, then ownership clarity, then breadth and accessibility.
 

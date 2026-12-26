@@ -10,9 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { computed, effectScope, nextTick, ref, type EffectScope } from 'vue';
 import type { IOcrResults, IOcrRunReport, IOcrSettings, IOcrUiProgress } from '@app/utils/ocr/ocrTypes';
 import { requireDocumentRevisionToken } from '@contracts/documentRevision';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 import { cast } from '@tests/helpers/cast';
-import type { IAgentOcrRunOptions } from '@contracts/agentOcr';
 import type { TTranslateFn } from '@i18n-app';
 
 const useOcrMock = vi.hoisted(() => vi.fn());
@@ -45,14 +44,13 @@ vi.mock('@vueuse/core', () => ({
         stop: timeoutStopMock,
     }),
 }));
-const platformApi = createElectronPlatformApiFixture({ settings: { getDebugLogs: getDebugLogsMock } });
+const platformApi = createBrowserPlatformApiFixture({ settings: { getDebugLogs: getDebugLogsMock } });
 vi.mock('@app/utils/platform', () => ({
     getPlatformAPI: () => platformApi,
 }));
 vi.mock('@app/utils/browserLogger', () => ({ BrowserLogger: { warn: browserLoggerWarnMock } }));
 
 const { useOcrPopupPresenter } = await import('@app/modules/ocr-panel/runtime/useOcrPopupPresenter');
-const { applyAgentOcrOptionsToSettings } = await import('@app/modules/ocr-panel/runtime/ocrPopupSettings');
 const { describeOcrActivity } = await import('@app/modules/workspace-shell/documentActivity');
 
 function createSettings(): IOcrSettings {
@@ -299,75 +297,6 @@ describe('useOcrPopupPresenter', () => {
         }
     });
 
-    it('normalizes agent settings and applies completed OCR results with the source page to restore', async () => {
-        const harness = createPresenterHarness();
-        const resultPath = '/tmp/result.pdf';
-        harness.currentPage.value = 5;
-        harness.ocr.runOcr.mockImplementation(async () => {
-            harness.ocr.lastCompletedRunSettings.value = {
-                ...harness.ocr.settings.value,
-                selectedLanguages: [...harness.ocr.settings.value.selectedLanguages],
-            };
-            setSearchableResult(harness.ocr, 'req-success', resultPath);
-            await nextTick();
-        });
-
-        try {
-            const resultPromise = harness.presenter.runOcrForAgent({
-                open: true,
-                pageRange: 'custom',
-                customRange: '2-5',
-                languages: ['rus', 'eng', 'ell', 'heb'],
-                qualityProfile: 'poor-scan',
-                preprocessingMode: 'clean',
-                pageSegmentationMode: 6,
-                supersessionPolicy: 'replace-all',
-                replaceAllAcknowledged: true,
-            });
-            let settled = false;
-            void resultPromise.finally(() => {
-                settled = true;
-            });
-            await vi.waitFor(() => {
-                expect(harness.events.onOcrComplete).toHaveBeenCalled();
-            });
-            await nextTick();
-            expect(settled).toBe(false);
-            expect(harness.presenter.viewState.value).toBe('applying');
-            await harness.completeApply();
-            const result = await resultPromise;
-
-            expect(harness.ocr.settings.value).toMatchObject({
-                pageRange: 'custom',
-                customRange: '2-5',
-                selectedLanguages: ['rus', 'eng', 'ell', 'heb'],
-                qualityProfile: 'poor-scan',
-                preprocessingMode: 'clean',
-                pageSegmentationMode: 6,
-                supersessionPolicy: 'replace-all',
-            });
-            expect(harness.ocr.runOcr).toHaveBeenCalledWith(5, 12, '/tmp/source.pdf');
-            expect(harness.events.onOcrComplete).toHaveBeenCalledWith({
-                requestId: 'req-success',
-                pdfPath: resultPath,
-                sourceDocumentRevisionToken: requireDocumentRevisionToken('source-revision-token'),
-                requiresCleanupAck: true,
-                sourceWorkingCopyPath: '/tmp/source.pdf',
-                sourcePageToRestore: 5,
-            });
-            expect(result).toMatchObject({
-                ok: true,
-                ocr: {
-                    hasResults: true,
-                    selectedLanguages: ['rus', 'eng', 'ell', 'heb'],
-                },
-            });
-            expect(harness.presenter.viewState.value).toBe('results');
-        } finally {
-            stopHarness(harness.scope);
-        }
-    });
-
     it('keeps a usable 5th draft language when an earlier entry is unavailable once inventory loads', async () => {
         const ocr = createOcrMock();
         ocr.availableLanguages.value = [];
@@ -515,242 +444,6 @@ describe('useOcrPopupPresenter', () => {
         }
     });
 
-    it('reports agent OCR success even if the dialog closes while the searchable PDF is applying before runOcr finishes', async () => {
-        const harness = createPresenterHarness();
-        const postResultRefresh = Promise.withResolvers<undefined>();
-        harness.ocr.runOcr.mockImplementation(async () => {
-            setSearchableResult(harness.ocr, 'req-close-during-apply', '/tmp/close-during-apply.pdf');
-            // Hold runOcr open after publishing the result (mirroring the final language refresh).
-            await postResultRefresh.promise;
-        });
-
-        try {
-            harness.isOpen.value = true;
-            await nextTick();
-            const pending = harness.presenter.runOcrForAgent({ open: true });
-            await vi.waitFor(() => {
-                expect(harness.events.onOcrComplete).toHaveBeenCalled();
-            });
-            // Dismiss the dialog before runOcr's trailing refresh resolves.
-            harness.isOpen.value = false;
-            await nextTick();
-            postResultRefresh.resolve(undefined);
-            await nextTick();
-            await harness.completeApply();
-            await expect(pending).resolves.toMatchObject({ ok: true });
-        } finally {
-            stopHarness(harness.scope);
-        }
-    });
-
-    it.each(['aborted', 'replaced'] as const)('starts no agent OCR when its command is %s while languages load', async (change) => {
-        const harness = createPresenterHarness();
-        const languagesLoaded = Promise.withResolvers<undefined>();
-        harness.ocr.loadLanguages.mockImplementation(() => languagesLoaded.promise);
-        const command = new AbortController();
-        let documentReplaced = false;
-
-        try {
-            const run = harness.presenter.runOcrForAgent(
-                { open: false },
-                {
-                    signal: command.signal,
-                    assertCurrentDocument: () => {
-                        if (documentReplaced) {
-                            throw new Error('The document changed');
-                        }
-                    },
-                },
-            );
-            if (change === 'aborted') {
-                command.abort(new DOMException('Interrupted', 'AbortError'));
-            } else {
-                documentReplaced = true;
-            }
-            languagesLoaded.resolve(undefined);
-
-            await expect(run).rejects.toThrow(change === 'aborted' ? 'Interrupted' : 'The document changed');
-            expect(harness.ocr.runOcr).not.toHaveBeenCalled();
-        } finally {
-            stopHarness(harness.scope);
-        }
-    });
-
-    it.each([
-        { languages: [], error: 'Choose an OCR language to recognize' },
-        { languages: ['hebx'], error: 'Unsupported OCR language: hebx' },
-        { languages: ['hebx', 'eng'], error: 'Unsupported OCR language: hebx' },
-        { languages: ['eng', 'eng'], error: 'Duplicate OCR language: eng' },
-        { languages: ['eng', 'rus', 'ell', 'heb', 'ara'], error: 'OCR recognition accepts at most 4 languages per request' },
-    ])('refuses agent languages $languages before any draft setting changes', async ({ languages, error }) => {
-        const harness = createPresenterHarness();
-        const draft = createSettings();
-
-        try {
-            await expect(
-                harness.presenter.runOcrForAgent(
-                    cast<IAgentOcrRunOptions>({
-                        pageRange: 'all',
-                        qualityProfile: 'poor-scan',
-                        pageSegmentationMode: 6,
-                        languages,
-                    }),
-                ),
-            ).resolves.toMatchObject({
-                ok: false,
-                error,
-                ocr: { draftSettings: draft },
-            });
-            expect(harness.ocr.settings.value).toEqual(draft);
-            expect(harness.ocr.loadLanguages).not.toHaveBeenCalled();
-            expect(harness.ocr.runOcr).not.toHaveBeenCalled();
-        } finally {
-            stopHarness(harness.scope);
-        }
-    });
-
-    it('refuses replace-all inherited from the dialog unless the agent acknowledges it, before any draft setting changes', async () => {
-        const ocr = createOcrMock();
-        ocr.settings.value = { ...createSettings(), supersessionPolicy: 'replace-all' };
-        const harness = createPresenterHarness(ocr);
-        const draft = { ...ocr.settings.value };
-
-        try {
-            const refused: IAgentOcrRunOptions[] = [
-                { open: false },
-                { pageRange: 'all', languages: ['rus'], replaceAllAcknowledged: false },
-            ];
-            for (const options of refused) {
-                await expect(harness.presenter.runOcrForAgent(options)).resolves.toMatchObject({
-                    ok: false,
-                    error: 'replace-all OCR requires replaceAllAcknowledged=true',
-                    ocr: { draftSettings: draft },
-                });
-            }
-            expect(harness.ocr.settings.value).toEqual(draft);
-            expect(harness.ocr.runOcr).not.toHaveBeenCalled();
-
-            await expect(harness.presenter.runOcrForAgent({ open: false, replaceAllAcknowledged: true })).resolves.toMatchObject({
-                ok: false,
-                error: 'errors.ocr.incomplete',
-            });
-            expect(harness.ocr.settings.value.supersessionPolicy).toBe('replace-all');
-            expect(harness.ocr.runOcr).toHaveBeenCalledOnce();
-        } finally {
-            stopHarness(harness.scope);
-        }
-    });
-
-    it.each([
-        { customRange: '0-999,1.5,-1,3', problem: 'customRange part "0-999" is outside the document\'s pages 1-2' },
-        { customRange: '1.5', problem: 'customRange part "1.5" is not a page number or a span such as 2-5' },
-        { customRange: '-1', problem: 'customRange part "-1" is not a page number or a span such as 2-5' },
-        { customRange: '3', problem: 'customRange part "3" is outside the document\'s pages 1-2' },
-        { customRange: '0', problem: 'customRange part "0" is outside the document\'s pages 1-2' },
-        { customRange: '2-1', problem: 'customRange part "2-1" ends before it starts' },
-        { customRange: '1,,2', problem: 'customRange part "" is not a page number or a span such as 2-5' },
-        { customRange: ' , ', problem: 'customRange names no pages' },
-    ])('refuses the custom range $customRange on a two-page PDF before any draft setting changes', async ({ customRange, problem }) => {
-        const harness = createPresenterHarness();
-        harness.totalPages.value = 2;
-        const draft = createSettings();
-
-        try {
-            await expect(harness.presenter.runOcrForAgent({ pageRange: 'custom', customRange, languages: ['eng'] })).resolves.toMatchObject(
-                {
-                    ok: false,
-                    error: problem,
-                    ocr: { draftSettings: draft },
-                },
-            );
-            expect(harness.ocr.settings.value).toEqual(draft);
-            expect(harness.ocr.runOcr).not.toHaveBeenCalled();
-        } finally {
-            stopHarness(harness.scope);
-        }
-    });
-
-    it("refuses the dialog's own malformed custom range when the agent runs it, and runs a valid one", async () => {
-        const ocr = createOcrMock();
-        ocr.settings.value = { ...createSettings(), pageRange: 'custom', customRange: '1-40' };
-        const harness = createPresenterHarness(ocr);
-        harness.totalPages.value = 2;
-
-        try {
-            await expect(harness.presenter.runOcrForAgent({ languages: ['rus'] })).resolves.toMatchObject({
-                ok: false,
-                error: 'customRange part "1-40" is outside the document\'s pages 1-2',
-            });
-            expect(harness.ocr.settings.value.selectedLanguages).toEqual(['eng']);
-            expect(harness.ocr.runOcr).not.toHaveBeenCalled();
-
-            await harness.presenter.runOcrForAgent({ customRange: ' 2, 1-2 ' });
-            expect(harness.ocr.settings.value).toMatchObject({ pageRange: 'custom', customRange: '2, 1-2' });
-            expect(harness.ocr.runOcr).toHaveBeenCalledWith(3, 2, '/tmp/source.pdf');
-        } finally {
-            stopHarness(harness.scope);
-        }
-    });
-
-    it('leaves draft settings untouched when refused ocr.start changes quality profile with invalid/empty effective languages or no document', async () => {
-        const ocr = createOcrMock();
-        ocr.availableLanguages.value = [];
-        ocr.settings.value = { ...createSettings(), selectedLanguages: [] };
-        const harness = createPresenterHarness(ocr);
-        const emptyDraft = { ...ocr.settings.value, selectedLanguages: [] };
-
-        try {
-            // Inherited empty languages with a new qualityProfile must not mutate qualityProfile or preprocessingMode.
-            await expect(
-                harness.presenter.runOcrForAgent({
-                    pageRange: 'all',
-                    qualityProfile: 'poor-scan',
-                }),
-            ).resolves.toMatchObject({
-                ok: false,
-                ocr: { draftSettings: emptyDraft },
-            });
-            expect(harness.ocr.settings.value).toEqual(emptyDraft);
-            expect(harness.ocr.runOcr).not.toHaveBeenCalled();
-
-            // Inherited invalid/corrupt languages while inventory is empty must not mutate the draft.
-            const corruptDraft = { ...createSettings(), selectedLanguages: ['hebx'] };
-            ocr.settings.value = { ...corruptDraft, selectedLanguages: ['hebx'] };
-            await expect(
-                harness.presenter.runOcrForAgent({
-                    pageRange: 'all',
-                    qualityProfile: 'poor-scan',
-                }),
-            ).resolves.toMatchObject({
-                ok: false,
-                ocr: { draftSettings: corruptDraft },
-            });
-            expect(harness.ocr.settings.value).toEqual(corruptDraft);
-            expect(harness.ocr.runOcr).not.toHaveBeenCalled();
-
-            // Missing active document with valid options and new qualityProfile must not mutate the draft.
-            ocr.availableLanguages.value = createLanguages();
-            await nextTick();
-            const validDraft = { ...harness.ocr.settings.value, selectedLanguages: [...harness.ocr.settings.value.selectedLanguages] };
-            harness.workingCopyPath.value = null;
-            await expect(
-                harness.presenter.runOcrForAgent({
-                    pageRange: 'all',
-                    qualityProfile: 'poor-scan',
-                    languages: ['eng', 'rus'],
-                }),
-            ).resolves.toMatchObject({
-                ok: false,
-                error: 'errors.ocr.noDocument',
-                ocr: { draftSettings: validDraft },
-            });
-            expect(harness.ocr.settings.value).toEqual(validDraft);
-            expect(harness.ocr.runOcr).not.toHaveBeenCalled();
-        } finally {
-            stopHarness(harness.scope);
-        }
-    });
-
     it('clears source tracking when canceled before completion so late results are not applied', async () => {
         const harness = createPresenterHarness();
 
@@ -842,7 +535,7 @@ describe('useOcrPopupPresenter', () => {
         }
     });
 
-    it('switches existing-text policy from the dialog choices and accepts agent replace-all only with acknowledgement', async () => {
+    it('switches existing-text policy from the dialog choices', async () => {
         const harness = createPresenterHarness();
 
         try {
@@ -872,17 +565,6 @@ describe('useOcrPopupPresenter', () => {
             await nextTick();
             expect(harness.ocr.settings.value.supersessionPolicy).toBe('missing-only');
 
-            await expect(harness.presenter.runOcrForAgent({ supersessionPolicy: 'replace-all' })).resolves.toMatchObject({
-                ok: false,
-                error: 'replace-all OCR requires replaceAllAcknowledged=true',
-            });
-            expect(harness.ocr.settings.value.supersessionPolicy).toBe('missing-only');
-            expect(
-                applyAgentOcrOptionsToSettings(harness.ocr.settings.value, {
-                    supersessionPolicy: 'replace-all',
-                    replaceAllAcknowledged: true,
-                }).supersessionPolicy,
-            ).toBe('replace-all');
             expect(harness.ocr.runOcr).not.toHaveBeenCalled();
         } finally {
             stopHarness(harness.scope);
@@ -1053,10 +735,9 @@ describe('useOcrPopupPresenter', () => {
             expect(activity()).toMatchObject({ detail: 'ocr.progressStage.applying', percent: null, open: expect.any(Function) });
             expect(activity()).not.toHaveProperty('cancel');
 
-            // Clean hidden completion keeps Agent hasResults intact while reopening Aa goes to Configure.
+            // After a clean hidden completion, reopening Aa goes to Configure.
             await harness.completeApply();
             expect(activity()).toBeNull();
-            expect(harness.documentPresenter.getAgentOcrSnapshot().hasResults).toBe(true);
             harness.isOpen.value = true;
             await nextTick();
             expect(harness.presenter.viewState.value).toBe('configure');
@@ -1139,21 +820,6 @@ describe('useOcrPopupPresenter', () => {
                 }),
             );
 
-            // An admitted Agent rerun clears a leftover unread UI warning so it cannot resurface afterward.
-            harness.ocr.runOcr.mockImplementationOnce(async () => {
-                harness.ocr.error.value = null;
-                harness.ocr.progress.value = { ...harness.ocr.progress.value, isRunning: true, phase: 'processing', totalPages: 1 };
-                setSearchableResult(harness.ocr, 'req-agent-clean', '/tmp/agent-clean.pdf');
-                harness.ocr.progress.value = { ...harness.ocr.progress.value, isRunning: false };
-            });
-            const agentPromise = harness.documentPresenter.runOcrForAgent({ pageRange: 'current' });
-            await vi.waitFor(() => {
-                expect(harness.events.onOcrComplete).toHaveBeenCalled();
-            });
-            await harness.completeApply();
-            expect((await agentPromise).ok).toBe(true);
-            expect(activity()).toBeNull();
-
             // Dismissing a settled warning clears both the row and the stored error.
             const secondFailedRun = Promise.withResolvers<undefined>();
             harness.ocr.runOcr.mockImplementationOnce(async () => {
@@ -1189,24 +855,6 @@ describe('useOcrPopupPresenter', () => {
 
             harness.ocr.progress.value = { ...harness.ocr.progress.value, status: 'cancel-requested' };
             expect(activity()).not.toHaveProperty('cancel');
-        } finally {
-            stopHarness(harness.scope);
-        }
-    });
-
-    it('refuses an agent run while the document is busy and starts none', async () => {
-        const harness = createPresenterHarness();
-
-        try {
-            harness.busy.value = true;
-            await nextTick();
-
-            expect(harness.presenter.canRunOcr.value).toBe(false);
-            await expect(harness.presenter.runOcrForAgent({ open: false })).resolves.toMatchObject({
-                ok: false,
-                error: 'errors.ocr.disabled',
-            });
-            expect(harness.ocr.runOcr).not.toHaveBeenCalled();
         } finally {
             stopHarness(harness.scope);
         }

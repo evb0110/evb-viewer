@@ -8,9 +8,9 @@ import * as v from 'valibot';
 import { resolveBenchmarkEvbEngineBinary } from '@scripts/lib/ocrLanguageBenchmarkEngine';
 import { pilotDisplay, type TPilotLane } from '@scripts/diagnostics/desktopBaselinePilot';
 import { cropClient, windowCapture } from '@scripts/diagnostics/desktopBaselineNativeCapture';
-import { killSpawnedProcessTree } from '@scripts/electron-run/electronRunProcessTree';
+import { killSpawnedProcessTree } from '@scripts/lib/processTree';
 import { readProcessStartEpochMs } from '@scripts/diagnostics/processTreeMemory';
-import type { IAppSession, IAppUnderTest, IVisualSample } from '@scripts/diagnostics/desktopBaselineElectronApp';
+import type { IAppSession, IAppUnderTest, IVisualSample } from '@scripts/diagnostics/desktopBaselineSession';
 
 const now = () => performance.timeOrigin + performance.now();
 const number = v.pipe(v.number(), v.finite());

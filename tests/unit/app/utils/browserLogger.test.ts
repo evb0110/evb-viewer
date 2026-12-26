@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { requireEpochMs } from '@contracts/timestamps';
 
@@ -14,18 +13,6 @@ function createTestReceipt(eventId = '0123456789abcdef0123456789abcdef'): IFailu
 
 const EXISTING_RECEIPT = createTestReceipt();
 
-function createWindowStub() {
-    const rendererLog = vi.fn();
-    const windowStub = {
-        localStorage: { getItem: vi.fn(() => null) },
-        electronAPI: createElectronPlatformApiFixture({ settings: { rendererLog } }),
-    };
-    return {
-        windowStub,
-        rendererLog,
-    };
-}
-
 function spyOnConsole() {
     return {
         debug: vi.spyOn(console, 'debug').mockImplementation(() => {}),
@@ -36,8 +23,10 @@ function spyOnConsole() {
 }
 
 async function importBrowserLogger() {
-    const module = await import('@app/utils/browserLogger');
-    return module.BrowserLogger;
+    const { BrowserLogger, setBrowserLogSink } = await import('@app/utils/browserLogger');
+    const logSink = vi.fn();
+    setBrowserLogSink(logSink);
+    return { logger: BrowserLogger, logSink };
 }
 
 describe('BrowserLogger', () => {
@@ -53,32 +42,30 @@ describe('BrowserLogger', () => {
     });
 
     it('suppresses debug and info at the default warn level', async () => {
-        const { windowStub, rendererLog } = createWindowStub();
-        vi.stubGlobal('window', windowStub);
+        vi.stubGlobal('window', { localStorage: { getItem: () => null } });
         const consoleSpies = spyOnConsole();
-        const logger = await importBrowserLogger();
+        const { logger, logSink } = await importBrowserLogger();
 
         logger.debug('section-a', 'debug message');
         logger.info('section-a', 'info message');
 
         expect(consoleSpies.debug).not.toHaveBeenCalled();
         expect(consoleSpies.info).not.toHaveBeenCalled();
-        expect(rendererLog).not.toHaveBeenCalled();
+        expect(logSink).not.toHaveBeenCalled();
     });
 
     it('emits and forwards warn and error at the default level', async () => {
-        const { windowStub, rendererLog } = createWindowStub();
-        vi.stubGlobal('window', windowStub);
+        vi.stubGlobal('window', { localStorage: { getItem: () => null } });
         const consoleSpies = spyOnConsole();
-        const logger = await importBrowserLogger();
+        const { logger, logSink } = await importBrowserLogger();
 
         logger.warn('section-a', 'warn message', { detail: 1 });
         logger.error('section-a', 'error message', undefined, EXISTING_RECEIPT);
 
         expect(consoleSpies.warn).toHaveBeenCalledTimes(1);
         expect(consoleSpies.error).toHaveBeenCalledTimes(1);
-        expect(rendererLog).toHaveBeenCalledTimes(2);
-        expect(rendererLog).toHaveBeenNthCalledWith(
+        expect(logSink).toHaveBeenCalledTimes(2);
+        expect(logSink).toHaveBeenNthCalledWith(
             1,
             expect.objectContaining({
                 level: 'warn',
@@ -87,7 +74,7 @@ describe('BrowserLogger', () => {
                 data: { detail: 1 },
             }),
         );
-        expect(rendererLog).toHaveBeenNthCalledWith(
+        expect(logSink).toHaveBeenNthCalledWith(
             2,
             expect.objectContaining({
                 level: 'error',
@@ -98,10 +85,9 @@ describe('BrowserLogger', () => {
     });
 
     it('drops diagnostics and emits user-impacting warnings at the packaged warn default', async () => {
-        const { windowStub, rendererLog } = createWindowStub();
-        vi.stubGlobal('window', windowStub);
+        vi.stubGlobal('window', { localStorage: { getItem: () => null } });
         const consoleSpies = spyOnConsole();
-        const logger = await importBrowserLogger();
+        const { logger, logSink } = await importBrowserLogger();
 
         logger.diagnostic('pdf-save', 'trace message');
         logger.diagnosticThrottled('pdf-nav', 'key-1', 100, 'throttled trace');
@@ -109,7 +95,7 @@ describe('BrowserLogger', () => {
 
         expect(consoleSpies.debug).not.toHaveBeenCalled();
         expect(consoleSpies.warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('[pdf-save] Save refused'));
-        expect(rendererLog).toHaveBeenCalledExactlyOnceWith(
+        expect(logSink).toHaveBeenCalledExactlyOnceWith(
             expect.objectContaining({
                 level: 'warn',
                 section: 'pdf-save',
@@ -119,14 +105,13 @@ describe('BrowserLogger', () => {
     });
 
     it('serializes Error data for forwarding', async () => {
-        const { windowStub, rendererLog } = createWindowStub();
-        vi.stubGlobal('window', windowStub);
+        vi.stubGlobal('window', { localStorage: { getItem: () => null } });
         spyOnConsole();
-        const logger = await importBrowserLogger();
+        const { logger, logSink } = await importBrowserLogger();
 
         logger.warn('section-a', 'failed', new Error('boom'));
 
-        expect(rendererLog).toHaveBeenCalledWith(
+        expect(logSink).toHaveBeenCalledWith(
             expect.objectContaining({
                 data: expect.objectContaining({
                     name: 'Error',
@@ -139,7 +124,7 @@ describe('BrowserLogger', () => {
     it('keeps browser workspace records for copied debug logs', async () => {
         vi.stubGlobal('window', { localStorage: { getItem: () => null } });
         spyOnConsole();
-        const logger = await importBrowserLogger();
+        const { logger } = await importBrowserLogger();
         const { browserSettingsCapability } = await import('@app/platform/browser-api/browserSettingsCapability');
 
         logger.warn('ocr', 'OCR run was not started', { error: 'No language selected' });

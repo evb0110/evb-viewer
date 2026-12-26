@@ -11,7 +11,7 @@
 //
 // The list is deliberately limited to names real tooling reads. Names that
 // merely sound related (`docs/agents-overview.md`, `docs/devkit-notes.md`,
-// `electron/features/agent/…`) are ordinary product paths and stay legal.
+// `app/features/agent/…`) are ordinary product paths and stay legal.
 
 export const AGENT_INSTRUCTION_FILE_NAMES = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md'];
 

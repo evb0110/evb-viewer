@@ -28,8 +28,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@app/platform/browser-api/public', () => ({ loadBrowserPdfDocument: mocks.loadBlob }));
 vi.mock('@app/utils/browserLogger', () => ({ BrowserLogger: mocks.browserLogger }));
 vi.mock('@app/utils/platform', async () => {
-    const { createElectronPlatformApiFixture } = await import('@tests/helpers/createElectronPlatformApiFixture');
-    const platformApi = createElectronPlatformApiFixture({ documentFiles: mocks.documentFiles });
+    const { createBrowserPlatformApiFixture } = await import('@tests/helpers/createBrowserPlatformApiFixture');
+    const platformApi = createBrowserPlatformApiFixture({ documentFiles: mocks.documentFiles });
     return { getPlatformAPI: () => platformApi };
 });
 

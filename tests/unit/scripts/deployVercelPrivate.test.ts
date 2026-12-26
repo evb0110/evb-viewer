@@ -97,10 +97,7 @@ function writeProjectFixture(projectRoot: string) {
         cpSync(resolve(publicRelativePath), path.join(projectRoot, publicRelativePath));
     }
     writeFileSync(path.join(projectRoot, 'packages', 'contracts', 'index.ts'), 'export const contract = true;\n');
-    writeFileSync(
-        path.join(projectRoot, 'scripts', 'check-electron-install.mjs'),
-        "import {getCliErrorMessage} from './lib/cli-error.mjs';\n",
-    );
+    writeFileSync(path.join(projectRoot, 'scripts', 'run-build-strict.mjs'), "import {getCliErrorMessage} from './lib/cli-error.mjs';\n");
     writeFileSync(path.join(projectRoot, 'scripts', 'lib', 'cli-error.mjs'), 'export const getCliErrorMessage = String;\n');
     writeFileSync(
         path.join(projectRoot, 'scripts', 'stageDesktopRendererSourcemaps.mjs'),
@@ -245,9 +242,9 @@ describe.skipIf(process.platform === 'win32')('private Vercel deployment source'
             expect(existsSync(path.join(prepared.sourceRoot, '.env.example'))).toBe(true);
             expect(existsSync(path.join(prepared.sourceRoot, 'app', 'index.ts'))).toBe(true);
             expect(existsSync(path.join(prepared.sourceRoot, 'packages', 'contracts', 'index.ts'))).toBe(true);
-            const electronInstallCheckPath = path.join(prepared.sourceRoot, 'scripts', 'check-electron-install.mjs');
-            const electronInstallCheck = readFileSync(electronInstallCheckPath, 'utf8');
-            const importedRelativePath = electronInstallCheck.match(/from '([^']+)'/u)?.[1];
+            const buildScriptPath = path.join(prepared.sourceRoot, 'scripts', 'run-build-strict.mjs');
+            const buildScript = readFileSync(buildScriptPath, 'utf8');
+            const importedRelativePath = buildScript.match(/from '([^']+)'/u)?.[1];
 
             expect(importedRelativePath).toBe('./lib/cli-error.mjs');
             expect(existsSync(path.join(prepared.sourceRoot, 'scripts', 'lib', 'cli-error.mjs'))).toBe(true);

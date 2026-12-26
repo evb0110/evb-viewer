@@ -24,7 +24,7 @@ const ANCHORED_MAIN_RUST_CACHE_PATTERNS = Object.freeze([
     /^v0-rust-(?<releaseDeps>release-deps-v1-release-(?:aarch64-apple-darwin-Darwin-arm64|x86_64-pc-windows-msvc-Windows_NT-x64|aarch64-pc-windows-msvc-Windows_NT-arm64|x86_64-unknown-linux-gnu-Linux-x64|aarch64-unknown-linux-gnu-Linux-arm64))-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v3-rust-wasm-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v3-rust-wasm-pr-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
-    /^(?<rolling>vitest-modules-unit-app-v1|vitest-modules-unit-v1|lint-caches-v2|typecheck-v2|electron-native-v3-ubuntu-26\.04-Linux-X64|windows-job-launcher-Windows-X64)-.+$/u,
+    /^(?<rolling>vitest-modules-unit-app-v1|vitest-modules-unit-v1|lint-caches-v2|typecheck-v2|native-tools-v1-ubuntu-26\.04-Linux-X64|windows-job-launcher-Windows-X64)-.+$/u,
 ]);
 
 // Retired cache families whose jobs moved to newer keys or Linux-only CI stores.
@@ -41,11 +41,11 @@ const RETIRED_MAIN_CACHE_PATTERNS = Object.freeze([
     /^v0-rust-(?:arm64-other|arm64-scan-cleanup)-Linux-arm64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v2-rust-wasm(?:-pr)?-[0-9a-f]+-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
     /^v3-rust-wasm(?:-pr)?-[0-9a-f]+-(?:Darwin-arm64|Windows_NT-x64|Windows_NT-arm64|Linux-arm64)-[0-9a-f]{8}-[0-9a-f]{8}$/u,
-    /^electron-native-v2-.+$/u,
+    /^electron-native-v[23]-.+$/u,
     // Non-Linux pnpm stores, Electron archives, and toolchains ate ~1.0 GiB of
-    // the 10 GB repo quota even though only Linux x64 runs push JS/Electron CI.
+    // the 10 GB repo quota even though only Linux x64 runs push JS CI.
     /^pnpm-store-v2-(?:Linux-arm64|macOS-arm64|Windows-x64|Windows-arm64)-.+$/u,
-    /^electron-bin-v2-(?:macOS-ARM64|Windows-X64)-.+$/u,
+    /^electron-bin-v2-.+$/u,
     /^toolchain-v1-(?:Linux-ARM64|macOS-ARM64|Windows-X64|Windows-ARM64)-.+$/u,
 ]);
 

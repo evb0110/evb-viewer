@@ -4,7 +4,7 @@
 // environment.
 // Usage:
 //   node scripts/upload-sentry-sourcemaps.mjs [--inject-only|--upload-only] [--stage-dir <dir>] [--url-prefix <prefix>] [<dir>...]
-// Explicit directories must hold only generated bundles (dist-electron).
+// Explicit directories must hold only generated bundles.
 // Without directories it handles the renderer output of the Nuxt build that just
 // ran (`pnpm run build`, before pruning), and does nothing without a token.
 // Setting EVB_SENTRY_SOURCEMAPS_STAGE_DIR during an implicit renderer run injects

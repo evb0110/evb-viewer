@@ -17,11 +17,10 @@ interface IWorkflowStep {
 }
 
 const workflow = cast<{
-    env: Record<string, string>;
-    jobs: Record<'gate' | 'package', { steps: IWorkflowStep[] }>;
+    jobs: Record<'gate', { steps: IWorkflowStep[] }>;
 }>(parseYaml(readFileSync('.github/workflows/release.yml', 'utf8')));
-function step(job: 'gate' | 'package', name: string) {
-    const found = workflow.jobs[job].steps.find((item) => item.name === name);
+function gateStep(name: string) {
+    const found = workflow.jobs.gate.steps.find((item) => item.name === name);
     if (!found) {
         throw new Error('Missing workflow step: ' + name);
     }
@@ -156,25 +155,10 @@ describe('Windows update publisher continuity', () => {
         }
     });
 
-    it('runs the Stable return check only for Nightly and pins all newly packaged enrolled Windows releases', () => {
-        const steps = workflow.jobs.package.steps;
-        const stableReturn = step('package', 'Verify signed Stable return path for Windows');
-        const candidate = step('package', 'Verify Windows update publisher');
-        expect(workflow.env.EVB_WINDOWS_UPDATER_PUBLISHER).toBe('${{ vars.EVB_WINDOWS_UPDATER_PUBLISHER }}');
-        expect(stableReturn?.if).toBe(
-            "runner.os == 'Windows' && needs.gate.outputs.channel == 'nightly' && env.EVB_WINDOWS_UPDATER_PUBLISHER != ''",
-        );
-        expect(stableReturn?.run).toContain('assert-windows-publisher.mjs stable-return');
-        expect(steps.indexOf(stableReturn)).toBeLessThan(steps.findIndex((item) => item.name === 'Configure Windows signing'));
-        expect(candidate?.if).toBe("runner.os == 'Windows' && env.EVB_WINDOWS_UPDATER_PUBLISHER != ''");
-        expect(candidate?.run).toContain('assert-windows-publisher.mjs candidate');
-        expect(steps.indexOf(candidate)).toBeGreaterThan(steps.findIndex((item) => item.name === 'Verify Windows signature'));
-    });
-
     it.skipIf(process.platform === 'win32')(
         'preserves pre-enrollment Stable, but never lets enrolled Stable or Nightly fall back to unsigned Windows',
         () => {
-            const gate = step('gate', 'Validate signing credentials').run;
+            const gate = gateStep('Validate signing credentials').run;
             if (!gate) {
                 throw new Error('Missing signing gate script');
             }

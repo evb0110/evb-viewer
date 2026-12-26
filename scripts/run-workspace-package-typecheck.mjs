@@ -11,13 +11,7 @@ import { withTypecheckNodeHeap } from './typecheckNodeEnv.mjs';
 export const TYPECHECK_EXEMPT_WORKSPACE_PACKAGES = {
     landing: 'Nuxt 4 solution-style workspace typechecked via vue-tsc in scripts/run-nuxt-typecheck.mjs.',
 };
-export const FULL_TYPECHECK_PROJECTS = [
-    'electron/tsconfig.json',
-    'tests/tsconfig.json',
-    'tsconfig.scripts.json',
-    'tsconfig.scripts-js.json',
-    'server/tsconfig.json',
-];
+export const FULL_TYPECHECK_PROJECTS = ['tests/tsconfig.json', 'tsconfig.scripts.json', 'tsconfig.scripts-js.json', 'server/tsconfig.json'];
 
 /** @typedef {(command: string, args: string[], options?: import('node:child_process').ExecFileSyncOptions) => void} TRunCommand */
 /** @typedef {{args: string[], command: string}} ITypecheckCommand */

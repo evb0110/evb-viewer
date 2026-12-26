@@ -19,26 +19,6 @@
             </p>
         </div>
 
-        <div
-            v-if="showUsageCount"
-            class="settings-privacy-field"
-        >
-            <AppSwitch
-                class="settings-control settings-privacy-control"
-                :model-value="settings.usageCountEnabled"
-                :label="t('settings.usageCount')"
-                size="sm"
-                :aria-describedby="usageCountHelpId"
-                @update:model-value="emit('update:usage-count-enabled', Boolean($event))"
-            />
-            <p
-                :id="usageCountHelpId"
-                class="settings-field-hint app-inspector-note settings-privacy-help"
-            >
-                {{ t('settings.usageCountDescription') }}
-            </p>
-        </div>
-
         <NuxtLink
             class="settings-privacy-link"
             to="/privacy"
@@ -54,17 +34,14 @@ import type { TClientDiagnosticsPreference } from '@contracts/diagnostics/diagno
 
 defineProps<{
     settings: ISettingsData;
-    showUsageCount?: boolean;
 }>();
 
 const emit = defineEmits<{
     'update:client-diagnostics-preference': [value: TClientDiagnosticsPreference];
-    'update:usage-count-enabled': [value: boolean];
 }>();
 
 const { t } = useTypedI18n();
 const diagnosticsHelpId = useId();
-const usageCountHelpId = useId();
 </script>
 
 <style scoped>

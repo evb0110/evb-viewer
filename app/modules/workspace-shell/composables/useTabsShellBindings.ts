@@ -3,12 +3,10 @@ import type { TPaneDirection } from '@contracts/editorPanes';
 import { isMacClientPlatform } from '@app/utils/clientPlatform';
 import { useEventListener } from '@vueuse/core';
 import type { TDocumentRef } from '@contracts/documentRef';
-import { isConstrainedHostMemory } from '@contracts/hostResourceProfile';
 import type { IWorkspaceCheckpoint } from '@contracts/workspaceCheckpoint';
 import type { IEvbTestCommandResult, IEvbTestApi, IEvbTestWorkspaceDebugState } from '@app/types/evbTestApi';
 import type { IWorkspaceAutomationStateSnapshot, IWorkspaceExpose, IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
-import { getRawElectronPlatformApi } from '@app/utils/electronPlatformBridge';
-import { isBrowserPlatformActive, requestBrowserPdfOpenEnginePrewarm, shouldPreferDesktopPlatform } from '@app/utils/platform';
+import { requestBrowserPdfOpenEnginePrewarm } from '@app/utils/platform';
 import { scheduleIdleWork, type TCancelIdleWork } from '@app/utils/scheduleIdleWork';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { useFatalRuntimeError } from '@app/composables/useFatalRuntimeError';
@@ -29,13 +27,6 @@ import type { ITab } from '@app/types/tabs';
 import { preserveBrowserExtensionLaunchForRecovery } from '@app/platform/browserExtensionLaunch';
 import { restoreWorkspaceCheckpoint } from '@app/modules/workspace-shell/checkpoint/restoreWorkspaceCheckpoint';
 import type { TWorkspaceDocumentSessions } from '@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions';
-import {
-    getWorkspaceViewerChunkTargetsForPaths,
-    scheduleDesktopViewerWarmup,
-    warmupDesktopViewerChunkForPaths,
-    type IDesktopViewerWarmupHandle,
-} from '@app/modules/workspace-shell/viewers/warmupDesktopViewerChunks';
-import { resolveStartupWorkProfile } from '@app/utils/startupWorkProfile';
 import { registerDirectOpenAutomationDelegate } from '@app/modules/workspace-shell/automation/directOpenAutomationDispatcher';
 import {
     getAutomationEvents,
@@ -83,7 +74,6 @@ interface IUseTabsShellBindingsOptions extends ITabsMenuBindingDeps {
 }
 
 export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
-    const route = useRoute();
     const { t } = useTypedI18n();
     const { setFatalRuntimeError } = useFatalRuntimeError();
     const { presentFailureToast, presentNoticeToast } = useFailureToast();
@@ -108,8 +98,6 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
         loadRecentFiles,
         checkForUpdates,
         openNewPane,
-        handleWindowTabsAction,
-        toggleAssistant,
         toggleMaximizedPane,
         togglePenTabletMode,
         openNewWhiteboard,
@@ -310,10 +298,6 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
     }
 
     function resolveRendererDocumentShortcutAction(event: KeyboardEvent): TRendererDocumentShortcutAction | null {
-        if (!isBrowserPlatformActive()) {
-            return null;
-        }
-
         const key = readShortcutKey(event);
         if (hasCommandShortcutModifiers(event)) {
             if (key === 'o') {
@@ -352,16 +336,7 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
     }
 
     function resolveTabKeyboardShortcutAction(event: KeyboardEvent): TTabKeyboardShortcutAction | null {
-        // In Electron these accelerators are handled by the app menu.
-        // Keep renderer-level handlers only as a non-Electron fallback.
-        if (isBrowserPlatformActive()) {
-            const rendererAction = resolveRendererMenuShortcutAction(event);
-            if (rendererAction) {
-                return rendererAction;
-            }
-        }
-
-        return resolveCtrlTabShortcutAction(event);
+        return resolveRendererMenuShortcutAction(event) ?? resolveCtrlTabShortcutAction(event);
     }
 
     function runTabKeyboardShortcutAction(action: TTabKeyboardShortcutAction) {
@@ -440,28 +415,14 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
         { capture: true },
     );
     const lifecycle: { isDisposed: boolean } = { isDisposed: false };
-    let desktopViewerWarmupHandle: IDesktopViewerWarmupHandle | null = null;
     let cancelBrowserEngineWarmup: TCancelIdleWork | null = null;
 
-    // The interactive workspace owns startup warmup: desktop parses its viewer
-    // chunks, the browser fetches the PDF open engines. Informational routes
-    // mount no workspace, so they download neither.
-    function notifyRendererReadyAndScheduleViewerWarmup() {
+    // The interactive workspace fetches the PDF open engines. Informational
+    // routes mount no workspace, so they download none.
+    function notifyRendererReadyAndScheduleEngineWarmup() {
         traceRendererStartup('tabs shell dispatching app:rendererReady');
         getWindowTabsCapability().notifyRendererReady({ phase: 'shell-interactive' });
-        const isDesktopRuntime = shouldPreferDesktopPlatform(route.path);
-        if (!isDesktopRuntime) {
-            cancelBrowserEngineWarmup = scheduleIdleWork(requestBrowserPdfOpenEnginePrewarm, { timeoutMs: 2_000 });
-            return;
-        }
-        const profile = resolveStartupWorkProfile();
-        desktopViewerWarmupHandle = scheduleDesktopViewerWarmup({
-            isDesktopRuntime,
-            strategy: profile.desktopViewerWarmupStrategy,
-        });
-        void desktopViewerWarmupHandle?.completion.catch((error) =>
-            BrowserLogger.warn('tabs-shell', 'Background viewer warmup failed', error),
-        );
+        cancelBrowserEngineWarmup = scheduleIdleWork(requestBrowserPdfOpenEnginePrewarm, { timeoutMs: 2_000 });
     }
 
     // A document whose restore ended the renderer comes back closed. The user
@@ -494,94 +455,71 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
         }
     }
 
-    // Recovery is best effort. The main process refuses a checkpoint it
-    // cannot authorize and keeps it as evidence; a refused or failed restore
-    // reports the lost session and lets startup continue.
-    // On constrained (`<= 4 GiB`) hosts, restore tabs sequentially (active tab
-    // first) and resolve `readyForShell` once the active tab settles so shell
-    // readiness is signaled independently while checkpoint ownership remains
-    // held through final acknowledgement.
-    function startStartupWorkspaceCheckpointRestore(windowTabsCapability: ReturnType<typeof getWindowTabsCapability>): {
-        readyForShell: Promise<void>;
-        completion: Promise<void>;
-    } {
-        const isConstrainedHost = isConstrainedHostMemory(getRawElectronPlatformApi()?.host.getResourceProfile()?.totalRamBytes ?? 0);
-        const primaryTabSettled = Promise.withResolvers<void>();
-        const completion = (async () => {
-            let preservedExtensionLaunch: ReturnType<typeof preserveBrowserExtensionLaunchForRecovery> = null;
-            try {
-                const workspaceCheckpoint =
-                    typeof windowTabsCapability.claimWorkspaceCheckpoint === 'function'
-                        ? await windowTabsCapability.claimWorkspaceCheckpoint()
-                        : null;
+    // Recovery is best effort. The platform refuses a checkpoint it cannot
+    // authorize and keeps it as evidence; a refused or failed restore reports
+    // the lost session and lets startup continue.
+    async function restoreStartupWorkspaceCheckpoint(windowTabsCapability: ReturnType<typeof getWindowTabsCapability>) {
+        let preservedExtensionLaunch: ReturnType<typeof preserveBrowserExtensionLaunchForRecovery> = null;
+        try {
+            const workspaceCheckpoint =
+                typeof windowTabsCapability.claimWorkspaceCheckpoint === 'function'
+                    ? await windowTabsCapability.claimWorkspaceCheckpoint()
+                    : null;
+            if (lifecycle.isDisposed.valueOf()) {
+                return;
+            }
+            if (workspaceCheckpoint) {
+                traceRendererStartup('tabs shell restoring workspace checkpoint', { tabCount: workspaceCheckpoint.tabs.length });
+                preservedExtensionLaunch = preserveBrowserExtensionLaunchForRecovery();
+                const failedCheckpointPaths = await restoreWorkspaceCheckpoint(
+                    {
+                        ...workspaceCheckpoint,
+                        tabs: workspaceCheckpoint.tabs.filter((tab) => !tab.workingCopyLost || tab.sourceRef),
+                    },
+                    {
+                        activeTabId,
+                        documentSessions,
+                        restoreGraph: restoreWorkspaceCheckpointGraph,
+                        activateTab,
+                        ...(isTabShown ? { isTabShown } : {}),
+                    },
+                );
                 if (lifecycle.isDisposed.valueOf()) {
                     return;
                 }
-                if (workspaceCheckpoint) {
-                    traceRendererStartup('tabs shell restoring workspace checkpoint', { tabCount: workspaceCheckpoint.tabs.length });
-                    preservedExtensionLaunch = preserveBrowserExtensionLaunchForRecovery();
-                    const failedCheckpointPaths = await restoreWorkspaceCheckpoint(
-                        {
-                            ...workspaceCheckpoint,
-                            tabs: workspaceCheckpoint.tabs.filter((tab) => !tab.workingCopyLost || tab.sourceRef),
-                        },
-                        {
-                            activeTabId,
-                            documentSessions,
-                            restoreGraph: restoreWorkspaceCheckpointGraph,
-                            activateTab,
-                            ...(isTabShown ? { isTabShown } : {}),
-                            ...(isConstrainedHost
-                                ? {
-                                      sequential: true,
-                                      onPrimaryTabSettled: () => primaryTabSettled.resolve(),
-                                  }
-                                : {}),
-                        },
-                    );
-                    if (lifecycle.isDisposed.valueOf()) {
-                        return;
-                    }
-                    reportDocumentsNotReopened(workspaceCheckpoint);
-                    if (failedCheckpointPaths.length === 0) {
-                        await windowTabsCapability.acknowledgeWorkspaceCheckpoint();
-                    } else {
-                        BrowserLogger.warn('tabs-shell', 'Workspace checkpoint restore was incomplete; keeping recovery evidence', {
-                            failedPathCount: failedCheckpointPaths.length,
-                        });
-                    }
-                }
-            } catch (error) {
-                if (lifecycle.isDisposed.valueOf()) {
-                    return;
-                }
-                const failure = BrowserLogger.error('tabs-shell', 'Workspace checkpoint restore failed', error, {
-                    code: 'RENDERER_WORKSPACE_OPERATION_FAILED',
-                });
-                presentFailureToast({
-                    failure,
-                    title: t('errors.workspace.sessionRestoreTitle'),
-                    description: t('errors.workspace.sessionRestoreDescription'),
-                    // Startup can still be covered by its overlay; the notice
-                    // must outlast it.
-                    persistent: true,
-                });
-            } finally {
-                primaryTabSettled.resolve();
-                if (preservedExtensionLaunch) {
-                    if (lifecycle.isDisposed.valueOf()) {
-                        preservedExtensionLaunch.discard();
-                    } else if (preservedExtensionLaunch.resume()) {
-                        createTab();
-                    }
+                reportDocumentsNotReopened(workspaceCheckpoint);
+                if (failedCheckpointPaths.length === 0) {
+                    await windowTabsCapability.acknowledgeWorkspaceCheckpoint();
+                } else {
+                    BrowserLogger.warn('tabs-shell', 'Workspace checkpoint restore was incomplete; keeping recovery evidence', {
+                        failedPathCount: failedCheckpointPaths.length,
+                    });
                 }
             }
-        })();
-
-        return {
-            readyForShell: isConstrainedHost ? Promise.race([primaryTabSettled.promise, completion]) : completion,
-            completion,
-        };
+        } catch (error) {
+            if (lifecycle.isDisposed.valueOf()) {
+                return;
+            }
+            const failure = BrowserLogger.error('tabs-shell', 'Workspace checkpoint restore failed', error, {
+                code: 'RENDERER_WORKSPACE_OPERATION_FAILED',
+            });
+            presentFailureToast({
+                failure,
+                title: t('errors.workspace.sessionRestoreTitle'),
+                description: t('errors.workspace.sessionRestoreDescription'),
+                // Startup can still be covered by its overlay; the notice
+                // must outlast it.
+                persistent: true,
+            });
+        } finally {
+            if (preservedExtensionLaunch) {
+                if (lifecycle.isDisposed.valueOf()) {
+                    preservedExtensionLaunch.discard();
+                } else if (preservedExtensionLaunch.resume()) {
+                    createTab();
+                }
+            }
+        }
     }
 
     onMounted(() => {
@@ -599,7 +537,7 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
 
         void (async () => {
             const windowTabsCapability = getWindowTabsCapability();
-            const checkpointRestore = startStartupWorkspaceCheckpointRestore(windowTabsCapability);
+            const checkpointRestore = restoreStartupWorkspaceCheckpoint(windowTabsCapability);
             const registeredMenuCleanups = registerTabsMenuBindings(
                 {
                     documentMenu: getDocumentMenuCapability(),
@@ -621,18 +559,16 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
                     loadRecentFiles,
                     checkForUpdates,
                     openNewPane,
-                    handleWindowTabsAction,
-                    toggleAssistant,
                     toggleMaximizedPane,
                     togglePenTabletMode,
                     openNewWhiteboard,
                 },
-                checkpointRestore.completion,
+                checkpointRestore,
             );
             menuCleanups.push(...registeredMenuCleanups);
             traceRendererStartup('tabs shell menu bindings registered');
 
-            await checkpointRestore.readyForShell;
+            await checkpointRestore;
             if (lifecycle.isDisposed.valueOf()) {
                 return;
             }
@@ -648,33 +584,12 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
                 if (startupExternalPaths.length === 0) {
                     return;
                 }
-                // Keep early window reveal above while preventing queued launch
-                // PDFs from overlapping a constrained background checkpoint restore.
-                await checkpointRestore.completion;
-                if (lifecycle.isDisposed.valueOf()) {
-                    return;
-                }
                 traceRendererStartup('tabs shell claimed startup external paths', { pathCount: startupExternalPaths.length });
-                const targets = getWorkspaceViewerChunkTargetsForPaths(startupExternalPaths);
-                const matchingWarmupTraceData = {
-                    pathCount: startupExternalPaths.length,
-                    targets,
-                };
-                traceRendererStartup('startup matching viewer warmup started', matchingWarmupTraceData);
-                try {
-                    await warmupDesktopViewerChunkForPaths({
-                        isDesktopRuntime: shouldPreferDesktopPlatform(route.path),
-                        paths: startupExternalPaths,
-                    });
-                } catch (error) {
-                    BrowserLogger.warn('tabs-shell', 'Matching viewer warmup failed; opening without prefetch', error);
-                }
-                traceRendererStartup('startup matching viewer warmup settled', matchingWarmupTraceData);
                 const failedPaths = await beginOpenPathsInAppropriateTab(startupExternalPaths);
                 await windowTabsCapability.acknowledgePendingExternalOpenPaths(failedPaths);
             })();
-            notifyRendererReadyAndScheduleViewerWarmup();
-            await Promise.all([startupOpen, checkpointRestore.completion]);
+            notifyRendererReadyAndScheduleEngineWarmup();
+            await startupOpen;
             if (lifecycle.isDisposed.valueOf()) {
                 return;
             }
@@ -704,8 +619,6 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
 
     onUnmounted(() => {
         lifecycle.isDisposed = true;
-        desktopViewerWarmupHandle?.cancel();
-        desktopViewerWarmupHandle = null;
         cancelBrowserEngineWarmup?.();
         cancelBrowserEngineWarmup = null;
         cleanupDirectOpenDelegate?.();

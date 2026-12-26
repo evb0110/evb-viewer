@@ -4,14 +4,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRouter } from 'vue-router';
 
 vi.mock('@app/pages/index.vue', () => ({ default: { name: 'MockIndexPage', template: '<div />' } }));
-vi.mock('@app/pages/electron.vue', () => ({ default: { name: 'MockElectronPage', template: '<div />' } }));
 
-import ElectronPage from '@app/pages/electron.vue';
 import IndexPage from '@app/pages/index.vue';
 import { resolveAppRouterOptions } from '@app/router.options';
 
 const LAZY_INDEX_COMPONENT = () => Promise.resolve({ template: '<div />' });
-const LAZY_ELECTRON_COMPONENT = () => Promise.resolve({ template: '<div />' });
 const LAZY_ABOUT_COMPONENT = () => Promise.resolve({ template: '<div />' });
 const LAZY_PRIVACY_COMPONENT = () => Promise.resolve({ template: '<div />' });
 
@@ -20,11 +17,6 @@ const TEST_ROUTES = [
         name: 'index',
         path: '/',
         component: LAZY_INDEX_COMPONENT,
-    },
-    {
-        name: 'electron',
-        path: '/electron',
-        component: LAZY_ELECTRON_COMPONENT,
     },
     {
         name: 'about',
@@ -74,7 +66,7 @@ describe('resolveAppRouterOptions', () => {
         setHappyDomUrl('about:blank');
     });
 
-    it('keeps default Nuxt router history outside the Chrome extension while eagerly binding workspace routes', async () => {
+    it('keeps default Nuxt router history outside the Chrome extension while eagerly binding the workspace route', async () => {
         setHappyDomUrl('https://web.evb-viewer.com/');
         const options = resolveAppRouterOptions();
         expect(options.history).toBeUndefined();
@@ -82,7 +74,6 @@ describe('resolveAppRouterOptions', () => {
 
         const resolvedRoutes = await options.routes!(TEST_ROUTES);
         expect(resolvedRoutes.find((route) => route.path === '/')?.component).toBe(IndexPage);
-        expect(resolvedRoutes.find((route) => route.path === '/electron')?.component).toBe(ElectronPage);
         expect(resolvedRoutes.find((route) => route.path === '/about')?.component).toBe(LAZY_ABOUT_COMPONENT);
         expect(resolvedRoutes.find((route) => route.path === '/privacy')?.component).toBe(LAZY_PRIVACY_COMPONENT);
     });

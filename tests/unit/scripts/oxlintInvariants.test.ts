@@ -21,7 +21,7 @@ tester.run('pdfjs-read-only-surface', rules['pdfjs-read-only-surface']!, {
     ],
     invalid: [
         { code: 'pdfDocument.saveDocument();', filename: 'app/fixture.ts' },
-        { code: 'state.pdfDoc.value?.saveDocument();', filename: 'electron/fixture.ts' },
+        { code: 'state.pdfDoc.value?.saveDocument();', filename: 'server/fixture.ts' },
         { code: '(await getDocument({data}).promise).saveDocument();', filename: 'landing/fixture.ts' },
         { code: "pdfDocument['saveDocument']();", filename: 'app/fixture.ts' },
         { code: 'unrelatedStore.saveDocument();', filename: 'packages/document-store/fixture.ts' },
@@ -40,7 +40,7 @@ tester.run('annotation-storage-public-access', rules['annotation-storage-public-
     ],
     invalid: [
         { code: 'const data = annotationStorage.serializable;', filename: 'app/fixture.ts' },
-        { code: 'const ids = doc.annotationStorage?.modifiedIds;', filename: 'electron/fixture.ts' },
+        { code: 'const ids = doc.annotationStorage?.modifiedIds;', filename: 'server/fixture.ts' },
         { code: "annotationStorage['resetModified']();", filename: 'packages/fixture.ts' },
         { code: 'doc.annotationStorage.resetModifiedIds();', filename: 'scripts/fixture.mjs' },
         { code: 'const store = doc.annotationStorage; store.modifiedIds;', filename: 'app/fixture.ts' },
@@ -98,7 +98,7 @@ tester.run('no-raw-wasm-instantiation', rules['no-raw-wasm-instantiation']!, {
     invalid: [
         ...[
             { code: 'WebAssembly.instantiate(bytes);', filename: 'app/fixture.ts' },
-            { code: 'WebAssembly.instantiateStreaming(fetch(url));', filename: 'electron/fixture.ts' },
+            { code: 'WebAssembly.instantiateStreaming(fetch(url));', filename: 'server/fixture.ts' },
             { code: 'WebAssembly.compile(bytes);', filename: 'packages/fixture.ts' },
             { code: 'WebAssembly.compileStreaming(fetch(url));', filename: 'server/fixture.ts' },
             { code: 'new WebAssembly.Instance(module);', filename: 'landing/fixture.ts' },
@@ -146,7 +146,7 @@ tester.run('save-to-original-boundary', rules['save-to-original-boundary']!, {
             'typeof files.repairPdf === "function";',
             'files.savePdfData(path, data, {...options, workingCopyOnly: true});',
         ].map((code) => ({ code, filename: 'app/fixture.ts' })),
-        { code: 'files.saveFileStructured(path);', filename: 'electron/fixture.ts' },
+        { code: 'files.saveFileStructured(path);', filename: 'server/fixture.ts' },
     ],
     invalid: [
         'getDocumentFilesCapability().saveFileStructured(path);',
@@ -559,7 +559,7 @@ tester.run('ts-no-unsafe-type-escapes', rules['ts-no-unsafe-type-escapes']!, {
         },
         {
             code: 'let flag: boolean = false; flag = true;',
-            filename: 'electron/fixture.ts',
+            filename: 'server/fixture.ts',
         },
         {
             code: 'try { work(); } catch (error) { if (error instanceof Error) { log(error.message); } }',
@@ -582,17 +582,17 @@ tester.run('ts-no-unsafe-type-escapes', rules['ts-no-unsafe-type-escapes']!, {
         },
         {
             code: 'const x = value as any as IFoo;',
-            filename: 'electron/fixture.ts',
+            filename: 'server/fixture.ts',
             errors: 1,
         },
         {
             code: 'call(arg as never);',
-            filename: 'electron/platform-ipc/fixture.ts',
+            filename: 'app/platform/fixture.ts',
             errors: 1,
         },
         {
             code: 'call(...(args as never[]));',
-            filename: 'electron/platform-ipc/fixture.ts',
+            filename: 'app/platform/fixture.ts',
             errors: 1,
         },
         {
@@ -607,7 +607,7 @@ tester.run('ts-no-unsafe-type-escapes', rules['ts-no-unsafe-type-escapes']!, {
         },
         {
             code: 'let ready = false as boolean;',
-            filename: 'electron/fixture.ts',
+            filename: 'server/fixture.ts',
             errors: 1,
         },
         {
@@ -617,7 +617,7 @@ tester.run('ts-no-unsafe-type-escapes', rules['ts-no-unsafe-type-escapes']!, {
         },
         {
             code: 'type THandler = () => boolean | void;',
-            filename: 'electron/fixture.ts',
+            filename: 'server/fixture.ts',
             errors: 1,
         },
         {
@@ -666,7 +666,7 @@ tester.run('ts-no-redundant-inline-type-predicate', rules['ts-no-redundant-inlin
         },
         {
             code: 'const ok = values.every((value): value is number => typeof value === "number" && Number.isFinite(value));',
-            filename: 'electron/fixture.ts',
+            filename: 'server/fixture.ts',
             errors: 1,
         },
         {
@@ -686,7 +686,7 @@ tester.run('ts-no-async-message-listener', rules['ts-no-async-message-listener']
     valid: [
         {
             code: 'port.on("message", (msg) => { void handleMessage(msg).catch(reportError); });',
-            filename: 'electron/fixture.ts',
+            filename: 'server/fixture.ts',
         },
         {
             code: 'port.on("message", async (msg) => { await handleMessage(msg); });',
@@ -696,12 +696,12 @@ tester.run('ts-no-async-message-listener', rules['ts-no-async-message-listener']
     invalid: [
         {
             code: 'port.on("message", async (msg) => { await handleMessage(msg); });',
-            filename: 'electron/features/ocr/main/fixture.ts',
+            filename: 'app/modules/ocr/fixture.ts',
             errors: 1,
         },
         {
             code: 'port.once("message", async function (msg) { await handleMessage(msg); });',
-            filename: 'electron/native-tools/fixture.ts',
+            filename: 'packages/node-runtime/fixture.ts',
             errors: 1,
         },
     ],
@@ -721,7 +721,7 @@ tester.run('no-legacy-eslint-disable', rules['no-legacy-eslint-disable']!, {
     invalid: [
         {
             code: '// eslint-disable-next-line no-control-regex\nconst x = 1;',
-            filename: 'electron/fixture.ts',
+            filename: 'server/fixture.ts',
             errors: 1,
         },
         {

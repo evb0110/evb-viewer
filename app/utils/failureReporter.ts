@@ -5,7 +5,6 @@ import { parseClientDiagnosticsPreference, type TClientDiagnosticsPreference } f
 import { beforeSendSentryEvent, SENTRY_EXCLUDED_INTEGRATIONS } from '@contracts/diagnostics/scrubSentryEvent';
 import { createEpochMs } from '@contracts/timestamps';
 import { isRecord } from '@contracts/runtimeGuards';
-import { getRawElectronPlatformApi, hasElectronPlatformBridge } from '@app/utils/electronPlatformBridge';
 import { safeGetLocalStorageItem } from '@app/utils/localStorage';
 import { BROWSER_SETTINGS_STORAGE_KEY } from '@app/utils/browserRuntimePersistence';
 import { hasFutureLegacyBrowserSettingsCookie, isFutureBrowserSettingsPayload } from '@app/utils/browserSettingsPersistence';
@@ -23,7 +22,7 @@ export interface IPresentedFailureCapture {
     pendingDiagnostic?: Raw<ILiveDiagnosticLease>;
 }
 
-/** The hosted browser build's Sentry settings. Electron renderers send through main instead. */
+/** The hosted browser build's Sentry settings. */
 export interface IHostedSentryConfig {
     dsn: string;
     release: string;
@@ -47,17 +46,9 @@ let pendingCaptures: Array<{
 }> = [];
 let suppressionDepth = 0;
 
-function isElectronRenderer() {
-    return hasElectronPlatformBridge();
-}
-
 function readStartupPreference(): TClientDiagnosticsPreference {
     if (typeof window === 'undefined') {
         return 'unknown';
-    }
-    const startupPolicy = getRawElectronPlatformApi()?.diagnostics.startupPolicy;
-    if (startupPolicy) {
-        return startupPolicy.mode;
     }
     const stored = safeGetLocalStorageItem(BROWSER_SETTINGS_STORAGE_KEY);
     // Consent a newer version stored is not this version's to interpret.
@@ -88,16 +79,6 @@ async function loadSdk() {
     // Only the SDK functions used here are named, so the bundle leaves out the
     // rest, including the integration loader that fetches scripts from
     // Sentry's CDN, which a Chrome Web Store review treats as remote code.
-    if (isElectronRenderer()) {
-        const { captureException, getClient, init } = await import('@sentry/electron/renderer');
-        init(sdkOptions());
-        sdk = {
-            captureException,
-            getClient,
-        };
-        flushPendingCaptures();
-        return;
-    }
     if (hostedConfig?.dsn) {
         const { captureException, getClient, init, makeFetchTransport } = await import('@sentry/browser');
         init({

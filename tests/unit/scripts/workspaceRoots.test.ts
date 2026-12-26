@@ -46,7 +46,6 @@ describe('workspace root helpers', () => {
             ).toEqual(['.', 'packages/alpha', 'packages/beta', 'tools/internal']);
             expect(getFocusedArchitectureRoots({ projectRoot })).toEqual([
                 'app',
-                'electron',
                 'scripts',
                 'server',
                 'packages/alpha',
@@ -55,7 +54,6 @@ describe('workspace root helpers', () => {
             ]);
             expect(getAllArchitectureRoots({ projectRoot })).toEqual([
                 'app',
-                'electron',
                 'landing',
                 'scripts',
                 'server',

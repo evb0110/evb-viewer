@@ -10,7 +10,6 @@
             :document-key="file.documentKey.value"
             :document-session-key="controller.snapshot.value.identity.documentSessionKey"
             :document-revision="file.documentRevisionToken.value"
-            :source-sha256="scanCleanupSourceSha256"
             :current-page="view.currentPage.value"
             :total-pages="totalPages"
             :owner-id="documentView.tabId"
@@ -46,7 +45,7 @@ defineProps<{ canTeleportToolbar: boolean }>();
 
 const { controller, file, metadata, pdfDocumentSessionSlot } = useDocumentContext();
 provide(workspaceCommandSinkKey, metadata.workspaceCommandSink);
-const { documentView, scanCleanup, scanCleanupSourceSha256, view, isActive, isShown } = useDocumentViewContext();
+const { documentView, scanCleanup, view, isActive, isShown } = useDocumentViewContext();
 let releaseMountHold: (() => void) | null = null;
 function setMountHold(busy: boolean) {
     if (busy) {

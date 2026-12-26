@@ -6,7 +6,6 @@ import { createWriteStream, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { RELEASE_BUILD_RECEIPT_ENV_VAR, writeReleaseBuildReceipt } from './release/build-receipt.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export function getAllGateDefinitions() {
@@ -18,36 +17,12 @@ export function getAllGateDefinitions() {
             id: 'release-cut-preflight',
         },
         {
-            args: [
-                '-c',
-                'pnpm run lint && pnpm run typecheck && pnpm run test:unit && pnpm run build:strict && pnpm run test:electron-bundle-static-integrity:no-build && bash scripts/test-electron-e2e-headless.sh --no-build e2e-smoke',
-            ],
+            args: ['-c', 'pnpm run lint && pnpm run typecheck && pnpm run test:unit && pnpm run build:strict'],
             command: 'bash',
-            description: 'Consolidated lint, types, unit tests, one strict build, and blocking Electron smoke',
+            description: 'Consolidated lint, types, unit tests, and one strict build',
             id: 'validate',
         },
-        {
-            args: ['run', 'release:verify'],
-            command: 'pnpm',
-            description: 'Unique release checks and local package verification using the validated build',
-            id: 'release-verify',
-        },
     ];
-}
-
-export function getAllGateEnvironment(gateId, { baseEnv = process.env, receiptReady = false, receiptPath } = {}) {
-    const env = {
-        ...baseEnv,
-        FORCE_COLOR: baseEnv.FORCE_COLOR ?? '1',
-    };
-    if (gateId === 'release-verify' && receiptReady) {
-        return {
-            ...env,
-            [RELEASE_BUILD_RECEIPT_ENV_VAR]: receiptPath,
-            EVB_RELEASE_VERIFY_REUSE_BUILD_RECEIPT: '1',
-        };
-    }
-    return env;
 }
 
 function usage() {
@@ -305,26 +280,17 @@ export async function runAllGates(argv = process.argv.slice(2)) {
         throw new Error('No gates selected.');
     }
     const logDirectory = path.join(projectRoot, '.devkit', 'gates', gateTimestamp());
-    const receiptPath = path.join(logDirectory, 'release-build-receipt.json');
     mkdirSync(logDirectory, { recursive: true });
     process.stdout.write(`Gate logs: ${logDirectory}\n`);
 
     const results = [];
-    let receiptReady = false;
     for (const gate of selectedGates) {
         const result = await runGate(gate, {
-            env: getAllGateEnvironment(gate.id, {
-                receiptPath,
-                receiptReady,
-            }),
+            env: { ...process.env, FORCE_COLOR: process.env.FORCE_COLOR ?? '1' },
             index: gates.findIndex((candidate) => candidate.id === gate.id),
             logDirectory,
         });
         results.push(result);
-        if (result.code === 0 && gate.id === 'validate') {
-            writeReleaseBuildReceipt(receiptPath);
-            receiptReady = true;
-        }
         writeSummary(logDirectory, results);
         if (result.code !== 0) {
             process.stderr.write(`\nGate failed: ${gate.id}\nLog: ${result.logPath}\n`);

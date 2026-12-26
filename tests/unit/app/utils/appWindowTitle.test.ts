@@ -14,32 +14,28 @@ describe('resolveAppWindowTitle', () => {
                 appTitle: 'EVB Viewer',
                 webTitle: 'EVB Viewer Web',
                 fileName: 'notes.pdf',
-                isBrowserRuntime: true,
             }),
         ).toBe('notes.pdf - EVB Viewer');
     });
 
-    it('uses the active document name for desktop windows', () => {
+    it('names the document and the website in a browser tab', () => {
         expect(
             resolveAppWindowTitle({
                 appTitle: 'EVB Viewer',
                 webTitle: 'EVB Viewer Web',
                 fileName: ' notes.pdf ',
-                isBrowserRuntime: false,
             }),
-        ).toBe('notes.pdf');
+        ).toBe('notes.pdf - EVB Viewer Web');
     });
 
-    it('caps an overly long document name in the desktop window title', () => {
+    it('caps an overly long document name', () => {
         const result = resolveAppWindowTitle({
             appTitle: 'EVB Viewer',
             webTitle: 'EVB Viewer Web',
             fileName: `${'a'.repeat(120)}.pdf`,
-            isBrowserRuntime: false,
         });
 
-        expect(result.length).toBe(60);
-        expect(result.endsWith('…')).toBe(true);
+        expect(result).toBe(`${'a'.repeat(59)}… - EVB Viewer Web`);
     });
 
     it('never cuts a character in half when it caps a document name', () => {
@@ -47,10 +43,9 @@ describe('resolveAppWindowTitle', () => {
             appTitle: 'EVB Viewer',
             webTitle: 'EVB Viewer Web',
             fileName: `${'a'.repeat(58)}😀.pdf`,
-            isBrowserRuntime: false,
         });
 
-        expect(result).toBe(`${'a'.repeat(58)}…`);
+        expect(result).toBe(`${'a'.repeat(58)}… - EVB Viewer Web`);
         expect(result.isWellFormed()).toBe(true);
     });
 });

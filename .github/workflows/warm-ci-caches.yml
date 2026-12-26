@@ -1,7 +1,7 @@
 name: Warm CI Caches
 
 # Asynchronously warms main's fast-profile PR WASM (`wasm-pr-v1` + `v3-rust-wasm-pr`),
-# Linux native CI tools (`electron-native-v3` + `native-ci-linux-x64`), Rust test-fast
+# Linux native CI tools (`native-tools-v1` + `native-ci-linux-x64`), Rust test-fast
 # (`native-test-fast-v3`), and Desktop Native debug/Windows-release caches whenever
 # their inputs change on main, adding zero latency to main push `CI` / `gates_ok`
 # while pull_request builds stay warm without waiting for a full main run.
@@ -146,18 +146,18 @@ jobs:
             !/landing/public/films/
           sparse-checkout-cone-mode: false
 
-      - name: Check staged Electron native cache
-        id: electron_native_lookup
+      - name: Check staged native cache
+        id: native_tools_lookup
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           lookup-only: true
           path: |
             .tmp/windows-job-launcher
             .tmp/evb-engine
-          key: electron-native-v3-ubuntu-26.04-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
+          key: native-tools-v1-ubuntu-26.04-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
 
       - name: Setup CI environment
-        if: ${{ steps.electron_native_lookup.outputs.cache-hit != 'true' }}
+        if: ${{ steps.native_tools_lookup.outputs.cache-hit != 'true' }}
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -165,7 +165,7 @@ jobs:
           runtime-data-cache: 'false'
 
       - name: Restore Linux native Rust dependency cache
-        if: ${{ steps.electron_native_lookup.outputs.cache-hit != 'true' }}
+        if: ${{ steps.native_tools_lookup.outputs.cache-hit != 'true' }}
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         env:
           EVB_WRAPPER_FILES_HASH: ${{ hashFiles('scripts/lib/cargo-rustc-*') }}
@@ -181,7 +181,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build Linux native tools
-        if: ${{ steps.electron_native_lookup.outputs.cache-hit != 'true' }}
+        if: ${{ steps.native_tools_lookup.outputs.cache-hit != 'true' }}
         env:
           CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
@@ -189,14 +189,14 @@ jobs:
           EVB_WRAPPER_FLAGS_MIRROR_DIR: .tmp/cargo-wrapper-flags
         run: node scripts/build-native-tool.mjs --all
 
-      - name: Save staged Electron native binaries on main
-        if: ${{ github.ref == 'refs/heads/main' && steps.electron_native_lookup.outputs.cache-hit != 'true' }}
+      - name: Save staged native binaries on main
+        if: ${{ github.ref == 'refs/heads/main' && steps.native_tools_lookup.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             .tmp/windows-job-launcher
             .tmp/evb-engine
-          key: ${{ steps.electron_native_lookup.outputs.cache-primary-key }}
+          key: ${{ steps.native_tools_lookup.outputs.cache-primary-key }}
 
   warm_rust_test_fast:
     name: Warm Rust Test-Fast Cache

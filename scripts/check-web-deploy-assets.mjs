@@ -69,10 +69,6 @@ export function isVercelBuildOutputEnv(env = process.env) {
     return env.VERCEL === '1' || env.NOW_BUILDER === '1';
 }
 
-export function isDesktopOnlyBuildEnv(env = process.env) {
-    return env.EVB_DESKTOP_ONLY_BUILD === '1';
-}
-
 export function getExpectedWebDeployOutputRoots(env = process.env) {
     return isVercelBuildOutputEnv(env) ? ['.vercel/output/static'] : ['nuxt-output/public'];
 }
@@ -89,10 +85,8 @@ export function parseWebDeployAssetOptions(rawArgs = [], env = process.env) {
         throw new Error('Expected at most one --vercel-output option.');
     }
     const vercelOutput = vercelOutputArgs.length === 1 || isVercelBuildOutputEnv(env);
-    const desktopOnly = !vercelOutput && isDesktopOnlyBuildEnv(env);
 
     return {
-        desktopOnly,
         outputRoots: vercelOutput ? ['.vercel/output/static'] : ['nuxt-output/public'],
         vercelOutput,
     };
@@ -164,7 +158,7 @@ function collectStaticImportSpecifiers(source) {
 }
 
 export async function assertInitialRendererDependencyGraph(rootPath) {
-    const htmlPath = path.join(rootPath, 'electron/index.html');
+    const htmlPath = path.join(rootPath, 'index.html');
     const html = await readFile(htmlPath, 'utf8');
     const modulePreloads = collectModulePreloadPaths(html)
         .map((href) => resolveLocalAssetPath(href))
@@ -511,7 +505,7 @@ if (isDirectCliRun) {
         const result = await validateWebDeployAssets({ outputRoots: options.outputRoots });
         if (options.vercelOutput) {
             await validateVercelStaticOutput();
-        } else if (!options.desktopOnly) {
+        } else {
             await validateNodeServerBoot();
         }
         const outputRoots = result.outputResults.map((entry) => entry.root).join(', ');

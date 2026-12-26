@@ -4,7 +4,7 @@ import { LOCALE_MESSAGES, type TLocale } from '@i18n-app';
 import { formatTranslationLeaf, getNestedTranslationLeaf } from '@i18n-core';
 import type { IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
 import type { IPlatformApi } from '@contracts/platformApi';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 
 const locale = ref<TLocale>('en');
 vi.mock('@app/composables/useTypedI18n', () => ({
@@ -16,7 +16,7 @@ vi.mock('@app/composables/useTypedI18n', () => ({
 
 const browserLoggerErrorMock = vi.hoisted(() => vi.fn());
 
-let platformApi: IPlatformApi = createElectronPlatformApiFixture();
+let platformApi: IPlatformApi = createBrowserPlatformApiFixture();
 
 vi.mock(import('@app/utils/platform'), async (original) => ({ ...(await original()), getPlatformAPI: () => platformApi }));
 
@@ -40,7 +40,7 @@ describe('useAppUpdates', () => {
         vi.resetModules();
         vi.clearAllMocks();
         locale.value = 'en';
-        platformApi = createElectronPlatformApiFixture();
+        platformApi = createBrowserPlatformApiFixture();
     });
 
     it('keeps the running build separate from the selected channel and refreshes the choice in other windows', async () => {
@@ -50,7 +50,7 @@ describe('useAppUpdates', () => {
         let publish!: (status: IAppUpdateStatus) => void;
         const getChannel = vi.fn().mockResolvedValueOnce(current).mockResolvedValue(selected);
         const setChannel = vi.fn().mockResolvedValue(selected);
-        platformApi = createElectronPlatformApiFixture({
+        platformApi = createBrowserPlatformApiFixture({
             updates: {
                 getChannel,
                 setChannel,
@@ -80,7 +80,7 @@ describe('useAppUpdates', () => {
     it('keeps Stable checked until a valid Nightly opt-in and surfaces an unavailable channel', async () => {
         const stable = { supported: true, channel: 'stable', buildChannel: 'stable' } as const;
         const response = Promise.withResolvers<typeof stable>();
-        platformApi = createElectronPlatformApiFixture({
+        platformApi = createBrowserPlatformApiFixture({
             updates: {
                 getChannel: async () => stable,
                 setChannel: async () => response.promise,
@@ -107,7 +107,7 @@ describe('useAppUpdates', () => {
             percent: null,
             message: null,
         };
-        const updatesCapability = createElectronPlatformApiFixture({
+        const updatesCapability = createBrowserPlatformApiFixture({
             updates: {
                 getState: vi.fn(async () => idleStatus),
                 check: vi.fn(async () => {
@@ -125,7 +125,7 @@ describe('useAppUpdates', () => {
                 }),
             },
         }).updates;
-        platformApi = createElectronPlatformApiFixture({ updates: updatesCapability });
+        platformApi = createBrowserPlatformApiFixture({ updates: updatesCapability });
 
         const { useAppUpdates } = await import('@app/composables/useAppUpdates');
         const updates = useAppUpdates();
@@ -166,7 +166,7 @@ describe('useAppUpdates', () => {
             percent: 100,
             message: null,
         };
-        const updatesCapability = createElectronPlatformApiFixture({
+        const updatesCapability = createBrowserPlatformApiFixture({
             updates: {
                 getState: vi.fn(() => initialState.promise),
                 onStatus: vi.fn((callback: (status: IAppUpdateStatus) => void) => {
@@ -175,7 +175,7 @@ describe('useAppUpdates', () => {
                 }),
             },
         }).updates;
-        platformApi = createElectronPlatformApiFixture({ updates: updatesCapability });
+        platformApi = createBrowserPlatformApiFixture({ updates: updatesCapability });
 
         const { useAppUpdates } = await import('@app/composables/useAppUpdates');
         const updates = useAppUpdates();
@@ -201,7 +201,7 @@ describe('useAppUpdates', () => {
 
     it('keeps downloads non-blocking and closes any open dialog while downloading', async () => {
         let statusListener: ((status: IAppUpdateStatus) => void) | null = null;
-        const updatesCapability = createElectronPlatformApiFixture({
+        const updatesCapability = createBrowserPlatformApiFixture({
             updates: {
                 onStatus: vi.fn((callback: (status: IAppUpdateStatus) => void) => {
                     statusListener = callback;
@@ -209,7 +209,7 @@ describe('useAppUpdates', () => {
                 }),
             },
         }).updates;
-        platformApi = createElectronPlatformApiFixture({ updates: updatesCapability });
+        platformApi = createBrowserPlatformApiFixture({ updates: updatesCapability });
 
         const { useAppUpdates } = await import('@app/composables/useAppUpdates');
         const updates = useAppUpdates();
@@ -291,7 +291,7 @@ describe('useAppUpdates', () => {
     it('opens an automatic offer only on request and starts the download only on request', async () => {
         let statusListener: ((status: IAppUpdateStatus) => void) | null = null;
         const download = vi.fn(async () => ({ started: true }));
-        const updatesCapability = createElectronPlatformApiFixture({
+        const updatesCapability = createBrowserPlatformApiFixture({
             updates: {
                 download,
                 onStatus: vi.fn((callback: (status: IAppUpdateStatus) => void) => {
@@ -300,7 +300,7 @@ describe('useAppUpdates', () => {
                 }),
             },
         }).updates;
-        platformApi = createElectronPlatformApiFixture({ updates: updatesCapability });
+        platformApi = createBrowserPlatformApiFixture({ updates: updatesCapability });
 
         const { useAppUpdates } = await import('@app/composables/useAppUpdates');
         const updates = useAppUpdates();
@@ -331,7 +331,7 @@ describe('useAppUpdates', () => {
 
     it('keeps the dialog closed after Later or Skip publish a manual idle status', async () => {
         let statusListener: ((status: IAppUpdateStatus) => void) | null = null;
-        const updatesCapability = createElectronPlatformApiFixture({
+        const updatesCapability = createBrowserPlatformApiFixture({
             updates: {
                 onStatus: vi.fn((callback: (status: IAppUpdateStatus) => void) => {
                     statusListener = callback;
@@ -339,7 +339,7 @@ describe('useAppUpdates', () => {
                 }),
             },
         }).updates;
-        platformApi = createElectronPlatformApiFixture({ updates: updatesCapability });
+        platformApi = createBrowserPlatformApiFixture({ updates: updatesCapability });
 
         const { useAppUpdates } = await import('@app/composables/useAppUpdates');
         const updates = useAppUpdates();
@@ -371,7 +371,7 @@ describe('useAppUpdates', () => {
 
     it('opens a failure dialog only for a check the user asked for', async () => {
         let statusListener: ((status: IAppUpdateStatus) => void) | null = null;
-        const updatesCapability = createElectronPlatformApiFixture({
+        const updatesCapability = createBrowserPlatformApiFixture({
             updates: {
                 onStatus: vi.fn((callback: (status: IAppUpdateStatus) => void) => {
                     statusListener = callback;
@@ -379,7 +379,7 @@ describe('useAppUpdates', () => {
                 }),
             },
         }).updates;
-        platformApi = createElectronPlatformApiFixture({ updates: updatesCapability });
+        platformApi = createBrowserPlatformApiFixture({ updates: updatesCapability });
 
         const { useAppUpdates } = await import('@app/composables/useAppUpdates');
         const updates = useAppUpdates();
@@ -429,8 +429,8 @@ describe('useAppUpdates', () => {
             message: null,
         };
         const getState = vi.fn().mockRejectedValueOnce(new Error('first failure')).mockResolvedValueOnce(unsupportedStatus);
-        const updatesCapability = createElectronPlatformApiFixture({ updates: { getState } }).updates;
-        platformApi = createElectronPlatformApiFixture({ updates: updatesCapability });
+        const updatesCapability = createBrowserPlatformApiFixture({ updates: { getState } }).updates;
+        platformApi = createBrowserPlatformApiFixture({ updates: updatesCapability });
 
         const { useAppUpdates } = await import('@app/composables/useAppUpdates');
         const updates = useAppUpdates();
@@ -447,7 +447,7 @@ describe('useAppUpdates', () => {
     it('presents an unreceived startup failure even when a newer push precedes its hydration reply', async () => {
         const hydration = Promise.withResolvers<IAppUpdateStatus>();
         let listener: ((status: IAppUpdateStatus) => void) | null = null;
-        platformApi = createElectronPlatformApiFixture({
+        platformApi = createBrowserPlatformApiFixture({
             updates: {
                 getState: () => hydration.promise,
                 onStatus: (callback) => {
@@ -493,7 +493,7 @@ describe('useAppUpdates', () => {
         const pendingGetState = Promise.withResolvers<IAppUpdateStatus>();
         let getStateCallCount = 0;
         let onStatusCallCount = 0;
-        platformApi = createElectronPlatformApiFixture({
+        platformApi = createBrowserPlatformApiFixture({
             updates: {
                 getState: vi.fn((): Promise<IAppUpdateStatus> => {
                     const index = getStateCallCount;
@@ -588,7 +588,7 @@ describe('useAppUpdates', () => {
         const skipDeferred = Promise.withResolvers<void>();
         const unsubscribe = vi.fn();
         let statusListener: ((status: IAppUpdateStatus) => void) | null = null;
-        platformApi = createElectronPlatformApiFixture({
+        platformApi = createBrowserPlatformApiFixture({
             updates: {
                 onStatus: vi.fn((callback: (status: IAppUpdateStatus) => void) => {
                     statusListener = callback;
@@ -619,7 +619,7 @@ describe('useAppUpdates', () => {
         expect(browserLoggerErrorMock).not.toHaveBeenCalled();
 
         const standaloneUnsubscribe = vi.fn();
-        platformApi = createElectronPlatformApiFixture({
+        platformApi = createBrowserPlatformApiFixture({
             updates: {
                 onStatus: vi.fn(() => standaloneUnsubscribe),
             },

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readDocumentBytes } from '@app/utils/documentBytes';
 import { MAX_DOCUMENT_ALLOCATION_BYTES } from '@contracts/electronApiDocuments';
 import { requireDocumentRef } from '@contracts/documentRef';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createBrowserPlatformApiFixture } from '@tests/helpers/createBrowserPlatformApiFixture';
 
 const mockDocuments = {
     statFile: vi.fn(),
@@ -10,7 +10,7 @@ const mockDocuments = {
     readFileRange: vi.fn(),
 };
 
-const platformApi = createElectronPlatformApiFixture({ documentFiles: mockDocuments });
+const platformApi = createBrowserPlatformApiFixture({ documentFiles: mockDocuments });
 vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
 
 describe('documentBytes', () => {

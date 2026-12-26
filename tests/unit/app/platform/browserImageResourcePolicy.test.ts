@@ -1,9 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-    ASSISTANT_IMAGE_RESOURCE_LIMITS,
-    PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS,
-    probeBrowserImageFile,
-} from '@app/platform/browser-api/browserImageResourcePolicy';
+import { PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS, probeBrowserImageFile } from '@app/platform/browser-api/browserImageResourcePolicy';
 
 function fileLike(bytes: Uint8Array, name: string, type: string) {
     return {
@@ -37,7 +33,7 @@ describe('browser image resource policy', () => {
 
     it('rejects excessive decoded pixels before browser decode', async () => {
         await expect(
-            probeBrowserImageFile(fileLike(pngBytes(10_000, 10_000), 'huge.png', 'image/png'), ASSISTANT_IMAGE_RESOURCE_LIMITS),
+            probeBrowserImageFile(fileLike(pngBytes(10_000, 10_000), 'huge.png', 'image/png'), PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS),
         ).rejects.toThrow('ERR_BROWSER_IMAGE_DECODED_SIZE_TOO_LARGE');
     });
 
@@ -53,7 +49,7 @@ describe('browser image resource policy', () => {
     it('caps SVG structure before rasterization', async () => {
         const source = `<svg width="10" height="10">${'<path d="M0 0"/>'.repeat(10)}</svg>`;
         const limits = {
-            ...ASSISTANT_IMAGE_RESOURCE_LIMITS,
+            ...PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS,
             maxSvgElements: 5,
         };
         await expect(
@@ -92,7 +88,7 @@ describe('browser image resource policy', () => {
         await expect(
             probeBrowserImageFile(
                 fileLike(new Uint8Array(64), 'photo.heic', 'image/heic'),
-                ASSISTANT_IMAGE_RESOURCE_LIMITS,
+                PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS,
                 controller.signal,
             ),
         ).rejects.toMatchObject({ name: 'AbortError' });

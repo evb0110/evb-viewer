@@ -80,7 +80,6 @@ function resolveDisplay() {
         mode: nativeDisplay ? 'headed' : 'headless',
         virtualDisplayAvailable: Boolean(xvfbPath),
         waylandDisplay: process.env.WAYLAND_DISPLAY ?? '',
-        wrapper: !nativeDisplay && xvfbPath ? 'pnpm run electron:run:headless -- <command>' : null,
         xdgSessionType: process.env.XDG_SESSION_TYPE ?? '',
         xvfbPath,
         xvfbRunPath,
@@ -150,20 +149,11 @@ Options:
         status: statusFromBoolean(isDir(join(projectRoot, 'node_modules', '.pnpm'))),
     });
 
-    const electronResult = run(process.execPath, ['scripts/check-electron-install.mjs']);
-    addCheck({
-        detail: electronResult.ok ? electronResult.stdout.split('\n').at(-1) : electronResult.stderr || electronResult.error,
-        name: 'Electron binary',
-        remedy: 'Run node scripts/ci-install-dependencies.mjs --frozen-lockfile and allow the electron postinstall script.',
-        required: true,
-        status: electronResult.ok ? 'ok' : 'fail',
-    });
-
     if (process.platform === 'linux' && !display.headed) {
         addCheck({
             detail: display.xvfbPath ?? '',
             name: 'Virtual X display for headless Linux',
-            remedy: 'Install xvfb and use pnpm run electron:run:headless -- <command> for Electron sessions.',
+            remedy: 'Install xvfb and run browser tests under xvfb-run.',
             required: true,
             status: display.virtualDisplayAvailable ? 'ok' : 'missing',
         });
@@ -267,11 +257,6 @@ console.log(executablePath);
         process.stdout.write(`Host: ${process.platform} ${process.arch}${hostTag ? ` (${hostTag})` : ''}\n`);
         if (display.mode === 'headless') {
             process.stdout.write('Display: headless (DISPLAY and WAYLAND_DISPLAY are empty)\n');
-            process.stdout.write(
-                display.wrapper
-                    ? `Electron wrapper: ${display.wrapper}\n`
-                    : 'Electron/browser wrapper: unavailable until xvfb-run is installed\n',
-            );
         } else {
             const displayDetail =
                 process.platform === 'linux'

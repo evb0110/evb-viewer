@@ -4,9 +4,9 @@ import path from 'node:path';
 const WORKSPACE_FILE_NAME = 'pnpm-workspace.yaml';
 const FALLBACK_PACKAGE_PATTERN = 'packages/*';
 
-const FOCUSED_ARCHITECTURE_STATIC_ROOTS = ['app', 'electron', 'scripts', 'server'];
+const FOCUSED_ARCHITECTURE_STATIC_ROOTS = ['app', 'scripts', 'server'];
 
-const ALL_ARCHITECTURE_STATIC_ROOTS = ['app', 'electron', 'landing', 'scripts', 'server'];
+const ALL_ARCHITECTURE_STATIC_ROOTS = ['app', 'landing', 'scripts', 'server'];
 
 /** @param {string} relativePath @returns {string} */
 function normalizeRelativePath(relativePath) {
