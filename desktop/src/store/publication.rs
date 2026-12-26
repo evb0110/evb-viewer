@@ -314,9 +314,7 @@ pub(super) fn may_have_left(destination: &str, temp: Option<&str>) -> bool {
     let Some(folder) = folder.filter(|folder| folder.to_str().is_some_and(is_place)) else {
         return true;
     };
-    let is_left =
-        |path: &str| !fs::symlink_metadata(path).is_err_and(|error| fsio::is_missing(&error));
-    if temp.is_some_and(|temp| is_place(temp) && is_left(temp)) {
+    if temp.is_some_and(|temp| is_place(temp) && staging_may_remain(temp)) {
         return true;
     }
     let is_moved_aside = |name: &str| {
@@ -384,7 +382,7 @@ pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf>
         // One that is not proved to be this file, also because it cannot be read, is another file.
         if !taken || fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
             if taken {
-                fsio::remove(source)?;
+                fsio::remove_file(source)?;
             } else {
                 fsio::move_to_missing(source, &kept, false)?;
             }
@@ -419,7 +417,7 @@ fn settle_displaced(
             }
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
             Err(_) if fsio::is_proved_same_file(destination, &displaced).unwrap_or(false) => {
-                fsio::remove(&displaced)?;
+                fsio::remove_file(&displaced)?;
                 fsio::sync_parent(destination);
                 return Ok(None);
             }
@@ -429,7 +427,7 @@ fn settle_displaced(
     }
     // In doubt it is another file: its bytes decide below, or it is kept.
     if fsio::is_proved_same_file(destination, &displaced).unwrap_or(false) {
-        fsio::remove(&displaced)?;
+        fsio::remove_file(&displaced)?;
         fsio::sync_parent(destination);
         return Ok(None);
     }
@@ -452,7 +450,7 @@ fn settle_displaced(
         let removed =
             staging.filter(|staging| fsio::rename_to_missing(&displaced, staging).is_ok());
         drill::point("s5-set-aside")?;
-        fsio::remove(removed.unwrap_or(&displaced))?;
+        fsio::remove_file(removed.unwrap_or(&displaced))?;
         fsio::sync_parent(destination);
         return Ok(None);
     }
@@ -464,14 +462,8 @@ fn keep_displaced(destination: &Path) -> io::Result<Option<PathBuf>> {
     settle_displaced(destination, None, None, None, None, None)
 }
 
-/// Whether the staging name holds nothing of anyone else's: missing, or the staged copy by `is_staged`, which
-/// gets the metadata fact of the file there.
-fn holds_only_staged(temp: &Path, is_staged: impl FnOnce(&str) -> bool) -> bool {
-    match witness::path_fact(temp) {
-        Ok(None) => true,
-        Ok(Some(found)) => is_staged(&found),
-        Err(_) => false,
-    }
+pub(super) fn staging_may_remain(temp: &str) -> bool {
+    fsio::regular_file(Path::new(temp)).unwrap_or(true)
 }
 
 /// Result of settling an interrupted publish (`settleInterruptedPublish`).
@@ -521,40 +513,32 @@ pub fn settle(
                 same => same?,
             };
             if is_same {
-                staging_removed = fsio::remove(temp);
+                staging_removed = fsio::remove_file(temp);
             } else {
                 drill::point("settle-apart")?;
-                // A recorded name that this volume refuses may still exist on the original drive.
-                let regular_file = |path: &Path| {
-                    fsio::assert_no_symlink(path)?;
-                    match fsio::entry(path) {
-                        Ok(entry) if entry.is_file() => Ok(true),
-                        Ok(_) => Err(replace::changed()),
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-                        Err(error) => Err(error),
-                    }
-                };
-                if regular_file(temp)? {
+                if fsio::regular_file(temp)? {
                     // An absent destination is safe too. A directory or other special entry is not.
-                    regular_file(destination)?;
+                    fsio::regular_file(destination)?;
                     kept_originals.push(keep_original_beside(temp, destination)?);
                 }
             }
-        } else if ours {
+        } else if ours && fsio::regular_file(temp)? {
+            fsio::regular_file(destination)?;
             // Its content decides where that is known: it can have changed with its size and time as they were.
-            let is_staged = |found: &str| match &mut expected {
+            let found = witness::path_fact(temp)?.ok_or_else(replace::changed)?;
+            let is_staged = match &mut expected {
                 _ if published.is_none() => true,
-                None => witness::same(Some(found), published),
+                None => witness::same(Some(&found), published),
                 Some(expected) => {
-                    witness::same_version(Some(found), published)
+                    witness::same_version(Some(&found), published)
                         && expected()
                             .and_then(|known| witness::holds(temp, &known))
                             .unwrap_or(false)
                 }
             };
-            if holds_only_staged(temp, is_staged) {
+            if is_staged {
                 // Another program may still hold it: that must not keep the original under its hidden name.
-                staging_removed = fsio::remove(temp);
+                staging_removed = fsio::remove_file(temp);
             } else {
                 // An exchange left the version it displaced at the staging name: keep it, never delete it.
                 match fsio::move_to_missing(temp, &displaced_path(destination), false) {
@@ -566,7 +550,7 @@ pub fn settle(
                         if fsio::is_proved_same_file(&displaced_path(destination), temp)
                             .unwrap_or(false) =>
                     {
-                        fsio::remove(temp)?;
+                        fsio::remove_file(temp)?;
                     }
                     Err(_) => {
                         kept_originals.push(keep_original_beside(temp, destination)?);
@@ -777,8 +761,11 @@ pub fn publish(
                     .is_ok_and(|same| same == Some(true))
             })
         };
-    if holds_only_staged(&temp, is_staged) {
-        let _ = drill::point("staged-removal").and_then(|()| fsio::remove(&temp));
+    if fsio::regular_file(&temp).unwrap_or(false)
+        && fsio::regular_file(destination).is_ok()
+        && witness::path_fact(&temp).is_ok_and(|fact| fact.as_deref().is_some_and(is_staged))
+    {
+        let _ = drill::point("staged-removal").and_then(|()| fsio::remove_file(&temp));
     }
     result
 }

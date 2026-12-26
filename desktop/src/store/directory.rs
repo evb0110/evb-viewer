@@ -1864,9 +1864,9 @@ impl DocumentDirectory {
         } = progress.into_inner();
         // The staging name is hidden, and only this record can find what is left there.
         let left_staged = own.clone().filter(|own| {
-            own.temp.as_deref().is_some_and(|temp| {
-                !fs::symlink_metadata(temp).is_err_and(|error| fsio::is_missing(&error))
-            })
+            own.temp
+                .as_deref()
+                .is_some_and(publication::staging_may_remain)
         });
         let published = match published {
             Ok(published) => published,

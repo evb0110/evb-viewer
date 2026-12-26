@@ -749,7 +749,7 @@ fn journaled_replace(
         )));
     }
     fsio::sync_parent(destination);
-    if fsio::remove(&backup).is_ok() {
+    if fsio::remove_file(&backup).is_ok() {
         let _ = fs::remove_file(journal_path(destination));
     }
     Ok(())

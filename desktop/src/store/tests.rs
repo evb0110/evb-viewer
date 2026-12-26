@@ -2210,6 +2210,59 @@ fn interrupted_staging_never_reaches_the_destination() {
     }
 }
 
+#[test]
+fn a_directory_at_a_reserved_or_staged_name_survives_recovery() {
+    for point in ["s3-reserved", "s3-staged"] {
+        let (fixture, book) = drill("reserved-dir", "save", point);
+        let bytes = fs::read(fixture.doc_dir().join(manifest::MANIFEST_NAME)).unwrap();
+        let record = manifest::decode_bytes(&bytes)
+            .unwrap()
+            .pending_publish
+            .unwrap();
+        let temp = Path::new(record.temp.as_deref().unwrap());
+        if temp.exists() {
+            fs::remove_file(temp).unwrap();
+        }
+        fs::create_dir(temp).unwrap();
+        let child = temp.join("unrelated");
+        fs::write(&child, EXTERNAL).unwrap();
+        let doc = fixture.reopen();
+        assert!(child.is_file(), "{point}");
+        assert_eq!(fs::read(&child).unwrap(), EXTERNAL);
+        assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
+        assert_eq!(doc.snapshot().pending_publish.as_ref(), Some(&record));
+        drop(doc);
+        fs::remove_file(child).unwrap();
+        fs::remove_dir(temp).unwrap();
+        assert!(fixture.reopen().snapshot().pending_publish.is_none());
+    }
+}
+
+#[test]
+fn a_directory_taking_the_staging_name_during_live_cleanup_survives() {
+    let fixture = Fixture::new("live-dir");
+    let target = fixture.files.join("Scan.pdf");
+    let mut doc = new_document_of_the_old_app(&fixture, &target);
+    let files = fixture.files.clone();
+    hooks::on("s3-copied", || Err(io::Error::other(drill::Forced)));
+    hooks::on("staged-removal", move || {
+        let temp = fsio::list(&files)?
+            .into_iter()
+            .find(|name| replace::is_sibling_temp_name(name))
+            .unwrap();
+        let path = files.join(temp);
+        fs::remove_file(&path)?;
+        fs::create_dir(&path)?;
+        fs::write(path.join("unrelated"), EXTERNAL)
+    });
+    assert!(save_as(&mut doc, &target).is_err());
+    hooks::clear();
+    let record = doc.snapshot().pending_publish.as_ref().unwrap();
+    let temp = Path::new(record.temp.as_deref().unwrap());
+    assert_eq!(fs::read(temp.join("unrelated")).unwrap(), EXTERNAL);
+    assert!(!target.exists());
+}
+
 /// Row "replacement done, acknowledgement lost": recovery finds the staged witness at the destination and
 /// settles; a further Save does not publish again.
 #[test]

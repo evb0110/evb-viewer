@@ -475,6 +475,26 @@ pub fn create_from(source: &Path, target: &Path) -> io::Result<()> {
     }
 }
 
+/// A recorded name that this volume refuses may still exist on the original drive.
+/// Only a regular file or a confirmed absence lets publication cleanup proceed.
+pub fn regular_file(path: &Path) -> io::Result<bool> {
+    assert_no_symlink(path)?;
+    match entry(path) {
+        Ok(entry) if entry.is_file() => Ok(true),
+        Ok(_) => Err(invalid("expected a regular file")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// A directory can take the name even after the check. Never descend into it.
+pub fn remove_file(path: &Path) -> io::Result<()> {
+    if regular_file(path)? {
+        retry_windows(|| fs::remove_file(path))?;
+    }
+    Ok(())
+}
+
 /// Removes a file or a directory tree; a missing path is not an error.
 pub fn remove(path: &Path) -> io::Result<()> {
     let result = match fs::symlink_metadata(path) {
