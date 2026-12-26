@@ -978,6 +978,13 @@ export default {
     tabs: {
         moving: 'Spostamento della scheda…',
         splitView: 'Dividi vista',
+        splitSideBySide: 'Affiancati',
+        splitOneAboveAnother: 'Uno sopra l’altro',
+        switchToOneAboveAnother: 'Passa a uno sopra l’altro',
+        switchToSideBySide: 'Passa ad affiancati',
+        openOnOtherSide: 'Apri sull’altro lato',
+        closeThisSide: 'Chiudi questo lato',
+        closeThisSideNote: 'Le sue schede restano aperte',
         anotherView: 'Altra vista di questo PDF',
         moveOpenTab: 'Sposta una scheda aperta',
         joinPanes: 'Riunisci tutti i riquadri',

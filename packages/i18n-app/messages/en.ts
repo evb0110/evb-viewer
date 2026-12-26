@@ -372,6 +372,13 @@ export default {
     tabs: {
         moving: 'Moving tab…',
         splitView: 'Split view',
+        splitSideBySide: 'Side by side',
+        splitOneAboveAnother: 'One above the other',
+        switchToOneAboveAnother: 'Switch to one above the other',
+        switchToSideBySide: 'Switch to side by side',
+        openOnOtherSide: 'Open on the other side',
+        closeThisSide: 'Close this side',
+        closeThisSideNote: 'Its tabs stay open',
         anotherView: 'Another view of this PDF',
         moveOpenTab: 'Move an open tab',
         joinPanes: 'Join all panes',

@@ -55,7 +55,7 @@ pub use icon_button::IconButton;
 pub use kept::Kept;
 pub use markdown::{CodeCopyHandler, MarkdownLabels, markdown};
 pub use menu::{
-    Menu, MenuAnchor, MenuChosen, MenuColorSwatch, MenuEntry, MenuIconButton, MenuItem, MenuSearch,
+    Menu, MenuAnchor, MenuChosen, MenuColorSwatch, MenuEntry, MenuItem, MenuSearch,
     MenuStyleFlagState, MenuStyleToggle, menu_layer,
 };
 #[allow(unused_imports)]
@@ -177,6 +177,11 @@ pub fn content_size(window: &Window) -> gpui::Size<gpui::Pixels> {
 /// Stable's UI family (`--app-font-ui`), embedded as static faces made by
 /// desktop/scripts/ui-font.py from Stable's own Noto Sans subsets.
 pub const FONT: &str = tokens::FONT_UI[0];
+
+/// OpenType tabular figures (`tnum`) so digits share equal advance widths in the UI font.
+pub fn tabular_digits() -> gpui::FontFeatures {
+    gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+}
 
 /// Resolves the first installed serif family from Stable's `--app-font-display`
 /// stack (`Georgia`, `Iowan Old Style`, `Noto Serif`, `Times New Roman`, `serif`),

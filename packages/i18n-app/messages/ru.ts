@@ -380,6 +380,13 @@ export default {
     tabs: {
         moving: 'Перемещение вкладки…',
         splitView: 'Разделить панель',
+        splitSideBySide: 'Рядом',
+        splitOneAboveAnother: 'Друг над другом',
+        switchToOneAboveAnother: 'Расположить друг над другом',
+        switchToSideBySide: 'Расположить рядом',
+        openOnOtherSide: 'Открыть на другой стороне',
+        closeThisSide: 'Закрыть эту сторону',
+        closeThisSideNote: 'Вкладки останутся открытыми',
         anotherView: 'Ещё один вид этого PDF',
         moveOpenTab: 'Переместить открытую вкладку',
         joinPanes: 'Объединить все панели',

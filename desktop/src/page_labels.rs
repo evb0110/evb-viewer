@@ -49,7 +49,6 @@ pub struct PageLabels {
     segments: std::sync::Arc<[Segment]>,
     /// The labels differ from the saved file's (M18).
     dirty: bool,
-    widest_label: usize,
 }
 
 fn roman(mut number: u64, upper: bool) -> String {
@@ -356,28 +355,6 @@ impl PageLabels {
             .collect();
         let implicit = matches!(segments.as_slice(), [only]
             if only.style == Some(Style::Decimal) && only.prefix.is_empty() && only.start_number == 1);
-        let widest_label = if implicit {
-            0
-        } else {
-            segments
-                .iter()
-                .map(|segment| {
-                    let end = segment.end_page;
-                    let start =
-                        if matches!(segment.style, Some(Style::UpperRoman | Style::LowerRoman)) {
-                            // Roman numerals repeat their final digits every 1000 pages.
-                            segment.start_page.max(end.saturating_sub(999))
-                        } else {
-                            end
-                        };
-                    (start..=end)
-                        .map(|page| segment.display(page).trim().graphemes(true).count())
-                        .max()
-                        .unwrap_or(0)
-                })
-                .max()
-                .unwrap_or(0)
-        };
         Self {
             segments: if implicit {
                 Default::default()
@@ -385,7 +362,6 @@ impl PageLabels {
                 segments.into()
             },
             dirty: false,
-            widest_label,
         }
     }
 
@@ -399,8 +375,39 @@ impl PageLabels {
         !self.segments.is_empty()
     }
 
-    pub(crate) fn widest_label(&self) -> usize {
-        self.widest_label
+    pub(crate) fn same_ranges(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.segments, &other.segments)
+    }
+
+    /// With tabular digits the last occurrence of each letter or Roman
+    /// remainder is at least as wide as its earlier occurrences.
+    pub(crate) fn width_candidates(&self) -> impl Iterator<Item = (String, usize)> + '_ {
+        self.segments.iter().flat_map(|segment| {
+            let end = segment.end_page;
+            let cycle = match segment.style {
+                Some(Style::UpperRoman | Style::LowerRoman) => 1000,
+                Some(Style::UpperLetters | Style::LowerLetters) => 26,
+                _ => 1,
+            };
+            (segment.start_page.max(end.saturating_sub(cycle - 1))..=end)
+                .map(move |page| (segment.display(page), page))
+        })
+    }
+
+    /// Preserve the source prefix, bounding only synthetic repetitions
+    /// (a PDF can specify millions of identical letters).
+    pub(crate) fn description(&self, page: usize) -> Option<String> {
+        let segment = self.segment(page)?;
+        let mut text = String::new();
+        for (part, times) in segment.parts(page) {
+            text.push_str(&part.repeat(times.min(4096) as usize));
+            if times > 4096 {
+                text.push('…');
+                break;
+            }
+        }
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_owned())
     }
 
     fn segment(&self, page: usize) -> Option<&Segment> {
@@ -563,6 +570,15 @@ mod tests {
         let small = open(4096).min(open(4096));
         let large = open(32768);
         assert!(large < small * 32, "4096: {small} ns; 32768: {large} ns");
+    }
+
+    #[test]
+    fn descriptions_keep_long_prefixes_and_bound_synthetic_runs() {
+        let prefix = "Title".repeat(30);
+        let labels = PageLabels::new(&[range(0, Some("D"), &prefix, 1)], 2);
+        assert_eq!(labels.description(2).unwrap(), format!("{prefix}2"));
+        let letters = PageLabels::new(&[range(0, Some("A"), "", 1_000_000)], 1);
+        assert!(letters.description(1).unwrap().ends_with('…'));
     }
 
     #[test]

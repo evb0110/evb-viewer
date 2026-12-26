@@ -55,7 +55,7 @@ impl Render for Bars {
                 .child(viewer.header(width, window, cx))
                 .child(viewer.status_bar(window, cx))
                 .when(scan_sample(f32::from(width) as i32), |root| {
-                    root.child(viewer.scan_toolbar_element(cx))
+                    root.child(viewer.scan_toolbar_element(window, cx))
                 })
                 .child(
                     div()
@@ -157,6 +157,41 @@ fn settled_chrome_controls_fit() {
         };
         assert!(measure("WWWW") > measure("iiii"));
     });
+    // The last label ZZ is narrower than WW. Measure the rendered glyphs
+    // with the embedded font, including the separately painted ordinal.
+    cx.simulate_window_resize(handle, size(px(1600.), px(800.)));
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, _| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages.resize(52, PAGE);
+            doc.labels = PageLabels::from_ranges(
+                &[LabelRange {
+                    start_page: 1,
+                    style: Some("A".into()),
+                    prefix: String::new(),
+                    start_number: 1,
+                }],
+                52,
+            );
+            viewer.page = 49;
+        });
+        window.draw(cx).clear(cx);
+        let layout = &cx.global::<TextLayouts>().0["page-label-text"].1;
+        assert_eq!(layout.text(), "WW");
+        assert!(
+            layout.line_layouts()[0].unwrapped_layout.width <= layout.bounds().size.width + px(0.5)
+        );
+    });
+    let ww_slot = cx.debug_bounds("page-current-slot").unwrap();
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, _| viewer.page = 52);
+        window.draw(cx).clear(cx);
+        assert_eq!(
+            cx.global::<TextLayouts>().0["page-label-text"].1.text(),
+            "ZZ"
+        );
+    });
+    assert_eq!(ww_slot, cx.debug_bounds("page-current-slot").unwrap());
     let original = cx.read(|cx| view.read(cx).edit_snapshot().unwrap().1);
     let mut dirty = original.clone();
     let mut note = NoteDraft::sticky(0, PAGE, [50., 50.], "#ffd400").unwrap();
@@ -240,6 +275,7 @@ fn settled_chrome_controls_fit() {
                     let viewer = view.read(cx);
                     (viewer.buttons.clone(), viewer.sidebar_bounds.clone())
                 });
+                buttons.retain(|(id, _)| *id != "scan-split-view");
                 buttons.extend(
                     cx.debug_bounds("icon-button:save-options")
                         .map(|bounds| ("save-options", bounds)),
@@ -258,12 +294,36 @@ fn settled_chrome_controls_fit() {
                     .find(|(id, _)| *id == "actual-size")
                     .unwrap()
                     .1;
+                if let Some(sep) = cx.debug_bounds("page-zoom-separator") {
+                    let page_end = buttons
+                        .iter()
+                        .filter(|(id, _)| {
+                            matches!(*id, "page-navigation" | "next-page" | "last-page")
+                        })
+                        .map(|(_, rect)| rect.right())
+                        .max()
+                        .unwrap();
+                    let zoom_start = buttons
+                        .iter()
+                        .filter(|(id, _)| matches!(*id, "zoom-out" | "actual-size"))
+                        .map(|(_, rect)| rect.left())
+                        .min()
+                        .unwrap();
+                    assert!(
+                        page_end <= sep.left() + px(0.5) && sep.right() <= zoom_start + px(0.5),
+                        "{case}: page-zoom-separator must sit between page and zoom groups"
+                    );
+                }
                 let ordinal = cx.debug_bounds("page-ordinal-text");
                 let label = cx.debug_bounds("page-label-text");
                 let current = cx.debug_bounds("page-current-slot");
-                let (zoom_width, ordinal_width) = cx.update(|window, cx| {
+                let max_zoom = strings
+                    .text("scanCleanup.preview.zoomValue")
+                    .replace("{zoom}", "6400");
+                let (zoom_width, ordinal_width) = cx.update(|window, _| {
                     let style = gpui::TextStyle {
-                        font_family: crate::ui::mono_font(cx).into(),
+                        font_family: crate::ui::FONT.into(),
+                        font_features: crate::ui::tabular_digits(),
                         ..Default::default()
                     };
                     let measure = |value: &str| {
@@ -277,7 +337,7 @@ fn settled_chrome_controls_fit() {
                             )
                             .width
                     };
-                    (measure("6400%"), measure(&format!(" ({page})")))
+                    (measure(&max_zoom), measure(&format!(" ({page})")))
                 });
                 assert!(
                     zoom_width <= zoom.size.width - px(12. * scale),
@@ -343,7 +403,7 @@ fn settled_chrome_controls_fit() {
                     check_selected(
                         cx,
                         "scan-toolbar",
-                        &["scan-back", "scan-status"],
+                        &["scan-back", "scan-status", "scan-split-view"],
                         &case,
                         &mut failures,
                     );
@@ -570,11 +630,22 @@ fn check_tab_strip(app: &mut TestAppContext, dir: &std::path::Path) {
             let strip = cx.debug_bounds(row).unwrap();
             let list = cx.debug_bounds(list).unwrap();
             let add = cx.debug_bounds(add).unwrap();
-            let split = cx.debug_bounds(split).unwrap();
+            assert!(
+                cx.debug_bounds(split).is_none(),
+                "split button moved out of the pane tab strip"
+            );
             assert!(strip.left() <= list.left() && list.right() <= add.left());
-            assert!(add.right() <= split.left() && split.right() <= strip.right());
+            assert!(add.right() <= strip.right());
             if let Some(captions) = cx.debug_bounds("caption-controls") {
-                assert!(split.right() <= captions.left());
+                assert!(add.right() <= captions.left());
+            }
+            if let Some(toolbar) = cx.debug_bounds("reader-toolbar")
+                && let Some(split_btn) = cx.debug_bounds("split-view")
+            {
+                assert!(
+                    toolbar.left() <= split_btn.left() && split_btn.right() <= toolbar.right(),
+                    "split-view button must live inside the shared toolbar"
+                );
             }
             if let Some(menu) = cx.debug_bounds("window-menu") {
                 assert!(menu.right() <= list.left());

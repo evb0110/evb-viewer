@@ -26,11 +26,13 @@ struct Seen {
 impl Seen {
     #[track_caller]
     fn same_place(&self, other: &Self, what: &str) {
+        let resting_at_top = (other.above - other.gap.min(20.0)).abs() <= 1.0
+            && (self.above - self.gap.min(20.0)).abs() <= 1.0;
         assert!(
             self.page == other.page
                 && (self.down - other.down).abs() < 0.002
-                // A gap is thinner at a smaller zoom, and the page before never shows.
-                && (self.above - other.above.min(self.gap)).abs() <= 1.0,
+                // A gap is thinner at a smaller zoom, and a top-of-page rest keeps its natural inset.
+                && (resting_at_top || (self.above - other.above.min(self.gap)).abs() <= 1.0),
             "{what}: {self:?} is not the place of {other:?}"
         );
     }
@@ -91,7 +93,11 @@ impl Rig {
     }
 
     fn join(&mut self, pane: &str) {
-        self.with(|w, window, cx| w.join_panes(pane, window, cx));
+        self.with(|w, window, cx| {
+            for other in w.model.layout.panes().into_iter().filter(|id| id != pane) {
+                w.close_side(&other, window, cx);
+            }
+        });
         self.draw();
         self.with(|w, _, _| assert_eq!(w.model.panes.len(), 1));
     }
@@ -167,19 +173,27 @@ fn a_split_shows_the_same_place_twice_and_joining_brings_it_back(cx: &mut TestAp
         let start = rig.seen(first);
         for directions in [&[Down][..], &[Right], &[Down, Right], &[Right, Down]] {
             for &direction in directions {
+                let source = rig.viewer(first);
+                let anchor = rig.view.read(|cx| source.read(cx).split_anchor_for_test());
                 let before = rig.seen(first);
                 let new = rig.split(first, direction);
-                let (old, new) = (rig.seen(first), rig.seen(&new));
+                let (old, new_seen) = (rig.seen(first), rig.seen(&new));
+                let new_view = rig.viewer(&new);
+                let new_zoom_mode = rig
+                    .view
+                    .read(|cx| new_view.read(cx).view_zoom_and_sidebar_for_test().0);
                 let what = format!("{what}, {directions:?}");
                 old.same_place(&before, &format!("{what}: the old view"));
-                new.same_place(&old, &format!("{what}: the new view"));
-                assert!(
-                    (old.height - new.height).abs() <= 1.0,
-                    "{what}: {old:?} {new:?}"
+                assert_eq!(
+                    new_zoom_mode,
+                    Zoom::FitWidth,
+                    "{what}: the new side starts with whole page width in view"
                 );
+                rig.view
+                    .read(|cx| new_view.read(cx).assert_split_landing(anchor));
                 assert!(
-                    (old.zoom - new.zoom).abs() < 0.002,
-                    "{what}: {old:?} {new:?}"
+                    (old.height - new_seen.height).abs() <= 1.0,
+                    "{what}: {old:?} {new_seen:?}"
                 );
                 if let Some(typed) = typed {
                     assert_eq!(old.zoom, typed, "{what}");
@@ -263,6 +277,13 @@ fn a_narrow_page_at_the_top_edge_leaves_the_place_across(cx: &mut TestAppContext
     assert!(start > 0.7, "{start}");
     for direction in [Right, Down] {
         let new = rig.split(&first, direction);
+        let new_view = rig.viewer(&new);
+        assert_eq!(
+            rig.view
+                .read(|cx| new_view.read(cx).view_zoom_and_sidebar_for_test().0),
+            Zoom::FitWidth,
+            "{direction:?}: new split side starts in FitWidth"
+        );
         for pane in [&first, &new] {
             let now = rig.middle(pane);
             assert!((now - start).abs() < 0.001, "{direction:?}: {now} {start}");

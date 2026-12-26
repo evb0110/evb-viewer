@@ -975,6 +975,13 @@ export default {
     tabs: {
         moving: 'Moviendo pestaña…',
         splitView: 'Dividir vista',
+        splitSideBySide: 'Lado a lado',
+        splitOneAboveAnother: 'Uno encima del otro',
+        switchToOneAboveAnother: 'Cambiar a uno encima del otro',
+        switchToSideBySide: 'Cambiar a lado a lado',
+        openOnOtherSide: 'Abrir en el otro lado',
+        closeThisSide: 'Cerrar este lado',
+        closeThisSideNote: 'Sus pestañas siguen abiertas',
         anotherView: 'Otra vista de este PDF',
         moveOpenTab: 'Mover una pestaña abierta',
         joinPanes: 'Unir todos los paneles',
