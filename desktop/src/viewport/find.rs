@@ -809,6 +809,70 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn split_and_moved_tabs_keep_the_submitted_search_and_reading_place(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::{
+            Viewer,
+            tab::tests::{editable_tab, test_options},
+        };
+        use gpui::AppContext;
+
+        let (dir, view, cx) = editable_tab("search-split", cx);
+        let _requests = cx.update(|window, cx| {
+            let shared = view.read(cx).shared().unwrap().clone();
+            let requests = shared.update(cx, |doc, _| doc.search.observe_requests("rev-1"));
+            view.update(cx, |viewer, cx| {
+                viewer.focus_search(window, cx);
+                viewer.toggle_option(0, cx);
+            });
+            requests
+        });
+        cx.simulate_input("Row");
+        cx.simulate_keystrokes("enter");
+        three_matches(&view, cx, false);
+        cx.simulate_keystrokes("enter");
+        let copies = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                // Both seeds share this reader. Use the linked-pane fixture so
+                // opening either tab skips the OS thread on GPUI's test scheduler.
+                let doc = viewer.document.as_mut().unwrap();
+                doc.reader = cx
+                    .global::<crate::workspace::session::Session>()
+                    .readers
+                    .inert_pdf_pages(doc.path.clone(), doc.pages.clone())
+                    .reader;
+                doc.session = doc.reader.subscribe().0;
+                viewer.jump(4);
+            });
+            let viewer = view.read(cx);
+            [
+                viewer.linked_seed(cx).unwrap(),
+                viewer.snapshot(cx).unwrap(),
+            ]
+            .map(|seed| cx.new(|cx| Viewer::tab(test_options(), seed, window, cx)))
+        });
+        for copy in copies {
+            cx.read(|cx| {
+                let found = copy
+                    .read(cx)
+                    .found()
+                    .expect("the copied query has a search");
+                assert!(found.query.match_case);
+            });
+            three_matches(&copy, cx, false);
+            assert_eq!(state(&copy, cx), ("Row".into(), Some(1), 3));
+            cx.update(|_, cx| {
+                assert_eq!(copy.read(cx).page, 4);
+                copy.update(cx, |viewer, cx| viewer.step_match(true, cx));
+            });
+            assert_eq!(state(&copy, cx), ("Row".into(), Some(2), 3));
+            assert_eq!(state(&view, cx), ("Row".into(), Some(1), 3));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn enter_steps_an_unchanged_query_and_runs_a_changed_one(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = super::super::tab::tests::editable_tab("search-enter", cx);
         // Stand in for the index thread: the fixture is no real PDF.
@@ -1846,7 +1910,8 @@ pub(super) struct Found {
     pub(super) wrapped: Option<bool>,
 }
 
-/// A search that runs again because the document's bytes changed, not because the reader asked.
+/// A submitted search to run again on a new view or revision.
+#[derive(Clone)]
 pub(super) struct Repeat {
     query: Query,
     ordinal: Option<usize>,
