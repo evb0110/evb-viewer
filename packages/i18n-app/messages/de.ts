@@ -1450,9 +1450,17 @@ export default {
         orientationAuto: 'Auto',
         orientationPortrait: 'Hochformat',
         orientationLandscape: 'Querformat',
+        scalingLabel: 'Skalierung',
+        scalingShrinkToFit: 'Zu große Seiten verkleinern',
+        scalingFit: 'An Seite anpassen',
+        scalingActualSize: 'Tatsächliche Größe',
         summary: plural({
             one: '{count} Seite wird mit {layout} und {orientation} gedruckt.',
             other: '{count} Seiten werden mit {layout} und {orientation} gedruckt.',
+        }),
+        summaryWithScaling: plural({
+            one: '{count} Seite wird mit {layout}, {orientation} und {scaling} gedruckt.',
+            other: '{count} Seiten werden mit {layout}, {orientation} und {scaling} gedruckt.',
         }),
         systemDialogHint: 'Drucker, Papiergröße, Kopien, Duplex, Ränder und Ziel werden im Systemdialog festgelegt.',
         preparing: 'Druck wird vorbereitet...',

@@ -247,20 +247,26 @@ fn page_structure_edits_verify_written_output_inline() {
 
 #[test]
 fn noop_print_layout_append_writes_zero_sink_bytes() {
-    let host = MemoryHost::new(vec![test_pdf_bytes()]);
-    let runner = FileRequestRunner::new(host.clone());
-    let report = runner
-        .execute(FileRequest {
-            operation: FileOperation::PrintLayoutFile,
-            source_count: 1,
-            after_page: 0,
-            pages: &[],
-            payload: b"single auto",
-        })
-        .unwrap();
-    assert_eq!(report.page_count, 1);
-    assert_eq!(host.sink_writes.get(), 0);
-    assert!(host.sink_bytes().is_empty());
+    for payload in [
+        b"single auto".as_slice(),
+        br#"{"viewMode":"single","orientation":"portrait","scaling":"actual-size","target":{"kind":"natural"}}"#
+            .as_slice(),
+    ] {
+        let host = MemoryHost::new(vec![test_pdf_bytes()]);
+        let runner = FileRequestRunner::new(host.clone());
+        let report = runner
+            .execute(FileRequest {
+                operation: FileOperation::PrintLayoutFile,
+                source_count: 1,
+                after_page: 0,
+                pages: &[],
+                payload,
+            })
+            .unwrap();
+        assert_eq!(report.page_count, 1);
+        assert_eq!(host.sink_writes.get(), 0);
+        assert!(host.sink_bytes().is_empty());
+    }
 }
 
 fn word_page_layer(words: &str) -> Vec<u8> {

@@ -8,7 +8,7 @@ use crate::{
     layout::ViewMode,
     ocr::chooser,
     output::{
-        Conversion, Export, Format, Orientation, Print,
+        Conversion, Export, Format, Orientation, Print, Scaling,
         djvu_convert::{self, DjvuConvertInfo, PageMetric, SizeEstimate, SourceEstimate},
     },
     page_range,
@@ -93,6 +93,7 @@ enum Row {
     Format,
     Layout,
     Orientation,
+    Scaling,
     Conversion,
     AdvancedRaster,
     Bookmarks,
@@ -104,7 +105,7 @@ impl Row {
     fn cycles(self) -> bool {
         matches!(
             self,
-            Self::Format | Self::Conversion | Self::Layout | Self::Orientation
+            Self::Format | Self::Conversion | Self::Layout | Self::Orientation | Self::Scaling
         )
     }
 }
@@ -184,13 +185,23 @@ fn orientation_key(orientation: Orientation) -> &'static str {
     }
 }
 
-/// Formats Stable's `print.summary` for the selected page count, layout, and orientation (§7).
+fn scaling_key(scaling: Scaling) -> &'static str {
+    match scaling {
+        Scaling::ShrinkToFit => "print.scalingShrinkToFit",
+        Scaling::Fit => "print.scalingFit",
+        Scaling::ActualSize => "print.scalingActualSize",
+    }
+}
+
+/// Formats the print summary for the selected page count, layout, orientation, and scale.
 pub(crate) fn print_summary(s: &Strings, print: Print, selected_pages: usize) -> String {
     let layout = s.text(layout_key(print.layout));
     let orientation = s.text(orientation_key(print.orientation));
-    s.count("print.summary", selected_pages)
+    let scaling = s.text(scaling_key(print.scaling));
+    s.count("print.summaryWithScaling", selected_pages)
         .replace("{layout}", layout)
         .replace("{orientation}", orientation)
+        .replace("{scaling}", scaling)
 }
 
 impl OutputDialog {
@@ -207,7 +218,7 @@ impl OutputDialog {
         match self.target {
             Target::File(Format::Pdf) => rows.push(Row::Bookmarks),
             Target::Docx | Target::File(Format::MultipageTiff) => {}
-            Target::Print(_) => rows.extend([Row::Layout, Row::Orientation]),
+            Target::Print(_) => rows.extend([Row::Layout, Row::Orientation, Row::Scaling]),
             Target::File(Format::Png | Format::Jpeg | Format::Tiff) => rows.push(Row::Format),
         }
         rows.extend([Row::Apply, Row::Cancel]);
@@ -266,17 +277,18 @@ impl OutputDialog {
                 _ => "TIFF",
             }
             .to_owned(),
-            Row::Layout | Row::Orientation => {
+            Row::Layout | Row::Orientation | Row::Scaling => {
                 let Target::Print(options) = self.target else {
                     unreachable!()
                 };
-                let (label, choice) = if row == Row::Layout {
-                    ("print.layoutLabel", layout_key(options.layout))
-                } else {
-                    (
+                let (label, choice) = match row {
+                    Row::Layout => ("print.layoutLabel", layout_key(options.layout)),
+                    Row::Orientation => (
                         "print.orientationLabel",
                         orientation_key(options.orientation),
-                    )
+                    ),
+                    Row::Scaling => ("print.scalingLabel", scaling_key(options.scaling)),
+                    _ => unreachable!(),
                 };
                 format!("{} · {}", s.text(label), s.text(choice))
             }
@@ -392,10 +404,29 @@ impl OutputDialog {
                 .keyboard_focus(selected && active_row == Some(Row::Orientation)),
             );
         }
+        let mut scalings = list();
+        for (index, scaling) in [Scaling::ShrinkToFit, Scaling::Fit, Scaling::ActualSize]
+            .into_iter()
+            .enumerate()
+        {
+            let entity = cx.entity();
+            let selected = options.scaling == scaling;
+            scalings = scalings.child(
+                ui::ChoiceRow::new(
+                    ("print-scaling-option", index),
+                    s.text(scaling_key(scaling)).to_owned(),
+                    selected,
+                    move |_, cx| {
+                        entity.update(cx, |viewer, cx| viewer.set_print_scaling(scaling, cx))
+                    },
+                )
+                .keyboard_focus(selected && active_row == Some(Row::Scaling)),
+            );
+        }
         // PdfPrintDialog gives the longer layout names two tracks at 40rem and up.
         div()
-            .grid()
-            .grid_cols(if wide { 3 } else { 1 })
+            .flex()
+            .flex_col()
             .flex_none()
             .gap(pad(tokens::SPACE_12XL))
             .py(pad(tokens::SPACE_12XL))
@@ -403,14 +434,33 @@ impl OutputDialog {
             .border_b_1()
             .border_color(theme.border)
             .child(
-                group("print-layout-group", "print.layoutLabel", layouts)
-                    .when(wide, |el| el.col_span(2)),
+                div()
+                    .grid()
+                    .grid_cols(if wide { 3 } else { 1 })
+                    .flex_none()
+                    .gap(pad(tokens::SPACE_12XL))
+                    .child(
+                        group("print-layout-group", "print.layoutLabel", layouts)
+                            .when(wide, |el| el.col_span(2)),
+                    )
+                    .child(group(
+                        "print-orientation-group",
+                        "print.orientationLabel",
+                        orientations,
+                    )),
             )
-            .child(group(
-                "print-orientation-group",
-                "print.orientationLabel",
-                orientations,
-            ))
+            .child(
+                div()
+                    .flex_none()
+                    .pt(pad(tokens::SPACE_12XL))
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(group(
+                        "print-scaling-group",
+                        "print.scalingLabel",
+                        scalings,
+                    )),
+            )
     }
 
     fn djvu_info_ok(&self) -> Option<&DjvuConvertInfo> {
@@ -516,6 +566,7 @@ impl Viewer {
             Action::Reader(Command::Print) => Target::Print(Print {
                 layout: self.view_mode,
                 orientation: Orientation::Auto,
+                scaling: Scaling::ShrinkToFit,
             }),
             Action::Reader(Command::ExportDocx) => Target::Docx,
             Action::ExportTiff => Target::File(Format::MultipageTiff),
@@ -901,6 +952,18 @@ impl Viewer {
         }
     }
 
+    fn set_print_scaling(&mut self, scaling: Scaling, cx: &mut Context<Self>) {
+        if let Some(Dialog {
+            panel: Panel::Output(dialog),
+            ..
+        }) = &mut self.controls.dialog
+            && let Target::Print(options) = &mut dialog.target
+        {
+            options.scaling = scaling;
+            cx.notify();
+        }
+    }
+
     fn set_conversion_preset(&mut self, preset: Conversion, cx: &mut Context<Self>) {
         let should_load_estimates = {
             let Some(Dialog {
@@ -1012,30 +1075,41 @@ impl Viewer {
                         sync_format = Some((select.clone(), *format));
                     }
                 }
-                Row::Layout | Row::Orientation => {
+                Row::Layout | Row::Orientation | Row::Scaling => {
                     let Target::Print(options) = &mut d.target else {
                         unreachable!()
                     };
-                    if row == Row::Layout {
-                        options.layout = chooser::step(
-                            &[
-                                ViewMode::Single,
-                                ViewMode::Facing,
-                                ViewMode::FacingFirstSingle,
-                            ],
-                            options.layout,
-                            delta,
-                        );
-                    } else {
-                        options.orientation = chooser::step(
-                            &[
-                                Orientation::Auto,
-                                Orientation::Portrait,
-                                Orientation::Landscape,
-                            ],
-                            options.orientation,
-                            delta,
-                        );
+                    match row {
+                        Row::Layout => {
+                            options.layout = chooser::step(
+                                &[
+                                    ViewMode::Single,
+                                    ViewMode::Facing,
+                                    ViewMode::FacingFirstSingle,
+                                ],
+                                options.layout,
+                                delta,
+                            );
+                        }
+                        Row::Orientation => {
+                            options.orientation = chooser::step(
+                                &[
+                                    Orientation::Auto,
+                                    Orientation::Portrait,
+                                    Orientation::Landscape,
+                                ],
+                                options.orientation,
+                                delta,
+                            );
+                        }
+                        Row::Scaling => {
+                            options.scaling = chooser::step(
+                                &[Scaling::ShrinkToFit, Scaling::Fit, Scaling::ActualSize],
+                                options.scaling,
+                                delta,
+                            );
+                        }
+                        _ => unreachable!(),
                     }
                 }
                 Row::Conversion => {
@@ -1819,18 +1893,20 @@ mod tests {
         let single = Print {
             layout: ViewMode::Single,
             orientation: Orientation::Auto,
+            scaling: Scaling::ShrinkToFit,
         };
         assert_eq!(
             print_summary(&en, single, 1),
-            "Printing 1 page with Single pages and Auto orientation."
+            "Printing 1 page with Single pages, Auto orientation, and Shrink oversized pages."
         );
         let facing = Print {
             layout: ViewMode::FacingFirstSingle,
             orientation: Orientation::Landscape,
+            scaling: Scaling::ActualSize,
         };
         assert_eq!(
             print_summary(&en, facing, 5),
-            "Printing 5 pages with Facing with first page single and Landscape orientation."
+            "Printing 5 pages with Facing with first page single, Landscape orientation, and Actual size."
         );
         assert_eq!(facing.sheets(5), 3);
     }
@@ -1886,7 +1962,11 @@ mod tests {
         cx.simulate_input("1");
         cx.run_until_parked();
         assert!(cx.debug_bounds("print-summary").is_some());
-        for id in ["print-layout-option-1", "print-orientation-option-2"] {
+        for id in [
+            "print-layout-option-1",
+            "print-orientation-option-2",
+            "print-scaling-option-2",
+        ] {
             let bounds = cx.debug_bounds(id).unwrap();
             cx.simulate_click(bounds.center(), Modifiers::none());
             cx.run_until_parked();
@@ -1902,6 +1982,7 @@ mod tests {
                 Target::Print(Print {
                     layout: ViewMode::Facing,
                     orientation: Orientation::Landscape,
+                    scaling: Scaling::ActualSize,
                 })
             ));
             if scope == Row::Range {
@@ -1942,8 +2023,12 @@ mod tests {
             }
         }
 
-        // Tab follows the dialog cursor without changing either selected option.
-        for id in ["print-layout-option-1", "print-orientation-option-2"] {
+        // Tab follows the dialog cursor without changing any selected option.
+        for id in [
+            "print-layout-option-1",
+            "print-orientation-option-2",
+            "print-scaling-option-2",
+        ] {
             cx.simulate_keystrokes("tab");
             cx.run_until_parked();
             let active = cx.debug_bounds(id).unwrap();
@@ -1961,13 +2046,36 @@ mod tests {
             });
             cx.read(|cx| check(cx, Row::Range));
         }
+        // Left/Right on Scaling cycles ShrinkToFit -> Fit -> ActualSize and wraps cleanly.
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let dialog = view.read(cx).controls.dialog.as_ref().unwrap();
+            let Panel::Output(output) = &dialog.panel else {
+                panic!("print")
+            };
+            assert!(matches!(
+                output.target,
+                Target::Print(Print {
+                    scaling: Scaling::ShrinkToFit,
+                    ..
+                })
+            ));
+        });
+        cx.simulate_keystrokes("left");
+        cx.run_until_parked();
+        cx.read(|cx| check(cx, Row::Range));
 
         cx.simulate_resize(size(px(480.), px(800.)));
         cx.run_until_parked();
         let last_layout = cx.debug_bounds("print-layout-option-2").unwrap();
         let first_orientation = cx.debug_bounds("print-orientation-option-0").unwrap();
+        let last_orientation = cx.debug_bounds("print-orientation-option-2").unwrap();
+        let first_scaling = cx.debug_bounds("print-scaling-option-0").unwrap();
         assert_eq!(first_orientation.left(), last_layout.left());
         assert!(first_orientation.top() > last_layout.bottom());
+        assert_eq!(first_scaling.left(), last_orientation.left());
+        assert!(first_scaling.top() > last_orientation.bottom());
         let cancel = cx.debug_bounds("dialog-button-0").unwrap();
         cx.simulate_click(cancel.center(), Modifiers::none());
         cx.run_until_parked();
@@ -1994,6 +2102,7 @@ mod tests {
                 Target::Print(Print {
                     layout: ViewMode::FacingFirstSingle,
                     orientation: Orientation::Auto,
+                    scaling: Scaling::ShrinkToFit,
                 })
             ));
             viewer.dismiss(window, cx);

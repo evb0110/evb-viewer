@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Orientation {
     #[default]
     Auto,
@@ -21,10 +21,91 @@ pub enum Orientation {
     Landscape,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+impl Orientation {
+    pub(crate) fn wire_name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Portrait => "portrait",
+            Self::Landscape => "landscape",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Scaling {
+    /// Shrink oversized pages to fit the paper; never enlarge small pages.
+    #[default]
+    ShrinkToFit,
+    /// Scale pages up or down to fit the paper.
+    Fit,
+    /// Print at 1:1 physical size (100%).
+    ActualSize,
+}
+
+impl Scaling {
+    pub(crate) fn wire_name(self) -> &'static str {
+        match self {
+            Self::ShrinkToFit => "shrink-to-fit",
+            Self::Fit => "fit",
+            Self::ActualSize => "actual-size",
+        }
+    }
+}
+
+/// Physical paper dimensions and hardware margins in PDF points (1/72 inch).
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PrintPaper {
+    pub width: f64,
+    pub height: f64,
+    pub margin_left: f64,
+    pub margin_right: f64,
+    pub margin_top: f64,
+    pub margin_bottom: f64,
+}
+
+impl PrintPaper {
+    #[cfg(any(not(any(target_os = "macos", windows)), test))]
+    pub const fn a4() -> Self {
+        Self {
+            width: 595.28,
+            height: 841.89,
+            margin_left: 0.0,
+            margin_right: 0.0,
+            margin_top: 0.0,
+            margin_bottom: 0.0,
+        }
+    }
+
+    fn wire_json(self) -> Value {
+        json!({
+            "width": self.width,
+            "height": self.height,
+            "marginLeft": self.margin_left,
+            "marginRight": self.margin_right,
+            "marginTop": self.margin_top,
+            "marginBottom": self.margin_bottom,
+        })
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PrintTarget {
+    /// Keep each page or 2-up spread at its natural size so the system print
+    /// dialog chooses paper and scaling.
+    Natural,
+    /// Lay out onto a fixed sheet size, orienting the sheet MediaBox to match.
+    FixedSheet(PrintPaper),
+    /// Lay out onto a printer's fixed-orientation physical paper (Windows GDI).
+    FixedFeed(PrintPaper),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Print {
     pub layout: ViewMode,
     pub orientation: Orientation,
+    pub scaling: Scaling,
 }
 
 /// Keep the backing lease until the helper or spooler consumes the file.
@@ -88,6 +169,10 @@ pub(crate) fn remap_warnings(data: &Value, selected_pages: &[u32]) -> Vec<Warnin
 pub struct Prepared {
     pdf: Pdf,
     title: PathBuf,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    orientation: Orientation,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    scaling: Scaling,
     pub sheets: u32,
     pub omitted: u32,
     pub warnings: Vec<Warning>,
@@ -99,10 +184,29 @@ impl Prepared {
         Self {
             pdf: Pdf::Test(PathBuf::from("test.pdf")),
             title: PathBuf::from("test.pdf"),
+            orientation: Orientation::Auto,
+            scaling: Scaling::ShrinkToFit,
             sheets: 1,
             omitted,
             warnings,
         }
+    }
+
+    #[cfg(windows)]
+    pub fn spool(self, printer: print::WindowsPrinter, stop: Stop) -> Result<Value, Error> {
+        #[cfg(test)]
+        if matches!(self.pdf, Pdf::Test(_)) {
+            let _ = (printer, stop);
+            return Ok(json!({
+                "route": "test",
+                "confirmed": true,
+            }));
+        }
+        let title = self
+            .title
+            .file_name()
+            .map_or_else(|| "document.pdf".into(), |name| name.to_string_lossy());
+        printer.spool(self.pdf.path(), &title, Some(self.sheets), None, &stop)
     }
 
     pub fn deliver(
@@ -125,6 +229,10 @@ impl Prepared {
             self.pdf.path(),
             self.title,
             printer,
+            #[cfg(target_os = "macos")]
+            self.orientation,
+            #[cfg(target_os = "macos")]
+            self.scaling,
             #[cfg(windows)]
             self.sheets,
             #[cfg(windows)]
@@ -136,18 +244,57 @@ impl Prepared {
 }
 
 impl Print {
-    fn payload(self) -> String {
+    pub fn validate_pages(pages: &[u32], total: u32) -> Result<(), Error> {
+        if !valid_pages(pages, total) {
+            return Err(Error::new("pages", "Invalid print selection"));
+        }
+        Ok(())
+    }
+
+    #[cfg(any(not(windows), test))]
+    pub fn default_target(self) -> PrintTarget {
+        #[cfg(target_os = "macos")]
+        {
+            PrintTarget::Natural
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            if self.layout == ViewMode::Single
+                && self.orientation == Orientation::Auto
+                && self.scaling == Scaling::ShrinkToFit
+            {
+                PrintTarget::Natural
+            } else {
+                PrintTarget::FixedSheet(PrintPaper::a4())
+            }
+        }
+    }
+
+    pub(crate) fn payload_for(self, target: PrintTarget) -> Value {
         let layout = match self.layout {
             ViewMode::Single => "single",
             ViewMode::Facing => "facing",
             ViewMode::FacingFirstSingle => "facing-first-single",
         };
-        let orientation = match self.orientation {
-            Orientation::Auto => "auto",
-            Orientation::Portrait => "portrait",
-            Orientation::Landscape => "landscape",
+        let target = match target {
+            PrintTarget::Natural => json!({ "kind": "natural" }),
+            PrintTarget::FixedSheet(paper) => {
+                json!({ "kind": "fixed-sheet", "paper": paper.wire_json() })
+            }
+            PrintTarget::FixedFeed(paper) => {
+                json!({ "kind": "fixed-feed", "paper": paper.wire_json() })
+            }
         };
-        format!("{layout} {orientation}")
+        json!({
+            "viewMode": layout,
+            "orientation": self.orientation.wire_name(),
+            "scaling": self.scaling.wire_name(),
+            "target": target,
+        })
+    }
+
+    pub(crate) fn allows_unchanged_source(self, target: PrintTarget) -> bool {
+        self.layout == ViewMode::Single && matches!(target, PrintTarget::Natural)
     }
 
     pub fn sheets(self, pages: u32) -> u32 {
@@ -158,6 +305,7 @@ impl Print {
         }
     }
 
+    #[cfg(any(not(windows), test))]
     pub fn prepare(
         self,
         source: &Source,
@@ -165,9 +313,18 @@ impl Print {
         stop: &Stop,
         progress: &mut dyn FnMut(u32, u32),
     ) -> Result<Prepared, Error> {
-        if !valid_pages(&pages, source.total) {
-            return Err(Error::new("pages", "Invalid print selection"));
-        }
+        self.prepare_for_target(source, pages, self.default_target(), stop, progress)
+    }
+
+    pub fn prepare_for_target(
+        self,
+        source: &Source,
+        pages: Vec<u32>,
+        target: PrintTarget,
+        stop: &Stop,
+        progress: &mut dyn FnMut(u32, u32),
+    ) -> Result<Prepared, Error> {
+        Self::validate_pages(&pages, source.total)?;
         let selected_pages = pages.clone();
         let count = pages.len() as u32;
         let snapshot = source.snapshot(stop)?;
@@ -195,7 +352,13 @@ impl Print {
             Pdf::Original(snapshot)
         };
         let sheets = self.sheets(count);
-        let job = json!({"kind":"pdf-operation","options":{"operation":"printLayoutFile","payload":self.payload()}});
+        let job = json!({
+            "kind": "pdf-operation",
+            "options": {
+                "operation": "printLayoutFile",
+                "payload": self.payload_for(target),
+            },
+        });
         let (output, report) = process(
             source.owner,
             vec![pdf.path().to_owned()],
@@ -217,7 +380,7 @@ impl Print {
             Some(file) if report["bytes"] == fs::metadata(&file.path)?.len() => {
                 Pdf::Generated(file)
             }
-            None if self == Self::default() && report["bytes"] == 0 => pdf,
+            None if self.allows_unchanged_source(target) && report["bytes"] == 0 => pdf,
             _ => return Err(invalid()),
         };
         let sizes = engine::read_page_sizes(pdf.path())?;
@@ -237,6 +400,8 @@ impl Print {
         Ok(Prepared {
             pdf,
             title: source.destination.clone(),
+            orientation: self.orientation,
+            scaling: self.scaling,
             sheets,
             omitted,
             warnings,
@@ -293,6 +458,64 @@ mod tests {
     }
 
     #[test]
+    fn print_payload_carries_scaling_and_target_and_allows_single_natural_fast_path() {
+        let default = Print::default();
+        assert_eq!(default.scaling, Scaling::ShrinkToFit);
+        assert!(default.allows_unchanged_source(PrintTarget::Natural));
+        assert!(
+            Print {
+                layout: ViewMode::Single,
+                orientation: Orientation::Landscape,
+                scaling: Scaling::ActualSize,
+            }
+            .allows_unchanged_source(PrintTarget::Natural)
+        );
+        assert!(
+            !Print {
+                layout: ViewMode::Facing,
+                orientation: Orientation::Auto,
+                scaling: Scaling::ShrinkToFit,
+            }
+            .allows_unchanged_source(PrintTarget::Natural)
+        );
+        assert!(!default.allows_unchanged_source(PrintTarget::FixedFeed(PrintPaper::a4())));
+
+        let paper = PrintPaper {
+            width: 612.0,
+            height: 792.0,
+            margin_left: 18.0,
+            margin_right: 18.0,
+            margin_top: 18.0,
+            margin_bottom: 36.0,
+        };
+        let payload = Print {
+            layout: ViewMode::Facing,
+            orientation: Orientation::Portrait,
+            scaling: Scaling::ActualSize,
+        }
+        .payload_for(PrintTarget::FixedFeed(paper));
+        assert_eq!(
+            payload,
+            json!({
+                "viewMode": "facing",
+                "orientation": "portrait",
+                "scaling": "actual-size",
+                "target": {
+                    "kind": "fixed-feed",
+                    "paper": {
+                        "width": 612.0,
+                        "height": 792.0,
+                        "marginLeft": 18.0,
+                        "marginRight": 18.0,
+                        "marginTop": 18.0,
+                        "marginBottom": 36.0,
+                    }
+                }
+            })
+        );
+    }
+
+    #[test]
     #[ignore = "requires evb-engine beside the test executable"]
     fn selections_preserve_geometry_and_composed_sheets_have_the_chosen_orientation() {
         let temp = tempfile::tempdir().unwrap();
@@ -303,19 +526,30 @@ mod tests {
             "djvu/sources/mixed-dpi.djvu",
         ] {
             let source = super::super::tests::fixture_source(&root, fixture);
-            let prepare = |layout, orientation, pages| {
+            let prepare = |layout, orientation, target, pages| {
                 Print {
                     layout,
                     orientation,
+                    scaling: Scaling::ShrinkToFit,
                 }
-                .prepare(&source, pages, &Stop::default(), &mut |_, _| {})
+                .prepare_for_target(&source, pages, target, &Stop::default(), &mut |_, _| {})
                 .unwrap()
             };
-            let natural = prepare(ViewMode::Single, Orientation::Auto, vec![1, 2]);
+            let natural = prepare(
+                ViewMode::Single,
+                Orientation::Auto,
+                PrintTarget::Natural,
+                vec![1, 2],
+            );
             let pair = engine::read_page_sizes(natural.pdf.path()).unwrap();
             assert_eq!(pair.page_count, 2);
             for n in [1, 2] {
-                let selected = prepare(ViewMode::Single, Orientation::Auto, vec![n]);
+                let selected = prepare(
+                    ViewMode::Single,
+                    Orientation::Auto,
+                    PrintTarget::Natural,
+                    vec![n],
+                );
                 let one = engine::read_page_sizes(selected.pdf.path()).unwrap();
                 assert_eq!(one.page_count, 1);
                 let reference = &pair.pages[n as usize - 1];
@@ -326,7 +560,12 @@ mod tests {
                 (ViewMode::FacingFirstSingle, Orientation::Landscape, 2),
                 (ViewMode::Facing, Orientation::Portrait, 1),
             ] {
-                let output = prepare(layout, orientation, vec![1, 2]);
+                let output = prepare(
+                    layout,
+                    orientation,
+                    PrintTarget::FixedSheet(PrintPaper::a4()),
+                    vec![1, 2],
+                );
                 let sizes = engine::read_page_sizes(output.pdf.path()).unwrap();
                 assert_eq!(sizes.page_count, expected);
                 assert!(

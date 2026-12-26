@@ -1296,10 +1296,29 @@ impl Viewer {
         self.export.print_warning = None;
         self.export.running = Some((Running::PreparingPrint(stop.clone()), 0, count));
         self.record(serde_json::json!({"event":"print-started","pages":pages}));
+        #[cfg(windows)]
+        let parent = crate::print::dialog_parent(window);
         self.export._task = Some(cx.spawn_in(window, async move |viewer, cx| {
             let (tx, rx) = futures::channel::mpsc::unbounded();
             let cancel = stop.clone();
             let executor = cx.background_executor().clone();
+            #[cfg(windows)]
+            let work = executor.clone().spawn(async move {
+                output::Print::validate_pages(&pages, source.total)?;
+                let printer = crate::print::WindowsPrinter::open(None, Some(parent))?;
+                let paper = printer.print_paper()?;
+                let prepared = print.prepare_for_target(
+                    &source,
+                    pages,
+                    output::PrintTarget::FixedFeed(paper),
+                    &cancel,
+                    &mut |done, total| {
+                        let _ = tx.unbounded_send((done, total));
+                    },
+                )?;
+                Ok::<_, Error>((prepared, printer))
+            });
+            #[cfg(not(windows))]
             let work = executor.clone().spawn(async move {
                 let prepared = print.prepare(&source, pages, &cancel, &mut |done, total| {
                     let _ = tx.unbounded_send((done, total));
@@ -1320,6 +1339,24 @@ impl Viewer {
                     return;
                 }
                 match result {
+                    #[cfg(windows)]
+                    Ok((prepared, printer)) => {
+                        let warning_pages: Vec<u32> =
+                            prepared.warnings.iter().map(|w| w.page).collect();
+                        viewer.record(serde_json::json!({
+                            "event": "print-prepared",
+                            "sheets": prepared.sheets,
+                            "omitted": prepared.omitted,
+                            "warnings": warning_pages,
+                            "queues": 0
+                        }));
+                        if let Some(prepared) =
+                            viewer.stage_prepared_print(prepared, Vec::new(), window, cx)
+                        {
+                            viewer.spool_windows_print(prepared, printer, cx);
+                        }
+                    }
+                    #[cfg(not(windows))]
                     Ok((prepared, queues)) => {
                         let warning_pages: Vec<u32> =
                             prepared.warnings.iter().map(|w| w.page).collect();
@@ -1336,6 +1373,7 @@ impl Viewer {
                             viewer.deliver_print(prepared, None, window, cx);
                         }
                     }
+                    Err(error) if error.code == "cancelled" => viewer.print_cancelled(cx),
                     Err(error) => viewer.print_failure(error, cx),
                 }
             });
@@ -1361,6 +1399,27 @@ impl Viewer {
         Some(prepared)
     }
 
+    #[cfg(windows)]
+    fn spool_windows_print(
+        &mut self,
+        prepared: output::Prepared,
+        printer: crate::print::WindowsPrinter,
+        cx: &mut Context<Self>,
+    ) {
+        let stop = Stop::default();
+        self.export.running = Some((Running::SystemPrint(Some(stop.clone())), 0, prepared.sheets));
+        self.export._task = Some(cx.spawn(async move |viewer, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { prepared.spool(printer, stop) })
+                .await;
+            let _ = viewer.update(cx, |viewer, cx| {
+                viewer.finish_print_delivery(result, cx);
+            });
+        }));
+        cx.notify();
+    }
+
     // Windows draws each sheet itself and can still cancel between sheets.
     // Other platforms hand cancellation to the native print system.
     pub(super) fn deliver_print(
@@ -1384,29 +1443,45 @@ impl Viewer {
                 prepared.deliver(printer, #[cfg(windows)] stop, #[cfg(any(target_os="linux", windows))] parent)
             }).await;
             let _ = viewer.update(cx, |viewer, cx| {
-                viewer.export.running = None;
-                match result {
-                    Ok(report) => {
-                        let unconfirmed = report["confirmed"] == false;
-                        let key = if unconfirmed { "print.unconfirmed" } else { "print.submitted" };
-                        viewer.record(serde_json::json!({"event":"print-finished","route":report["route"],"outcome":if unconfirmed {"unconfirmed"} else {"submitted"}}));
-                        viewer.export.outcome = Some(ExportOutcome {
-                            seq: next_export_outcome_seq(),
-                            description: None,
-                            detail: None,
-                            line: cx.global::<Settings>().active.strings.text(key).to_owned(),
-                            warn: unconfirmed,
-                            retry: None,
-                            reveal: None,
-                        });
-                        cx.notify();
-                    }
-                    Err(error) if error.code == "cancelled" => viewer.print_cancelled(cx),
-                    Err(error) => viewer.print_failure(error, cx),
-                }
+                viewer.finish_print_delivery(result, cx);
             });
         }));
         cx.notify();
+    }
+
+    fn finish_print_delivery(
+        &mut self,
+        result: Result<serde_json::Value, Error>,
+        cx: &mut Context<Self>,
+    ) {
+        self.export.running = None;
+        match result {
+            Ok(report) => {
+                let unconfirmed = report["confirmed"] == false;
+                let key = if unconfirmed {
+                    "print.unconfirmed"
+                } else {
+                    "print.submitted"
+                };
+                self.record(serde_json::json!({
+                    "event": "print-finished",
+                    "route": report["route"],
+                    "outcome": if unconfirmed { "unconfirmed" } else { "submitted" }
+                }));
+                self.export.outcome = Some(ExportOutcome {
+                    seq: next_export_outcome_seq(),
+                    description: None,
+                    detail: None,
+                    line: cx.global::<Settings>().active.strings.text(key).to_owned(),
+                    warn: unconfirmed,
+                    retry: None,
+                    reveal: None,
+                });
+                cx.notify();
+            }
+            Err(error) if error.code == "cancelled" => self.print_cancelled(cx),
+            Err(error) => self.print_failure(error, cx),
+        }
     }
 
     pub(super) fn print_cancelled(&mut self, cx: &mut Context<Self>) {

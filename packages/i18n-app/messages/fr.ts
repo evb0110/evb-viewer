@@ -1447,9 +1447,17 @@ export default {
         orientationAuto: 'Auto',
         orientationPortrait: 'Portrait',
         orientationLandscape: 'Paysage',
+        scalingLabel: 'Échelle',
+        scalingShrinkToFit: 'Réduire les pages trop grandes',
+        scalingFit: 'Ajuster à la page',
+        scalingActualSize: 'Taille réelle',
         summary: plural({
             one: 'Impression de {count} page avec {layout} et l’orientation {orientation}.',
             other: 'Impression de {count} pages avec {layout} et l’orientation {orientation}.',
+        }),
+        summaryWithScaling: plural({
+            one: 'Impression de {count} page avec {layout}, orientation {orientation} et {scaling}.',
+            other: 'Impression de {count} pages avec {layout}, orientation {orientation} et {scaling}.',
         }),
         systemDialogHint:
             'L’imprimante, le format de papier, les copies, le recto verso, les marges et la destination se règlent dans la boîte de dialogue du système.',

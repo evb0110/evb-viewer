@@ -1441,9 +1441,17 @@ export default {
         orientationAuto: 'Auto',
         orientationPortrait: 'Verticale',
         orientationLandscape: 'Orizzontale',
+        scalingLabel: 'Scala',
+        scalingShrinkToFit: 'Riduci pagine troppo grandi',
+        scalingFit: 'Adatta alla pagina',
+        scalingActualSize: 'Dimensioni effettive',
         summary: plural({
             one: 'Stampa di {count} pagina con layout {layout} e orientamento {orientation}.',
             other: 'Stampa di {count} pagine con layout {layout} e orientamento {orientation}.',
+        }),
+        summaryWithScaling: plural({
+            one: 'Stampa di {count} pagina con layout {layout}, orientamento {orientation} e {scaling}.',
+            other: 'Stampa di {count} pagine con layout {layout}, orientamento {orientation} e {scaling}.',
         }),
         systemDialogHint: 'Stampante, formato carta, copie, fronte-retro, margini e destinazione si impostano nella finestra di sistema.',
         preparing: 'Preparazione della stampa...',

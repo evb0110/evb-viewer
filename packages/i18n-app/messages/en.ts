@@ -1427,9 +1427,17 @@ export default {
         orientationAuto: 'Auto',
         orientationPortrait: 'Portrait',
         orientationLandscape: 'Landscape',
+        scalingLabel: 'Scale',
+        scalingShrinkToFit: 'Shrink oversized pages',
+        scalingFit: 'Fit to page',
+        scalingActualSize: 'Actual size',
         summary: plural({
             one: 'Printing {count} page with {layout} and {orientation} orientation.',
             other: 'Printing {count} pages with {layout} and {orientation} orientation.',
+        }),
+        summaryWithScaling: plural({
+            one: 'Printing {count} page with {layout}, {orientation} orientation, and {scaling}.',
+            other: 'Printing {count} pages with {layout}, {orientation} orientation, and {scaling}.',
         }),
         systemDialogHint: 'Printer, paper size, copies, duplex, margins, and destination continue in the system dialog.',
         preparing: 'Preparing print...',

@@ -1442,9 +1442,17 @@ export default {
         orientationAuto: 'Auto',
         orientationPortrait: 'Staand',
         orientationLandscape: 'Liggend',
+        scalingLabel: 'Schaal',
+        scalingShrinkToFit: 'Te grote pagina’s verkleinen',
+        scalingFit: 'Passend op pagina',
+        scalingActualSize: 'Werkelijke grootte',
         summary: plural({
             one: '{count} pagina afdrukken met {layout} en {orientation} oriëntatie.',
             other: '{count} pagina’s afdrukken met {layout} en {orientation} oriëntatie.',
+        }),
+        summaryWithScaling: plural({
+            one: '{count} pagina afdrukken met {layout}, {orientation} oriëntatie en {scaling}.',
+            other: '{count} pagina’s afdrukken met {layout}, {orientation} oriëntatie en {scaling}.',
         }),
         systemDialogHint: 'Printer, papierformaat, aantal exemplaren, dubbelzijdig, marges en bestemming volgen in het systeemvenster.',
         preparing: 'Afdruk voorbereiden...',
