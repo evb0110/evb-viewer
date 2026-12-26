@@ -298,6 +298,7 @@ fn typescript_policy() {
                     background: args[5]["backgroundDpi"].as_f64(),
                     detected: true,
                     dpi: num(&args[5]["dpi"]),
+                    scan_dpi: None,
                 };
                 let mut m = args[3]["metadata"].clone();
                 m["outputMode"] = args[3]["resolvedOutputMode"].clone();

@@ -2824,10 +2824,15 @@ fn a_preview_reads_the_content_of_no_other_page() -> Result<(), Box<dyn std::err
 #[test]
 fn a_preview_scales_the_margins_of_an_oversized_72_dpi_sheet(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let text = make_text_pgm(1000, 1500, 12, 18, 3, 46, 20);
+    check_preview_margins(&text, 300.)?;
+    // Three rules alone give no evidence that this is a book scan.
+    check_preview_margins(&make_lined_pgm(1000, 1500), 72.)
+}
+
+fn check_preview_margins(oversized: &[u8], dpi: f64) -> Result<(), Box<dyn std::error::Error>> {
     use evb_pdf_image_combine::*;
     let small = make_lined_pgm(200, 300);
-    // Synthetic 300 DPI book text placed at 1 px/pt (1000x1500 pt).
-    let oversized = make_text_pgm(1000, 1500, 12, 18, 3, 46, 20);
     let page = |data, width_points, height_points| PageSpec::Image {
         page_size: Some(PdfPageSize {
             width_points,
@@ -2854,7 +2859,10 @@ fn a_preview_scales_the_margins_of_an_oversized_72_dpi_sheet(
         &src,
         write_pdf(
             Vec::new(),
-            [page(&small, 48., 72.), page(&oversized, 1000., 1500.)],
+            [
+                page(small.as_slice(), 48., 72.),
+                page(oversized, 1000., 1500.),
+            ],
             &PdfBuildOptions::default(),
             |_| {},
         )?,
@@ -2863,9 +2871,7 @@ fn a_preview_scales_the_margins_of_an_oversized_72_dpi_sheet(
         dir: dir.clone(),
         src,
     };
-    // Margins on an oversized 72 dpi scan are drawn at 300 dpi, so the 5 mm on
-    // each side of the 800x1200 box count for 300/72 as much. There is no record
-    // of the sheet, only its own content says what it was scanned at.
+    // Without a detection record only the sheet itself can establish the scale.
     let review = convert(
         &host,
         &ConvertOptions {
@@ -2893,7 +2899,7 @@ fn a_preview_scales_the_margins_of_an_oversized_72_dpi_sheet(
         review["targetWidthPoints"].as_f64().unwrap(),
         review["targetHeightPoints"].as_f64().unwrap(),
     );
-    let margins = 10. * 300. / 25.4;
+    let margins = 10. * dpi / 25.4;
     assert!(
         (w - 800. - margins).abs() < 0.5 && (h - 1200. - margins).abs() < 0.5,
         "{w}x{h}"
@@ -3395,7 +3401,7 @@ fn image_page_spec<'a>(
     data: &'a [u8],
     width_points: f64,
     height_points: f64,
-) -> evb_pdf_image_combine::PageSpec<'a> {
+) -> evb_pdf_image_combine::PdfPageSpec<'a> {
     use evb_pdf_image_combine::*;
     PageSpec::Image {
         page_size: Some(PdfPageSize {
@@ -3483,7 +3489,7 @@ fn genuine_72_dpi_posters_keep_true_72_dpi_margins_in_detect_and_convert(
             (target_w - expected_w).abs() < 1.5 && (target_h - expected_h).abs() < 1.5,
             "{label}: expected {expected_w:.1}x{expected_h:.1}, got {target_w:.1}x{target_h:.1}"
         );
-        // Verify raster matched preview also applies 10 mm at 72 DPI (~28 px per side), not ~118 px.
+        // The four-megapixel preview limit reduces the larger poster to 60 dpi.
         let preview = convert(
             &host,
             &ConvertOptions {
@@ -3496,10 +3502,12 @@ fn genuine_72_dpi_posters_keep_true_72_dpi_margins_in_detect_and_convert(
             },
         )?;
         let out_meta = &preview.preview.unwrap()["outputs"][0]["metadata"];
-        let offset_y = out_meta["placementOffsetYPx"].as_u64().unwrap();
+        let offset_y = out_meta["placementOffsetYPx"].as_f64().unwrap();
+        let render_dpi = out_meta["renderDpi"].as_f64().unwrap();
+        let expected_top = 10.0 * render_dpi / 25.4;
         assert!(
-            (25..=32).contains(&offset_y),
-            "{label}: expected ~28 px top margin at 72 DPI, got {offset_y}"
+            (offset_y - expected_top).abs() <= 1.0,
+            "{label}: expected {expected_top:.1} px at {render_dpi} dpi, got {offset_y}"
         );
         // Also verify unmatched margins (`matchPageSize: false`, R10.1) stay at 10 mm (72 DPI).
         let mut unmatched_settings = settings;
