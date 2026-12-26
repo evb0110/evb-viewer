@@ -3,6 +3,7 @@
 //! A connected search rematches drifted pages on its existing engine worker.
 use super::{Event, Hit, PageText, Query, Search, Window, Work, text::space as is_space};
 use futures::channel::mpsc::UnboundedSender;
+use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
 use regex::{Regex, RegexBuilder};
 use std::sync::{
     Arc,
@@ -128,46 +129,30 @@ impl Visuals {
             return Ranges::new();
         };
         let first = hits[0].page_match_index;
+        let normalized_query = normalize_search_fragment(&query.text);
+        let folds = if query.use_regex {
+            MarkScripts::NONE
+        } else {
+            search_mark_folds(&normalized_query)
+        };
         let use_whole_word = query.whole_word
-            && (query.use_regex || !contains_unsegmented_script(&fold_literal(&query.text)));
-        if !query.use_regex {
-            let (folded, spans) = fold_with_utf16_spans(text);
-            return pattern
-                .find_iter(&folded)
-                .filter(|m| !m.is_empty())
-                .filter(|m| {
-                    !use_whole_word
-                        || (!folded[..m.start()].chars().next_back().is_some_and(word)
-                            && !folded[m.end()..].chars().next().is_some_and(word))
-                })
-                .enumerate()
-                .skip(first)
-                .take(hits.len())
-                .filter_map(|(ordinal, m)| {
-                    let start = spans.get(m.start())?.0;
-                    let end = spans.get(m.end().checked_sub(1)?)?.1;
-                    Some((ordinal, (start, end)))
-                })
-                .collect();
-        }
-        let mut byte = 0;
-        let mut utf16 = 0;
+            && (query.use_regex || !contains_unsegmented_script(&normalized_query));
+        let (folded, spans) = fold_with_utf16_spans(text, folds);
         pattern
-            .find_iter(text)
+            .find_iter(&folded)
             .filter(|m| !m.is_empty())
             .filter(|m| {
                 !use_whole_word
-                    || (!text[..m.start()].chars().next_back().is_some_and(word)
-                        && !text[m.end()..].chars().next().is_some_and(word))
+                    || (!folded[..m.start()].chars().next_back().is_some_and(word)
+                        && !folded[m.end()..].chars().next().is_some_and(word))
             })
             .enumerate()
             .skip(first)
             .take(hits.len())
-            .map(|(ordinal, m)| {
-                let start = utf16 + text[byte..m.start()].encode_utf16().count();
-                utf16 = start + m.as_str().encode_utf16().count();
-                byte = m.end();
-                (ordinal, (start, utf16))
+            .filter_map(|(ordinal, m)| {
+                let start = spans.get(m.start())?.0;
+                let end = spans.get(m.end().checked_sub(1)?)?.1;
+                Some((ordinal, (start, end)))
             })
             .collect()
     }
@@ -210,22 +195,35 @@ impl Placement {
         let mut claimed = HashMap::new();
         for old in &self.hits {
             // A new occurrence in the placed text can shift every ordinal.
-            // Prefer a unique match with unchanged text on both sides, then
-            // one side. With no distinguishing context, do not paint.
-            let score = |new: &Hit| {
+            // Prefer a unique match with matching context on both sides, then
+            // one side, breaking ties in favour of verbatim text over
+            // whitespace-only separator drift. With no distinguishing context,
+            // do not paint.
+            let score = |new: &Hit| -> (usize, usize) {
                 let whole_page = |hit: &Hit| {
                     let e = &hit.excerpt;
                     !e.prefix && !e.suffix && e.before.is_empty() && e.after.is_empty()
                 };
-                usize::from(
-                    !old.excerpt.before.trim().is_empty()
-                        && old.excerpt.before == new.excerpt.before,
-                ) + usize::from(
-                    !old.excerpt.after.trim().is_empty() && old.excerpt.after == new.excerpt.after,
-                ) + usize::from(whole_page(old) && whole_page(new))
+                let (before_matched, before_exact) = excerpt_side_match(
+                    &old.excerpt.before,
+                    &new.excerpt.before,
+                    old.excerpt.prefix || new.excerpt.prefix,
+                    true,
+                );
+                let (after_matched, after_exact) = excerpt_side_match(
+                    &old.excerpt.after,
+                    &new.excerpt.after,
+                    old.excerpt.suffix || new.excerpt.suffix,
+                    false,
+                );
+                let whole = usize::from(whole_page(old) && whole_page(new));
+                (
+                    before_matched + after_matched + whole,
+                    before_exact + after_exact + whole,
+                )
             };
-            let best = placed.results.iter().map(score).max().unwrap_or(0);
-            if best == 0 {
+            let best = placed.results.iter().map(score).max().unwrap_or((0, 0));
+            if best == (0, 0) {
                 continue;
             }
             let mut matches = placed.results.iter().filter(|new| score(new) == best);
@@ -239,6 +237,55 @@ impl Placement {
         }
         ranges.retain(|_, span| claimed.get(span) == Some(&1));
         ranges
+    }
+}
+
+/// Compares one excerpt side (left or right of a hit) between the indexed text
+/// and the placed page text. Returns `(matched, exact)`: `(1, 1)` for a
+/// verbatim match, `(1, 0)` when the non-whitespace characters match radiating
+/// away from the hit (tolerating OCR separator drift such as `"No.7 "` vs
+/// `"No. 7 "`), and `(0, 0)` otherwise.
+fn excerpt_side_match(
+    old: &str,
+    new: &str,
+    truncated: bool,
+    reverse: bool,
+) -> (usize, usize) {
+    if old.trim().is_empty() {
+        return (0, 0);
+    }
+    if old == new {
+        return (1, 1);
+    }
+    let matches_non_space = if reverse {
+        non_space_matches(
+            old.chars().rev().filter(|&ch| !is_space(ch)),
+            new.chars().rev().filter(|&ch| !is_space(ch)),
+            truncated,
+        )
+    } else {
+        non_space_matches(
+            old.chars().filter(|&ch| !is_space(ch)),
+            new.chars().filter(|&ch| !is_space(ch)),
+            truncated,
+        )
+    };
+    if matches_non_space { (1, 0) } else { (0, 0) }
+}
+
+fn non_space_matches(
+    mut left: impl Iterator<Item = char>,
+    mut right: impl Iterator<Item = char>,
+    truncated: bool,
+) -> bool {
+    let mut compared = 0usize;
+    loop {
+        match (left.next(), right.next()) {
+            (Some(a), Some(b)) if a == b => compared += 1,
+            (Some(_), Some(_)) => return false,
+            (None, None) => return compared > 0,
+            (Some(_), None) | (None, Some(_)) => return truncated && compared > 0,
+        }
     }
 }
 
@@ -263,13 +310,13 @@ fn reads<'a>(units: impl Iterator<Item = &'a u16>, mut side: impl Iterator<Item 
 }
 
 fn pattern(query: &Query) -> Option<Regex> {
+    let normalized = normalize_search_fragment(&query.text);
     let expression = if query.use_regex {
-        query.text.clone()
+        normalized
     } else {
-        let folded = fold_literal(&query.text);
         Regex::new(r"\s+")
             .unwrap()
-            .split(&folded)
+            .split(&normalized)
             .map(regex::escape)
             .collect::<Vec<_>>()
             .join(r"\s+")
@@ -295,7 +342,93 @@ fn fold_search_ligature(character: char) -> Option<&'static str> {
     }
 }
 
-fn fold_literal(value: &str) -> String {
+/// Scripts whose vowel points, cantillation, harakat, or accents literal search
+/// may fold away, mirroring `native/pdf-search`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MarkScripts(u8);
+
+impl MarkScripts {
+    const NONE: Self = Self(0);
+    const HEBREW: Self = Self(1);
+    const ARABIC: Self = Self(2);
+    const SYRIAC: Self = Self(4);
+    const GREEK: Self = Self(8);
+    const ALL: Self = Self(15);
+
+    fn contains(self, script: Self) -> bool {
+        self.0 & script.0 != 0
+    }
+}
+
+fn is_combining_mark(character: char) -> bool {
+    character.general_category_group() == GeneralCategoryGroup::Mark
+}
+
+/// Matches `native/pdf-search::is_greek_letter`: spacing accents such as `῍`
+/// are symbols, so their marks never fold.
+fn is_greek_letter(character: char) -> bool {
+    matches!(
+        character,
+        '\u{370}'..='\u{373}'
+            | '\u{375}'..='\u{377}'
+            | '\u{37a}'..='\u{37d}'
+            | '\u{37f}'
+            | '\u{384}'
+            | '\u{386}'
+            | '\u{388}'..='\u{38a}'
+            | '\u{38c}'
+            | '\u{38e}'..='\u{3a1}'
+            | '\u{3a3}'..='\u{3e1}'
+            | '\u{3f0}'..='\u{3ff}'
+            | '\u{1d26}'..='\u{1d2a}'
+            | '\u{1d5d}'..='\u{1d61}'
+            | '\u{1d66}'..='\u{1d6a}'
+            | '\u{1dbf}'
+            | '\u{1f00}'..='\u{1ffe}'
+            | '\u{2126}'
+            | '\u{ab65}'
+            | '\u{10140}'..='\u{1018e}'
+            | '\u{101a0}'
+            | '\u{1d200}'..='\u{1d245}'
+    ) && character.is_alphabetic()
+}
+
+/// Matches `native/pdf-search::search_mark_script`.
+fn search_mark_script(mark: char, base: Option<char>) -> Option<MarkScripts> {
+    match mark {
+        '\u{591}'..='\u{5bd}'
+        | '\u{5bf}'
+        | '\u{5c1}'
+        | '\u{5c2}'
+        | '\u{5c4}'
+        | '\u{5c5}'
+        | '\u{5c7}' => Some(MarkScripts::HEBREW),
+        '\u{64b}'..='\u{65f}' | '\u{670}' => Some(MarkScripts::ARABIC),
+        '\u{730}'..='\u{74a}' => Some(MarkScripts::SYRIAC),
+        _ if base.is_some_and(is_greek_letter) => Some(MarkScripts::GREEK),
+        _ => None,
+    }
+}
+
+/// Scripts a literal query folds: those it writes no marks in.
+fn search_mark_folds(query: &str) -> MarkScripts {
+    let nfd = DecomposingNormalizerBorrowed::new_nfd();
+    let mut base = None;
+    let mut folds = MarkScripts::ALL.0;
+    for character in nfd.normalize_iter(query.chars()) {
+        if !is_combining_mark(character) {
+            base = Some(character);
+        } else if let Some(script) = search_mark_script(character, base) {
+            folds &= !script.0;
+        }
+    }
+    MarkScripts(folds)
+}
+
+/// Canonical composition plus the presentation ligatures and long-s folds of
+/// `native/pdf-search`.
+fn normalize_search_fragment(value: &str) -> String {
+    let nfc = ComposingNormalizerBorrowed::new_nfc();
     let mut folded = String::with_capacity(value.len());
     for ch in value.chars() {
         match fold_search_ligature(ch) {
@@ -303,30 +436,77 @@ fn fold_literal(value: &str) -> String {
             None => folded.push(ch),
         }
     }
-    folded
+    nfc.normalize(&folded).into_owned()
 }
 
-/// Folds `value` with `fold_search_ligature` and maps each output byte to the
-/// original character's `(start_utf16, end_utf16)` span.
-fn fold_with_utf16_spans(value: &str) -> (String, Vec<(usize, usize)>) {
+/// Byte length of the search cluster at the start of `text`, matching
+/// `native/pdf-search::search_cluster_len`.
+fn search_cluster_len(text: &str) -> usize {
+    fn skip_one(text: &str, range: std::ops::RangeInclusive<char>) -> Option<&str> {
+        let mut characters = text.chars();
+        characters
+            .next()
+            .filter(|character| range.contains(character))
+            .map(|_| characters.as_str())
+    }
+    let mut characters = text.chars();
+    let Some(first) = characters.next() else {
+        return 0;
+    };
+    let mut rest = characters.as_str();
+    if ('\u{1100}'..='\u{1112}').contains(&first) {
+        if let Some(after_vowel) = skip_one(rest, '\u{1161}'..='\u{1175}') {
+            rest = skip_one(after_vowel, '\u{11a8}'..='\u{11c2}').unwrap_or(after_vowel);
+        }
+    } else if ('\u{ac00}'..='\u{d7a3}').contains(&first) {
+        rest = skip_one(rest, '\u{11a8}'..='\u{11c2}').unwrap_or(rest);
+    }
+    text.len() - rest.trim_start_matches(is_combining_mark).len()
+}
+
+/// Folds `value` with the same ligature, script-mark, and NFC rules as
+/// `native/pdf-search`, mapping each output byte back to its original cluster's
+/// `(start_utf16, end_utf16)` span.
+fn fold_with_utf16_spans(value: &str, folds: MarkScripts) -> (String, Vec<(usize, usize)>) {
+    let nfd = DecomposingNormalizerBorrowed::new_nfd();
+    let nfc = ComposingNormalizerBorrowed::new_nfc();
     let mut folded = String::with_capacity(value.len());
     let mut spans = Vec::with_capacity(value.len());
+    let mut scratch = String::new();
+    let mut rest = value;
     let mut utf16 = 0usize;
-    for ch in value.chars() {
-        let len_u16 = ch.len_utf16();
+    while !rest.is_empty() {
+        let cluster_len = search_cluster_len(rest);
+        let cluster = &rest[..cluster_len];
+        rest = &rest[cluster_len..];
+        let len_u16 = cluster.encode_utf16().count();
         let span = (utf16, utf16 + len_u16);
         utf16 += len_u16;
-        if let Some(rep) = fold_search_ligature(ch) {
-            folded.push_str(rep);
-            for _ in 0..rep.len() {
-                spans.push(span);
+
+        scratch.clear();
+        for ch in cluster.chars() {
+            match fold_search_ligature(ch) {
+                Some(rep) => scratch.push_str(rep),
+                None => scratch.push(ch),
             }
+        }
+        let start = folded.len();
+        if folds == MarkScripts::NONE {
+            folded.extend(nfc.normalize_iter(scratch.chars()));
         } else {
-            let start = folded.len();
-            folded.push(ch);
-            for _ in start..folded.len() {
-                spans.push(span);
-            }
+            let mut base = None;
+            let filtered = nfd.normalize_iter(scratch.chars()).filter(|&ch| {
+                if !is_combining_mark(ch) {
+                    base = Some(ch);
+                    return true;
+                }
+                !(base.is_some()
+                    && search_mark_script(ch, base).is_some_and(|script| folds.contains(script)))
+            });
+            folded.extend(nfc.normalize_iter(filtered));
+        }
+        for _ in start..folded.len() {
+            spans.push(span);
         }
     }
     (folded, spans)
@@ -581,5 +761,194 @@ mod tests {
             ),
             Some((5, 7))
         );
+    }
+
+    #[test]
+    fn visual_fallback_matches_pointed_and_accented_scripts_without_shifting_hits() {
+        // R20.1: index text had "No.7 ἄλφα αλφα", placed page text has "No. 7 ἄλφα αλφα".
+        // Unaccented literal query "αλφα" must highlight both hits on their own words
+        // instead of skipping "ἄλφα" and landing Hit 0 on the second word.
+        let displayed = "No. 7 \u{1f04}\u{3bb}\u{3c6}\u{3b1} \u{3b1}\u{3bb}\u{3c6}\u{3b1}";
+        let query = Query {
+            text: "\u{3b1}\u{3bb}\u{3c6}\u{3b1}".into(),
+            ..Query::default()
+        };
+        let mut hit0 = hit(5, 9, "\u{1f04}\u{3bb}\u{3c6}\u{3b1}");
+        hit0.page_match_index = 0;
+        let mut hit1 = hit(10, 14, "\u{3b1}\u{3bb}\u{3c6}\u{3b1}");
+        hit1.page_match_index = 1;
+        let hits = [hit0, hit1];
+        let visuals = Visuals::default();
+        assert_eq!(visuals.range(displayed, &query, &hits, &hits[0]), Some((6, 10)));
+        assert_eq!(visuals.range(displayed, &query, &hits, &hits[1]), Some((11, 15)));
+
+        // Writing an accent in the query keeps Greek marks faithful (only Hit 0 matches).
+        let accented_query = Query {
+            text: "\u{1f04}\u{3bb}\u{3c6}\u{3b1}".into(),
+            ..Query::default()
+        };
+        let accented_hits = [hit(5, 9, "\u{1f04}\u{3bb}\u{3c6}\u{3b1}")];
+        assert_eq!(
+            Visuals::default().range(displayed, &accented_query, &accented_hits, &accented_hits[0]),
+            Some((6, 10))
+        );
+
+        // Decomposed polytonic Greek clusters map back to the full combining cluster.
+        let decomposed = "No. 7 \u{3b1}\u{313}\u{301}\u{3bb}\u{3c6}\u{3b1} \u{3b1}\u{3bb}\u{3c6}\u{3b1}";
+        let visuals_decomposed = Visuals::default();
+        assert_eq!(
+            visuals_decomposed.range(decomposed, &query, &hits, &hits[0]),
+            Some((6, 12))
+        );
+        assert_eq!(
+            visuals_decomposed.range(decomposed, &query, &hits, &hits[1]),
+            Some((13, 17))
+        );
+        assert_eq!(
+            Visuals::default().range(
+                decomposed,
+                &accented_query,
+                &accented_hits,
+                &accented_hits[0]
+            ),
+            Some((6, 12))
+        );
+
+        // Hebrew, Arabic (including hamza decomposition), and Syriac mark folding.
+        for (q, spelling) in [
+            ("שלום", "שָׁלוֹם"),
+            ("كتاب", "كِتَاب"),
+            ("احمد", "أَحْمَد"),
+            ("ܫܠܡܐ", "ܫܠܵܡܵܐ"),
+        ] {
+            let q = Query {
+                text: q.into(),
+                ..Query::default()
+            };
+            let len = spelling.encode_utf16().count();
+            let found = hit(10, 10 + len, spelling);
+            let page = format!("x {spelling} end");
+            assert_eq!(
+                Visuals::default().range(&page, &q, std::slice::from_ref(&found), &found),
+                Some((2, 2 + len)),
+                "{page}"
+            );
+        }
+
+        // Latin accents do not fold, while canonical NFC/NFD composition still matches.
+        let latin_unaccented = Query {
+            text: "cafe".into(),
+            ..Query::default()
+        };
+        let latin_hit = hit(10, 14, "caf\u{e9}");
+        assert_eq!(
+            Visuals::default().range(
+                "x caf\u{e9} end",
+                &latin_unaccented,
+                std::slice::from_ref(&latin_hit),
+                &latin_hit
+            ),
+            None
+        );
+        let latin_accented = Query {
+            text: "caf\u{e9}".into(),
+            ..Query::default()
+        };
+        assert_eq!(
+            Visuals::default().range(
+                "x cafe\u{301} end",
+                &latin_accented,
+                std::slice::from_ref(&latin_hit),
+                &latin_hit
+            ),
+            Some((2, 7))
+        );
+
+        // Spacing Greek accent symbols (e.g. `῍`, U+1FCD = U+1FBF + U+0300) do not fold.
+        let spacing_query = Query {
+            text: "\u{1fbf}".into(),
+            ..Query::default()
+        };
+        let spacing_hit = hit(10, 11, "\u{1fcd}");
+        assert_eq!(
+            Visuals::default().range(
+                "x \u{1fcd} end",
+                &spacing_query,
+                std::slice::from_ref(&spacing_hit),
+                &spacing_hit
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn split_window_placement_tolerates_separator_drift_without_guessing_ambiguous_hits() {
+        // Mid-page 500-hit window boundary carrying only Hit 1, while OCR inserted a space in "No. 7".
+        let mut old1 = hit(10, 14, "\u{3b1}\u{3bb}\u{3c6}\u{3b1}");
+        old1.page_match_index = 1;
+        old1.excerpt.before = "No.7 \u{1f04}\u{3bb}\u{3c6}\u{3b1} ".into();
+
+        let mut placed0 = hit(6, 10, "\u{1f04}\u{3bb}\u{3c6}\u{3b1}");
+        placed0.page_match_index = 0;
+        placed0.excerpt.before = "No. 7 ".into();
+        placed0.excerpt.after = " \u{3b1}\u{3bb}\u{3c6}\u{3b1}".into();
+
+        let mut placed1 = hit(11, 15, "\u{3b1}\u{3bb}\u{3c6}\u{3b1}");
+        placed1.page_match_index = 1;
+        placed1.excerpt.before = "No. 7 \u{1f04}\u{3bb}\u{3c6}\u{3b1} ".into();
+
+        let request = Placement {
+            window: 9,
+            text: PageText::Unavailable,
+            hits: vec![old1],
+            query: Query {
+                text: "\u{3b1}\u{3bb}\u{3c6}\u{3b1}".into(),
+                ..Query::default()
+            },
+        };
+        let placed = Window {
+            results: vec![placed0.clone(), placed1.clone()],
+            truncated: false,
+            page_count: 1,
+            coverage: None,
+        };
+        assert_eq!(request.ranges(&placed).get(&1), Some(&(11, 15)));
+
+        // Truncated excerpt window where one inserted space pushed one leading char off the left edge.
+        let mut trunc_old = hit(80, 84, "\u{3b1}\u{3bb}\u{3c6}\u{3b1}");
+        trunc_old.page_match_index = 1;
+        trunc_old.excerpt.prefix = true;
+        trunc_old.excerpt.before = "abcdef No.7 \u{1f04}\u{3bb}\u{3c6}\u{3b1} ".into();
+
+        let mut trunc_new = hit(81, 85, "\u{3b1}\u{3bb}\u{3c6}\u{3b1}");
+        trunc_new.page_match_index = 1;
+        trunc_new.excerpt.prefix = true;
+        trunc_new.excerpt.before = "bcdef No. 7 \u{1f04}\u{3bb}\u{3c6}\u{3b1} ".into();
+
+        let trunc_req = Placement {
+            window: 10,
+            text: PageText::Unavailable,
+            hits: vec![trunc_old],
+            query: request.query.clone(),
+        };
+        let trunc_placed = Window {
+            results: vec![placed0, trunc_new],
+            truncated: false,
+            page_count: 1,
+            coverage: None,
+        };
+        assert_eq!(trunc_req.ranges(&trunc_placed).get(&1), Some(&(81, 85)));
+
+        // Ambiguous space-drifted hits still refuse to guess.
+        let mut dup = placed1.clone();
+        dup.start_offset = 21;
+        dup.end_offset = 25;
+        let ambiguous = Window {
+            results: vec![placed1, dup],
+            truncated: false,
+            page_count: 1,
+            coverage: None,
+        };
+        assert!(request.ranges(&ambiguous).is_empty());
     }
 }

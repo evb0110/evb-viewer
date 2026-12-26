@@ -60,15 +60,15 @@ pub(crate) struct TextPaintState {
     ctm: Option<PdfMatrix>,
     /// No clip or `gs` is in effect, so an image draws as its dictionary says.
     plain: bool,
-    /// Intersection of single-rectangle `re W`/`W*` clips active in this state.
+    /// Intersection of bounded `W`/`W*` clipping path bounding boxes active in this state.
     clip: Option<PdfRect>,
 }
 
 #[derive(Clone, Copy)]
-enum PendingClipRect {
+enum PendingClipBounds {
     Empty,
-    Rect(PdfRect),
-    Other,
+    Bounds(PdfRect),
+    Unbounded,
 }
 
 fn intersect_clip_rect(left: PdfRect, right: PdfRect) -> PdfRect {
@@ -78,6 +78,48 @@ fn intersect_clip_rect(left: PdfRect, right: PdfRect) -> PdfRect {
         x2: left.x2.min(right.x2),
         y2: left.y2.min(right.y2),
     }
+}
+
+fn union_clip_rect(left: PdfRect, right: PdfRect) -> PdfRect {
+    PdfRect {
+        x1: left.x1.min(right.x1),
+        y1: left.y1.min(right.y1),
+        x2: left.x2.max(right.x2),
+        y2: left.y2.max(right.y2),
+    }
+}
+
+/// Transforms `point_count` `(x, y)` coordinate pairs from path operands
+/// through `ctm` and returns their axis-aligned bounding box. Because cubic
+/// Bezier curves lie inside the convex hull of their endpoints and control
+/// points, this yields a conservative outer bound for `m`/`l`/`c`/`v`/`y` clips.
+fn path_points_bbox(ctm: PdfMatrix, operands: &[Object], point_count: usize) -> Option<PdfRect> {
+    if operands.len() != point_count * 2 || !is_finite_pdf_matrix(&ctm) {
+        return None;
+    }
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for pair in operands.chunks_exact(2) {
+        let x = object_to_f64(&pair[0]).ok().filter(|v| v.is_finite())?;
+        let y = object_to_f64(&pair[1]).ok().filter(|v| v.is_finite())?;
+        let px = ctm.a * x + ctm.c * y + ctm.e;
+        let py = ctm.b * x + ctm.d * y + ctm.f;
+        if !px.is_finite() || !py.is_finite() {
+            return None;
+        }
+        min_x = min_x.min(px);
+        min_y = min_y.min(py);
+        max_x = max_x.max(px);
+        max_y = max_y.max(py);
+    }
+    Some(PdfRect {
+        x1: min_x,
+        y1: min_y,
+        x2: max_x,
+        y2: max_y,
+    })
 }
 
 /// One page's text read the way a PDF consumer paints it. The rendering mode
@@ -90,7 +132,7 @@ pub(crate) struct PageTextScan {
     ctm: Option<PdfMatrix>,
     plain: bool,
     clip: Option<PdfRect>,
-    pending_rect: PendingClipRect,
+    pending_clip: PendingClipBounds,
     saved: Vec<TextPaintState>,
     /// Open marked-content sequences, each true when it names optional content.
     marked_optional: Vec<bool>,
@@ -123,7 +165,7 @@ impl Default for PageTextScan {
             ctm: Some(PdfMatrix::IDENTITY),
             plain: true,
             clip: None,
-            pending_rect: PendingClipRect::Empty,
+            pending_clip: PendingClipBounds::Empty,
             saved: Vec::new(),
             marked_optional: Vec::new(),
             streams: 0,
@@ -148,12 +190,22 @@ impl PageTextScan {
         }
     }
 
+    fn extend_pending_clip(&mut self, rect: Option<PdfRect>, requires_open_subpath: bool) {
+        self.pending_clip = match (self.pending_clip, rect, requires_open_subpath) {
+            (PendingClipBounds::Empty, Some(next), false) => PendingClipBounds::Bounds(next),
+            (PendingClipBounds::Bounds(current), Some(next), _) => {
+                PendingClipBounds::Bounds(union_clip_rect(current, next))
+            }
+            _ => PendingClipBounds::Unbounded,
+        };
+    }
+
     /// Reads the page's next content stream and returns the indices of its
     /// hidden text-show operations: `3 Tr` text, and painted text an opaque
     /// scan later in the stream covers. `on_draw` receives each `Do`'s validated
     /// single-name operand (or `None` when malformed), the rendering mode a Form
-    /// XObject drawn there inherits, the current CTM, any active single-rect
-    /// clip, and whether an opaque cover check is eligible; returning `true`
+    /// XObject drawn there inherits, the current CTM, any active clip bounding
+    /// box, and whether an opaque cover check is eligible; returning `true`
     /// confirms that draw covers the visible page.
     pub(crate) fn scan_stream(
         &mut self,
@@ -185,39 +237,67 @@ impl PageTextScan {
                         .filter(is_finite_pdf_matrix);
                 }
                 "re" => {
-                    self.pending_rect = match (self.pending_rect, self.ctm) {
-                        (PendingClipRect::Empty, Some(ctm)) if operation.operands.len() == 4 => {
-                            let nums: Option<[f64; 4]> = (0..4)
-                                .map(|i| {
-                                    object_to_f64(&operation.operands[i])
-                                        .ok()
-                                        .filter(|v| v.is_finite())
-                                })
-                                .collect::<Option<Vec<_>>>()
-                                .and_then(|v| v.try_into().ok());
-                            nums.and_then(|[x, y, w, h]| {
-                                crate::ocr_layer::visibility::transform_rect_bbox(
-                                    ctm,
-                                    PdfRect {
-                                        x1: x.min(x + w),
-                                        y1: y.min(y + h),
-                                        x2: x.max(x + w),
-                                        y2: y.max(y + h),
-                                    },
-                                )
-                            })
-                            .map_or(PendingClipRect::Other, PendingClipRect::Rect)
+                    let rect = self.ctm.and_then(|ctm| {
+                        if operation.operands.len() != 4 {
+                            return None;
                         }
-                        _ => PendingClipRect::Other,
-                    };
+                        let nums: Option<[f64; 4]> = (0..4)
+                            .map(|i| {
+                                object_to_f64(&operation.operands[i])
+                                    .ok()
+                                    .filter(|v| v.is_finite())
+                            })
+                            .collect::<Option<Vec<_>>>()
+                            .and_then(|v| v.try_into().ok());
+                        nums.and_then(|[x, y, w, h]| {
+                            crate::ocr_layer::visibility::transform_rect_bbox(
+                                ctm,
+                                PdfRect {
+                                    x1: x.min(x + w),
+                                    y1: y.min(y + h),
+                                    x2: x.max(x + w),
+                                    y2: y.max(y + h),
+                                },
+                            )
+                        })
+                    });
+                    self.extend_pending_clip(rect, false);
                 }
-                "m" | "l" | "c" | "v" | "y" | "h" => self.pending_rect = PendingClipRect::Other,
+                "m" => {
+                    let rect = self
+                        .ctm
+                        .and_then(|ctm| path_points_bbox(ctm, &operation.operands, 1));
+                    self.extend_pending_clip(rect, false);
+                }
+                "l" => {
+                    let rect = self
+                        .ctm
+                        .and_then(|ctm| path_points_bbox(ctm, &operation.operands, 1));
+                    self.extend_pending_clip(rect, true);
+                }
+                "v" | "y" => {
+                    let rect = self
+                        .ctm
+                        .and_then(|ctm| path_points_bbox(ctm, &operation.operands, 2));
+                    self.extend_pending_clip(rect, true);
+                }
+                "c" => {
+                    let rect = self
+                        .ctm
+                        .and_then(|ctm| path_points_bbox(ctm, &operation.operands, 3));
+                    self.extend_pending_clip(rect, true);
+                }
+                "h" => {
+                    if !operation.operands.is_empty() {
+                        self.pending_clip = PendingClipBounds::Unbounded;
+                    }
+                }
                 "n" | "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => {
-                    self.pending_rect = PendingClipRect::Empty;
+                    self.pending_clip = PendingClipBounds::Empty;
                 }
                 "W" | "W*" => {
                     self.plain = false;
-                    if let PendingClipRect::Rect(rect) = self.pending_rect {
+                    if let PendingClipBounds::Bounds(rect) = self.pending_clip {
                         self.clip = Some(match self.clip {
                             Some(current) => intersect_clip_rect(current, rect),
                             None => rect,
