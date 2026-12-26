@@ -29,11 +29,9 @@ use super::journal::{Journal, Phase};
 use super::own_copy::own_copy;
 use super::process::shipit_install_running;
 use super::signature::MacVerifier;
-use super::swap::{
-    check_writable, classify, exchange, rename_new, sync_dir, sync_exchange, write_durable,
-};
+use super::swap::{check_writable, classify, exchange, rename_new, sync_dir, sync_exchange};
 use super::{Error, HANDOFF_SCHEMA, HELPER_EXECUTABLE, Reason, SCRATCH_DIR};
-use crate::successor::{Native, NextApp, Open, Place};
+use crate::successor::{Native, NextApp, NextInstallation, Open, Place};
 use crate::{
     Blocked, Identity, Problem, PublisherPolicy, PublisherVerifier, ReleaseTag, Updater,
     VerifiedStage,
@@ -510,7 +508,11 @@ pub(super) fn move_new(staged: &Path, target: &Path) -> Result<(), Error> {
     sync_dir(parent).map_err(|error| Error::io("syncing the installation", error))
 }
 
-pub(crate) fn remove_next(own: &Path, record: &Path) -> Result<NextApp, Error> {
+pub(crate) fn remove_next(
+    own: &Path,
+    record: &Path,
+    source: &NextInstallation,
+) -> Result<NextApp, Error> {
     let Some(home) = std::env::home_dir() else {
         return Ok(NextApp::Later);
     };
@@ -520,7 +522,21 @@ pub(crate) fn remove_next(own: &Path, record: &Path) -> Result<NextApp, Error> {
         &home,
         record,
         registered_bundles(Identity::Next.bundle_id()),
+        source,
+        verified_next,
     )
+}
+
+fn verified_next(app: &Path) -> bool {
+    let verifier = MacVerifier::new(app.to_owned());
+    let Ok(trust) =
+        own_policy().and_then(|policy| verifier.trust(&policy.of_product(Identity::Next)))
+    else {
+        return false;
+    };
+    verifier
+        .verify_bundle(app, trust, &trust.app_requirement())
+        .is_ok()
 }
 
 /// Only the normal private installation can belong unambiguously to this
@@ -532,6 +548,8 @@ fn remove_next_with(
     home: &Path,
     record: &Path,
     registered: io::Result<Vec<PathBuf>>,
+    source: &NextInstallation,
+    verified: impl FnOnce(&Path) -> bool,
 ) -> Result<NextApp, Error> {
     let failed = |error| Error::io("looking for EVB Viewer Next", error);
     let Some(sibling) = own.parent() else {
@@ -561,23 +579,34 @@ fn remove_next_with(
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(failed(error)),
         };
+        // A symlink in a shared location can expose even a private target.
+        if real == private && path != private {
+            return Ok(NextApp::Later);
+        }
         if !copies.contains(&real) && bundle::info(&real)?.identifier == bundle_id {
             copies.insert(real);
         }
     }
     if copies.is_empty() {
-        finish_removal(record, &format!(".{bundle_id}.removed-")).map_err(failed)?;
         return Ok(NextApp::Gone);
     }
     let user = super::swap::this_user();
-    if copies.len() != 1
+    let device = fs::metadata(home).map_err(failed)?.dev();
+    if user == 0
+        || copies.len() != 1
+        || source.path != private
+        || fs::metadata(&user_apps).map_err(failed)?.dev() != device
+        || fs::metadata(&private).map_err(failed)?.dev() != device
         || !copies.contains(&private)
         || fs::metadata(&user_apps).map_err(failed)?.uid() != user
         || fs::metadata(&private).map_err(failed)?.uid() != user
     {
         return Ok(NextApp::Later);
     }
-    remove_app(&private, bundle_id, record)
+    if !verified(&private) {
+        return Ok(NextApp::Later);
+    }
+    remove_app(source, record, bundle_idle)
 }
 
 /// Throwaway extracted bundles inside Next's own verification scratch directory
@@ -693,14 +722,6 @@ fn registered_bundles(bundle_id: &str) -> io::Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-/// The app that is being deleted. Written before it moves, so that it is known
-/// again by more than its path.
-#[derive(Serialize, Deserialize)]
-struct Removal {
-    aside: PathBuf,
-    folder: Folder,
-}
-
 /// Which folder it is, under any name. The device is left out because its
 /// number can change when the computer restarts.
 #[derive(PartialEq, Serialize, Deserialize)]
@@ -723,76 +744,36 @@ impl Folder {
     }
 }
 
-/// Takes the app out of sight first, so that a cut never leaves half an app
-/// under its name. `record` names it from before that until it is deleted, and
-/// nothing else is ever deleted.
-fn remove_app(app: &Path, bundle_id: &str, record: &Path) -> Result<NextApp, Error> {
+/// Never follow a hidden path from an earlier run. A cut can leave an
+/// aside, but neither that aside nor a replacement becomes a new target.
+fn remove_app(
+    source: &NextInstallation,
+    record: &Path,
+    idle: impl Fn(&Path) -> bool,
+) -> Result<NextApp, Error> {
     let failed = |error| Error::io("removing EVB Viewer Next", error);
-    let hidden = format!(".{bundle_id}.removed-");
-    let resumed = finish_removal(record, &hidden).map_err(failed)?;
-    let Some(folder) = Folder::at(app).map_err(failed)? else {
-        return Ok(NextApp::Gone);
-    };
-    let is_dir = app.symlink_metadata().map_err(failed)?.is_dir();
-    if !is_dir || bundle::info(app)?.identifier != bundle_id {
-        return Ok(NextApp::Gone);
-    }
-    if resumed || !bundle_idle(app) {
+    let app = &source.path;
+    if NextInstallation::at(app).map_err(failed)? != *source || !idle(app) {
         return Ok(NextApp::Later);
     }
-    let parent = app.parent().expect("the app has a folder");
-    let aside = (0u32..)
-        .map(|number| parent.join(format!("{hidden}{number}")))
-        .find(|path| !exists(path))
-        .expect("some name is free");
-    let removal = Removal { aside, folder };
-    write_record(record, &removal).map_err(failed)?;
-    if let Err(error) = fs::rename(app, &removal.aside) {
-        let _ = fs::remove_file(record);
-        return Err(failed(error));
+    let parent = app.parent().expect("the private app has a folder");
+    let aside = parent.join(format!(".{}.removed-0", Identity::Next.bundle_id()));
+    if exists(&aside) || !source.claim(record).map_err(failed)? {
+        return Ok(NextApp::Later);
     }
-    if Folder::at(&removal.aside).map_err(failed)?.as_ref() != Some(&removal.folder) {
-        // Another app took its place in between, so that one goes back.
-        fs::rename(&removal.aside, app).map_err(failed)?;
-        fs::remove_file(record).map_err(failed)?;
+    rename_new(app, &aside).map_err(failed)?;
+    if !NextInstallation::at(&aside).is_ok_and(|moved| moved.tree == source.tree)
+        || !idle(app)
+        || !idle(&aside)
+    {
+        // An intervening start or replacement means hands off, even if
+        // another copy has since taken the original name.
+        rename_new(&aside, app).map_err(failed)?;
         return Ok(NextApp::Later);
     }
     sync_dir(parent).map_err(failed)?;
-    finish_removal(record, &hidden).map_err(failed)?;
+    fs::remove_dir_all(&aside).map_err(failed)?;
     Ok(NextApp::Gone)
-}
-
-fn write_record(record: &Path, removal: &Removal) -> io::Result<()> {
-    if let Some(dir) = record.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    write_durable(record, &serde_json::to_vec(removal)?)
-}
-
-/// Deletes the app that `record` names, if the folder there is still that app.
-/// Any other folder stays. So does the record if the folder cannot be looked at.
-/// Returns true if this call already deleted a folder.
-fn finish_removal(record: &Path, hidden: &str) -> io::Result<bool> {
-    let mut removed = false;
-    let bytes = match fs::read(record) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    if let Ok(Removal { aside, folder }) = serde_json::from_slice(&bytes) {
-        let is_ours = aside.is_absolute()
-            && aside
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(|name| name.strip_prefix(hidden))
-                .is_some_and(|number| number.parse::<u32>().is_ok());
-        if is_ours && Folder::at(&aside)? == Some(folder) {
-            fs::remove_dir_all(&aside)?;
-            removed = true;
-        }
-    }
-    fs::remove_file(record)?;
-    Ok(removed)
 }
 
 #[cfg(test)]
@@ -859,6 +840,7 @@ mod tests {
     fn case() -> Case {
         let root = tempfile::tempdir().unwrap();
         let base = root.path().canonicalize().unwrap();
+        fs::create_dir_all(base.join("staging/profile")).unwrap();
         let (apps, staging) = (base.join("Apps"), base.join("staging"));
         let staged = staging.join("scratch/bundle/EVB Viewer.app");
         fs::create_dir_all(&apps).unwrap();
@@ -1182,124 +1164,83 @@ mod tests {
         let case = case();
         let next = case.apps.join("Started by a test.app");
         let mut running = Running::start(&next, "next");
-        let gone = remove_app(&next, STARTED_ID, &case.record());
+        let source = NextInstallation::at(&next).unwrap();
+        let gone = remove_app(&source, &case.record(), bundle_idle);
         assert!(running.stays());
         assert_eq!(gone.unwrap(), NextApp::Later);
         assert_eq!(mark(&next), "next");
     }
 
     #[test]
-    fn next_is_removed_only_under_its_own_identifier() {
+    fn a_reinstall_or_edit_does_not_inherit_the_old_handover() {
         let case = case();
-        let next = case.apps.join("EVB Viewer Next.app");
-        app(&next, "org.example.other", "other");
-        assert_eq!(
-            remove_app(&next, Identity::Next.bundle_id(), &case.record()).unwrap(),
-            NextApp::Gone
-        );
-        assert_eq!(mark(&next), "other");
-        fs::remove_dir_all(&next).unwrap();
-        app(&next, "com.evb.viewer.next", "next");
-        assert_eq!(
-            remove_app(&next, Identity::Next.bundle_id(), &case.record()).unwrap(),
-            NextApp::Gone
-        );
-        assert_eq!(fs::read_dir(&case.apps).unwrap().count(), 0);
-        assert_eq!(
-            remove_app(&next, Identity::Next.bundle_id(), &case.record()).unwrap(),
-            NextApp::Gone
-        );
-    }
-
-    #[test]
-    fn only_a_folder_that_was_recorded_is_deleted() {
-        let case = case();
-        let next = case.apps.join("EVB Viewer Next.app");
-        let hidden = |end: &str| case.apps.join(format!(".com.evb.viewer.next.removed{end}"));
-        for end in ["", "-0", "-mine"] {
-            app(&hidden(end), "org.example.other", "other");
-        }
-        app(&next, "com.evb.viewer.next", "next");
-        assert_eq!(
-            remove_app(&next, Identity::Next.bundle_id(), &case.record()).unwrap(),
-            NextApp::Gone
-        );
-        assert!(!exists(&next) && !exists(&hidden("-1")) && !case.record().exists());
-
-        // A cut after the app moved aside, with half of it deleted.
-        fs::create_dir_all(hidden("-1").join("Contents")).unwrap();
-        write_record(&case.record(), &removal(&hidden("-1"), &hidden("-1"))).unwrap();
-        assert_eq!(
-            remove_app(&next, Identity::Next.bundle_id(), &case.record()).unwrap(),
-            NextApp::Gone
-        );
-        assert!(!exists(&hidden("-1")) && !case.record().exists());
-
-        // A record that does not name an app we hid.
-        for path in [case.apps.clone(), hidden(""), hidden("-"), hidden("-mine")] {
-            app(&next, "com.evb.viewer.next", "next");
-            write_record(&case.record(), &removal(&path, &case.apps)).unwrap();
-            assert_eq!(
-                remove_app(&next, Identity::Next.bundle_id(), &case.record()).unwrap(),
-                NextApp::Gone
-            );
-            assert!(!exists(&next) && !case.record().exists());
-        }
-        for end in ["", "-0", "-mine"] {
-            assert_eq!(mark(&hidden(end)), "other");
-        }
-    }
-
-    fn removal(aside: &Path, folder: &Path) -> Removal {
-        Removal {
-            aside: aside.to_owned(),
-            folder: Folder::at(folder).unwrap().unwrap(),
+        let next = case.apps.join(app_name(Identity::Next));
+        let id = Identity::Next.bundle_id();
+        app(&next, id, "old");
+        let source = NextInstallation::at(&next).unwrap();
+        let retire = || remove_app(&source, &case.record(), bundle_idle).unwrap();
+        fs::write(next.join("Contents/Resources/mark"), "new").unwrap();
+        assert_eq!(retire(), NextApp::Later);
+        fs::write(next.join("Contents/Resources/mark"), "old").unwrap();
+        fs::write(next.join("notes"), "mine").unwrap();
+        assert_eq!(retire(), NextApp::Later);
+        fs::rename(&next, case.apps.join("previous")).unwrap();
+        app(&next, id, "old");
+        for _ in 0..2 {
+            assert_eq!(retire(), NextApp::Later);
+            assert_eq!(mark(&next), "old");
         }
     }
 
     #[test]
-    fn another_folder_at_the_recorded_path_stays() {
+    fn a_cut_never_replays_a_hidden_path_or_removes_its_replacement() {
         let case = case();
-        let next = case.apps.join("EVB Viewer Next.app");
+        let next = case.apps.join(app_name(Identity::Next));
         let aside = case.apps.join(".com.evb.viewer.next.removed-0");
-        // The app was gone, and something else has its name now. The first
-        // folder still exists, so the second cannot have its number.
-        app(&next, "com.evb.viewer.next", "next");
-        write_record(&case.record(), &removal(&aside, &next)).unwrap();
-        app(&aside, "com.evb.viewer.next", "mine");
-        finish_removal(&case.record(), ".com.evb.viewer.next.removed-").unwrap();
-        assert_eq!(mark(&aside), "mine");
-        assert_eq!(mark(&next), "next");
-        assert!(!case.record().exists());
-
-        // A record that says less than that names nothing.
-        for bytes in [aside.as_os_str().as_encoded_bytes(), b"", b"{\"aside\":"] {
-            fs::write(case.record(), bytes).unwrap();
-            finish_removal(&case.record(), ".com.evb.viewer.next.removed-").unwrap();
-            assert_eq!(mark(&aside), "mine");
-            assert!(!case.record().exists());
+        let id = Identity::Next.bundle_id();
+        app(&next, id, "old");
+        let source = NextInstallation::at(&next).unwrap();
+        assert!(source.claim(&case.record()).unwrap());
+        // Before rename, then after rename, with a fresh copy present.
+        let retire = || remove_app(&source, &case.record(), bundle_idle).unwrap();
+        assert_eq!(retire(), NextApp::Later);
+        fs::rename(&next, &aside).unwrap();
+        app(&next, id, "replacement");
+        for _ in 0..2 {
+            assert_eq!(retire(), NextApp::Later);
+            assert_eq!(mark(&next), "replacement");
+            assert_eq!(mark(&aside), "old");
         }
     }
 
     #[test]
-    fn a_folder_that_cannot_be_looked_at_is_neither_deleted_nor_forgotten() {
-        use std::os::unix::fs::PermissionsExt;
-        let case = case();
-        let closed = case.apps.join("closed");
-        let aside = closed.join(".com.evb.viewer.next.removed-0");
-        app(&aside, "com.evb.viewer.next", "next");
-        write_record(&case.record(), &removal(&aside, &aside)).unwrap();
-        let next = closed.join("EVB Viewer Next.app");
-        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
-        let refused = remove_app(&next, Identity::Next.bundle_id(), &case.record());
-        fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(refused.is_err());
-        assert_eq!(mark(&aside), "next");
-        assert_eq!(
-            remove_app(&next, Identity::Next.bundle_id(), &case.record()).unwrap(),
-            NextApp::Gone
-        );
-        assert!(!exists(&aside) && !case.record().exists());
+    fn a_late_start_restores_the_bundle_without_overwriting_another_copy() {
+        for replacement in [false, true] {
+            let case = case();
+            let next = case.apps.join(app_name(Identity::Next));
+            let aside = case.apps.join(".com.evb.viewer.next.removed-0");
+            let id = Identity::Next.bundle_id();
+            app(&next, id, "old");
+            let source = NextInstallation::at(&next).unwrap();
+            let result = remove_app(&source, &case.record(), |path| {
+                if path == aside {
+                    if replacement {
+                        app(&next, id, "new");
+                    }
+                    return false;
+                }
+                true
+            });
+            if replacement {
+                assert!(result.is_err());
+                assert_eq!(mark(&next), "new");
+                assert_eq!(mark(&aside), "old");
+            } else {
+                assert_eq!(result.unwrap(), NextApp::Later);
+                assert_eq!(mark(&next), "old");
+                assert!(!aside.exists());
+            }
+        }
     }
 
     #[test]
@@ -1332,20 +1273,30 @@ mod tests {
         let shared = case.apps.join("EVB Viewer Next.app");
         let other = home.join("Elsewhere/Renamed.app");
         let id = Identity::Next.bundle_id();
-        let retire = |own: &Path, registered| {
-            remove_next_with(own, &case.apps, &home, &case.record(), registered)
-        };
         app(&user, id, "private");
+        let source = NextInstallation::at(&user).unwrap();
+        let retire = |own: &Path, registered| {
+            remove_next_with(
+                own,
+                &case.apps,
+                &home,
+                &case.record(),
+                registered,
+                &source,
+                |_| true,
+            )
+        };
         app(&shared, id, "shared");
         assert_eq!(retire(&stable, Ok(vec![])).unwrap(), NextApp::Later);
         assert_eq!(mark(&user), "private");
         assert_eq!(mark(&shared), "shared");
-        fs::remove_dir_all(&user).unwrap();
+        fs::create_dir_all(other.parent().unwrap()).unwrap();
+        fs::rename(&user, &other).unwrap();
         assert_eq!(retire(&stable, Ok(vec![])).unwrap(), NextApp::Later);
         assert_eq!(mark(&shared), "shared");
         fs::remove_dir_all(&shared).unwrap();
 
-        app(&user, id, "private");
+        fs::rename(&other, &user).unwrap();
         app(&other, id, "other");
         assert_eq!(
             retire(&stable, Ok(vec![other.clone()])).unwrap(),
@@ -1358,19 +1309,30 @@ mod tests {
         assert_eq!(mark(&user), "private");
         fs::remove_dir_all(&other).unwrap();
 
-        // Resuming a removal after a cut must not also remove the new copy.
-        let hidden = user.with_file_name(".com.evb.viewer.next.removed-0");
-        app(&hidden, id, "old");
-        write_record(&case.record(), &removal(&hidden, &hidden)).unwrap();
+        std::os::unix::fs::symlink(&user, &shared).unwrap();
         assert_eq!(retire(&stable, Ok(vec![])).unwrap(), NextApp::Later);
-        assert!(!hidden.exists());
+        fs::remove_file(&shared).unwrap();
+        // A plist alone is not a signed release.
+        assert_eq!(
+            remove_next_with(
+                &stable,
+                &case.apps,
+                &home,
+                &case.record(),
+                Ok(vec![]),
+                &source,
+                verified_next
+            )
+            .unwrap(),
+            NextApp::Later
+        );
         assert_eq!(mark(&user), "private");
 
         // Duplicate registrations and stale paths do not imply a second copy.
         let aliases = vec![other, user.clone(), user.clone()];
         assert_eq!(retire(&stable, Ok(aliases)).unwrap(), NextApp::Gone);
         assert!(!user.exists());
-        assert!(!case.record().exists());
+        assert!(case.record().exists());
     }
 
     #[test]
@@ -1381,8 +1343,18 @@ mod tests {
         let stable = other.with_file_name("EVB Viewer.app");
         let id = Identity::Next.bundle_id();
         app(&other, id, "custom");
+        let source = NextInstallation::at(&other).unwrap();
         let retire = |own: &Path, paths| {
-            remove_next_with(own, &case.apps, &home, &case.record(), Ok(paths)).unwrap()
+            remove_next_with(
+                own,
+                &case.apps,
+                &home,
+                &case.record(),
+                Ok(paths),
+                &source,
+                |_| true,
+            )
+            .unwrap()
         };
         assert_eq!(retire(&stable, vec![]), NextApp::Later);
         let own = case.apps.join("EVB Viewer.app");
@@ -1409,7 +1381,15 @@ mod tests {
         let mut running = Running::start(&user.join("Contents/Helpers/Busy.app"), "running");
         assert!(!bundle_idle(&user));
         app(&shared, Identity::Next.bundle_id(), "shared");
-        let result = remove_next_with(&own, &case.apps, &home, &case.record(), Ok(vec![]));
+        let result = remove_next_with(
+            &own,
+            &case.apps,
+            &home,
+            &case.record(),
+            Ok(vec![]),
+            &NextInstallation::at(&user).unwrap(),
+            |_| true,
+        );
         assert_eq!(result.unwrap(), NextApp::Later);
         assert!(running.stays());
         assert_eq!(mark(&user), "private");

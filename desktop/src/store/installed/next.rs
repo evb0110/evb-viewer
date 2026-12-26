@@ -21,7 +21,7 @@ use crate::{
     workspace::{checkpoint::WORKSPACES_DIR, recent},
 };
 use evb_desktop::updates::HANDOVER_FILE;
-use evb_updater::successor::NextApp;
+use evb_updater::successor::{NextApp, NextInstallation};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -121,6 +121,8 @@ struct Receipt {
     /// installation later is the user's own wish.
     #[serde(default)]
     app_removed: bool,
+    #[serde(default)]
+    source: Option<NextInstallation>,
 }
 
 impl Receipt {
@@ -939,6 +941,7 @@ fn prepare(
         placed: false,
         models: false,
         app_removed: false,
+        source: handover_source(next),
     };
     receipt.write(profile)?;
     drill::point("next-receipt")?;
@@ -1207,19 +1210,14 @@ pub(super) fn take_models_from(next: &Path, profile: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn remove_app(profile: &Path) -> io::Result<NextApp> {
-    let record = profile.join("native-migration").join("next-app-removed");
-    let app = evb_updater::successor::remove_next(&record).map_err(io::Error::other)?;
-    if app != NextApp::Gone {
-        log::info!("the EVB Viewer Next app is still there: {app:?}");
-        return Ok(app);
+/// Old markers, links and incomplete handovers still allow importing the work.
+fn handover_source(next: &Path) -> Option<NextInstallation> {
+    let marker = next.join(HANDOVER_FILE);
+    let meta = marker.symlink_metadata().ok()?;
+    if !meta.is_file() || meta.len() > 16 * 1024 {
+        return None;
     }
-    if let Some(caches) = evb_desktop::updates::user_caches() {
-        for name in evb_updater::successor::NEXT_CACHES {
-            fsio::remove(&caches.join(name))?;
-        }
-    }
-    Ok(app)
+    serde_json::from_slice(&fs::read(marker).ok()?).ok()
 }
 
 /// After the start and `take_models`, which writes the same record. What the user has to be told.
@@ -1230,8 +1228,9 @@ pub(crate) fn retire_app(profile: &Path, root: &Path) -> Option<Notice> {
         return None;
     }
     let kept = next_profile().and_then(|next| {
-        retire_app_at(&next, profile, root, SystemTime::now(), || {
-            remove_app(profile)
+        retire_app_at(&next, profile, root, SystemTime::now(), |source| {
+            let record = profile.join("native-migration").join("next-app-removed");
+            evb_updater::successor::remove_next(&record, source).map_err(io::Error::other)
         })
     });
     kept.unwrap_or_else(|error| {
@@ -1247,7 +1246,7 @@ pub(super) fn retire_app_at(
     profile: &Path,
     root: &Path,
     now: SystemTime,
-    remove_app: impl Fn() -> io::Result<NextApp>,
+    remove_app: impl Fn(&NextInstallation) -> io::Result<NextApp>,
 ) -> io::Result<Option<Notice>> {
     let receipts = receipts(profile)?;
     let is_settled = |receipt: &Receipt| {
@@ -1261,7 +1260,13 @@ pub(super) fn retire_app_at(
         .into_iter()
         .filter(|receipt| !receipt.app_removed)
         .collect();
-    if open.is_empty() || !open.iter().all(is_settled) {
+    let Some(source) = open.first().and_then(|receipt| receipt.source.as_ref()) else {
+        return Ok(None);
+    };
+    if !open
+        .iter()
+        .all(|receipt| receipt.source.as_ref() == Some(source) && is_settled(receipt))
+    {
         return Ok(None);
     }
     match next.symlink_metadata() {
@@ -1290,7 +1295,7 @@ pub(super) fn retire_app_at(
         }
     }
     let told = kept_app(profile);
-    match remove_app()? {
+    match remove_app(source)? {
         NextApp::Later => Ok(None),
         NextApp::Kept(folder) => {
             let known = match fs::read_to_string(&told) {
@@ -1301,6 +1306,8 @@ pub(super) fn retire_app_at(
             Ok((!known).then_some(Notice::AppKept(folder)))
         }
         NextApp::Gone => {
+            // A migration identifies no staging files. Only their updater
+            // can distinguish downloads from live journals and backups.
             for receipt in &mut open {
                 receipt.app_removed = true;
                 receipt.write(profile)?;

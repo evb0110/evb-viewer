@@ -55,7 +55,9 @@ impl Successor {
     fn hand_over(&self, open: Open) -> Result<Release, Blocked> {
         let handover = self.profile.join(HANDOVER_FILE);
         let before = self.claimant();
-        fs::write(&handover, "{}").map_err(|error| error.to_string())?;
+        let source = evb_updater::successor::NextInstallation::running();
+        let marker = serde_json::to_vec(&source).map_err(|error| error.to_string())?;
+        fs::write(&handover, marker).map_err(|error| error.to_string())?;
         let started = open().and_then(|()| {
             if self.comes_alive(before.as_deref()) {
                 Ok(())

@@ -1946,19 +1946,119 @@ fn later(minutes: u64) -> SystemTime {
     SystemTime::now() + Duration::from_secs(minutes * 60)
 }
 
+fn handover(pair: &Pair, identity: u8) {
+    let source = json!({"path": pair.base.join("Next.app"), "tree": vec![identity; 32]});
+    write(
+        &pair.next.join(evb_desktop::updates::HANDOVER_FILE),
+        source.to_string().as_bytes(),
+    );
+}
+
+fn handed_over() -> Pair {
+    let pair = Pair::filled();
+    handover(&pair, 7);
+    pair
+}
+
+#[test]
+fn no_removal_without_one_agreed_source_at_handover() {
+    for marker in ["", "{}", "{broken"] {
+        let pair = Pair::filled();
+        if !marker.is_empty() {
+            write(
+                &pair.next.join(evb_desktop::updates::HANDOVER_FILE),
+                marker.as_bytes(),
+            );
+        }
+        assert!(pair.run().unwrap());
+        assert!(matches!(retire(&pair), (Ok(None), 0)));
+    }
+    let pair = handed_over();
+    pair.run().unwrap();
+    handover(&pair, 8);
+    write(&pair.next.join("Whiteboards/new.pdf"), b"%PDF-1.7 new");
+    pair.run().unwrap();
+    assert_eq!(pair.records().len(), 2);
+    assert!(matches!(retire(&pair), (Ok(None), 0)));
+}
+
+#[gpui::test]
+fn a_settled_import_waits_for_a_usable_start(cx: &mut gpui::TestAppContext) {
+    use crate::application::update::{self, StateSummary, test_support};
+    let pair = std::rc::Rc::new(handed_over());
+    assert!(pair.run().unwrap());
+    for _ in 0..3 {
+        cx.update(|cx| {
+            test_support::install_mock(StateSummary::Idle, cx);
+            let work = pair.clone();
+            update::after_next_import(cx, move |_| {
+                assert!(matches!(retire(&work), (Ok(None), 1)));
+            });
+            update::card_shown(cx);
+        });
+        assert_eq!(pair.records()[0]["appRemoved"], false);
+    }
+    cx.update(update::window_painted);
+    assert_eq!(pair.records()[0]["appRemoved"], true);
+}
+
 /// How often a start after the import asked for the removal of the Next app, and what came of it.
 fn retire(pair: &Pair) -> (io::Result<Option<Notice>>, u32) {
     let removals = std::cell::Cell::new(0);
-    let told = retire_app_at(&pair.next, &pair.profile, &pair.root, later(11), || {
+    let told = retire_app_at(&pair.next, &pair.profile, &pair.root, later(11), |_| {
         removals.set(removals.get() + 1);
         Ok(NextApp::Gone)
     });
     (told, removals.get())
 }
 
+/// Isolate the actual cache lookup in a child so no test changes the
+/// process environment or writes in the runner's own updater folders.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn retirement_leaves_unrecorded_stage_entries_alone() {
+    const BASE: &str = "EVB_TEST_NEXT_CACHES";
+    if let Some(base) = std::env::var_os(BASE) {
+        let pair = std::mem::ManuallyDrop::new(Pair::at(base.into()));
+        let caches = evb_desktop::updates::user_caches().unwrap();
+        assert!(caches.starts_with(&pair.base));
+        for name in evb_updater::successor::NEXT_CACHES {
+            let stage = caches.join(name);
+            write(&stage.join("swap.app/Contents/backup"), b"previous");
+            write(&stage.join("scratch/notes"), b"mine");
+            write(&stage.join("stage.json"), b"{cut");
+        }
+        assert!(matches!(retire(&pair), (Ok(None), 1)));
+        for name in evb_updater::successor::NEXT_CACHES {
+            let stage = caches.join(name);
+            assert_eq!(
+                fs::read(stage.join("swap.app/Contents/backup")).unwrap(),
+                b"previous"
+            );
+            assert_eq!(fs::read(stage.join("scratch/notes")).unwrap(), b"mine");
+            assert_eq!(fs::read(stage.join("stage.json")).unwrap(), b"{cut");
+        }
+        return;
+    }
+    let pair = handed_over();
+    pair.run().unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "store::installed::next_tests::retirement_leaves_unrecorded_stage_entries_alone",
+            "--exact",
+        ])
+        .env(BASE, &pair.base)
+        .env("HOME", &pair.base)
+        .env("LOCALAPPDATA", &pair.base)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(pair.records()[0]["appRemoved"], true);
+}
+
 #[test]
 fn the_next_app_goes_once_at_a_later_start() {
-    let pair = Pair::filled();
+    let pair = handed_over();
     assert!(pair.run().unwrap());
     let removals = std::cell::Cell::new(0);
     let tidy = |minutes: u64, answer: Result<NextApp, &str>| {
@@ -1967,7 +2067,7 @@ fn the_next_app_goes_once_at_a_later_start() {
             &pair.profile,
             &pair.root,
             later(minutes),
-            || {
+            |_| {
                 removals.set(removals.get() + 1);
                 answer.clone().map_err(io::Error::other)
             },
@@ -2019,7 +2119,7 @@ fn the_next_app_stays_unless_the_store_says_that_it_holds_the_work() {
         ("unreadable", unreadable),
     ];
     for (name, damage) in cases {
-        let pair = Pair::filled();
+        let pair = handed_over();
         assert!(pair.run().unwrap());
         damage(&pair);
         let (told, removals) = retire(&pair);
@@ -2043,7 +2143,7 @@ fn the_next_app_stays_while_a_part_of_the_work_is_missing() {
         "workspaces/w-next.json",
         &board,
     ] {
-        let pair = Pair::filled();
+        let pair = handed_over();
         let backup = pair.base.join("backup");
         copy_tree(&pair.next, &backup);
         pair.run().unwrap();
@@ -2064,10 +2164,11 @@ fn the_next_app_stays_while_a_part_of_the_work_is_missing() {
 
 #[test]
 fn one_import_the_store_does_not_hold_keeps_the_next_app() {
-    let pair = Pair::filled();
+    let pair = handed_over();
     pair.run().unwrap();
     let first = fsio::list(&pair.root.join("next-imports")).unwrap();
     fs::create_dir_all(&pair.next).unwrap();
+    handover(&pair, 7);
     write(&pair.next.join("Whiteboards/new.pdf"), b"%PDF-1.7 new");
     pair.run().unwrap();
     let record = pair.root.join("next-imports").join(&first[0]);
@@ -2083,7 +2184,7 @@ fn one_import_the_store_does_not_hold_keeps_the_next_app() {
 #[test]
 fn work_the_user_went_on_with_still_counts_as_taken_over() {
     for (closed, again) in [(true, true), (true, false), (false, true), (false, false)] {
-        let pair = Pair::filled();
+        let pair = handed_over();
         let backup = pair.base.join("backup");
         copy_tree(&pair.next, &backup);
         pair.run().unwrap();
@@ -2111,7 +2212,7 @@ fn work_the_user_went_on_with_still_counts_as_taken_over() {
 
 #[test]
 fn the_next_app_stays_while_the_file_of_a_cleaned_up_document_is_gone() {
-    let pair = Pair::filled();
+    let pair = handed_over();
     pair.run().unwrap();
     let session = Store::open(&pair.root).unwrap();
     DocumentDirectory::remove_leftover(&session, "book").unwrap();
@@ -2122,7 +2223,7 @@ fn the_next_app_stays_while_the_file_of_a_cleaned_up_document_is_gone() {
 
 #[test]
 fn a_document_that_came_again_and_was_lost_keeps_the_next_app() {
-    let pair = Pair::filled();
+    let pair = handed_over();
     let backup = pair.base.join("backup");
     copy_tree(&pair.next, &backup);
     pair.run().unwrap();
@@ -2158,7 +2259,7 @@ fn a_receipt_from_before_the_removal_is_read_and_keeps_the_app() {
 /// Documents without a manifest open in no app, so only the notice says where they are.
 #[test]
 fn the_next_app_stays_until_the_user_was_told_what_is_left_and_where() {
-    let pair = Pair::filled();
+    let pair = handed_over();
     let cut = pair.next.join("document-store/documents/cut/r1.pdf");
     write(&cut, b"%PDF-1.7 cut");
     let notice = pair.run_with(plenty).unwrap();
@@ -2176,7 +2277,7 @@ fn the_next_app_stays_until_the_user_was_told_what_is_left_and_where() {
 #[cfg(unix)]
 #[test]
 fn a_next_profile_that_cannot_be_looked_at_keeps_the_app() {
-    let mut pair = Pair::filled();
+    let mut pair = handed_over();
     pair.run().unwrap();
     // A link to itself: the system answers with an error that does not mean "not there".
     let circle = pair.base.join("circle");
@@ -2189,11 +2290,11 @@ fn a_next_profile_that_cannot_be_looked_at_keeps_the_app() {
 
 #[test]
 fn an_app_folder_with_files_of_the_user_stays_and_is_told_once() {
-    let pair = Pair::filled();
+    let pair = handed_over();
     pair.run().unwrap();
     let folder = pair.base.join("Programs/evb-viewer-next");
     let tidy = |answer: NextApp| {
-        retire_app_at(&pair.next, &pair.profile, &pair.root, later(11), || {
+        retire_app_at(&pair.next, &pair.profile, &pair.root, later(11), |_| {
             Ok(answer.clone())
         })
         .unwrap()

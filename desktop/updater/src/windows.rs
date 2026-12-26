@@ -712,7 +712,7 @@ fn open_image(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-fn fingerprint(mut file: &File) -> io::Result<[u8; 32]> {
+pub(crate) fn fingerprint(mut file: &File) -> io::Result<[u8; 32]> {
     let mut hash = Sha256::new();
     let mut bytes = [0; 65536];
     loop {

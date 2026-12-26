@@ -22,7 +22,7 @@ use super::{
     AuthenticodeVerifier, InstallerExit, LAUNCHER_EXECUTABLE, Platform, Scope, Timeouts, rights,
     setup_problem,
 };
-use crate::successor::{NEXT_CACHES, Native, NextApp, Open, Place};
+use crate::successor::{NEXT_CACHES, Native, NextApp, NextInstallation, Open, Place};
 use crate::{
     Blocked, Identity, Problem, PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage,
 };
@@ -416,11 +416,20 @@ fn start(app: &Path) -> Result<(), String> {
 /// the profile. An installation for all users is not ours to remove without
 /// asking. The uninstaller works on after this returns, so only the next call
 /// sees that its registry key, which goes last, is gone.
-pub(crate) fn remove_next() -> io::Result<NextApp> {
+pub(crate) fn remove_next(record: &Path, source: &NextInstallation) -> io::Result<NextApp> {
     let Some(local) = std::env::var_os("LOCALAPPDATA") else {
         return Ok(NextApp::Later);
     };
-    remove_next_in(Path::new(&local), |uninstaller| {
+    let verified = |image: &Path| {
+        let Some(PublisherPolicy::WindowsAuthenticode { publisher }) = crate::Target::this_build()
+            .and_then(|target| PublisherPolicy::for_this_build(target).ok())
+        else {
+            // An unenrolled build cannot authenticate a loose uninstaller.
+            return false;
+        };
+        WindowsPlatform.verify_publisher(image, publisher).is_ok()
+    };
+    remove_next_in(Path::new(&local), record, source, verified, |uninstaller| {
         Command::new(uninstaller)
             .args(["/currentuser", "/S"])
             .creation_flags(CREATE_NO_WINDOW)
@@ -431,10 +440,12 @@ pub(crate) fn remove_next() -> io::Result<NextApp> {
 
 fn remove_next_in(
     local: &Path,
+    record: &Path,
+    source: &NextInstallation,
+    verified: impl Fn(&Path) -> bool,
     uninstall: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<NextApp> {
-    // Gone authorizes recursive cleanup of BOTH staging folders. Next can
-    // stage Stable's setup, and a cut can leave no InstallLocation at all.
+    // Next can stage Stable's setup, and a cut can leave no InstallLocation at all.
     if [Identity::Next, Identity::Stable]
         .into_iter()
         .any(rights::setup_runs_for)
@@ -462,11 +473,22 @@ fn remove_next_in(
         return Ok(NextApp::Later);
     }
     let canonical = std::fs::canonicalize(&dir)?;
-    if canonical != normal || !WindowsPlatform.processes_inside(&canonical)?.is_empty() {
+    if canonical != normal || canonical != source.path {
         return Ok(NextApp::Later);
     }
-    if shipped::foreign(&dir, Identity::Next)?.is_some() {
-        return Ok(NextApp::Kept(dir));
+    // Hold both executable images against writes and replacement until
+    // CreateProcess has opened the verified uninstaller.
+    let app = dir.join(Identity::Next.windows_executable());
+    let _app = super::open_image(&app)?;
+    let _uninstaller = super::open_image(&uninstaller)?;
+    if shipped::foreign(&dir, Identity::Next)?.is_some()
+        || !verified(&app)
+        || !verified(&uninstaller)
+        || NextInstallation::at(&canonical)? != *source
+        || !WindowsPlatform.processes_inside(&canonical)?.is_empty()
+        || !source.claim(record)?
+    {
+        return Ok(NextApp::Later);
     }
     uninstall(&uninstaller)?;
     Ok(NextApp::Later)
@@ -590,7 +612,19 @@ mod tests {
         let private = local.join("Programs/evb-viewer-next");
         let shared = local.join("shared");
         fs::create_dir_all(local).unwrap();
-        let retire = || remove_next_in(local, |_| panic!("unexpected uninstall")).unwrap();
+        let claim = local.join("next-app-removed");
+        let absent = NextInstallation::at(&local.canonicalize().unwrap()).unwrap();
+        let deferred = |source: &NextInstallation| {
+            remove_next_in(
+                local,
+                &claim,
+                source,
+                |_| true,
+                |_| panic!("unexpected uninstall"),
+            )
+            .unwrap()
+        };
+        let retire = || deferred(&absent);
         assert_eq!(retire(), NextApp::Gone);
 
         // No install location remains. Both caches can hold an awaited repair.
@@ -623,6 +657,8 @@ mod tests {
         fs::write(private.join(Identity::Next.windows_executable()), "app").unwrap();
         let uninstaller = private.join(shipped::uninstaller(Identity::Next));
         fs::write(&uninstaller, "stand-in").unwrap();
+        let source = NextInstallation::at(&private.canonicalize().unwrap()).unwrap();
+        let retire = || deferred(&source);
         assert_eq!(retire(), NextApp::Later);
         set(
             machine,
@@ -645,15 +681,54 @@ mod tests {
         delete(user, &record);
         let mine = private.join("notes.txt");
         fs::write(&mine, "mine").unwrap();
-        assert_eq!(retire(), NextApp::Kept(private.clone()));
+        assert_eq!(retire(), NextApp::Later);
         fs::remove_file(mine).unwrap();
+        fs::write(&uninstaller, "changed").unwrap();
+        assert_eq!(retire(), NextApp::Later);
+        fs::write(&uninstaller, "stand-in").unwrap();
+        let old = local.join("previous");
+        fs::rename(&private, &old).unwrap();
+        fs::create_dir(&private).unwrap();
+        fs::write(private.join(Identity::Next.windows_executable()), "app").unwrap();
+        fs::write(&uninstaller, "stand-in").unwrap();
+        for _ in 0..2 {
+            assert_eq!(retire(), NextApp::Later);
+        }
+        fs::remove_dir_all(&private).unwrap();
+        fs::rename(&old, &private).unwrap();
+        assert_eq!(
+            remove_next_in(
+                local,
+                &claim,
+                &source,
+                |path| path != uninstaller,
+                |_| panic!("unverified uninstaller")
+            )
+            .unwrap(),
+            NextApp::Later
+        );
         let mut requested = Vec::new();
-        let outcome = remove_next_in(local, |program| {
-            requested.push(program.to_owned());
-            Ok(())
-        });
+        let outcome = remove_next_in(
+            local,
+            &claim,
+            &source,
+            |_| true,
+            |program| {
+                requested.push(program.to_owned());
+                Ok(())
+            },
+        );
         assert_eq!(outcome.unwrap(), NextApp::Later);
         assert_eq!(requested, std::slice::from_ref(&uninstaller));
+        // Cut after the request, before either registry or receipt changed.
+        assert_eq!(retire(), NextApp::Later);
+        fs::rename(&private, &old).unwrap();
+        fs::create_dir(&private).unwrap();
+        fs::write(private.join(Identity::Next.windows_executable()), "app").unwrap();
+        fs::write(&uninstaller, "stand-in").unwrap();
+        for _ in 0..2 {
+            assert_eq!(retire(), NextApp::Later);
+        }
         fs::remove_file(&uninstaller).unwrap();
         assert_eq!(retire(), NextApp::Later);
         fs::create_dir_all(&shared).unwrap();

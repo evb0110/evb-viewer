@@ -103,27 +103,150 @@ pub fn beside_next() -> Result<Arc<dyn Place>, String> {
     Ok(Arc::new(place))
 }
 
-/// Retires a sole, private, normally installed EVB Viewer Next app. Its
-/// profile stays. Does nothing while Next runs or where the package manager
-/// owns it. An error says nothing about whether the app is still there.
-///
-/// `record` names the app while macOS deletes it, so that the next call can
-/// finish what was cut.
-pub fn remove_next(record: &Path) -> Result<NextApp, String> {
+/// Only Next can supply this at handover. An import without it never
+/// acquires authority over an installation found on a later start.
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NextInstallation {
+    pub(crate) path: PathBuf,
+    pub(crate) tree: [u8; 32],
+}
+
+impl NextInstallation {
+    pub fn running() -> Option<Self> {
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            if crate::Identity::THIS_BUILD != crate::Identity::Next {
+                return None;
+            }
+            #[cfg(target_os = "macos")]
+            let path = own_bundle().ok()?;
+            #[cfg(windows)]
+            let path = std::env::current_exe()
+                .ok()?
+                .canonicalize()
+                .ok()?
+                .parent()?
+                .to_owned();
+            Self::at(&path).ok()
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        None
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl NextInstallation {
+    pub(crate) fn at(path: &Path) -> std::io::Result<Self> {
+        use sha2::{Digest, Sha256};
+        use std::{fs, io};
+        // Include every name, persistent object identity and file digest.
+        // A byte-for-byte reinstall and an in-place edit must both differ.
+        let mut hash = Sha256::new();
+        let mut paths = vec![path.to_owned()];
+        while let Some(entry) = paths.pop() {
+            let meta = entry.symlink_metadata()?;
+            #[cfg(windows)]
+            let file = {
+                use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+                use std::os::windows::io::AsRawHandle;
+                use windows_sys::Win32::Storage::FileSystem::{
+                    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
+                    FILE_FLAG_BACKUP_SEMANTICS, GetFileInformationByHandle,
+                };
+                if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    return Err(io::Error::other("linked installation entry"));
+                }
+                let file = fs::File::options()
+                    .read(true)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                    .open(&entry)?;
+                let mut info = BY_HANDLE_FILE_INFORMATION::default();
+                // SAFETY: the open handle and writable result live through this call.
+                if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                hash.update(info.dwVolumeSerialNumber.to_le_bytes());
+                hash.update(info.nFileIndexHigh.to_le_bytes());
+                hash.update(info.nFileIndexLow.to_le_bytes());
+                file
+            };
+            #[cfg(target_os = "macos")]
+            {
+                use std::os::unix::fs::MetadataExt;
+                hash.update(meta.dev().to_le_bytes());
+                hash.update(meta.ino().to_le_bytes());
+                hash.update(meta.uid().to_le_bytes());
+            }
+            hash.update(
+                meta.created()?
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(io::Error::other)?
+                    .as_nanos()
+                    .to_le_bytes(),
+            );
+            let relative = entry
+                .strip_prefix(path)
+                .expect("descendant")
+                .as_os_str()
+                .as_encoded_bytes();
+            hash.update((relative.len() as u64).to_le_bytes());
+            hash.update(relative);
+            hash.update([u8::from(meta.is_dir())]);
+            if meta.is_dir() {
+                let mut children = fs::read_dir(&entry)?
+                    .map(|child| child.map(|e| e.path()))
+                    .collect::<io::Result<Vec<_>>>()?;
+                children.sort();
+                paths.extend(children);
+            } else if meta.is_file() {
+                #[cfg(target_os = "macos")]
+                let file = fs::File::open(&entry)?;
+                hash.update(crate::windows::fingerprint(&file)?);
+            } else {
+                return Err(io::Error::other("unexpected installation entry"));
+            }
+        }
+        Ok(Self {
+            path: path.to_owned(),
+            tree: hash.finalize().into(),
+        })
+    }
+
+    /// Never replay a request after a cut. Even an empty or legacy record
+    /// means an old removal might still be in progress.
+    pub(crate) fn claim(&self, record: &Path) -> std::io::Result<bool> {
+        use std::io::{self, Write};
+        let mut file = match std::fs::File::create_new(record) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        file.write_all(&serde_json::to_vec(self)?)?;
+        crate::sync_file(&file)?;
+        #[cfg(target_os = "macos")]
+        crate::sync_file(&std::fs::File::open(
+            record.parent().expect("migration directory"),
+        )?)?;
+        Ok(true)
+    }
+}
+
+/// Retires only the recorded private copy. Its profile and update stages
+/// have their own owners and are never part of a removal.
+pub fn remove_next(record: &Path, source: &NextInstallation) -> Result<NextApp, String> {
     #[cfg(windows)]
     {
-        let _ = record;
-        crate::windows::successor::remove_next().map_err(|error| error.to_string())
+        crate::windows::successor::remove_next(record, source).map_err(|error| error.to_string())
     }
     #[cfg(target_os = "macos")]
     {
-        crate::macos::successor::remove_next(&own_bundle()?, record)
+        crate::macos::successor::remove_next(&own_bundle()?, record, source)
             .map_err(|error| error.to_string())
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let _ = record;
-        Ok(NextApp::Gone)
+        let _ = (record, source);
+        Ok(NextApp::Later)
     }
 }
 
