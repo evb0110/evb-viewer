@@ -4,6 +4,7 @@
 //! app version / update pill on the right (C5, W44).
 use super::{Action, Command, Origin, Settings, Status, Viewer};
 use crate::shell::status::{Message as _, Voice};
+use crate::workspace::document::{SaveFailure, SaveKind};
 use crate::{
     application::update,
     shell::{
@@ -86,10 +87,19 @@ pub(crate) fn status_folder_label(can_show_in_folder: bool, strings: &Strings) -
     }
 }
 
+fn status_save_action(failure: Option<SaveKind>) -> Action {
+    match failure {
+        Some(SaveKind::SaveAs) => Action::Reader(Command::SaveAs),
+        Some(SaveKind::Repair) => Action::RepairAndSave,
+        Some(SaveKind::Save) | None => Action::Reader(Command::Save),
+    }
+}
+
 /// Resolves the save indicator's `(icon, visible_label, aria_label, tooltip)`
 /// matching Stable's `usePageStatusBar.ts` and `PdfStatusBar.vue`.
 pub(crate) fn status_save_copy(
     state: SaveDotState,
+    failure: Option<SaveKind>,
     strings: &Strings,
 ) -> (&'static str, String, String, String) {
     let (icon_name, label_key, aria_key, tooltip_key) = match state {
@@ -99,12 +109,18 @@ pub(crate) fn status_save_copy(
             "status.savingChanges",
             "status.savingChanges",
         ),
-        SaveDotState::Failed => (
+        SaveDotState::Failed if failure.is_none() => (
             "ph:warning-circle",
             "status.saveFailed",
             "status.saveFailed",
             "status.saveFailed",
         ),
+        SaveDotState::Failed => {
+            // Lead with the action so a narrow status bar never hides the destination choice.
+            let action = strings.text(status_save_action(failure).descriptor().1);
+            let text = format!("{action} · {}", strings.text("status.saveFailed"));
+            return ("ph:warning-circle", text.clone(), text.clone(), text);
+        }
         SaveDotState::Dirty => (
             "ph:floppy-disk",
             "status.saveChanges",
@@ -161,6 +177,17 @@ fn divider(theme: Theme, scale: f32) -> gpui::Div {
 }
 
 impl Viewer {
+    fn status_save_target(
+        &self,
+        cx: &Context<Self>,
+    ) -> (gpui::EntityId, Option<u64>, Option<SaveFailure>) {
+        (
+            cx.entity_id(),
+            self.document.as_ref().map(|doc| doc.id),
+            self.shared().and_then(|shared| shared.read(cx).failed_save),
+        )
+    }
+
     pub(super) fn document_file_bytes(&self, cx: &App) -> Option<u64> {
         if let Some(doc) = &self.document
             && let Some(bytes) = revision_file_bytes(&doc.revision)
@@ -309,10 +336,19 @@ impl Viewer {
             if has_metric {
                 metrics = metrics.child(divider(theme, scale));
             }
-            let actionable = Action::Reader(Command::Save).state(focus).enabled;
+            let target @ (pane, document, failed) = self.status_save_target(cx);
+            let failure = failed
+                .filter(|failed| {
+                    failed
+                        .owner
+                        .is_some_and(|(view, id)| view == pane && Some(id) == document)
+                })
+                .map(|failed| failed.kind);
+            let action = status_save_action(failure);
+            let actionable = action.state(focus).enabled;
             let tint = save_dot_tint(save_state, theme);
-            let (icon_name, label, aria_label, tooltip) = status_save_copy(save_state, &strings);
-            let target = focus.document;
+            let (icon_name, label, aria_label, tooltip) =
+                status_save_copy(save_state, failure, &strings);
             let mut save_btn = div()
                 .id("status-save-state")
                 .debug_selector(|| "status-save-state".into())
@@ -337,18 +373,29 @@ impl Viewer {
                     )
                 });
             if actionable {
+                // GPUI can redraw the bar between mouse down and mouse up. Keep the
+                // pressed target across that redraw, including a switch of active pane.
+                let press = window
+                    .use_keyed_state("status-save-press", cx, |_, _| std::cell::Cell::new(None));
+                let down = press.clone();
                 save_btn = save_btn
                     .keyboard_control(theme)
                     .hover(move |s| s.bg(theme.hover))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                        viewer.dispatch(
-                            Action::Reader(Command::Save),
-                            Origin::Toolbar,
-                            target,
-                            window,
-                            cx,
-                        );
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        down.read(cx).set(Some(target));
+                        window.prevent_default();
+                    })
+                    .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
+                        let pressed = press.read(cx).take();
+                        if (matches!(event, ClickEvent::Mouse(_)) && pressed != Some(target))
+                            || (failed.is_some() && failure.is_none())
+                            || viewer.status_save_target(cx) != target
+                        {
+                            viewer.editor.feedback_key("status.saveFailed");
+                            cx.notify();
+                            return;
+                        }
+                        viewer.dispatch(action, Origin::Toolbar, document, window, cx);
                     }));
             } else {
                 save_btn =
@@ -571,6 +618,26 @@ mod tests {
     }
 
     #[test]
+    fn failed_status_names_the_action_in_every_language() {
+        for index in 0..crate::shell::catalog::LANGUAGES.len() {
+            let strings = Strings::new(index);
+            for (kind, key) in [
+                (SaveKind::Save, "toolbar.save"),
+                (SaveKind::SaveAs, "toolbar.saveAs"),
+                (SaveKind::Repair, "menu.repairAndSave"),
+            ] {
+                let (_, label, aria, tip) =
+                    status_save_copy(SaveDotState::Failed, Some(kind), &strings);
+                assert_ne!(strings.text(key), key);
+                assert!(label.starts_with(strings.text(key)));
+                assert!(label.contains(strings.text("status.saveFailed")));
+                assert_eq!(aria, label);
+                assert_eq!(tip, label);
+            }
+        }
+    }
+
+    #[test]
     fn failed_save_dot_stays_clickable_for_retry() {
         use crate::shell::commands::Focus;
         let save = Action::Reader(Command::Save);
@@ -649,22 +716,17 @@ mod tests {
             strings.text("status.noFileOpen")
         );
         let (_, clean_label, clean_aria, clean_tip) =
-            status_save_copy(SaveDotState::Clean, &strings);
+            status_save_copy(SaveDotState::Clean, None, &strings);
         assert_eq!(clean_label, strings.text("status.saved"));
         assert_eq!(clean_aria, strings.text("status.allSaved"));
         assert_eq!(clean_tip, strings.text("status.allSaved"));
         let (_, dirty_label, dirty_aria, dirty_tip) =
-            status_save_copy(SaveDotState::Dirty, &strings);
+            status_save_copy(SaveDotState::Dirty, None, &strings);
         assert_eq!(dirty_label, strings.text("status.saveChanges"));
         assert_eq!(dirty_aria, strings.text("status.saveChanges"));
         assert_eq!(dirty_tip, strings.text("status.unsavedChanges"));
-        let (_, failed_label, failed_aria, failed_tip) =
-            status_save_copy(SaveDotState::Failed, &strings);
-        assert_eq!(failed_label, strings.text("status.saveFailed"));
-        assert_eq!(failed_aria, strings.text("status.saveFailed"));
-        assert_eq!(failed_tip, strings.text("status.saveFailed"));
         let (_, saving_label, saving_aria, saving_tip) =
-            status_save_copy(SaveDotState::Saving, &strings);
+            status_save_copy(SaveDotState::Saving, None, &strings);
         assert_eq!(saving_label, strings.text("status.savingChanges"));
         assert_eq!(saving_aria, strings.text("status.savingChanges"));
         assert_eq!(saving_tip, strings.text("status.savingChanges"));
