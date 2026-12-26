@@ -1124,6 +1124,24 @@ fn retire_documents(cx: &mut App) {
         }
     }
     let assistant = cx.global_mut::<Assistant>();
+    // When a document opens inside an empty tab whose assistant panel is already
+    // open, carry the open panel over to the new document owner before retiring
+    // the empty-tab entry.
+    for owner in &live {
+        if owner.document.is_none() || assistant.panels.contains_key(owner) {
+            continue;
+        }
+        let empty = DocumentTab {
+            tab: owner.tab.clone(),
+            document: None,
+        };
+        if !live.contains(&empty)
+            && let Some(panel) = assistant.panels.remove(&empty)
+            && panel.open
+        {
+            assistant.panels.insert(owner.clone(), panel);
+        }
+    }
     assistant.panels.retain(|owner, _| live.contains(owner));
     assistant
         .tab_choices
