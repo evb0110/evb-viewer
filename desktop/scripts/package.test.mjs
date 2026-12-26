@@ -808,6 +808,14 @@ test('the record calls an app whole only after the proof, and until the next cha
             '${if} $evbKnown == "false"\n  ${andIf} $evbAnswered != "unclear"\n    DeleteRegValue',
             'Since "$R0"',
         ]);
+        // The repair of an earlier setup goes once the own one is on the disk.
+        inOrder(macros.customReplace, [
+            'evbArm "${EVB_REPAIR_ENTRY}"',
+            'evbFlushRegistry',
+            '${andIf} $evbRepair == "false"\n  ${andIf} $evbFlushed == "true"\n',
+            '"${EVB_AGAIN_ENTRY}"\n    !insertmacro evbFlushRegistry',
+            'Rename "$INSTDIR" "$evbGone"',
+        ]);
         inOrder(macros.evbAccept, ['OldApp "$R1"', 'Unsure\n', 'NewApp\n      !insertmacro evbFlushRegistry']);
         inOrder(macros.evbForgetApp, ['OldApp\n', 'Unsure\n']);
         // Until Folder is gone, an answer to the record counts.

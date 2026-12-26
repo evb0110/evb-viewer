@@ -1922,6 +1922,8 @@ switch ($Part) {
         New-Item -Force $machine | Out-Null
         Set-ItemProperty -LiteralPath $machine -Name Whole -Value $shared
         Set-ItemProperty -LiteralPath $machine -Name WholeAt -Value "$([long](Value $mine Since) + 1)"
+        # An earlier setup has left its second entry. It could be one of an older version.
+        Set-ItemProperty -LiteralPath $runOnce -Name "!$id-setup-again" -Value 'cmd.exe /c exit'
         $process = Start-Launched $Setup "--updated /S /currentuser /D=$shared"
         $watch = [Diagnostics.Stopwatch]::StartNew()
         $moved = @()
@@ -1935,6 +1937,7 @@ switch ($Part) {
             # It was killed after the second move: that one is undone.
             Move-Item -LiteralPath $shared $moved[0].Replace('.old-', '.new-')
         }
+        Assert ($null -eq (Value $runOnce "!$id-setup-again")) 'the repair of an earlier setup would run too'
         # The repair fails too, and says nothing because another one follows.
         $entry = Value $runOnce "!$id-setup"
         Assert ($entry -match '^"(.+?)" (.+)$') 'the cut setup left no repair'

@@ -2653,6 +2653,14 @@
     !insertmacro evbArm "${EVB_REPAIR_ENTRY}" "${EVB_REPAIR_ARGUMENTS}"
   ${endIf}
   !insertmacro evbFlushRegistry
+  ${if} $installMode != "all"
+  ${andIf} $evbRepair == "false"
+  ${andIf} $evbFlushed == "true"
+    ; The repair of an earlier setup can be an older version, and would run beside this
+    ; one. Until now it was the only one.
+    DeleteRegValue SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_AGAIN_ENTRY}"
+    !insertmacro evbFlushRegistry
+  ${endIf}
   ${if} $evbFlushed == "false"
   ${andIf} ${FileExists} "$INSTDIR\*.*"
     Goto evbNotArmed
