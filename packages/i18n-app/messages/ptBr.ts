@@ -463,6 +463,8 @@ export default {
             panic: 'O mecanismo nativo de limpeza da digitalização falhou inesperadamente.',
             nativeFailure: 'O mecanismo nativo de limpeza da digitalização não conseguiu concluir a operação.',
             toolsUnavailable: 'As ferramentas necessárias para a limpeza da digitalização não estão disponíveis neste sistema.',
+            temporaryFolderUnavailable:
+                'Não é possível usar a pasta de arquivos temporários. Verifique o espaço livre e o seu acesso a essa pasta e tente novamente.',
             sourceMissing: 'O PDF de origem não está mais disponível. Ele pode ter sido movido ou excluído.',
             canceled: 'A limpeza da digitalização foi cancelada.',
             detectionResultsUnavailable:
@@ -2343,6 +2345,25 @@ export default {
         privacyPolicyLinkLabel: 'Política de privacidade',
         backToViewer: 'Voltar ao visualizador',
         backTo: 'Voltar para “{name}”',
+        copyright: 'Copyright © 2026 Eugene Barsky',
+    },
+    saveLog: {
+        title: 'Salvar registro',
+        periodLabel: 'Período',
+        sinceStart: 'Desde o início do aplicativo',
+        last24Hours: 'Últimas 24 horas',
+        last7Days: 'Últimos 7 dias',
+        everythingKept: 'Tudo o que está guardado',
+        everythingKeptHint: 'Todos os arquivos de registro salvos',
+        newest20Mb: 'Os 20 MB mais recentes',
+        sinceDate: 'Desde {date}',
+        fromDate: 'A partir de {date}',
+        limitNote: 'Apenas os 20 MB mais recentes serão gravados.',
+        limitNoteFrom: 'Apenas os 20 MB mais recentes serão gravados, a partir de {date}.',
+        privacyNotice:
+            'O registro pode incluir caminhos de arquivos, nomes de contas e dados do aplicativo e do sistema. Revise-o antes de compartilhar. Para uma falha anterior a esta sessão, escolha um período mais longo.',
+        calculatingSize: 'Calculando…',
+        saveAction: 'Salvar registro',
     },
     settings: {
         search: 'Pesquisar nas configurações',
@@ -2803,7 +2824,9 @@ export default {
             writeFailed: 'Não foi possível gravar os arquivos. Verifique a pasta e o espaço livre e exporte novamente.',
             originalKept: '{file} foi alterado durante a exportação, por isso foi mantido. A versão anterior está ao lado como {kept}.',
             restoredOnNextStart:
-                'Alguns arquivos substituídos pela exportação ainda não puderam ser restaurados. O EVB Viewer os restaura na próxima inicialização.',
+                'O EVB Viewer não conseguiu terminar de verificar os arquivos de uma exportação incompleta. Verifique se a pasta deles está acessível e reinicie o EVB Viewer. Até lá, mantenha as cópias deixadas ao lado dos seus arquivos.',
+            nameTaken:
+                'Já existe um arquivo com este nome, que não foi substituído. Escolha outro nome ou selecione esse arquivo para substituí-lo.',
             stillHidden:
                 'Uma exportação interrompida deixou versões anteriores dos seus arquivos com nomes ocultos em {folder}: {files}. O EVB Viewer tenta de novo a cada inicialização. Você também pode devolver o nome a elas.',
             settledOnStart: 'Uma exportação interrompida foi resolvida. Você não precisa fazer nada.',
@@ -2838,8 +2861,9 @@ export default {
             start: 'Não foi possível iniciar o OCR',
             noPdfData: 'Sem dados ou caminho de PDF na resposta',
             createSearchablePdf: 'Não foi possível criar o PDF pesquisável',
-            changedReload:
-                'Os resultados de OCR não foram aplicados porque o documento mudou. Recarregue o arquivo e execute o OCR novamente.',
+            documentChanged: 'O documento mudou durante o OCR, por isso os resultados não foram aplicados. Execute o OCR novamente.',
+            fileChanged:
+                'O EVB Viewer não conseguiu confirmar se o arquivo no disco ainda é o mesmo, por isso os resultados do OCR não foram aplicados. Se tiver alterações não salvas, mantenha-as com “Salvar como”. Depois recarregue o arquivo e execute o OCR novamente.',
             noText: 'Nenhum texto OCR encontrado. Execute o OCR primeiro.',
             exportDocx: 'Não foi possível exportar o DOCX',
             cancel: 'Não foi possível cancelar o OCR',
@@ -2968,6 +2992,8 @@ export default {
                 'Não é possível ler os segredos do assistente salvos pela versão anterior. Digite-os novamente nas configurações para: {accounts}.',
             graphicsDriverFailed:
                 'O driver de vídeo falhou e o aplicativo agora desenha sem ele. Seus documentos não são afetados, mas a rolagem pode ficar mais lenta. Atualizar o driver de vídeo costuma ajudar.',
+            graphicsStartUnfinished:
+                'A inicialização anterior não terminou, por isso, por enquanto, o aplicativo desenha sem o driver de vídeo. Seus documentos não são afetados, mas a rolagem pode ficar mais lenta.',
             documentNotReopenedTitle: 'Documento não reaberto',
             pagesMissingDescription:
                 '{fileName} está danificado ou incompleto. Uma cópia reparada está aberta e podem faltar páginas nela. Salve-a com um novo nome. O arquivo original não será alterado.',
@@ -2995,6 +3021,8 @@ export default {
             quitAnyway: 'Sair mesmo assim',
             storageFull: 'O armazenamento está cheio. Libere espaço e tente novamente.',
             storageUnavailable: 'O acesso ao armazenamento está bloqueado. Permita o acesso e tente novamente.',
+            fileUnusable:
+                'Não foi possível usar o arquivo de configurações. Ele não foi alterado e, por enquanto, valem as configurações padrão. Verifique o arquivo e reinicie o EVB Viewer.',
             recovered:
                 'Não foi possível usar as configurações salvas, então os padrões foram restaurados. O arquivo anterior foi mantido como cópia de recuperação quando possível.',
             recoveredWithPath:

@@ -200,12 +200,13 @@ mod tests {
                 assert_eq!(document["aria"]["role"], "Document");
                 let doc = view.read(cx).document.as_ref().unwrap();
                 let active = doc.text.active_descendant.take().expect("focused link");
+                let active = active.0.to_string();
                 let node = document["children"]
                     .as_array()
                     .unwrap()
                     .iter()
                     .map(|id| &tree["nodes"][id.as_str().unwrap()])
-                    .find(|node| node["accesskit_id"] == active.0.to_string())
+                    .find(|node| node["accesskit_id"] == active.as_str())
                     .expect("active child of the focused document");
                 let node = &node["aria"];
                 assert_eq!(node["role"], "Link");
