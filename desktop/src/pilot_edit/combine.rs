@@ -19,8 +19,8 @@ use std::{
     fs::File,
     io::{self, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, OnceLock},
-    time::{Instant, UNIX_EPOCH},
+    sync::{Arc, Mutex, OnceLock},
+    time::Instant,
 };
 
 /// Upper bound on pages counted in a single multi-page TIFF file before leaving the count unknown.
@@ -38,29 +38,8 @@ fn extension(path: &Path) -> String {
     crate::application::extension(path).to_ascii_lowercase()
 }
 
-/// File length and modification time read alongside a Combine probe.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FileStamp {
-    pub size: u64,
-    pub modified_ns: Option<u128>,
-}
-
-impl FileStamp {
-    fn from_metadata(meta: &std::fs::Metadata) -> Self {
-        let modified_ns = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos());
-        Self {
-            size: meta.len(),
-            modified_ns,
-        }
-    }
-}
-
 /// Informational inspection result for one queued Combine input.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ProbeStatus {
     /// Page count is known for this file revision.
     Pages(u32),
@@ -72,10 +51,9 @@ pub enum ProbeStatus {
 }
 
 /// Complete background probe result for one Combine row, including file size read off the UI thread.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ProbeOutcome {
     pub size: Option<u64>,
-    pub stamp: Option<FileStamp>,
     pub status: ProbeStatus,
 }
 
@@ -142,18 +120,17 @@ fn probe_file_with(
         Ok(_) | Err(_) => {
             return Some(ProbeOutcome {
                 size: None,
-                stamp: None,
                 status: ProbeStatus::Unknown,
             });
         }
     };
-    let stamp_before = FileStamp::from_metadata(&meta);
+    let stamp = |m: &std::fs::Metadata| (m.len(), m.modified().ok());
+    let stamp_before = stamp(&meta);
     let file_len = meta.len();
     let ext = extension(path);
     if !COMBINABLE.contains(&ext.as_str()) {
         return Some(ProbeOutcome {
             size: Some(file_len),
-            stamp: Some(stamp_before),
             status: ProbeStatus::Invalid(Error::new("file-type", "Unsupported file type")),
         });
     }
@@ -165,12 +142,14 @@ fn probe_file_with(
         };
         return Some(ProbeOutcome {
             size: Some(0),
-            stamp: Some(stamp_before),
             status: ProbeStatus::Invalid(Error::new(code, "The file is empty")),
         });
     }
 
     let status = match ext.as_str() {
+        "pdf" | "djvu" | "djv" if !engine::engine_path().is_ok_and(|path| path.is_file()) => {
+            ProbeStatus::Unknown
+        }
         "pdf" => probe_pdf(supervisor, path, stop)?,
         "djvu" | "djv" => probe_djvu(supervisor, path, stop)?,
         "tif" | "tiff" => {
@@ -189,18 +168,17 @@ fn probe_file_with(
     let stamp_after = std::fs::metadata(path)
         .ok()
         .filter(std::fs::Metadata::is_file)
-        .map(|m| FileStamp::from_metadata(&m));
+        .as_ref()
+        .map(stamp);
     if stamp_after.as_ref() != Some(&stamp_before) {
         return Some(ProbeOutcome {
-            size: stamp_after.as_ref().map(|s| s.size),
-            stamp: stamp_after,
+            size: stamp_after.map(|(size, _)| size),
             status: ProbeStatus::Unknown,
         });
     }
 
     Some(ProbeOutcome {
         size: Some(file_len),
-        stamp: Some(stamp_before),
         status,
     })
 }
@@ -242,6 +220,17 @@ fn probe_pdf(supervisor: Option<&Supervisor>, path: &Path, stop: &Stop) -> Optio
             None => Some(ProbeStatus::Unknown),
         },
         Err(None) => None,
+        // The structure reader can return the parser's specific xref refusal under
+        // the generic native-failure code. Other native failures remain advisory.
+        Err(Some(error))
+            if error.code == "native-failure"
+                && error.message == "failed parsing cross reference table" =>
+        {
+            Some(ProbeStatus::Invalid(Error::new(
+                "corrupt-xref",
+                error.message,
+            )))
+        }
         Err(Some(error)) => {
             if is_proven_pdf_invalid(&error.code) {
                 Some(ProbeStatus::Invalid(error))
@@ -418,20 +407,20 @@ fn probe_raster_image(path: &Path, ext: &str, file_len: u64, stop: &Stop) -> Opt
         Ok(file) => file,
         Err(_) => return Some(ProbeStatus::Unknown),
     };
-    match image::ImageReader::with_format(BufReader::new(file), format).into_dimensions() {
-        Ok((width, height)) if width > 0 && height > 0 => Some(ProbeStatus::Pages(1)),
-        Ok(_) => Some(ProbeStatus::Invalid(Error::new(
+    // Dimension decoders can read entire chunks (including compressed WebP data).
+    // A signature is enough to count these single-page formats. The engine validates pixels.
+    let mut header = [0u8; 16];
+    let n = file_len.min(header.len() as u64) as usize;
+    if let Err(error) = BufReader::new(file).read_exact(&mut header[..n]) {
+        return Some(classify_io_read(&error, "Truncated image header"));
+    }
+    match image::guess_format(&header[..n]) {
+        Ok(found) if found == format => Some(ProbeStatus::Pages(1)),
+        Ok(_) => Some(ProbeStatus::Unknown),
+        Err(_) => Some(ProbeStatus::Invalid(Error::new(
             "invalid",
-            "Image has zero dimensions",
+            "Invalid image signature",
         ))),
-        Err(image::ImageError::Decoding(error)) => Some(ProbeStatus::Invalid(Error::new(
-            "invalid",
-            error.to_string(),
-        ))),
-        Err(image::ImageError::IoError(error)) => {
-            Some(classify_io_read(&error, "Truncated image header"))
-        }
-        Err(_) => Some(ProbeStatus::Unknown),
     }
 }
 
@@ -542,7 +531,10 @@ fn probe_tiff(path: &Path, file_len: u64, stop: &Stop) -> Option<ProbeStatus> {
             }
             (u64::from(read_u16(&buf, little)), 12u64, 4u64)
         };
-        if entry_count == 0 || entry_count > 65_536 {
+        if entry_count > 65_536 {
+            return Some(ProbeStatus::Unknown);
+        }
+        if entry_count == 0 {
             return Some(ProbeStatus::Invalid(Error::new(
                 "invalid",
                 "Invalid TIFF IFD entry count",
@@ -829,7 +821,6 @@ type ProbeRunner = dyn Fn(&Path, &Stop) -> Option<ProbeOutcome> + Send + Sync;
 /// At most one probe executes at a time across every window and Combine page, below real jobs.
 pub struct ProbeLane {
     state: Mutex<ProbeLaneState>,
-    wake: Condvar,
     runner: Arc<ProbeRunner>,
 }
 
@@ -837,7 +828,6 @@ impl ProbeLane {
     fn new(runner: Arc<ProbeRunner>) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(ProbeLaneState::default()),
-            wake: Condvar::new(),
             runner,
         })
     }
@@ -865,7 +855,7 @@ impl ProbeLane {
                 row_id,
                 path,
                 stop: stop.clone(),
-                reply: reply.clone(),
+                reply,
             });
             if state.worker_started {
                 false
@@ -893,7 +883,6 @@ impl ProbeLane {
                             stop: req.stop,
                             outcome: ProbeOutcome {
                                 size: None,
-                                stamp: None,
                                 status: ProbeStatus::Unknown,
                             },
                         });
@@ -902,59 +891,23 @@ impl ProbeLane {
                 return stop;
             }
         }
-        self.wake.notify_one();
         stop
     }
 
-    /// Cancels one row's queued or active read so the worker immediately advances to the next row.
-    pub fn cancel_row(&self, generation: u64, row_id: u64) {
-        let stops = {
+    /// Discard queued work and signal the active reader outside the queue lock.
+    pub fn cancel(&self, generation: u64, row: Option<u64>) {
+        let matches = |page, id| page == generation && row.is_none_or(|wanted| id == wanted);
+        let active = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let mut stops = Vec::new();
-            let mut kept = VecDeque::with_capacity(state.queue.len());
-            while let Some(req) = state.queue.pop_front() {
-                if req.generation == generation && req.row_id == row_id {
-                    stops.push(req.stop);
-                } else {
-                    kept.push_back(req);
-                }
-            }
-            state.queue = kept;
-            if let Some((cur_gen, cur_row, ref cur_stop)) = state.current
-                && cur_gen == generation
-                && cur_row == row_id
-            {
-                stops.push(cur_stop.clone());
-            }
-            stops
+            state
+                .queue
+                .retain(|req| !matches(req.generation, req.row_id));
+            state
+                .current
+                .as_ref()
+                .and_then(|(page, id, stop)| matches(*page, *id).then(|| stop.clone()))
         };
-        for stop in stops {
-            stop.stop();
-        }
-    }
-
-    /// Cancels every queued or active read belonging to one Combine page generation.
-    pub fn cancel_generation(&self, generation: u64) {
-        let stops = {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let mut stops = Vec::new();
-            let mut kept = VecDeque::with_capacity(state.queue.len());
-            while let Some(req) = state.queue.pop_front() {
-                if req.generation == generation {
-                    stops.push(req.stop);
-                } else {
-                    kept.push_back(req);
-                }
-            }
-            state.queue = kept;
-            if let Some((cur_gen, _, ref cur_stop)) = state.current
-                && cur_gen == generation
-            {
-                stops.push(cur_stop.clone());
-            }
-            stops
-        };
-        for stop in stops {
+        if let Some(stop) = active {
             stop.stop();
         }
     }
@@ -963,16 +916,12 @@ impl ProbeLane {
         loop {
             let req = {
                 let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                loop {
-                    if let Some(req) = state.queue.pop_front() {
-                        if req.stop.stopped() {
-                            continue;
-                        }
-                        state.current = Some((req.generation, req.row_id, req.stop.clone()));
-                        break req;
-                    }
-                    state = self.wake.wait(state).unwrap_or_else(|e| e.into_inner());
-                }
+                let Some(req) = state.queue.pop_front() else {
+                    state.worker_started = false;
+                    return;
+                };
+                state.current = Some((req.generation, req.row_id, req.stop.clone()));
+                req
             };
             let outcome = (self.runner)(&req.path, &req.stop);
             {
@@ -1587,13 +1536,11 @@ mod tests {
                 }
                 Some(ProbeOutcome {
                     size: Some(123),
-                    stamp: None,
                     status: ProbeStatus::Invalid(Error::new("corrupt-xref", "late error")),
                 })
             } else {
                 Some(ProbeOutcome {
                     size: Some(4096),
-                    stamp: None,
                     status: ProbeStatus::Pages(5),
                 })
             };
@@ -1613,7 +1560,7 @@ mod tests {
         row1_entered.wait();
 
         // Removing row 1 cancels its active read, drops its late Invalid result, and unblocks the queue.
-        lane.cancel_row(1, 1);
+        lane.cancel(1, Some(1));
         assert!(stop1.stopped());
         row1_done_rx.recv().unwrap();
 

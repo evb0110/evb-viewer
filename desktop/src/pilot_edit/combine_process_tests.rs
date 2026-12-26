@@ -988,9 +988,13 @@ fn probe_file_counts_real_pdf_pages_and_rejects_corrupt_pdf() {
     let valid_out = combine::probe_file(&valid, &stop).unwrap();
     assert_eq!(valid_out.status, combine::ProbeStatus::Pages(7));
     assert!(valid_out.size.unwrap() > 0);
-    assert!(matches!(
-        combine::probe_file(&broken, &stop).unwrap().status,
-        combine::ProbeStatus::Invalid(err)
-            if matches!(err.code.as_str(), "corrupt-xref" | "invalid" | "invalid-source")
-    ));
+    let damaged = combine::probe_file(&broken, &stop).unwrap().status;
+    assert!(
+        matches!(
+            &damaged,
+            combine::ProbeStatus::Invalid(err)
+                if matches!(err.code.as_str(), "corrupt-xref" | "invalid" | "invalid-source")
+        ),
+        "expected a damaged PDF, got {damaged:?}"
+    );
 }

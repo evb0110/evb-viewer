@@ -791,19 +791,6 @@ impl Supervisor {
         self.run_with_progress_named(spec, Some(user_job), None, Lane::Normal, stop, progress)
     }
 
-    /// The same internal run with an optional name for Task Manager, not the engine.
-    pub fn run_named(
-        &self,
-        spec: Spec,
-        display_name: Option<String>,
-        stop: &Stop,
-        progress: &mut dyn FnMut(u32, u32),
-    ) -> Result<(Option<Output>, Value), Option<Error>> {
-        self.run_with_progress_named(spec, None, display_name, Lane::Normal, stop, &mut |p| {
-            progress(p.completed, p.total)
-        })
-    }
-
     pub fn run_with_progress(
         &self,
         spec: Spec,

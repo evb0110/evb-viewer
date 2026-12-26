@@ -359,74 +359,19 @@ fn all_workspaces(cx: &App) -> Vec<crate::workspace::window::WorkspaceHandle> {
     }
 }
 
-/// Cancels the logical UI owner's uncommitted run matching `(owner, kind)`.
-/// Never disturbs an already-committed output; returns `false` once finished.
-fn stop_logical_job_owner(owner: jobs::OwnerId, kind: ProcessKind, cx: &mut App) -> bool {
-    let mut stopped = false;
-    for ws_handle in all_workspaces(cx) {
-        let Ok(ws) = ws_handle.read(cx) else { continue };
-        let viewers: Vec<_> = ws
-            .agent_tabs()
-            .1
-            .into_iter()
-            .map(|(_, _, _, v)| v.clone())
-            .collect();
-        for viewer in viewers {
-            let hit = match kind {
-                ProcessKind::CombineJob => {
-                    viewer.update(cx, |v, cx| v.cancel_combine_for_owner(owner, cx))
-                }
-                ProcessKind::OcrJob => {
-                    let shared = viewer.read(cx).shared().cloned();
-                    match shared {
-                        Some(doc) if doc.read(cx).key == owner => doc.update(cx, |doc, cx| {
-                            if doc.ocr.active() && !doc.ocr.stopping {
-                                doc.cancel_ocr(cx);
-                                true
-                            } else {
-                                false
-                            }
-                        }),
-                        _ => false,
-                    }
-                }
-                ProcessKind::ScanCleanupJob => {
-                    let shared = viewer.read(cx).shared().cloned();
-                    match shared {
-                        Some(doc) if doc.read(cx).key == owner => {
-                            doc.update(cx, |doc, cx| doc.stop_active_scan(cx))
-                        }
-                        _ => false,
-                    }
-                }
-                ProcessKind::OptimizeJob => {
-                    if viewer
-                        .read(cx)
-                        .task_manager_doc_info(cx)
-                        .is_some_and(|info| info.document_key == owner)
-                    {
-                        viewer.update(cx, |v, cx| v.cancel_optimize_run(cx))
-                    } else {
-                        false
-                    }
-                }
-                ProcessKind::ExportJob => {
-                    if viewer
-                        .read(cx)
-                        .task_manager_doc_info(cx)
-                        .is_some_and(|info| info.document_key == owner)
-                    {
-                        viewer.update(cx, |v, cx| v.cancel_engine_export(cx))
-                    } else {
-                        false
-                    }
-                }
-                _ => false,
-            };
-            stopped |= hit;
+/// Combine assigns a fresh owner to each run, including its final adoption step.
+/// Other jobs reuse document IDs, so only their exact supervisor job ID is safe to stop.
+fn stop_combine_run(owner: jobs::OwnerId, cx: &mut App) -> bool {
+    for workspace in all_workspaces(cx) {
+        let Ok(ws) = workspace.read(cx) else { continue };
+        let target = ws.agent_tabs().1.into_iter().find_map(|(_, _, _, viewer)| {
+            (viewer.read(cx).combine_job_owner() == Some(owner)).then(|| viewer.clone())
+        });
+        if let Some(viewer) = target {
+            return viewer.update(cx, |v, cx| v.cancel_combine_for_owner(owner, cx));
         }
     }
-    stopped
+    false
 }
 
 /// What the sampler needs from the UI thread, and the paths of the open files.
@@ -766,14 +711,14 @@ impl Viewer {
     }
 
     /// Asks for the next sample. Drawing the page calls it, so each sample needs a frame of the last.
-    fn request_task_manager_sample(&mut self, cx: &mut Context<Self>) {
+    fn request_task_manager_sample(&mut self, immediate: bool, cx: &mut Context<Self>) {
         let Some(page) = self.controls.task_manager_page.as_mut() else {
             return;
         };
         if !self.pane_visible || page.snapshot.is_waiting() {
             return;
         }
-        let delay = page.snapshot.shown().is_some().then_some(SAMPLE_INTERVAL);
+        let delay = (!immediate && page.snapshot.shown().is_some()).then_some(SAMPLE_INTERVAL);
         page.next_sample_key = page.next_sample_key.wrapping_add(1);
         let key = page.next_sample_key;
         page.snapshot.load_staged(
@@ -939,6 +884,7 @@ impl Viewer {
                     if let Some(page) = viewer.controls.task_manager_page.as_mut() {
                         page.snapshot.cancel_pending();
                     }
+                    viewer.request_task_manager_sample(true, cx);
                     cx.notify();
                 });
             }
@@ -986,7 +932,8 @@ impl Viewer {
                 let this = cx.entity().downgrade();
                 // Deferred: this window's `Workspace` is borrowed until the click ends.
                 cx.defer(move |cx| {
-                    let stopped_owner = stop_logical_job_owner(owner, kind, cx);
+                    let stopped_owner =
+                        kind == ProcessKind::CombineJob && stop_combine_run(owner, cx);
                     let _ = this.update(cx, |viewer, cx| {
                         let strings = cx.global::<Settings>().active.strings.clone();
                         let Some(page) = viewer.controls.task_manager_page.as_mut() else {
@@ -1119,7 +1066,7 @@ impl Viewer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.request_task_manager_sample(cx);
+        self.request_task_manager_sample(false, cx);
         let dark = cx.global::<Settings>().active.dark;
         let strings = cx.global::<Settings>().active.strings.clone();
         let pane_width = self.effective_pane_width(window);

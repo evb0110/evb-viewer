@@ -55,10 +55,9 @@ fn next_combine_generation() -> u64 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::viewport) enum ProbeState {
     Reading,
-    Unprobed,
     Unknown,
     Ready(u32),
-    Failed(String),
+    Failed(&'static str),
 }
 
 /// One queued input file in the Combine workbench.
@@ -68,7 +67,6 @@ pub(in crate::viewport) struct CombineFile {
     pub path: PathBuf,
     pub name: String,
     pub size: Option<u64>,
-    pub stamp: Option<combine::FileStamp>,
     pub is_image: bool,
     pub probe: ProbeState,
     /// Sent by the file manager, in no useful order.
@@ -122,9 +120,7 @@ pub(in crate::viewport) struct CombinePage {
 impl Drop for CombinePage {
     fn drop(&mut self) {
         self.stop();
-        self.probe_reply = None;
-        self.probe_stops.clear();
-        combine::probe_lane().cancel_generation(self.generation);
+        combine::probe_lane().cancel(self.generation, None);
     }
 }
 
@@ -187,19 +183,12 @@ fn by_name(a: &Path, b: &Path) -> Ordering {
     natural(&stem(a), &stem(b)).then_with(|| a.cmp(b))
 }
 
-fn probe_error_message(path: &Path, name: &str, error: &Error, strings: &Strings) -> String {
-    match error.code.as_str() {
-        "encrypted" | "needs-password" => strings.text("combinePdf.passwordProtected").to_owned(),
-        "too-large" => strings.size_refusal(&error.message, "errors.file.tooLargeToOpen"),
-        code => {
-            let key = crate::application::open_error_key(code, Some(path));
-            strings.text(key).replace("{name}", name)
-        }
+fn probe_error_key(path: &Path, code: &str) -> &'static str {
+    match code {
+        "encrypted" | "needs-password" => "combinePdf.passwordProtected",
+        "invalid" => "errors.file.invalid",
+        _ => crate::application::open_error_key(code, Some(path)),
     }
-}
-
-fn can_auto_probe() -> bool {
-    crate::engine::engine_path().is_ok_and(|path| path.exists())
 }
 
 impl CombinePage {
@@ -260,10 +249,7 @@ impl CombinePage {
         for file in &self.files {
             match file.probe {
                 ProbeState::Ready(pages) => sum = sum.saturating_add(u64::from(pages)),
-                ProbeState::Reading
-                | ProbeState::Unprobed
-                | ProbeState::Unknown
-                | ProbeState::Failed(_) => return None,
+                ProbeState::Reading | ProbeState::Unknown | ProbeState::Failed(_) => return None,
             }
         }
         Some(sum)
@@ -285,7 +271,6 @@ impl CombinePage {
         generation: u64,
         id: u64,
         outcome: combine::ProbeOutcome,
-        strings: &Strings,
     ) -> bool {
         if self.generation != generation {
             return false;
@@ -293,42 +278,30 @@ impl CombinePage {
         let Some(file) = self.files.iter_mut().find(|file| file.id == id) else {
             return false;
         };
-        if outcome.size.is_some() {
-            file.size = outcome.size;
-        }
-        file.stamp = outcome.stamp;
+        file.size = outcome.size;
         file.probe = match outcome.status {
             combine::ProbeStatus::Pages(pages) => ProbeState::Ready(pages),
             combine::ProbeStatus::Unknown => ProbeState::Unknown,
             combine::ProbeStatus::Invalid(error) => {
-                ProbeState::Failed(probe_error_message(&file.path, &file.name, &error, strings))
+                ProbeState::Failed(probe_error_key(&file.path, &error.code))
             }
         };
         true
     }
 
-    pub(super) fn apply_probe_delivery(
-        &mut self,
-        delivery: combine::ProbeDelivery,
-        strings: &Strings,
-    ) -> bool {
+    pub(super) fn apply_probe_delivery(&mut self, delivery: combine::ProbeDelivery) -> bool {
         if delivery.stop.stopped() || self.generation != delivery.generation {
             return false;
         }
         if self
             .probe_stops
             .get(&delivery.row_id)
-            .is_some_and(|stop| !stop.same(&delivery.stop))
+            .is_none_or(|stop| !stop.same(&delivery.stop))
         {
             return false;
         }
         self.probe_stops.remove(&delivery.row_id);
-        self.apply_probe_outcome(
-            delivery.generation,
-            delivery.row_id,
-            delivery.outcome,
-            strings,
-        )
+        self.apply_probe_outcome(delivery.generation, delivery.row_id, delivery.outcome)
     }
 
     pub(in crate::viewport) fn is_running(&self) -> bool {
@@ -384,19 +357,13 @@ impl CombinePage {
                 .into_owned();
             let id = self.next_id;
             self.next_id += 1;
-            let probe = if can_auto_probe() {
-                ProbeState::Reading
-            } else {
-                ProbeState::Unprobed
-            };
             self.files.push(CombineFile {
                 id,
                 is_image: crate::pilot_edit::combine::is_image(&path),
                 path,
                 name,
                 size: None,
-                stamp: None,
-                probe,
+                probe: ProbeState::Reading,
                 sent: false,
             });
         }
@@ -444,7 +411,7 @@ impl CombinePage {
     }
 
     pub(super) fn stop_probes(&mut self) {
-        combine::probe_lane().cancel_generation(self.generation);
+        combine::probe_lane().cancel(self.generation, None);
         self.generation = next_combine_generation();
         self.probe_reply = None;
         self.probe_stops.clear();
@@ -469,7 +436,7 @@ impl CombinePage {
         }
         let removed = self.files.remove(index);
         self.probe_stops.remove(&removed.id);
-        combine::probe_lane().cancel_row(self.generation, removed.id);
+        combine::probe_lane().cancel(self.generation, Some(removed.id));
         self.selected = if self.files.is_empty() {
             None
         } else {
@@ -601,24 +568,8 @@ impl Viewer {
         self.controls.task_manager_page = None;
         if self.controls.combine_page.is_none() {
             self.controls.combine_page = Some(CombinePage::new());
-        } else if can_auto_probe() {
-            // A moved Combine page carries over still-reading rows without a reply channel yet.
-            let pending: Vec<(u64, PathBuf)> = self
-                .controls
-                .combine_page
-                .as_ref()
-                .filter(|page| page.probe_reply.is_none())
-                .map(|page| {
-                    page.files
-                        .iter()
-                        .filter(|file| matches!(file.probe, ProbeState::Reading))
-                        .map(|file| (file.id, file.path.clone()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if !pending.is_empty() {
-                self.enqueue_combine_probes(pending, cx);
-            }
+        } else {
+            self.resume_combine_probes(cx);
         }
         crate::application::update::combine_shown(cx);
         window.focus(&self.focus, cx);
@@ -659,17 +610,14 @@ impl Viewer {
             Some(page) => {
                 let first_new_id = page.next_id;
                 let skipped = add(page, paths, &strings);
-                let to_probe: Vec<(u64, PathBuf)> = if can_auto_probe() {
-                    page.files
-                        .iter()
-                        .filter(|file| {
-                            file.id >= first_new_id && matches!(file.probe, ProbeState::Reading)
-                        })
-                        .map(|file| (file.id, file.path.clone()))
-                        .collect()
-                } else {
-                    Vec::new()
-                };
+                let to_probe: Vec<(u64, PathBuf)> = page
+                    .files
+                    .iter()
+                    .filter(|file| {
+                        file.id >= first_new_id && matches!(file.probe, ProbeState::Reading)
+                    })
+                    .map(|file| (file.id, file.path.clone()))
+                    .collect();
                 (skipped, to_probe)
             }
             None => (0, Vec::new()),
@@ -679,6 +627,22 @@ impl Viewer {
         }
         self.record(json!({"event": "combine-files", "skipped": skipped}));
         cx.notify();
+    }
+
+    fn resume_combine_probes(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = self.controls.combine_page.as_ref() else {
+            return;
+        };
+        if page.is_running() || page.probe_reply.is_some() {
+            return;
+        }
+        let pending = page
+            .files
+            .iter()
+            .filter(|file| matches!(file.probe, ProbeState::Reading))
+            .map(|file| (file.id, file.path.clone()))
+            .collect();
+        self.enqueue_combine_probes(pending, cx);
     }
 
     fn enqueue_combine_probes(&mut self, items: Vec<(u64, PathBuf)>, cx: &mut Context<Self>) {
@@ -697,6 +661,9 @@ impl Viewer {
                 (tx, Some(rx))
             }
         };
+        // The shared reader performs real filesystem I/O outside GPUI's test scheduler.
+        #[cfg(test)]
+        cx.background_executor().allow_parking();
         let lane = combine::probe_lane();
         for (id, path) in items {
             let stop = lane.enqueue(generation, id, path, reply_tx.clone());
@@ -710,9 +677,8 @@ impl Viewer {
                         continue;
                     }
                     let updated = this.update(cx, |viewer, cx| {
-                        let strings = cx.global::<Settings>().active.strings.clone();
                         if let Some(page) = viewer.controls.combine_page.as_mut()
-                            && page.apply_probe_delivery(delivery, &strings)
+                            && page.apply_probe_delivery(delivery)
                         {
                             cx.notify();
                         }
@@ -736,7 +702,7 @@ impl Viewer {
             let path = file.path.clone();
             file.probe = ProbeState::Reading;
             page.probe_stops.remove(&row_id);
-            combine::probe_lane().cancel_row(generation, row_id);
+            combine::probe_lane().cancel(generation, Some(row_id));
             Some((row_id, path))
         });
         if let Some(item) = retry {
@@ -1016,23 +982,7 @@ impl Viewer {
         if let Some((stop, _, _)) = page.and_then(|page| page.running.take()) {
             stop.stop();
             self.record(json!({"event": "combine-cancelled"}));
-            if can_auto_probe() {
-                let pending: Vec<(u64, PathBuf)> = self
-                    .controls
-                    .combine_page
-                    .as_ref()
-                    .map(|page| {
-                        page.files
-                            .iter()
-                            .filter(|file| matches!(file.probe, ProbeState::Reading))
-                            .map(|file| (file.id, file.path.clone()))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if !pending.is_empty() {
-                    self.enqueue_combine_probes(pending, cx);
-                }
-            }
+            self.resume_combine_probes(cx);
             cx.notify();
         }
     }
@@ -1111,6 +1061,7 @@ impl Viewer {
                         }));
                     }
                 }
+                self.resume_combine_probes(cx);
             }
         }
         cx.notify();
@@ -1477,7 +1428,9 @@ impl Viewer {
                     (_, None) => String::new(),
                 };
                 let error_reason = match &file.probe {
-                    ProbeState::Failed(reason) => Some(reason.clone()),
+                    ProbeState::Failed(key) => {
+                        Some(strings.text(key).replace("{name}", &file.name))
+                    }
                     _ => None,
                 };
                 let file_id = file.id;
@@ -3211,44 +3164,18 @@ mod tests {
         let strings = Strings::default();
         let pdf = Path::new("report.pdf");
         let djvu = Path::new("book.djvu");
-        let png = Path::new("huge.png");
-
+        for code in ["encrypted", "needs-password"] {
+            assert_eq!(probe_error_key(pdf, code), "combinePdf.passwordProtected");
+        }
+        assert_eq!(probe_error_key(pdf, "no-pages"), "errors.file.noPages");
         assert_eq!(
-            probe_error_message(pdf, "report.pdf", &Error::new("encrypted", "raw"), &strings),
-            strings.text("combinePdf.passwordProtected")
-        );
-        assert_eq!(
-            probe_error_message(
-                pdf,
-                "report.pdf",
-                &Error::new("needs-password", "raw"),
-                &strings
-            ),
-            strings.text("combinePdf.passwordProtected")
+            probe_error_key(djvu, "not-djvu-html"),
+            "errors.file.notDjvuHtml"
         );
         assert_eq!(
-            probe_error_message(pdf, "report.pdf", &Error::new("no-pages", "raw"), &strings),
-            strings.text("errors.file.noPages")
+            probe_error_key(Path::new("scan.png"), "invalid"),
+            "errors.file.invalid"
         );
-        assert_eq!(
-            probe_error_message(
-                djvu,
-                "book.djvu",
-                &Error::new("not-djvu-html", "raw"),
-                &strings
-            ),
-            strings.text("errors.file.notDjvuHtml")
-        );
-        let over = probe_error_message(
-            png,
-            "huge.png",
-            &Error::new(
-                "too-large",
-                "Image 25000x30000 exceeds the 512000000 px limit",
-            ),
-            &strings,
-        );
-        assert!(over.contains("25000") && over.contains("512"), "{over}");
 
         // `moved()` preserves already-probed page counts and failures.
         let dir = tempfile::tempdir().unwrap();
@@ -3266,20 +3193,16 @@ mod tests {
             id_a,
             combine::ProbeOutcome {
                 size: Some(1024),
-                stamp: None,
                 status: combine::ProbeStatus::Pages(312),
             },
-            &strings
         ));
         assert!(page.apply_probe_outcome(
             page_gen,
             id_b,
             combine::ProbeOutcome {
                 size: Some(512),
-                stamp: None,
                 status: combine::ProbeStatus::Invalid(Error::new("corrupt-xref", "bad xref")),
             },
-            &strings
         ));
         let moved = page.moved();
         assert_ne!(
@@ -3290,7 +3213,7 @@ mod tests {
         assert_eq!(moved.files[0].probe, ProbeState::Ready(312));
         assert_eq!(
             moved.files[1].probe,
-            ProbeState::Failed(strings.text("errors.file.invalid").to_owned())
+            ProbeState::Failed("errors.file.invalid")
         );
     }
 
@@ -3313,9 +3236,7 @@ mod tests {
                 viewer.open_combine_page(window, cx);
                 viewer.combine_add_paths(vec![good_a.clone(), broken.clone(), good_b.clone()], cx);
                 let page = viewer.controls.combine_page.as_mut().unwrap();
-                for file in &mut page.files {
-                    file.probe = ProbeState::Reading;
-                }
+                page.stop_probes();
                 let strings = &cx.global::<Settings>().active.strings;
                 // While reading: foot shows file count alone (no partial page sum).
                 assert_eq!(page.list_summary(strings), "3 files");
@@ -3349,33 +3270,27 @@ mod tests {
                     id_a,
                     combine::ProbeOutcome {
                         size: Some(2048),
-                        stamp: None,
                         status: combine::ProbeStatus::Pages(312),
                     },
-                    &strings
                 ));
                 assert!(page.apply_probe_outcome(
                     page_gen,
                     id_bad,
                     combine::ProbeOutcome {
                         size: Some(1024),
-                        stamp: None,
                         status: combine::ProbeStatus::Invalid(Error::new(
                             "encrypted",
                             "needs password",
                         )),
                     },
-                    &strings
                 ));
                 assert!(page.apply_probe_outcome(
                     page_gen,
                     id_b,
                     combine::ProbeOutcome {
                         size: Some(4096),
-                        stamp: None,
                         status: combine::ProbeStatus::Pages(892),
                     },
-                    &strings
                 ));
                 assert!(page.has_failed_files());
                 assert_eq!(page.list_summary(&strings), "3 files");
@@ -3421,10 +3336,8 @@ mod tests {
                     id_bad,
                     combine::ProbeOutcome {
                         size: Some(1024),
-                        stamp: None,
                         status: combine::ProbeStatus::Invalid(Error::new("invalid", "stale")),
                     },
-                    &strings
                 ));
             });
         });
@@ -3460,8 +3373,7 @@ mod tests {
         cx.run_until_parked();
 
         cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let strings = cx.global::<Settings>().active.strings.clone();
+            view.update(cx, |viewer, _| {
                 let page = viewer.controls.combine_page.as_mut().unwrap();
                 // Both pages started row IDs at 1, but generations differ.
                 assert_eq!(page.files[0].id, old_row_id);
@@ -3474,14 +3386,13 @@ mod tests {
                     stop: Stop::default(),
                     outcome: combine::ProbeOutcome {
                         size: Some(6),
-                        stamp: None,
                         status: combine::ProbeStatus::Invalid(Error::new(
                             "corrupt-xref",
                             "old damaged",
                         )),
                     },
                 };
-                assert!(!page.apply_probe_delivery(stale_delivery, &strings));
+                assert!(!page.apply_probe_delivery(stale_delivery));
 
                 // A cancelled delivery for the current generation must also be discarded.
                 let cancelled = Stop::default();
@@ -3492,19 +3403,18 @@ mod tests {
                     stop: cancelled,
                     outcome: combine::ProbeOutcome {
                         size: Some(9),
-                        stamp: None,
                         status: combine::ProbeStatus::Invalid(Error::new(
                             "corrupt-xref",
                             "cancelled",
                         )),
                     },
                 };
-                assert!(!page.apply_probe_delivery(cancelled_delivery, &strings));
+                assert!(!page.apply_probe_delivery(cancelled_delivery));
 
                 assert!(!page.has_failed_files());
                 assert!(matches!(
                     page.files[0].probe,
-                    ProbeState::Unprobed | ProbeState::Reading
+                    ProbeState::Unknown | ProbeState::Reading
                 ));
             });
         });
@@ -3517,29 +3427,27 @@ mod tests {
             crate::viewport::tab::tests::editable_tab("combine-unknown-retry", cx);
         let photo = dir.join("scan.png");
         let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 255]));
-        img.save(&photo).unwrap();
-        let expected_size = std::fs::metadata(&photo).unwrap().len();
-
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.document = None;
                 viewer.status = crate::viewport::Status::Empty;
                 viewer.open_combine_page(window, cx);
                 viewer.combine_add_paths(vec![photo.clone()], cx);
+            });
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while cx.debug_bounds("combine-retry-0").is_none() {
+            cx.run_until_parked();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missing file did not offer retry"
+            );
+            std::thread::yield_now();
+        }
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
                 let strings = cx.global::<Settings>().active.strings.clone();
                 let page = viewer.controls.combine_page.as_mut().unwrap();
-                let page_gen = page.generation;
-                let id = page.files[0].id;
-                assert!(page.apply_probe_outcome(
-                    page_gen,
-                    id,
-                    combine::ProbeOutcome {
-                        size: None,
-                        stamp: None,
-                        status: combine::ProbeStatus::Unknown,
-                    },
-                    &strings
-                ));
                 assert_eq!(page.files[0].probe, ProbeState::Unknown);
                 assert!(
                     !page.has_failed_files(),
@@ -3553,7 +3461,6 @@ mod tests {
 
         // Unknown shows no error, keeps Combine clickable, and offers "Try again".
         assert!(cx.debug_bounds("combine-row-error-0").is_none());
-        let retry_btn = cx.debug_bounds("combine-retry-0").unwrap();
         let submit = cx.debug_bounds("combine-submit").unwrap();
 
         // Clicking Combine with an Unknown row is NOT blocked (reaches combine_run -> no store -> notice).
@@ -3572,7 +3479,11 @@ mod tests {
         });
         cx.run_until_parked();
 
+        img.save(&photo).unwrap();
+        let expected_size = std::fs::metadata(&photo).unwrap().len();
+
         // Clicking "Try again" re-probes off-thread on the shared lane and populates size + page count.
+        let retry_btn = cx.debug_bounds("combine-retry-0").unwrap();
         cx.simulate_click(retry_btn.center(), gpui::Modifiers::none());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
@@ -3601,20 +3512,6 @@ mod tests {
         });
         assert!(cx.debug_bounds("combine-retry-0").is_none());
 
-        // Starting Combine stops any active background probe tokens and advances generation.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                let page = viewer.controls.combine_page.as_mut().unwrap();
-                let before_gen = page.generation;
-                let probe_stop = Stop::default();
-                page.probe_stops
-                    .insert(page.files[0].id, probe_stop.clone());
-                page.stop_probes();
-                assert_ne!(page.generation, before_gen);
-                assert!(page.probe_stops.is_empty());
-                assert!(page.probe_reply.is_none());
-            });
-        });
         let _ = std::fs::remove_dir_all(dir);
     }
 }

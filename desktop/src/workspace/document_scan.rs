@@ -359,25 +359,6 @@ impl SharedDocument {
         }
     }
 
-    /// Stops uncommitted scan cleanup or detection for Task Manager; returns `false` once finished.
-    pub fn stop_active_scan(&mut self, cx: &mut Context<Self>) -> bool {
-        let mut stopped = false;
-        if self.scan.run.as_ref().is_some_and(|r| !r.stop.stopped()) || self.scan.has_queued_run() {
-            self.stop_scan_run(cx);
-            stopped = true;
-        }
-        if self
-            .scan
-            .detecting
-            .as_ref()
-            .is_some_and(|d| !d.stop.stopped())
-        {
-            self.stop_scan_detection(cx);
-            stopped = true;
-        }
-        stopped
-    }
-
     /// The bytes a scan job reads now, with the lease that keeps them while it runs.
     pub fn scan_basis(&self) -> Option<(Basis, OcrBasis)> {
         let read = self.edits.as_ref()?.ocr_basis().ok()?;

@@ -1009,7 +1009,7 @@ fn background_jobs_stay_below_real_jobs_and_cancel_while_waiting() {
 
     // Cancelling the queued background probe wakes it immediately without waiting for the real job.
     bg_stop.stop();
-    assert!(bg_handle.join().unwrap().unwrap_err().is_none());
+    assert!(matches!(bg_handle.join().unwrap(), Err(None)));
 
     // `with_background_slot` also waits behind the real job and yields to normal jobs; Stop wakes it.
     let slot_stop = Stop::default();
@@ -1089,7 +1089,7 @@ fn background_jobs_stay_below_real_jobs_and_cancel_while_waiting() {
         thread::yield_now();
     }
     bg2_stop.stop();
-    assert!(bg2_thread.join().unwrap().unwrap_err().is_none());
+    assert!(matches!(bg2_thread.join().unwrap(), Err(None)));
     drop(bg1_gate);
     assert!(bg1_thread.join().unwrap().is_ok());
 }
@@ -1120,14 +1120,14 @@ fn only_explicit_run_user_jobs_carry_user_job_kind() {
     let sup_u = supervisor.clone();
     let user_spec = Spec {
         owner: 2,
-        job: json!({"kind": "ocr", "options": {"holdUntilReleased": user_gate_path}}),
+        job: json!({"kind": "djvu-to-pdf", "options": {"holdUntilReleased": user_gate_path}}),
         inputs: Vec::new(),
         resumable: false,
     };
     let user_thread = thread::spawn(move || {
         sup_u.run_user(
             user_spec,
-            UserJobKind::Ocr,
+            UserJobKind::Export,
             &Stop::default(),
             &mut |_, _| {},
         )
@@ -1143,7 +1143,7 @@ fn only_explicit_run_user_jobs_carry_user_job_kind() {
                 internal.user_job, None,
                 "internal djvu-to-pdf helper must never enter Your jobs"
             );
-            assert_eq!(user.user_job, Some(UserJobKind::Ocr));
+            assert_eq!(user.user_job, Some(UserJobKind::Export));
             break;
         }
         assert!(Instant::now() < deadline, "both jobs did not become active");
