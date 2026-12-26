@@ -1,0 +1,45 @@
+desktop/vendor/evb_pointer/src/tests.rs
+  ai_agent 76-152
+app/modules/pdf-viewer/runtime/sessions/mapPdfAnnotationParseEntity.ts
+  s_90bbe477b3f723::t_7cb188f4c2347e 19,23,66-67
+desktop/vendor/gpui_platform_macos/README.md
+  ai_agent 81-85
+desktop/src/workspace/document_pages.rs
+  ai_agent 307,310-311,396,420
+app/modules/pdf-viewer/runtime/sessions/commitPdfAnnotationParseToStore.ts
+  s_90bbe477b3f723::t_7cb188f4c2347e 61-63
+desktop/vendor/evb_pointer/src/frames.rs
+  ai_agent 1-245
+desktop/vendor/evb_pointer/src/lib.rs
+  ai_agent 4-5,9
+desktop/vendor/gpui_platform_macos/src/window.rs
+  ai_agent 10,30,676-677,1074,1167,1182,1184-1186,1211,2286,3337-3339,3371-3378,3489,3491,3520-3524,3528,3532-3534,3536,3892,3896-3898,3914,3917,3921-3925
+desktop/vendor/gpui_platform_macos/src/gpui_platform_macos.rs
+  ai_agent 10
+desktop/vendor/gpui_platform_macos/src/frame_log.rs
+  ai_agent 1-79
+desktop/src/workspace/window.rs
+  ai_agent 56-57,1152-1155,1793,1805-1837,2917-2937,5605-5617,5672
+desktop/Cargo.lock
+  ai_agent 1674
+app/modules/pdf-viewer/engine/annotations/domain/annotationEntity.ts
+  s_90bbe477b3f723::t_7cb188f4c2347e 89-90,260,262
+app/modules/pdf-viewer/runtime/save/nativeTextBoxMutations.ts
+  s_90bbe477b3f723::t_7cb188f4c2347e 94-97,115,148,303-306,311-314,316-319,322
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "14d36ef2609ef21354362bf0a913f4a0dae66a08",
+  "prompts": {},
+  "sessions": {
+    "s_90bbe477b3f723": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bc573630-bd02-4374-ab23-f2c1275d5af4",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
