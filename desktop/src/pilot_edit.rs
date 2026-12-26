@@ -4409,13 +4409,6 @@ pub(crate) fn places_image(format: image::ImageFormat) -> bool {
     matches!(format, Png | Jpeg | WebP | Tiff | Gif | Bmp | Ico)
 }
 
-/// Whether the place-image picker accepts a file name ending (ASCII lowercase, without the dot).
-#[cfg(test)]
-pub(crate) fn accepts_image_extension(extension: &str) -> bool {
-    matches!(extension, "apng" | "svg" | "svgz")
-        || image::ImageFormat::from_extension(extension).is_some_and(places_image)
-}
-
 /// Whether a GIF block follows the header and its colour table. Any bytes after the signature read as
 /// a picture size, so without this other data would be called too large.
 fn gif_has_block(bytes: &[u8]) -> bool {

@@ -499,7 +499,17 @@ fn hsl_slider_row(
                 .child(slider_track(stops, border))
                 .child(slider_over_track(slider, label, thumb, cx)),
         )
-        .child(div().w(px(42.0)).text_xs().text_color(muted).child(readout))
+        .child(
+            div()
+                .debug_selector({
+                    let readout = readout.clone();
+                    move || format!("color-picker-readout-{tag}:{readout}")
+                })
+                .w(px(42.0))
+                .text_xs()
+                .text_color(muted)
+                .child(readout),
+        )
 }
 
 fn format_percent_readout(fraction: f32, cx: &App) -> String {
@@ -1248,7 +1258,7 @@ mod tests {
             });
         }
 
-        // Render the picker under German settings to confirm the live layout uses them cleanly.
+        // Render the picker under German settings and assert the rendered readout elements.
         cx.update(|cx| {
             let mut settings = Settings::load(None);
             settings.active.strings = Strings::new(language("de"));
@@ -1262,5 +1272,16 @@ mod tests {
             show: true,
         });
         redraw(cx);
+        assert!(cx.debug_bounds("color-picker-readout-H:180°").is_some());
+        assert!(
+            cx.debug_bounds("color-picker-readout-S:50\u{a0}%")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("color-picker-readout-L:50\u{a0}%")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("color-picker-readout-S:50%").is_none());
+        assert!(cx.debug_bounds("color-picker-readout-L:50%").is_none());
     }
 }

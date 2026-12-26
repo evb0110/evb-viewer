@@ -101,7 +101,27 @@ mod tests {
             }
             for extension in extensions {
                 let taken = if files == Files::Image {
-                    pilot_edit::accepts_image_extension(extension)
+                    if *extension == "apng" {
+                        // APNG carries the PNG magic signature (not registered in `ImageFormat::from_extension`);
+                        // verify through the real `read_image` path.
+                        let mut animated = Vec::new();
+                        let mut encoder = png::Encoder::new(&mut animated, 2, 2);
+                        encoder.set_color(png::ColorType::Rgb);
+                        encoder.set_depth(png::BitDepth::Eight);
+                        encoder.set_animated(2, 0).unwrap();
+                        let mut writer = encoder.write_header().unwrap();
+                        writer.write_image_data(&[255; 12]).unwrap();
+                        writer.write_image_data(&[0; 12]).unwrap();
+                        writer.finish().unwrap();
+                        let dir = tempfile::tempdir().unwrap();
+                        let path = dir.path().join("sample.apng");
+                        std::fs::write(&path, &animated).unwrap();
+                        pilot_edit::read_image(&path).is_ok()
+                    } else {
+                        matches!(*extension, "svg" | "svgz")
+                            || image::ImageFormat::from_extension(extension)
+                                .is_some_and(pilot_edit::places_image)
+                    }
                 } else {
                     combine::combinable(format!("a.{extension}").as_ref())
                 };

@@ -4125,7 +4125,6 @@ fn a_removal_whose_name_another_annotation_shares_is_found_by_its_object() {
 #[test]
 fn an_apng_file_is_accepted_by_picker_and_read_as_png() {
     assert!(IMAGE_EXTENSIONS.contains(&"apng"));
-    assert!(accepts_image_extension("apng"));
 
     let mut animated = Vec::new();
     let mut encoder = png::Encoder::new(&mut animated, 16, 12);
