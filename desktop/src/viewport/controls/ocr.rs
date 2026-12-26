@@ -3643,26 +3643,22 @@ mod tests {
         use crate::store::Store;
 
         let (dir, view, cx) = editable_tab("ocr-undo-clears-toast", cx);
-        let pdf = dir.join("book.pdf");
+        let pdf = dir.join("sample.pdf");
         let candidate = dir.join("book-ocr.pdf");
-        std::fs::write(&pdf, b"%PDF-1.7 original\n%%EOF\n").unwrap();
         std::fs::write(&candidate, b"%PDF-1.7 with-ocr\n%%EOF\n").unwrap();
         let revision = crate::engine::file_revision(&pdf).unwrap();
         let store = Store::open(&dir.join("store")).unwrap();
-        let edits = PilotEdit::new(pdf.clone(), Some(store));
+        let mut edits = PilotEdit::new(pdf, Some(store));
+        edits.import(Vec::new(), &revision).unwrap();
+        let basis = edits.ocr_basis().unwrap();
+        let adopted = edits
+            .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
+            .unwrap();
 
         cx.update(|_, cx| {
             let doc = view.read(cx).ocr_document().unwrap();
-            doc.update(cx, |doc, _| {
-                doc.edits = Some(edits);
-                doc.revision = revision.clone();
-            });
-            let edits = doc.read(cx).edits.clone().unwrap();
-            let basis = edits.ocr_basis().unwrap();
-            let adopted = edits
-                .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
-                .unwrap();
             doc.update(cx, |doc, cx| {
+                doc.edits = Some(edits);
                 let run = doc.admit_ocr_for_test(Pages::All { count: 3 });
                 doc.ocr_committed(
                     &run,
@@ -3851,6 +3847,8 @@ mod tests {
         assert_eq!(selected_act(cx), Act::Acknowledge);
         press("up", cx);
         assert_eq!(selected_act(cx), Act::JumpPage(120));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let clip = cx.debug_bounds("ocr-low-confidence-rows").unwrap();
         let row = cx

@@ -383,25 +383,32 @@ impl SharedDocument {
                     cx,
                 );
             }
-        } else if self.views > 0
-            && let Some(RunEnd::Failed(key)) = &self.scan.ran
-            && let Some(settings) = cx.try_global::<crate::shell::settings::Settings>()
-        {
-            let strings = &settings.active.strings;
-            let title = strings.text("scanCleanup.failed").to_owned();
-            let reason = strings.text(*key);
-            let detail = (reason != title).then_some(reason);
-            let doc_name = crate::workspace::job_notice::file_name(&self.destination());
-            let body = crate::workspace::job_notice::document_body(doc_name.as_deref(), detail);
-            crate::workspace::job_notice::notify(
-                format!("job-scan-{}", self.key),
-                title,
-                body,
-                crate::workspace::job_notice::Target::document(self.key),
-                cx,
-            );
+        } else if let Some(RunEnd::Failed(key)) = &self.scan.ran {
+            self.notify_scan_failure(*key, cx);
         }
         cx.notify();
+    }
+
+    fn notify_scan_failure(&self, key: &'static str, cx: &mut gpui::App) {
+        if self.views == 0 {
+            return;
+        }
+        let Some(settings) = cx.try_global::<crate::shell::settings::Settings>() else {
+            return;
+        };
+        let strings = &settings.active.strings;
+        let title = strings.text("scanCleanup.failed").to_owned();
+        let reason = strings.text(key);
+        let detail = (reason != title).then_some(reason);
+        let doc_name = crate::workspace::job_notice::file_name(&self.destination());
+        let body = crate::workspace::job_notice::document_body(doc_name.as_deref(), detail);
+        crate::workspace::job_notice::notify(
+            format!("job-scan-{}", self.key),
+            title,
+            body,
+            crate::workspace::job_notice::Target::document(self.key),
+            cx,
+        );
     }
 
     pub fn stop_scan_run(&mut self, cx: &mut Context<Self>) {
@@ -573,22 +580,8 @@ impl SharedDocument {
                     }
                 }
             }
-            if let Some(RunEnd::Failed(key)) = &self.scan.ran
-                && let Some(settings) = cx.try_global::<crate::shell::settings::Settings>()
-            {
-                let strings = &settings.active.strings;
-                let title = strings.text("scanCleanup.failed").to_owned();
-                let reason = strings.text(*key);
-                let detail = (reason != title).then_some(reason);
-                let doc_name = crate::workspace::job_notice::file_name(&self.destination());
-                let body = crate::workspace::job_notice::document_body(doc_name.as_deref(), detail);
-                crate::workspace::job_notice::notify(
-                    format!("job-scan-{}", self.key),
-                    title,
-                    body,
-                    crate::workspace::job_notice::Target::document(self.key),
-                    cx,
-                );
+            if let Some(RunEnd::Failed(key)) = &self.scan.ran {
+                self.notify_scan_failure(*key, cx);
             }
         }
         // It may have measured the settings of a queued run; the review's own may differ by now.

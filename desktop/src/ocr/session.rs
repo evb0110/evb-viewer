@@ -311,15 +311,15 @@ pub fn summary(
     strings: &Strings,
 ) -> Option<String> {
     let kept = outline.kept_pages();
-    if outline.read == 0 && kept == 0 && low_confidence == 0 {
+    if outline.read == 0 && outline.textless == 0 && kept == 0 && low_confidence == 0 {
         return None;
     }
     let mut parts = Vec::new();
     if outline.read > 0 {
         parts.push(strings.count("ocr.result.withText", outline.read as usize));
-        if outline.textless > 0 {
-            parts.push(strings.count("ocr.result.withoutText", outline.textless as usize));
-        }
+    }
+    if outline.textless > 0 {
+        parts.push(strings.count("ocr.result.withoutText", outline.textless as usize));
     }
     if kept > 0 {
         let mut line = fill(
@@ -542,6 +542,22 @@ mod tests {
             &strings,
         );
         assert_eq!(saved_lines, vec!["1 page got text.".to_owned()]);
+
+        let fr_strings = Strings::new(language("fr"));
+        let textless_only = Outline {
+            read: 0,
+            textless: 2,
+            ..Outline::default()
+        };
+        let (_, _, fr_lines) = outcome(
+            &Outcome::Applied {
+                outline: textless_only,
+            },
+            0,
+            false,
+            &fr_strings,
+        );
+        assert_eq!(fr_lines, vec!["2 pages n’ont reçu aucun texte.".to_owned()]);
     }
 }
 

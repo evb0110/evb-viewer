@@ -1925,6 +1925,7 @@ mod tests {
         let input = dir.join("broken.pdf");
         std::fs::write(&input, b"%PDF-1.4\n").unwrap();
         cx.update(|_, cx| {
+            cx.set_app_identity("com.evb.viewer.test", "EVB Viewer");
             crate::workspace::job_notice::install(true, cx);
         });
         cx.deactivate_window();

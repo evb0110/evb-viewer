@@ -622,7 +622,7 @@ mod tests {
         with_cycles.cycles = Some(1);
         assert!(with_cycles.is_diagnostic());
         let mut with_script = test_options(false);
-        with_script.script = vec!["open".into()];
+        with_script.script = vec![crate::viewport::Step::Open];
         assert!(with_script.is_diagnostic());
         let mut with_edits = test_options(false);
         with_edits.edits = Some(PathBuf::from("/tmp/edits.json"));
