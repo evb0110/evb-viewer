@@ -182,11 +182,14 @@ pub(crate) fn analyze_page(
         let (detected_content, content_diagnostics) = if let Some(manual) =
             options.resolved_content_for(half, prepared.full_width, prepared.full_height)
         {
-            let left = manual.x.clamp(0.0, region.width.max(1.0) - 1.0);
-            let top = manual.y.clamp(0.0, region.height.max(1.0) - 1.0);
-            let right = manual.right().clamp(left + 1.0, region.width);
-            let bottom = manual.bottom().clamp(top + 1.0, region.height);
-            (Some(Rect::new(left, top, right - left, bottom - top)), None)
+            (
+                Some(crate::content::content_in_region(
+                    manual,
+                    region.width,
+                    region.height,
+                )),
+                None,
+            )
         } else {
             let detected = detect_content_and_margins_calibrated_with_crop_authority(
                 &working,

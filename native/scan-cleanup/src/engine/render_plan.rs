@@ -5,7 +5,7 @@ use crate::{
     content::{checked_content_with_margins_for_dimensions, ContentResult},
     dewarp::DewarpModel,
     engine::render::PageHalf,
-    split::{LayoutClassification, SplitResult},
+    split::{FoldBand, LayoutClassification, SplitResult},
     LayoutMode,
 };
 use scan_primitives::{Affine, Point, Rect};
@@ -358,6 +358,39 @@ pub(crate) fn content_result_for_dimensions(
     )
 }
 
+fn leaf_edges(width: usize, cutter: f64, band: FoldBand) -> (f64, f64) {
+    let cutter = cutter.round().clamp(1.0, width.saturating_sub(1) as f64);
+    // The fold the cutter runs through is not page, so both leaves stop at
+    // their near edge. The cutter stays put: moving it would hand one leaf
+    // material the other leaf had already been assigned.
+    let (fold_left, fold_right) = band.edges(cutter, width);
+    let left_edge = fold_left.round().clamp(1.0, cutter);
+    let right_edge = fold_right
+        .round()
+        .clamp(cutter, width.saturating_sub(1) as f64);
+    (left_edge, right_edge)
+}
+
+/// Widths retained on the upright grid by a known split. Until a split is
+/// measured, review has only the nominal half-sheet dimensions.
+pub fn planned_leaf_widths(options: &crate::CleanupOptions, width: usize) -> (f64, f64) {
+    let w = width as f64;
+    let Some(cutter) = options.resolved_split_x(width).filter(|_| width >= 2) else {
+        return (w / 2., w / 2.);
+    };
+    let band = options
+        .sealed_leaf_boundaries()
+        .map_or_else(FoldBand::default, |edges| {
+            FoldBand::sealed(
+                cutter,
+                edges.left_end_x_normalized * w,
+                edges.right_start_x_normalized * w,
+            )
+        });
+    let (left, right) = leaf_edges(width, cutter, band);
+    (left, w - right)
+}
+
 pub(crate) fn output_regions(
     width: usize,
     height: usize,
@@ -373,15 +406,7 @@ pub(crate) fn output_regions(
     if width < 2 {
         return vec![(full, PageHalf::Full)];
     }
-    let cutter = cutter.round().clamp(1.0, width.saturating_sub(1) as f64);
-    // The fold the cutter runs through is not page, so both leaves stop at
-    // their near edge. The cutter stays put: moving it would hand one leaf
-    // material the other leaf had already been assigned.
-    let (fold_left, fold_right) = split.diagnostics.fold_band.edges(cutter, width);
-    let left_edge = fold_left.round().clamp(1.0, cutter);
-    let right_edge = fold_right
-        .round()
-        .clamp(cutter, width.saturating_sub(1) as f64);
+    let (left_edge, right_edge) = leaf_edges(width, cutter, split.diagnostics.fold_band);
     let left = Rect::new(0.0, 0.0, left_edge, height as f64);
     let right = Rect::new(right_edge, 0.0, width as f64 - right_edge, height as f64);
     match split.classification {

@@ -2944,13 +2944,29 @@ fn outward_crop(left: f64, top: f64, right: f64, bottom: f64) -> Rect {
     )
 }
 
+/// The box is leaf-local but its coordinates use the upright sheet's grid.
+pub(crate) fn content_in_region(b: Rect, width: f64, height: f64) -> Rect {
+    let left = b.x.clamp(0., width.max(1.) - 1.);
+    let top = b.y.clamp(0., height.max(1.) - 1.);
+    let right = b.right().clamp(left + 1., width);
+    let bottom = b.bottom().clamp(top + 1., height);
+    Rect::new(left, top, right - left, bottom - top)
+}
+
 /// Fraction of the upright sheet retained by a matched crop. Lossless PDF
 /// placement maps the outward-rounded analysis window back to page points.
-pub fn matched_crop_fraction(b: crate::NormalizedRect, grid: (u64, u64)) -> (f64, f64) {
+pub fn matched_crop_fraction(
+    b: crate::NormalizedRect,
+    grid: (u64, u64),
+    region_width: f64,
+) -> (f64, f64) {
     let (w, h) = (grid.0 as f64, grid.1 as f64);
-    let x = b.x * w;
-    let y = b.y * h;
-    let crop = outward_crop(x, y, x + b.width * w, y + b.height * h);
+    let rect = content_in_region(
+        Rect::new(b.x * w, b.y * h, b.width * w, b.height * h),
+        region_width.max(1.),
+        h,
+    );
+    let crop = outward_crop(rect.x, rect.y, rect.right(), rect.bottom());
     (crop.width / w, crop.height / h)
 }
 

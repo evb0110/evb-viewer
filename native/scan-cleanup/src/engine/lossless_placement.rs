@@ -268,8 +268,11 @@ fn grid_at_dpi(width: PhysPt, height: PhysPt, dpi: f64) -> (GridPx, GridPx) {
     (width.grid_px_at_dpi(dpi), height.grid_px_at_dpi(dpi))
 }
 
-fn fit_scale(box_width: UserPt, box_height: UserPt, width: UserPt, height: UserPt) -> f64 {
-    (box_width / width).min(box_height / height)
+/// Overflow of the retained region inside its frame, after paper scaling.
+/// Both sizes must use the same axes and units.
+pub fn retained_fit(frame: (f64, f64), region: (f64, f64), paper_scale: f64) -> f64 {
+    crate::engine::render::paper_fit(frame, (region.0 * paper_scale, region.1 * paper_scale))
+        .min(1.)
 }
 
 /// Reduces a margin pair that leaves no content pixel on its axis to the pair
@@ -517,13 +520,11 @@ pub fn cropped_fit(
             height,
         },
     );
-    fit_scale(
-        fitted.inner_width,
-        fitted.inner_height,
-        UserPt(width),
-        UserPt(height),
+    retained_fit(
+        (fitted.inner_width.get(), fitted.inner_height.get()),
+        (width, height),
+        1.,
     )
-    .min(1.)
 }
 
 fn margin_frames(
@@ -724,13 +725,11 @@ pub(crate) fn plan_lossless_page(
                     (paper_width.get(), paper_height.get()),
                 )
             };
-            let leaf_fit = fit_scale(
-                fitted.inner_width,
-                fitted.inner_height,
-                UserPt(crop.width) * paper_scale,
-                UserPt(crop.height) * paper_scale,
-            )
-            .min(1.0);
+            let leaf_fit = retained_fit(
+                (fitted.inner_width.get(), fitted.inner_height.get()),
+                (crop.width, crop.height),
+                paper_scale,
+            );
             (paper_scale, leaf_fit)
         })
         .collect::<Vec<_>>();

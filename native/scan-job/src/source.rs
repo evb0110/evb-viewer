@@ -608,7 +608,7 @@ impl ReviewRole {
 #[derive(Clone, Copy, Debug)]
 struct CroppedOutput {
     content: Size,
-    lossless_content: Size,
+    kept_content: Size,
     manual: bool,
     explicit_margins: bool,
     margins: evb_scan_cleanup::MarginsMm,
@@ -648,13 +648,49 @@ impl CroppedCohort {
     }
 }
 
+struct PaperOutput {
+    page: u32,
+    half: CanvasHalf,
+    // Matching votes use the nominal paper. Placement keeps the region
+    // between the edge of the sheet and the certified fold.
+    paper: Size,
+    grid: (usize, usize),
+    kept_width: f64,
+    dpi: f64,
+}
+
+impl PaperOutput {
+    fn fit(&self, canvas: DocumentCanvas, lossless: bool) -> (f64, f64) {
+        use evb_scan_cleanup::engine::{lossless_placement, output_geometry, render};
+        let (w, h) = self.grid;
+        let nominal = if self.half == CanvasHalf::Full {
+            w as f64
+        } else {
+            w as f64 / 2.
+        };
+        if lossless {
+            let frame = (canvas.width_points, canvas.height_points);
+            let paper = render::paper_fit(frame, self.paper);
+            let kept = (self.paper.0 * self.kept_width / nominal, self.paper.1);
+            (paper, lossless_placement::retained_fit(frame, kept, paper))
+        } else {
+            output_geometry::paper_region_fit(
+                canvas,
+                self.dpi,
+                (nominal, h as f64),
+                (self.kept_width.round() as usize, h),
+            )
+        }
+    }
+}
+
 struct ClassifiedPage {
     key: Cell,
     size: Size,
     produced_count: usize,
     crop_vote_weight: usize,
     outputs: Vec<CroppedOutput>,
-    paper_halves: Vec<CanvasHalf>,
+    papers: Vec<PaperOutput>,
 }
 
 // Only remove isolated automatic boxes on the dominant stock. Count a
@@ -692,11 +728,11 @@ impl CroppedOutput {
             cropped_margin_scale: scale,
             ..Default::default()
         };
+        let (w, h) = self.kept_content;
         if lossless {
-            let (w, h) = self.lossless_content;
             lossless_placement::cropped_fit(canvas, &options, w, h)
         } else {
-            output_geometry::cropped_fit(canvas, &options, self.content.0, self.content.1)
+            output_geometry::cropped_fit(canvas, &options, w, h)
         }
     }
 }
@@ -759,10 +795,13 @@ impl ReviewTracker {
                 .iter()
                 .map(|o| o.fit(canvas, scale, lossless))
                 .fold(1., f64::min);
-            // An absent crop on the other half still shares this fit.
-            if sheet.len() == 1 && sheet[0].half != CanvasHalf::Full && fit < 1. {
-                spread_fits.insert(sheet[0].page_number, fit);
-            }
+            // A retained, unmeasured sibling can constrain both halves.
+            let fit = if let Some(shared) = spread_fits.get_mut(&sheet[0].page_number) {
+                *shared = shared.min(fit);
+                *shared
+            } else {
+                fit
+            };
             for o in sheet {
                 let size = (o.width_points, o.height_points);
                 let (role, axes) = if fit < 1. - 1e-9 {
@@ -984,6 +1023,15 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
     let mut crop_vote_weight = 0;
     let mut outputs = Vec::new();
     let mut paper_halves = Vec::new();
+    let grid = dimensions((sheet_width, y), p.options.dpi as u32);
+    let (width, height) = grid;
+    let (left, right) =
+        evb_scan_cleanup::engine::render_plan::planned_leaf_widths(&p.options, width as usize);
+    let region_width = |half| match half {
+        CanvasHalf::Full => width as f64,
+        CanvasHalf::Left => left,
+        CanvasHalf::Right => right,
+    };
     if p.options.crop_content {
         let margins = p.options.margins_mm.unwrap_or_default();
         let dx = (margins.left_mm + margins.right_mm) * 72. / 25.4;
@@ -997,14 +1045,14 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
         for half in halves {
             if let Some((b, manual)) = content_box_for_half(p, half, compatible_evidence) {
                 let (bw, bh) = (b.width, b.height);
-                let grid = dimensions((sheet_width, y), p.options.dpi as u32);
-                let (fw, fh) = evb_scan_cleanup::content::matched_crop_fraction(b, grid);
+                let (fw, fh) =
+                    evb_scan_cleanup::content::matched_crop_fraction(b, grid, region_width(half));
                 let cw = sheet_width * bw + dx * scale;
                 let ch = y * bh + dy * scale;
                 if cw.is_finite() && ch.is_finite() && cw > 0. && ch > 0. {
                     outputs.push(CroppedOutput {
                         content: (sheet_width * bw, y * bh),
-                        lossless_content: (sheet_width * fw, y * fh),
+                        kept_content: (sheet_width * fw, y * fh),
                         manual,
                         explicit_margins: false,
                         margins,
@@ -1027,13 +1075,31 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
     } else {
         paper_halves = halves;
     }
+    let papers = paper_halves
+        .into_iter()
+        .map(|half| PaperOutput {
+            page: (p.index + 1) as u32,
+            half,
+            paper: (
+                if half == CanvasHalf::Full {
+                    sheet_width
+                } else {
+                    sheet_width / 2.
+                },
+                y,
+            ),
+            grid: (width as usize, height as usize),
+            kept_width: region_width(half),
+            dpi: p.options.dpi,
+        })
+        .collect();
     Some(ClassifiedPage {
         key,
         size: (x, y),
         produced_count,
         crop_vote_weight,
         outputs,
-        paper_halves,
+        papers,
     })
 }
 
@@ -1044,7 +1110,7 @@ pub struct CanvasAccumulator {
     cropped_votes: PaperTally,
     cropped_cohorts: std::collections::BTreeMap<Option<Cell>, CroppedCohort>,
     crops: Vec<(Option<Cell>, CroppedOutput)>,
-    papers: Vec<(u32, CanvasHalf, Size)>,
+    papers: Vec<PaperOutput>,
     review: Option<ReviewTracker>,
     dpi: f64,
     detection_open: bool,
@@ -1081,9 +1147,7 @@ impl CanvasAccumulator {
             self.cropped_votes
                 .add(page.key, page.size, page.crop_vote_weight);
         }
-        for half in page.paper_halves {
-            self.papers.push(((p.index + 1) as u32, half, page.size));
-        }
+        self.papers.extend(page.papers);
         let explicit_margins = override_for(settings, p.index + 1)["marginsMm"].is_object();
         for mut output in page.outputs {
             output.explicit_margins = explicit_margins;
@@ -1198,17 +1262,35 @@ impl CanvasAccumulator {
         if !emit_review {
             return (Some(canvas), None);
         }
-        let mut spread_fits = std::collections::BTreeMap::new();
+        let mut spread_fits = std::collections::BTreeMap::<u32, f64>::new();
+        let papers: Vec<_> = self
+            .papers
+            .into_iter()
+            .map(|output| {
+                let (paper, overflow) = output.fit(canvas, lossless);
+                if output.half != CanvasHalf::Full {
+                    let shared = spread_fits.entry(output.page).or_insert(1.);
+                    *shared = shared.min(overflow);
+                }
+                (output, paper, overflow)
+            })
+            .collect();
         let mut named = self
             .review
             .map(|tracker| tracker.entries(canvas, scale, lossless, &mut spread_fits))
             .unwrap_or_default();
         // An uncropped output uses the oriented paper, even when detection
         // abstained on just one sheet of an otherwise cropped book.
-        for (page, half, (w, h)) in self.papers {
-            use evb_scan_cleanup::engine::render::{matched_output_scale, paper_fit};
-            let paper = paper_fit((self.w, self.h), (w, h));
-            let fit = matched_output_scale(paper, spread_fits.get(&page).copied().unwrap_or(1.));
+        for (output, paper, overflow) in papers {
+            use evb_scan_cleanup::engine::render::matched_output_scale;
+            let PaperOutput {
+                page,
+                half,
+                paper: (w, h),
+                ..
+            } = output;
+            let fit =
+                matched_output_scale(paper, spread_fits.get(&page).copied().unwrap_or(overflow));
             if fit >= 1. - 1e-9 {
                 continue;
             }
@@ -1360,7 +1442,7 @@ mod tests {
     fn crop(page_number: u32, width_points: f64, height_points: f64) -> CroppedOutput {
         CroppedOutput {
             content: (width_points, height_points),
-            lossless_content: (width_points, height_points),
+            kept_content: (width_points, height_points),
             manual: false,
             explicit_margins: false,
             margins: evb_scan_cleanup::MarginsMm {

@@ -1017,6 +1017,31 @@ pub fn cropped_fit(
     .overflow_fit
 }
 
+/// Fit a retained, uncropped region on its own raster grid. The nominal
+/// paper frame stays centered even when the cut was off center.
+pub fn paper_region_fit(
+    canvas: DocumentCanvas,
+    dpi: f64,
+    paper: (f64, f64),
+    region: (usize, usize),
+) -> (f64, f64) {
+    let options = CleanupOptions {
+        dpi,
+        match_page_size: true,
+        ..Default::default()
+    };
+    let fit = canvas_fit_for(
+        region.0,
+        region.1,
+        paper.0,
+        paper.1,
+        false,
+        &options,
+        &canvas.at_dpi(dpi),
+    );
+    (fit.paper_scale, fit.overflow_fit)
+}
+
 pub(crate) fn canvas_fit_for(
     width: usize,
     height: usize,

@@ -1262,34 +1262,81 @@ fn repeated_scan(
 #[test]
 fn mixed_spread_review_and_completion_match_both_pdf_transforms(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    for (cut, crop, expected) in [
+        (0.5, true, [857, 643]),
+        (0.375, true, [800, 600]),
+        (0.625, true, [600, 800]),
+        (0.375, false, [600, 600]),
+    ] {
+        check_spread_scales(cut, crop, expected)?;
+    }
+    Ok(())
+}
+
+fn check_spread_scales(
+    cut: f64,
+    crop_enabled: bool,
+    expected: [i32; 2],
+) -> Result<(), Box<dyn std::error::Error>> {
     use serde_json::json;
+    let last = if crop_enabled { 6 } else { 4 };
+    let split = (1152. * cut) as usize;
     let mut data = make_lined_pgm(1152, 864);
     let start = data.len() - 1152 * 864;
     for row in data[start..].chunks_exact_mut(1152) {
-        row[576..].fill(255);
+        if cut > 0.5 {
+            row[..split].fill(255);
+        } else {
+            row[split..].fill(255);
+        }
     }
-    let host = repeated_scan("mixed-spread", 6, 1152., 864., &data)?;
+    let host = repeated_scan(
+        "mixed-spread",
+        if crop_enabled { 6 } else { 1 },
+        1152.,
+        864.,
+        &data,
+    )?;
+    if !crop_enabled {
+        let ordinary = repeated_scan("ordinary-spreads", 3, 864., 648., &make_lined_pgm(864, 648))?;
+        let joined =
+            evb_pdf_page_ops::ScanSource::join(&[fs::read(&ordinary.src)?, fs::read(&host.src)?])?;
+        fs::write(&host.src, joined)?;
+        fs::remove_dir_all(ordinary.dir)?;
+    }
     let mut evidence = json!({"layoutDetectionComplete":true});
-    let crop = |width: f64| {
+    let crop = |width: f64, height: f64| {
         json!({"contentBox":{
             "xNormalized":0,"yNormalized":0,"widthNormalized":width/1152.,
-            "heightNormalized":648./864.,"rotationDegrees":0
+            "heightNormalized":height/864.,"rotationDegrees":0
         }})
     };
-    for n in 1..=6 {
-        let (left, right) = if n == 6 {
-            (crop(504.), json!({}))
+    for n in 1..=last {
+        let (left, right) = if !crop_enabled {
+            (json!({}), json!({}))
+        } else if n != last {
+            (crop(432., 648.), crop(432., 648.))
+        } else if cut > 0.5 {
+            (json!({}), crop(360., 720.))
+        } else if cut < 0.5 {
+            (crop(360., 720.), json!({}))
         } else {
-            (crop(432.), crop(432.))
+            (crop(504., 648.), json!({}))
+        };
+        let edge = if n == last { cut } else { 0.5 };
+        let (w, h) = if !crop_enabled && n != last {
+            (864, 648)
+        } else {
+            (1152, 864)
         };
         evidence["layoutByPage"][n.to_string()] = json!("two-page-spread");
         evidence["pagePlanEvidenceByPage"][n.to_string()] = json!({
             "pageNumber":n,"rotationDegrees":0,"layoutClassification":"two-page-spread",
-            "automaticSplit":{"xNormalized":0.5,"rotationDegrees":0},
+            "automaticSplit":{"xNormalized":edge,"rotationDegrees":0},
             "sourceCleanupGeometry":{
-                "schemaVersion":1,"rotationDegrees":0,"gridWidthPx":1152,"gridHeightPx":864,
+                "schemaVersion":1,"rotationDegrees":0,"gridWidthPx":w,"gridHeightPx":h,
                 "verticalOwnership":[],"leafBoundaries":{
-                    "leftEndXNormalized":0.5,"rightStartXNormalized":0.5,"certification":"kept"
+                    "leftEndXNormalized":edge,"rightStartXNormalized":edge,"certification":"kept"
                 }
             },
             "outputs":{"left":left,"right":right}
@@ -1297,17 +1344,17 @@ fn mixed_spread_review_and_completion_match_both_pdf_transforms(
     }
     let options = ConvertOptions {
         settings: json!({
-            "layoutMode":"auto","outputMode":"color","crop":true,"matchPageSize":true,"preserveOriginalQuality":true,
+            "layoutMode":"auto","outputMode":"color","crop":crop_enabled,"matchPageSize":true,"preserveOriginalQuality":true,
             "marginsMm":{"leftMm":0,"topMm":0,"rightMm":0,"bottomMm":0}
         }),
         review: Some(evidence),
-        pages: Some(vec![6]),
+        pages: Some(vec![last]),
         ..Default::default()
     };
     let review = convert(
         &host,
         &ConvertOptions {
-            preview: Some(6),
+            preview: Some(last),
             ..options.clone()
         },
     )?
@@ -1320,7 +1367,7 @@ fn mixed_spread_review_and_completion_match_both_pdf_transforms(
     let bytes = fs::read(host.dir.join("output"))?;
     let mut pdf = evb_pdf_page_ops::ScanSource::open(&bytes)?;
     let info: serde_json::Value = serde_json::from_slice(&pdf.inspect(1, 2)?)?;
-    for (i, half, tenths) in [(0usize, "left", 857), (1, "right", 643)] {
+    for (i, half, tenths) in [(0usize, "left", expected[0]), (1, "right", expected[1])] {
         let matrix = &info["pages"][i]["rasterUses"][0]["placement"];
         let measured = matrix[0]
             .as_f64()
@@ -1328,14 +1375,23 @@ fn mixed_spread_review_and_completion_match_both_pdf_transforms(
             .hypot(matrix[1].as_f64().unwrap())
             / 1152.;
         assert_eq!((measured * 1000.).round() as i32, tenths, "{matrix}");
-        let entry = &review["entries"][i];
-        assert_eq!(entry["pageNumber"], 6);
+        let entry = review["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["half"] == half)
+            .unwrap();
+        assert_eq!(entry["pageNumber"], last);
         assert_eq!(entry["half"], half);
-        assert_eq!(entry["scalePercent"], f64::from(tenths) / 10.);
+        assert_eq!(
+            entry["scalePercent"],
+            f64::from(tenths) / 10.,
+            "cut={cut}, crop={crop_enabled}, {review}"
+        );
         let reported: Vec<_> = summary
             .warning_events
             .iter()
-            .filter(|row| row["pageNumber"] == 6 && row["half"] == half)
+            .filter(|row| row["pageNumber"] == last && row["half"] == half)
             .filter_map(|row| row["event"]["scalePercentTenths"].as_i64())
             .collect();
         assert_eq!(reported, [i64::from(tenths)]);
