@@ -243,10 +243,25 @@ impl Slot {
     /// Before accepting a late copy or hash as the opened version. A sample
     /// can disprove identity, never authorize deletion of a displaced file.
     fn check_opening(&self, path: &Path) -> Result<(), Error> {
-        if let (Some(seen), Some(known)) = (&self.seen, self.sample.get())
-            && !seen.still_holds(path)?
-            && sample(path)? != *known
-        {
+        let Some(seen) = &self.seen else {
+            return Ok(());
+        };
+        if seen.still_holds(path)? {
+            return Ok(());
+        }
+        if let Some(known) = self.content.get() {
+            if content(&mut File::open(path)?)? != *known {
+                return Err(changed());
+            }
+            return Ok(());
+        }
+        if let Some(known) = self.sample.get() {
+            if sample(path)? != *known {
+                return Err(changed());
+            }
+            return Ok(());
+        }
+        if seen.is_lasting() {
             return Err(changed());
         }
         Ok(())
@@ -505,6 +520,9 @@ impl Slot {
         }
         if let Some((path, fact)) = destination {
             self.describe_opened(directory)?;
+            if !self.changed_since_crash {
+                self.check_opening(&path)?;
+            }
             return Ok(Base {
                 path,
                 kept: Kept::Destination(fact),
@@ -1427,13 +1445,13 @@ fn ensure_directory<'a>(
             .unwrap_or_else(|| "document.pdf".into());
         let moved = matches!(std::fs::metadata(source), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
         // A second view opened after the replacement names the new file, not the one the edits are on.
-        let other = !moved
+        let revision_changed = !moved
             && (engine::file_revision(source)? != revision
                 || document.opened.as_ref().is_some_and(|file| {
                     engine::handle_revision(&file.lock().unwrap())
                         .is_ok_and(|opened| opened != revision)
-                }))
-            && document.unchanged(source).is_none();
+                }));
+        let other = revision_changed && document.unchanged(source).is_none();
         let created = if moved || other {
             // The file was moved, deleted or replaced after it opened: its bytes are still the open
             // handle's, and the edits go on a copy of them. A replaced file stays the destination, so
@@ -1462,12 +1480,21 @@ fn ensure_directory<'a>(
             let can_clone = store::witness::path_fact(source)?.as_deref() == document.fact()
                 && document.check_opening(source).is_ok();
             DocumentDirectory::create(store, Name::File(&name), None, Init::Destination(source))
-                .map(|mut directory| {
+                .and_then(|mut directory| {
+                    if !revision_changed
+                        && let Some(opened) = document.fact()
+                        && !store::witness::same(
+                            directory.snapshot().baseline.as_deref(),
+                            Some(opened),
+                        )
+                    {
+                        directory.rebaseline(opened.to_owned())?;
+                    }
                     // At once where that is free; `keep_copy` handles the other disks.
                     if !can_clone || directory.clone_destination().is_err() {
                         document.describe_known(&mut directory);
                     }
-                    directory
+                    Ok(directory)
                 })
         };
         *slot = Some(created.map_err(store_error)?);

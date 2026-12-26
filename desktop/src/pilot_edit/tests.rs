@@ -3392,6 +3392,159 @@ fn a_changed_mtime_needs_more_than_a_matching_sample_for_both_saves() {
     }
 }
 
+#[test]
+fn same_time_renumbered_replacement_preserves_save_as_and_recovery() {
+    use store::drill::testing;
+    use store::publication::Destination;
+    for whole_hash in [false, true] {
+        for plain_save_first in [false, true] {
+            let case = format!("whole_hash {whole_hash}, plain_save_first {plain_save_first}");
+            let root = tempfile::tempdir().unwrap();
+            let source = root.path().join("book.pdf");
+            let target = root.path().join("rescue.pdf");
+            std::fs::write(&source, ORIGINAL).unwrap();
+            let store = Store::open(&root.path().join("store")).unwrap();
+            let revision = engine::file_revision(&source).unwrap();
+            testing::stop_clock();
+            let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+            if whole_hash {
+                edits.remember_content(u64::MAX);
+            } else {
+                edits.remember_sample(0);
+            }
+            edits.import(vec![], &revision).unwrap();
+            edits.unpublished = true;
+            testing::clear();
+
+            let mut other = ORIGINAL.to_vec();
+            other[10] ^= 1;
+            let next = root.path().join("other.pdf");
+            std::fs::write(&next, &other).unwrap();
+            File::options()
+                .write(true)
+                .open(&next)
+                .unwrap()
+                .set_modified(source.metadata().unwrap().modified().unwrap())
+                .unwrap();
+            std::fs::rename(&next, &source).unwrap();
+            assert_eq!(engine::file_revision(&source).unwrap(), revision);
+
+            store::fsio::NO_CLONE.set(true);
+            testing::take_read();
+            {
+                let mut slot = edits.document.directory.lock().unwrap();
+                let directory =
+                    ensure_directory(&mut slot, &edits.document, &source, &revision).unwrap();
+                assert_eq!(
+                    testing::take_read(),
+                    0,
+                    "{case}: no full read before first Save"
+                );
+                let (judged, _) = directory.judge_destination_to_show().unwrap();
+                assert!(
+                    !matches!(judged, Destination::Same(_)),
+                    "{case}: replacement must not recover as Same: {judged:?}"
+                );
+            }
+            if plain_save_first {
+                // Plain Save must refuse to overwrite the replacement.
+                let plain = edits.save(None, &revision, &[]);
+                assert!(
+                    plain.is_err(),
+                    "{case}: plain Save overwrote replacement: {plain:?}"
+                );
+                assert_eq!(std::fs::read(&source).unwrap(), other);
+            }
+            // Save As must rescue the opened original bytes via the open handle.
+            let rescued = edits.save(Some(&target), &revision, &[]);
+            store::fsio::NO_CLONE.set(false);
+            assert!(
+                matches!(rescued, Ok(Saved::Done)),
+                "{case}: Save As should rescue opened bytes: {rescued:?}"
+            );
+            assert_eq!(std::fs::read(&target).unwrap(), ORIGINAL);
+            assert_eq!(std::fs::read(&source).unwrap(), other);
+        }
+    }
+}
+
+#[test]
+fn change_time_rewrite_cannot_be_adopted_without_a_sample() {
+    use std::io::Write;
+    use store::drill::testing;
+    let mut other = ORIGINAL.to_vec();
+    other[10] ^= 1;
+
+    // 1) Normal <=64 MiB PDF with whole opening hash (no sample): neither keep_copy nor base may adopt rewrite.
+    for checkpoint_before_rewrite in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("book.pdf");
+        std::fs::write(&source, ORIGINAL).unwrap();
+        let store = Store::open(&root.path().join("store")).unwrap();
+        let revision = engine::file_revision(&source).unwrap();
+        testing::stop_clock();
+        let edits = PilotEdit::new(source.clone(), Some(store));
+        edits.remember_content(u64::MAX);
+        testing::clear();
+
+        store::fsio::NO_CLONE.set(true);
+        if checkpoint_before_rewrite {
+            let mut slot = edits.document.directory.lock().unwrap();
+            ensure_directory(&mut slot, &edits.document, &source, &revision).unwrap();
+        }
+        let modified = source.metadata().unwrap().modified().unwrap();
+        let mut file = File::options().write(true).open(&source).unwrap();
+        file.write_all(&other).unwrap();
+        file.set_modified(modified).unwrap();
+        drop(file);
+        if !checkpoint_before_rewrite {
+            let mut slot = edits.document.directory.lock().unwrap();
+            ensure_directory(&mut slot, &edits.document, &source, &revision).unwrap();
+        }
+        let kept = edits.document.keep_copy(|_, _| true);
+        store::fsio::NO_CLONE.set(false);
+        assert!(
+            kept.is_err(),
+            "checkpoint_before_rewrite {checkpoint_before_rewrite}: keep_copy adopted ctime rewrite"
+        );
+        let mut slot = edits.document.directory.lock().unwrap();
+        let directory = slot.as_mut().unwrap();
+        assert!(directory.snapshot().current.is_none());
+        let base = edits.document.base(directory);
+        assert!(
+            base.is_err(),
+            "checkpoint_before_rewrite {checkpoint_before_rewrite}: base adopted ctime rewrite"
+        );
+        assert_eq!(std::fs::read(&source).unwrap(), other);
+    }
+
+    // 2) Before either background hash or sample finishes: ctime movement still blocks adoption.
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("book.pdf");
+    std::fs::write(&source, ORIGINAL).unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    testing::stop_clock();
+    let edits = PilotEdit::new(source.clone(), Some(store));
+    testing::clear();
+    let modified = source.metadata().unwrap().modified().unwrap();
+    let mut file = File::options().write(true).open(&source).unwrap();
+    file.write_all(&other).unwrap();
+    file.set_modified(modified).unwrap();
+    drop(file);
+    store::fsio::NO_CLONE.set(true);
+    let mut slot = edits.document.directory.lock().unwrap();
+    let directory = ensure_directory(&mut slot, &edits.document, &source, &revision).unwrap();
+    let base = edits.document.base(directory);
+    store::fsio::NO_CLONE.set(false);
+    assert!(
+        base.is_err(),
+        "base adopted ctime rewrite before hash/sample"
+    );
+    assert!(directory.snapshot().opened_content().is_none());
+    assert_eq!(std::fs::read(&source).unwrap(), other);
+}
+
 /// The pages are read from the path after the content was. A sync program that puts another file of the same
 /// size and time there, before or during that read, must not lend its pages to the opened content.
 #[test]

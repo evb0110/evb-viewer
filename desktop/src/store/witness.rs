@@ -505,6 +505,10 @@ impl Seen {
         Ok(self.is_lasting && is_approved(path, Some(&self.approval))?)
     }
 
+    pub fn is_lasting(&self) -> bool {
+        self.is_lasting
+    }
+
     /// The approval, if a file that still has it later has not changed since this look. That takes a real file
     /// id, and a last change so long before the look that every later one shows another time. The clock that
     /// times the file must be the one of this computer to tell.
