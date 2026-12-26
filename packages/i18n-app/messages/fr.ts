@@ -2211,6 +2211,7 @@ export default {
         rotateCcw: 'Pivoter dans le sens antihoraire',
         insertBefore: 'Insérer des pages avant',
         insertAfter: 'Insérer des pages après',
+        insertBlankPage: 'Insérer une page vierge',
         setOpeningPage: 'Définir comme page d’ouverture',
         resetOpeningPage: 'Réinitialiser la page d’ouverture',
         selectAll: 'Tout sélectionner',

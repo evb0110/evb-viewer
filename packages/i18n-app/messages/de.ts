@@ -2219,6 +2219,7 @@ export default {
         rotateCcw: 'Gegen den Uhrzeigersinn drehen',
         insertBefore: 'Seiten davor einfügen',
         insertAfter: 'Seiten danach einfügen',
+        insertBlankPage: 'Leere Seite einfügen',
         setOpeningPage: 'Als Startseite festlegen',
         resetOpeningPage: 'Startseite zurücksetzen',
         selectAll: 'Alle auswählen',

@@ -2204,6 +2204,7 @@ export default {
         rotateCcw: 'Linksom draaien',
         insertBefore: 'Pagina’s ervoor invoegen',
         insertAfter: 'Pagina’s erna invoegen',
+        insertBlankPage: 'Lege pagina invoegen',
         setOpeningPage: 'Instellen als openingspagina',
         resetOpeningPage: 'Openingspagina herstellen',
         selectAll: 'Alles selecteren',

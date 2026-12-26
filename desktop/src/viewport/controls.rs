@@ -2776,6 +2776,10 @@ impl Viewer {
                 window.focus(&self.focus, cx);
                 self.add_whiteboard_page(cx);
             }
+            InsertBlankPage => {
+                window.focus(&self.focus, cx);
+                self.insert_blank_page(pages, cx);
+            }
             InsertPagesBefore => {
                 let targets = pages.unwrap_or_else(|| self.page_targets());
                 self.insert_pages(true, targets, cx)

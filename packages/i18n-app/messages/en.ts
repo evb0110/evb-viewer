@@ -2176,6 +2176,7 @@ export default {
         rotateCcw: 'Rotate Counterclockwise',
         insertBefore: 'Insert Pages Before',
         insertAfter: 'Insert Pages After',
+        insertBlankPage: 'Insert Blank Page',
         setOpeningPage: 'Set as Opening Page',
         resetOpeningPage: 'Reset Opening Page',
         selectAll: 'Select All',

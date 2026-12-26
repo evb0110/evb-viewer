@@ -89,6 +89,7 @@ actions!(
         DeleteAnnotation,
         InsertPagesBefore,
         InsertPagesAfter,
+        InsertBlankPage,
         AddWhiteboardPage,
         RotatePagesClockwise,
         RotatePagesCounterclockwise,
@@ -187,6 +188,7 @@ pub enum Action {
     ConvertDjvu,
     InsertPagesBefore,
     InsertPagesAfter,
+    InsertBlankPage,
     AddWhiteboardPage,
     /// Moves the selected pages one place up or down (the page list's keyboard move).
     MovePagesUp,
@@ -410,6 +412,11 @@ impl Action {
                 "ph:file-plus",
             ),
             Self::InsertPagesAfter => ("insert-pages-after", "pageOps.insertAfter", "ph:file-plus"),
+            Self::InsertBlankPage => (
+                "insert-blank-page",
+                "pageOps.insertBlankPage",
+                "ph:file-plus",
+            ),
             Self::AddWhiteboardPage => (
                 "add-whiteboard-page",
                 "annotations.addWhiteboardPage",
@@ -675,6 +682,7 @@ impl Action {
                 | ConvertDjvu
                 | InsertPagesBefore
                 | InsertPagesAfter
+                | InsertBlankPage
                 | AddWhiteboardPage
                 | MovePagesUp
                 | MovePagesDown
@@ -802,6 +810,7 @@ impl Action {
             | DeletePages
             | InsertPagesBefore
             | InsertPagesAfter => (focus.pdf, editing && !focus.saving),
+            InsertBlankPage => (focus.pdf && !focus.whiteboard, editing && !focus.saving),
             AddWhiteboardPage => (focus.pdf && focus.whiteboard, editing),
             ExtractPages => (focus.pdf, editing && !focus.exporting),
             // The page list's Alt+Up and Alt+Down; the menu leaves them out.
@@ -941,6 +950,7 @@ impl Action {
             Self::ConvertDjvu => Box::new(ConvertDjvu),
             Self::InsertPagesBefore => Box::new(InsertPagesBefore),
             Self::InsertPagesAfter => Box::new(InsertPagesAfter),
+            Self::InsertBlankPage => Box::new(InsertBlankPage),
             Self::AddWhiteboardPage => Box::new(AddWhiteboardPage),
             Self::EqualizePageSizes => Box::new(EqualizePageSizes),
             Self::NumberPages => Box::new(NumberPages),
@@ -1118,6 +1128,8 @@ impl Action {
             Some(Self::InsertPagesBefore)
         } else if any.is::<InsertPagesAfter>() {
             Some(Self::InsertPagesAfter)
+        } else if any.is::<InsertBlankPage>() {
+            Some(Self::InsertBlankPage)
         } else if any.is::<AddWhiteboardPage>() {
             Some(Self::AddWhiteboardPage)
         } else if any.is::<EqualizePageSizes>() {
@@ -1448,6 +1460,14 @@ mod tests {
                 })
                 .enabled
         );
+        assert!(Action::InsertBlankPage.state(pdf).enabled);
+        assert!(!Action::InsertBlankPage.state(board).visible);
+        assert!(!Action::InsertBlankPage.state(board).enabled);
+        assert!(
+            !Action::InsertBlankPage
+                .state(Focus { pdf: false, ..pdf })
+                .visible
+        );
     }
 
     #[test]
@@ -1646,6 +1666,7 @@ mod tests {
             DeletePages,
             InsertPagesBefore,
             InsertPagesAfter,
+            InsertBlankPage,
             AddWhiteboardPage,
             MovePagesUp,
             MovePagesDown,
@@ -2065,6 +2086,7 @@ mod tests {
             ConvertDjvu,
             InsertPagesBefore,
             InsertPagesAfter,
+            InsertBlankPage,
             AddWhiteboardPage,
             MovePagesUp,
             MovePagesDown,
@@ -2137,6 +2159,7 @@ mod tests {
                 | ConvertDjvu
                 | InsertPagesBefore
                 | InsertPagesAfter
+                | InsertBlankPage
                 | AddWhiteboardPage
                 | MovePagesUp
                 | MovePagesDown

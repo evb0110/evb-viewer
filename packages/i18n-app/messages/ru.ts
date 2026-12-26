@@ -2264,6 +2264,7 @@ export default {
         rotateCcw: 'Повернуть против часовой стрелки',
         insertBefore: 'Вставить страницы перед',
         insertAfter: 'Вставить страницы после',
+        insertBlankPage: 'Вставить пустую страницу',
         setOpeningPage: 'Сделать начальной страницей',
         resetOpeningPage: 'Сбросить начальную страницу',
         selectAll: 'Выделить все',

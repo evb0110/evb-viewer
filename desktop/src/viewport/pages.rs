@@ -303,6 +303,14 @@ impl Viewer {
             ui::MenuEntry::Separator,
             row(InsertPagesBefore, focus),
             row(InsertPagesAfter, focus),
+            row(
+                if focus.whiteboard {
+                    AddWhiteboardPage
+                } else {
+                    InsertBlankPage
+                },
+                focus,
+            ),
         ];
         // One page: Reset when it is the opening page, else Set it.
         if let [page] = targets.pages[..] {
@@ -856,14 +864,65 @@ impl Viewer {
     /// Appends one blank A4 portrait page to a whiteboard through the standard
     /// page-insertion path, so the addition is one undoable edit (`PdfAnnotationsPanel.vue`).
     pub(super) fn add_whiteboard_page(&mut self, cx: &mut Context<Self>) {
-        if !self.is_whiteboard(cx) || self.editor.busy() || !self.editable() {
+        if !self.is_whiteboard(cx) {
+            return;
+        }
+        let Some(pages) = self.pdf_pages() else {
+            return;
+        };
+        let after = pages.len() as u32;
+        let generation = self.shown_generation();
+        let size = (
+            f64::from(crate::whiteboard::A4_PORTRAIT_WIDTH),
+            f64::from(crate::whiteboard::A4_PORTRAIT_HEIGHT),
+        );
+        self.insert_blank_page_at(after, size, generation, true, cx);
+    }
+
+    /// Inserts one blank page into any editable PDF, matching the visible size of the
+    /// reference page right before the insertion point (or page 1 / A4 if empty).
+    pub(super) fn insert_blank_page(&mut self, targets: Option<Targets>, cx: &mut Context<Self>) {
+        let Some(pages) = self.pdf_pages() else {
+            return;
+        };
+        let total = pages.len() as u32;
+        let targets = match targets {
+            Some(targets) => {
+                if !self.targets_current(targets.generation, cx) {
+                    return;
+                }
+                targets
+            }
+            None => self.page_targets(),
+        };
+        let after = targets
+            .pages
+            .last()
+            .map_or(self.page as u32, |page| page + 1)
+            .min(total);
+        let generation = targets.generation;
+        let reference = pages
+            .get(after.saturating_sub(1) as usize)
+            .or_else(|| pages.first());
+        let size = blank_page_size(reference);
+        self.insert_blank_page_at(after, size, generation, false, cx);
+    }
+
+    /// Shared owner for blank-page insertion (both ordinary PDFs and whiteboards).
+    pub(super) fn insert_blank_page_at(
+        &mut self,
+        after: u32,
+        size: (f64, f64),
+        generation: u64,
+        whiteboard: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.busy() || !self.editable() {
             return;
         }
         let (Some(shared), Some(pages)) = (self.shared().cloned(), self.pdf_pages()) else {
             return;
         };
-        let after = pages.len() as u32;
-        let generation = self.shown_generation();
         if self.reopening()
             || shared.read(cx).pages_blocked().is_some()
             || shared.read(cx).current(generation).is_err()
@@ -871,15 +930,30 @@ impl Viewer {
             return;
         }
         if self.ocr_reading(cx) {
-            return self.ask_after_ocr(AfterOcr::WhiteboardPage, cx);
+            return self.ask_after_ocr(
+                AfterOcr::BlankPage {
+                    after,
+                    size,
+                    generation,
+                    whiteboard,
+                },
+                cx,
+            );
         }
-        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let temp_path = std::env::temp_dir().join(format!(
-            "evb-whiteboard-page-{}-{seq}.pdf",
-            std::process::id()
-        ));
-        if let Err(error) = std::fs::write(&temp_path, crate::whiteboard::build_blank_pdf(1)) {
+        let scratch = match crate::engine::Scratch::create() {
+            Ok(scratch) => scratch,
+            Err(error) => {
+                self.editor
+                    .feedback_unchanged("errors.pageOps.insert", Some(error.to_string()));
+                cx.notify();
+                return;
+            }
+        };
+        let temp_path = scratch.path().join("blank-page.pdf");
+        if let Err(error) = std::fs::write(
+            &temp_path,
+            crate::whiteboard::build_blank_pdf_with_size(1, size.0, size.1),
+        ) {
             self.editor
                 .feedback_unchanged("errors.pageOps.insert", Some(error.to_string()));
             cx.notify();
@@ -887,34 +961,38 @@ impl Viewer {
         }
         let op = PageOp::Insert {
             after,
-            sources: vec![temp_path.clone()],
+            sources: vec![temp_path],
         };
         let name = op.name();
         let owner = shared.entity_id();
-        self.record(json!({
+        let mut event = json!({
             "event": "page-operation",
             "operation": name,
             "pages": [],
             "after": after,
-            "whiteboard": true,
-        }));
+            "blank": true,
+        });
+        if whiteboard {
+            event["whiteboard"] = json!(true);
+        }
+        self.record(event);
         let started = shared.update(cx, |shared, cx| shared.run_pages(op, pages, generation, cx));
         let task = match started {
             Ok(task) => task,
             Err(error) => {
-                let _ = std::fs::remove_file(&temp_path);
                 if !matches!(error.code.as_str(), "busy" | "stale") {
                     self.page_op_failed(name, &error, cx);
                 }
                 return;
             }
         };
-        self.tab.whiteboard_append = Some((generation, after));
+        self.tab.blank_insert = Some((generation, after));
         self.editor.feedback_key("pageOps.operationInProgress");
         cx.notify();
         cx.spawn(async move |this, cx| {
+            let _scratch = scratch;
             let result = task.await;
-            let _ = std::fs::remove_file(&temp_path);
+            drop(_scratch);
             let _ = this.update(cx, |viewer, cx| {
                 if viewer.shared().map(|doc| doc.entity_id()) != Some(owner) {
                     return;
@@ -922,13 +1000,14 @@ impl Viewer {
                 if !matches!(
                     result,
                     Ok(Paged::Done { .. } | Paged::Equalized { changed: true, .. })
-                ) && viewer.tab.whiteboard_append == Some((generation, after))
+                ) && viewer.tab.blank_insert == Some((generation, after))
                 {
-                    viewer.tab.whiteboard_append = None;
+                    viewer.tab.blank_insert = None;
                 }
                 match result {
                     Ok(Paged::Done { .. } | Paged::Equalized { changed: true, .. }) => {
                         viewer.editor.feedback_key("");
+                        viewer.controls.page_op_notice = None;
                         viewer.record(json!({"event": "page-operation-done", "operation": name}));
                     }
                     Ok(Paged::Unchanged | Paged::Equalized { changed: false, .. }) => {
@@ -1086,6 +1165,35 @@ impl Viewer {
             }
             Err(error) => self.page_op_failed("extract", &error, cx),
         }
+    }
+}
+
+/// Visible physical dimensions (in points) for a blank page inserted beside `page`.
+fn blank_page_size(page: Option<&PageBox>) -> (f64, f64) {
+    let fallback = (
+        f64::from(crate::whiteboard::A4_PORTRAIT_WIDTH),
+        f64::from(crate::whiteboard::A4_PORTRAIT_HEIGHT),
+    );
+    let Some(page) = page else {
+        return fallback;
+    };
+    let [x0, y0, x1, y1] = page.view_box;
+    let unit = if page.user_unit.is_finite() && page.user_unit > 0.0 {
+        page.user_unit
+    } else {
+        1.0
+    };
+    let raw_w = (x1 - x0).abs() * unit;
+    let raw_h = (y1 - y0).abs() * unit;
+    let (w, h) = if matches!(page.rotation % 360, 90 | 270) {
+        (raw_h, raw_w)
+    } else {
+        (raw_w, raw_h)
+    };
+    if w.is_finite() && w > 0.0 && h.is_finite() && h > 0.0 {
+        (w, h)
+    } else {
+        fallback
     }
 }
 
@@ -2316,6 +2424,180 @@ mod tests {
                 2,
                 "stale Undo click must not undo a later edit"
             );
+        });
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn blank_page_size_matches_visible_dimensions_including_rotation_and_user_unit() {
+        let letter = PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        assert_eq!(blank_page_size(Some(&letter)), (612., 792.));
+
+        let rotated = PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 90,
+            user_unit: 2.,
+        };
+        assert_eq!(blank_page_size(Some(&rotated)), (1584., 1224.));
+
+        assert_eq!(blank_page_size(None), (595., 842.));
+    }
+
+    #[gpui::test]
+    fn ordinary_pdf_can_insert_blank_page_from_menu_and_thumbnail_targets(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::tab::tests::{linked, logged};
+
+        let (linked, cx) = linked(cx, "ordinary-blank-page");
+        let (a, log, dir) = cx.read(|cx| {
+            let linked = linked.read(cx);
+            (linked.a.clone(), linked.log.clone(), linked.dir.clone())
+        });
+
+        // Page thumbnail context menu offers Insert Blank Page on an ordinary PDF.
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                assert!(!viewer.is_whiteboard(cx));
+                let targets = viewer.page_targets_at(2);
+                let focus = viewer.focus_state(window, cx);
+                let entries = viewer.page_menu_entries(targets, focus, cx);
+                let has_blank = entries.iter().any(|entry| {
+                    matches!(
+                        entry,
+                        ui::MenuEntry::Item(item)
+                            if matches!(
+                                item.value,
+                                Choice::Command {
+                                    action: Action::InsertBlankPage,
+                                    ..
+                                }
+                            ) && !item.disabled
+                    )
+                });
+                assert!(
+                    has_blank,
+                    "thumbnail context menu must offer InsertBlankPage"
+                );
+            });
+        });
+
+        // Dispatching InsertBlankPage without targets inserts after the current page, and an
+        // immediate second press while paging is active is ignored.
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.page = 2;
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::InsertBlankPage, Origin::Menu, target, window, cx);
+                viewer.dispatch(Action::InsertBlankPage, Origin::Menu, target, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let ops = logged(&log, "tab-a", "page-operation");
+        assert_eq!(ops.len(), 1);
+        assert_eq!(ops[0]["operation"], "insert");
+        assert_eq!(ops[0]["after"], 2);
+        assert_eq!(ops[0]["blank"], true);
+        assert!(ops[0].get("whiteboard").is_none());
+
+        // Dispatching InsertBlankPage with explicit thumbnail targets inserts after the last target.
+        // Swap to a fresh SharedDocument so the second dispatch does not race the first task.
+        let path = dir.join("pages.pdf");
+        let revision = crate::engine::file_revision(&path).unwrap();
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                let mut edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
+                edits.import(Vec::new(), &revision).unwrap();
+                let fresh = cx.new(|cx| {
+                    crate::workspace::document::SharedDocument::new(
+                        path.clone(),
+                        revision.clone(),
+                        Some(edits),
+                        cx,
+                    )
+                });
+                viewer.set_owner(fresh);
+                let targets = viewer.page_targets_at(3);
+                let doc_target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch_on(
+                    Action::InsertBlankPage,
+                    Origin::Menu,
+                    doc_target,
+                    Some(targets),
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        let ops = logged(&log, "tab-a", "page-operation");
+        assert_eq!(ops.len(), 2);
+        assert_eq!(ops[1]["operation"], "insert");
+        assert_eq!(ops[1]["after"], 3);
+        assert_eq!(ops[1]["blank"], true);
+
+        // Top-menu InsertBlankPage (pages = None) honors multi-page thumbnail selection.
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                let mut edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
+                edits.import(Vec::new(), &revision).unwrap();
+                let fresh = cx.new(|cx| {
+                    crate::workspace::document::SharedDocument::new(
+                        path.clone(),
+                        revision.clone(),
+                        Some(edits),
+                        cx,
+                    )
+                });
+                viewer.set_owner(fresh);
+                viewer.page = 1;
+                viewer.rail.selection.toggle(1);
+                viewer.rail.selection.toggle(3);
+                let doc_target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::InsertBlankPage, Origin::Menu, doc_target, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let ops = logged(&log, "tab-a", "page-operation");
+        assert_eq!(ops.len(), 3);
+        assert_eq!(ops[2]["operation"], "insert");
+        assert_eq!(ops[2]["after"], 3);
+        assert_eq!(ops[2]["blank"], true);
+
+        // Whiteboards expose AddWhiteboardPage without a duplicate InsertBlankPage command in
+        // either the thumbnail context menu or More Tools.
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                let targets = viewer.page_targets_at(1);
+                let board_focus = Focus {
+                    whiteboard: true,
+                    ..viewer.focus_state(window, cx)
+                };
+                let entries = viewer.page_menu_entries(targets, board_focus, cx);
+                let menu_actions: Vec<Action> = entries
+                    .into_iter()
+                    .filter_map(|entry| match entry {
+                        ui::MenuEntry::Item(item) => match item.value {
+                            Choice::Command { action, .. } => Some(action),
+                            _ => None,
+                        },
+                        _ => None,
+                    })
+                    .collect();
+                assert!(
+                    menu_actions.contains(&Action::AddWhiteboardPage),
+                    "whiteboard thumbnail menu must offer AddWhiteboardPage"
+                );
+                assert!(
+                    !menu_actions.contains(&Action::InsertBlankPage),
+                    "whiteboard thumbnail menu must not duplicate InsertBlankPage"
+                );
+            });
         });
 
         let _ = std::fs::remove_dir_all(dir);
