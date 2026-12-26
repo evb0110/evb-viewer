@@ -75,7 +75,18 @@ function getPluralRules(locale: string): Intl.PluralRules {
     return rules;
 }
 
+function isPortugueseLocale(locale: string) {
+    return locale.trim().toLowerCase().split(/[-_]/u)[0] === 'pt';
+}
+
 function getPluralCategory(locale: string, count: number): TPluralCategory {
+    // CLDR maps 0 to `one` for Portuguese (`i = 0..1`), whereas Portuguese UI
+    // counts use the plural form ("0 páginas", "0 arquivos"). Explicit `zero`
+    // forms still take precedence in `selectPluralMessageForm`.
+    if (count === 0 && isPortugueseLocale(locale)) {
+        return 'other';
+    }
+
     return getPluralRules(locale).select(count);
 }
 

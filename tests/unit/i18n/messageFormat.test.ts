@@ -20,6 +20,21 @@ describe('message formatting', () => {
         expect(formatTranslationLeaf(leaf, { count: 3 }, 'en')).toBe('3 files');
     });
 
+    it('uses the plural other form for zero in Portuguese while keeping explicit zero overrides and French singular zero', () => {
+        const withoutZero = plural({
+            one: '{count} ficheiro',
+            other: '{count} ficheiros',
+        });
+
+        expect(formatTranslationLeaf(withoutZero, { count: 0 }, 'pt')).toBe('0 ficheiros');
+        expect(formatTranslationLeaf(withoutZero, { count: 0 }, 'pt-BR')).toBe('0 ficheiros');
+        expect(formatTranslationLeaf(withoutZero, { count: 1 }, 'pt')).toBe('1 ficheiro');
+        expect(formatTranslationLeaf(withoutZero, { count: 1 }, 'pt-BR')).toBe('1 ficheiro');
+        expect(formatTranslationLeaf(withoutZero, { count: 0 }, 'fr')).toBe('0 ficheiro');
+        expect(formatTranslationLeaf(LOCALE_MESSAGES.pt.ocr.allPages, { count: 0 }, 'pt')).toBe('0 páginas');
+        expect(formatTranslationLeaf(LOCALE_MESSAGES['pt-BR'].ocr.allPages, { count: 0 }, 'pt-BR')).toBe('0 páginas');
+    });
+
     it('formats the Russian scan cleanup page count with the correct case', () => {
         const selected = LOCALE_MESSAGES.ru.scanCleanup.pages.count;
 
