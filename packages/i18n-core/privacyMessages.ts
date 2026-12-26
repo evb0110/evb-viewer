@@ -46,7 +46,7 @@ export const PRIVACY_MESSAGES = {
         },
         assistant: {
             heading: 'Optional assistant services',
-            body: 'Assistant features are optional. When you use an assistant backed by Codex, OpenAI, or Anthropic Claude, prompts and any content or attachments you choose to include are sent to that provider under your account and are governed by that provider’s terms and privacy policy. EVB Viewer does not sell this information.',
+            body: 'Assistant features are optional. When you use an assistant backed by Codex, Claude, Pi, or another configured provider, prompts and any content or attachments you choose to include are sent to that provider under your account and are governed by that provider’s terms and privacy policy. EVB Viewer does not sell this information.',
         },
         diagnostics: {
             heading: 'Optional Sentry error reports',
@@ -62,7 +62,7 @@ export const PRIVACY_MESSAGES = {
         },
         settings: {
             heading: 'Settings, recent files, and updates',
-            body: 'App preferences, workspace state, and recent-file references may be stored locally on your device. The desktop app may contact GitHub to check for and download software updates. Operating-system and app-store services may process additional technical information under their own policies.',
+            body: 'App preferences, workspace state, and recent-file references may be stored locally on your device. The desktop app may contact the EVB Viewer release service, GitHub, and its download mirror to check for and download software updates. Operating-system and app-store services may process additional technical information under their own policies.',
         },
         storage: {
             heading: 'Cookies and browser storage',
@@ -94,7 +94,7 @@ export const PRIVACY_MESSAGES = {
         },
         assistant: {
             heading: 'Optionale Assistentendienste',
-            body: 'Assistentenfunktionen sind optional. Wenn du einen auf Codex, OpenAI oder Anthropic Claude basierenden Assistenten verwendest, werden Eingaben sowie von dir ausgewählte Inhalte oder Anhänge über dein Konto an den jeweiligen Anbieter gesendet und unterliegen dessen Bedingungen und Datenschutzerklärung. EVB Viewer verkauft diese Informationen nicht.',
+            body: 'Assistentenfunktionen sind optional. Wenn du einen auf Codex, Claude, Pi oder einem anderen konfigurierten Anbieter basierenden Assistenten verwendest, werden Eingaben sowie von dir ausgewählte Inhalte oder Anhänge über dein Konto an den jeweiligen Anbieter gesendet und unterliegen dessen Bedingungen und Datenschutzerklärung. EVB Viewer verkauft diese Informationen nicht.',
         },
         diagnostics: {
             heading: 'Optionale Sentry-Fehlerberichte',
@@ -110,7 +110,7 @@ export const PRIVACY_MESSAGES = {
         },
         settings: {
             heading: 'Einstellungen, zuletzt verwendete Dateien und Updates',
-            body: 'App-Einstellungen, Arbeitsbereichszustand und Verweise auf zuletzt verwendete Dateien können lokal auf deinem Gerät gespeichert werden. Die Desktop-App kann GitHub kontaktieren, um Softwareupdates zu suchen und herunterzuladen. Betriebssystem- und App-Store-Dienste können nach ihren eigenen Richtlinien weitere technische Informationen verarbeiten.',
+            body: 'App-Einstellungen, Arbeitsbereichszustand und Verweise auf zuletzt verwendete Dateien können lokal auf deinem Gerät gespeichert werden. Die Desktop-App kann den EVB-Viewer-Releasedienst, GitHub und dessen Download-Mirror kontaktieren, um Softwareupdates zu suchen und herunterzuladen. Betriebssystem- und App-Store-Dienste können nach ihren eigenen Richtlinien weitere technische Informationen verarbeiten.',
         },
         storage: {
             heading: 'Cookies und Browserspeicher',
@@ -143,7 +143,7 @@ export const PRIVACY_MESSAGES = {
         },
         assistant: {
             heading: 'Servicios opcionales de asistente',
-            body: 'Las funciones de asistente son opcionales. Cuando utilizas un asistente basado en Codex, OpenAI o Anthropic Claude, las instrucciones y el contenido o los archivos adjuntos que decidas incluir se envían a ese proveedor mediante tu cuenta y se rigen por sus condiciones y política de privacidad. EVB Viewer no vende esta información.',
+            body: 'Las funciones de asistente son opcionales. Cuando utilizas un asistente basado en Codex, Claude, Pi u otro proveedor configurado, las instrucciones y el contenido o los archivos adjuntos que decidas incluir se envían a ese proveedor mediante tu cuenta y se rigen por sus condiciones y política de privacidad. EVB Viewer no vende esta información.',
         },
         diagnostics: {
             heading: 'Informes de errores opcionales de Sentry',
@@ -159,7 +159,7 @@ export const PRIVACY_MESSAGES = {
         },
         settings: {
             heading: 'Configuración, archivos recientes y actualizaciones',
-            body: 'Las preferencias de la aplicación, el estado del espacio de trabajo y las referencias a archivos recientes pueden almacenarse localmente en tu dispositivo. La aplicación de escritorio puede contactar con GitHub para buscar y descargar actualizaciones. El sistema operativo y los servicios de la tienda de aplicaciones pueden tratar información técnica adicional conforme a sus propias políticas.',
+            body: 'Las preferencias de la aplicación, el estado del espacio de trabajo y las referencias a archivos recientes pueden almacenarse localmente en tu dispositivo. La aplicación de escritorio puede contactar con el servicio de versiones de EVB Viewer, GitHub y su espejo de descargas para buscar y descargar actualizaciones. El sistema operativo y los servicios de la tienda de aplicaciones pueden tratar información técnica adicional conforme a sus propias políticas.',
         },
         storage: {
             heading: 'Cookies y almacenamiento del navegador',
@@ -192,7 +192,7 @@ export const PRIVACY_MESSAGES = {
         },
         assistant: {
             heading: 'Services d’assistant optionnels',
-            body: 'Les fonctions d’assistant sont optionnelles. Lorsque vous utilisez un assistant reposant sur Codex, OpenAI ou Anthropic Claude, les requêtes ainsi que le contenu ou les pièces jointes que vous choisissez d’inclure sont envoyés à ce fournisseur avec votre compte et relèvent de ses conditions et de sa politique de confidentialité. EVB Viewer ne vend pas ces informations.',
+            body: 'Les fonctions d’assistant sont optionnelles. Lorsque vous utilisez un assistant reposant sur Codex, Claude, Pi ou un autre fournisseur configuré, les requêtes ainsi que le contenu ou les pièces jointes que vous choisissez d’inclure sont envoyés à ce fournisseur avec votre compte et relèvent de ses conditions et de sa politique de confidentialité. EVB Viewer ne vend pas ces informations.',
         },
         diagnostics: {
             heading: 'Rapports d’erreur Sentry facultatifs',
@@ -208,7 +208,7 @@ export const PRIVACY_MESSAGES = {
         },
         settings: {
             heading: 'Réglages, fichiers récents et mises à jour',
-            body: 'Les préférences de l’application, l’état de l’espace de travail et les références aux fichiers récents peuvent être stockés localement sur votre appareil. L’application de bureau peut contacter GitHub pour rechercher et télécharger des mises à jour. Le système d’exploitation et les services de la boutique d’applications peuvent traiter d’autres données techniques selon leurs propres politiques.',
+            body: 'Les préférences de l’application, l’état de l’espace de travail et les références aux fichiers récents peuvent être stockés localement sur votre appareil. L’application de bureau peut contacter le service de versions d’EVB Viewer, GitHub et son miroir de téléchargement pour rechercher et télécharger des mises à jour. Le système d’exploitation et les services de la boutique d’applications peuvent traiter d’autres données techniques selon leurs propres politiques.',
         },
         storage: {
             heading: 'Cookies et stockage du navigateur',
@@ -240,7 +240,7 @@ export const PRIVACY_MESSAGES = {
         },
         assistant: {
             heading: 'Servizi opzionali dell’assistente',
-            body: 'Le funzionalità dell’assistente sono opzionali. Quando utilizzi un assistente basato su Codex, OpenAI o Anthropic Claude, le richieste e gli eventuali contenuti o allegati che scegli di includere vengono inviati a quel fornitore tramite il tuo account e sono regolati dai suoi termini e dalla sua informativa sulla privacy. EVB Viewer non vende queste informazioni.',
+            body: 'Le funzionalità dell’assistente sono opzionali. Quando utilizzi un assistente basato su Codex, Claude, Pi o un altro fornitore configurato, le richieste e gli eventuali contenuti o allegati che scegli di includere vengono inviati a quel fornitore tramite il tuo account e sono regolati dai suoi termini e dalla sua informativa sulla privacy. EVB Viewer non vende queste informazioni.',
         },
         diagnostics: {
             heading: 'Report di errore Sentry opzionali',
@@ -256,7 +256,7 @@ export const PRIVACY_MESSAGES = {
         },
         settings: {
             heading: 'Impostazioni, file recenti e aggiornamenti',
-            body: 'Le preferenze dell’app, lo stato dell’area di lavoro e i riferimenti ai file recenti possono essere archiviati localmente sul tuo dispositivo. L’app desktop può contattare GitHub per cercare e scaricare aggiornamenti software. Il sistema operativo e i servizi dello store possono elaborare ulteriori informazioni tecniche secondo le proprie politiche.',
+            body: 'Le preferenze dell’app, lo stato dell’area di lavoro e i riferimenti ai file recenti possono essere archiviati localmente sul tuo dispositivo. L’app desktop può contattare il servizio di rilascio di EVB Viewer, GitHub e il relativo mirror di download per cercare e scaricare aggiornamenti software. Il sistema operativo e i servizi dello store possono elaborare ulteriori informazioni tecniche secondo le proprie politiche.',
         },
         storage: {
             heading: 'Cookie e archiviazione del browser',
@@ -287,7 +287,7 @@ export const PRIVACY_MESSAGES = {
         },
         assistant: {
             heading: 'Optionele assistentdiensten',
-            body: 'Assistentfuncties zijn optioneel. Wanneer je een assistent gebruikt die is gebaseerd op Codex, OpenAI of Anthropic Claude, worden prompts en alle inhoud of bijlagen die je kiest via je account naar die aanbieder gestuurd en vallen ze onder de voorwaarden en het privacybeleid van die aanbieder. EVB Viewer verkoopt deze informatie niet.',
+            body: 'Assistentfuncties zijn optioneel. Wanneer je een assistent gebruikt die is gebaseerd op Codex, Claude, Pi of een andere geconfigureerde aanbieder, worden prompts en alle inhoud of bijlagen die je kiest via je account naar die aanbieder gestuurd en vallen ze onder de voorwaarden en het privacybeleid van die aanbieder. EVB Viewer verkoopt deze informatie niet.',
         },
         diagnostics: {
             heading: 'Optionele Sentry-foutrapporten',
@@ -303,7 +303,7 @@ export const PRIVACY_MESSAGES = {
         },
         settings: {
             heading: 'Instellingen, recente bestanden en updates',
-            body: 'Appvoorkeuren, de status van de werkruimte en verwijzingen naar recente bestanden kunnen lokaal op je apparaat worden opgeslagen. De desktop-app kan GitHub benaderen om software-updates te controleren en te downloaden. Het besturingssysteem en appstorediensten kunnen aanvullende technische gegevens verwerken volgens hun eigen beleid.',
+            body: 'Appvoorkeuren, de status van de werkruimte en verwijzingen naar recente bestanden kunnen lokaal op je apparaat worden opgeslagen. De desktop-app kan de releaseservice van EVB Viewer, GitHub en de downloadmirror benaderen om software-updates te controleren en te downloaden. Het besturingssysteem en appstorediensten kunnen aanvullende technische gegevens verwerken volgens hun eigen beleid.',
         },
         storage: {
             heading: 'Cookies en browseropslag',
@@ -335,7 +335,7 @@ export const PRIVACY_MESSAGES = {
         },
         assistant: {
             heading: 'Serviços opcionais do assistente',
-            body: 'As funcionalidades do assistente são opcionais. Quando utiliza um assistente baseado no Codex, OpenAI ou Anthropic Claude, os pedidos e qualquer conteúdo ou anexo que decida incluir são enviados a esse fornecedor através da sua conta e regem-se pelos respetivos termos e política de privacidade. O EVB Viewer não vende estas informações.',
+            body: 'As funcionalidades do assistente são opcionais. Quando utiliza um assistente baseado no Codex, Claude, Pi ou noutro fornecedor configurado, os pedidos e qualquer conteúdo ou anexo que decida incluir são enviados a esse fornecedor através da sua conta e regem-se pelos respetivos termos e política de privacidade. O EVB Viewer não vende estas informações.',
         },
         diagnostics: {
             heading: 'Relatórios de erros opcionais do Sentry',
@@ -351,7 +351,7 @@ export const PRIVACY_MESSAGES = {
         },
         settings: {
             heading: 'Definições, ficheiros recentes e atualizações',
-            body: 'As preferências da aplicação, o estado da área de trabalho e as referências a ficheiros recentes podem ser armazenados localmente no seu dispositivo. A aplicação desktop pode contactar o GitHub para procurar e transferir atualizações. O sistema operativo e os serviços da loja de aplicações podem processar informações técnicas adicionais segundo as respetivas políticas.',
+            body: 'As preferências da aplicação, o estado da área de trabalho e as referências a ficheiros recentes podem ser armazenados localmente no seu dispositivo. A aplicação desktop pode contactar o serviço de versões do EVB Viewer, o GitHub e o respetivo espelho de transferências para procurar e transferir atualizações. O sistema operativo e os serviços da loja de aplicações podem processar informações técnicas adicionais segundo as respetivas políticas.',
         },
         storage: {
             heading: 'Cookies e armazenamento do navegador',
@@ -383,7 +383,7 @@ export const PRIVACY_MESSAGES = {
         },
         assistant: {
             heading: 'Serviços opcionais do assistente',
-            body: 'Os recursos do assistente são opcionais. Quando você usa um assistente baseado no Codex, OpenAI ou Anthropic Claude, as solicitações e qualquer conteúdo ou anexo que você decidir incluir são enviados a esse provedor por meio da sua conta e seguem os termos e a política de privacidade dele. O EVB Viewer não vende essas informações.',
+            body: 'Os recursos do assistente são opcionais. Quando você usa um assistente baseado no Codex, Claude, Pi ou outro provedor configurado, as solicitações e qualquer conteúdo ou anexo que você decidir incluir são enviados a esse provedor por meio da sua conta e seguem os termos e a política de privacidade dele. O EVB Viewer não vende essas informações.',
         },
         diagnostics: {
             heading: 'Relatórios de erros opcionais do Sentry',
@@ -399,7 +399,7 @@ export const PRIVACY_MESSAGES = {
         },
         settings: {
             heading: 'Configurações, arquivos recentes e atualizações',
-            body: 'As preferências do aplicativo, o estado da área de trabalho e as referências a arquivos recentes podem ser armazenados localmente no seu dispositivo. O aplicativo desktop pode acessar o GitHub para procurar e baixar atualizações. O sistema operacional e os serviços da loja de aplicativos podem processar outras informações técnicas conforme suas próprias políticas.',
+            body: 'As preferências do aplicativo, o estado da área de trabalho e as referências a arquivos recentes podem ser armazenados localmente no seu dispositivo. O aplicativo desktop pode acessar o serviço de versões do EVB Viewer, o GitHub e seu espelho de downloads para procurar e baixar atualizações. O sistema operacional e os serviços da loja de aplicativos podem processar outras informações técnicas conforme suas próprias políticas.',
         },
         storage: {
             heading: 'Cookies e armazenamento do navegador',
@@ -431,7 +431,7 @@ export const PRIVACY_MESSAGES = {
         },
         assistant: {
             heading: 'Опциональные сервисы ассистента',
-            body: 'Функции ассистента необязательны. При использовании ассистента на базе Codex, OpenAI или Anthropic Claude запросы, а также выбранные вами материалы и вложения отправляются соответствующему провайдеру через вашу учётную запись и регулируются его условиями и политикой конфиденциальности. EVB Viewer не продаёт эту информацию.',
+            body: 'Функции ассистента необязательны. При использовании ассистента на базе Codex, Claude, Pi или другого настроенного провайдера запросы, а также выбранные вами материалы и вложения отправляются соответствующему провайдеру через вашу учётную запись и регулируются его условиями и политикой конфиденциальности. EVB Viewer не продаёт эту информацию.',
         },
         diagnostics: {
             heading: 'Необязательные отчёты об ошибках через Sentry',
@@ -447,7 +447,7 @@ export const PRIVACY_MESSAGES = {
         },
         settings: {
             heading: 'Настройки, недавние файлы и обновления',
-            body: 'Настройки приложения, состояние рабочего пространства и ссылки на недавние файлы могут храниться локально на вашем устройстве. Десктопное приложение может обращаться к GitHub для проверки и загрузки обновлений. Службы операционной системы и магазина приложений могут обрабатывать дополнительную техническую информацию согласно собственным политикам.',
+            body: 'Настройки приложения, состояние рабочего пространства и ссылки на недавние файлы могут храниться локально на вашем устройстве. Десктопное приложение может обращаться к службе релизов EVB Viewer, GitHub и его зеркалу загрузок для проверки и загрузки обновлений. Службы операционной системы и магазина приложений могут обрабатывать дополнительную техническую информацию согласно собственным политикам.',
         },
         storage: {
             heading: 'Файлы cookie и хранилища браузера',

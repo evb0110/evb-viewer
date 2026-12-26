@@ -122,7 +122,7 @@ export default {
             mixedNote: 'Las zonas de imagen se aplican con el modo de salida «Texto + imágenes».',
             useMixedOutput: 'Usar salida mixta',
             delete: 'Eliminar la zona seleccionada',
-            resizeHandle: 'Cambiar el tamaño de la zona desde {direction}',
+            resizeHandle: 'Cambiar el tamaño de la zona desde la {direction}',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'esquina superior izquierda',
@@ -389,8 +389,8 @@ export default {
             cutter: 'Posición de la línea divisoria',
             cutterHint: 'Arrastra para moverla; haz doble clic para restablecerla. Usa las teclas de flecha para desplazarla poco a poco.',
             contentBoxFor: 'Cuadro de contenido editable para {half}',
-            placement: 'Colocación de {half}; arrastra o usa las teclas de flecha para ajustarla a un anclaje',
-            resizeContent: 'Cambia el tamaño del cuadro de contenido de {half} desde {direction}',
+            placement: 'Colocación de la {half}; arrastra o usa las teclas de flecha para ajustarla a un anclaje',
+            resizeContent: 'Cambia el tamaño del cuadro de contenido de la {half} ({direction})',
             resizeDirections: {
                 n: 'borde superior',
                 ne: 'esquina superior derecha',
@@ -566,7 +566,7 @@ export default {
             }),
         },
         sourceTextOmitted:
-            'Se omitió el texto original en la salida de {count} página(s) de origen: {pages}. La búsqueda y la copia no están disponibles en las páginas de salida afectadas. Ejecute OCR en el PDF limpio para recuperar el texto buscable.',
+            'Se omitió el texto original en la salida de {count} página(s) de origen: {pages}. La búsqueda y la copia no están disponibles en las páginas de salida afectadas. Ejecuta OCR en el PDF limpio para recuperar el texto buscable.',
         sourceTextOmittedMorePages: '{pages} y {remaining} más',
         accessibilityTagsRemoved:
             'Se eliminaron las etiquetas de accesibilidad porque las páginas limpiadas ya no coinciden con la estructura original del documento.',
@@ -1202,7 +1202,7 @@ export default {
             options: {
                 balanced: 'Equilibrado',
                 accurate: 'Usar diccionarios',
-                'poor-scan': 'Escaneo pobre',
+                'poor-scan': 'Escaneo deficiente',
             },
             help: {
                 balanced: 'Usar los ajustes de reconocimiento predeterminados.',
@@ -1673,8 +1673,8 @@ export default {
             secretUnreadable: '{label}: no se pudo descifrar el secreto {name} en este equipo. Vuelve a introducirlo en Ajustes.',
             argsUnreadable: '{label}: no se pudieron descifrar los argumentos de inicio en este equipo. Vuelve a introducirlos en Ajustes.',
             unmatchedQuote: 'Los argumentos de inicio tienen una comilla sin cerrar.',
-            shadowSameAsBase: 'El directorio sombra de Codex debe ser distinto de su directorio base.',
-            shadowCodexOnly: '{label}: un directorio sombra solo se aplica a instancias de Codex.',
+            shadowSameAsBase: 'El directorio de inicio alternativo de Codex debe ser distinto de su directorio base.',
+            shadowCodexOnly: '{label}: un directorio de inicio alternativo solo se aplica a instancias de Codex.',
             instanceNotConfigured: 'La instancia de proveedor del asistente «{id}» no está configurada.',
             storeUnsupported: 'El archivo de instancias de proveedor del asistente no tiene un formato compatible.',
             launchArgUnsupported:
@@ -1998,8 +1998,8 @@ export default {
             one: '{count} resultado',
             other: '{count} resultados',
         }),
-        forQuery: 'para “{query}”',
-        showingRange: 'Coincidencias {start}–{end}. Continúe con Siguiente o Anterior.',
+        forQuery: 'para «{query}»',
+        showingRange: 'Coincidencias {start}–{end}. Continúa con Siguiente o Anterior.',
         page: 'Página {page}',
         pageWithCount: plural({
             one: 'Página {page} ({count} coincidencia)',
@@ -2212,6 +2212,7 @@ export default {
         deselectPageTooltip: 'Deseleccionar página',
         deselect: 'Deseleccionar todo',
         operationInProgress: 'Procesando páginas...',
+        notInserted: 'No insertado, tipo de archivo no compatible: {names}',
         movePages: 'Mover páginas',
         movePagesUp: 'Subir páginas',
         movePagesDown: 'Bajar páginas',
@@ -2271,7 +2272,7 @@ export default {
             'Envía un recuento anónimo al día a nuestro propio servidor de analítica con la versión de la aplicación, el sistema operativo, la arquitectura, la distribución y si es el primer recuento de esa semana o mes. No se envía ningún identificador, dato de documento ni ruta de archivo.',
         general: 'General',
         author: 'Nombre del autor',
-        authorPlaceholder: 'Su nombre para anotaciones',
+        authorPlaceholder: 'Tu nombre para anotaciones',
         authorDescription: 'Se muestra como autor en notas adhesivas y comentarios.',
         suppressUnencryptedSaveNotice: 'No avisar antes de eliminar la protección con contraseña del PDF',
         suppressUnencryptedSaveNoticeDescription: 'El PDF guardado no requerirá la contraseña original.',
@@ -2597,6 +2598,8 @@ export default {
             djvuComponentsRequired:
                 'Este índice DjVu guarda sus páginas en archivos separados. Ábrelo de nuevo y selecciona el índice junto con los archivos que están a su lado.',
             changedWhileOpening: 'El archivo cambió mientras se abría. Vuelve a abrirlo.',
+            replacedAfterExtract: 'Otro archivo ocupa ahora el nombre del PDF extraído. No se ha abierto.',
+            extractedUnchecked: 'El PDF extraído se escribió, pero no se pudo comprobar. No se ha abierto.',
             invalid: 'El archivo está dañado o no es un documento compatible.',
             emptyPdf: 'El archivo PDF está vacío (0 bytes)',
             noPages: 'Este PDF no tiene páginas.',
@@ -2613,7 +2616,7 @@ export default {
             unclearVersionKept:
                 'Se conservó como {path} una versión anterior de este PDF o de otro cuyo nombre solo se diferencia en las mayúsculas. Compara los archivos antes de eliminar {path}. Este aviso vuelve cada vez que abres uno de los dos PDF hasta que lo cierres.',
             browserStorageTitle: 'El almacenamiento del navegador no está disponible',
-            browserStorageDescription: '“{name}” está abierto en memoria, pero no volverá a aparecer tras recargar.',
+            browserStorageDescription: '«{name}» está abierto en memoria, pero no volverá a aparecer tras recargar.',
             xfaFormUnsupportedTitle: 'Formulario XFA no compatible',
             xfaFormUnsupportedDescription:
                 'Este PDF usa un formulario XFA dinámico que EVB Viewer no puede mostrar. Solo se muestran sus páginas estáticas de sustitución.',
@@ -2684,8 +2687,8 @@ export default {
             unencryptedSaveCopy: 'Guardar una copia…',
             assistantRemovedTitle: '¿Guardar sin las páginas eliminadas?',
             assistantRemovedDescription: plural({
-                one: 'El asistente eliminó {count} página de este documento desde el último guardado. Si guarda ahora, esa página también desaparecerá del archivo. Si cancela, el archivo y sus cambios sin guardar quedan como están.',
-                other: 'El asistente eliminó {count} páginas de este documento desde el último guardado. Si guarda ahora, esas páginas también desaparecerán del archivo. Si cancela, el archivo y sus cambios sin guardar quedan como están.',
+                one: 'El asistente eliminó {count} página de este documento desde el último guardado. Si guardas ahora, esa página también desaparecerá del archivo. Si cancelas, el archivo y tus cambios sin guardar quedan como están.',
+                other: 'El asistente eliminó {count} páginas de este documento desde el último guardado. Si guardas ahora, esas páginas también desaparecerán del archivo. Si cancelas, el archivo y tus cambios sin guardar quedan como están.',
             }),
         },
         export: {
@@ -2848,7 +2851,7 @@ export default {
             hearNoMore: 'No volver a avisar',
             documentLeftOut: 'No se pudo recuperar un documento de una sesión anterior. Sus archivos se conservan en {path}.',
             documentExposed:
-                'No se pudo recuperar un documento de una sesión anterior. Sus archivos están en {path}. No inicie una versión anterior de EVB Viewer hasta que estos archivos se hayan movido a otra carpeta, porque los eliminaría.',
+                'No se pudo recuperar un documento de una sesión anterior. Sus archivos están en {path}. No inicies una versión anterior de EVB Viewer hasta que estos archivos se hayan movido a otra carpeta, porque los eliminaría.',
             changesLeftOut:
                 'No se pudieron leer algunos cambios sin guardar. Los demás están abiertos y se conserva una copia completa en {path}.',
             windowLeftOut: 'No se pudieron volver a abrir las pestañas de una ventana anterior. Sus datos se conservan en {path}.',

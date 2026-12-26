@@ -122,7 +122,7 @@ export default {
             mixedNote: 'Les zones d’image s’appliquent avec le mode de sortie « Texte + images ».',
             useMixedOutput: 'Utiliser la sortie mixte',
             delete: 'Supprimer la zone sélectionnée',
-            resizeHandle: 'Redimensionner la zone depuis {direction}',
+            resizeHandle: 'Redimensionner la zone depuis le {direction}',
             zoneLabel: 'Zone {number} : {kind}',
             corners: {
                 nw: 'coin supérieur gauche',
@@ -389,8 +389,8 @@ export default {
             cutterHint:
                 'Faites glisser pour la déplacer ; double-cliquez pour la réinitialiser. Utilisez les touches fléchées pour l’ajuster.',
             contentBoxFor: 'Zone de contenu modifiable pour {half}',
-            placement: 'Placement de {half} ; faites glisser ou utilisez les touches fléchées pour l’aligner sur un point d’ancrage',
-            resizeContent: 'Redimensionnez la zone de contenu de {half} depuis le {direction}',
+            placement: 'Placement de la {half} ; faites glisser ou utilisez les touches fléchées pour l’aligner sur un point d’ancrage',
+            resizeContent: 'Redimensionnez la zone de contenu de la {half} depuis le {direction}',
             resizeDirections: {
                 n: 'bord supérieur',
                 ne: 'coin supérieur droit',
@@ -475,7 +475,7 @@ export default {
             failed: 'Impossible d’enregistrer ces réglages. Ils s’appliquent jusqu’à la fermeture du document.',
         },
         notSavedYet: 'Pas encore enregistré.',
-        openResultFailed: "Le PDF nettoyé n'a pas pu être ouvert",
+        openResultFailed: 'Le PDF nettoyé n’a pas pu être ouvert',
         outputClosedBeforeSaveAs:
             'Enregistrer sous n’est plus disponible depuis cette notification. Utilisez Enregistrer sous dans l’onglet du PDF nettoyé, ou rouvrez le PDF.',
         saveAs: 'Enregistrer sous…',
@@ -1091,10 +1091,10 @@ export default {
         stroke: 'Contour',
         textSize: 'Taille du texte',
         moveTextBox: 'Faire glisser pour déplacer la zone de texte',
-        moveImage: "Déplacer l'image",
-        resizeImageHandle: "Redimensionner l'image depuis {direction}",
-        rotateImage: "Faire pivoter l'image",
-        readOnlyBorderStyle: "Le style de bordure de cette étiquette ne peut pas être modifié ici ; elle garde son aspect d'origine.",
+        moveImage: 'Déplacer l’image',
+        resizeImageHandle: 'Redimensionner l’image depuis {direction}',
+        rotateImage: 'Faire pivoter l’image',
+        readOnlyBorderStyle: 'Le style de bordure de cette étiquette ne peut pas être modifié ici ; elle garde son aspect d’origine.',
         textResizeHint:
             'Faites glisser la poignée pour déplacer la zone. Double-cliquez sur le texte pour le modifier. Les coins redimensionnent le texte et les côtés ajustent les retours à la ligne.',
         penType: 'Type de stylo',
@@ -1689,8 +1689,8 @@ export default {
             argsUnreadable:
                 '{label} : les arguments de lancement n’ont pas pu être déchiffrés sur cet ordinateur. Saisissez-les de nouveau dans les paramètres.',
             unmatchedQuote: 'Les arguments de lancement contiennent un guillemet non fermé.',
-            shadowSameAsBase: 'Le dossier fantôme de Codex doit différer de son dossier de base.',
-            shadowCodexOnly: '{label} : un dossier fantôme ne s’applique qu’aux instances Codex.',
+            shadowSameAsBase: 'Le répertoire personnel alternatif de Codex doit différer de son répertoire de base.',
+            shadowCodexOnly: '{label} : un répertoire personnel alternatif ne s’applique qu’aux instances Codex.',
             instanceNotConfigured: 'L’instance de fournisseur de l’assistant « {id} » n’est pas configurée.',
             storeUnsupported: 'Le fichier des instances de fournisseur de l’assistant n’est pas dans un format pris en charge.',
             launchArgUnsupported:
@@ -1724,7 +1724,7 @@ export default {
             imageShare: '{percent} % d’images',
             noImages: 'Aucune image',
             dpi: '~{dpi} DPI',
-            flateImages: '{count} Flate/brutes',
+            flateImages: 'Flate/brut : {count}',
             jpegImages: '{count} JPEG',
             monochromeImages: '{count} 1 bit',
             scannedPages: plural({
@@ -2179,9 +2179,9 @@ export default {
         noFileOpen: 'Aucun fichier ouvert',
         unsavedChanges: 'Modifications non enregistrées : cliquez pour enregistrer',
         allSaved: 'Toutes les modifications sont enregistrées',
-        saveFailed: 'Le dernier enregistrement a échoué',
+        saveFailed: 'Échec de l’enregistrement',
         saveChanges: 'Enregistrer les modifications',
-        savingChanges: 'Enregistrement des modifications',
+        savingChanges: 'Enregistrement en cours',
         fileSizeUnknown: 'Taille : -',
         fileSizeValue: 'Taille : {size}',
         zoomValue: 'Zoom : {zoom} %',
@@ -2229,6 +2229,7 @@ export default {
         deselectPageTooltip: 'Désélectionner la page',
         deselect: 'Tout désélectionner',
         operationInProgress: 'Traitement des pages...',
+        notInserted: 'Non inséré, type de fichier non pris en charge : {names}',
         movePages: 'Déplacer les pages',
         movePagesUp: 'Monter les pages',
         movePagesDown: 'Descendre les pages',
@@ -2620,6 +2621,8 @@ export default {
             djvuComponentsRequired:
                 'Cet index DjVu conserve ses pages dans des fichiers séparés. Ouvrez-le à nouveau et sélectionnez l’index avec les fichiers situés à côté.',
             changedWhileOpening: 'Le fichier a été modifié pendant son ouverture. Ouvrez-le à nouveau.',
+            replacedAfterExtract: 'Un autre fichier porte désormais le nom du PDF extrait. Il n’a pas été ouvert.',
+            extractedUnchecked: 'Le PDF extrait a été écrit, mais n’a pas pu être vérifié. Il n’a pas été ouvert.',
             invalid: 'Le fichier est endommagé ou n’est pas un document pris en charge.',
             emptyPdf: 'Le fichier PDF est vide (0 octet)',
             noPages: 'Ce PDF ne contient aucune page.',

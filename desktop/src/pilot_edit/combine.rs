@@ -1217,14 +1217,15 @@ pub fn combine(
     })
 }
 
-/// `sources` as one PDF, for an insertion or an image opened as a document: a single PDF as it is,
-/// anything else converted first into scratch that lives as long as the returned holder. On a worker.
+#[cfg(test)]
 pub fn one_pdf(sources: &[PathBuf]) -> Result<(Option<Scratch>, PathBuf, Vec<LostText>), Error> {
     one_pdf_reporting(sources, &Stop::default(), &mut |_| {})
         .map_err(|error| error.unwrap_or_else(no_pdf))
 }
 
-/// The same, telling where it is. `None` when `stop` ended it, within a moment and leaving nothing.
+/// `sources` as one PDF, for an insertion or an image opened as a document: a single PDF as it is,
+/// anything else converted first into scratch that lives as long as the returned holder. On a worker.
+/// `None` when `stop` ended it, within a moment and leaving nothing.
 pub fn one_pdf_reporting(
     sources: &[PathBuf],
     stop: &Stop,

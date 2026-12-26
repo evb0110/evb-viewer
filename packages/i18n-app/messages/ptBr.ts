@@ -122,7 +122,7 @@ export default {
             mixedNote: 'As zonas de imagem funcionam no modo de saída “Texto + imagens”.',
             useMixedOutput: 'Usar saída mista',
             delete: 'Excluir a zona selecionada',
-            resizeHandle: 'Redimensionar a zona a partir de {direction}',
+            resizeHandle: 'Redimensionar a zona a partir do {direction}',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'canto superior esquerdo',
@@ -191,7 +191,6 @@ export default {
             resize: 'Redimensionar lista de páginas',
             resetAction: 'Redefinir',
             count: plural({
-                zero: '{count} páginas de origem',
                 one: '{count} página de origem',
                 other: '{count} páginas de origem',
             }),
@@ -377,13 +376,11 @@ export default {
                 fittedBoth: 'A página {page} foi reduzida para caber no tamanho de página comum.',
                 affects: 'A página {page} influencia o tamanho de página comum.',
                 multiple: plural({
-                    zero: '{count} páginas influenciam o tamanho de página comum.',
                     one: '{count} página influencia o tamanho de página comum.',
                     other: '{count} páginas influenciam o tamanho de página comum.',
                 }),
                 reviewPage: 'Revisar a página {page}',
                 reviewPages: plural({
-                    zero: 'Revisar {count} páginas',
                     one: 'Revisar {count} página',
                     other: 'Revisar {count} páginas',
                 }),
@@ -391,8 +388,8 @@ export default {
             cutter: 'Posição da linha divisória',
             cutterHint: 'Arraste para movê-la; clique duas vezes para redefinir. Use as teclas de seta para pequenos ajustes.',
             contentBoxFor: 'Caixa de conteúdo editável para {half}',
-            placement: 'Colocação de {half}; arraste ou use as teclas de seta para encaixar em uma âncora',
-            resizeContent: 'Redimensione a caixa de conteúdo {half} do {direction}',
+            placement: 'Colocação da {half}; arraste ou use as teclas de seta para encaixar em uma âncora',
+            resizeContent: 'Redimensione a caixa de conteúdo da {half} ({direction})',
             resizeDirections: {
                 n: 'borda superior',
                 ne: 'canto superior direito',
@@ -861,7 +858,6 @@ export default {
             reasoningActive: 'Pensando',
             reasoningDone: 'Raciocínio concluído',
             steps: plural({
-                zero: '{count} passos',
                 one: '{count} passo',
                 other: '{count} passos',
             }),
@@ -1151,7 +1147,7 @@ export default {
         highlightLabel: 'Destaque',
         underlineLabel: 'Sublinhado',
         strikeOutLabel: 'Tachado',
-        squiggleLabel: 'Serrilhado',
+        squiggleLabel: 'Ondulado',
         stickyNoteLabel: 'Nota Adesiva',
         popUpNoteLabel: 'Nota Pop-up',
         inlineNoteLabel: 'Nota em Linha',
@@ -1185,6 +1181,7 @@ export default {
         invalidRange: 'Insira um intervalo entre as páginas 1 e {total}.',
         pages: 'Páginas',
         allPages: plural({
+            zero: '{count} páginas',
             one: '{count} página',
             other: 'Todas as {count} páginas',
         }),
@@ -1681,8 +1678,8 @@ export default {
             argsUnreadable:
                 '{label}: não foi possível descriptografar os argumentos de inicialização neste computador. Insira-os novamente nas Configurações.',
             unmatchedQuote: 'Os argumentos de inicialização têm aspas sem fechamento.',
-            shadowSameAsBase: 'A pasta sombra do Codex deve ser diferente da pasta base.',
-            shadowCodexOnly: '{label}: uma pasta sombra se aplica apenas a instâncias do Codex.',
+            shadowSameAsBase: 'O diretório pessoal alternativo do Codex deve ser diferente do diretório base.',
+            shadowCodexOnly: '{label}: um diretório pessoal alternativo se aplica apenas a instâncias do Codex.',
             instanceNotConfigured: 'A instância de provedor do assistente “{id}” não está configurada.',
             storeUnsupported: 'O arquivo de instâncias de provedor do assistente não está em um formato compatível.',
             launchArgUnsupported:
@@ -1986,7 +1983,6 @@ export default {
         enterSearchHint:
             'A pesquisa é feita página por página, portanto as expressões não podem abranger quebras de página. Use aspas duplas ("...") para preservar os espaços no início ou no fim.',
         typeMinChars: plural({
-            zero: 'Digite pelo menos {count} caracteres',
             one: 'Digite pelo menos {count} caractere',
             other: 'Digite pelo menos {count} caracteres',
         }),
@@ -2001,7 +1997,6 @@ export default {
         regexTooComplex: 'Esta expressão regular é muito complexa. Simplifique-a e tente novamente.',
         queryTooLong: 'Reduza a pesquisa para {count} caracteres ou menos.',
         resultCount: plural({
-            zero: '{count} resultados',
             one: '{count} resultado',
             other: '{count} resultados',
         }),
@@ -2009,7 +2004,6 @@ export default {
         showingRange: 'Correspondências {start}–{end}. Continue com Próximo ou Anterior.',
         page: 'Página {page}',
         pageWithCount: plural({
-            zero: 'Página {page} ({count} correspondências)',
             one: 'Página {page} ({count} correspondência)',
             other: 'Página {page} ({count} correspondências)',
         }),
@@ -2063,7 +2057,7 @@ export default {
         copyTextToClipboard: 'Copiar Texto para a Área de Transferência',
         copyWithPageNumber: 'Copiar com número da página',
         citedPage: '(p. {page})',
-        citedPages: '(p. {first}-{last})',
+        citedPages: '(p. {first}–{last})',
         copySelectionToClipboard: 'Copiar Seleção para a Área de Transferência',
         markupSelection: 'Anotar Seleção',
         highlight: 'Destaque',
@@ -2117,7 +2111,6 @@ export default {
         targetUnavailableNonContiguous: 'Selecione páginas seguidas, sem intervalos.',
         targetNone: 'Destino: nenhum. Insira um intervalo ou selecione miniaturas contíguas.',
         pageWord: plural({
-            zero: 'páginas',
             one: 'página',
             other: 'páginas',
         }),
@@ -2155,13 +2148,11 @@ export default {
         defaultColor: 'Usar cor de texto padrão',
         setColor: 'Definir cor {color}',
         styleSelectedBookmarks: plural({
-            zero: 'O estilo se aplica a {count} marcadores selecionados',
             one: 'O estilo se aplica a {count} marcador selecionado',
             other: 'O estilo se aplica a {count} marcadores selecionados',
         }),
         removeBookmark: 'Remover marcador',
         removeSelectedBookmarks: plural({
-            zero: 'Remover {count} marcadores selecionados',
             one: 'Remover {count} marcador selecionado',
             other: 'Remover {count} marcadores selecionados',
         }),
@@ -2185,19 +2176,16 @@ export default {
     relativeTime: {
         yesterday: 'Ontem',
         daysAgo: plural({
-            zero: 'Há {count} dias',
             one: 'Há {count} dia',
             other: 'Há {count} dias',
         }),
         oneHourAgo: 'Há 1 hora',
         hoursAgo: plural({
-            zero: 'Há {count} horas',
             one: 'Há {count} hora',
             other: 'Há {count} horas',
         }),
         oneMinuteAgo: 'Há 1 minuto',
         minutesAgo: plural({
-            zero: 'Há {count} minutos',
             one: 'Há {count} minuto',
             other: 'Há {count} minutos',
         }),
@@ -2215,7 +2203,6 @@ export default {
         selectAll: 'Selecionar tudo',
         invertSelection: 'Inverter seleção',
         pagesSelected: plural({
-            zero: '{count} páginas selecionadas',
             one: '{count} página selecionada',
             other: '{count} páginas selecionadas',
         }),
@@ -2226,6 +2213,7 @@ export default {
         deselectPageTooltip: 'Desselecionar página',
         deselect: 'Desselecionar tudo',
         operationInProgress: 'Processando páginas...',
+        notInserted: 'Não inserido, tipo de arquivo não compatível: {names}',
         movePages: 'Mover páginas',
         movePagesUp: 'Mover páginas para cima',
         movePagesDown: 'Mover páginas para baixo',
@@ -2566,7 +2554,7 @@ export default {
             remove: 'Não foi possível remover o arquivo da lista',
             clear: 'Não foi possível limpar os arquivos recentes',
             notFoundTitle: 'O arquivo recente não está mais disponível',
-            notFoundDescription: '"{name}" não foi encontrado e foi removido dos arquivos recentes',
+            notFoundDescription: '“{name}” não foi encontrado e foi removido dos arquivos recentes',
             restore: 'Não foi possível restaurar os arquivos recentes',
         },
         file: {
@@ -2576,7 +2564,7 @@ export default {
             renderEngineSilent: 'Esta página está demorando muito para aparecer. Aguarde um momento e tente novamente.',
             renderIncomplete: 'Esta página não foi exibida por completo. Tente novamente.',
             open: 'Não foi possível abrir o arquivo',
-            openDescription: 'Não foi possível abrir o arquivo. "Copiar detalhes" inclui o motivo técnico.',
+            openDescription: 'Não foi possível abrir o arquivo. “Copiar detalhes” inclui o motivo técnico.',
             unsupportedFileType: 'Tipo de arquivo não compatível. O EVB Viewer abre arquivos PDF, DjVu e de imagem.',
 
             // DjVu content validation.
@@ -2609,6 +2597,8 @@ export default {
             djvuComponentsRequired:
                 'Este índice DjVu guarda as páginas em arquivos separados. Abra-o novamente e selecione o índice junto com os arquivos ao lado.',
             changedWhileOpening: 'O arquivo foi alterado enquanto era aberto. Abra-o novamente.',
+            replacedAfterExtract: 'Outro arquivo tem agora o nome do PDF extraído. Ele não foi aberto.',
+            extractedUnchecked: 'O PDF extraído foi gravado, mas não foi possível verificá-lo. Ele não foi aberto.',
             invalid: 'O arquivo está danificado ou não é um documento compatível.',
             emptyPdf: 'O arquivo PDF está vazio (0 bytes)',
             noPages: 'Este PDF não tem páginas.',
@@ -2682,14 +2672,14 @@ export default {
             writeFailed:
                 'Não foi possível gravar o arquivo. Verifique as permissões de gravação e o espaço livre, ou salve-o em outro local.',
             tooLarge: 'Este PDF é grande demais para o EVB Viewer gravar.',
-            fileChanged: 'O arquivo no disco mudou desde que você o abriu. Use «Salvar como» para manter as duas versões.',
+            fileChanged: 'O arquivo no disco mudou desde que você o abriu. Use “Salvar como” para manter as duas versões.',
             workingCopyGone: 'A cópia temporária do documento foi removida, então ele não pode ser salvo. Abra o arquivo novamente.',
-            otherFailure: 'Não foi possível salvar. Tente Salvar Como em outra pasta.',
+            otherFailure: 'Não foi possível salvar. Tente “Salvar como” em outra pasta.',
             annotationIdentityTooLong:
                 'O identificador de uma anotação importada excede o limite de {limit} bytes UTF-8. Remova ou recrie essa anotação em outro editor de PDF e abra o PDF novamente. Suas alterações continuam abertas aqui.',
             nativeFailure: 'Não foi possível gravar suas alterações no PDF. Elas continuam abertas aqui.',
             tooLargeForEdit:
-                'Este PDF é grande demais para o EVB Viewer adicionar esta edição. Suas alterações continuam abertas aqui, mas "Salvar como" e "Reparar PDF e salvar" têm o mesmo limite, então nenhuma forma de salvar consegue gravá-las neste arquivo.',
+                'Este PDF é grande demais para o EVB Viewer adicionar esta edição. Suas alterações continuam abertas aqui, mas “Salvar como” e “Reparar PDF e salvar” têm o mesmo limite, então nenhuma forma de salvar consegue gravá-las neste arquivo.',
             unencryptedTitle: 'Salvar sem a senha?',
             unencryptedDescription:
                 'Este PDF está protegido. O aplicativo não consegue manter essa proteção. Qualquer pessoa poderá abrir, imprimir e copiar o arquivo salvo.',
@@ -2776,7 +2766,7 @@ export default {
         pageOps: {
             unchanged: 'O documento não foi alterado.',
             uncertain:
-                'O EVB Viewer não consegue saber se a última alteração nas páginas foi salva. Para manter o que você vê, selecione todas as páginas e escolha «Extrair para um novo PDF». Depois saia do EVB Viewer, inicie-o novamente e confira as páginas: se a alteração foi mantida, ela volta como trabalho não salvo.',
+                'O EVB Viewer não consegue saber se a última alteração nas páginas foi salva. Para manter o que você vê, selecione todas as páginas e escolha “Extrair para um novo PDF”. Depois saia do EVB Viewer, inicie-o novamente e confira as páginas: se a alteração foi mantida, ela volta como trabalho não salvo.',
             prepare: 'Não foi possível preparar o documento com segurança para esta operação. Suas alterações continuam abertas aqui.',
             deleteAll: 'O documento precisa manter pelo menos uma página',
             changed: 'As páginas mudaram desde que foram escolhidas. Nada foi feito; escolha as páginas novamente.',
