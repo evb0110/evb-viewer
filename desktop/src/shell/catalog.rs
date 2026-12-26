@@ -33,6 +33,21 @@ pub struct Strings {
     entries: Arc<HashMap<String, Value>>,
 }
 
+/// Only a known write location identifies the full volume. A child process
+/// can also run out of space while reading an evicted input.
+pub(crate) fn disk_full_key(error: &crate::engine::Error) -> Option<&'static str> {
+    use crate::engine::UserReason;
+    match (&error.user_reason, error.code.as_str()) {
+        (Some(UserReason::AppDiskFull(_)), _) | (_, "app-disk-full") => Some("errors.disk.appFull"),
+        (Some(UserReason::TemporaryDiskFull(_)), _) | (_, "temporary-disk-full") => {
+            Some("errors.disk.temporaryFull")
+        }
+        (_, "disk-full") => Some("errors.disk.full"),
+        _ if crate::pilot_edit::is_full_disk(&error.message) => Some("errors.disk.full"),
+        _ => None,
+    }
+}
+
 /// Only catalogue text with typed values is a user-facing notice. Error details are not one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NoticeText {
@@ -134,7 +149,8 @@ impl NoticeText {
         };
         if unsaved {
             return match key {
-                "errors.save.publicationUncertain"
+                "errors.file.onlineOnly"
+                | "errors.save.publicationUncertain"
                 | "errors.save.publicationNotWritten"
                 | "errors.save.signedOriginal"
                 | "errors.save.incompleteOriginal"
@@ -158,6 +174,7 @@ impl NoticeText {
         match reason {
             UserReason::AnnotationGone => Self::Key("errors.annotation.gone"),
             UserReason::ReadOnlyLabel => Self::Key("errors.annotation.readOnlyLabel"),
+            UserReason::IncompleteThread => Self::Key("annotations.incompleteThread"),
             UserReason::LockedNote => Self::Key("errors.annotation.lockedNote"),
             UserReason::FreeTextEmpty => Self::Key("errors.annotation.enterText"),
             UserReason::TextBoxMoved => Self::Key("errors.annotation.textBoxMoved"),
@@ -711,6 +728,7 @@ mod tests {
             UserReason::AnnotationGone,
             UserReason::ReadOnlyLabel,
             UserReason::LockedNote,
+            UserReason::IncompleteThread,
             UserReason::FreeTextEmpty,
             UserReason::TextBoxMoved,
             UserReason::FreeTextDraftKept,
@@ -759,6 +777,11 @@ mod tests {
                 NoticeText::Key("errors.annotation.pageLabels"),
                 NoticeText::Key("errors.annotation.notePageUnavailable"),
                 NoticeText::Key("errors.annotation.previewFailed"),
+                NoticeText::Key("errors.file.onlineOnly"),
+                NoticeText::Key("errors.file.partDownloadFailed"),
+                NoticeText::Key("errors.disk.appFull"),
+                NoticeText::Key("errors.disk.full"),
+                NoticeText::Key("errors.disk.temporaryFull"),
                 NoticeText::Key("errors.save.signedOriginal"),
                 NoticeText::Key("errors.save.incompleteOriginal"),
                 NoticeText::Key("errors.save.nameTaken"),
