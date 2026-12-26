@@ -3,6 +3,7 @@
 //! reports pages read with Cancel, then the outcome.
 use super::Viewer;
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     engine::Error,
     jobs::{Stop, eta::Estimate},
@@ -684,8 +685,13 @@ impl Viewer {
     }
 }
 
-/// Names the pages of a converted DjVu that lost their text. A long list ends in a number.
+/// Names the pages of a converted DjVu that lost their text.
 fn text_lost_message(pages: &[u32], strings: &Strings) -> String {
+    pages_message("djvu.textLostPages", pages, strings)
+}
+
+/// Fills a counted message with its page numbers. A long list ends in a number.
+fn pages_message(key: &'static str, pages: &[u32], strings: &Strings) -> String {
     const NAMED: usize = 20;
     let mut listed = pages
         .iter()
@@ -702,10 +708,7 @@ fn text_lost_message(pages: &[u32], strings: &Strings) -> String {
             ],
         );
     }
-    fill(
-        &strings.count("djvu.textLostPages", pages.len()),
-        &[("pages", listed)],
-    )
+    fill(&strings.count(key, pages.len()), &[("pages", listed)])
 }
 
 /// The same for documents made of several files: one line for each file that lost text.
@@ -844,12 +847,11 @@ impl Viewer {
                     .h(px(tokens::CONTROL_HEIGHT_XS * scale))
                     .flex()
                     .items_center()
-                    .bg(theme.primary.opacity(0.10))
                     .text_size(px(tokens::FONT_SIZE_XS * scale))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.primary)
                     .whitespace_nowrap()
-                    .hover(move |s| s.bg(theme.primary.opacity(0.15)))
+                    .control_states(theme.bar, true)
                     .aria_label(SharedString::from(action_label.clone()))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
@@ -876,7 +878,7 @@ impl Viewer {
                     .icon_size(px(tokens::CONTROL_ICON_SM * scale))
                     .radius(px(tokens::CONTROL_RADIUS))
                     .icon_color(theme.muted)
-                    .hover_bg(theme.hover)
+                    .states(theme.raised)
                     .hover_fg(theme.text)
                     .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                         viewer.dismiss_djvu_banner(cx);
@@ -1230,6 +1232,7 @@ impl Viewer {
                         paths,
                         text_lost,
                         dpi_clamped,
+                        eight_bit_pages,
                     } => {
                         let first = paths.first().cloned();
                         let title = strings.text(match format {
@@ -1259,6 +1262,14 @@ impl Viewer {
                                 ],
                             ));
                         }
+                        if !eight_bit_pages.is_empty() {
+                            summary.push_str(" · ");
+                            summary.push_str(&pages_message(
+                                "export.eightBitPages",
+                                &eight_bit_pages,
+                                strings,
+                            ));
+                        }
                         let split = format == output::Format::MultipageTiff && paths.len() > 1;
                         if split {
                             summary.push_str(" · ");
@@ -1267,7 +1278,10 @@ impl Viewer {
                                 &[("count", paths.len().to_string())],
                             ));
                         }
-                        let warn = !text_lost.is_empty() || dpi_clamped.is_some() || split;
+                        let warn = !text_lost.is_empty()
+                            || dpi_clamped.is_some()
+                            || !eight_bit_pages.is_empty()
+                            || split;
                         if warn {
                             crate::app_log::warn(&format!("export finished: {summary}"));
                         }
@@ -2218,6 +2232,32 @@ fn print_failure_uses_localized_title_and_keeps_technical_reason(cx: &mut gpui::
         let s = &cx.global::<Settings>().active.strings;
         assert_eq!(toast.title.as_ref(), s.text("print.noService"));
     });
+}
+
+#[test]
+fn pages_saved_with_8_bits_are_named_in_every_language() {
+    use crate::shell::catalog::language;
+    let message = |locale: &str, pages: &[u32]| {
+        pages_message(
+            "export.eightBitPages",
+            pages,
+            &Strings::new(language(locale)),
+        )
+    };
+    assert_eq!(
+        message("en", &[2, 5]),
+        "2 pages were saved with only 8 bits per color: 2, 5."
+    );
+    assert_eq!(
+        message("en", &[7]),
+        "1 page was saved with only 8 bits per color: 7."
+    );
+    for locale in ["de", "es", "fr", "it", "nl", "pt", "pt-BR", "ru"] {
+        let message = message(locale, &[12, 40, 41]);
+        assert!(message.contains("12, 40, 41"), "{locale}: {message}");
+        assert!(!message.contains(['{', '}']), "{locale}: {message}");
+        assert!(!message.contains("were saved"), "{locale}: {message}");
+    }
 }
 
 #[test]

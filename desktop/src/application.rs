@@ -751,7 +751,7 @@ fn pump(cx: &mut App) {
                     session::show_error_with_reason(
                         open_error_key(&error.code, Some(&path)),
                         Some(path),
-                        Some(format!("[{}] {}", error.code, error.message)),
+                        Some(error),
                         target,
                         cx,
                     )

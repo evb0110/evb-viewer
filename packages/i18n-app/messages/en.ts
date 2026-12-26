@@ -774,6 +774,14 @@ export default {
         copyLogs: 'Copy logs',
         logsCopied: 'Logs copied',
         logsCopyFailed: 'Could not copy the logs',
+        keptTitle: 'The OCR result is ready',
+        keptUncertain:
+            'EVB Viewer cannot tell whether the result was applied. It is still available. Retry or Discard checks the stored copy first.',
+        keptClosingTitle: 'Discard the OCR result for {name}?',
+        unresolvedClosingDescription:
+            'EVB Viewer could not check whether OCR was applied. Closing discards the temporary OCR result. Unverified recovery data stays on disk.',
+        keptClosingDescription: 'Closing discards the finished OCR result.',
+        discardPending: 'Discard the result',
     },
     scanCleanup: {
         button: 'Scan cleanup',
@@ -1928,6 +1936,11 @@ export default {
             other: '{count} files could not be added. Open the app and try again.',
         }),
         discardPending: 'Discard the result',
+        keptTitle: 'The combined PDF is ready',
+        keptClosingTitle: 'Discard the combined PDF?',
+        recoveredCopy: 'A combined PDF was left in the app. Check whether you already saved a copy.',
+        unverifiedCopy: 'EVB Viewer could not clear the earlier working copy. It may appear when you reopen the app.',
+        keptClosingDescription: 'Closing discards the finished combined PDF.',
         leaveWhileRunning: 'Cancel combining or wait for it to finish first.',
         matchImagePageWidths: 'Make image pages the same width',
         matchImagePageWidthsHint:
@@ -2015,7 +2028,11 @@ export default {
             other: '{count} results',
         }),
         forQuery: 'for “{query}”',
-        showingRange: 'Showing matches {start}–{end}. Use Next or Previous to continue.',
+        showingRange: 'Showing matches {start}–{end}. Use Next Match or Previous Match to continue.',
+        position: '{current} of {total}',
+        positionPartial: '{current} of {total}+',
+        wrappedToFirst: 'Continued from the first result',
+        wrappedToLast: 'Continued from the last result',
         page: 'Page {page}',
         pageWithCount: plural({
             one: 'Page {page} ({count} match)',
@@ -2073,6 +2090,7 @@ export default {
         citedPage: '(p. {page})',
         citedPages: '(pp. {first}–{last})',
         copySelectionToClipboard: 'Copy Selection to Clipboard',
+        searchInDocument: 'Search in Document',
         markupSelection: 'Markup Selection',
         highlight: 'Highlight',
         underline: 'Underline',
@@ -2576,6 +2594,9 @@ export default {
     },
     errors: {
         disk: {
+            finishedPdfLifetime: 'EVB Viewer keeps this result only while the app is open. Save it or retry before closing.',
+            finishedPdf: 'The finished PDF is {size}. Free up space on the disk where EVB Viewer stores its data ({path}), then try again.',
+            finishedPdfWrite: 'EVB Viewer could not save the finished PDF. Check free space and write access to {path}, then try again.',
             appFull: 'The disk where EVB Viewer stores its data is full. Free up space and try again.',
             full: 'Not enough free disk space or quota to finish this operation. Free up space and try again.',
             temporaryFull: 'The disk for temporary files is full. Free up space and try again.',
@@ -2859,7 +2880,7 @@ export default {
             noteDraftRetained: 'Your note draft is kept. {reason}',
         },
         djvu: {
-            open: 'DjVu conversion failed',
+            open: 'Unable to open DjVu document',
             convert: 'Conversion failed',
         },
         workspace: {
@@ -2990,6 +3011,10 @@ export default {
         renderingTiff: 'Rendering TIFF pages…',
         combiningTiff: 'Combining TIFF pages…',
         loweredDpi: 'Pages at reduced resolution: {count} (highest requested {requested} DPI, lowest used {used} DPI)',
+        eightBitPages: plural({
+            one: '{count} page was saved with only 8 bits per color: {pages}.',
+            other: '{count} pages were saved with only 8 bits per color: {pages}.',
+        }),
         tiffSplit: 'Split into {count} files because a classic TIFF file is limited to 4 GiB',
         statusDocx: 'Exporting DOCX...',
         savingBeforeExport: 'Saving before export…',

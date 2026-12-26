@@ -62,7 +62,7 @@ impl Profile {
         let output = self.root.join("engine-output.pdf");
         std::fs::write(&output, blank()).unwrap();
         let name = self.root.join(name);
-        let edits = PilotEdit::generated_in(&self.store, name.clone(), &output).unwrap();
+        let edits = PilotEdit::generated_in(&self.store, name.clone(), &output, None).unwrap();
         std::fs::remove_file(output).unwrap();
         let shared = document::recovered(name, edits, Default::default(), cx);
         (shared.clone(), seed(&shared, cx))

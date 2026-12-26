@@ -671,6 +671,8 @@ pub struct Claim {
     pub unreadable: Vec<String>,
     /// Kept-original copies produced while settling pending publish receipts for unshown directories.
     pub kept_originals: Vec<KeptOriginal>,
+    /// An unclaimed Combine output may already have been saved elsewhere.
+    pub recovered_combine: bool,
     /// Documents of a scan cleanup result that the store has no copy of yet: their tabs name the file.
     pub uncopied: BTreeSet<String>,
 }
@@ -892,6 +894,10 @@ fn plan(
             .filter(|id| target.workspace.panes.iter().any(|p| p.pane_id == *id))
             .or_else(|| target.workspace.panes.first().map(|p| p.pane_id.clone()));
         for recovered in unshown {
+            claim.recovered_combine |= recovered.source_ref.is_none()
+                && recovered
+                    .directory
+                    .starts_with(crate::pilot_edit::combine::ADOPTION_PREFIX);
             let tab_id = super::model::new_id("tab");
             target
                 .directories

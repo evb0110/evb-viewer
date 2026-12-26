@@ -1391,6 +1391,14 @@ export default {
         copyLogs: 'Copier les journaux',
         logsCopied: 'Journaux copiés',
         logsCopyFailed: 'Échec de la copie des journaux',
+        keptTitle: 'Le résultat OCR est prêt',
+        keptUncertain:
+            'Impossible de savoir si le résultat a été appliqué. Il reste disponible. EVB Viewer vérifie la copie enregistrée avant de réessayer ou d’abandonner.',
+        keptClosingTitle: 'Abandonner le résultat OCR pour {name} ?',
+        unresolvedClosingDescription:
+            'EVB Viewer n’a pas pu vérifier si l’OCR a été appliquée. Fermer supprime le résultat temporaire de l’OCR. Les données de récupération non vérifiées restent sur le disque.',
+        keptClosingDescription: 'La fermeture abandonne le résultat OCR terminé.',
+        discardPending: 'Abandonner le résultat',
     },
     djvu: {
         sourceTextOmitted:
@@ -1958,6 +1966,12 @@ export default {
             other: '{count} fichiers n’ont pas pu être ajoutés. Ouvrez l’application et réessayez.',
         }),
         discardPending: 'Abandonner le résultat',
+        keptTitle: 'Le PDF fusionné est prêt',
+        keptClosingTitle: 'Abandonner le PDF fusionné ?',
+        recoveredCopy: 'Un PDF fusionné est resté dans l’application. Vérifiez si vous en avez déjà enregistré une copie.',
+        unverifiedCopy:
+            'EVB Viewer n’a pas pu supprimer la copie de travail précédente. Elle peut réapparaître à la prochaine ouverture de l’application.',
+        keptClosingDescription: 'La fermeture abandonne le PDF fusionné terminé.',
         leaveWhileRunning: 'Annulez la combinaison ou attendez qu’elle se termine.',
         matchImagePageWidths: 'Donner la même largeur aux pages d’images',
         matchImagePageWidthsHint:
@@ -2049,7 +2063,11 @@ export default {
             other: '{count} résultats',
         }),
         forQuery: 'pour « {query} »',
-        showingRange: 'Résultats {start}–{end}. Continuez avec Suivant ou Précédent.',
+        showingRange: 'Résultats {start}–{end}. Continuez avec « Correspondance suivante » ou « Correspondance précédente ».',
+        position: '{current} sur {total}',
+        positionPartial: '{current} sur {total}+',
+        wrappedToFirst: 'Reprise au premier résultat',
+        wrappedToLast: 'Reprise au dernier résultat',
         page: 'Page {page}',
         pageWithCount: plural({
             one: 'Page {page} ({count} correspondance)',
@@ -2108,6 +2126,7 @@ export default {
         citedPage: '(p. {page})',
         citedPages: '(p. {first}–{last})',
         copySelectionToClipboard: 'Copier la sélection dans le presse-papiers',
+        searchInDocument: 'Rechercher dans le document',
         markupSelection: 'Annoter la sélection',
         highlight: 'Surligner',
         underline: 'Souligner',
@@ -2628,6 +2647,12 @@ export default {
     },
     errors: {
         disk: {
+            finishedPdfLifetime:
+                'EVB Viewer ne conserve ce résultat que tant que l’application est ouverte. Enregistrez-le ou réessayez avant de fermer.',
+            finishedPdf:
+                'Le PDF terminé fait {size}. Libérez de l’espace sur le disque où EVB Viewer stocke ses données ({path}), puis réessayez.',
+            finishedPdfWrite:
+                'EVB Viewer n’a pas pu enregistrer le PDF terminé. Vérifiez l’espace libre et les droits d’écriture dans {path}, puis réessayez.',
             appFull: 'Le disque où EVB Viewer stocke ses données est plein. Libérez de l’espace et réessayez.',
             full: 'Espace disque ou quota insuffisant pour terminer cette opération. Libérez de l’espace et réessayez.',
             temporaryFull: 'Le disque des fichiers temporaires est plein. Libérez de l’espace et réessayez.',
@@ -2926,7 +2951,7 @@ export default {
             noteDraftRetained: 'Votre brouillon de note est conservé. {reason}',
         },
         djvu: {
-            open: 'Échec de la conversion DjVu',
+            open: 'Impossible d’ouvrir le document DjVu',
             convert: 'Échec de la conversion',
         },
         workspace: {
@@ -3066,6 +3091,10 @@ export default {
         renderingTiff: 'Rendu des pages TIFF…',
         combiningTiff: 'Assemblage des pages TIFF…',
         loweredDpi: 'Pages à résolution réduite : {count} (la plus haute demandée : {requested} DPI, la plus basse utilisée : {used} DPI)',
+        eightBitPages: plural({
+            one: '{count} page a été enregistrée avec seulement 8 bits par couleur : {pages}.',
+            other: '{count} pages ont été enregistrées avec seulement 8 bits par couleur : {pages}.',
+        }),
         tiffSplit: 'Réparti en {count} fichiers, car un fichier TIFF classique est limité à 4 Gio',
         statusDocx: 'Export du DOCX...',
         savingBeforeExport: 'Enregistrement avant l’export…',

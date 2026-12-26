@@ -219,7 +219,7 @@ fn combine_keeps_the_order_matches_image_widths_and_opens_unsaved() {
             .starts_with("combined-")
     );
     assert_eq!(name.parent(), Some(docs.as_path()));
-    let edits = PilotEdit::generated_in(&store, name.clone(), &output.path).unwrap();
+    let edits = PilotEdit::generated_in(&store, name.clone(), &output.path, None).unwrap();
     assert!(edits.dirty() && edits.needs_save_as() && !name.exists());
     assert_eq!(
         combine::combined_name(std::slice::from_ref(&png)),
@@ -586,9 +586,10 @@ fn every_format_combines_with_pdfs_and_indirect_djvu_and_a_corrupt_file_is_named
     let Err(Some(error)) = refused else {
         panic!("a corrupt file refuses the combine");
     };
+    let context = combine::input_failure(&error).expect("attributed error");
     assert_eq!(
-        (error.code.as_str(), error.message.as_str()),
-        ("input", "bad-truncated.webp")
+        (context.input, context.name.as_str(), context.page),
+        (1, "bad-truncated.webp", None)
     );
     for (path, bytes) in list.iter().zip(before) {
         assert_eq!(fs::read(path).unwrap(), bytes);

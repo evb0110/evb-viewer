@@ -9,11 +9,12 @@
 
 use crate::{
     shell::{
+        icons,
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
     ui::{
-        tokens,
+        ControlStates as _, Held, StateColors, tokens,
         tooltip::{TOOLTIP_DELAY, TooltipExt as _, arm_tooltips, dismiss_active_tooltips},
     },
 };
@@ -55,7 +56,8 @@ pub struct IconButton {
     round_corners: Option<(bool, bool)>,
     icon_color: Option<Hsla>,
     bg_color: Option<Hsla>,
-    hover_bg: Option<Hsla>,
+    states: Option<StateColors>,
+    open: bool,
     hover_fg: Option<Hsla>,
     border_color: Option<Hsla>,
     focus: Option<FocusHandle>,
@@ -116,7 +118,8 @@ impl IconButton {
             round_corners: None,
             icon_color: None,
             bg_color: None,
-            hover_bg: None,
+            states: None,
+            open: false,
             hover_fg: None,
             border_color: None,
             focus: None,
@@ -242,8 +245,15 @@ impl IconButton {
     }
 
     #[allow(dead_code)]
-    pub fn hover_bg(mut self, color: Hsla) -> Self {
-        self.hover_bg = Some(color);
+    pub fn states(mut self, states: StateColors) -> Self {
+        self.states = Some(states);
+        self
+    }
+
+    /// Its menu or popover is open: the look of a pressed button, for as long as that lasts.
+    #[allow(dead_code)]
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
         self
     }
 
@@ -298,12 +308,11 @@ impl RenderOnce for IconButton {
         } else {
             theme.text.opacity(0.86)
         });
-        let bg = self.bg_color.or_else(|| selected.then_some(theme.selected));
-        let hover_bg = self.hover_bg.unwrap_or(if selected {
-            theme.selected
+        let held = if self.open {
+            Held::Open
         } else {
-            theme.hover
-        });
+            selected.into()
+        };
         let hover_fg = self
             .hover_fg
             .unwrap_or(if selected { theme.primary } else { theme.text });
@@ -363,7 +372,7 @@ impl RenderOnce for IconButton {
             .h(height)
             .when_some(self.padding_x, |el, px_val| el.px(px_val))
             .text_color(ink)
-            .when_some(bg, |el, color| el.bg(color))
+            .when_some(self.bg_color, |el, color| el.bg(color))
             .when_some(self.border_color, |el, color| {
                 el.border_1().border_color(color)
             })
@@ -391,14 +400,16 @@ impl RenderOnce for IconButton {
             _ => button.rounded(radius),
         };
 
+        let states = self.states.unwrap_or(theme.bar);
         if self.disabled {
             button = button
+                .when(selected, |el| states.mark_on(el))
                 .opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
                 .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
         } else {
             button = button
                 .keyboard_control(theme)
-                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                .control_states(states.lifting(hover_fg), held)
                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                     window.prevent_default();
                 });
@@ -410,7 +421,10 @@ impl RenderOnce for IconButton {
         }
 
         let visual = match self.content {
-            Content::Icon(icon) => super::motion::icon(icon, icon_size, ink).into_any_element(),
+            Content::Icon(icon) => {
+                let icon = if selected { icons::on(icon) } else { icon };
+                super::motion::icon(icon, icon_size, ink).into_any_element()
+            }
             Content::Custom(element) => element,
         };
         button = button.child(visual);

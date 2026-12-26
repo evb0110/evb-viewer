@@ -1386,6 +1386,14 @@ export default {
         copyLogs: 'Copia log',
         logsCopied: 'Log copiati',
         logsCopyFailed: 'Impossibile copiare i log',
+        keptTitle: 'Il risultato OCR è pronto',
+        keptUncertain:
+            'Non è chiaro se il risultato sia stato applicato. Resta disponibile. EVB Viewer verifica la copia salvata prima di riprovare o scartare il risultato.',
+        keptClosingTitle: 'Scartare il risultato OCR per {name}?',
+        unresolvedClosingDescription:
+            'EVB Viewer non ha potuto verificare se è stato applicato l’OCR. Alla chiusura il risultato temporaneo dell’OCR andrà perso. I dati di recupero non verificati rimarranno sul disco.',
+        keptClosingDescription: 'Chiudendo verrà scartato il risultato OCR completato.',
+        discardPending: 'Scarta il risultato',
     },
     djvu: {
         sourceTextOmitted:
@@ -1951,6 +1959,11 @@ export default {
             other: 'Impossibile aggiungere {count} file. Apri l’app e riprova.',
         }),
         discardPending: 'Scarta il risultato',
+        keptTitle: 'Il PDF unito è pronto',
+        keptClosingTitle: 'Scartare il PDF unito?',
+        recoveredCopy: 'Nell’app è rimasto un PDF unito. Verifica se ne hai già salvato una copia.',
+        unverifiedCopy: 'EVB Viewer non ha potuto eliminare la copia di lavoro precedente. Potrebbe riapparire alla riapertura dell’app.',
+        keptClosingDescription: 'Chiudendo verrà scartato il PDF unito completato.',
         leaveWhileRunning: 'Annulla l’unione o attendi che termini.',
         matchImagePageWidths: 'Uniforma la larghezza delle pagine immagine',
         matchImagePageWidthsHint:
@@ -2042,7 +2055,11 @@ export default {
             other: '{count} risultati',
         }),
         forQuery: 'per «{query}»',
-        showingRange: 'Corrispondenze {start}–{end}. Continua con Successivo o Precedente.',
+        showingRange: 'Corrispondenze {start}–{end}. Continua con «Corrispondenza successiva» o «Corrispondenza precedente».',
+        position: '{current} di {total}',
+        positionPartial: '{current} di {total}+',
+        wrappedToFirst: 'Si riprende dal primo risultato',
+        wrappedToLast: 'Si riprende dall’ultimo risultato',
         page: 'Pagina {page}',
         pageWithCount: plural({
             one: 'Pagina {page} ({count} corrispondenza)',
@@ -2100,6 +2117,7 @@ export default {
         citedPage: '(p. {page})',
         citedPages: '(pp. {first}–{last})',
         copySelectionToClipboard: 'Copia selezione negli appunti',
+        searchInDocument: 'Cerca nel documento',
         markupSelection: 'Annota selezione',
         highlight: 'Evidenzia',
         underline: 'Sottolinea',
@@ -2611,6 +2629,10 @@ export default {
     },
     errors: {
         disk: {
+            finishedPdfLifetime: 'EVB Viewer conserva questo risultato solo mentre l’app è aperta. Salvalo o riprova prima di chiudere.',
+            finishedPdf: 'Il PDF completato occupa {size}. Libera spazio sul disco in cui EVB Viewer salva i dati ({path}), poi riprova.',
+            finishedPdfWrite:
+                'EVB Viewer non ha potuto salvare il PDF completato. Controlla lo spazio libero e i permessi di scrittura in {path}, poi riprova.',
             appFull: 'Il disco in cui EVB Viewer salva i propri dati è pieno. Libera spazio e riprova.',
             full: 'Spazio su disco o quota insufficiente per completare questa operazione. Libera spazio e riprova.',
             temporaryFull: 'Il disco per i file temporanei è pieno. Libera spazio e riprova.',
@@ -2908,7 +2930,7 @@ export default {
             noteDraftRetained: 'La bozza della nota è conservata. {reason}',
         },
         djvu: {
-            open: 'Conversione DjVu non riuscita',
+            open: 'Impossibile aprire il documento DjVu',
             convert: 'Conversione non riuscita',
         },
         workspace: {
@@ -3046,6 +3068,10 @@ export default {
         renderingTiff: 'Rendering delle pagine TIFF…',
         combiningTiff: 'Unione delle pagine TIFF…',
         loweredDpi: 'Pagine a risoluzione ridotta: {count} (la più alta richiesta: {requested} DPI, la più bassa usata: {used} DPI)',
+        eightBitPages: plural({
+            one: '{count} pagina è stata salvata con soli 8 bit per colore: {pages}.',
+            other: '{count} pagine sono state salvate con soli 8 bit per colore: {pages}.',
+        }),
         tiffSplit: 'Diviso in {count} file perché un file TIFF classico non può superare 4 GiB',
         statusDocx: 'Esportazione DOCX...',
         savingBeforeExport: 'Salvataggio prima dell’esportazione…',

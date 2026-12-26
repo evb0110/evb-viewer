@@ -28,6 +28,7 @@ use super::{
     tab_menu::{self, TabCommand},
 };
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     bounded_json::shown,
     engine::Error,
@@ -150,9 +151,6 @@ pub fn seeds(
                     // A recovered working copy supplies its owner explicitly.
                     // A plain source tab must not inherit its unsaved edits.
                     from_disk: document.is_none(),
-                    note: document
-                        .as_ref()
-                        .and_then(|d| d.read(cx).note(&tab.tab_id).cloned()),
                     lost_work: directory
                         .or(tab.lost_directory.as_ref())
                         .filter(|_| document.is_none())
@@ -2440,7 +2438,7 @@ impl WorkspaceWindow {
         &mut self,
         key: &'static str,
         path: Option<PathBuf>,
-        reason: Option<String>,
+        reason: Option<Error>,
         pane: Option<&str>,
         cx: &mut Context<Self>,
     ) {
@@ -2451,7 +2449,9 @@ impl WorkspaceWindow {
             path => {
                 if let Some((_, viewer)) = self.pane_viewer(pane) {
                     viewer.update(cx, |viewer, cx| {
-                        viewer.open_error_with_reason(key, path, reason, cx)
+                        let detail =
+                            reason.map(|error| format!("[{}] {}", error.code, error.message));
+                        viewer.open_error_with_reason(key, path, detail, cx)
                     });
                 }
             }
@@ -2462,9 +2462,17 @@ impl WorkspaceWindow {
         &self,
         key: &'static str,
         path: PathBuf,
-        technical: Option<String>,
+        error: Option<Error>,
         cx: &mut Context<Self>,
     ) {
+        let input = error
+            .as_ref()
+            .and_then(crate::pilot_edit::combine::input_failure);
+        let page = input.as_ref().and_then(|failure| failure.page);
+        let technical = error.map(|error| {
+            let detail = input.map_or(error.message, |failure| failure.detail);
+            format!("[{}] {detail}", error.code)
+        });
         crate::application::update::file_card_shown(key, cx);
         let strings = &cx.global::<Settings>().active.strings;
         let title = strings.text("errors.file.open");
@@ -2481,14 +2489,12 @@ impl WorkspaceWindow {
                 })
                 .to_owned()
         };
-        let name = format!(
-            "\u{2068}{}\u{2069}",
-            shown(
-                &path
-                    .file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy()
-            )
+        let name = strings.file_page(
+            &path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy(),
+            page,
         );
         let description = if reason.contains("{name}") {
             reason.replace("{name}", &name)
@@ -3778,7 +3784,7 @@ impl WorkspaceWindow {
     pub(super) fn work_snapshot(
         &self,
         cx: &App,
-        documents: &mut std::collections::BTreeMap<u64, (bool, u64, u64)>,
+        documents: &mut std::collections::BTreeMap<u64, (bool, u64, u64, Option<u64>)>,
         tabs: &mut std::collections::BTreeMap<String, Option<crate::pilot_edit::NoteDraft>>,
     ) {
         for (id, viewer) in &self.tabs {
@@ -3789,7 +3795,10 @@ impl WorkspaceWindow {
                     .edits
                     .as_ref()
                     .map_or(0, crate::pilot_edit::PilotEdit::generation);
-                documents.insert(doc.key, (doc.dirty(), edit_gen, doc.generation));
+                documents.insert(
+                    doc.key,
+                    (doc.dirty(), edit_gen, doc.generation, doc.review.pending()),
+                );
             }
             tabs.insert(id.clone(), viewer.unsaved_note_draft(cx));
         }
@@ -3840,16 +3849,19 @@ impl WorkspaceWindow {
             let Some(viewer) = self.tabs.get(&tab) else {
                 continue;
             };
+            if viewer
+                .read(cx)
+                .combine_job()
+                .is_some_and(|job| answers.covers_job(&job))
+            {
+                viewer.update(cx, |viewer, cx| viewer.retire_kept_combine(cx));
+            }
             let Some(shared) = viewer.read(cx).shared().cloned() else {
                 continue;
             };
             let (confirmed, requires_save_as) = {
                 let doc = shared.read(cx);
-                let confirmed = doc
-                    .edits
-                    .as_ref()
-                    .filter(|edits| edits.dirty())
-                    .is_some_and(|edits| answers.covers_document(doc.key, edits.generation()));
+                let confirmed = doc.discard_confirmed(answers);
                 (confirmed, doc.requires_save_as)
             };
             if !confirmed {
@@ -3877,6 +3889,13 @@ impl WorkspaceWindow {
             let Some(viewer) = self.tabs.get(&tab).cloned() else {
                 continue;
             };
+            if viewer
+                .read(cx)
+                .combine_job()
+                .is_some_and(|job| answers.covers_job(&job))
+            {
+                viewer.update(cx, |viewer, cx| viewer.retire_kept_combine(cx));
+            }
             let note = viewer.read(cx).unsaved_note_draft(cx);
             let note_confirmed = note
                 .as_ref()
@@ -3889,15 +3908,13 @@ impl WorkspaceWindow {
             };
             let should_retire = {
                 let doc = shared.read(cx);
-                let doc_confirmed = doc
-                    .edits
-                    .as_ref()
-                    .filter(|edits| edits.dirty())
-                    .is_some_and(|edits| answers.covers_document(doc.key, edits.generation()));
+                let doc_confirmed = doc.discard_confirmed(answers);
                 // The directory holds the edits and the notes together: a note nobody was asked
                 // about keeps it.
                 let kept_note = (note.is_some() && !note_confirmed) || doc.has_open_note();
-                !kept_note && (doc_confirmed || (note_confirmed && !doc.dirty()))
+                !kept_note
+                    && (doc_confirmed
+                        || (note_confirmed && !doc.dirty() && doc.review.pending().is_none()))
             };
             if should_retire {
                 shared.update(cx, |doc, cx| doc.discard_for_restart(cx));
@@ -4802,10 +4819,10 @@ impl WorkspaceWindow {
                         tab.bg(theme.tab_quiet)
                             .text_color(theme.muted)
                             .rounded_t(px(tokens::CONTROL_RADIUS))
-                            .hover(move |s| s.bg(theme.chrome).text_color(theme.text))
+                            .control_states(theme.strip.lifting(theme.text), false)
                     })
                     .when(!shown, |tab| {
-                        tab.hover(move |s| s.bg(theme.tab_hover).text_color(theme.text))
+                        tab.control_states(theme.strip.lifting(theme.text), false)
                     })
                     .when(moving, |tab| tab.opacity(0.6))
                     .when(divider, |tab| {
@@ -4910,7 +4927,7 @@ impl WorkspaceWindow {
                             .update(cx, |workspace, cx| workspace.activate(&lifted, window, cx));
                         cx.new(|_| dragged.clone())
                     })
-                    .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(theme.selected))
+                    .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(theme.strip.on))
                     .on_drop(cx.listener({
                         let pane = pane.id.clone();
                         move |workspace, paths: &gpui::ExternalPaths, window, cx| {
@@ -4994,7 +5011,7 @@ impl WorkspaceWindow {
                                 )
                                 .size(close_size)
                                 .radius(px(tokens::RADIUS_XS))
-                                .hover_bg(theme.row_action_hover)
+                                .states(theme.row)
                                 .on_click(cx.listener(
                                     move |workspace, _: &ClickEvent, window, cx| {
                                         cx.stop_propagation();
@@ -5047,7 +5064,7 @@ impl WorkspaceWindow {
                 .icon_size(px(14. * scale))
                 .radius(px(tokens::CONTROL_RADIUS))
                 .icon_color(theme.dimmed)
-                .hover_bg(theme.subtle_hover)
+                .states(theme.strip)
                 .hover_fg(theme.text)
                 .on_click(cx.listener(
                     move |workspace, _: &ClickEvent, window, cx| {
@@ -5076,17 +5093,9 @@ impl WorkspaceWindow {
         .size(px(action_size))
         .icon_size(px(14. * scale))
         .radius(px(tokens::CONTROL_RADIUS))
-        .icon_color(if split_open {
-            theme.primary
-        } else {
-            theme.dimmed
-        })
-        .bg(if split_open {
-            theme.subtle_hover
-        } else {
-            gpui::transparent_black()
-        })
-        .hover_bg(theme.subtle_hover)
+        .icon_color(if split_open { theme.text } else { theme.dimmed })
+        .open(split_open)
+        .states(theme.strip)
         .hover_fg(theme.text)
         .disabled(split_disabled)
         .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {

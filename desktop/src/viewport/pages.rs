@@ -6,6 +6,7 @@ use super::{
     agent::PageReceipt,
     controls::{AfterOcr, Choice},
 };
+use crate::ui::ControlStates as _;
 use crate::{
     engine::Error,
     history::pages::PageMap,
@@ -349,11 +350,13 @@ impl Viewer {
         let started = match &op {
             PageOp::Insert { sources, .. } => {
                 let files = sources.len();
-                self.start_insert(&shared, op, files, pages, generation, cx)
+                self.start_insert(&shared, (op, files), pages, generation, agent.is_some(), cx)
                     .map(|(task, stop)| (task, Some(stop)))
             }
             _ => shared
-                .update(cx, |shared, cx| shared.run_pages(op, pages, generation, cx))
+                .update(cx, |shared, cx| {
+                    shared.run_pages(op, pages, generation, agent.is_some(), cx)
+                })
                 .map(|task| (task, None)),
         };
         let (task, inserting) = match started {
@@ -369,14 +372,12 @@ impl Viewer {
             None => "pageOps.operationInProgress",
         });
         cx.notify();
-        let document = shared.clone();
         cx.spawn(async move |this, cx| {
             let result = task.await;
             // The document took it or not, whatever became of this view.
             if let Some(receipt) = agent
                 && let Ok(Paged::Done { change, .. }) = &result
             {
-                document.update(cx, |document, cx| document.changed_by_agent(generation, cx));
                 receipt.committed(*change);
             }
             let _ = this.update(cx, |viewer, cx| {
@@ -429,10 +430,10 @@ impl Viewer {
     fn start_insert(
         &mut self,
         shared: &gpui::Entity<crate::workspace::document::SharedDocument>,
-        op: PageOp,
-        files: usize,
+        (op, files): (PageOp, usize),
         pages: Arc<[PageBox]>,
         generation: u64,
+        by_agent: bool,
         cx: &mut Context<Self>,
     ) -> Result<(gpui::Task<Result<Paged, Error>>, Stop), Error> {
         let stop = Stop::default();
@@ -444,7 +445,7 @@ impl Viewer {
             }
         };
         let task = shared.update(cx, |shared, cx| {
-            shared.run_pages_cancellable(op, pages, generation, stop.clone(), told, cx)
+            shared.run_pages_cancellable(op, pages, generation, by_agent, (stop.clone(), told), cx)
         })?;
         self.inserting = Some(Inserting {
             stop: stop.clone(),
@@ -514,59 +515,77 @@ impl Viewer {
         if !matches!(error.code.as_str(), "busy" | "stale") {
             crate::app_log::error(&format!("page operation '{name}' refused: {detail}"));
         }
-        match error.code.as_str() {
-            // A refusal names its catalog key.
-            "busy" if error.message == "errors.pageOps.prepare" => {
-                self.editor.feedback_key("errors.pageOps.prepare")
+        if name == "insert"
+            && let Some(input) = crate::pilot_edit::combine::input_failure(error)
+        {
+            let key = if error.code == "online-only" {
+                "errors.file.onlineOnly"
+            } else {
+                "errors.pageOps.insertFile"
+            };
+            self.editor.feedback_notice(
+                crate::shell::catalog::NoticeText::UnchangedInput(key, input.name, input.page),
+                Some(input.detail),
+                false,
+            );
+        } else {
+            match error.code.as_str() {
+                // A refusal names its catalog key.
+                "busy" if error.message == "errors.pageOps.prepare" => {
+                    self.editor.feedback_key("errors.pageOps.prepare")
+                }
+                "busy"
+                    if error.message == "annotations.inventoryIncompleteDocumentParseFailure" =>
+                {
+                    self.editor
+                        .feedback_key("annotations.inventoryIncompleteDocumentParseFailure")
+                }
+                "busy" => self.editor.feedback_key("pageOps.operationInProgress"),
+                "stale" => self.editor.feedback_key("errors.pageOps.changed"),
+                "note" => self
+                    .editor
+                    .feedback_error("errors.annotation.finishNote", error),
+                "picture" => self
+                    .editor
+                    .feedback_error("errors.annotation.finishPicture", error),
+                "revision" => self.editor.feedback_error("errors.pageOps.changed", error),
+                _ if error.message.contains("Cannot omit shared PDF data") => {
+                    self.editor.feedback_key("pageOps.extractShared")
+                }
+                _ if error.message.contains("Cannot delete all pages") => self
+                    .editor
+                    .feedback_key_with_detail("errors.pageOps.deleteAll", detail),
+                _ if error.user_reason == Some(crate::engine::UserReason::ChangeUncertain) => self
+                    .editor
+                    .feedback_error("errors.pageOps.uncertain", error),
+                _ if error.user_reason == Some(crate::engine::UserReason::PublicationUncertain) => {
+                    self.editor
+                        .feedback_error("errors.save.publicationUncertain", error)
+                }
+                "online-only-part" => self
+                    .editor
+                    .feedback_unchanged("errors.file.partDownloadFailed", Some(detail)),
+                _ if error.code == "online-only"
+                    || crate::application::online::is_cloud_error_message(&error.message) =>
+                {
+                    self.editor
+                        .feedback_unchanged("errors.file.onlineOnly", Some(detail))
+                }
+                // Every other refusal comes before the store took the new pages.
+                _ => self.editor.feedback_unchanged(
+                    crate::shell::catalog::disk_full_key(error).unwrap_or(match name {
+                        "rotate" => "errors.pageOps.rotate",
+                        "delete" => "errors.pageOps.delete",
+                        "reorder" => "errors.pageOps.reorder",
+                        "insert" => "errors.pageOps.insertFile",
+                        "crop" => "errors.pageOps.crop",
+                        "removeCrop" => "errors.pageOps.removeCrop",
+                        "equalizeSizes" => "errors.pageOps.equalizeSizes",
+                        _ => "errors.pageOps.extract",
+                    }),
+                    Some(detail),
+                ),
             }
-            "busy" if error.message == "annotations.inventoryIncompleteDocumentParseFailure" => {
-                self.editor
-                    .feedback_key("annotations.inventoryIncompleteDocumentParseFailure")
-            }
-            "busy" => self.editor.feedback_key("pageOps.operationInProgress"),
-            "stale" => self.editor.feedback_key("errors.pageOps.changed"),
-            "note" => self
-                .editor
-                .feedback_error("errors.annotation.finishNote", error),
-            "picture" => self
-                .editor
-                .feedback_error("errors.annotation.finishPicture", error),
-            "revision" => self.editor.feedback_error("errors.pageOps.changed", error),
-            _ if error.message.contains("Cannot omit shared PDF data") => {
-                self.editor.feedback_key("pageOps.extractShared")
-            }
-            _ if error.message.contains("Cannot delete all pages") => self
-                .editor
-                .feedback_key_with_detail("errors.pageOps.deleteAll", detail),
-            _ if error.user_reason == Some(crate::engine::UserReason::ChangeUncertain) => self
-                .editor
-                .feedback_error("errors.pageOps.uncertain", error),
-            _ if error.user_reason == Some(crate::engine::UserReason::PublicationUncertain) => self
-                .editor
-                .feedback_error("errors.save.publicationUncertain", error),
-            "online-only-part" => self
-                .editor
-                .feedback_unchanged("errors.file.partDownloadFailed", Some(detail)),
-            _ if error.code == "online-only"
-                || crate::application::online::is_cloud_error_message(&error.message) =>
-            {
-                self.editor
-                    .feedback_unchanged("errors.file.onlineOnly", Some(detail))
-            }
-            // Every other refusal comes before the store took the new pages.
-            _ => self.editor.feedback_unchanged(
-                crate::shell::catalog::disk_full_key(error).unwrap_or(match name {
-                    "rotate" => "errors.pageOps.rotate",
-                    "delete" => "errors.pageOps.delete",
-                    "reorder" => "errors.pageOps.reorder",
-                    "insert" => "errors.pageOps.insertFile",
-                    "crop" => "errors.pageOps.crop",
-                    "removeCrop" => "errors.pageOps.removeCrop",
-                    "equalizeSizes" => "errors.pageOps.equalizeSizes",
-                    _ => "errors.pageOps.extract",
-                }),
-                Some(detail),
-            ),
         }
         self.record(json!({"event": "page-operation-refused", "operation": name,
             "code": error.code}));
@@ -777,7 +796,7 @@ impl Viewer {
             .text_color(theme.muted)
             .bg(theme.canvas)
             .when(enabled, |el| {
-                el.keyboard_control(theme).hover(|s| s.bg(theme.hover))
+                el.keyboard_control(theme).control_states(theme.bar, false)
             })
             .when(!enabled, |el| {
                 el.opacity(0.45)
@@ -848,7 +867,9 @@ impl Viewer {
             "after": after,
             "whiteboard": true,
         }));
-        let started = shared.update(cx, |shared, cx| shared.run_pages(op, pages, generation, cx));
+        let started = shared.update(cx, |shared, cx| {
+            shared.run_pages(op, pages, generation, false, cx)
+        });
         let task = match started {
             Ok(task) => task,
             Err(error) => {
@@ -1384,6 +1405,26 @@ mod tests {
             assert!(detail.contains(refused), "{detail}");
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn insert_names_the_bad_source_and_page_and_keeps_the_document(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let message = format!(
+                "EVB_COMBINE_INPUT\n{}",
+                json!({"input":1,"name":"كتاب.tif","page":7,"detail":"bad strip"})
+            );
+            viewer.page_op_failed("insert", &Error::new("native-failure", message), cx);
+            let toast = viewer
+                .collect_toasts("t", &cx.entity(), cx)
+                .into_iter()
+                .find(|toast| toast.id.as_ref() == "viewer-editor-t")
+                .unwrap();
+            assert!(toast.title.contains("\u{2068}كتاب.tif\u{2069} (Page 7)"));
+            assert!(toast.title.contains("The document is unchanged."));
+            assert!(!toast.title.contains("bad strip"));
+            assert!(!toast.details.unwrap().contains("EVB_COMBINE_INPUT"));
+        });
     }
 
     #[gpui::test]

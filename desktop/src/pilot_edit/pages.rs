@@ -137,6 +137,7 @@ impl PageOp {
 
 /// A page operation frozen on the UI thread; `run` does the work on a worker.
 pub struct PageTicket {
+    pub(crate) review: crate::ocr::review::Drafts,
     op: PageOp,
     source: PathBuf,
     revision: String,
@@ -150,6 +151,8 @@ pub struct PageTicket {
     /// What history names already; the store keeps it with both sides of the new entry.
     kept: BTreeSet<u64>,
     generation: u64,
+    /// When the Assistant started this operation, the count of pages it had already removed.
+    assistant_removals: Option<u32>,
 }
 
 /// A committed operation, waiting for the UI thread to record it.
@@ -280,6 +283,7 @@ impl PilotEdit {
         let (deleted, written): (Vec<Entity>, Vec<Entity>) =
             plan.expected.into_iter().partition(|entity| entity.deleted);
         Ok(PageTicket {
+            review: Default::default(),
             count: pages.len() as u32,
             op,
             source: self.source.clone(),
@@ -294,6 +298,7 @@ impl PilotEdit {
             pages,
             kept: self.history.file_revisions(),
             generation: self.generation,
+            assistant_removals: None,
         })
     }
 
@@ -622,6 +627,13 @@ pub enum PageProgress {
 }
 
 impl PageTicket {
+    /// Marks this operation as started by the Assistant, carrying the count of pages it had
+    /// already removed so any deletion is committed with the new revision in one manifest write.
+    pub fn by_agent(mut self, prior_removed_by_assistant: u32) -> Self {
+        self.assistant_removals = Some(prior_removed_by_assistant);
+        self
+    }
+
     /// Runs the operation and commits its result as the working revision. Runs on a worker, holding
     /// the document's directory.
     #[cfg(test)]
@@ -663,7 +675,9 @@ impl PageTicket {
             metadata,
             pages,
             mut kept,
-            ..
+            mut review,
+            generation,
+            assistant_removals,
         } = self;
         let stopped = || stop.stopped();
         let going = || match stopped() {
@@ -700,6 +714,8 @@ impl PageTicket {
                 told(Progress::new(sources.len()));
                 let made = super::combine::one_pdf_reporting(sources, stop, &mut told);
                 let made = made.map_err(|error| match error {
+                    // Conversion has already classified the failing source and frame.
+                    Some(error) if super::combine::input_failure(&error).is_some() => error,
                     Some(error) => preserve_page_error(&op, error),
                     None => Error::new("cancelled", "Cancelled"),
                 })?;
@@ -776,6 +792,17 @@ impl PageTicket {
         let read_metadata = super::metadata::read_cancellable(&output, predicted, stop)?;
         input.check()?;
         drop(input);
+        // PDF edits went into the output. Carry the separate review draft to its
+        // new ordinals in the same commit, before the UI can schedule another write.
+        review.moved(Some(&map), None);
+        let drafts = super::recovery::record_with_review(
+            None,
+            &review,
+            generation + 1,
+            directory.id(),
+            directory.snapshot().next,
+        )
+        .map_or(DraftsAfter::Clear, DraftsAfter::Replace);
         let mutation = Mutation {
             change: Change::Rewrite {
                 source: Source::Path(&output),
@@ -783,17 +810,23 @@ impl PageTicket {
                 open_only: false,
                 destination: None,
             },
-            // Every edit is in the new bytes; a note being written stops a page operation earlier.
-            drafts: DraftsAfter::Clear,
+            drafts,
             // Page numbers and geometry change: search and selection read the text afresh.
             inherit_text_identity: false,
         };
         if let PageOp::Insert { sources, .. } = &op {
             on_progress(PageProgress::Files(Progress::finishing(sources.len())));
         }
+        let removed_by_assistant = assistant_removals.and_then(|prior| {
+            let removed = map.removed_count();
+            (removed > 0).then(|| prior.saturating_add(removed))
+        });
         // A cancel that arrived after the engine finished still leaves the document as it was.
         going()?;
-        match directory.mutate(expected, mutation).map_err(store_error)? {
+        match directory
+            .mutate_with_assistant_removals(expected, mutation, removed_by_assistant)
+            .map_err(store_error)?
+        {
             MutationResult::Committed(committed) => {
                 kept.extend([expected.unwrap_or(1), committed.id]);
                 document.keep_revisions(directory, kept);

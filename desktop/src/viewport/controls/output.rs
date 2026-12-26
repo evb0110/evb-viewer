@@ -2,6 +2,7 @@
 //! A printed page label is never a page index.
 use super::{Action, Command, Dialog, Panel, Targets, Viewer};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     field::{self, Field},
     jobs::Stop,
@@ -1354,7 +1355,7 @@ impl Viewer {
                                 .border_color(theme.border)
                                 .bg(theme.chrome)
                                 .text_color(theme.text)
-                                .hover(move |el| el.bg(theme.selected))
+                                .control_states(theme.raised, false)
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default()
                                 })
@@ -2415,14 +2416,13 @@ mod tests {
             else {
                 panic!("DjVu dialog open")
             };
+            assert_eq!(out.djvu_info_error(), Some("Unable to open DjVu document"));
             assert_eq!(
-                out.djvu_info_error(),
-                Some(
-                    cx.global::<Settings>()
-                        .active
-                        .strings
-                        .text("errors.djvu.open")
-                )
+                cx.global::<Settings>()
+                    .active
+                    .strings
+                    .text("errors.djvu.convert"),
+                "Conversion failed",
             );
         });
         let body_open = cx.debug_bounds("dialog-body").expect("dialog body");

@@ -65,9 +65,7 @@ fn reads_tiff_pages_for_pdf_with_resolution() {
             assert!(decode_params.contains("/Colors 3"));
             assert!(decode_params.contains("/Columns 2"));
         }
-        ImagePayload::Jpeg { .. } | ImagePayload::Jpx { .. } | ImagePayload::Bilevel { .. } => {
-            panic!("expected flate payload")
-        }
+        _ => panic!("expected flate payload"),
     }
 
     let _ = fs::remove_file(input_path);
@@ -1723,4 +1721,2288 @@ fn rejects_hostile_cyclic_tiff_ifd_chain_immediately() {
         probe_tiff_pdf_peak_bytes_from_bytes(&cyclic, 1_000_000, DEFAULT_MAX_TIFF_FRAMES),
         0
     );
+}
+fn streamed_deflate_fixture(
+    width: u32,
+    height: u32,
+    rows: u32,
+) -> (Vec<u8>, Vec<Vec<u8>>, Vec<u8>) {
+    let pixels: Vec<u8> = (0..width * height)
+        .map(|i| ((i * 13 + i / width) % 251) as u8)
+        .collect();
+    let mut stored = Vec::new();
+    for strip in pixels.chunks((width * rows) as usize) {
+        use std::io::Write as _;
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        z.write_all(strip).unwrap();
+        stored.push(z.finish().unwrap());
+    }
+    let source = streamed_gray_fixture(width, height, rows, 8, 8, 1, &stored);
+    (source, stored, pixels)
+}
+fn streamed_gray_fixture(
+    width: u32,
+    height: u32,
+    rows: u32,
+    bits: u16,
+    compression: u16,
+    photo: u16,
+    stored: &[Vec<u8>],
+) -> Vec<u8> {
+    let mut output = Cursor::new(Vec::new());
+    let mut encoder = TiffEncoder::new(&mut output).unwrap();
+    let mut dir = encoder.image_directory().unwrap();
+    let mut offsets = Vec::new();
+    let mut counts = Vec::new();
+    for strip in stored {
+        offsets.push(u32::try_from(dir.write_data(strip.as_slice()).unwrap()).unwrap());
+        counts.push(strip.len() as u32);
+    }
+    dir.write_tag(Tag::ImageWidth, width).unwrap();
+    dir.write_tag(Tag::ImageLength, height).unwrap();
+    dir.write_tag(Tag::BitsPerSample, bits).unwrap();
+    dir.write_tag(Tag::Compression, compression).unwrap();
+    dir.write_tag(Tag::PhotometricInterpretation, photo)
+        .unwrap();
+    dir.write_tag(Tag::SamplesPerPixel, 1u16).unwrap();
+    dir.write_tag(Tag::RowsPerStrip, rows).unwrap();
+    dir.write_tag(Tag::StripOffsets, &offsets[..]).unwrap();
+    dir.write_tag(Tag::StripByteCounts, &counts[..]).unwrap();
+    dir.write_tag(Tag::PlanarConfiguration, 1u16).unwrap();
+    dir.finish().unwrap();
+    output.into_inner()
+}
+#[test]
+fn streamed_tiff_admits_bounded_multistrip_and_emits_one_continuous_stream() {
+    let (bytes, _, pixels) = streamed_deflate_fixture(131, 129, 64);
+    let budget = 8 * 1024 * 1024;
+    assert!(visit_tiff_pdf_pages_from_bytes(&bytes, 1000, None, 10, |_| Ok(())).is_err());
+    let descriptors = probe_tiff_frames(
+        Cursor::new(&bytes),
+        "streamed",
+        1000,
+        10,
+        budget,
+        |_| {},
+        || Ok(()),
+    )
+    .unwrap();
+    assert_eq!(descriptors.len(), 1);
+    assert!(descriptors[0].streamed);
+    assert!(descriptors[0].estimated_peak_bytes <= budget);
+    let mut decoder = Decoder::new(Cursor::new(&bytes)).unwrap();
+    let mut spill = Cursor::new(Vec::new());
+    let page =
+        decode_streamed_tiff_frame(&mut decoder, &mut spill, None, budget, || Ok(())).unwrap();
+    assert_eq!(
+        (page.width, page.height, page.bits_per_component),
+        (131, 129, 8)
+    );
+    assert_eq!(page.data.offset, 0);
+    assert_eq!(page.data.len, spill.get_ref().len() as u64);
+    assert!(matches!(
+        page.codec,
+        crate::pdf::TiffStreamCodec::Flate {
+            predictor: true,
+            invert: false
+        }
+    ));
+    assert_eq!(inflate_up_filtered(spill.get_ref(), 131, 129, 1), pixels);
+    let actual_pdf = crate::pdf::write_pdf_to_writer(Vec::new(), None, None, |writer| {
+        writer.add_streamed_tiff_page(&page, &mut spill, None, None, 0, || Ok(()))
+    })
+    .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&actual_pdf)
+            .matches("/Subtype /Image")
+            .count(),
+        1
+    );
+}
+#[test]
+fn streamed_tiff_copies_only_single_whole_deflate_stream() {
+    let (bytes, stored, _) = streamed_deflate_fixture(131, 129, 129);
+    let mut decoder = Decoder::new(Cursor::new(&bytes)).unwrap();
+    let mut spill = Cursor::new(Vec::new());
+    let page =
+        decode_streamed_tiff_frame(&mut decoder, &mut spill, None, 8 * 1024 * 1024, || Ok(()))
+            .unwrap();
+    assert!(matches!(
+        page.codec,
+        crate::pdf::TiffStreamCodec::Flate {
+            predictor: false,
+            invert: false
+        }
+    ));
+    assert_eq!(spill.into_inner(), stored[0]);
+}
+#[test]
+fn streamed_tiff_rejects_damaged_second_strip_and_observes_cancel() {
+    let (mut bytes, _, _) = streamed_deflate_fixture(131, 129, 64);
+    let mut decoder = Decoder::new(Cursor::new(&bytes)).unwrap();
+    let offsets = decoder.get_tag_u64_vec(Tag::StripOffsets).unwrap();
+    let counts = decoder.get_tag_u64_vec(Tag::StripByteCounts).unwrap();
+    let mut calls = 0;
+    let result = decode_streamed_tiff_frame(
+        &mut decoder,
+        &mut Cursor::new(Vec::new()),
+        None,
+        8 * 1024 * 1024,
+        || {
+            calls += 1;
+            if calls == 2 {
+                Err("stop streamed TIFF".into())
+            } else {
+                Ok(())
+            }
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(calls, 2);
+    drop(decoder);
+    let start = offsets[1] as usize;
+    bytes[start..start + counts[1] as usize].fill(0xff);
+    let mut decoder = Decoder::new(Cursor::new(&bytes)).unwrap();
+    assert!(decode_streamed_tiff_frame(
+        &mut decoder,
+        &mut Cursor::new(Vec::new()),
+        None,
+        8 * 1024 * 1024,
+        || Ok(())
+    )
+    .is_err());
+}
+#[test]
+fn streamed_tiff_multistrip_g4_uses_bounded_distributed_codec_choice() {
+    let (w, h, rows) = (1025u32, 520u32, 64u32);
+    let stride = (w as usize).div_ceil(8);
+    for pattern in 0..3 {
+        let mut canonical = vec![0u8; stride * h as usize];
+        // Top and bottom strips blank. The second control has a blank late
+        // interior sample, so earlier strong samples alone cannot bypass trial.
+        if pattern != 0 {
+            let end = if pattern == 1 { h - rows } else { 6 * rows };
+            for y in rows as usize..end as usize {
+                for x in 0..w as usize {
+                    if (x / 2 + y / 32) % 2 != 0 {
+                        canonical[y * stride + x / 8] |= 0x80 >> (x % 8);
+                    }
+                }
+            }
+        }
+        let stored: Vec<_> = canonical
+            .chunks(stride * rows as usize)
+            .map(|strip| {
+                evb_image_codecs::bilevel::encode_ccitt_g4_unverified(
+                    strip,
+                    w,
+                    (strip.len() / stride) as u32,
+                )
+                .unwrap()
+            })
+            .collect();
+        let tiff = streamed_gray_fixture(w, h, rows, 1, 4, 0, &stored);
+        let budget = 32 * 1024 * 1024;
+        let mut decoder = Decoder::new(Cursor::new(&tiff)).unwrap();
+        let plan = tiff_stream_plan(&mut decoder, budget, || Ok(()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan.compare_bilevel, pattern != 1);
+        let mut spool = Cursor::new(Vec::new());
+        let page = decode_streamed_tiff_frame(
+            &mut decoder,
+            &mut spool,
+            None,
+            plan.estimated_peak_bytes,
+            || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(page.bits_per_component, 1);
+        if pattern == 1 {
+            assert!(matches!(
+                page.codec,
+                crate::pdf::TiffStreamCodec::Flate {
+                    predictor: false,
+                    invert: false
+                }
+            ));
+        }
+        let bytes = &spool.get_ref()
+            [page.data.offset as usize..(page.data.offset + page.data.len) as usize];
+        match page.codec {
+            crate::pdf::TiffStreamCodec::Flate {
+                predictor: false,
+                invert,
+            } => {
+                let mut readback = Vec::new();
+                flate2::read::ZlibDecoder::new(bytes)
+                    .read_to_end(&mut readback)
+                    .unwrap();
+                if !invert {
+                    readback.iter_mut().for_each(|x| *x = !*x);
+                }
+                assert_eq!(readback, canonical);
+            }
+            crate::pdf::TiffStreamCodec::CcittG4 => {
+                let mut readback = vec![0; canonical.len()];
+                decode_g4_rows_slice(bytes, w, stride, &mut readback).unwrap();
+                assert_eq!(readback, canonical);
+            }
+            crate::pdf::TiffStreamCodec::Jbig2 => {
+                let readback = jbig2_codec::decode_pdf_generic_source(
+                    bytes,
+                    jbig2_codec::DecodeLimits::new(u64::from(w) * u64::from(h)),
+                )
+                .unwrap();
+                assert_eq!(readback.rows, canonical);
+            }
+            _ => panic!("unexpected bilevel TIFF codec"),
+        }
+        let pdf = crate::pdf::write_pdf_to_writer(Vec::new(), None, None, |writer| {
+            writer.add_streamed_tiff_page(&page, &mut spool, None, None, 0, || Ok(()))
+        })
+        .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&pdf)
+                .matches("/Subtype /Image")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn streamed_tiff_bilevel_multistrip_uses_one_g4_with_exact_pixels() {
+    let (w, h, rows) = (133u32, 129u32, 64u32);
+    let stride = (w as usize).div_ceil(8);
+    let mut canonical = vec![0u8; stride * h as usize];
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            if (x / 13 + y / 11) % 2 == 0 {
+                canonical[y * stride + x / 8] |= 0x80 >> (x % 8);
+            }
+        }
+    }
+    let stored: Vec<_> = canonical
+        .chunks(stride * rows as usize)
+        .map(|strip| {
+            evb_image_codecs::bilevel::encode_ccitt_g4_unverified(
+                strip,
+                w,
+                (strip.len() / stride) as u32,
+            )
+            .unwrap()
+        })
+        .collect();
+    let tiff = streamed_gray_fixture(w, h, rows, 1, 4, 0, &stored);
+    let mut decoder = Decoder::new(Cursor::new(&tiff)).unwrap();
+    let mut spill = Cursor::new(Vec::new());
+    let page = decode_streamed_tiff_frame(
+        &mut decoder,
+        &mut spill,
+        None,
+        2 * 1024 * 1024 + 64 * 1024,
+        || Ok(()),
+    )
+    .unwrap();
+    assert_eq!(
+        (page.width, page.height, page.bits_per_component),
+        (w, h, 1)
+    );
+    assert!(matches!(page.codec, crate::pdf::TiffStreamCodec::CcittG4));
+    assert_eq!(
+        spill.get_ref(),
+        &evb_image_codecs::bilevel::encode_ccitt_g4_unverified(&canonical, w, h).unwrap()
+    );
+    let mut decoded = vec![0; canonical.len()];
+    decode_g4_rows_slice(spill.get_ref(), w, stride, &mut decoded).unwrap();
+    assert_eq!(decoded, canonical);
+    let budget = 8 * 1024 * 1024;
+    let frames = probe_tiff_frames(
+        Cursor::new(&tiff),
+        "bilevel candidates",
+        1000,
+        1,
+        budget,
+        |_| {},
+        || Ok(()),
+    )
+    .unwrap();
+    assert!(frames[0].streamed);
+    let mut decoder = Decoder::new(Cursor::new(&tiff)).unwrap();
+    let mut spool = Cursor::new(Vec::new());
+    // Worker must use the same weight admitted by the probe, not global budget.
+    let page = decode_streamed_tiff_frame(
+        &mut decoder,
+        &mut spool,
+        None,
+        frames[0].estimated_peak_bytes,
+        || Ok(()),
+    )
+    .unwrap();
+    let flate = crate::flate::deflate_best_bytes(&canonical).unwrap();
+    let g4 = evb_image_codecs::bilevel::encode_ccitt_g4_unverified(&canonical, w, h).unwrap();
+    let jb = jbig2_codec::encode_pdf_generic_verified(jbig2_codec::Bilevel {
+        width: w,
+        height: h,
+        rows: &canonical,
+    })
+    .unwrap();
+    let expected = [flate.len(), g4.len(), jb.len()].into_iter().min().unwrap();
+    assert_eq!(page.data.len, expected as u64);
+    let bytes =
+        &spool.get_ref()[page.data.offset as usize..(page.data.offset + page.data.len) as usize];
+    match page.codec {
+        crate::pdf::TiffStreamCodec::Flate {
+            predictor: false,
+            invert: true,
+        } => {
+            let mut readback = Vec::new();
+            flate2::read::ZlibDecoder::new(bytes)
+                .read_to_end(&mut readback)
+                .unwrap();
+            assert_eq!(readback, canonical);
+        }
+        crate::pdf::TiffStreamCodec::CcittG4 => {
+            let mut readback = vec![0; canonical.len()];
+            decode_g4_rows_slice(bytes, w, stride, &mut readback).unwrap();
+            assert_eq!(readback, canonical);
+        }
+        crate::pdf::TiffStreamCodec::Jbig2 => {
+            let readback = jbig2_codec::decode_pdf_generic_source(
+                bytes,
+                jbig2_codec::DecodeLimits::new(u64::from(w) * u64::from(h)),
+            )
+            .unwrap();
+            assert_eq!(readback.rows, canonical);
+        }
+        _ => panic!("unexpected bilevel TIFF codec"),
+    }
+    let pdf = crate::pdf::write_pdf_to_writer(Vec::new(), None, None, |writer| {
+        writer.add_streamed_tiff_page(&page, &mut spool, None, None, 0, || Ok(()))
+    })
+    .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&pdf)
+            .matches("/Subtype /Image")
+            .count(),
+        1
+    );
+}
+#[test]
+fn streamed_packbits_giant_single_strip_is_admitted_without_full_bitmap() {
+    // 512 MP, packed 64,000,000 bytes, but only a 1,600-byte active row.
+    let (w, h) = (12_800u32, 40_000u32);
+    let mut runs = Vec::with_capacity((w as usize / 8 * h as usize) / 32);
+    for _ in 0..(w as usize / 8 * h as usize) / 64 {
+        runs.extend_from_slice(&[193, 0xee]);
+    }
+    let input = streamed_gray_fixture(w, h, h, 1, 32773, 1, &[runs]);
+    let budget = 16 * 1024 * 1024;
+    let plan = probe_tiff_frames(
+        Cursor::new(&input),
+        "giant-packbits",
+        1000,
+        1,
+        budget,
+        |_| {},
+        || Ok(()),
+    )
+    .unwrap();
+    assert!(plan[0].streamed);
+    assert!(plan[0].estimated_peak_bytes <= budget);
+    // Do not hold the full page bitmap or run a huge test encode in every unit
+    // run; small actual multi-strip G4 equality above proves the row encoder.
+}
+#[test]
+fn streamed_tiff_preserves_rgb_and_16bit_and_exact_packed_gray() {
+    for (bits, photo, channels, raw, expected) in [
+        (2u16, 1u16, 1u16, vec![0x1b, 0xe4], vec![0x1b, 0xe4]),
+        (4, 0, 1, vec![0x17, 0xb2], vec![0x17, 0xb2]),
+        (
+            16,
+            1,
+            1,
+            vec![0x12, 0xab, 0x00, 0xff],
+            vec![0xab, 0x12, 0xff, 0x00],
+        ),
+        (8, 2, 3, vec![1, 2, 3, 4, 5, 6], vec![1, 2, 3, 4, 5, 6]),
+        (
+            8,
+            5,
+            4,
+            vec![1, 2, 3, 4, 5, 6, 7, 8],
+            vec![1, 2, 3, 4, 5, 6, 7, 8],
+        ),
+    ] {
+        use std::io::Write as _;
+        let width = if bits < 8 { 8 / u32::from(bits) * 2 } else { 2 };
+        let mut compressor =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        compressor.write_all(&raw).unwrap();
+        let z = compressor.finish().unwrap();
+        let mut out = Cursor::new(Vec::new());
+        let mut encoder = TiffEncoder::new(&mut out).unwrap();
+        let mut dir = encoder.image_directory().unwrap();
+        let offset = u32::try_from(dir.write_data(z.as_slice()).unwrap()).unwrap();
+        dir.write_tag(Tag::ImageWidth, width).unwrap();
+        dir.write_tag(Tag::ImageLength, 1u32).unwrap();
+        dir.write_tag(Tag::BitsPerSample, &vec![bits; channels as usize][..])
+            .unwrap();
+        dir.write_tag(Tag::Compression, 8u16).unwrap();
+        dir.write_tag(Tag::PhotometricInterpretation, photo)
+            .unwrap();
+        dir.write_tag(Tag::SamplesPerPixel, channels).unwrap();
+        dir.write_tag(Tag::RowsPerStrip, 1u32).unwrap();
+        dir.write_tag(Tag::StripOffsets, offset).unwrap();
+        dir.write_tag(Tag::StripByteCounts, z.len() as u32).unwrap();
+        dir.finish().unwrap();
+        let input = out.into_inner();
+        assert_eq!(&input[..2], b"II", "fixture source sample byte order");
+        let budget = 8 * 1024 * 1024;
+        let frames = probe_tiff_frames(
+            Cursor::new(&input),
+            "color",
+            1,
+            1,
+            budget,
+            |_| {},
+            || Ok(()),
+        )
+        .unwrap();
+        assert!(
+            frames[0].streamed,
+            "legal color frame must not use old per-page pixel limit"
+        );
+        let mut decoder = Decoder::new(Cursor::new(input)).unwrap();
+        let mut spill = Cursor::new(Vec::new());
+        let page =
+            decode_streamed_tiff_frame(&mut decoder, &mut spill, None, budget, || Ok(())).unwrap();
+        assert_eq!(page.bits_per_component, bits as u8);
+        assert_eq!(
+            matches!(page.color_space, crate::pdf::TiffColorSpace::Cmyk),
+            photo == 5
+        );
+        let mut unpacked = Vec::new();
+        flate2::read::ZlibDecoder::new(&spill.get_ref()[..])
+            .read_to_end(&mut unpacked)
+            .unwrap();
+        if matches!(
+            page.codec,
+            crate::pdf::TiffStreamCodec::Flate {
+                predictor: true,
+                ..
+            }
+        ) {
+            assert_eq!(&unpacked[1..], expected);
+        } else {
+            assert_eq!(unpacked, expected);
+        }
+        if photo == 0 {
+            assert!(matches!(
+                page.codec,
+                crate::pdf::TiffStreamCodec::Flate { invert: true, .. }
+            ));
+        }
+    }
+}
+
+#[test]
+fn streamed_chunky_tile_band_has_exact_visible_edge_pixels() {
+    let (width, height, tile) = (19u32, 17u32, 16u32);
+    let mut out = Cursor::new(Vec::new());
+    let mut encoder = TiffEncoder::new(&mut out).unwrap();
+    let mut dir = encoder.image_directory().unwrap();
+    let mut offsets = Vec::new();
+    let mut counts = Vec::new();
+    for y in [0, tile] {
+        for x in [0, tile] {
+            use std::io::Write as _;
+            let mut pixels = Vec::new();
+            for j in 0..tile {
+                for i in 0..tile {
+                    let (px, py) = (x + i, y + j);
+                    pixels.push(if px < width && py < height {
+                        (px + py * width) as u8
+                    } else {
+                        255
+                    });
+                }
+            }
+            let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+            z.write_all(&pixels).unwrap();
+            let z = z.finish().unwrap();
+            offsets.push(u32::try_from(dir.write_data(z.as_slice()).unwrap()).unwrap());
+            counts.push(z.len() as u32);
+        }
+    }
+    dir.write_tag(Tag::ImageWidth, width).unwrap();
+    dir.write_tag(Tag::ImageLength, height).unwrap();
+    dir.write_tag(Tag::BitsPerSample, 8u16).unwrap();
+    dir.write_tag(Tag::Compression, 8u16).unwrap();
+    dir.write_tag(Tag::PhotometricInterpretation, 1u16).unwrap();
+    dir.write_tag(Tag::SamplesPerPixel, 1u16).unwrap();
+    dir.write_tag(Tag::TileWidth, tile).unwrap();
+    dir.write_tag(Tag::TileLength, tile).unwrap();
+    dir.write_tag(Tag::TileOffsets, &offsets[..]).unwrap();
+    dir.write_tag(Tag::TileByteCounts, &counts[..]).unwrap();
+    dir.finish().unwrap();
+    let source = out.into_inner();
+    let budget = 8 * 1024 * 1024;
+    let frames = probe_tiff_frames(
+        Cursor::new(&source),
+        "tiles",
+        1,
+        1,
+        budget,
+        |_| {},
+        || Ok(()),
+    )
+    .unwrap();
+    assert!(frames[0].streamed);
+    let mut decoder = Decoder::new(Cursor::new(source)).unwrap();
+    let mut spill = Cursor::new(Vec::new());
+    let page =
+        decode_streamed_tiff_frame(&mut decoder, &mut spill, None, budget, || Ok(())).unwrap();
+    assert_eq!((page.width, page.height), (width, height));
+    assert!(matches!(
+        page.codec,
+        crate::pdf::TiffStreamCodec::Flate {
+            predictor: true,
+            invert: false
+        }
+    ));
+    assert_eq!(
+        inflate_up_filtered(spill.get_ref(), width as usize, height as usize, 1),
+        (0..width * height).map(|i| i as u8).collect::<Vec<_>>()
+    );
+}
+#[test]
+fn streamed_large_gray8_keeps_source_depth_without_bilevel_trial() {
+    // Just above the small-buffer cutoff, with exactly representable samples.
+    // A speed-first route must not traverse the full frame to seek a smaller depth.
+    let (w, h, rows) = (257u32, 256u32, 64u32);
+    let pixels: Vec<u8> = (0..w * h).map(|i| ((i % 4) * 85) as u8).collect();
+    let mut stored = Vec::new();
+    for strip in pixels.chunks((w * rows) as usize) {
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut z, strip).unwrap();
+        stored.push(z.finish().unwrap());
+    }
+    let input = streamed_gray_fixture(w, h, rows, 8, 8, 1, &stored);
+    let budget = 8 * 1024 * 1024;
+    let mut decoder = Decoder::new(Cursor::new(input)).unwrap();
+    let plan = tiff_stream_plan(&mut decoder, budget, || Ok(()))
+        .unwrap()
+        .unwrap();
+    assert!(!plan.compare_bilevel);
+    let mut spool = Cursor::new(Vec::new());
+    let page =
+        decode_streamed_tiff_frame(&mut decoder, &mut spool, None, budget, || Ok(())).unwrap();
+    assert_eq!(page.bits_per_component, 8);
+    assert_eq!(
+        inflate_up_filtered(spool.get_ref(), w as usize, h as usize, 1),
+        pixels
+    );
+}
+
+#[test]
+fn streamed_small_gray8_packs_odd_width_and_checks_last_sample() {
+    for (pixels, expected_bits, expected_bytes) in [
+        (
+            vec![0, 85, 170, 255, 85, 255, 170, 85, 0, 170],
+            2,
+            vec![0x1b, 0x40, 0xe4, 0x80],
+        ),
+        (
+            vec![0, 17, 34, 238, 255, 255, 238, 34, 17, 0],
+            4,
+            vec![0x01, 0x2e, 0xf0, 0xfe, 0x21, 0x00],
+        ),
+        (
+            vec![0, 17, 34, 238, 255, 255, 238, 34, 17, 1],
+            8,
+            vec![0, 17, 34, 238, 255, 255, 238, 34, 17, 1],
+        ),
+    ] {
+        let input = streamed_gray_fixture(
+            5,
+            2,
+            1,
+            8,
+            1,
+            1,
+            &[pixels[..5].to_vec(), pixels[5..].to_vec()],
+        );
+        let mut decoder = Decoder::new(Cursor::new(input)).unwrap();
+        let mut spool = Cursor::new(Vec::new());
+        let page =
+            decode_streamed_tiff_frame(&mut decoder, &mut spool, None, 8 * 1024 * 1024, || Ok(()))
+                .unwrap();
+        assert_eq!(page.bits_per_component, expected_bits);
+        let stride = (5usize * usize::from(expected_bits)).div_ceil(8);
+        assert_eq!(
+            inflate_up_filtered(spool.get_ref(), stride, 2, 1),
+            expected_bytes
+        );
+    }
+}
+
+#[test]
+fn streamed_gray_reduces_only_exact_representable_samples() {
+    let pixels = [0, 85, 170, 255, 255, 170, 85, 0];
+    let input = streamed_gray_fixture(
+        4,
+        2,
+        1,
+        8,
+        1,
+        1,
+        &[pixels[..4].to_vec(), pixels[4..].to_vec()],
+    );
+    let mut decoder = Decoder::new(Cursor::new(input)).unwrap();
+    let mut spool = Cursor::new(Vec::new());
+    let page =
+        decode_streamed_tiff_frame(&mut decoder, &mut spool, None, 8 * 1024 * 1024, || Ok(()))
+            .unwrap();
+    assert_eq!(page.bits_per_component, 2);
+    assert_eq!(
+        inflate_up_filtered(spool.get_ref(), 1, 2, 1),
+        vec![0x1b, 0xe4]
+    );
+
+    let input = streamed_gray_fixture(
+        4,
+        2,
+        1,
+        8,
+        1,
+        1,
+        &[vec![0, 85, 170, 255], vec![255, 171, 85, 0]],
+    );
+    let mut decoder = Decoder::new(Cursor::new(input)).unwrap();
+    let mut spool = Cursor::new(Vec::new());
+    let page =
+        decode_streamed_tiff_frame(&mut decoder, &mut spool, None, 8 * 1024 * 1024, || Ok(()))
+            .unwrap();
+    assert_eq!(page.bits_per_component, 8);
+    assert_eq!(
+        inflate_up_filtered(spool.get_ref(), 4, 2, 1),
+        vec![0, 85, 170, 255, 255, 171, 85, 0]
+    );
+
+    let input = streamed_gray_fixture(
+        4,
+        2,
+        1,
+        8,
+        1,
+        1,
+        &[vec![0, 255, 0, 255], vec![255, 0, 255, 0]],
+    );
+    let mut decoder = Decoder::new(Cursor::new(input)).unwrap();
+    let mut spool = Cursor::new(Vec::new());
+    let page = decode_streamed_tiff_frame(
+        &mut decoder,
+        &mut spool,
+        None,
+        2 * 1024 * 1024 + 64 * 1024,
+        || Ok(()),
+    )
+    .unwrap();
+    assert_eq!(page.bits_per_component, 1);
+    assert!(matches!(page.codec, crate::pdf::TiffStreamCodec::CcittG4));
+    let mut decoded = vec![0; 2];
+    decode_g4_rows_slice(spool.get_ref(), 4, 1, &mut decoded).unwrap();
+    assert_eq!(decoded, vec![0xa0, 0x50]);
+}
+#[test]
+fn streamed_planar_rgb_has_exact_channel_order() {
+    let red = [10, 20, 30, 40, 50, 60];
+    let green = [70, 80, 90, 100, 110, 120];
+    let blue = [130, 140, 150, 160, 170, 180];
+    let input = encode_directory_tiff(3, 2, 1, 2, 3, &[], true, &[&red, &green, &blue]);
+    let mut decoder = Decoder::new(Cursor::new(input)).unwrap();
+    let mut spill = Cursor::new(Vec::new());
+    let page =
+        decode_streamed_tiff_frame(&mut decoder, &mut spill, None, 8 * 1024 * 1024, || Ok(()))
+            .unwrap();
+    assert!(matches!(page.color_space, crate::pdf::TiffColorSpace::Rgb));
+    assert_eq!(
+        inflate_up_filtered(spill.get_ref(), 3, 2, 3),
+        (0..red.len())
+            .flat_map(|i| [red[i], green[i], blue[i]])
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn streamed_rgba_keeps_color_and_opacity_samples_in_two_continuous_streams() {
+    for associated in [false, true] {
+        let rgba = if associated {
+            [
+                0, 0, 0, 0, 20, 10, 30, 64, 50, 70, 100, 128, 120, 130, 140, 255,
+            ]
+        } else {
+            [
+                200, 180, 160, 0, 80, 40, 120, 64, 100, 140, 200, 128, 120, 130, 140, 255,
+            ]
+        };
+        let input = encode_directory_tiff(
+            2,
+            2,
+            1,
+            2,
+            4,
+            &[if associated { 1 } else { 2 }],
+            false,
+            &[&rgba],
+        );
+        let mut decoder = Decoder::new(Cursor::new(input)).unwrap();
+        let mut spill = Cursor::new(Vec::new());
+        let page =
+            decode_streamed_tiff_frame(&mut decoder, &mut spill, None, 8 * 1024 * 1024, || Ok(()))
+                .unwrap();
+        assert!(matches!(page.color_space, crate::pdf::TiffColorSpace::Rgb));
+        let alpha = page.alpha.as_ref().unwrap();
+        assert_eq!(alpha.associated, associated);
+        let raw = spill.get_ref();
+        let main = &raw[page.data.offset as usize..(page.data.offset + page.data.len) as usize];
+        let mask = &raw[alpha.data.offset as usize..(alpha.data.offset + alpha.data.len) as usize];
+        assert_eq!(
+            inflate_up_filtered(main, 2, 2, 3),
+            rgba.chunks_exact(4)
+                .flat_map(|p| p[..3].iter().copied())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            inflate_up_filtered(mask, 2, 2, 1),
+            rgba.chunks_exact(4).map(|p| p[3]).collect::<Vec<_>>()
+        );
+    }
+}
+#[test]
+fn streamed_orientation_is_physical_for_every_tiff_orientation() {
+    let (w, h) = (5u32, 3u32);
+    let pixels = (0..w * h).map(|n| (n * 13 + 1) as u8).collect::<Vec<_>>();
+    for orientation in 1..=8 {
+        let mut out = Cursor::new(Vec::new());
+        let mut encoder = TiffEncoder::new(&mut out).unwrap();
+        let mut dir = encoder.image_directory().unwrap();
+        let off = u32::try_from(dir.write_data(pixels.as_slice()).unwrap()).unwrap();
+        dir.write_tag(Tag::ImageWidth, w).unwrap();
+        dir.write_tag(Tag::ImageLength, h).unwrap();
+        dir.write_tag(Tag::BitsPerSample, 8u16).unwrap();
+        dir.write_tag(Tag::Compression, 1u16).unwrap();
+        dir.write_tag(Tag::PhotometricInterpretation, 1u16).unwrap();
+        dir.write_tag(Tag::SamplesPerPixel, 1u16).unwrap();
+        dir.write_tag(Tag::RowsPerStrip, h).unwrap();
+        dir.write_tag(Tag::StripOffsets, off).unwrap();
+        dir.write_tag(Tag::StripByteCounts, pixels.len() as u32)
+            .unwrap();
+        dir.write_tag(Tag::Orientation, orientation).unwrap();
+        dir.finish().unwrap();
+        let mut decoder = Decoder::new(Cursor::new(out.into_inner())).unwrap();
+        let mut spool = Cursor::new(Vec::new());
+        let page =
+            decode_streamed_tiff_frame(&mut decoder, &mut spool, None, 16 * 1024 * 1024, || Ok(()))
+                .unwrap();
+        let (ow, oh, expected) = orient_tiff_pixels(pixels.clone(), w, h, 1, orientation).unwrap();
+        assert_eq!((page.width, page.height, page.orientation), (ow, oh, 1));
+        let bytes = &spool.get_ref()
+            [page.data.offset as usize..(page.data.offset + page.data.len) as usize];
+        assert_eq!(
+            inflate_up_filtered(bytes, ow as usize, oh as usize, 1),
+            expected
+        );
+    }
+}
+#[test]
+fn physical_orientation_spill_transposes_odd_packed_rows() {
+    let (w, h, bits) = (9u32, 7u32, 1u8);
+    let stride = (w as usize).div_ceil(8);
+    let mut raw = vec![0u8; stride * h as usize];
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            if (x + 2 * y) % 3 == 0 {
+                raw[y * stride + x / 8] |= 0x80 >> (x % 8);
+            }
+        }
+    }
+    for orientation in 2..=8 {
+        let mut expected = Vec::new();
+        let (ow, oh) = if swaps_tiff_axes(orientation) {
+            (h, w)
+        } else {
+            (w, h)
+        };
+        for y in 0..oh as usize {
+            let mut row = vec![0; (ow as usize).div_ceil(8)];
+            for x in 0..ow as usize {
+                let (sx, sy) = tiff_orientation_source(orientation, x, y, w as usize, h as usize);
+                if raw[sy * stride + sx / 8] & (0x80 >> (sx % 8)) != 0 {
+                    row[x / 8] |= 0x80 >> (x % 8);
+                }
+            }
+            expected.extend_from_slice(&row);
+        }
+        let mut source = Cursor::new(raw.clone());
+        let shared = std::cell::RefCell::new(&mut source);
+        let mut actual = Vec::new();
+        emit_physical_tiff_rows(
+            &shared,
+            0,
+            (w, h),
+            (bits, 1),
+            orientation,
+            4,
+            || Ok(()),
+            |row| {
+                actual.extend_from_slice(row);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(actual, expected, "orientation {orientation}");
+    }
+}
+#[test]
+fn rotated_streamed_alpha_keeps_exact_associated_and_unassociated_samples() {
+    for associated in [false, true] {
+        let rgba = if associated {
+            vec![
+                0, 0, 0, 0, 20, 10, 30, 64, 50, 70, 100, 128, 120, 130, 140, 255, 5, 6, 7, 32, 50,
+                20, 10, 80,
+            ]
+        } else {
+            vec![
+                200, 180, 160, 0, 80, 40, 120, 64, 100, 140, 200, 128, 120, 130, 140, 255, 50, 60,
+                70, 32, 100, 40, 20, 80,
+            ]
+        };
+        let mut out = Cursor::new(Vec::new());
+        let mut encoder = TiffEncoder::new(&mut out).unwrap();
+        let mut dir = encoder.image_directory().unwrap();
+        let off = u32::try_from(dir.write_data(rgba.as_slice()).unwrap()).unwrap();
+        dir.write_tag(Tag::ImageWidth, 2u32).unwrap();
+        dir.write_tag(Tag::ImageLength, 3u32).unwrap();
+        dir.write_tag(Tag::BitsPerSample, &[8u16, 8, 8, 8][..])
+            .unwrap();
+        dir.write_tag(Tag::Compression, 1u16).unwrap();
+        dir.write_tag(Tag::PhotometricInterpretation, 2u16).unwrap();
+        dir.write_tag(Tag::SamplesPerPixel, 4u16).unwrap();
+        dir.write_tag(Tag::RowsPerStrip, 3u32).unwrap();
+        dir.write_tag(Tag::StripOffsets, off).unwrap();
+        dir.write_tag(Tag::StripByteCounts, rgba.len() as u32)
+            .unwrap();
+        dir.write_tag(
+            Tag::ExtraSamples,
+            &[if associated { 1u16 } else { 2u16 }][..],
+        )
+        .unwrap();
+        dir.write_tag(Tag::Orientation, 6u16).unwrap();
+        dir.finish().unwrap();
+        let mut decoder = Decoder::new(Cursor::new(out.into_inner())).unwrap();
+        let mut spool = Cursor::new(Vec::new());
+        let page =
+            decode_streamed_tiff_frame(&mut decoder, &mut spool, None, 16 * 1024 * 1024, || Ok(()))
+                .unwrap();
+        assert_eq!((page.width, page.height, page.orientation), (3, 2, 1));
+        let expected = orient_tiff_pixels(rgba, 2, 3, 4, 6).unwrap().2;
+        let alpha = page.alpha.as_ref().unwrap();
+        assert_eq!(alpha.associated, associated);
+        let raw = spool.get_ref();
+        let extract = |range: &crate::pdf::StreamData| {
+            &raw[range.offset as usize..(range.offset + range.len) as usize]
+        };
+        assert_eq!(
+            inflate_up_filtered(extract(&page.data), 3, 2, 3),
+            expected
+                .chunks_exact(4)
+                .flat_map(|p| p[..3].iter().copied())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            inflate_up_filtered(extract(&alpha.data), 3, 2, 1),
+            expected.chunks_exact(4).map(|p| p[3]).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn streamed_tiff_preflight_reuses_local_ifd_read_block() {
+    use std::cell::Cell;
+    use std::io::{self, Read, Seek, SeekFrom};
+    struct CountReads<'a>(Cursor<Vec<u8>>, &'a Cell<usize>);
+    impl Read for CountReads<'_> {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            self.1.set(self.1.get() + 1);
+            self.0.read(bytes)
+        }
+    }
+    impl Seek for CountReads<'_> {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            self.0.seek(pos)
+        }
+    }
+    for count in [128usize, 1024] {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = TiffEncoder::new(Cursor::new(&mut bytes)).unwrap();
+            for _ in 0..count {
+                encoder
+                    .write_image::<colortype::Gray8>(4, 3, &[77; 12])
+                    .unwrap();
+            }
+        }
+        let blocks = bytes.len().div_ceil(64 * 1024);
+        if count == 128 {
+            assert_eq!(blocks, 1);
+        } else {
+            assert!(blocks > 1);
+        }
+        let reads = Cell::new(0);
+        let frames = probe_tiff_frames(
+            CountReads(Cursor::new(bytes), &reads),
+            "book.tiff",
+            1_000_000,
+            count,
+            64 * 1024 * 1024,
+            |_| {},
+            || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(frames.len(), count);
+        assert!(
+            reads.get() <= blocks * 4,
+            "{count} local frames in {blocks} blocks required {} backing reads",
+            reads.get()
+        );
+    }
+}
+
+#[test]
+fn streamed_tiff_preflight_cancel_stops_before_next_ifd() {
+    use std::cell::{Cell, RefCell};
+    use std::io;
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = TiffEncoder::new(Cursor::new(&mut bytes)).unwrap();
+        for _ in 0..4 {
+            encoder
+                .write_image::<colortype::Gray8>(4, 3, &[77; 12])
+                .unwrap();
+        }
+    }
+    let cancelled = Cell::new(false);
+    let seen = RefCell::new(Vec::new());
+    let error = probe_tiff_frames(
+        Cursor::new(bytes),
+        "book.tiff",
+        1_000_000,
+        100,
+        64 * 1024 * 1024,
+        |index| {
+            seen.borrow_mut().push(index);
+            if index == 1 {
+                cancelled.set(true);
+            }
+        },
+        || {
+            if cancelled.get() {
+                Err(io::Error::from(io::ErrorKind::Interrupted).into())
+            } else {
+                Ok(())
+            }
+        },
+    )
+    .err()
+    .expect("preflight cancelled");
+    assert_eq!(
+        error.downcast_ref::<io::Error>().unwrap().kind(),
+        io::ErrorKind::Interrupted
+    );
+    assert_eq!(*seen.borrow(), [0, 1]);
+}
+
+#[test]
+fn streamed_tiff_preflight_cycle_names_the_repeated_ifd() {
+    use std::cell::Cell;
+    let mut bytes = Vec::new();
+    TiffEncoder::new(Cursor::new(&mut bytes))
+        .unwrap()
+        .write_image::<colortype::Gray8>(4, 3, &[77; 12])
+        .unwrap();
+    assert_eq!(&bytes[..2], b"II");
+    let first = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    let count = u16::from_le_bytes(bytes[first..first + 2].try_into().unwrap()) as usize;
+    let next = first + 2 + count * 12;
+    bytes[next..next + 4].copy_from_slice(&(first as u32).to_le_bytes());
+    let page = Cell::new(None);
+    let error = probe_tiff_frames(
+        Cursor::new(bytes),
+        "cycle.tiff",
+        1_000_000,
+        100,
+        64 * 1024 * 1024,
+        |index| page.set(Some(index + 1)),
+        || Ok(()),
+    )
+    .err()
+    .expect("cyclic IFD rejected");
+    assert!(error.to_string().contains("cyclic IFD chain"));
+    assert_eq!(page.get(), Some(2));
+}
+#[test]
+fn image_job_keeps_unspecified_rgb_auxiliary_sample_ignored() {
+    use evb_native_support::job::Host;
+    use std::io;
+    struct AuxHost(Vec<u8>);
+    impl Host for AuxHost {
+        fn input_len(&self, i: usize) -> io::Result<u64> {
+            if i == 0 {
+                Ok(self.0.len() as u64)
+            } else {
+                Err(io::ErrorKind::NotFound.into())
+            }
+        }
+        fn read_at(&self, i: usize, o: u64, b: &mut [u8]) -> io::Result<()> {
+            if i != 0 {
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            let o = usize::try_from(o).map_err(io::Error::other)?;
+            let src = self
+                .0
+                .get(o..o.checked_add(b.len()).ok_or(io::ErrorKind::UnexpectedEof)?)
+                .ok_or(io::ErrorKind::UnexpectedEof)?;
+            b.copy_from_slice(src);
+            Ok(())
+        }
+        fn create(&self, _: &str) -> io::Result<Box<dyn io::Write + '_>> {
+            Ok(Box::new(io::sink()))
+        }
+        fn scratch(&self, _: &str) -> io::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn rename(&self, _: &str, _: &str) -> io::Result<()> {
+            Ok(())
+        }
+        fn remove(&self, _: &str) -> io::Result<()> {
+            Ok(())
+        }
+        fn progress(&self, _: u32, _: u32) -> io::Result<()> {
+            Ok(())
+        }
+        fn workers(&self) -> usize {
+            1
+        }
+    }
+    let source = encode_rgba_tiff_with_tags(2, 1, Some(&[0]), 1, &[10, 20, 30, 99, 40, 50, 60, 88]);
+    let mut pdf = Vec::new();
+    assert_eq!(
+        crate::job::write_images(
+            &AuxHost(source),
+            &mut pdf,
+            &["aux.tiff".to_owned()],
+            0,
+            1,
+            None
+        )
+        .unwrap(),
+        1
+    );
+    let start = pdf
+        .windows(b"/Subtype /Image".len())
+        .position(|w| w == b"/Subtype /Image")
+        .unwrap();
+    let dict = &pdf[start..];
+    let stream = dict
+        .windows(b"stream\n".len())
+        .position(|w| w == b"stream\n")
+        .unwrap();
+    let text = std::str::from_utf8(&dict[..stream]).unwrap();
+    assert!(text.contains("/ColorSpace /DeviceRGB"));
+    let len = text
+        .split("/Length ")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    let data = &dict[stream + 7..stream + 7 + len];
+    assert_eq!(
+        inflate_up_filtered(data, 2, 1, 3),
+        vec![10, 20, 30, 40, 50, 60]
+    );
+}
+#[test]
+fn streamed_fractional_dpi_is_preserved_once_through_physical_orientation() {
+    let mut out = Cursor::new(Vec::new());
+    let mut encoder = TiffEncoder::new(&mut out).unwrap();
+    let mut image = encoder.new_image::<colortype::Gray8>(3, 2).unwrap();
+    image.x_resolution(Rational { n: 1201, d: 4 });
+    image.y_resolution(Rational { n: 299, d: 2 });
+    image.resolution_unit(ResolutionUnit::Inch);
+    image.encoder().write_tag(Tag::Orientation, 6u16).unwrap();
+    image.write_data(&[1, 2, 3, 4, 5, 6]).unwrap();
+    let input = out.into_inner();
+    let mut decoder = Decoder::new(Cursor::new(input)).unwrap();
+    let mut spill = Cursor::new(Vec::new());
+    let page =
+        decode_streamed_tiff_frame(&mut decoder, &mut spill, None, 16 * 1024 * 1024, || Ok(()))
+            .unwrap();
+    assert_eq!((page.width, page.height, page.orientation), (2, 3, 1));
+    assert_eq!((page.dpi_x, page.dpi_y), (149.5, 300.25));
+}
+fn palette_stream_fixture(map: &[u16]) -> Vec<u8> {
+    let mut out = Cursor::new(Vec::new());
+    let mut encoder = TiffEncoder::new(&mut out).unwrap();
+    let mut dir = encoder.image_directory().unwrap();
+    let off1 = u32::try_from(dir.write_data(&[0x1bu8][..]).unwrap()).unwrap();
+    let off2 = u32::try_from(dir.write_data(&[0xe4u8][..]).unwrap()).unwrap();
+    dir.write_tag(Tag::ImageWidth, 4u32).unwrap();
+    dir.write_tag(Tag::ImageLength, 2u32).unwrap();
+    dir.write_tag(Tag::BitsPerSample, 2u16).unwrap();
+    dir.write_tag(Tag::Compression, 1u16).unwrap();
+    dir.write_tag(Tag::PhotometricInterpretation, 3u16).unwrap();
+    dir.write_tag(Tag::SamplesPerPixel, 1u16).unwrap();
+    dir.write_tag(Tag::RowsPerStrip, 1u32).unwrap();
+    dir.write_tag(Tag::StripOffsets, &[off1, off2][..]).unwrap();
+    dir.write_tag(Tag::StripByteCounts, &[1u32, 1][..]).unwrap();
+    dir.write_tag(Tag::ColorMap, map).unwrap();
+    dir.finish().unwrap();
+    out.into_inner()
+}
+
+#[test]
+fn streamed_palette_preserves_exact_indices_or_full_16bit_color_values() {
+    let mut map = [0u16, 65535, 0, 65535, 0, 0, 65535, 65535, 0, 0, 0, 65535];
+    let budget = 8 * 1024 * 1024;
+    let source = palette_stream_fixture(&map);
+    let desc = probe_tiff_frames(
+        Cursor::new(&source),
+        "palette",
+        1,
+        1,
+        budget,
+        |_| {},
+        || Ok(()),
+    )
+    .unwrap();
+    assert!(desc[0].streamed);
+    let mut decoder = Decoder::new(Cursor::new(source)).unwrap();
+    let mut spool = Cursor::new(Vec::new());
+    let page =
+        decode_streamed_tiff_frame(&mut decoder, &mut spool, None, budget, || Ok(())).unwrap();
+    let crate::pdf::TiffColorSpace::Indexed(lut) = page.color_space else {
+        panic!("expected exact Indexed lookup");
+    };
+    assert_eq!(lut, vec![0, 0, 0, 255, 0, 0, 0, 255, 0, 255, 255, 255]);
+    assert_eq!(page.bits_per_component, 2);
+    let mut decoded = Vec::new();
+    flate2::read::ZlibDecoder::new(&spool.get_ref()[..])
+        .read_to_end(&mut decoded)
+        .unwrap();
+    assert_eq!(decoded, vec![0x1b, 0xe4]);
+
+    map[1] = 0x1234; // cannot be represented by any exact 8-bit LUT entry
+    let mut decoder = Decoder::new(Cursor::new(palette_stream_fixture(&map))).unwrap();
+    let mut spool = Cursor::new(Vec::new());
+    let page =
+        decode_streamed_tiff_frame(&mut decoder, &mut spool, None, budget, || Ok(())).unwrap();
+    assert!(matches!(page.color_space, crate::pdf::TiffColorSpace::Rgb));
+    assert_eq!(page.bits_per_component, 16);
+    let expected = [0usize, 1, 2, 3, 3, 2, 1, 0]
+        .into_iter()
+        .flat_map(|i| [map[i], map[4 + i], map[8 + i]])
+        .flat_map(u16::to_be_bytes)
+        .collect::<Vec<_>>();
+    assert_eq!(inflate_up_filtered(spool.get_ref(), 8, 2, 3), expected);
+}
+fn jpeg_tiff_fixture(
+    width: u32,
+    height: u32,
+    rows: u32,
+    stored: &[Vec<u8>],
+    tables: Option<&[u8]>,
+) -> Vec<u8> {
+    let mut out = Cursor::new(Vec::new());
+    let mut encoder = TiffEncoder::new(&mut out).unwrap();
+    let mut dir = encoder.image_directory().unwrap();
+    let mut offsets = Vec::new();
+    let mut counts = Vec::new();
+    for strip in stored {
+        offsets.push(u32::try_from(dir.write_data(strip.as_slice()).unwrap()).unwrap());
+        counts.push(strip.len() as u32);
+    }
+    dir.write_tag(Tag::ImageWidth, width).unwrap();
+    dir.write_tag(Tag::ImageLength, height).unwrap();
+    dir.write_tag(Tag::BitsPerSample, 8u16).unwrap();
+    dir.write_tag(Tag::Compression, 7u16).unwrap();
+    dir.write_tag(Tag::PhotometricInterpretation, 1u16).unwrap();
+    dir.write_tag(Tag::SamplesPerPixel, 1u16).unwrap();
+    dir.write_tag(Tag::RowsPerStrip, rows).unwrap();
+    dir.write_tag(Tag::StripOffsets, &offsets[..]).unwrap();
+    dir.write_tag(Tag::StripByteCounts, &counts[..]).unwrap();
+    if let Some(tables) = tables {
+        dir.write_tag(Tag::JPEGTables, tables).unwrap();
+    }
+    dir.finish().unwrap();
+    out.into_inner()
+}
+fn small_gray_jpeg(w: u16, h: u16, pixels: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    jpeg_encoder::Encoder::new(&mut bytes, 95)
+        .encode(pixels, w, h, jpeg_encoder::ColorType::Luma)
+        .unwrap();
+    bytes
+}
+fn independently_decode_gray_jpeg(bytes: &[u8]) -> Vec<u8> {
+    let options = zune_jpeg::zune_core::options::DecoderOptions::default()
+        .set_strict_mode(true)
+        .jpeg_set_out_colorspace(zune_jpeg::zune_core::colorspace::ColorSpace::Luma);
+    zune_jpeg::JpegDecoder::new_with_options(Cursor::new(bytes), options)
+        .decode()
+        .unwrap()
+}
+#[test]
+fn streamed_jpeg_tiff_copies_one_whole_scan_and_decodes_multistrip_losslessly() {
+    let jpeg = small_gray_jpeg(8, 4, &(0..32).map(|v| (v * 7) as u8).collect::<Vec<_>>());
+    let input = jpeg_tiff_fixture(8, 4, 4, std::slice::from_ref(&jpeg), None);
+    let budget = 16 * 1024 * 1024;
+    let desc =
+        probe_tiff_frames(Cursor::new(&input), "jpeg", 1, 1, budget, |_| {}, || Ok(())).unwrap();
+    assert!(desc[0].streamed);
+    let mut decoder = Decoder::new(Cursor::new(input)).unwrap();
+    let mut spool = Cursor::new(Vec::new());
+    let page =
+        decode_streamed_tiff_frame(&mut decoder, &mut spool, None, budget, || Ok(())).unwrap();
+    assert!(matches!(
+        page.codec,
+        crate::pdf::TiffStreamCodec::Jpeg {
+            color_transform: None
+        }
+    ));
+    assert_eq!(spool.into_inner(), jpeg);
+    let strips = [
+        small_gray_jpeg(8, 2, &[15; 16]),
+        small_gray_jpeg(8, 2, &[200; 16]),
+    ];
+    let expected = strips
+        .iter()
+        .flat_map(|s| independently_decode_gray_jpeg(s))
+        .collect::<Vec<_>>();
+    let mut decoder = Decoder::new(Cursor::new(jpeg_tiff_fixture(8, 4, 2, &strips, None))).unwrap();
+    let mut spool = Cursor::new(Vec::new());
+    let page =
+        decode_streamed_tiff_frame(&mut decoder, &mut spool, None, budget, || Ok(())).unwrap();
+    assert!(matches!(
+        page.codec,
+        crate::pdf::TiffStreamCodec::Flate {
+            predictor: true,
+            invert: false
+        }
+    ));
+    assert_eq!(inflate_up_filtered(spool.get_ref(), 8, 4, 1), expected);
+}
+#[test]
+fn streamed_jpeg_tiff_assembles_abbreviated_tables_without_reencoding() {
+    let jpeg = small_gray_jpeg(8, 4, &(0..32).map(|v| (v * 7) as u8).collect::<Vec<_>>());
+    let mut tables = vec![0xff, 0xd8];
+    let mut abbreviated = vec![0xff, 0xd8];
+    let mut pos = 2usize;
+    while pos < jpeg.len() {
+        let marker = jpeg[pos + 1];
+        if marker == 0xda {
+            abbreviated.extend_from_slice(&jpeg[pos..]);
+            break;
+        }
+        let len = u16::from_be_bytes([jpeg[pos + 2], jpeg[pos + 3]]) as usize;
+        let end = pos + 2 + len;
+        if matches!(marker, 0xdb | 0xc4 | 0xdd) {
+            tables.extend_from_slice(&jpeg[pos..end]);
+        } else {
+            abbreviated.extend_from_slice(&jpeg[pos..end]);
+        }
+        pos = end;
+    }
+    tables.extend_from_slice(&[0xff, 0xd9]);
+    let source = jpeg_tiff_fixture(8, 4, 4, &[abbreviated], Some(&tables));
+    let mut decoder = Decoder::new(Cursor::new(source)).unwrap();
+    let mut spool = Cursor::new(Vec::new());
+    let page =
+        decode_streamed_tiff_frame(&mut decoder, &mut spool, None, 16 * 1024 * 1024, || Ok(()))
+            .unwrap();
+    assert!(matches!(
+        page.codec,
+        crate::pdf::TiffStreamCodec::Jpeg {
+            color_transform: None
+        }
+    ));
+    assert_eq!(
+        independently_decode_gray_jpeg(spool.get_ref()),
+        independently_decode_gray_jpeg(&jpeg)
+    );
+}
+#[test]
+fn streamed_partial_bottom_planar_tiles_keep_all_rgb_channels() {
+    let (w, h, tile) = (19u32, 17u32, 16u32);
+    for compression in [1u16, 5, 8, 32773] {
+        let mut out = Cursor::new(Vec::new());
+        let mut enc = TiffEncoder::new(&mut out).unwrap();
+        let mut dir = enc.image_directory().unwrap();
+        let mut offsets = Vec::new();
+        let mut counts = Vec::new();
+        for channel in 0..3 {
+            for y in [0, tile] {
+                for x in [0, tile] {
+                    let mut bytes = Vec::new();
+                    for j in 0..tile {
+                        for i in 0..tile {
+                            let (px, py) = (x + i, y + j);
+                            bytes.push(if px < w && py < h {
+                                (px + py * w + channel * 19) as u8
+                            } else {
+                                255
+                            });
+                        }
+                    }
+                    let stored = match compression {
+                        1 => bytes,
+                        5 => weezl::encode::Encoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8)
+                            .encode(&bytes)
+                            .unwrap(),
+                        8 => {
+                            use std::io::Write as _;
+                            let mut z = flate2::write::ZlibEncoder::new(
+                                Vec::new(),
+                                flate2::Compression::fast(),
+                            );
+                            z.write_all(&bytes).unwrap();
+                            z.finish().unwrap()
+                        }
+                        _ => {
+                            let mut compact = Vec::new();
+                            for row in bytes.chunks_exact(tile as usize) {
+                                compact.push(tile as u8 - 1);
+                                compact.extend_from_slice(row);
+                            }
+                            compact
+                        }
+                    };
+                    offsets
+                        .push(u32::try_from(dir.write_data(stored.as_slice()).unwrap()).unwrap());
+                    counts.push(stored.len() as u32);
+                }
+            }
+        }
+        dir.write_tag(Tag::ImageWidth, w).unwrap();
+        dir.write_tag(Tag::ImageLength, h).unwrap();
+        dir.write_tag(Tag::BitsPerSample, &[8u16, 8, 8][..])
+            .unwrap();
+        dir.write_tag(Tag::Compression, compression).unwrap();
+        dir.write_tag(Tag::PhotometricInterpretation, 2u16).unwrap();
+        dir.write_tag(Tag::SamplesPerPixel, 3u16).unwrap();
+        dir.write_tag(Tag::PlanarConfiguration, 2u16).unwrap();
+        dir.write_tag(Tag::TileWidth, tile).unwrap();
+        dir.write_tag(Tag::TileLength, tile).unwrap();
+        dir.write_tag(Tag::TileOffsets, &offsets[..]).unwrap();
+        dir.write_tag(Tag::TileByteCounts, &counts[..]).unwrap();
+        dir.finish().unwrap();
+        let mut decoder = Decoder::new(Cursor::new(out.into_inner())).unwrap();
+        let mut spill = Cursor::new(Vec::new());
+        let page =
+            decode_streamed_tiff_frame(&mut decoder, &mut spill, None, 16 * 1024 * 1024, || Ok(()))
+                .unwrap();
+        assert!(matches!(page.color_space, crate::pdf::TiffColorSpace::Rgb));
+        let expected = (0..w * h)
+            .flat_map(|i| [i as u8, (i + 19) as u8, (i + 38) as u8])
+            .collect::<Vec<_>>();
+        assert_eq!(
+            inflate_up_filtered(spill.get_ref(), w as usize, h as usize, 3),
+            expected,
+            "compression {compression}"
+        );
+    }
+}
+#[test]
+fn streamed_tiled_g4_has_one_exact_bilevel_image() {
+    let (w, h, tile) = (19u32, 17u32, 16u32);
+    let mut out = Cursor::new(Vec::new());
+    let mut enc = TiffEncoder::new(&mut out).unwrap();
+    let mut dir = enc.image_directory().unwrap();
+    let mut offsets = Vec::new();
+    let mut counts = Vec::new();
+    for y in [0, tile] {
+        for x in [0, tile] {
+            let mut packed = vec![0u8; (tile * tile / 8) as usize];
+            for j in 0..tile {
+                for i in 0..tile {
+                    let (px, py) = (x + i, y + j);
+                    if px < w && py < h && (px / 3 + py / 5) % 2 == 0 {
+                        packed[(j * tile / 8 + i / 8) as usize] |= 0x80 >> (i % 8);
+                    }
+                }
+            }
+            let stored =
+                evb_image_codecs::bilevel::encode_ccitt_g4_unverified(&packed, tile, tile).unwrap();
+            offsets.push(u32::try_from(dir.write_data(stored.as_slice()).unwrap()).unwrap());
+            counts.push(stored.len() as u32);
+        }
+    }
+    dir.write_tag(Tag::ImageWidth, w).unwrap();
+    dir.write_tag(Tag::ImageLength, h).unwrap();
+    dir.write_tag(Tag::BitsPerSample, 1u16).unwrap();
+    dir.write_tag(Tag::Compression, 4u16).unwrap();
+    dir.write_tag(Tag::PhotometricInterpretation, 0u16).unwrap();
+    dir.write_tag(Tag::SamplesPerPixel, 1u16).unwrap();
+    dir.write_tag(Tag::TileWidth, tile).unwrap();
+    dir.write_tag(Tag::TileLength, tile).unwrap();
+    dir.write_tag(Tag::TileOffsets, &offsets[..]).unwrap();
+    dir.write_tag(Tag::TileByteCounts, &counts[..]).unwrap();
+    dir.finish().unwrap();
+    let mut decoder = Decoder::new(Cursor::new(out.into_inner())).unwrap();
+    let mut spill = Cursor::new(Vec::new());
+    let page = decode_streamed_tiff_frame(
+        &mut decoder,
+        &mut spill,
+        None,
+        2 * 1024 * 1024 + 64 * 1024,
+        || Ok(()),
+    )
+    .unwrap();
+    assert!(matches!(page.codec, crate::pdf::TiffStreamCodec::CcittG4));
+    let stride = (w as usize).div_ceil(8);
+    let mut pixels = vec![0; stride * h as usize];
+    decode_g4_rows_slice(spill.get_ref(), w, stride, &mut pixels).unwrap();
+    for y in 0..h {
+        for x in 0..w {
+            assert_eq!(
+                pixels[y as usize * stride + x as usize / 8] & (0x80 >> (x % 8)) != 0,
+                (x / 3 + y / 5) % 2 == 0
+            );
+        }
+    }
+}
+#[test]
+fn bounded_tiff_lzw_rows_preserve_samples_and_reject_early_end() {
+    let pixels = (0..131 * 129).map(|v| (v * 13) as u8).collect::<Vec<_>>();
+    let stored = weezl::encode::Encoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8)
+        .encode(&pixels)
+        .unwrap();
+    let mut row = vec![0; 131];
+    let mut actual = Vec::new();
+    lzw_tiff_rows(
+        Cursor::new(stored.as_slice()).take(stored.len() as u64),
+        &mut row,
+        129,
+        |row| {
+            actual.extend_from_slice(row);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(actual, pixels);
+    assert!(lzw_tiff_rows(
+        Cursor::new(stored.as_slice()).take((stored.len() - 4) as u64),
+        &mut row,
+        129,
+        |_| Ok(())
+    )
+    .is_err());
+}
+
+/// A one-pixel BigTIFF with only one stored byte. A damaged directory can
+/// advertise a much larger tile or array without supplying the actual data.
+fn padded_palette(tile_width: u32, oversized: Option<Tag>, second: bool) -> Vec<u8> {
+    let mut out = Cursor::new(Vec::new());
+    let mut encoder = TiffEncoder::new_big(&mut out).unwrap();
+    if second {
+        encoder
+            .write_image::<colortype::Gray8>(1, 1, &[42])
+            .unwrap();
+    }
+    let mut dir = encoder.image_directory().unwrap();
+    let off = dir.write_data(&[0u8][..]).unwrap();
+    dir.write_tag(Tag::ImageWidth, 1u32).unwrap();
+    dir.write_tag(Tag::ImageLength, 1u32).unwrap();
+    dir.write_tag(Tag::BitsPerSample, 8u16).unwrap();
+    dir.write_tag(Tag::PhotometricInterpretation, 3u16).unwrap();
+    dir.write_tag(Tag::TileWidth, tile_width).unwrap();
+    dir.write_tag(Tag::TileLength, 16u32).unwrap();
+    dir.write_tag(Tag::TileOffsets, off).unwrap();
+    dir.write_tag(Tag::TileByteCounts, 1u64).unwrap();
+    dir.write_tag(Tag::ColorMap, &[0u16; 768][..]).unwrap();
+    if let Some(tag) = oversized {
+        let kind = if tag == Tag::ColorMap {
+            Type::SHORT
+        } else {
+            Type::LONG8
+        };
+        let entry = tiff::decoder::ifd::Entry::new_u64(kind, 4_000_000, [0; 8]);
+        dir.extend_from(&[(tag, entry)].into_iter().collect());
+    }
+    dir.finish().unwrap();
+    out.into_inner()
+}
+
+#[test]
+fn one_visible_pixel_still_needs_the_full_stored_palette_row() {
+    let bytes = padded_palette(1 << 27, None, false);
+    let probe = |budget| {
+        probe_tiff_frames(
+            Cursor::new(&bytes),
+            "tile.tif",
+            1,
+            1,
+            budget,
+            |_| {},
+            || Ok(()),
+        )
+    };
+    let error = probe(64 << 20).err().expect("128 MiB row must not fit");
+    assert_eq!(
+        error.downcast_ref::<crate::NativeError>().unwrap().code,
+        crate::NativeErrorCode::TooLarge
+    );
+    assert!(error.to_string().contains("palette row"));
+    // Only probe the metadata. No tile bytes are decoded in either case.
+    let frames = probe(256 << 20).unwrap();
+    assert!(frames[0].estimated_peak_bytes > 128 << 20);
+}
+
+#[test]
+fn palette_tag_counts_are_checked_before_reading_the_values() {
+    for tag in [Tag::TileOffsets, Tag::TileByteCounts, Tag::ColorMap] {
+        for second in [false, true] {
+            let bytes = padded_palette(16, Some(tag), second);
+            let mut page = 0;
+            let error = probe_tiff_frames(
+                Cursor::new(&bytes),
+                "tile.tif",
+                1000,
+                2,
+                64 << 20,
+                |index| page = index + 1,
+                || Ok(()),
+            )
+            .err()
+            .expect("impossible count");
+            assert_eq!(page, if second { 2 } else { 1 });
+            if tag == Tag::ColorMap {
+                assert!(error.to_string().contains("palette length"), "{error}");
+            } else {
+                assert_eq!(
+                    error.downcast_ref::<crate::NativeError>().unwrap().code,
+                    crate::NativeErrorCode::TooLarge
+                );
+                assert!(error.to_string().contains("tag values"), "{error}");
+            }
+        }
+    }
+}
+
+#[test]
+fn streamed_tiled_palette_lzw_preserves_visible_indices() {
+    let (w, h, tile) = (19u32, 17u32, 16u32);
+    let map = [0u16, 65535, 0, 65535, 0, 0, 65535, 65535, 0, 0, 0, 65535];
+    let mut out = Cursor::new(Vec::new());
+    let mut enc = TiffEncoder::new(&mut out).unwrap();
+    let mut dir = enc.image_directory().unwrap();
+    let mut offsets = Vec::new();
+    let mut counts = Vec::new();
+    for y in [0, tile] {
+        for x in [0, tile] {
+            let mut packed = vec![0u8; (tile * tile / 4) as usize];
+            for j in 0..tile {
+                for i in 0..tile {
+                    let (px, py) = (x + i, y + j);
+                    let index = if px < w && py < h {
+                        (px + py * 3) % 4
+                    } else {
+                        3
+                    };
+                    packed[(j * tile / 4 + i / 4) as usize] |= (index as u8) << (6 - 2 * (i % 4));
+                }
+            }
+            let stored = weezl::encode::Encoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8)
+                .encode(&packed)
+                .unwrap();
+            offsets.push(u32::try_from(dir.write_data(stored.as_slice()).unwrap()).unwrap());
+            counts.push(stored.len() as u32);
+        }
+    }
+    dir.write_tag(Tag::ImageWidth, w).unwrap();
+    dir.write_tag(Tag::ImageLength, h).unwrap();
+    dir.write_tag(Tag::BitsPerSample, 2u16).unwrap();
+    dir.write_tag(Tag::Compression, 5u16).unwrap();
+    dir.write_tag(Tag::PhotometricInterpretation, 3u16).unwrap();
+    dir.write_tag(Tag::SamplesPerPixel, 1u16).unwrap();
+    dir.write_tag(Tag::TileWidth, tile).unwrap();
+    dir.write_tag(Tag::TileLength, tile).unwrap();
+    dir.write_tag(Tag::TileOffsets, &offsets[..]).unwrap();
+    dir.write_tag(Tag::TileByteCounts, &counts[..]).unwrap();
+    dir.write_tag(Tag::ColorMap, &map[..]).unwrap();
+    dir.finish().unwrap();
+    let mut decoder = Decoder::new(Cursor::new(out.into_inner())).unwrap();
+    let mut spill = Cursor::new(Vec::new());
+    let page =
+        decode_streamed_tiff_frame(&mut decoder, &mut spill, None, 16 * 1024 * 1024, || Ok(()))
+            .unwrap();
+    assert!(matches!(
+        page.color_space,
+        crate::pdf::TiffColorSpace::Indexed(_)
+    ));
+    let mut raw = Vec::new();
+    flate2::read::ZlibDecoder::new(&spill.get_ref()[..])
+        .read_to_end(&mut raw)
+        .unwrap();
+    let stride = (w as usize * 2).div_ceil(8);
+    assert_eq!(raw.len(), stride * h as usize);
+    for y in 0..h {
+        for x in 0..w {
+            assert_eq!(
+                (raw[y as usize * stride + x as usize / 4] >> (6 - 2 * (x % 4))) & 3,
+                ((x + y * 3) % 4) as u8
+            );
+        }
+    }
+}
+
+#[test]
+fn streamed_g4_single_partial_tile_does_not_paint_padding() {
+    let (w, h, tile) = (9u32, 9u32, 16u32);
+    let mut packed = vec![0u8; (tile * tile / 8) as usize];
+    for row in packed.chunks_exact_mut(2) {
+        row[1] = 0b00000011;
+    }
+    let stored =
+        evb_image_codecs::bilevel::encode_ccitt_g4_unverified(&packed, tile, tile).unwrap();
+    let mut out = Cursor::new(Vec::new());
+    let mut encoder = TiffEncoder::new(&mut out).unwrap();
+    let mut dir = encoder.image_directory().unwrap();
+    let offset = u32::try_from(dir.write_data(stored.as_slice()).unwrap()).unwrap();
+    dir.write_tag(Tag::ImageWidth, w).unwrap();
+    dir.write_tag(Tag::ImageLength, h).unwrap();
+    dir.write_tag(Tag::BitsPerSample, 1u16).unwrap();
+    dir.write_tag(Tag::Compression, 4u16).unwrap();
+    dir.write_tag(Tag::PhotometricInterpretation, 0u16).unwrap();
+    dir.write_tag(Tag::SamplesPerPixel, 1u16).unwrap();
+    dir.write_tag(Tag::TileWidth, tile).unwrap();
+    dir.write_tag(Tag::TileLength, tile).unwrap();
+    dir.write_tag(Tag::TileOffsets, &[offset][..]).unwrap();
+    dir.write_tag(Tag::TileByteCounts, &[stored.len() as u32][..])
+        .unwrap();
+    dir.finish().unwrap();
+    let mut decoder = Decoder::new(Cursor::new(out.into_inner())).unwrap();
+    let mut spool = Cursor::new(Vec::new());
+    let page = decode_streamed_tiff_frame(
+        &mut decoder,
+        &mut spool,
+        None,
+        2 * 1024 * 1024 + 64 * 1024,
+        || Ok(()),
+    )
+    .unwrap();
+    assert!(matches!(page.codec, crate::pdf::TiffStreamCodec::CcittG4));
+    let stride = (w as usize).div_ceil(8);
+    let mut pixels = vec![0u8; stride * h as usize];
+    decode_g4_rows_slice(spool.get_ref(), w, stride, &mut pixels).unwrap();
+    assert_eq!(pixels, vec![0; stride * h as usize]);
+}
+
+#[test]
+fn tiff_read_window_preserves_nearby_bytes_and_eof_across_logical_seeks() {
+    use std::cell::Cell;
+    use std::io::{self, Read, Seek, SeekFrom};
+    struct CountReads<'a>(Cursor<Vec<u8>>, &'a Cell<usize>);
+    impl Read for CountReads<'_> {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            self.1.set(self.1.get() + 1);
+            self.0.read(bytes)
+        }
+    }
+    impl Seek for CountReads<'_> {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            self.0.seek(pos)
+        }
+    }
+    let bytes: Vec<u8> = (0..(2 * 64 * 1024 + 7)).map(|x| (x % 251) as u8).collect();
+    let reads = Cell::new(0);
+    let mut cached = TiffReader::new(CountReads(Cursor::new(bytes.clone()), &reads)).unwrap();
+    let mut got = [0u8; 7];
+    cached.seek(SeekFrom::Start(123)).unwrap();
+    cached.read_exact(&mut got).unwrap();
+    assert_eq!(&got, &bytes[123..130]);
+    assert_eq!(reads.get(), 1);
+    assert_eq!(cached.seek(SeekFrom::End(0)).unwrap(), bytes.len() as u64);
+    assert_eq!(cached.read(&mut got).unwrap(), 0);
+    cached.seek(SeekFrom::Start(17)).unwrap();
+    cached.read_exact(&mut got).unwrap();
+    assert_eq!(&got, &bytes[17..24]);
+    assert_eq!(reads.get(), 1);
+    cached.seek(SeekFrom::Start(65533)).unwrap();
+    cached.read_exact(&mut got).unwrap();
+    assert_eq!(&got, &bytes[65533..65540]);
+    assert_eq!(reads.get(), 2);
+    cached.seek(SeekFrom::End(-4)).unwrap();
+    assert_eq!(cached.read(&mut got).unwrap(), 4);
+    assert_eq!(&got[..4], &bytes[bytes.len() - 4..]);
+    assert_eq!(cached.read(&mut got).unwrap(), 0);
+    assert!(cached.seek(SeekFrom::Start(0)).is_ok());
+    assert!(cached.seek(SeekFrom::Current(-1)).is_err());
+}
+
+struct Layout {
+    bits: u16,
+    channels: u16,
+    photo: u16,
+    predictor: u16,
+    fill_order: u16,
+    /// Rows of a strip, or the edge of a square tile.
+    rows: u32,
+    tiled: bool,
+}
+
+/// A little-endian TIFF frame of `width` x `height` from its already stored chunks.
+fn stored_fixture(
+    (width, height): (u32, u32),
+    layout: &Layout,
+    compression: u16,
+    stored: &[Vec<u8>],
+    colors: Option<&[u16]>,
+) -> Vec<u8> {
+    let mut out = Cursor::new(Vec::new());
+    let mut encoder = TiffEncoder::new(&mut out).unwrap();
+    let mut dir = encoder.image_directory().unwrap();
+    let mut offsets = Vec::new();
+    let mut counts = Vec::new();
+    for chunk in stored {
+        offsets.push(u32::try_from(dir.write_data(chunk.as_slice()).unwrap()).unwrap());
+        counts.push(chunk.len() as u32);
+    }
+    let bits = vec![layout.bits; usize::from(layout.channels)];
+    dir.write_tag(Tag::ImageWidth, width).unwrap();
+    dir.write_tag(Tag::ImageLength, height).unwrap();
+    dir.write_tag(Tag::BitsPerSample, &bits[..]).unwrap();
+    dir.write_tag(Tag::Compression, compression).unwrap();
+    dir.write_tag(Tag::PhotometricInterpretation, layout.photo)
+        .unwrap();
+    dir.write_tag(Tag::FillOrder, layout.fill_order).unwrap();
+    dir.write_tag(Tag::SamplesPerPixel, layout.channels)
+        .unwrap();
+    dir.write_tag(Tag::PlanarConfiguration, 1u16).unwrap();
+    dir.write_tag(Tag::Predictor, layout.predictor).unwrap();
+    if layout.tiled {
+        dir.write_tag(Tag::TileWidth, layout.rows).unwrap();
+        dir.write_tag(Tag::TileLength, layout.rows).unwrap();
+        dir.write_tag(Tag::TileOffsets, &offsets[..]).unwrap();
+        dir.write_tag(Tag::TileByteCounts, &counts[..]).unwrap();
+    } else {
+        dir.write_tag(Tag::RowsPerStrip, layout.rows).unwrap();
+        dir.write_tag(Tag::StripOffsets, &offsets[..]).unwrap();
+        dir.write_tag(Tag::StripByteCounts, &counts[..]).unwrap();
+    }
+    if let Some(colors) = colors {
+        dir.write_tag(Tag::ColorMap, colors).unwrap();
+    }
+    dir.finish().unwrap();
+    out.into_inner()
+}
+
+fn refusal(bytes: &[u8]) -> String {
+    let limit = 16 * 1024 * 1024;
+    probe_tiff_frames(
+        Cursor::new(bytes),
+        "scan.tif",
+        1_000_000,
+        1,
+        limit,
+        |_| {},
+        || Ok(()),
+    )
+    .err()
+    .expect("the frame is refused")
+    .to_string()
+}
+
+#[test]
+fn a_refused_tiff_names_its_reason_in_plain_words() {
+    for (compression, planar, position, reason) in [
+        (7u16, true, 1u16, "its JPEG colors are stored separately"),
+        (7, false, 2, "its JPEG colors do not sit in the middle between the pixels (cosited YCbCr)"),
+        (6, false, 1, "it uses the old form of JPEG compression"),
+        (5, false, 1, "its colors are stored as brightness and color difference (YCbCr) without JPEG compression"),
+    ] {
+        let mut out = Cursor::new(Vec::new());
+        let mut encoder = TiffEncoder::new(&mut out).unwrap();
+        let mut dir = encoder.image_directory().unwrap();
+        let planes = if planar { 3 } else { 1 };
+        let size = 16 * 16 * 3 / planes;
+        let offsets: Vec<u32> = (0..planes)
+            .map(|_| u32::try_from(dir.write_data(&vec![0u8; size][..]).unwrap()).unwrap())
+            .collect();
+        let counts = vec![size as u32; planes];
+        dir.write_tag(Tag::ImageWidth, 16u32).unwrap();
+        dir.write_tag(Tag::ImageLength, 16u32).unwrap();
+        dir.write_tag(Tag::BitsPerSample, &[8u16; 3][..]).unwrap();
+        dir.write_tag(Tag::Compression, compression).unwrap();
+        dir.write_tag(Tag::PhotometricInterpretation, 6u16)
+            .unwrap();
+        dir.write_tag(Tag::SamplesPerPixel, 3u16).unwrap();
+        dir.write_tag(Tag::PlanarConfiguration, if planar { 2u16 } else { 1 })
+            .unwrap();
+        dir.write_tag(Tag::Unknown(531), position).unwrap();
+        dir.write_tag(Tag::RowsPerStrip, 16u32).unwrap();
+        dir.write_tag(Tag::StripOffsets, &offsets[..]).unwrap();
+        dir.write_tag(Tag::StripByteCounts, &counts[..]).unwrap();
+        dir.finish().unwrap();
+        assert_eq!(
+            refusal(&out.into_inner()),
+            format!("scan.tif: this TIFF cannot be read, because {reason}")
+        );
+    }
+}
+
+fn compress_tiff_chunk(compression: u16, bytes: &[u8]) -> Vec<u8> {
+    match compression {
+        1 => bytes.to_vec(),
+        5 => weezl::encode::Encoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8)
+            .encode(bytes)
+            .unwrap(),
+        8 => {
+            let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+            z.write_all(bytes).unwrap();
+            z.finish().unwrap()
+        }
+        32773 => bytes
+            .chunks(128)
+            .flat_map(|run| {
+                std::iter::once(run.len() as u8 - 1)
+                    .chain(run.iter().copied())
+                    .collect::<Vec<_>>()
+            })
+            .collect(),
+        other => panic!("no encoder for compression {other}"),
+    }
+}
+
+/// The samples of every row as PDF reads them (black is zero, 16-bit samples big-endian), the bits
+/// below the last pixel cleared.
+fn streamed_samples(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut decoder = Decoder::new(Cursor::new(bytes))?;
+    let plan = tiff_stream_plan(&mut decoder, 16 * 1024 * 1024, || Ok(()))?
+        .ok_or("the frame is not streamed")?;
+    let tail = plan.width * u32::from(plan.bits) * u32::from(plan.channels) % 8;
+    let mut samples = Vec::new();
+    stream_tiff_rows(
+        &mut decoder,
+        &plan,
+        || Ok(()),
+        |row| {
+            samples.extend_from_slice(row);
+            if tail != 0 {
+                *samples.last_mut().unwrap() &= 0xffu8 << (8 - tail);
+            }
+            Ok(())
+        },
+    )?;
+    Ok(samples)
+}
+
+const SIZE: (u32, u32) = (35, 37);
+
+/// Rows of noise as `layout` stores them, `height` of them, with the samples expected back.
+fn noise(layout: &Layout, width: u32, height: u32) -> (Vec<Vec<u8>>, Vec<u8>) {
+    let per_pixel = u32::from(layout.bits) * u32::from(layout.channels);
+    let stride = (width * per_pixel).div_ceil(8) as usize;
+    let mut state = 0x1234_5678u32;
+    let mut expected = Vec::new();
+    let rows = (0..height)
+        .map(|_| {
+            let mut row: Vec<u8> = (0..stride)
+                .map(|_| {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (state >> 24) as u8
+                })
+                .collect();
+            let tail = width * per_pixel % 8;
+            if tail != 0 {
+                *row.last_mut().unwrap() &= 0xffu8 << (8 - tail);
+            }
+            let start = expected.len();
+            expected.extend_from_slice(&row);
+            if layout.photo == 0 {
+                expected[start..].iter_mut().for_each(|byte| *byte = !*byte);
+                if tail != 0 {
+                    *expected.last_mut().unwrap() &= 0xffu8 << (8 - tail);
+                }
+            }
+            // `row` holds big-endian samples; the file is little-endian.
+            let channels = usize::from(layout.channels);
+            if layout.bits == 16 {
+                let samples: Vec<u16> = row
+                    .chunks_exact(2)
+                    .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                    .collect();
+                for (i, bytes) in row.chunks_exact_mut(2).enumerate() {
+                    let before = if layout.predictor == 2 && i >= channels {
+                        samples[i - channels]
+                    } else {
+                        0
+                    };
+                    bytes.copy_from_slice(&samples[i].wrapping_sub(before).to_le_bytes());
+                }
+            } else if layout.predictor == 2 {
+                for i in (channels..row.len()).rev() {
+                    row[i] = row[i].wrapping_sub(row[i - channels]);
+                }
+            }
+            row
+        })
+        .collect();
+    (rows, expected)
+}
+
+const KINDS: [(u16, u16, u16); 14] = [
+    (1, 1, 1),
+    (1, 1, 0),
+    (2, 1, 1),
+    (2, 1, 0),
+    (4, 1, 1),
+    (4, 1, 0),
+    (8, 1, 1),
+    (8, 1, 0),
+    (16, 1, 1),
+    (16, 1, 0),
+    (8, 3, 2),
+    (16, 3, 2),
+    (8, 4, 5),
+    (16, 4, 5),
+];
+
+#[test]
+fn every_strip_kind_keeps_each_sample_however_its_writer_ends_a_strip() {
+    for (bits, channels, photo) in KINDS {
+        for compression in [1u16, 5, 8, 32773] {
+            for predictor in [1u16, 2] {
+                if predictor == 2 && (bits < 8 || !matches!(compression, 5 | 8)) {
+                    continue;
+                }
+                for rows in [SIZE.1, 16, 1] {
+                    for fill_order in [1u16, 2] {
+                        let layout = Layout {
+                            bits,
+                            channels,
+                            photo,
+                            predictor,
+                            fill_order,
+                            rows,
+                            tiled: false,
+                        };
+                        let (source, mut expected) = noise(&layout, SIZE.0, 48);
+                        let stride = source[0].len();
+                        expected.truncate(stride * SIZE.1 as usize);
+                        for ending in ["exact", "padded", "full last strip", "no end code"] {
+                            if ending == "no end code" && compression != 5 {
+                                continue;
+                            }
+                            let kept = if ending == "full last strip" && rows == 16 {
+                                48
+                            } else {
+                                SIZE.1 as usize
+                            };
+                            let stored: Vec<Vec<u8>> = source[..kept]
+                                .chunks(rows as usize)
+                                .map(|strip| {
+                                    let mut stored =
+                                        compress_tiff_chunk(compression, &strip.concat());
+                                    match ending {
+                                        "padded" => stored.extend([0, 0x5a, 0]),
+                                        "no end code" => {
+                                            stored.pop();
+                                        }
+                                        _ => {}
+                                    }
+                                    if fill_order == 2 {
+                                        stored.iter_mut().for_each(|b| *b = b.reverse_bits());
+                                    }
+                                    stored
+                                })
+                                .collect();
+                            let bytes = stored_fixture(SIZE, &layout, compression, &stored, None);
+                            let actual = streamed_samples(&bytes).unwrap_or_else(|error| {
+                                panic!(
+                                    "{bits} bit x{channels} photometric {photo} compression \
+                                     {compression} predictor {predictor} rows {rows} fill \
+                                     {fill_order} {ending}: {error}"
+                                )
+                            });
+                            assert!(
+                                actual == expected,
+                                "{bits} bit x{channels} photometric {photo} compression \
+                                 {compression} predictor {predictor} rows {rows} fill \
+                                 {fill_order} {ending}: samples differ"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_strip_that_ends_before_its_last_row_is_refused() {
+    for compression in [1u16, 5, 8, 32773] {
+        let layout = Layout {
+            bits: 8,
+            channels: 1,
+            photo: 1,
+            predictor: 1,
+            fill_order: 1,
+            rows: SIZE.1,
+            tiled: false,
+        };
+        let (source, _) = noise(&layout, SIZE.0, SIZE.1 - 1);
+        let stored = [compress_tiff_chunk(compression, &source.concat())];
+        let bytes = stored_fixture(SIZE, &layout, compression, &stored, None);
+        assert!(streamed_samples(&bytes).is_err(), "{compression}");
+    }
+}
+
+#[test]
+fn every_tile_kind_keeps_each_sample() {
+    const EDGE: u32 = 16;
+    for (bits, channels, photo) in KINDS {
+        for compression in [1u16, 5, 8, 32773] {
+            let mut layout = Layout {
+                bits,
+                channels,
+                photo,
+                predictor: 1,
+                fill_order: 1,
+                rows: EDGE,
+                tiled: true,
+            };
+            let (across, down) = (SIZE.0.div_ceil(EDGE), SIZE.1.div_ceil(EDGE));
+            let (rows, padded) = noise(&layout, across * EDGE, down * EDGE);
+            let per_pixel = usize::from(bits * channels);
+            let tile = EDGE as usize * per_pixel / 8;
+            let stored: Vec<Vec<u8>> = (0..(across * down) as usize)
+                .map(|index| {
+                    let (x, y) = (index % across as usize, index / across as usize);
+                    let raw: Vec<u8> = rows[y * EDGE as usize..][..EDGE as usize]
+                        .iter()
+                        .flat_map(|row| row[x * tile..][..tile].to_vec())
+                        .collect();
+                    compress_tiff_chunk(compression, &raw)
+                })
+                .collect();
+            let stride = (SIZE.0 as usize * per_pixel).div_ceil(8);
+            let tail = SIZE.0 as usize * per_pixel % 8;
+            let expected: Vec<u8> = padded
+                .chunks_exact(rows[0].len())
+                .take(SIZE.1 as usize)
+                .flat_map(|row| {
+                    let mut row = row[..stride].to_vec();
+                    if tail != 0 {
+                        *row.last_mut().unwrap() &= 0xffu8 << (8 - tail);
+                    }
+                    row
+                })
+                .collect();
+            let bytes = stored_fixture(SIZE, &layout, compression, &stored, None);
+            let actual = streamed_samples(&bytes).unwrap_or_else(|error| {
+                panic!("{bits} bit x{channels} photometric {photo} tiles {compression}: {error}")
+            });
+            assert!(
+                actual == expected,
+                "{bits} bit x{channels} photometric {photo} tiles {compression}: samples differ"
+            );
+            layout.fill_order = 2;
+            let reversed: Vec<Vec<u8>> = stored
+                .iter()
+                .map(|tile| tile.iter().map(|b| b.reverse_bits()).collect())
+                .collect();
+            let bytes = stored_fixture(SIZE, &layout, compression, &reversed, None);
+            assert_eq!(streamed_samples(&bytes).unwrap(), expected);
+        }
+    }
+}
+
+#[test]
+fn a_padded_whole_page_deflate_stream_is_written_again_instead_of_copied() {
+    let layout = Layout {
+        bits: 8,
+        channels: 1,
+        photo: 1,
+        predictor: 1,
+        fill_order: 1,
+        rows: SIZE.1,
+        tiled: false,
+    };
+    let (rows, expected) = noise(&layout, SIZE.0, SIZE.1);
+    let exact = compress_tiff_chunk(8, &rows.concat());
+    let mut padded = exact.clone();
+    padded.extend([0, 0]);
+    for (stored, copied) in [(exact.clone(), true), (padded, false)] {
+        let bytes = stored_fixture(SIZE, &layout, 8, &[stored], None);
+        let mut decoder = Decoder::new(Cursor::new(bytes)).unwrap();
+        let mut spool = Cursor::new(Vec::new());
+        let page =
+            decode_streamed_tiff_frame(&mut decoder, &mut spool, None, 8 * 1024 * 1024, || Ok(()))
+                .unwrap();
+        assert_eq!(spool.get_ref() == &exact, copied);
+        assert!(matches!(
+            page.codec,
+            TiffStreamCodec::Flate { predictor, invert: false } if predictor != copied
+        ));
+        if !copied {
+            assert_eq!(
+                inflate_up_filtered(spool.get_ref(), SIZE.0 as usize, SIZE.1 as usize, 1),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn a_palette_of_8_bit_colours_keeps_its_brightness() {
+    let map = [0u16, 200, 0, 255, 0, 100, 128, 255, 0, 0, 64, 255];
+    let layout = Layout {
+        bits: 2,
+        channels: 1,
+        photo: 3,
+        predictor: 1,
+        fill_order: 2,
+        rows: 2,
+        tiled: false,
+    };
+    let stored = [vec![0x1bu8.reverse_bits(), 0xe4u8.reverse_bits()]];
+    let bytes = stored_fixture((4, 2), &layout, 1, &stored, Some(&map));
+    let mut decoder = Decoder::new(Cursor::new(bytes)).unwrap();
+    let mut spool = Cursor::new(Vec::new());
+    let page =
+        decode_streamed_tiff_frame(&mut decoder, &mut spool, None, 8 * 1024 * 1024, || Ok(()))
+            .unwrap();
+    let TiffColorSpace::Indexed(lut) = page.color_space else {
+        panic!("expected an indexed page");
+    };
+    assert_eq!(lut, [0, 0, 0, 200, 100, 0, 0, 128, 64, 255, 255, 255]);
+    let mut indices = Vec::new();
+    flate2::read::ZlibDecoder::new(&spool.get_ref()[..])
+        .read_to_end(&mut indices)
+        .unwrap();
+    assert_eq!(indices, [0x1b, 0xe4]);
+}
+
+#[test]
+fn one_palette_entry_above_255_in_any_channel_keeps_the_map_at_16_bits() {
+    let small = [0u16, 200, 0, 255, 0, 100, 128, 255, 0, 0, 64, 255];
+    let decode = |map: &[u16]| {
+        let mut decoder = Decoder::new(Cursor::new(palette_stream_fixture(map))).unwrap();
+        let mut spool = Cursor::new(Vec::new());
+        let page =
+            decode_streamed_tiff_frame(&mut decoder, &mut spool, None, 8 * 1024 * 1024, || Ok(()))
+                .unwrap();
+        (page, spool.into_inner())
+    };
+    let (page, _) = decode(&small);
+    let TiffColorSpace::Indexed(lut) = page.color_space else {
+        panic!("expected an 8-bit map");
+    };
+    assert_eq!(lut, [0, 0, 0, 200, 100, 0, 0, 128, 64, 255, 255, 255]);
+    for entry in [3, 7, 11] {
+        let mut map = small;
+        map[entry] = 256;
+        let (page, spool) = decode(&map);
+        assert!(matches!(page.color_space, TiffColorSpace::Rgb), "{entry}");
+        assert_eq!(page.bits_per_component, 16);
+        let expected = [0usize, 1, 2, 3, 3, 2, 1, 0]
+            .into_iter()
+            .flat_map(|i| [map[i], map[4 + i], map[8 + i]])
+            .flat_map(u16::to_be_bytes)
+            .collect::<Vec<_>>();
+        assert_eq!(inflate_up_filtered(&spool, 8, 2, 3), expected, "{entry}");
+    }
+}
+
+#[test]
+fn jpeg_strips_may_be_padded_and_the_last_one_full_height() {
+    let mut strips = [
+        small_gray_jpeg(8, 8, &(0..64).map(|v| v * 3).collect::<Vec<_>>()),
+        small_gray_jpeg(8, 8, &(0..64).map(|v| 255 - v * 3).collect::<Vec<_>>()),
+    ];
+    let mut expected = strips
+        .iter()
+        .flat_map(|strip| independently_decode_gray_jpeg(strip))
+        .collect::<Vec<_>>();
+    expected.truncate(8 * 12);
+    strips[0].push(0);
+    let bytes = jpeg_tiff_fixture(8, 12, 8, &strips, None);
+    let mut decoder = Decoder::new(Cursor::new(bytes)).unwrap();
+    let mut spool = Cursor::new(Vec::new());
+    decode_streamed_tiff_frame(&mut decoder, &mut spool, None, 16 * 1024 * 1024, || Ok(()))
+        .unwrap();
+    assert_eq!(inflate_up_filtered(spool.get_ref(), 8, 12, 1), expected);
+}
+
+#[test]
+fn colour_jpeg_strips_keep_their_scan_or_its_exact_pixels() {
+    let encode = |phase: usize| {
+        let pixels: Vec<u8> = (0..16 * 8 * 3).map(|v| (v * 5 + phase) as u8).collect();
+        let mut bytes = Vec::new();
+        jpeg_encoder::Encoder::new(&mut bytes, 90)
+            .encode(&pixels, 16, 8, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+        bytes
+    };
+    let strips = [encode(0), encode(91)];
+    let budget = 16 * 1024 * 1024;
+    let layout = Layout {
+        bits: 8,
+        channels: 3,
+        photo: 6,
+        predictor: 1,
+        fill_order: 1,
+        rows: 8,
+        tiled: false,
+    };
+
+    let one = stored_fixture((16, 8), &layout, 7, &strips[..1], None);
+    let frames =
+        probe_tiff_frames(Cursor::new(&one), "colour", 1, 1, budget, |_| {}, || Ok(())).unwrap();
+    assert!(frames[0].streamed);
+    let mut decoder = Decoder::new(Cursor::new(one)).unwrap();
+    let mut spool = Cursor::new(Vec::new());
+    let page =
+        decode_streamed_tiff_frame(&mut decoder, &mut spool, None, budget, || Ok(())).unwrap();
+    assert!(matches!(
+        page.codec,
+        TiffStreamCodec::Jpeg {
+            color_transform: Some(true)
+        }
+    ));
+    assert_eq!(spool.into_inner(), strips[0]);
+
+    let expected: Vec<u8> = strips
+        .iter()
+        .flat_map(|strip| {
+            let options = zune_jpeg::zune_core::options::DecoderOptions::default()
+                .jpeg_set_out_colorspace(zune_jpeg::zune_core::colorspace::ColorSpace::RGB);
+            zune_jpeg::JpegDecoder::new_with_options(Cursor::new(strip), options)
+                .decode()
+                .unwrap()
+        })
+        .collect();
+    let two = stored_fixture((16, 16), &layout, 7, &strips, None);
+    let mut decoder = Decoder::new(Cursor::new(two)).unwrap();
+    let mut spool = Cursor::new(Vec::new());
+    let page =
+        decode_streamed_tiff_frame(&mut decoder, &mut spool, None, budget, || Ok(())).unwrap();
+    assert!(matches!(page.color_space, TiffColorSpace::Rgb));
+    assert_eq!(inflate_up_filtered(spool.get_ref(), 16, 16, 3), expected);
 }

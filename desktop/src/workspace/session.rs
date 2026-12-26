@@ -254,12 +254,12 @@ type RestartReady = Box<dyn FnOnce(bool, &mut App)>;
 pub(crate) const UPDATE_RESTART_REOPEN_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(10);
 
-/// Snapshot of every open document's edit state and every tab's note draft taken
+/// Snapshot of each document's edits and review drafts and each tab's note draft taken
 /// when update-restart starts waiting for a post-save reopen. Any difference when
 /// reopen finishes means new work appeared during the wait, so the app stays open.
 #[derive(Clone, Debug, PartialEq)]
 struct WorkSnapshot {
-    documents: BTreeMap<u64, (bool, u64, u64)>,
+    documents: BTreeMap<u64, (bool, u64, u64, Option<u64>)>,
     tabs: BTreeMap<String, Option<crate::pilot_edit::NoteDraft>>,
 }
 
@@ -269,7 +269,10 @@ impl WorkSnapshot {
         for doc in documents(cx) {
             let doc = doc.read(cx);
             let edit_gen = doc.edits.as_ref().map_or(0, PilotEdit::generation);
-            documents_map.insert(doc.key, (doc.dirty(), edit_gen, doc.generation));
+            documents_map.insert(
+                doc.key,
+                (doc.dirty(), edit_gen, doc.generation, doc.review.pending()),
+            );
         }
         let mut tabs = BTreeMap::new();
         for handle in workspaces(cx) {
@@ -1427,7 +1430,8 @@ pub(crate) fn open_image_in(
                         reporter.progress(progress)
                     })?;
                 let name = combine::combined_name(sources);
-                let edits = PilotEdit::generated_in(&store, name.clone(), &pdf).map_err(Some)?;
+                let edits =
+                    PilotEdit::generated_in(&store, name.clone(), &pdf, None).map_err(Some)?;
                 Ok((edits, name))
             };
             let made = made();
@@ -1540,10 +1544,7 @@ fn follow_image(
                     ));
                     log(json!({"event": "open-failed", "error": error.code}), cx);
                     let key = crate::application::open_error_key(&error.code, Some(&path));
-                    let reason = format!("[{}] {}", error.code, error.message);
-                    with_front_window(cx, move |cx| {
-                        show_error_with_reason(key, Some(path), Some(reason), target, cx)
-                    });
+                    show_error_with_reason(key, Some(path), Some(error), target, cx);
                 }
             }
         });
@@ -1633,7 +1634,7 @@ pub(crate) fn show_error_in(
 pub(crate) fn show_error_with_reason(
     key: &'static str,
     path: Option<PathBuf>,
-    reason: Option<String>,
+    reason: Option<Error>,
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
 ) {
@@ -2130,6 +2131,18 @@ pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
             window.remove_window();
         });
     }
+    abandon_ocr_checks(&answers, cx);
+}
+
+// A forced quit or update can keep the windows' documents alive through exit.
+// Revoke a read only after every view agreed and directory retirement is over.
+fn abandon_ocr_checks(answers: &Confirmations, cx: &mut App) {
+    for document in documents(cx) {
+        let doc = document.read(cx);
+        if doc.ocr.checking_discard() && doc.ocr_job().is_some_and(|job| answers.covers_job(&job)) {
+            document.update(cx, |doc, _| doc.ocr.abandon_check());
+        }
+    }
 }
 
 fn quit_stopped(cx: &mut App) {
@@ -2341,11 +2354,7 @@ fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
     // Drafts that were not written may be missing only where the reader chose Don't Save.
     let settled = preserved.unwritten.iter().all(|document| {
         let document = document.read(cx);
-        document.edits.as_ref().is_some_and(|edits| {
-            restarting
-                .answers
-                .covers_document(document.key, edits.generation())
-        })
+        document.discard_confirmed(&restarting.answers)
     });
     if !settled {
         fail_restarting(restarting, cx);
@@ -2407,6 +2416,7 @@ pub fn finish_update_restart(cx: &mut App) {
             workspace.discard_for_update_restart(&restarting.answers, window, cx);
         });
     }
+    abandon_ocr_checks(&restarting.answers, cx);
     write_checkpoints(cx);
 }
 
@@ -2555,6 +2565,7 @@ pub async fn start(
     });
     let mut restored = 0;
     let mut session_restore_issue = false;
+    let mut recovered_combine = false;
     let mut kept_originals = Vec::new();
     if let Some(checkpoints) = checkpoints {
         let profile = profile_dir.clone();
@@ -2570,6 +2581,7 @@ pub async fn start(
         match task.await {
             Ok((mut restore, checkpoints)) => {
                 empty_start &= restore.claim.starts_without_a_visible_document();
+                recovered_combine = restore.claim.recovered_combine;
                 if !restore.claim.unreadable.is_empty() {
                     session_restore_issue = true;
                     let count = restore.claim.unreadable.len();
@@ -2767,6 +2779,15 @@ pub async fn start(
                 .strings;
             startup_notices.push(unread.notice(strings));
         });
+    }
+    if recovered_combine {
+        startup_notices.push(cx.update(|cx| {
+            cx.global::<crate::shell::settings::Settings>()
+                .active
+                .strings
+                .text("combinePdf.recoveredCopy")
+                .to_owned()
+        }));
     }
     if session_restore_issue {
         cx.update(|cx| {

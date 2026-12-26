@@ -553,7 +553,7 @@ impl Viewer {
                 doc.saving
                     || doc.paging
                     || doc.correcting
-                    || doc.ocr.active()
+                    || (doc.ocr.active() && !doc.ocr.checking_discard())
                     || doc.scan.detecting.is_some()
                     || doc.scan.run.is_some()
             })
@@ -1076,7 +1076,11 @@ impl Viewer {
                 || cx.global::<Settings>().saving
                 || self.shared().is_some_and(|shared| {
                     let doc = shared.read(cx);
-                    !survives && (doc.saving || doc.paging || doc.correcting || doc.ocr.applying())
+                    !survives
+                        && (doc.saving
+                            || doc.paging
+                            || doc.correcting
+                            || (doc.ocr.applying() && !doc.ocr.checking_discard()))
                 })
         };
         if blocked || !self.finish_image(true, cx) {
@@ -1087,6 +1091,12 @@ impl Viewer {
             self.dismiss(window, cx);
         }
         let changes = Changes {
+            review: self.shared().filter(|_| !survives).and_then(|shared| {
+                let document = shared.read(cx);
+                let generation = document.review.pending()?;
+                (scope != Scope::UpdateRestart || !document.unsaved_work_proven())
+                    .then_some((document.key, generation))
+            }),
             scan: self.shared().filter(|_| !survives).and_then(|shared| {
                 let document = shared.read(cx);
                 document
@@ -1126,6 +1136,7 @@ impl Viewer {
         if !unresolved
             && self.is_managed_board(cx)
             && changes.document.is_some()
+            && changes.review.is_none()
             && changes.scan.is_none()
             && changes.note.is_none()
             && changes.jobs.is_empty()
@@ -1179,6 +1190,9 @@ impl Viewer {
     /// Whether the open dialog keeps its view open: it has work running, or it is itself the
     /// question of another close. Any other dialog closes with its view.
     fn dialog_holds_close(&self, cx: &App) -> bool {
+        if self.combine_kept_action_active() {
+            return true;
+        }
         let Some(dialog) = &self.controls.dialog else {
             return false;
         };
@@ -1611,10 +1625,9 @@ impl Viewer {
                 target,
                 pages,
             } => {
-                // Return focus to the reading surface before running the command so
-                // tool/view choices immediately restore reading keys, while commands
-                // that open a dialog, field, or workspace view override focus cleanly.
-                if self.document.is_some() {
+                // Find needs to know if the query field had focus before the menu.
+                // Other document commands return to the reading surface first.
+                if self.document.is_some() && action != Action::Find {
                     window.focus(&self.focus, cx);
                 } else if let Some(previous) = previous {
                     window.focus(&previous, cx);
@@ -2657,7 +2670,8 @@ impl Viewer {
                     self.input("select-all", json!({}));
                 }
             }
-            Find => self.focus_search(window, cx),
+            Find if source == Origin::Agent => self.focus_search(window, cx),
+            Find => self.find(window, cx),
             ZoomToArea => self.area_armed = !self.area_armed,
             Reader(Zoom) | ZoomOut => {
                 let delta = if action == ZoomOut { -1 } else { 1 };
@@ -2702,7 +2716,7 @@ impl Viewer {
             }
             Reader(Undo | Redo) => {
                 // The Assistant's step does not take the reader away from the page.
-                self.step_history(action == Reader(Redo), source != Origin::Agent, None, cx)
+                self.step_history(action == Reader(Redo), source == Origin::Agent, None, cx)
             }
             Reader(Save | SaveAs) | RepairAndSave => {
                 use protected::Saving;
@@ -2951,15 +2965,41 @@ impl Viewer {
                         } if index == 2 => protected::Saving::Original(path.clone()),
                         CloseSave::Copy { .. } => protected::Saving::SaveAs,
                     };
-                    let (scope, changes) = (*scope, changes.clone());
+                    let (scope, mut changes) = (*scope, changes.clone());
+                    // Saving the current edits does not save a held PDF. Ask about
+                    // that result separately once the Save has completed.
+                    changes.jobs.retain(|job| match job.kind {
+                        crate::workspace::close::JobKind::Ocr => !self.ocr_has_kept(cx),
+                        crate::workspace::close::JobKind::Combine => !self.combine_has_kept(),
+                        _ => true,
+                    });
+                    // Saving the PDF never confirms discarding its separate review draft.
+                    changes.review = None;
                     if let Some(dialog) = self.controls.dialog.take() {
                         window.focus(&dialog.previous, cx);
                     }
                     self.save_and_close(scope, changes, saving, window, cx);
                 } else if index == close && current {
+                    // Never turn consent to stop a reader into consent to discard
+                    // a result that arrived while the question was open. A stale
+                    // answer goes through the ordinary close check, which asks again.
+                    let scope = *scope;
+                    let changes = changes.clone();
+                    if let Some(shared) = self.shared().cloned()
+                        && let Some(job) = shared.read(cx).ocr_job()
+                        && changes.jobs.contains(&job)
+                        && shared.read(cx).ocr.pending.as_ref().is_some_and(|p| {
+                            p.uncertain && p.discard == crate::ocr::session::Discard::NotAsked
+                        })
+                    {
+                        self.dismiss(window, cx);
+                        shared.update(cx, |doc, cx| doc.discard_kept_ocr(cx));
+                        self.open_ocr(window, cx);
+                        return;
+                    }
                     let event = super::TabEvent::Discarded {
-                        scope: *scope,
-                        changes: Box::new(changes.clone()),
+                        scope,
+                        changes: Box::new(changes),
                     };
                     if let Some(dialog) = self.controls.dialog.take() {
                         window.focus(&dialog.previous, cx);
@@ -3458,7 +3498,8 @@ fn the_text_of_a_djvu_is_copied_from_its_page_menu(cx: &mut gpui::TestAppContext
             [
                 "copy-selection",
                 "copy-selection-paragraphs",
-                "copy-selection-with-page"
+                "copy-selection-with-page",
+                "search-selection"
             ]
         );
     });

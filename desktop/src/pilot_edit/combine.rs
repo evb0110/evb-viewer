@@ -25,6 +25,8 @@ use std::{
 
 /// Upper bound on pages counted in a single multi-page TIFF file before leaving the count unknown.
 const MAX_TIFF_PAGES: u32 = 200_000;
+/// A name for startup notices only. It never proves a copy can be removed.
+pub(crate) const ADOPTION_PREFIX: &str = "combine-";
 
 /// Each image page 210 mm wide when the reader asks for equal widths (`PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS`).
 pub const MATCHED_IMAGE_PAGE_WIDTH_POINTS: f64 = 595.276;
@@ -41,6 +43,8 @@ fn extension(path: &Path) -> String {
 /// Informational inspection result for one queued Combine input.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProbeStatus {
+    /// The size check found no readable file. Reject the row just like an empty file.
+    Unavailable,
     /// Page count is known for this file revision.
     Pages(u32),
     /// Could not inspect right now (transient I/O, locked, slow, too large, engine unavailable,
@@ -120,7 +124,7 @@ fn probe_file_with(
         Ok(_) | Err(_) => {
             return Some(ProbeOutcome {
                 size: None,
-                status: ProbeStatus::Unknown,
+                status: ProbeStatus::Unavailable,
             });
         }
     };
@@ -1090,6 +1094,22 @@ fn no_pdf() -> Error {
     Error::new("protocol", "No PDF was produced")
 }
 
+const INPUT_FAILURE_PREFIX: &str = "EVB_COMBINE_INPUT\n";
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub(crate) struct InputFailure {
+    pub input: usize,
+    pub name: String,
+    pub page: Option<u32>,
+    pub detail: String,
+}
+
+pub(crate) fn input_failure(error: &Error) -> Option<InputFailure> {
+    let found: InputFailure =
+        serde_json::from_str(error.message.strip_prefix(INPUT_FAILURE_PREFIX)?).ok()?;
+    (!found.name.is_empty() && found.page != Some(0)).then_some(found)
+}
+
 fn classify_engine_disk_full(error: Error) -> Error {
     if matches!(
         error.code.as_str(),
@@ -1103,65 +1123,60 @@ fn classify_engine_disk_full(error: Error) -> Error {
     error
 }
 
-pub(super) fn classify_input_error(error: Error, inputs: &[PathBuf]) -> Error {
+pub(super) fn classify_input_error(mut error: Error, inputs: &[PathBuf]) -> Error {
     // Already classified by conversion. The message can now be a filename.
     if matches!(error.code.as_str(), "online-only" | "online-only-part") {
         return error;
     }
-    let error = classify_engine_disk_full(error);
+    // Progress describes completed work. Only the engine's source index
+    // identifies a failed input. Never scan its name for OS error numbers.
+    let mut failure = input_failure(&error);
+    let inputs = if let Some(found) = &mut failure {
+        let Some(source) = inputs.get(found.input) else {
+            return Error::new("protocol", "Invalid combine failure source");
+        };
+        found.name = source
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        error.message = std::mem::take(&mut found.detail);
+        std::slice::from_ref(source)
+    } else {
+        inputs
+    };
+    let mut error = classify_engine_disk_full(error);
+    // A full disk can be the output or scratch volume even during a read.
+    if matches!(
+        error.code.as_str(),
+        "disk-full" | "app-disk-full" | "temporary-disk-full"
+    ) {
+        return error;
+    }
     if inputs.iter().any(|input| {
         crate::application::online::is_online_only_engine_error(input, &error.code, &error.message)
     }) {
-        // A provider error identifies no path. An indirect conversion reads
-        // the index and all its parts, so the first path is not evidence.
+        // An indirect conversion reads the index and all its parts.
         let [input] = inputs else {
             return Error {
                 code: "online-only-part".into(),
                 ..error
             };
         };
-        return Error::new(
-            "online-only",
-            input.file_name().unwrap_or_default().to_string_lossy(),
-        );
-    }
-    error
-}
-
-/// The input a failed run stopped at, named in its error (`progress` counts the inputs done).
-/// A size refusal follows the name on a second line, so the reader learns the size and the limit.
-/// System and disk-full failures never blame an innocent input file.
-fn named(error: Error, inputs: &[PathBuf], done: u32) -> Error {
-    let Some(input) = inputs.get(done as usize) else {
-        return classify_engine_disk_full(error);
-    };
-    let error = classify_input_error(error, std::slice::from_ref(input));
-    if matches!(
-        error.code.as_str(),
-        "temporary-disk-full"
-            | "app-disk-full"
-            | "disk-full"
-            | "online-only"
-            | "spawn"
-            | "exited"
-            | "panic"
-            | "protocol"
-            | "timeout"
-            | "cancelled"
-            | "native-failure"
-    ) {
-        return error;
-    }
-    if done > 0 || inputs.len() > 1 {
-        let mut message = input
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        if error.code == "too-large" {
-            message = format!("{message}\n{}", error.message);
+        if failure.is_none() {
+            return Error::new(
+                "online-only",
+                input.file_name().unwrap_or_default().to_string_lossy(),
+            );
         }
-        return Error::new("input", message);
+        error.code = "online-only".into();
+    }
+    if let Some(mut found) = failure {
+        found.detail = error.message;
+        let Ok(encoded) = serde_json::to_string(&found) else {
+            return Error::new("protocol", "Invalid combine failure detail");
+        };
+        error.message = format!("{INPUT_FAILURE_PREFIX}{encoded}");
     }
     error
 }
@@ -1221,7 +1236,7 @@ fn lost_pages(pages: &serde_json::Value) -> Vec<u32> {
 }
 
 /// Combine: `inputs` into one PDF through the job supervisor, which `stop` cancels at any point.
-/// `None` when it was stopped. A file the engine cannot read is named in the error (code `input`), and
+/// `None` when it was stopped. An attributed input error names the source and TIFF frame, and
 /// nothing is made; every input stays as it was.
 pub fn combine(
     supervisor: &Supervisor,
@@ -1261,14 +1276,12 @@ pub fn combine(
         inputs: effective,
         resumable: false,
     };
-    let mut done = 0;
     let mut place = Counter::new(inputs.len());
-    let ran =
-        supervisor.run_user_with_progress(spec, jobs::UserJobKind::Combine, stop, &mut |event| {
-            done = event.completed;
+    let (output, report) = supervisor
+        .run_user_with_progress(spec, jobs::UserJobKind::Combine, stop, &mut |event| {
             progress(place.engine(&event, Instant::now()))
-        });
-    let (output, report) = ran.map_err(|error| error.map(|error| named(error, inputs, done)))?;
+        })
+        .map_err(|error| error.map(|error| classify_input_error(error, inputs)))?;
     let output = output.ok_or_else(no_pdf)?;
     progress(place.opening());
     let pages = checked(&output.path, &report, &|| stop.stopped())
@@ -1316,27 +1329,15 @@ pub fn one_pdf_reporting(
                 Ok((output, scratch))
             })?;
             let scratch = Scratch::create().map_err(|e| Some(super::scratch_error(e)))?;
-            let mut done = 0;
             let mut place = Counter::new(sources.len());
             let result = engine::run_reporting(
                 &effective.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
                 &scratch,
                 job(&effective, false),
                 &stopped,
-                |event| {
-                    done = event.completed;
-                    progress(place.engine(&event, Instant::now()))
-                },
+                |event| progress(place.engine(&event, Instant::now())),
             )
-            .map_err(|error| {
-                (!stop.stopped()).then(|| {
-                    let target = sources
-                        .get(done as usize)
-                        .map(std::slice::from_ref)
-                        .unwrap_or(sources);
-                    classify_input_error(error, target)
-                })
-            })?;
+            .map_err(|error| (!stop.stopped()).then(|| classify_input_error(error, sources)))?;
             progress(place.opening());
             let output = result.output.ok_or_else(no_pdf)?;
             checked(&output, &result.report, &stopped).map_err(ended)?;
@@ -1348,13 +1349,18 @@ pub fn one_pdf_reporting(
 
 impl PilotEdit {
     /// A new unsaved document of `bytes` in `store`, which Save offers to write as `name`.
-    pub fn generated_in(store: &Store, name: PathBuf, bytes: &Path) -> Result<PilotEdit, Error> {
+    pub fn generated_in(
+        store: &Store,
+        name: PathBuf,
+        bytes: &Path,
+        id: Option<String>,
+    ) -> Result<PilotEdit, Error> {
         let file = name
             .file_name()
             .map(|file| file.to_string_lossy().into_owned())
             .ok_or_else(|| Error::new("name", "The document has no file name"))?;
         let directory =
-            DocumentDirectory::generated(store, &file, None, bytes).map_err(store_error)?;
+            DocumentDirectory::generated(store, &file, id, bytes).map_err(store_error)?;
         let mut edits = PilotEdit::with_opened(name, Some(store.clone()), None);
         edits.unpublished = directory.snapshot().needs_publication();
         *edits.document.directory.lock().unwrap() = Some(directory);
@@ -1403,7 +1409,7 @@ mod tests {
     }
 
     #[test]
-    fn probe_file_counts_images_streamed_large_tiffs_and_treats_unreadable_as_unknown() {
+    fn probe_file_counts_images_streamed_large_tiffs_and_reports_unreadable_inputs() {
         use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
         let stop = Stop::default();
@@ -1592,11 +1598,11 @@ mod tests {
             ProbeStatus::Invalid(err) if err.code == "empty-pdf"
         ));
 
-        // Missing or temporarily unreadable files return Unknown (NEVER Invalid).
+        // A missing file is refused when the initial size check fails.
         let missing = dir.path().join("gone.png");
         let missing_out = probe_file_with(None, &missing, &stop).unwrap();
         assert_eq!(missing_out.size, None);
-        assert_eq!(missing_out.status, ProbeStatus::Unknown);
+        assert_eq!(missing_out.status, ProbeStatus::Unavailable);
 
         // Missing engine for PDF probe returns Unknown (NEVER Invalid).
         let some_pdf = dir.path().join("doc.pdf");
@@ -1737,17 +1743,16 @@ mod tests {
         #[cfg(windows)]
         let enospc = std::io::Error::from_raw_os_error(112);
         let full = Error::new("io", format!("write failed: {enospc}"));
-        let mapped = named(full, &inputs, 1);
+        let mapped = classify_input_error(full, &inputs);
         assert_eq!(mapped.code, "disk-full");
         assert!(
             !mapped.message.contains("innocent.pdf"),
             "disk-full error must not blame the next good input: {}",
             mapped.message
         );
-        let explicit_temp = named(
+        let explicit_temp = classify_input_error(
             super::super::scratch_error(std::io::Error::from(std::io::ErrorKind::StorageFull)),
             &inputs,
-            1,
         );
         assert_eq!(explicit_temp.code, "temporary-disk-full");
         assert!(matches!(
@@ -1755,13 +1760,28 @@ mod tests {
             Some(crate::engine::UserReason::TemporaryDiskFull(_))
         ));
 
-        let crash = named(Error::new("exited", "engine exited"), &inputs, 1);
+        let crash = classify_input_error(Error::new("exited", "engine exited"), &inputs);
         assert_eq!(crash.code, "exited");
 
-        // Genuine damaged input still names that input.
-        let damaged = named(Error::new("corrupt-xref", "bad xref"), &inputs, 1);
-        assert_eq!(damaged.code, "input");
-        assert_eq!(damaged.message, "innocent.pdf");
+        let attributed = |code: &str, detail: &str| {
+            let source = json!({"input": 1, "name": format!("scratch ({enospc}).pdf"), "page": 7, "detail": detail});
+            Error::new(code, format!("{INPUT_FAILURE_PREFIX}{source}"))
+        };
+        let damaged = classify_input_error(attributed("corrupt-xref", "bad xref"), &inputs);
+        let source = input_failure(&damaged).unwrap();
+        assert_eq!(source.name, "innocent.pdf");
+        assert_eq!(source.page, Some(7));
+        assert_eq!(source.detail, "bad xref");
+        let unknown = classify_input_error(attributed("io", "read failed"), &inputs[..1]);
+        assert_eq!(unknown.code, "protocol");
+        assert!(input_failure(&unknown).is_none());
+        let full = classify_input_error(
+            attributed("io", &format!("write failed: {enospc}")),
+            &inputs,
+        );
+        assert_eq!(full.code, "disk-full");
+        assert!(!full.message.contains("innocent.pdf"));
+        assert!(!full.message.contains(INPUT_FAILURE_PREFIX));
 
         // Online-only input reports online-only on positive recall failure, without
         // overriding unrelated scratch or format failures.
@@ -1778,13 +1798,25 @@ mod tests {
         let recall = std::io::Error::from_raw_os_error(
             windows_sys::Win32::Foundation::ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING as i32,
         );
-        let cloud_err = named(
-            Error::new("io", format!("could not read: {recall}")),
+        let cloud_err = classify_input_error(
+            attributed("io", &format!("could not read: {recall}")),
             &cloud_inputs,
-            1,
         );
         assert_eq!(cloud_err.code, "online-only");
-        assert_eq!(cloud_err.message, "remote.pdf");
+        let source = input_failure(&cloud_err).unwrap();
+        assert_eq!(source.name, "remote.pdf");
+        assert_eq!(source.page, Some(7));
+
+        // A different online-only entry cannot explain a timeout on the local file.
+        #[cfg(unix)]
+        {
+            let local_err = classify_input_error(
+                attributed("io", &format!("could not read: {recall}")),
+                &[cloud.clone(), inputs[0].clone()],
+            );
+            assert_eq!(local_err.code, "io");
+            assert_eq!(input_failure(&local_err).unwrap().name, "first.pdf");
+        }
 
         // Indirect DjVu component recall failure also classifies as online-only.
         let indirect_err = classify_input_error(
@@ -1794,10 +1826,9 @@ mod tests {
         assert_eq!(indirect_err.code, "online-only");
         assert_eq!(indirect_err.message, "remote.pdf");
 
-        let scratch_err = named(
+        let scratch_err = classify_input_error(
             Error::new("native-failure", "failed to create scratch dir"),
             &cloud_inputs,
-            1,
         );
         assert_eq!(scratch_err.code, "native-failure");
     }
@@ -1830,11 +1861,8 @@ mod tests {
         let enospc = std::io::Error::from_raw_os_error(28);
         #[cfg(windows)]
         let enospc = std::io::Error::from_raw_os_error(112);
-        let mapped = named(
-            Error::new("io", format!("write failed: {enospc}")),
-            &inputs,
-            1,
-        );
+        let mapped =
+            classify_input_error(Error::new("io", format!("write failed: {enospc}")), &inputs);
         assert_eq!(mapped.code, "disk-full");
         assert!(
             mapped.user_reason.is_none(),

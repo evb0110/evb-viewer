@@ -735,3 +735,20 @@ fn a_document_without_a_folder_is_proposed_the_readers_documents() {
     let reader = dirs::document_dir().or_else(dirs::home_dir);
     assert_eq!(folder(new), reader.unwrap_or_else(|| PathBuf::from(".")));
 }
+
+#[test]
+fn export_names_the_document_and_selected_source_page_without_the_snapshot_path() {
+    let root = Path::new("private-folder");
+    let path = root.join("chapter.pdf");
+    let strings = Strings::new(crate::shell::catalog::language("en"));
+    let warning = request(Format::MultipageTiff, &[2]).failed(
+        Error::new("damaged-image", "[page=2] short image stream"),
+        &strings,
+        &path,
+    );
+    assert!(warning.line.contains("chapter.pdf\u{2069} (Page 2)"));
+    assert!(!warning.line.contains("short image stream"));
+    assert!(!warning.line.contains(root.to_str().unwrap()));
+    assert!(!warning.receipt_text().contains("chapter.pdf"));
+    assert!(warning.detail.unwrap().ends_with("short image stream"));
+}

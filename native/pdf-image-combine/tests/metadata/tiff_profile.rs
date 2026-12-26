@@ -43,7 +43,129 @@ fn tiff_profiles_are_per_frame_match_samples_and_keep_neutral_rgb() {
     assert_eq!(text.matches("/ICCBased").count(), 2);
     assert_eq!(text.matches("/N 1 /Alternate /DeviceGray").count(), 1);
     assert_eq!(text.matches("/N 3 /Alternate /DeviceRGB").count(), 1);
-    assert_eq!(text.matches("/ColorSpace /DeviceGray").count(), 2);
+    // The old implementation flattened alpha into white, then compacted
+    // neutral unprofiled RGB. The streamed route preserves RGB and opacity.
+    // Follow each page's actual painted image and its optional soft mask.
+    let xref_at: usize = text
+        .rsplit_once("startxref\n")
+        .unwrap()
+        .1
+        .lines()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut xref = std::str::from_utf8(&pdf[xref_at..]).unwrap().lines();
+    assert_eq!(xref.next(), Some("xref"));
+    let n: usize = xref
+        .next()
+        .unwrap()
+        .strip_prefix("0 ")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let offsets: Vec<usize> = xref
+        .take(n)
+        .map(|line| line.split_whitespace().next().unwrap().parse().unwrap())
+        .collect();
+    let object = |id: usize| {
+        let bytes = &pdf[offsets[id]..];
+        let header = format!("{id} 0 obj\n");
+        let bytes = bytes.strip_prefix(header.as_bytes()).unwrap();
+        let end = bytes.iter().position(|b| *b == b'\n').unwrap();
+        let dict = std::str::from_utf8(&bytes[..end]).unwrap();
+        let stream = dict.rsplit_once(" /Length ").map(|(_, tail)| {
+            let len: usize = tail.split_whitespace().next().unwrap().parse().unwrap();
+            let payload = bytes[end..].strip_prefix(b"\nstream\n").unwrap();
+            assert!(payload[len..].starts_with(b"\nendstream\nendobj\n"));
+            &payload[..len]
+        });
+        (dict, stream)
+    };
+    let reference = |dict: &str, key: &str| -> usize {
+        dict.split_once(key)
+            .unwrap()
+            .1
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let inflate = |dict: &str, data: &[u8], channels: usize| {
+        use std::io::Read as _;
+        assert!(dict.contains(&format!(
+            "/Predictor 12 /Colors {channels} /BitsPerComponent 8 /Columns 3"
+        )));
+        let mut decoded = Vec::new();
+        flate2::read::ZlibDecoder::new(data)
+            .read_to_end(&mut decoded)
+            .unwrap();
+        let stride = 3 * channels;
+        assert_eq!(decoded.len(), 2 * (stride + 1));
+        let mut row = vec![0u8; stride];
+        let mut samples = Vec::new();
+        for filtered in decoded.chunks_exact(stride + 1) {
+            assert_eq!(filtered[0], 2);
+            for (sample, &delta) in row.iter_mut().zip(&filtered[1..]) {
+                *sample = sample.wrapping_add(delta);
+            }
+            samples.extend_from_slice(&row);
+        }
+        samples
+    };
+    let pages = object(2).0;
+    let kids: Vec<usize> = pages
+        .split_once("/Kids [")
+        .unwrap()
+        .1
+        .split_once(']')
+        .unwrap()
+        .0
+        .split_whitespace()
+        .step_by(3)
+        .map(|id| id.parse().unwrap())
+        .collect();
+    assert_eq!(kids.len(), 4);
+    assert_eq!(text.matches("/Subtype /Image").count(), 7);
+    assert_eq!(text.matches("/ColorSpace /DeviceGray").count(), 3);
+    assert_eq!(text.matches("/SMask ").count(), 3);
+    for (index, &id) in kids.iter().enumerate() {
+        let page = object(id).0;
+        let image_name = format!("/Im{} ", index + 1);
+        let image_id = reference(page, &image_name);
+        assert!(page.contains(&format!("/XObject << {image_name}{image_id} 0 R >>")));
+        let content = object(reference(page, "/Contents ")).1.unwrap();
+        let content = std::str::from_utf8(content).unwrap();
+        assert_eq!(content.matches(" Do ").count(), 1);
+        assert!(content.contains(&format!("{image_name}Do")));
+        let (dict, data) = object(image_id);
+        assert!(dict.contains("/Subtype /Image /Width 3 /Height 2"));
+        if index < 2 {
+            let (profile_dict, profile_bytes) = object(reference(dict, "/ICCBased "));
+            let (expected, space) = if index == 0 {
+                (gray.as_slice(), "/N 1 /Alternate /DeviceGray")
+            } else {
+                (rgb.as_slice(), "/N 3 /Alternate /DeviceRGB")
+            };
+            assert!(profile_dict.contains(space));
+            assert_eq!(profile_bytes.unwrap(), expected);
+        } else {
+            assert!(dict.contains("/ColorSpace /DeviceRGB"));
+        }
+        if index == 0 {
+            assert!(!dict.contains("/SMask "));
+            assert_eq!(inflate(dict, data.unwrap(), 1), [32, 64, 96, 128, 160, 192]);
+        } else {
+            assert_eq!(inflate(dict, data.unwrap(), 3), vec![128; 18]);
+            let (mask, alpha) = object(reference(dict, "/SMask "));
+            assert!(mask.contains(
+                "/Subtype /Image /Width 3 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8"
+            ));
+            assert!(!mask.contains("/Matte "));
+            assert_eq!(inflate(mask, alpha.unwrap(), 1), vec![128; 6]);
+        }
+    }
     for profile in [gray.as_slice(), rgb.as_slice()] {
         assert!(pdf.windows(profile.len()).any(|s| s == profile));
     }
