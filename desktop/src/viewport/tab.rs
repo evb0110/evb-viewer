@@ -453,6 +453,14 @@ impl Sidebar {
     }
 }
 
+/// A file that an interrupted export still has to put back.
+struct Awaited {
+    path: PathBuf,
+    /// Its name in the record of the export.
+    target: PathBuf,
+    view: Option<ViewState>,
+}
+
 /// State retained for a background tab released under the W22 tab memory policy.
 struct ColdTab {
     path: PathBuf,
@@ -499,6 +507,8 @@ pub(super) struct Tab {
     joins_at: Option<u64>,
     pub history: History,
     pending_view: Option<ViewState>,
+    /// The file this tab could not open while an interrupted export still had to put it back.
+    awaited: Option<Awaited>,
     pub(super) whiteboard_append: Option<(u64, u32)>,
     pending_note: Option<NoteDraft>,
     /// The anchor the first layout of an opened document scrolls to.
@@ -1493,6 +1503,35 @@ impl Viewer {
             cx.emit(TabEvent::FileOpenFailed { key, path });
         } else {
             self.open_error(key, None, cx);
+        }
+    }
+
+    /// Keeps the file and its view for `open_settled`. False when the file can be back already.
+    pub(super) fn await_settling(&mut self, target: PathBuf) -> bool {
+        if !crate::output::awaits_settling(&target) {
+            return false;
+        }
+        if let Some(path) = self.options.file.clone() {
+            let view = self.tab.pending_view.clone();
+            self.tab.awaited = Some(Awaited { path, target, view });
+        }
+        true
+    }
+
+    pub(super) fn is_awaiting_file(&self) -> bool {
+        self.tab.awaited.is_some()
+    }
+
+    pub(super) fn stop_awaiting(&mut self) {
+        self.tab.awaited = None;
+    }
+
+    /// An interrupted export was settled. Opens the file this tab could not show, when it was that one's.
+    pub(crate) fn open_settled(&mut self, cx: &mut Context<Self>) {
+        let is_back = |awaited: &mut Awaited| !crate::output::awaits_settling(&awaited.target);
+        if let Some(Awaited { path, view, .. }) = self.tab.awaited.take_if(is_back) {
+            self.tab.pending_view = view;
+            self.start_open(path, cx);
         }
     }
 

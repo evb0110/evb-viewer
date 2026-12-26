@@ -8545,6 +8545,150 @@ fn a_start_that_took_over_next_says_so_once(cx: &mut gpui::TestAppContext) {
     assert!(cx.read(|cx| cx.global::<Session>().next_import.is_none()));
 }
 
+/// A drive that stops answering while an interrupted export is settled holds back only its own notice.
+#[gpui::test]
+fn the_window_does_not_wait_for_interrupted_exports(cx: &mut gpui::TestAppContext) {
+    let profile = crate::store::testing::scratch("late-exports");
+    let (sender, settled) = futures::channel::mpsc::unbounded();
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().profile = Some(profile.clone());
+        cx.global_mut::<Session>().settled_exports = Some(settled);
+        options
+    });
+    let ended = std::rc::Rc::new(std::cell::Cell::new(false));
+    let end = ended.clone();
+    cx.spawn(async move |mut cx| {
+        start(options, None, &mut cx).await;
+        end.set(true);
+    })
+    .detach();
+    cx.run_until_parked();
+    cx.executor().advance_clock(EXPORTS_HEAD_START);
+    cx.run_until_parked();
+    assert!(ended.get(), "the start waits for the drive");
+    let notices = |cx: &mut gpui::TestAppContext| {
+        cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts())
+    };
+    assert!(notices(cx).is_empty());
+
+    // Its record is gone, so nothing else could tell the reader where the file is.
+    let mut late = crate::output::Recovered::default();
+    late.kept.push(crate::output::Kept {
+        target: "/share/report.pdf".into(),
+        copy: "/share/report (original).pdf".into(),
+        exported: false,
+    });
+    sender.unbounded_send(late).unwrap();
+    cx.run_until_parked();
+    let shown = notices(cx);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(shown[0].contains("/share/report (original).pdf"));
+    drop(sender);
+    cx.run_until_parked();
+    std::fs::remove_dir_all(profile).unwrap();
+}
+
+/// A tab and the Recent list keep a file that an interrupted export still has to put back, and the tab opens
+/// it by itself once it is there.
+#[gpui::test]
+fn a_tab_opens_its_file_when_a_late_recovery_puts_it_back(cx: &mut gpui::TestAppContext) {
+    let export = crate::output::Interrupted::new();
+    std::fs::remove_file(&export.target).unwrap();
+    let left = crate::output::left([export.root.as_path()]);
+    let gone = export.target.with_file_name("gone.png");
+    assert!(!crate::workspace::recent::is_missing(&export.target));
+    assert!(crate::workspace::recent::is_missing(&gone));
+
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let seeds = [&export.target, &gone].map(|path| {
+            Seed::of(crate::viewport::TabSeed {
+                path: Some(path.clone()),
+                view: Some(crate::viewport::ViewState::from_checkpoint(
+                    &checkpoint::TabState {
+                        current_page: Some(3),
+                        ..Default::default()
+                    },
+                )),
+                ..Default::default()
+            })
+        });
+        window::open(options, seeds.into(), None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    // The one that is really gone leaves, as before.
+    let tabs = |cx: &mut gpui::TestAppContext| {
+        handle
+            .update(cx, |window, _, _| {
+                let tabs = window.agent_tabs().1;
+                tabs.iter().map(|tab| tab.3.clone()).collect::<Vec<_>>()
+            })
+            .unwrap()
+    };
+    let shown = tabs(cx);
+    let [viewer] = &shown[..] else {
+        panic!("only the awaited file keeps its tab")
+    };
+    assert!(cx.read(|cx| !viewer.read(cx).opened_ok() && !viewer.read(cx).can_reuse_for_open()));
+
+    let (sender, settled) = futures::channel::mpsc::unbounded();
+    cx.spawn(async move |mut cx| tell_late_exports(settled, &mut cx).await)
+        .detach();
+    // Another record says nothing about this file.
+    sender.unbounded_send(Exports::default()).unwrap();
+    cx.run_until_parked();
+    assert!(cx.read(|cx| !viewer.read(cx).opened_ok()));
+
+    left.settle(|recovered| {
+        let _ = sender.unbounded_send(recovered);
+    });
+    assert!(export.settled());
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let _reader = cx.update(|cx| {
+        let readers = &cx.global::<Session>().readers;
+        readers.inert_pdf_pages(export.target.clone(), vec![page; 5])
+    });
+    cx.run_until_parked();
+    assert_eq!(tabs(cx).len(), 1);
+    cx.read(|cx| {
+        let viewer = viewer.read(cx);
+        assert!(viewer.opened_ok());
+        let state = viewer.checkpoint_tab("tab", "pane", cx);
+        assert_eq!(state.current_page, Some(3));
+    });
+    // From now on a missing file is missing.
+    std::fs::remove_file(&export.target).unwrap();
+    assert!(crate::workspace::recent::is_missing(&export.target));
+}
+
+/// Nothing to recover costs the start no time.
+#[gpui::test]
+fn a_start_without_interrupted_exports_does_not_wait(cx: &mut gpui::TestAppContext) {
+    let profile = crate::store::testing::scratch("no-late-exports");
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().profile = Some(profile.clone());
+        options
+    });
+    let ended = std::rc::Rc::new(std::cell::Cell::new(false));
+    let end = ended.clone();
+    cx.spawn(async move |mut cx| {
+        start(options, None, &mut cx).await;
+        end.set(true);
+    })
+    .detach();
+    // The clock of the test stands still.
+    cx.run_until_parked();
+    assert!(ended.get());
+    std::fs::remove_dir_all(profile).unwrap();
+}
+
 /// The same words as for an export of this app.
 #[gpui::test]
 fn a_start_says_what_became_of_the_exports_of_next(cx: &mut gpui::TestAppContext) {

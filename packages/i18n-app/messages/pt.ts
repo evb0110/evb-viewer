@@ -2728,6 +2728,8 @@ export default {
             stillHidden:
                 'Uma exportação interrompida deixou versões anteriores dos seus ficheiros com nomes ocultos em {folder}: {files}. O EVB Viewer tenta de novo em cada arranque. Também pode devolver-lhes o nome.',
             settledOnStart: 'Uma exportação interrompida foi agora resolvida. Não precisa de fazer nada.',
+            unsettled:
+                'Uma exportação interrompida ainda tem de repor este ficheiro. Escolha outro nome ou reinicie o EVB Viewer quando a unidade estiver acessível.',
         },
         browser: {
             documentTooLarge:

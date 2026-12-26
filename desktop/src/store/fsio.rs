@@ -444,7 +444,8 @@ pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
 /// failure `keep_source_on_error` tolerates. Volumes refuse a hard link or an exclusive rename with many
 /// different errors, so any failure but an existing entry goes on to the next way. The last one, a plain
 /// rename, checks the target immediately before: it is what moved a replaced file aside, so a Save that got
-/// that far can finish or be undone.
+/// that far can finish or be undone. Only on that last way can it replace a file that another process creates
+/// between the check and the rename.
 ///
 /// Windows starts with a rename it is asked to write through: after a link or a plain rename, a loss of power
 /// could take the new name back although the old version is already removed.

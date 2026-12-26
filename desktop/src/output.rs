@@ -12,8 +12,11 @@ mod publication;
 pub use printing::Warning;
 pub use printing::{Orientation, Prepared, Print};
 #[cfg(test)]
-pub(crate) use publication::tests::{Cut, Interrupted};
-pub(crate) use publication::{Recovered, recover};
+pub(crate) use publication::{
+    Kept,
+    tests::{Cut, Interrupted, cut_over},
+};
+pub(crate) use publication::{Recovered, awaits_settling, left, recover, unsettled_target};
 
 use publication::{Destination, Part};
 use std::{io, path::Path};
@@ -384,6 +387,9 @@ impl Export {
                 format,
             })
             .map_err(|error| {
+                if publication::is_unsettled(&error) {
+                    return publication::Failure::from(error).report(strings);
+                }
                 if crate::store::guard::is_whiteboard_refusal(&error) {
                     return publication::Failure::Failed(error).report(strings);
                 }
@@ -551,6 +557,7 @@ impl publication::Failure {
             io::ErrorKind::PermissionDenied => "errors.export.permissionDenied",
             io::ErrorKind::StorageFull => "errors.export.diskFull",
             io::ErrorKind::ResourceBusy => "errors.export.fileBusy",
+            _ if publication::is_unsettled(&reason) => "errors.export.unsettled",
             _ => "errors.export.writeFailed",
         };
         OutputNotice::diagnostic(

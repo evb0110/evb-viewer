@@ -596,6 +596,7 @@ impl Viewer {
         self.document.is_none()
             && !self.is_cold()
             && self.shared().is_none()
+            && !self.is_awaiting_file()
             && self.silent().is_none()
             && !self.controls.picker
             && self.controls.dialog.is_none()
@@ -642,6 +643,7 @@ impl Viewer {
     }
 
     pub(crate) fn accept(&mut self, opened: Opened, cx: &mut Context<Self>) {
+        self.stop_awaiting();
         self.controls.error = None;
         self.controls.copy_notice = None;
         self.controls.copy_task = None;

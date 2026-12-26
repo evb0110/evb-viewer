@@ -584,6 +584,80 @@ fn a_save_after_a_failed_save_as_writes_the_documents_own_file(cx: &mut gpui::Te
     let _ = fs::remove_dir_all(dir);
 }
 
+/// A tab can show what an unfinished export wrote before a late recovery settles it. That file stays, so the tab
+/// saves into it, and the file it had replaced is beside it.
+#[gpui::test]
+fn a_tab_of_an_unfinished_export_saves_as_before_once_it_is_settled(cx: &mut gpui::TestAppContext) {
+    use crate::store::directory::{Change, DocumentDirectory, Init, Mutation, Name};
+    use crate::viewport::tab::tests::{install, test_tab};
+    use crate::workspace::{document, session::Session};
+    use gpui::AppContext as _;
+
+    const EDIT: &[u8] = b"\n% edit\n%%EOF\n";
+    let dir = crate::store::testing::scratch("save-after-late-recovery");
+    let dir = crate::store::fsio::resolve_destination(&dir).unwrap();
+    let store = crate::store::Store::open(&dir.join("store")).unwrap();
+    install(cx, None, Some(store.clone()));
+    cx.update(crate::field::install);
+    let target = dir.join("report.pdf");
+    let earlier = crate::whiteboard::build_blank_pdf(2);
+    let export = crate::whiteboard::build_blank_pdf(4);
+    fs::write(&target, &earlier).unwrap();
+    crate::output::cut_over(&target, &export, store.root());
+    let left = crate::output::left([store.root()]);
+
+    let mut directory = DocumentDirectory::create(
+        &store,
+        Name::File("report.pdf"),
+        Some("shown".into()),
+        Init::Destination(&target),
+    )
+    .unwrap();
+    directory
+        .mutate(None, Mutation::new(Change::Append(EDIT)))
+        .unwrap();
+    drop(directory);
+    let directory = DocumentDirectory::open(&store, "shown").unwrap();
+    let (edits, notes) =
+        PilotEdit::recover(target.clone(), &store, directory, "tab", |_| None).unwrap();
+    let grant = crate::application::grant::Grant::acquire(target.clone()).unwrap();
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let shared = document::recovered(target.clone(), edits, notes, cx);
+        let view = cx.new(|cx| {
+            let mut viewer = test_tab("shown", shared, &grant, window, cx);
+            viewer.document.as_mut().unwrap().revision = "".into();
+            viewer
+        });
+        crate::viewport::chrome::ChromeViewerHost::new(view, window, cx)
+    });
+    let view = cx.update(|_, cx| host.read(cx).viewer());
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    let gate = cx.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
+
+    let mut problems = Vec::new();
+    left.settle(|recovered| problems.extend(recovered.problems));
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(fs::read(&target).unwrap(), export);
+    let copy = dir.join("report (original).pdf");
+    assert_eq!(fs::read(&copy).unwrap(), earlier);
+
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save(cx)));
+    cx.run_until_parked();
+    assert_eq!(
+        fs::read(&target).unwrap(),
+        [export.as_slice(), EDIT].concat()
+    );
+    assert_eq!(fs::read(&copy).unwrap(), earlier);
+    cx.read(|cx| {
+        let shared = view.read(cx).shared().unwrap().read(cx);
+        assert!(!shared.save_failed() && !shared.dirty());
+    });
+    let _ = gate.send(Err(crate::engine::Error::new("closed", "closed")));
+    cx.run_until_parked();
+    let _ = fs::remove_dir_all(dir);
+}
+
 /// Without changes there is nothing to write to the document's own file, so the next Save only ends the
 /// failure. It neither asks for a name nor writes at the one that failed.
 #[gpui::test]

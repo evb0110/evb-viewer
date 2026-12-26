@@ -2532,6 +2532,13 @@ impl WorkspaceWindow {
         self.toasts.update(cx, |host, cx| host.push(item, cx));
     }
 
+    /// An interrupted export was settled: tabs that showed its file as missing open it.
+    pub(super) fn open_settled(&mut self, cx: &mut Context<Self>) {
+        for viewer in self.tabs.values().cloned().collect::<Vec<_>>() {
+            viewer.update(cx, |viewer, cx| viewer.open_settled(cx));
+        }
+    }
+
     pub(super) fn clear_open_failure(&self, path: &Path, cx: &mut Context<Self>) {
         self.toasts
             .update(cx, |host, cx| host.remove(&open_failure_id(path), cx));
