@@ -1,0 +1,33 @@
+desktop/updater/src/macos/install.rs
+  s_1f15482e47b125::t_af52873a612b09 673-677
+desktop/updater/tests/macos_handoff.rs
+  s_1f15482e47b125::t_af52873a612b09 549-571
+desktop/src/updates/macos.rs
+  s_1f15482e47b125::t_af52873a612b09 143-147,173-175,185-189
+desktop/src/updates/tests.rs
+  ai_agent 1433-1469
+desktop/updater/src/macos.rs
+  s_1f15482e47b125::t_af52873a612b09 65-68
+desktop/updater/src/macos/opening.rs
+  s_1f15482e47b125::t_af52873a612b09 19,24,39-43,46-47,50-57,68-69,94-101,110,157,184-187,236-237,242,247-248,252-254,258,268,273,282,284-287,291,293
+desktop/updater/src/macos/own_copy.rs
+  s_1f15482e47b125::t_af52873a612b09 16,21-24,44,46,119,124,140-147,165-166,170,175-181,185-191,194-197,278-287,289,291-294,296-300,302-303
+  ai_agent 39-41,120-121,172-174
+  s_1f15482e47b125::t_63ec5a8497737d 45,123,182-184,192-193,288,290,295,301
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "de73268ae855677f80e939c9715b4c77578cca95",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
