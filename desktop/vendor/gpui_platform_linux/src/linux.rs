@@ -55,12 +55,105 @@ pub fn linux_platform(allowed_modes: WindowingModes) -> Rc<dyn gpui::Platform> {
     Rc::new(LinuxPlatform::new(allowed_modes))
 }
 
-/// EVB Viewer patch: clears any pending X11 `WM_HINTS` urgency flag requested
-/// via `PlatformWindow::request_attention`. On Wayland, `xdg_activation_v1`
-/// has no withdrawal request; compositors clear urgency when the surface gains focus.
+/// EVB Viewer patch: opaque handle identifying a native Linux window for
+/// per-window attention tracking without borrowing `gpui::Window`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AttentionTarget {
+    #[cfg(feature = "x11")]
+    X11(u32),
+    #[cfg(feature = "wayland")]
+    Wayland(usize),
+}
+
+/// EVB Viewer patch: extracts the native X11 or Wayland target for `window`.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub fn attention_target(window: &gpui::Window) -> Option<AttentionTarget> {
+    let handle = raw_window_handle::HasWindowHandle::window_handle(window).ok()?;
+    match handle.as_raw() {
+        #[cfg(feature = "x11")]
+        raw_window_handle::RawWindowHandle::Xcb(handle) => {
+            Some(AttentionTarget::X11(handle.window.get()))
+        }
+        #[cfg(feature = "wayland")]
+        raw_window_handle::RawWindowHandle::Wayland(handle) => {
+            Some(AttentionTarget::Wayland(handle.surface.as_ptr() as usize))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(not(any(feature = "wayland", feature = "x11")))]
+pub fn attention_target(_window: &gpui::Window) -> Option<AttentionTarget> {
+    None
+}
+
+/// EVB Viewer patch: binds upcoming Wayland `xdg_activation_v1` tokens for
+/// `target` (both initial presentation and fallback attention) to `generation`
+/// so a token arriving after the question ends or is superseded is dropped
+/// instead of activating the surface.
+///
+/// Urgency already issued to a Wayland compositor cannot be withdrawn by
+/// `xdg_activation_v1`; compositors clear it when the surface gains focus.
+pub fn arm_attention(target: AttentionTarget, _generation: u64) {
+    match target {
+        #[cfg(feature = "x11")]
+        AttentionTarget::X11(_) => {}
+        #[cfg(feature = "wayland")]
+        AttentionTarget::Wayland(surface) => {
+            wayland::arm_wayland_attention(surface, _generation);
+        }
+    }
+}
+
+/// EVB Viewer patch: cancels pending attention for one native window.
+///
+/// On X11, clears that window's `WM_HINTS` urgency flag without touching other
+/// windows. On Wayland, ends the window's armed generation so any in-flight
+/// `xdg_activation_v1` token arriving later is dropped; urgency already issued
+/// to the compositor cannot be withdrawn by `xdg_activation_v1` and clears when
+/// the surface gains focus.
+pub fn cancel_attention_for(target: AttentionTarget) {
+    match target {
+        #[cfg(feature = "x11")]
+        AttentionTarget::X11(x_window) => x11::cancel_x11_attention_for(x_window),
+        #[cfg(feature = "wayland")]
+        AttentionTarget::Wayland(surface) => wayland::clear_wayland_attention(surface),
+    }
+}
+
+/// EVB Viewer patch: clears all pending X11 `WM_HINTS` urgency flags and ends
+/// all armed Wayland activation-token generations. Urgency already issued to a
+/// Wayland compositor cannot be withdrawn by `xdg_activation_v1`; compositors
+/// clear it when the surface gains focus.
 pub fn cancel_attention() {
     #[cfg(feature = "x11")]
     x11::cancel_x11_attention();
+    #[cfg(feature = "wayland")]
+    wayland::clear_all_wayland_attention();
+}
+
+/// EVB Viewer patch: returns the generation currently bound to new Wayland
+/// activation tokens for `target`, if any.
+#[cfg(feature = "wayland")]
+pub fn armed_wayland_generation(target: AttentionTarget) -> Option<u64> {
+    match target {
+        AttentionTarget::Wayland(surface) => wayland::wayland_attention_generation(surface),
+        #[cfg(feature = "x11")]
+        AttentionTarget::X11(_) => None,
+    }
+}
+
+/// EVB Viewer patch: whether an `xdg_activation_token_v1` tagged with
+/// `generation` is still live for `target` when `Event::Done` arrives.
+#[cfg(feature = "wayland")]
+pub fn accepts_wayland_token(target: AttentionTarget, generation: Option<u64>) -> bool {
+    match target {
+        AttentionTarget::Wayland(surface) => {
+            wayland::wayland_attention_accepts(surface, generation)
+        }
+        #[cfg(feature = "x11")]
+        AttentionTarget::X11(_) => false,
+    }
 }
 
 /// A pinch update as GPUI reports it: the change relative to the previous scale of the gesture,

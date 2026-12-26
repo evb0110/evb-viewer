@@ -899,3 +899,289 @@ fn taskbar_close_window_activates_focuses_handles_second_close_blocked_and_quitt
 
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// Two windows asking at once (taskbar "Close all windows") keep independent
+/// per-window fallback timers and attention state: presenting B never replaces
+/// A's pending fallback, activating B leaves A's pending fallback and active
+/// attention alone, and answering in either order (B then A, or A then B)
+/// cancels only the answered window while keeping shared attention (macOS Dock)
+/// alive until the last waiting window finishes.
+#[gpui::test]
+fn two_windows_close_all_keeps_per_window_attention_in_both_answer_orders(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("quit-in-front-two-windows-close-all");
+    cx.update(|cx| {
+        let options = test_session(cx);
+        attention::testing::record(cx);
+        attention::testing::set_refuse_front(true, cx);
+        attention::testing::set_defer_fallback(true, cx);
+        let (_, dirty_a) = seed_dirty_for_restart(&root, "a.pdf", false, cx);
+        let (_, dirty_b) = seed_dirty_for_restart(&root, "b.pdf", false, cx);
+        window::open(options.clone(), vec![dirty_a], None, cx);
+        window::open(options, vec![dirty_b], None, cx);
+    });
+    cx.run_until_parked();
+
+    let windows = cx.read(workspaces);
+    assert_eq!(windows.len(), 2);
+    let (w1, w2) = (windows[0], windows[1]);
+    let mut v1 = gpui::VisualTestContext::from_window(w1.window(), cx);
+    let mut v2 = gpui::VisualTestContext::from_window(w2.window(), cx);
+    let id1 = w1.window_id();
+    let id2 = w2.window_id();
+
+    // 1. Both windows present within the 250ms window: B does not replace A's
+    // fallback, and activating B before fallbacks fire drops only B.
+    v1.deactivate_window();
+    v2.deactivate_window();
+    v2.run_until_parked();
+    assert!(!v1.simulate_close());
+    assert!(!v2.simulate_close());
+    v2.run_until_parked();
+
+    let gen_a = v1
+        .read(|cx| attention::testing::generation_for(id1, cx))
+        .unwrap();
+    let gen_b = v2
+        .read(|cx| attention::testing::generation_for(id2, cx))
+        .unwrap();
+    assert_ne!(gen_a, gen_b);
+    assert!(v1.read(|cx| attention::testing::has_pending_fallback(id1, cx)));
+    assert!(v2.read(|cx| attention::testing::has_pending_fallback(id2, cx)));
+    v2.update(|_, cx| {
+        attention::testing::take_events(cx);
+        attention::testing::take_cancelled_windows(cx);
+    });
+
+    // Activating B clears B's pending fallback and leaves A's pending fallback untouched.
+    v2.update(|window, _| window.activate_window());
+    v2.run_until_parked();
+    assert!(!v2.read(|cx| attention::testing::has_pending_fallback(id2, cx)));
+    assert!(v1.read(|cx| attention::testing::has_pending_fallback(id1, cx)));
+    assert_eq!(
+        v2.update(|_, cx| attention::testing::take_cancelled_windows(cx)),
+        vec![id2]
+    );
+
+    // Firing both deferred fallbacks escalates only A; B's stale fallback is ignored.
+    v1.update(|window, cx| attention::testing::fire_fallback(window, gen_a, cx));
+    v2.update(|window, cx| attention::testing::fire_fallback(window, gen_b, cx));
+    assert!(v1.read(|cx| attention::testing::attention_active_for(id1, cx)));
+    assert!(!v2.read(|cx| attention::testing::attention_active_for(id2, cx)));
+    assert!(v1.read(attention::testing::attention_active));
+    assert_eq!(
+        v1.update(|_, cx| attention::testing::take_events(cx)),
+        vec![AttentionEvent::RequestAttention(Some(id1))]
+    );
+
+    // Cancel both questions before Phase 2.
+    v2.simulate_keystrokes("escape");
+    v1.simulate_keystrokes("escape");
+    v2.run_until_parked();
+    assert!(!v1.read(attention::testing::attention_active));
+    assert_eq!(
+        v1.update(|_, cx| attention::testing::take_events(cx)),
+        vec![AttentionEvent::CancelAttention]
+    );
+
+    // 2. Both windows have active attention -> answer B first, then A.
+    v1.update(|_, cx| attention::testing::set_defer_fallback(false, cx));
+    v1.deactivate_window();
+    v2.deactivate_window();
+    v2.run_until_parked();
+    assert!(!v1.simulate_close());
+    assert!(!v2.simulate_close());
+    v2.run_until_parked();
+    assert!(v1.read(|cx| attention::testing::attention_active_for(id1, cx)));
+    assert!(v2.read(|cx| attention::testing::attention_active_for(id2, cx)));
+    v2.update(|_, cx| {
+        attention::testing::take_events(cx);
+        attention::testing::take_cancelled_windows(cx);
+    });
+
+    // Answering B cancels only B; A and shared (Dock) attention remain active.
+    v2.simulate_keystrokes("escape");
+    v2.run_until_parked();
+    assert!(!v2.read(|cx| attention::testing::attention_active_for(id2, cx)));
+    assert!(v1.read(|cx| attention::testing::attention_active_for(id1, cx)));
+    assert!(v1.read(attention::testing::attention_active));
+    assert_eq!(
+        v2.update(|_, cx| attention::testing::take_cancelled_windows(cx)),
+        vec![id2]
+    );
+    assert!(
+        v2.update(|_, cx| attention::testing::take_events(cx))
+            .is_empty()
+    );
+    assert!(
+        questions(w1, &mut v1)
+            .iter()
+            .any(|(t, asks)| t == "a.pdf" && *asks)
+    );
+
+    // Answering A cancels A and ends shared attention now that no window remains.
+    v1.simulate_keystrokes("escape");
+    v1.run_until_parked();
+    assert!(!v1.read(|cx| attention::testing::attention_active_for(id1, cx)));
+    assert!(!v1.read(attention::testing::attention_active));
+    assert_eq!(
+        v1.update(|_, cx| attention::testing::take_cancelled_windows(cx)),
+        vec![id1]
+    );
+    assert_eq!(
+        v1.update(|_, cx| attention::testing::take_events(cx)),
+        vec![AttentionEvent::CancelAttention]
+    );
+
+    // 3. Activating B while both have active attention leaves A's attention intact.
+    v1.deactivate_window();
+    v2.deactivate_window();
+    v2.run_until_parked();
+    assert!(!v1.simulate_close());
+    assert!(!v2.simulate_close());
+    v2.run_until_parked();
+    v2.update(|_, cx| {
+        attention::testing::take_events(cx);
+        attention::testing::take_cancelled_windows(cx);
+    });
+
+    v2.update(|window, _| window.activate_window());
+    v2.run_until_parked();
+    assert!(!v2.read(|cx| attention::testing::attention_active_for(id2, cx)));
+    assert!(v1.read(|cx| attention::testing::attention_active_for(id1, cx)));
+    assert!(v1.read(attention::testing::attention_active));
+    assert_eq!(
+        v2.update(|_, cx| attention::testing::take_cancelled_windows(cx)),
+        vec![id2]
+    );
+    assert!(
+        v2.update(|_, cx| attention::testing::take_events(cx))
+            .is_empty()
+    );
+
+    // Re-arm B in the background so both windows are waiting again for the reverse order.
+    v2.simulate_keystrokes("escape");
+    v2.deactivate_window();
+    v2.run_until_parked();
+    assert!(!v2.simulate_close());
+    v2.run_until_parked();
+    assert!(v1.read(|cx| attention::testing::attention_active_for(id1, cx)));
+    assert!(v2.read(|cx| attention::testing::attention_active_for(id2, cx)));
+    v2.update(|_, cx| {
+        attention::testing::take_events(cx);
+        attention::testing::take_cancelled_windows(cx);
+    });
+
+    // 4. Reverse order: Discard A first, then Discard B.
+    v1.simulate_keystrokes("down down enter");
+    v2.run_until_parked();
+    assert_eq!(gpui::TestAppContext::read(&v2, workspaces).len(), 1);
+    assert!(!gpui::TestAppContext::read(&v2, |cx| {
+        attention::testing::attention_active_for(id1, cx)
+    }));
+    assert!(gpui::TestAppContext::read(&v2, |cx| {
+        attention::testing::attention_active_for(id2, cx)
+    }));
+    assert!(gpui::TestAppContext::read(
+        &v2,
+        attention::testing::attention_active
+    ));
+    assert_eq!(
+        gpui::TestAppContext::update(&v2, attention::testing::take_cancelled_windows),
+        vec![id1]
+    );
+    assert!(gpui::TestAppContext::update(&v2, attention::testing::take_events).is_empty());
+
+    // Now Discard B: remaining window closes and shared attention ends.
+    v2.simulate_keystrokes("down down enter");
+    v2.run_until_parked();
+    assert!(gpui::TestAppContext::read(&v2, workspaces).is_empty());
+    assert!(!gpui::TestAppContext::read(
+        &v2,
+        attention::testing::attention_active
+    ));
+    assert_eq!(
+        gpui::TestAppContext::update(&v2, attention::testing::take_cancelled_windows),
+        vec![id2]
+    );
+    assert_eq!(
+        gpui::TestAppContext::update(&v2, attention::testing::take_events),
+        vec![AttentionEvent::CancelAttention]
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A late attention fallback for an ended or superseded question generation is
+/// dropped instead of requesting attention.
+#[gpui::test]
+fn late_fallback_for_ended_or_superseded_question_is_dropped(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("quit-in-front-late-fallback");
+    cx.update(|cx| {
+        let options = test_session(cx);
+        attention::testing::record(cx);
+        attention::testing::set_refuse_front(true, cx);
+        attention::testing::set_defer_fallback(true, cx);
+        let (_, dirty) = seed_dirty_for_restart(&root, "doc.pdf", false, cx);
+        window::open(options, vec![dirty], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let id = handle.window_id();
+
+    // 1. Answered before fallback fires -> late fallback for generation 1 is dropped.
+    view.deactivate_window();
+    view.run_until_parked();
+    assert!(!view.simulate_close());
+    view.run_until_parked();
+    let gen1 = view
+        .read(|cx| attention::testing::generation_for(id, cx))
+        .unwrap();
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    view.update(|_, cx| attention::testing::take_events(cx));
+
+    view.update(|window, cx| attention::testing::fire_fallback(window, gen1, cx));
+    assert!(!view.read(attention::testing::attention_active));
+    assert!(
+        view.update(|_, cx| attention::testing::take_events(cx))
+            .is_empty()
+    );
+
+    // 2. Re-presenting supersedes generation 2 with generation 3: stale gen2 is
+    // dropped, while live gen3 fires.
+    assert!(!view.simulate_close());
+    view.run_until_parked();
+    let gen2 = view
+        .read(|cx| attention::testing::generation_for(id, cx))
+        .unwrap();
+    assert!(!view.simulate_close());
+    view.run_until_parked();
+    let gen3 = view
+        .read(|cx| attention::testing::generation_for(id, cx))
+        .unwrap();
+    assert_ne!(gen2, gen3);
+    view.update(|_, cx| attention::testing::take_events(cx));
+
+    view.update(|window, cx| attention::testing::fire_fallback(window, gen2, cx));
+    assert!(!view.read(attention::testing::attention_active));
+    assert!(
+        view.update(|_, cx| attention::testing::take_events(cx))
+            .is_empty()
+    );
+
+    view.update(|window, cx| attention::testing::fire_fallback(window, gen3, cx));
+    assert!(view.read(|cx| attention::testing::attention_active_for(id, cx)));
+    assert_eq!(
+        view.update(|_, cx| attention::testing::take_events(cx)),
+        vec![AttentionEvent::RequestAttention(Some(id))]
+    );
+
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert!(!view.read(attention::testing::attention_active));
+
+    std::fs::remove_dir_all(root).unwrap();
+}

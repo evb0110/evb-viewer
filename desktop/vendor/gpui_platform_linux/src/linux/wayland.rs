@@ -10,6 +10,10 @@ mod window;
 pub mod layer_shell;
 
 pub(crate) use client::*;
+pub(crate) use window::{
+    arm_wayland_attention, clear_all_wayland_attention, clear_wayland_attention,
+    wayland_attention_accepts, wayland_attention_generation,
+};
 
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
 

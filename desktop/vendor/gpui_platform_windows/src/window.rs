@@ -2,6 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     num::NonZeroIsize,
     path::PathBuf,
     rc::{Rc, Weak},
@@ -41,17 +42,91 @@ use gpui::*;
 /// loop drops it instead of turning window activation into a bare `Alt` tap.
 pub(crate) const SYNTHETIC_ACTIVATE_ALT_EXTRA_INFO: usize = 0x4750_5549;
 
-thread_local! {
-    static ATTENTION_GEN: Cell<u64> = const { Cell::new(0) };
-    static FLASHING_HWNDS: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
+/// EVB Viewer patch: opaque handle identifying a native Win32 window for
+/// per-window attention cancellation without borrowing `gpui::Window`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AttentionTarget(usize);
+
+fn hwnd_key(hwnd: HWND) -> usize {
+    hwnd.0 as usize
 }
 
-fn track_attention(hwnd: HWND) {
-    FLASHING_HWNDS.with_borrow_mut(|windows| {
-        if !windows.contains(&hwnd) {
-            windows.push(hwnd);
+#[derive(Default)]
+struct WindowAttentionTracker {
+    generations: HashMap<usize, u64>,
+    flashing: Vec<usize>,
+}
+
+impl WindowAttentionTracker {
+    fn begin_request(&mut self, key: usize) -> u64 {
+        *self.generations.entry(key).or_insert(0)
+    }
+
+    fn is_current(&self, key: usize, generation: u64) -> bool {
+        self.generations.get(&key) == Some(&generation)
+    }
+
+    fn mark_flashing(&mut self, key: usize) {
+        if !self.flashing.contains(&key) {
+            self.flashing.push(key);
         }
-    });
+    }
+
+    fn cancel_window(&mut self, key: usize) -> bool {
+        if let Some(generation) = self.generations.get_mut(&key) {
+            *generation = generation.wrapping_add(1);
+        }
+        let Some(pos) = self.flashing.iter().position(|&k| k == key) else {
+            return false;
+        };
+        self.flashing.swap_remove(pos);
+        true
+    }
+
+    fn cancel_all(&mut self) -> Vec<usize> {
+        for generation in self.generations.values_mut() {
+            *generation = generation.wrapping_add(1);
+        }
+        std::mem::take(&mut self.flashing)
+    }
+
+    fn untrack(&mut self, key: usize, destroy: bool) {
+        if destroy {
+            self.generations.remove(&key);
+        } else if let Some(generation) = self.generations.get_mut(&key) {
+            *generation = generation.wrapping_add(1);
+        }
+        self.flashing.retain(|&k| k != key);
+    }
+}
+
+thread_local! {
+    static WINDOW_ATTENTION: RefCell<WindowAttentionTracker> = RefCell::default();
+}
+
+fn stop_flash(hwnd: HWND) {
+    if unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        let info = FLASHWINFO {
+            cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+            hwnd,
+            dwFlags: FLASHW_STOP,
+            uCount: 0,
+            dwTimeout: 0,
+        };
+        let _ = unsafe { FlashWindowEx(&info) };
+    }
+}
+
+/// EVB Viewer patch: extracts the Win32 `HWND` target for `window`, if backed
+/// by a native Win32 window.
+pub fn attention_target(window: &gpui::Window) -> Option<AttentionTarget> {
+    let handle = rwh::HasWindowHandle::window_handle(window).ok()?;
+    let rwh::RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return None;
+    };
+    Some(AttentionTarget(
+        handle.hwnd.get() as *mut std::ffi::c_void as usize
+    ))
 }
 
 /// EVB Viewer patch: whether `window` is the system foreground window and not
@@ -67,22 +142,21 @@ pub fn is_window_in_front(window: &gpui::Window) -> bool {
     unsafe { GetForegroundWindow() == hwnd && !IsIconic(hwnd).as_bool() }
 }
 
+/// EVB Viewer patch: stops any active taskbar flash for `target` only and
+/// invalidates any queued flash not yet dispatched for that window.
+pub fn cancel_attention_for(target: AttentionTarget) {
+    let was_flashing = WINDOW_ATTENTION.with_borrow_mut(|tracker| tracker.cancel_window(target.0));
+    if was_flashing {
+        stop_flash(HWND(target.0 as *mut std::ffi::c_void));
+    }
+}
+
 /// EVB Viewer patch: stops any active taskbar flash requested via `request_attention`
-/// and invalidates any queued flash not yet dispatched.
+/// across all windows and invalidates any queued flashes not yet dispatched.
 pub fn cancel_attention() {
-    ATTENTION_GEN.set(ATTENTION_GEN.get().wrapping_add(1));
-    let windows = FLASHING_HWNDS.with_borrow_mut(std::mem::take);
-    for hwnd in windows {
-        if unsafe { IsWindow(Some(hwnd)).as_bool() } {
-            let info = FLASHWINFO {
-                cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
-                hwnd,
-                dwFlags: FLASHW_STOP,
-                uCount: 0,
-                dwTimeout: 0,
-            };
-            let _ = unsafe { FlashWindowEx(&info) };
-        }
+    let windows = WINDOW_ATTENTION.with_borrow_mut(WindowAttentionTracker::cancel_all);
+    for key in windows {
+        stop_flash(HWND(key as *mut std::ffi::c_void));
     }
 }
 
@@ -329,9 +403,9 @@ impl WindowsWindowInner {
         }
     }
 
-    pub(crate) fn untrack_attention(&self) {
-        let hwnd = self.hwnd;
-        FLASHING_HWNDS.with_borrow_mut(|windows| windows.retain(|&w| w != hwnd));
+    pub(crate) fn untrack_attention(&self, destroy: bool) {
+        let key = hwnd_key(self.hwnd);
+        WINDOW_ATTENTION.with_borrow_mut(|tracker| tracker.untrack(key, destroy));
     }
 
     pub(crate) fn request_frame(&self) {
@@ -988,11 +1062,12 @@ impl PlatformWindow for WindowsWindow {
         if unsafe { GetForegroundWindow() == hwnd && !IsIconic(hwnd).as_bool() } {
             return;
         }
-        let generation = ATTENTION_GEN.get();
+        let key = hwnd_key(hwnd);
+        let generation = WINDOW_ATTENTION.with_borrow_mut(|tracker| tracker.begin_request(key));
         self.inner
             .executor
             .spawn(async move {
-                if ATTENTION_GEN.get() != generation {
+                if !WINDOW_ATTENTION.with_borrow(|tracker| tracker.is_current(key, generation)) {
                     return;
                 }
                 if !unsafe { IsWindow(Some(hwnd)).as_bool() }
@@ -1001,7 +1076,7 @@ impl PlatformWindow for WindowsWindow {
                     return;
                 }
                 // EVB Viewer patch: flash continuously until the window comes to the
-                // foreground or `cancel_attention` sends `FLASHW_STOP`.
+                // foreground or `cancel_attention_for` / `cancel_attention` sends `FLASHW_STOP`.
                 let info = FLASHWINFO {
                     cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
                     hwnd,
@@ -1010,7 +1085,7 @@ impl PlatformWindow for WindowsWindow {
                     dwTimeout: 0,
                 };
                 let _ = unsafe { FlashWindowEx(&info) };
-                track_attention(hwnd);
+                WINDOW_ATTENTION.with_borrow_mut(|tracker| tracker.mark_flashing(key));
             })
             .detach();
     }
@@ -1939,5 +2014,44 @@ mod tests {
             state.update(MouseButton::Right, point(DevicePixels(10), DevicePixels(0))),
             1
         );
+    }
+
+    #[test]
+    fn per_window_attention_tracker_isolates_windows() {
+        let mut tracker = super::WindowAttentionTracker::default();
+        let hwnd_a = 0x10usize;
+        let hwnd_b = 0x20usize;
+
+        let gen_a = tracker.begin_request(hwnd_a);
+        let gen_b = tracker.begin_request(hwnd_b);
+        assert!(tracker.is_current(hwnd_a, gen_a));
+        assert!(tracker.is_current(hwnd_b, gen_b));
+
+        tracker.mark_flashing(hwnd_a);
+        tracker.mark_flashing(hwnd_b);
+
+        // Cancelling B invalidates only B and leaves A's queued/active flash alone.
+        assert!(tracker.cancel_window(hwnd_b));
+        assert!(!tracker.cancel_window(hwnd_b));
+        assert!(!tracker.is_current(hwnd_b, gen_b));
+        assert!(tracker.is_current(hwnd_a, gen_a));
+
+        // Activating A invalidates A without leaking or affecting a new B request.
+        let gen_b2 = tracker.begin_request(hwnd_b);
+        tracker.mark_flashing(hwnd_b);
+        tracker.untrack(hwnd_a, false);
+        assert!(!tracker.is_current(hwnd_a, gen_a));
+        assert!(tracker.is_current(hwnd_b, gen_b2));
+
+        // Global cancel stops every remaining window and invalidates queued tasks.
+        let gen_a2 = tracker.begin_request(hwnd_a);
+        assert_eq!(tracker.cancel_all(), vec![hwnd_b]);
+        assert!(!tracker.is_current(hwnd_a, gen_a2));
+        assert!(!tracker.is_current(hwnd_b, gen_b2));
+
+        // Destroy removes the entry cleanly so stale requests cannot match.
+        let gen_a3 = tracker.begin_request(hwnd_a);
+        tracker.untrack(hwnd_a, true);
+        assert!(!tracker.is_current(hwnd_a, gen_a3));
     }
 }
