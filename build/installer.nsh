@@ -180,6 +180,22 @@
   ${endIf}
 !macroend
 
+; When a key was last written, as a 64-bit number, or 0. Not for $R5 and $R6.
+!macro evbKeyTime ROOT KEY VAR
+  StrCpy ${VAR} 0
+  System::Call 'advapi32::RegOpenKeyEx(p ${ROOT}, t "${KEY}", i 0, i 0x20119, *p .R5) i .R6'
+  ${if} $R6 == 0
+    System::Call 'advapi32::RegQueryInfoKey(p R5, p 0, p 0, p 0, p 0, p 0, p 0, p 0, p 0, p 0, p 0, *l .R6) i .s'
+    Pop ${VAR}
+    ${if} ${VAR} == 0
+      StrCpy ${VAR} $R6
+    ${else}
+      StrCpy ${VAR} 0
+    ${endIf}
+    System::Call 'advapi32::RegCloseKey(p R5)'
+  ${endIf}
+!macroend
+
 !macro evbFlushFile FILE
   Push "${FILE}"
   Call evbFlushFile
@@ -294,13 +310,13 @@
   !endif
 !macroend
 
-!macro evbDropEntries ROOT
-  DeleteRegValue ${ROOT} "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}"
-  DeleteRegValue ${ROOT} "${EVB_RUN_ONCE}" "${EVB_AGAIN_ENTRY}"
+!macro evbDropEntries ROOT PREFIX
+  DeleteRegValue ${ROOT} "${PREFIX}${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}"
+  DeleteRegValue ${ROOT} "${PREFIX}${EVB_RUN_ONCE}" "${EVB_AGAIN_ENTRY}"
 !macroend
 
 !macro evbForgetEntries
-  !insertmacro evbDropEntries SHELL_CONTEXT
+  !insertmacro evbDropEntries SHELL_CONTEXT ""
   ${if} $installMode == "all"
     DeleteRegValue HKCU "${EVB_RUN_ONCE}" "${EVB_ASK_ENTRY}"
     DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Setup
@@ -308,23 +324,23 @@
 !macroend
 
 ; What a record says of the app in its folder.
-!macro evbForgetApp ROOT
-  DeleteRegValue ${ROOT} "${EVB_REPAIR_KEY}" Tries
-  DeleteRegValue ${ROOT} "${EVB_REPAIR_KEY}" Folder
-  DeleteRegValue ${ROOT} "${EVB_REPAIR_KEY}" OldApp
-  DeleteRegValue ${ROOT} "${EVB_REPAIR_KEY}" NewApp
-  DeleteRegValue ${ROOT} "${EVB_REPAIR_KEY}" Damaged
-  DeleteRegValue ${ROOT} "${EVB_REPAIR_KEY}" DisplayName
-  DeleteRegValue ${ROOT} "${EVB_REPAIR_KEY}" DisplayVersion
-  DeleteRegValue ${ROOT} "${EVB_REPAIR_KEY}" DisplayIcon
-  DeleteRegValue ${ROOT} "${EVB_REPAIR_KEY}" EstimatedSize
-  DeleteRegValue ${ROOT} "${EVB_REPAIR_KEY}" Other
-  DeleteRegValue ${ROOT} "${EVB_REPAIR_KEY}" Whole
+!macro evbForgetApp ROOT PREFIX
+  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Tries
+  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Folder
+  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" OldApp
+  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" NewApp
+  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Damaged
+  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" DisplayName
+  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" DisplayVersion
+  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" DisplayIcon
+  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" EstimatedSize
+  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Other
+  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Whole
 !macroend
 
 !macro evbForgetRepair
   !insertmacro evbForgetEntries
-  !insertmacro evbForgetApp SHELL_CONTEXT
+  !insertmacro evbForgetApp SHELL_CONTEXT ""
   !insertmacro evbClearFolders
   ; Until here it tells which folder is cleared first, also after a cut.
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside
@@ -935,6 +951,7 @@
     Var evbProven
     Var evbHidden
     Var evbUnproven
+    Var evbAnswered
     Var evbGone
     Var evbUnread
     Var evbMask
@@ -1666,6 +1683,39 @@
       Exch $R0
     FunctionEnd
 
+    ; Sets $evbAnswered to "true" if a setup of the other scope has proven the folder of
+    ; this record after the record was written. What the record says of the app there is
+    ; then out of date: no older version may take the place of that one.
+    Function evbAskOtherScope
+      StrCpy $evbAnswered "false"
+      ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder
+      ${if} $installMode == "all"
+        Call evbPersonSid
+        Pop $R1
+        ${if} $R1 == ""
+          Return
+        ${endIf}
+        ReadRegStr $R2 HKU "$R1\${EVB_REPAIR_KEY}" Whole
+        !insertmacro evbKeyTime 0x80000002 "${EVB_REPAIR_KEY}" $R3
+        !insertmacro evbKeyTime 0x80000003 "$R1\${EVB_REPAIR_KEY}" $R4
+      ${else}
+        ReadRegStr $R2 HKLM "${EVB_REPAIR_KEY}" Whole
+        !insertmacro evbKeyTime 0x80000001 "${EVB_REPAIR_KEY}" $R3
+        !insertmacro evbKeyTime 0x80000002 "${EVB_REPAIR_KEY}" $R4
+      ${endIf}
+      ${if} $R0 != ""
+      ${andIf} $R0 == $R2
+      ${andIf} $R3 != 0
+      ${andIf} $R4 != 0
+      ${andIf} ${FileExists} "$R0\${APP_EXECUTABLE_FILENAME}"
+        System::Int64Op $R4 > $R3
+        Pop $R3
+        ${if} $R3 = 1
+          StrCpy $evbAnswered "true"
+        ${endIf}
+      ${endIf}
+    FunctionEnd
+
     ; Removes the version of one user after a setup for all users. Runs as that
     ; user with that user's own rights. In doubt the version stays complete.
     Function evbRemoveUserVersion
@@ -1836,6 +1886,8 @@
   !insertmacro identify_package
   StrCpy $evbRepair "false"
   StrCpy $evbLast "false"
+  ; Before this setup writes to the record.
+  Call evbAskOtherScope
   StrCpy $R5 ""
   ${GetParameters} $R2
   ClearErrors
@@ -1883,6 +1935,7 @@
     DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Whole
   ${endIf}
   ${if} $R0 != ""
+  ${andIf} $evbAnswered == "false"
   ${andIf} $R1 != ""
   ${andIf} $evbProven == "false"
   ${andIf} ${FileExists} "$R1\${APP_EXECUTABLE_FILENAME}"
@@ -1983,10 +2036,15 @@
   ${endIf}
   StrCpy $evbUnproven "false"
   ${if} $evbProven == "false"
+  ${andIf} $evbAnswered == "false"
     StrCpy $evbUnproven "true"
   ${endIf}
 
   ${if} $evbRepair == "true"
+    ${if} $evbAnswered == "true"
+      !insertmacro evbForgetRepair
+      !insertmacro quitSuccess
+    ${endIf}
     ; Without the app and without its moved folder, the user has removed it.
     ${ifNot} ${FileExists} "$R0\${APP_EXECUTABLE_FILENAME}"
       ${if} $R0 == ""
@@ -2096,6 +2154,7 @@
 !macroend
 
 ; Windows ignores an entry of 260 characters or more.
+; Nor does it start a path that has no plain form: see evbPlainPath.
 !macro evbArm ENTRY ARGUMENTS
   StrCpy $R2 '"$EXEPATH" ${ARGUMENTS} /currentuser'
   StrLen $R3 $R2
@@ -2104,11 +2163,14 @@
     StrCpy $R2 '"$R2" ${ARGUMENTS} /currentuser'
     StrLen $R3 $R2
   ${endIf}
+  StrCpy $R4 $EXEPATH 4
   ${if} $R3 < 260
+  ${andIf} $R4 != "\\?\"
     WriteRegStr SHELL_CONTEXT "${EVB_RUN_ONCE}" "${ENTRY}" "$R2"
   ${endIf}
   ReadRegStr $R1 SHELL_CONTEXT "${EVB_RUN_ONCE}" "${ENTRY}"
   ${if} $R1 != $R2
+  ${orIf} $R4 == "\\?\"
     StrCpy $evbFlushed "false"
   ${endIf}
 !macroend
@@ -2171,25 +2233,34 @@
 !macroend
 
 ; Belongs after a proof. A setup of the other scope that was cut in this folder is
-; settled too. With the rights of an administrator the record of a user must not lead
-; to other folders: those stay recorded for a process of the user.
+; settled too. With the rights of an administrator the record of the person at the
+; computer must not lead to other folders: those stay recorded for a process of theirs.
 !macro evbForgetOtherScope
   ${if} $installMode == "all"
-    ReadRegStr $R0 HKCU "${EVB_REPAIR_KEY}" Folder
-    ${if} $R0 == $INSTDIR
-      !insertmacro evbDropEntries HKCU
-      !insertmacro evbForgetApp HKCU
-      DeleteRegValue HKCU "${EVB_REPAIR_KEY}" Aside
-      !insertmacro evbDropEmptyKey HKCU "${EVB_REPAIR_KEY}"
+    Call evbPersonSid
+    Pop $R1
+    ReadRegStr $R0 HKU "$R1\${EVB_REPAIR_KEY}" Folder
+    ${if} $R1 != ""
+    ${andIf} $R0 == $INSTDIR
+      !insertmacro evbDropEntries HKU "$R1\"
+      !insertmacro evbForgetApp HKU "$R1\"
+      DeleteRegValue HKU "$R1\${EVB_REPAIR_KEY}" Aside
+      !insertmacro evbDropEmptyKey HKU "$R1\${EVB_REPAIR_KEY}"
     ${endIf}
   ${else}
     ReadRegStr $R0 HKLM "${EVB_REPAIR_KEY}" Folder
     ${if} $R0 == $INSTDIR
+      DeleteRegValue HKCU "${EVB_RUN_ONCE}" "${EVB_ASK_ENTRY}"
       ClearErrors
       WriteRegStr HKLM "${EVB_REPAIR_KEY}" Folder "$R0"
       ${ifNot} ${errors}
         SetShellVarContext all
+        StrCpy $installMode "all"
         !insertmacro evbForgetRepair
+        DeleteRegValue HKLM "${EVB_REPAIR_KEY}" User
+        !insertmacro evbDropEmptyKey HKLM "${EVB_REPAIR_KEY}"
+        !insertmacro evbFlushRegistry
+        StrCpy $installMode "CurrentUser"
         SetShellVarContext current
       ${endIf}
     ${endIf}
@@ -2706,20 +2777,38 @@
 
 ; The launcher starts setup as \\?\C:\... or \\?\UNC\server\... At sign-in Windows
 ; uses up an entry with such a path and starts nothing. From here on the path is the
-; plain one, which holds fewer than 260 characters.
+; plain one, which holds fewer than 260 characters. Where the plain name leads to
+; another file or to none, as for a volume without a letter or a folder that ends in a
+; dot, the path stays, and evbArm writes no entry.
 !macro evbPlainPath
   StrCpy $R0 $EXEPATH 4
   ${if} $R0 == "\\?\"
-    StrLen $R0 $EXEPATH
+    StrCpy $R1 $EXEPATH
+    StrLen $R0 $R1
     ${if} $R0 >= 264
-      GetFullPathName /SHORT $EXEPATH $EXEPATH
+      GetFullPathName /SHORT $R1 $R1
     ${endIf}
-    StrCpy $R0 $EXEPATH 8
+    StrCpy $R0 $R1 8
+    StrCpy $R2 $R1 2 5
     ${if} $R0 == "\\?\UNC\"
-      StrCpy $EXEPATH $EXEPATH "" 8
-      StrCpy $EXEPATH "\\$EXEPATH"
-    ${else}
-      StrCpy $EXEPATH $EXEPATH "" 4
+      StrCpy $R1 $R1 "" 8
+      StrCpy $R1 "\\$R1"
+    ${elseif} $R2 == ":\"
+      StrCpy $R0 $R1 4
+      ${if} $R0 == "\\?\"
+        StrCpy $R1 $R1 "" 4
+      ${endIf}
+    ${endIf}
+    Push $EXEPATH
+    Call evbRealPath
+    Pop $R0
+    Push $R1
+    Call evbRealPath
+    Pop $R2
+    ; A share can refuse to tell the real path of both.
+    ${if} $R0 == $R2
+    ${andIf} ${FileExists} "$R1"
+      StrCpy $EXEPATH $R1
     ${endIf}
   ${endIf}
 !macroend

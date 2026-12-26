@@ -45,7 +45,7 @@ function Value($key, $name) { if (Test-Path -LiteralPath $key) { (Get-Item -Lite
 function Start-Setup($file, $arguments) { Start-Process -FilePath $file -ArgumentList $arguments -PassThru }
 # The launcher starts setup without the shell, by a path as Windows itself resolves it.
 function Start-Launched($file, $arguments) {
-    $file = $file -match '^\\\\' ? "\\?\UNC$($file.Substring(1))" : "\\?\$file"
+    if (-not $file.StartsWith('\\?\')) { $file = $file -match '^\\\\' ? "\\?\UNC$($file.Substring(1))" : "\\?\$file" }
     $start = [Diagnostics.ProcessStartInfo]::new($file, $arguments)
     $start.UseShellExecute = $false
     [Diagnostics.Process]::Start($start)
@@ -1630,6 +1630,31 @@ switch ($Part) {
         $mine = "HKCU:\$record"
         Invoke-Setup $old "/S /currentuser /D=$app"
         Add-UserFiles $app
+        # Windows could not start the entry of either path at a sign-in: a volume by its
+        # number, and a folder that ends in a dot. Setup leaves the old version alone.
+        $drive = $root.Substring(0, 3)
+        $volume = "$(mountvol.exe $drive /L)".Trim()
+        Assert ($volume -match '^\\\\\?\\Volume\{.+\}\\$') "the drive has no volume path: $volume"
+        $dot = "\\?\$root\dot."
+        New-Item -ItemType Directory -Force "$root\dot." | Out-Null
+        [IO.Directory]::CreateDirectory($dot) | Out-Null
+        [IO.File]::Copy($Setup, "$dot\setup.exe")
+        # Without the dot there is another setup.
+        [IO.File]::Copy($old, "$root\dot\setup.exe")
+        $whole = Get-Whole $app
+        foreach ($path in "$volume$($Setup.Substring(3))", "$dot\setup.exe") {
+            $process = Start-Launched $path '--updated /S /currentuser'
+            $null = $process.Handle
+            Assert ($process.WaitForExit(180000)) "setup did not end: $path"
+            Assert ($process.ExitCode -eq 2) "setup ended with $($process.ExitCode): $path"
+            Assert-OneWhole $whole $app "a setup started as $path"
+            Assert (Test-Path -LiteralPath "$app\ffmpeg.dll") "the old version is not in place: $path"
+            Assert ((Get-Leftovers $app).Count -eq 0) "a folder is left: $path"
+            Assert-NoEntry "A setup started as $path"
+        }
+        [IO.Directory]::Delete($dot, $true)
+        Write-Host 'ok: no repair that Windows cannot start'
+
         $process = Start-Launched $Setup '--updated /S /currentuser'
         $null = $process.Handle
         $held = $null
@@ -1661,6 +1686,11 @@ switch ($Part) {
         Add-UserFiles $shared
         Stop-Setup '--updated /S /allusers' $shared 'old'
         Assert ((Value $machine Folder) -eq $shared) 'the cut setup for all users has no record'
+        # What earlier test builds wrote as well.
+        Set-ItemProperty -LiteralPath $machine -Name Setup -Value 'a hash'
+        Set-ItemProperty -LiteralPath $machine -Name User -Value $person
+        if (-not (Test-Path -LiteralPath $runOnce)) { New-Item $runOnce | Out-Null }
+        Set-ItemProperty -LiteralPath $runOnce -Name "!$id-setup-all" -Value 'cmd.exe /c exit'
         Invoke-Setup $Setup "/S /currentuser /D=$shared"
         Assert-Installed $shared 'A setup for the user after one for all users'
         Assert-UserFiles $shared 'A setup for the user after one for all users'
@@ -1670,12 +1700,14 @@ switch ($Part) {
         # Without the right to change that record, its own one gives the answer.
         New-Item -Force $machine | Out-Null
         Set-ItemProperty -LiteralPath $machine -Name Folder -Value $shared
+        Set-ItemProperty -LiteralPath $runOnce -Name "!$id-setup-all" -Value 'cmd.exe /c exit'
         Edit-Rights $record 'AddAccessRule' 'LocalMachine'
         Invoke-Setup $Setup "--updated /S /currentuser /D=$shared"
         Edit-Rights $record 'RemoveAccessRule' 'LocalMachine'
         Assert ((Value $machine Folder) -eq $shared) 'the test did not protect the record for all users'
         Assert ((Value $mine Whole) -ceq $shared) 'nothing says that the folder is whole'
         Assert ($null -eq (Value $mine Folder)) 'the setup for the user left its own record'
+        Assert-NoEntry 'A setup without the right to change the other record'
         Invoke-Setup $Setup "--updated /S /currentuser /D=$shared"
         Assert-Installed $shared 'The setup with the right to change both records'
         Assert (-not (Test-Path -LiteralPath $machine)) 'the record for all users stayed for ever'
@@ -1689,6 +1721,50 @@ switch ($Part) {
         Assert ((Value $machine Folder) -eq $third) 'the record of another folder is gone'
         Remove-Item -LiteralPath $machine -Recurse
         Invoke-Setup (Join-Path $shared 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$shared"
+
+        # A setup for all users is cut beside a version that is older than its own. Later
+        # the user gets a version there that this setup cannot judge, like a newer one. It
+        # must not go back to the older one, unless the answer is older than the record.
+        foreach ($newer in $true, $false) {
+            Invoke-Setup $old "/S /allusers /D=$shared"
+            Stop-Setup '--updated /S /allusers' $shared 'old'
+            $older = Value $machine Aside
+            Assert (Test-Path -LiteralPath "$older\ffmpeg.dll") 'the older version is not set aside'
+            if (-not (Test-Path -LiteralPath $shared)) {
+                $stage = @((Get-Item -LiteralPath "$machine\Folders").GetValueNames() | Where-Object { $_ -match '\.new-' })
+                Move-Item -LiteralPath $stage[0] $shared
+            }
+            # One file is changed and has the right size: the record knows the version, and
+            # the setup finds that it is not its own.
+            $engine = Join-Path $shared 'evb-engine.exe'
+            [IO.File]::WriteAllBytes($engine, [byte[]]::new((Get-Item -LiteralPath $engine).Length))
+            if (-not (Test-Path -LiteralPath $mine)) { New-Item $mine | Out-Null }
+            Set-ItemProperty -LiteralPath $mine -Name Whole -Value $shared
+            Start-Sleep -Seconds 1
+            Set-ItemProperty -LiteralPath ($newer ? $mine : $machine) -Name ($newer ? 'Whole' : 'Folder') -Value $shared
+            $process = Start-Launched $Setup "--updated /S /allusers /D=$shared"
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+            $stages = 0
+            while ($stages -eq 0 -and -not $process.HasExited -and $watch.Elapsed.TotalSeconds -lt 120) {
+                $stages = @([IO.Directory]::GetDirectories($root, 'shared.new-*') | Where-Object { $_ -notin $stage }).Length
+            }
+            $process.Kill($true)
+            $process.WaitForExit()
+            Assert ($stages -gt 0) 'the setup for all users never unpacked'
+            if ($newer) {
+                Assert (Test-Path -LiteralPath $engine) 'the older version took the place of the proven one'
+                Assert (-not (Test-Path -LiteralPath "$shared\ffmpeg.dll")) 'files of the older version are back'
+                Assert ((Value $machine Aside) -ne $older) 'the older version is still the way back'
+            } else {
+                Assert (Test-Path -LiteralPath "$shared\ffmpeg.dll") 'an answer from before the cut kept a damaged version'
+            }
+            Invoke-Setup $Setup "--updated /S /allusers /D=$shared"
+            Assert-Installed $shared 'The setup for all users after it' 'HKLM:'
+            Remove-Item -LiteralPath $mine -Recurse -ErrorAction SilentlyContinue
+            Invoke-Setup (Join-Path $shared 'Uninstall EVB Viewer.exe') "/S /allusers _?=$shared"
+            Remove-Item -LiteralPath $shared -Recurse -Force -ErrorAction SilentlyContinue
+            Write-Host "ok: an answer that is newer than the record: $newer"
+        }
 
         # The other way round. An administrator does not follow a record of a user to
         # other folders: what it names stays, and stays recorded.
