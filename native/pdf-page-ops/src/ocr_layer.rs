@@ -3657,44 +3657,59 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         }
     }
 
+    fn make_line_layer(words: &[(&str, f64, bool)]) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "rasterWidthPx": 400,
+            "rasterHeightPx": 250,
+            "blocks": [{"lines": [{
+                "bbox": [20, 80, 320, 100],
+                "direction": "ltr",
+                "words": words.iter().map(|&(text, x, space_after)| serde_json::json!({
+                    "text": text,
+                    "bbox": [x, 80, x + 50.0, 100],
+                    "direction": "ltr",
+                    "spaceAfter": space_after,
+                })).collect::<Vec<_>>(),
+            }]}],
+        }))
+        .unwrap()
+    }
+
+    fn correct_word(base: &[u8], index: usize, before: &str, after: &str) -> Result<Vec<u8>> {
+        let payload = serde_json::json!({"ocrCorrection": {
+            "pageIndex": 0,
+            "words": [{"index": index, "before": before, "after": after}],
+        }});
+        let mutations = read_native_mutations_bytes(payload.to_string().as_bytes()).unwrap();
+        let mut saved = base.to_vec();
+        append_native_mutations_to_source(
+            base,
+            base.len() as u64,
+            &mutations,
+            "D:20261213000000Z",
+            |bytes| {
+                saved.extend_from_slice(bytes);
+                Ok(bytes.to_vec())
+            },
+        )
+        .map(|_| saved)
+    }
+
+    #[test]
+    fn correcting_an_arabic_number_twice_keeps_the_next_word_and_does_not_grow_the_layer() {
+        let layer = make_line_layer(&[("(١٠)", 20., true), ("Page", 80., false)]);
+        let base = write_layers(&blank_target_pdf(1), &[(1, layer)]);
+        let first = correct_word(&base, 0, "(١٠)", "(١١)").unwrap();
+        let second = correct_word(&first, 0, "(١١)", "(١٢)").unwrap();
+        assert_eq!(visibility_lines(&second, &[1])[0][0].1, "(١٢) Page");
+        assert_eq!(layer_on(&second, 1).len(), layer_on(&base, 1).len());
+        let next = correct_word(&second, 1, "Page", "Leaf").unwrap();
+        assert_eq!(visibility_lines(&next, &[1])[0][0].1, "(١٢) Leaf");
+    }
+
     #[test]
     fn refuses_ocr_correction_when_earlier_stored_word_contains_space_or_unspaced_pair() {
-        let make_line_layer = |words: &[(&str, f64, bool)]| {
-            serde_json::to_vec(&serde_json::json!({
-                "rasterWidthPx": 400,
-                "rasterHeightPx": 250,
-                "blocks": [{"lines": [{
-                    "bbox": [20, 80, 320, 100],
-                    "direction": "ltr",
-                    "words": words.iter().map(|&(text, x, space_after)| serde_json::json!({
-                        "text": text,
-                        "bbox": [x, 80, x + 50.0, 100],
-                        "direction": "ltr",
-                        "spaceAfter": space_after,
-                    })).collect::<Vec<_>>(),
-                }]}],
-            }))
-            .unwrap()
-        };
-        let try_correct = |base: &[u8], index: usize| {
-            let payload = serde_json::json!({"ocrCorrection": {
-                "pageIndex": 0,
-                "words": [{"index": index, "before": "12", "after": "13"}],
-            }});
-            let mutations = read_native_mutations_bytes(payload.to_string().as_bytes()).unwrap();
-            let mut saved = base.to_vec();
-            append_native_mutations_to_source(
-                base,
-                base.len() as u64,
-                &mutations,
-                "D:20261213000000Z",
-                |bytes| {
-                    saved.extend_from_slice(bytes);
-                    Ok(bytes.to_vec())
-                },
-            )
-            .map(|_| saved)
-        };
+        let try_correct = |base: &[u8], index| correct_word(base, index, "12", "13");
 
         // 1. One stored word containing an internal space (`New York`), followed by `12` and `12`:
         // a whitespace-splitting client sends index 2 for the first `12`, which would otherwise
