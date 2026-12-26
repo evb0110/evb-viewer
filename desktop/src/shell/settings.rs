@@ -936,7 +936,7 @@ pub enum PreferenceEdit {
     UsageCount(bool),
     ErrorReports(Consent),
     SuppressDefaultViewerPrompt(bool),
-    DefaultViewerPrompt(DefaultViewerPromptState),
+    DefaultViewerPrompt(DefaultViewerPromptState, bool),
     PenTabletMode(bool),
     AnnotationKeepActive(bool),
     SidebarWidth(f64),
@@ -1583,7 +1583,9 @@ impl Settings {
                 store.active.suppress_default_viewer_prompt = suppress;
                 store.data["suppressDefaultViewerPrompt"] = suppress.into();
             }
-            PreferenceEdit::DefaultViewerPrompt(state) => {
+            PreferenceEdit::DefaultViewerPrompt(state, suppress) => {
+                store.active.suppress_default_viewer_prompt = suppress;
+                store.data["suppressDefaultViewerPrompt"] = suppress.into();
                 store.data["defaultViewerPrompt"] = state.to_json();
                 store.active.default_viewer_prompt = state;
             }

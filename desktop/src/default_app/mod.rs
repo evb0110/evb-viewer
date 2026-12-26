@@ -211,57 +211,30 @@ fn policy_from_settings(cx: &App) -> (PromptPolicyState, bool) {
 }
 
 fn persist_policy(prev: &PromptPolicyState, next: PromptPolicyState, cx: &mut App) {
-    if next.prompt != prev.prompt {
-        Settings::set_preference(PreferenceEdit::DefaultViewerPrompt(next.prompt), cx);
-    }
-    if next.suppressed != prev.suppressed {
+    if next != *prev {
         Settings::set_preference(
-            PreferenceEdit::SuppressDefaultViewerPrompt(next.suppressed),
+            PreferenceEdit::DefaultViewerPrompt(next.prompt, next.suppressed),
             cx,
         );
     }
 }
 
-pub(crate) fn sync_start_policy(cx: &mut App) {
+fn sync_start_policy(takeover_receipt: Option<&str>, cx: &mut App) {
     let (mut policy, writable) = policy_from_settings(cx);
-    let profile = writable.then(|| session::profile(cx)).flatten();
-    let receipt = profile
-        .as_deref()
-        .and_then(crate::store::installed::next::latest_takeover_receipt);
     let prev = policy.clone();
-    if writable && policy.prepare_start(receipt.as_deref()) {
+    if writable && policy.prepare_start(takeover_receipt) {
         persist_policy(&prev, policy, cx);
     }
 }
 
-/// Whether the Next removal advice should wait for the default-app offer to finish.
-pub(crate) fn blocks_next_removal_advice(cx: &App) -> bool {
-    let Some(s) = cx.try_global::<DefaultApp>().filter(|s| s.interactive) else {
-        return false;
-    };
-    if s.checking || s.setting || session::has_default_app_offer(cx) {
-        return true;
-    }
-    let (policy, writable) = policy_from_settings(cx);
-    policy.should_offer(OfferContext {
-        status: s.status,
-        has_rested_document: true,
-        has_other_notice_or_dialog: false,
-        diagnostic: false,
-        offered_this_session: s.offered_this_session,
-        writable_settings: writable,
-        now_ms: now_epoch_ms(),
-    })
-}
-
 /// Installs the global default-app owner once during application startup.
 /// Never blocks the first window: OS queries and macOS copy cleanup run off the UI thread.
-pub fn install(interactive: bool, cx: &mut App) {
+pub fn install(interactive: bool, takeover_receipt: Option<&str>, cx: &mut App) {
     cx.set_global(DefaultApp::new(interactive));
     if !interactive {
         return;
     }
-    sync_start_policy(cx);
+    sync_start_policy(takeover_receipt, cx);
     refresh_status(cx);
     #[cfg(target_os = "macos")]
     spawn_macos_unregister_other_copies(cx);
@@ -328,7 +301,6 @@ pub fn refresh_status(cx: &mut App) {
         if cx.has_global::<DefaultApp>() {
             cx.global_mut::<DefaultApp>().checking = false;
         }
-        cx.defer(session::show_pending_next);
         return;
     }
 
@@ -353,7 +325,6 @@ pub fn refresh_status(cx: &mut App) {
                 cx.refresh_windows();
             }
             maybe_show_offer(cx);
-            session::show_pending_next(cx);
             if recheck {
                 refresh_status(cx);
             }
@@ -428,8 +399,6 @@ pub fn answer_offer(answer: OfferAnswer, cx: &mut App) {
     }
     if answer == OfferAnswer::SetAsDefault {
         request_make_default(cx);
-    } else {
-        cx.defer(session::show_pending_next);
     }
 }
 
@@ -468,7 +437,6 @@ pub fn request_make_default(cx: &mut App) {
             cx.global_mut::<DefaultApp>().setting = false;
         }
         show_set_failed(detail, cx);
-        cx.defer(session::show_pending_next);
         cx.refresh_windows();
         return;
     }
@@ -494,7 +462,6 @@ pub fn request_make_default(cx: &mut App) {
                 }
             }
             refresh_status(cx);
-            session::show_pending_next(cx);
             cx.refresh_windows();
         });
     })
@@ -772,6 +739,90 @@ mod tests {
             assert!(p.suppressed && !p.prepare_start(Some("r1")) && !p.should_offer(later));
             assert!(p.prepare_start(Some("r2")) && p.should_offer(later));
         }
+    }
+
+    #[gpui::test]
+    fn takeover_rearm_and_answer_persist_in_one_atomic_write(cx: &mut gpui::TestAppContext) {
+        use crate::store::drill::{Forced, testing as drill};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let seed = serde_json::json!({
+            "version": 2,
+            "suppressDefaultViewerPrompt": true,
+            "defaultViewerPrompt": {
+                "starts": 2,
+                "dismissals": 3,
+                "lastDismissedAtMs": 1_760_000_000_000i64,
+            }
+        });
+        std::fs::write(
+            dir.path().join("settings.json"),
+            serde_json::to_vec(&seed).unwrap(),
+        )
+        .unwrap();
+
+        // Stop before the first durable write: neither receipt nor re-arming lands on disk.
+        cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
+        drill::on("manifest-temp-written", || {
+            Err(std::io::Error::other(Forced))
+        });
+        cx.update(|cx| sync_start_policy(Some("r1"), cx));
+        cx.run_until_parked();
+        drill::clear();
+        let before = Settings::load(Some(dir.path())).active;
+        assert!(before.suppress_default_viewer_prompt);
+        assert_eq!(before.default_viewer_prompt.takeover_receipt, None);
+
+        // Stop right after the first durable write: receipt and re-armed state land together.
+        let writes = Arc::new(AtomicUsize::new(0));
+        let seen = writes.clone();
+        cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
+        drill::on("atomic-directory-sync", move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Err(std::io::Error::other(Forced))
+        });
+        cx.update(|cx| sync_start_policy(Some("r1"), cx));
+        cx.run_until_parked();
+        drill::clear();
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        let rearmed = Settings::load(Some(dir.path())).active;
+        assert!(!rearmed.suppress_default_viewer_prompt);
+        assert_eq!(
+            rearmed.default_viewer_prompt.takeover_receipt.as_deref(),
+            Some("r1")
+        );
+        assert_eq!(
+            rearmed.default_viewer_prompt.dismissals,
+            MAX_DISMISSALS_BEFORE_STOP - 1
+        );
+        assert_eq!(rearmed.default_viewer_prompt.last_dismissed_at_ms, None);
+
+        // Answering Not Now on the final dismissal also persists prompt and suppression together.
+        writes.store(0, Ordering::SeqCst);
+        let seen = writes.clone();
+        cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
+        drill::on("atomic-directory-sync", move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Err(std::io::Error::other(Forced))
+        });
+        cx.update(|cx| answer_offer(OfferAnswer::NotNow, cx));
+        cx.run_until_parked();
+        drill::clear();
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        let answered = Settings::load(Some(dir.path())).active;
+        assert!(answered.suppress_default_viewer_prompt);
+        assert_eq!(
+            answered.default_viewer_prompt.dismissals,
+            MAX_DISMISSALS_BEFORE_STOP
+        );
+        assert_eq!(
+            answered.default_viewer_prompt.takeover_receipt.as_deref(),
+            Some("r1")
+        );
     }
 
     #[test]

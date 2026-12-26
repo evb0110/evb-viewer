@@ -604,12 +604,15 @@ fn every_profile_file_is_read_field_by_field(cx: &mut gpui::TestAppContext) {
                     [Consent::Denied, Consent::Granted, Consent::Unknown][round % 3],
                 ),
                 PreferenceEdit::SuppressDefaultViewerPrompt(odd),
-                PreferenceEdit::DefaultViewerPrompt(DefaultViewerPromptState {
-                    starts: 5,
-                    dismissals: 2,
-                    last_dismissed_at_ms: odd.then_some(1_700_000_000_000),
-                    takeover_receipt: None,
-                }),
+                PreferenceEdit::DefaultViewerPrompt(
+                    DefaultViewerPromptState {
+                        starts: 5,
+                        dismissals: 2,
+                        last_dismissed_at_ms: odd.then_some(1_700_000_000_000),
+                        takeover_receipt: None,
+                    },
+                    odd,
+                ),
                 PreferenceEdit::PenTabletMode(odd),
                 PreferenceEdit::AnnotationKeepActive(odd),
                 PreferenceEdit::SidebarWidth(if odd { 220. } else { 1200. }),

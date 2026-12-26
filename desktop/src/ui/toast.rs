@@ -1039,6 +1039,7 @@ impl ToastHost {
             .collect()
     }
 
+    #[cfg(test)]
     pub fn contains(&self, id: &str) -> bool {
         self.entries
             .iter()
