@@ -469,6 +469,11 @@ impl Layer {
     }
 
     /// Whether the read in flight was sent with `generation`.
+    /// The number of the read still owed, if any.
+    pub fn awaited(&self) -> Option<u64> {
+        self.pending.as_ref().map(|(sent, _, _)| *sent)
+    }
+
     pub fn awaits(&self, generation: u64) -> bool {
         self.pending.is_some_and(|(sent, _, _)| sent == generation)
     }

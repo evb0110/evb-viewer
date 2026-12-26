@@ -364,6 +364,7 @@ impl Reader {
                 work: Work::Prepare(page, slice),
                 optional_base: false,
                 urgent: false,
+                rank: Rank::Forward,
             },
             Interest {
                 sender: Arc::new(sender),
@@ -488,25 +489,30 @@ impl Work {
     }
 }
 
+/// What a tile is for, as its view says. The reader admits work at its place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rank {
+    Visible,
+    Forward,
+    Back,
+    Thumbnail,
+}
+
+/// Text read by itself lets at most this many tiles pass, so the text of a
+/// page in view never waits for ever, even beside a pane that keeps scrolling.
+const TEXT_PASSES: u8 = 8;
+
 struct Demand {
     key: Option<TileKey>,
     work: Work,
     optional_base: bool,
     /// A text read the reader's hand asked for. Tiles never pass it.
     urgent: bool,
+    /// For a tile, what it is for. Other work ignores it.
+    rank: Rank,
 }
 
 impl Demand {
-    /// A sharp tile. It goes ahead of a text read that has not started.
-    fn sharp(&self) -> bool {
-        !self.optional_base
-            && match &self.work {
-                Work::Pdf(tile, _) => !tile.preview,
-                Work::Djvu => true,
-                _ => false,
-            }
-    }
-
     /// A text read that sharp tiles may pass while it has not started.
     fn yields_to_tiles(&self) -> bool {
         !self.urgent && self.work.kind() == Kind::Text
@@ -515,15 +521,24 @@ impl Demand {
     /// Work only for later: a thumbnail or an underlay. It never joins the
     /// pipe behind other work, so it cannot hold a place the page in view needs.
     fn speculative(&self) -> bool {
-        self.optional_base || matches!(&self.work, Work::Pdf(tile, _) if tile.preview)
+        self.optional_base || self.rank == Rank::Thumbnail
     }
 
-    /// Whether this sharp tile goes ahead of `waiting`, which has not started:
-    /// a text read the hand did not ask for, or a thumbnail of another page.
-    fn passes(&self, waiting: &Demand) -> bool {
-        let page = |demand: &Demand| demand.key.as_ref().map(|key| key.page);
-        self.sharp()
-            && (waiting.yields_to_tiles() || (waiting.speculative() && page(waiting) != page(self)))
+    /// The place of this work in the queue, first to last: text the hand asked
+    /// for, the tiles in view, the row ahead, text read by itself, the row
+    /// behind, then thumbnails and underlays. `None`: it keeps its turn (a release).
+    fn place(&self) -> Option<u8> {
+        match self.work.kind() {
+            Kind::Release => None,
+            Kind::Text => Some(if self.urgent { 0 } else { 3 }),
+            Kind::Tile if self.speculative() => Some(5),
+            Kind::Tile => Some(match self.rank {
+                Rank::Visible => 1,
+                Rank::Forward => 2,
+                Rank::Back => 4,
+                Rank::Thumbnail => 5,
+            }),
+        }
     }
 
     /// The PDF page this work reads, unless it is only for a preview.
@@ -556,6 +571,8 @@ struct Batch {
     failures: usize,
     /// No process gets it before this time. Other work goes on.
     rests_until: Option<Instant>,
+    /// How many requests went ahead of it while it waited.
+    passed: u8,
 }
 
 impl Batch {
@@ -565,7 +582,15 @@ impl Batch {
             views: vec![view],
             failures: 0,
             rests_until: None,
+            passed: 0,
         }
+    }
+
+    /// Whether work at `place` may go ahead of this batch, which has not started.
+    fn yields(&self, place: Option<u8>) -> bool {
+        let text = self.demand.work.kind() == Kind::Text;
+        matches!((place, self.demand.place()), (Some(new), Some(old)) if new < old)
+            && !(text && self.passed >= TEXT_PASSES)
     }
 
     fn wanted(&self) -> bool {
@@ -630,17 +655,42 @@ impl Queue {
             .find(|batch| batch.wanted() && batch.demand.shared_with(&demand))
         {
             batch.views.push(view);
-        } else if let Some(index) = self
-            .pending
-            .iter()
-            .position(|batch| demand.passes(&batch.demand))
-        {
-            self.pending.insert(index, Batch::new(demand, view));
         } else {
-            self.pending.push_back(Batch::new(demand, view));
+            self.admit(Batch::new(demand, view));
         }
         self.yield_prepared();
         self.wake_active();
+    }
+
+    /// Puts `batch` at its place: behind all waiting work it may not pass.
+    fn admit(&mut self, batch: Batch) {
+        let place = batch.demand.place();
+        let index = (self.pending.iter())
+            .rposition(|waiting| !waiting.yields(place))
+            .map_or(0, |index| index + 1);
+        for waiting in self.pending.range_mut(index..) {
+            waiting.passed = waiting.passed.saturating_add(1);
+        }
+        self.pending.insert(index, batch);
+    }
+
+    /// The hand asks for the text read `generation` already sent: it goes first now.
+    fn hurry_text(&mut self, sender: &Arc<mpsc::Sender<Message>>, generation: u64) {
+        let Some(index) = self.pending.iter().position(|batch| {
+            !batch.demand.urgent
+                && batch.views.iter().any(|view| {
+                    view.kind == Kind::Text
+                        && view.generation == generation
+                        && Arc::ptr_eq(&view.sender, sender)
+                })
+        }) else {
+            return;
+        };
+        let mut batch = self.pending.remove(index).expect("found");
+        if let Some(demand) = Arc::get_mut(&mut batch.demand) {
+            demand.urgent = true;
+        }
+        self.admit(batch);
     }
 
     /// Optional whole-page work is admitted only on an idle shared reader.
@@ -839,9 +889,21 @@ impl Client {
         queue.withdraw(&self.sender, Some(plan));
     }
 
-    fn submit(&self, work: Work, key: Option<TileKey>, generation: u64) -> Result<(), Error> {
-        self.submit_work(work, key, generation, false, false)
+    fn submit(
+        &self,
+        work: Work,
+        key: Option<TileKey>,
+        generation: u64,
+        rank: Rank,
+    ) -> Result<(), Error> {
+        self.submit_work(work, key, generation, false, false, rank)
             .map(|_| ())
+    }
+
+    /// The hand asks for the text read `generation` already sent: it goes first now.
+    pub fn hurry_text(&self, generation: u64) {
+        let mut queue = self.reader.queue.lock().unwrap();
+        queue.hurry_text(&self.sender, generation);
     }
 
     fn submit_work(
@@ -851,6 +913,7 @@ impl Client {
         generation: u64,
         optional_base: bool,
         urgent: bool,
+        rank: Rank,
     ) -> Result<bool, Error> {
         // The reader already identifies the document. This field is just
         // the view's local open sequence and can differ across windows.
@@ -873,6 +936,7 @@ impl Client {
             work,
             optional_base,
             urgent,
+            rank,
         };
         if optional_base {
             if !queue.try_submit_base(demand, view) {
@@ -894,13 +958,14 @@ impl Client {
         key: TileKey,
         tile: TileRequest,
         appearances: Vec<Arc<Appearance>>,
+        rank: Rank,
     ) -> Result<(), Error> {
         let generation = tile.generation;
-        self.submit(Work::Pdf(tile, appearances), Some(key), generation)
+        self.submit(Work::Pdf(tile, appearances), Some(key), generation, rank)
     }
 
-    pub fn render_djvu(&self, key: TileKey, generation: u64) -> Result<(), Error> {
-        self.submit(Work::Djvu, Some(key), generation)
+    pub fn render_djvu(&self, key: TileKey, generation: u64, rank: Rank) -> Result<(), Error> {
+        self.submit(Work::Djvu, Some(key), generation, rank)
     }
 
     pub fn try_render_base(
@@ -916,11 +981,12 @@ impl Client {
             generation,
             true,
             false,
+            Rank::Thumbnail,
         )
     }
 
     pub fn try_render_djvu_base(&self, key: TileKey, generation: u64) -> Result<bool, Error> {
-        self.submit_work(Work::Djvu, Some(key), generation, true, false)
+        self.submit_work(Work::Djvu, Some(key), generation, true, false, Rank::Thumbnail)
     }
 
     /// `urgent`: the reader's hand asked for it, so tiles never pass it.
@@ -930,17 +996,17 @@ impl Client {
         query: Value,
         urgent: bool,
     ) -> Result<(), Error> {
-        self.submit_work(Work::Text(query), None, generation, false, urgent)
+        self.submit_work(Work::Text(query), None, generation, false, urgent, Rank::Visible)
             .map(|_| ())
     }
 
     pub fn read_djvu(&self, generation: u64, task: Value, urgent: bool) -> Result<(), Error> {
-        self.submit_work(Work::DjvuText(task), None, generation, false, urgent)
+        self.submit_work(Work::DjvuText(task), None, generation, false, urgent, Rank::Visible)
             .map(|_| ())
     }
 
     pub fn release(&self) -> Result<(), Error> {
-        self.submit(Work::Release, None, 0)
+        self.submit(Work::Release, None, 0, Rank::Thumbnail)
     }
 }
 
@@ -1539,6 +1605,7 @@ mod tests {
         Demand {
             optional_base: false,
             urgent: false,
+            rank: Rank::Visible,
             work: Work::Pdf(
                 TileRequest {
                     generation: 0,
@@ -1773,7 +1840,7 @@ mod tests {
                 height: 792,
                 ..tile
             };
-            client.render(key, tile, Vec::new()).unwrap();
+            client.render(key, tile, Vec::new(), Rank::Visible).unwrap();
             replies.recv_timeout(Duration::from_secs(30)).unwrap()
         };
         let draw = |generation| match request(generation).reply.unwrap() {
@@ -1826,7 +1893,7 @@ mod tests {
             height: 792,
             ..tile
         };
-        client.render(key, tile, Vec::new()).unwrap();
+        client.render(key, tile, Vec::new(), Rank::Visible).unwrap();
         let message = replies.recv_timeout(Duration::from_secs(30)).unwrap();
         let Reply::Tile(tile) = message.reply.unwrap() else {
             panic!("expected the page")
@@ -2042,7 +2109,7 @@ mod tests {
                 page: 1,
                 ..tile
             };
-            client.render(key, tile, Vec::new()).unwrap();
+            client.render(key, tile, Vec::new(), Rank::Visible).unwrap();
             replies.recv_timeout(Duration::from_secs(30)).unwrap().reply
         };
         assert!(matches!(draw(1), Ok(Reply::Tile(_))));
@@ -2099,6 +2166,9 @@ mod tests {
         if let Work::Pdf(tile, _) = &mut demand.work {
             (tile.page, tile.preview) = (page, preview);
         }
+        if preview {
+            demand.rank = Rank::Thumbnail;
+        }
         demand
     }
 
@@ -2108,6 +2178,7 @@ mod tests {
             work: Work::Prepare(page, json!({"intent":"display"})),
             optional_base: false,
             urgent: false,
+            rank: Rank::Forward,
         };
         queue.submit(demand, interest(0).0);
     }
@@ -2201,7 +2272,7 @@ mod tests {
         let mut key = key(1);
         key.page = 1;
         client
-            .render(key, TileRequest { page: 1, ..tile }, Vec::new())
+            .render(key, TileRequest { page: 1, ..tile }, Vec::new(), Rank::Visible)
             .unwrap();
         let reply = replies.recv_timeout(Duration::from_secs(30)).unwrap().reply;
         assert!(matches!(reply, Ok(Reply::Tile(Tile { reused: true, .. }))));
@@ -2326,6 +2397,7 @@ mod tests {
                 work: Work::Text(json!({})),
                 optional_base: false,
                 urgent: false,
+                rank: Rank::Visible,
             },
             interest(3).0,
         );
@@ -2342,6 +2414,7 @@ mod tests {
             work: Work::Text(json!({})),
             optional_base: false,
             urgent,
+            rank: Rank::Visible,
         };
         let order = |urgent| {
             let mut queue = Queue::default();
@@ -2365,6 +2438,68 @@ mod tests {
         assert_eq!(order(true), "text tile thumbnail");
     }
 
+    /// Work waits in one order whatever order it came in: text the hand asked
+    /// for, the tiles in view, the row ahead, text read by itself, the row
+    /// behind, thumbnails (a DjVu one too). A read the hand asks for after it
+    /// was sent goes first at once, and text read by itself lets only a bounded
+    /// number of tiles pass.
+    #[test]
+    fn work_waits_at_its_place_and_text_only_a_bounded_time() {
+        let tile = |page, rank| {
+            let mut demand = demand_for(page, false);
+            demand.rank = rank;
+            demand
+        };
+        let read = |urgent| Demand {
+            key: None,
+            work: Work::Text(json!({})),
+            optional_base: false,
+            urgent,
+            rank: Rank::Visible,
+        };
+        let order = |queue: &Queue| {
+            let names: Vec<String> = (queue.pending.iter())
+                .map(|batch| match &batch.demand.work {
+                    Work::Text(_) if batch.demand.urgent => "hand".to_owned(),
+                    Work::Text(_) => "text".to_owned(),
+                    _ => format!("{:?}", batch.demand.rank),
+                })
+                .collect();
+            names.join(" ")
+        };
+        let (sender, _replies) = mpsc::channel();
+        let sender = Arc::new(sender);
+        let text = |generation| Interest {
+            sender: sender.clone(),
+            generation,
+            wanted: true,
+            kind: Kind::Text,
+        };
+        let mut queue = Queue::default();
+        let mut djvu = tile(9, Rank::Thumbnail);
+        djvu.work = Work::Djvu;
+        queue.submit(djvu, interest(1).0);
+        queue.submit(tile(4, Rank::Back), interest(2).0);
+        queue.submit(read(false), text(7));
+        queue.submit(tile(6, Rank::Forward), interest(3).0);
+        queue.submit(tile(5, Rank::Visible), interest(4).0);
+        assert_eq!(order(&queue), "Visible Forward text Back Thumbnail");
+        queue.hurry_text(&sender, 7);
+        assert_eq!(order(&queue), "hand Visible Forward Back Thumbnail");
+        queue.submit(tile(3, Rank::Visible), interest(5).0);
+        assert_eq!(order(&queue), "hand Visible Visible Forward Back Thumbnail");
+
+        let mut queue = Queue::default();
+        queue.submit(read(false), text(8));
+        for page in 10..30 {
+            queue.submit(tile(page, Rank::Visible), interest(6).0);
+        }
+        let waited = (queue.pending.iter())
+            .position(|batch| matches!(batch.demand.work, Work::Text(_)))
+            .unwrap();
+        assert_eq!(waited, usize::from(TEXT_PASSES));
+    }
+
     /// A turn parts text the hand did not ask for from text it did: the first
     /// leaves the queue and its view hears so, the second stays, and so do a
     /// running read and the text of another view.
@@ -2375,6 +2510,7 @@ mod tests {
             work: Work::Text(json!({})),
             optional_base: false,
             urgent,
+            rank: Rank::Visible,
         };
         let (sender, replies) = mpsc::channel();
         let sender = Arc::new(sender);

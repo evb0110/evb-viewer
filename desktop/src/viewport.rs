@@ -4063,13 +4063,18 @@ impl Viewer {
         let mut retry_base = false;
         let max_in_flight = self.ledger.policy().in_flight.max(1);
         let send_tile =
-            |document: &mut Document, key: TileKey, next_id: u64| -> Result<bool, String> {
+            |document: &mut Document, key: TileKey, next_id: u64, rank: reader::Rank| -> Result<bool, String> {
                 let optional = document.tiles.is_base(&key);
+                let rank = if document.tiles.is_thumbnail(&key) {
+                    reader::Rank::Thumbnail
+                } else {
+                    rank
+                };
                 let Source::Pdf(slice) = &document.source else {
                     return if optional {
                         document.session.try_render_djvu_base(key, next_id)
                     } else {
-                        document.session.render_djvu(key, next_id).map(|_| true)
+                        document.session.render_djvu(key, next_id, rank).map(|_| true)
                     }
                     .map_err(|error| error.to_string());
                 };
@@ -4106,7 +4111,7 @@ impl Viewer {
                 } else {
                     document
                         .session
-                        .render(key, request, document.previews.clone())
+                        .render(key, request, document.previews.clone(), rank)
                         .map(|_| true)
                 }
                 .map_err(|error| error.to_string())
@@ -4125,6 +4130,10 @@ impl Viewer {
             .map_err(|error| error.to_string())
         };
         let by_hand = document.text.by_hand();
+        // The hand asks for text already on its way: that read goes first now.
+        if by_hand && let Some(read) = document.text.awaited() {
+            document.session.hurry_text(read);
+        }
         let turning = paged && !document.tiles.visible_work_done();
         let mut started_text = false;
         for ask in ask_order(&Ask::ALL, paged, by_hand, turning) {
@@ -4153,7 +4162,7 @@ impl Viewer {
                             break;
                         };
                         self.tile_request_id = next_id;
-                        if let Err(error) = send_tile(document, key, next_id) {
+                        if let Err(error) = send_tile(document, key, next_id, reader::Rank::Visible) {
                             failed = Some(error);
                             break;
                         }
@@ -4168,6 +4177,11 @@ impl Viewer {
                     {
                         continue;
                     }
+                    let rank = if ask == Ask::Forward {
+                        reader::Rank::Forward
+                    } else {
+                        reader::Rank::Back
+                    };
                     let on_row = |page: u32| match &forward {
                         Some(row) => row.contains(&page) == (ask == Ask::Forward),
                         None => ask == Ask::Forward,
@@ -4182,7 +4196,7 @@ impl Viewer {
                             break;
                         };
                         self.tile_request_id = next_id;
-                        if let Err(error) = send_tile(document, key, next_id) {
+                        if let Err(error) = send_tile(document, key, next_id, rank) {
                             failed = Some(error);
                             break;
                         }
@@ -4196,7 +4210,7 @@ impl Viewer {
                     let next_id = self.tile_request_id.wrapping_add(1);
                     if let Some(key) = document.tiles.next_base_request(next_id) {
                         self.tile_request_id = next_id;
-                        match send_tile(document, key, next_id) {
+                        match send_tile(document, key, next_id, reader::Rank::Thumbnail) {
                             Ok(true) => {}
                             Ok(false) => {
                                 document.tiles.defer_base(next_id);
@@ -4228,7 +4242,7 @@ impl Viewer {
                             break;
                         };
                         self.tile_request_id = next_id;
-                        if let Err(error) = send_tile(document, key, next_id) {
+                        if let Err(error) = send_tile(document, key, next_id, reader::Rank::Thumbnail) {
                             failed = Some(error);
                             break;
                         }
@@ -4436,7 +4450,7 @@ impl Viewer {
         };
         if document
             .session
-            .render(key.clone(), request, Vec::new())
+            .render(key.clone(), request, Vec::new(), reader::Rank::Thumbnail)
             .is_ok()
         {
             document.idle_preview_in_flight = Some((next_id, key));
