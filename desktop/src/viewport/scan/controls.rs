@@ -3259,6 +3259,7 @@ impl Viewer {
             .gap(s(tokens::SPACE_3XL))
             .child(
                 Checkbox::new("scan-doc-crop", CheckboxState::from(options.crop))
+                    .disabled(!self.editor.access.allowed())
                     .label(t("scanCleanup.crop.label"))
                     .on_change(move |checked, _, cx| {
                         viewer_crop.update(cx, |viewer, cx| {
@@ -3271,6 +3272,7 @@ impl Viewer {
                     "scan-doc-match-size",
                     CheckboxState::from(options.match_page_size),
                 )
+                .disabled(!self.editor.access.allowed())
                 .label(t("scanCleanup.pageSize.match"))
                 .on_change(move |checked, _, cx| {
                     viewer_match.update(cx, |viewer, cx| {

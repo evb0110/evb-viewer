@@ -1342,3 +1342,120 @@ fn the_other_window_cannot_edit_after_installer_handoff(cx: &mut gpui::TestAppCo
     settle(&writes, &profile.checkpoints, cx);
     assert!(futures::executor::block_on(final_write));
 }
+
+#[gpui::test]
+fn a_stroke_in_the_other_window_postpones_handoff_until_release(cx: &mut gpui::TestAppContext) {
+    use crate::shell::commands::{Action, Origin};
+    use gpui::{Modifiers, MouseButton::Left, VisualTestContext, point, px, size};
+    let profile = Profile::new("w45-ink");
+    let (writes, shared, handle, viewer) = two_windows(&profile, cx);
+    let mut other = VisualTestContext::from_window(handle.window(), cx);
+    other.simulate_resize(size(px(1280.), px(800.)));
+    other.update(|window, cx| {
+        viewer.update(cx, |v, cx| {
+            v.run_action(Action::Draw, Origin::Toolbar, window, cx)
+        });
+    });
+    let ready = ask_restart(cx);
+    settle(&writes, &profile.checkpoints, cx);
+    assert_eq!(ready.get(), Some(true));
+    assert!(cx.update(restart_keeps_all));
+    let ink = |cx: &App| {
+        shared
+            .read(cx)
+            .edits
+            .as_ref()
+            .unwrap()
+            .live()
+            .filter(|e| e.fields.get("tool").is_some_and(|tool| tool == "draw"))
+            .count()
+    };
+    let start = point(px(620.), px(390.));
+    let end = point(px(690.), px(450.));
+    other.simulate_mouse_down(start, Left, Modifiers::none());
+    other.simulate_mouse_move(end, Left, Modifiers::none());
+    assert_eq!(cx.read(ink), 0);
+    let may_install = cx.update(restart_keeps_all);
+    other.simulate_mouse_up(end, Left, Modifiers::none());
+    other.run_until_parked();
+    assert_eq!(cx.read(ink), 1, "the admitted stroke must finish");
+    assert!(
+        !may_install,
+        "the proof missed the stroke still being drawn"
+    );
+    cx.update(clear_update_restart);
+    let ready = ask_restart(cx);
+    settle(&writes, &profile.checkpoints, cx);
+    assert_eq!(ready.get(), Some(true));
+    assert!(cx.update(restart_keeps_all));
+}
+
+#[gpui::test]
+fn scan_choices_in_the_other_window_stop_at_handoff(cx: &mut gpui::TestAppContext) {
+    use crate::scan::review::{Ended, LoadState};
+    use gpui::{Modifiers, VisualTestContext, px, size};
+    let profile = Profile::new("w45-scan");
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (writes, shared, handle, viewer) = two_windows(&profile, cx);
+    let mut other = VisualTestContext::from_window(handle.window(), cx);
+    other.simulate_resize(size(px(1440.), px(1600.)));
+    other.update(|window, cx| {
+        shared.update(cx, |doc, _| {
+            doc.scan.load_state = LoadState::Loaded;
+            let basis = doc.scan_basis().unwrap().0;
+            let serial = doc.scan.begin(basis, 1).serial;
+            assert!(doc.scan.settle(serial, Err(Ended::Stopped)));
+        });
+        viewer.update(cx, |v, cx| v.toggle_scan(window, cx));
+    });
+    let click = |other: &mut VisualTestContext, id: &'static str| {
+        other.run_until_parked();
+        other.update(|window, cx| window.draw(cx).clear(cx));
+        let at = other
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("{id}"))
+            .center();
+        other.simulate_click(at, Modifiers::none());
+        other.run_until_parked();
+    };
+    let choices = |cx: &App| {
+        let options = &shared.read(cx).scan.options;
+        (options.crop, options.match_page_size)
+    };
+    click(&mut other, "scan-advanced-trigger");
+    let before = cx.read(choices);
+    click(&mut other, "scan-doc-match-size");
+    let kept = cx.read(choices);
+    assert_ne!(before, kept);
+    let ready = ask_restart(cx);
+    settle(&writes, &profile.checkpoints, cx);
+    assert_eq!(ready.get(), Some(true));
+    assert!(cx.update(restart_keeps_all));
+    let mut final_write = cx.update(|cx| {
+        finish_update_restart(cx);
+        preserve(cx)
+    });
+    cx.run_until_parked();
+    assert!(futures::FutureExt::now_or_never(&mut final_write).is_none());
+    for id in ["scan-doc-crop", "scan-doc-match-size", "scan-cleanup"] {
+        click(&mut other, id);
+        assert_eq!(cx.read(choices), kept, "{id}");
+    }
+    shared.update(cx, |doc, cx| {
+        assert!(doc.scan.can_undo());
+        doc.step_scan(1, false, cx);
+        assert!(
+            doc.scan.can_undo(),
+            "undo must leave the last choice in place"
+        );
+        doc.edit_scan(1, |options| options.crop = !options.crop, cx);
+        assert!(doc.scan.run.is_none() && !doc.scan.has_queued_run());
+        assert_eq!(
+            doc.start_scan_run(None, [PAGE].into(), viewer.downgrade(), None, cx),
+            Err("updates.restartingStatus")
+        );
+    });
+    assert_eq!(cx.read(choices), kept);
+    settle(&writes, &profile.checkpoints, cx);
+    assert!(futures::executor::block_on(final_write));
+}

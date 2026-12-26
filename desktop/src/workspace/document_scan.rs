@@ -73,6 +73,9 @@ impl SharedDocument {
         shown_revision: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
+        if !self.edit_access.allowed() {
+            return Err("updates.restartingStatus");
+        }
         if self.scan.run.is_some() || self.scan.has_queued_run() {
             return Err("scanCleanup.errors.alreadyRunning");
         }
@@ -376,7 +379,7 @@ impl SharedDocument {
 
     /// Starts detection when the review has no records for the bytes the views show and its choices.
     pub fn ensure_scan_detection(&mut self, pages: u32, cx: &mut Context<Self>) {
-        if !self.scan.wants_detection(self.generation) {
+        if !self.edit_access.allowed() || !self.scan.wants_detection(self.generation) {
             return;
         }
         let Some((basis, lease)) = self.scan_basis() else {
@@ -1135,6 +1138,9 @@ impl SharedDocument {
         edit: impl FnOnce(&mut crate::scan::settings::Options),
         cx: &mut Context<Self>,
     ) {
+        if !self.edit_access.allowed() {
+            return;
+        }
         let held = self.scan_geometry_held(cx);
         let edited = self.scan.edit(|options| {
             let mut next = options.clone();
@@ -1151,6 +1157,9 @@ impl SharedDocument {
     }
 
     pub fn step_scan(&mut self, pages: u32, redo: bool, cx: &mut Context<Self>) {
+        if !self.edit_access.allowed() {
+            return;
+        }
         let stepped = if redo {
             self.scan.redo()
         } else {

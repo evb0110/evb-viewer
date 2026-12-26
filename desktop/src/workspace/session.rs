@@ -2402,9 +2402,9 @@ pub fn finish_update_restart(cx: &mut App) {
     }
     // Commit fields opened before handoff while the views can still publish their edits.
     keep_typed_values(cx);
-    let session = cx.global_mut::<Session>();
-    session.edit_access.ended.set(true);
-    let Some(restarting) = session.restarting.take() else {
+    cx.global::<Session>().edit_access.ended.set(true);
+    cx.refresh_windows();
+    let Some(restarting) = cx.global_mut::<Session>().restarting.take() else {
         return;
     };
     if restarting.answers.is_empty() {

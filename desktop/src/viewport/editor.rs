@@ -244,7 +244,7 @@ impl Drop for SaveReceipt {
 
 #[derive(Default)]
 pub(super) struct Editor {
-    access: crate::workspace::session::EditAccess,
+    pub(super) access: crate::workspace::session::EditAccess,
     pub(super) pending_agent_save: Option<SaveReceipt>,
     pub(super) sliders: Vec<super::styles::ToolSlider>,
     pub(super) style_numbers: Vec<super::styles::StyleNumberField>,
@@ -305,11 +305,12 @@ impl Editor {
         matches!(
             self.pointer,
             evb_pointer::Source::Pen | evb_pointer::Source::Eraser
-        ) && (self.eraser.is_some()
-            || self.stroke.is_some()
-            || self.sketch.is_some()
-            || self.placing.is_some()
-            || self.carry.is_some())
+        ) && self.gesture_active()
+    }
+
+    /// The release can still change the document, even if nothing has moved yet.
+    pub(super) fn gesture_active(&self) -> bool {
+        self.drawing() || self.eraser.is_some() || self.carry.is_some()
     }
 
     pub(super) fn composing(&self) -> bool {

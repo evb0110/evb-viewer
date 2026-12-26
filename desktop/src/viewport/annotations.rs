@@ -806,7 +806,7 @@ impl Viewer {
             }
             return true;
         }
-        if !carry.movable {
+        if !carry.movable || !self.editor.access.allowed() {
             return true;
         }
         let (dx, dy) = carry.offset();
