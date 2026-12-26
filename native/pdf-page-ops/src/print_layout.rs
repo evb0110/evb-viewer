@@ -25,45 +25,10 @@ pub(crate) use print_annotations::write_print_appearances_to_source;
 use print_annotations::*;
 pub(crate) use viewer_flatten::flatten_viewer_appearances;
 
-/// Print layout places each selected page, with its printable annotations
-/// flattened at sheet level above the page Form, on an A4 sheet: one page per
-/// sheet in single view, or a spread of two in the facing modes. Auto single
-/// pages from a path keep their own sheets.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PrintViewMode {
-    Single,
-    Facing,
-    FacingFirstSingle,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PrintOrientation {
-    Auto,
-    Portrait,
-    Landscape,
-}
-
-impl PrintViewMode {
-    pub(crate) fn parse(value: &str) -> Result<Self> {
-        match value {
-            "single" => Ok(Self::Single),
-            "facing" => Ok(Self::Facing),
-            "facing-first-single" => Ok(Self::FacingFirstSingle),
-            _ => Err(format!("Invalid print view mode: {value}").into()),
-        }
-    }
-}
-
-impl PrintOrientation {
-    pub(crate) fn parse(value: &str) -> Result<Self> {
-        match value {
-            "auto" => Ok(Self::Auto),
-            "portrait" => Ok(Self::Portrait),
-            "landscape" => Ok(Self::Landscape),
-            _ => Err(format!("Invalid print orientation: {value}").into()),
-        }
-    }
-}
+pub(crate) use crate::print_sheet::{
+    multiply_affine, plan_sheets, PrintDirection, PrintOrientation, PrintPaper, PrintScaling,
+    PrintViewMode, SlotPlacement, TargetPaper,
+};
 
 pub(crate) const MAX_PRINT_LAYOUT_WARNING_SAMPLES: usize = 32;
 
@@ -114,9 +79,6 @@ impl PrintLayoutReport {
     }
 }
 
-const A4_WIDTH: f64 = 595.28;
-const A4_HEIGHT: f64 = 841.89;
-
 pub(super) struct PlacedPage {
     pub(super) page_id: ObjectId,
     pub(super) page_number: u32,
@@ -148,6 +110,10 @@ impl PlacedPage {
             270 => [0.0, scale, -scale, 0.0, x + height, y],
             _ => [scale, 0.0, 0.0, scale, x, y],
         }
+    }
+
+    fn place_in_slot(&self, slot: &SlotPlacement) -> [f64; 6] {
+        multiply_affine(slot.matrix(), self.placement(0.0, 0.0, 1.0))
     }
 
     /// The page Form's own `/Matrix` `N` mapping raw default page coordinates
@@ -1089,11 +1055,23 @@ fn build_print_layout_with_spellings(
 
     let pages_id = document.new_object_id();
     let mut sheet_ids = Vec::new();
-    for spread in print_spreads(placed.len(), view_mode) {
-        let sheet = if view_mode == PrintViewMode::Single {
-            single_page_sheet(&placed, spread[0].unwrap(), orientation)
-        } else {
-            spread_sheet(&placed, spread, orientation)
+    let page_sizes: Vec<(f64, f64)> = placed.iter().map(PlacedPage::display_size).collect();
+    for plan in plan_sheets(
+        &page_sizes,
+        view_mode,
+        PrintDirection::Ltr,
+        orientation,
+        PrintScaling::Fit,
+        TargetPaper::FixedSheet(PrintPaper::a4()),
+    ) {
+        let sheet = Sheet {
+            width: plan.width,
+            height: plan.height,
+            draws: plan
+                .slots
+                .iter()
+                .map(|slot| (slot.page_index, placed[slot.page_index].place_in_slot(slot)))
+                .collect(),
         };
         sheet_ids.push(add_sheet(
             document,
@@ -1152,101 +1130,10 @@ fn normalize_print_page_numbers(pages: Option<&[u32]>, total_pages: usize) -> Ve
     numbers
 }
 
-/// Indexes into the placed pages, two slots per spread. A lone page takes the
-/// right slot on the first-single cover and the left slot everywhere else.
-fn print_spreads(count: usize, view_mode: PrintViewMode) -> Vec<[Option<usize>; 2]> {
-    if view_mode == PrintViewMode::Single {
-        return (0..count).map(|index| [Some(index), None]).collect();
-    }
-    let mut spreads = Vec::new();
-    let mut index = 0;
-    if view_mode == PrintViewMode::FacingFirstSingle && count > 0 {
-        spreads.push([None, Some(0)]);
-        index = 1;
-    }
-    while index < count {
-        let next = (index + 1 < count).then_some(index + 1);
-        spreads.push([Some(index), next]);
-        index += 2;
-    }
-    spreads
-}
-
 struct Sheet {
     width: f64,
     height: f64,
     draws: Vec<(usize, [f64; 6])>,
-}
-
-fn a4_sheet(landscape: bool) -> (f64, f64) {
-    if landscape {
-        (A4_HEIGHT, A4_WIDTH)
-    } else {
-        (A4_WIDTH, A4_HEIGHT)
-    }
-}
-
-fn is_landscape(orientation: PrintOrientation, width: f64, height: f64) -> bool {
-    match orientation {
-        PrintOrientation::Landscape => true,
-        PrintOrientation::Portrait => false,
-        PrintOrientation::Auto => width > height,
-    }
-}
-
-fn single_page_sheet(
-    placed: &[PlacedPage],
-    page_index: usize,
-    orientation: PrintOrientation,
-) -> Sheet {
-    let page = &placed[page_index];
-    let (display_width, display_height) = page.display_size();
-    let (width, height) = a4_sheet(is_landscape(orientation, display_width, display_height));
-    let scale = (width / display_width.max(1.0)).min(height / display_height.max(1.0));
-    let x = (width - display_width * scale) / 2.0;
-    let y = (height - display_height * scale) / 2.0;
-    Sheet {
-        width,
-        height,
-        draws: vec![(page_index, page.placement(x, y, scale))],
-    }
-}
-
-fn spread_sheet(
-    placed: &[PlacedPage],
-    spread: [Option<usize>; 2],
-    orientation: PrintOrientation,
-) -> Sheet {
-    let pages = spread.map(|slot| slot.map(|index| (index, &placed[index])));
-    let visible = pages.iter().flatten().collect::<Vec<_>>();
-    let blank_width = visible[0].1.display_size().0;
-    let slot_widths = pages.map(|slot| slot.map_or(blank_width, |(_, page)| page.display_size().0));
-    let natural_width = slot_widths[0] + slot_widths[1];
-    let natural_height = visible
-        .iter()
-        .map(|(_, page)| page.display_size().1)
-        .fold(f64::MIN, f64::max);
-    // A spread prints landscape unless portrait is asked for.
-    let (width, height) = a4_sheet(orientation != PrintOrientation::Portrait);
-    let scale = (width / natural_width).min(height / natural_height);
-    let top_inset = (height - natural_height * scale) / 2.0;
-    let mut cursor_x = (width - natural_width * scale) / 2.0;
-    let mut draws = Vec::new();
-    for (slot, slot_width) in pages.into_iter().zip(slot_widths) {
-        if let Some((page_index, page)) = slot {
-            let draw_height = page.display_size().1 * scale;
-            draws.push((
-                page_index,
-                page.placement(cursor_x, height - top_inset - draw_height, scale),
-            ));
-        }
-        cursor_x += slot_width * scale;
-    }
-    Sheet {
-        width,
-        height,
-        draws,
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1459,6 +1346,7 @@ pub(crate) fn numbers(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::print_sheet::print_spreads;
     use lopdf::dictionary;
 
     fn page_document(pages: &[(PdfRect, i64)]) -> Document {
@@ -1556,11 +1444,11 @@ mod tests {
 
         assert_eq!(sheet_sizes(&document), vec![A4_LANDSCAPE, A4_LANDSCAPE]);
         assert_eq!(
-            print_spreads(3, PrintViewMode::FacingFirstSingle),
+            print_spreads(3, PrintViewMode::FacingFirstSingle, PrintDirection::Ltr),
             vec![[None, Some(0)], [Some(1), Some(2)],]
         );
         assert_eq!(
-            print_spreads(3, PrintViewMode::Facing),
+            print_spreads(3, PrintViewMode::Facing, PrintDirection::Ltr),
             vec![[Some(0), Some(1)], [Some(2), None],]
         );
     }

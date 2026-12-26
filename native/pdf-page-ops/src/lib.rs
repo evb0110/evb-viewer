@@ -76,6 +76,7 @@ mod placed_images;
 mod placement;
 mod postconditions;
 mod print_layout;
+pub mod print_sheet;
 mod recompress_images;
 mod replace_page_images;
 mod rich_text;
