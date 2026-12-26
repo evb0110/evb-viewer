@@ -197,16 +197,19 @@ describe('Android finished result delivery', () => {
         const opened = app.subscribe();
         const create = app.store.createStoredDocument.bind(app.store);
         let full = true;
+        let failedWrites = 0;
         vi.spyOn(app.store, 'createStoredDocument').mockImplementation(async (name, data, options) => {
             if (full && options.mimeType === 'application/pdf' && name !== 'book.pdf') {
+                failedWrites += 1;
                 throw new DOMException('The document store is full', 'QuotaExceededError');
             }
             return create(name, data, options);
         });
         expect((await app.cleanUp()).status).toBe('failed');
         await vi.waitFor(() => expect(notices).toHaveLength(1));
+        const beforeWake = failedWrites;
         service.wake?.({ route: 'job' });
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        await vi.waitFor(() => expect(failedWrites).toBeGreaterThan(beforeWake));
         expect(notices).toHaveLength(1);
         expect(service.acknowledged).toEqual([]);
         expect(opened).toEqual([]);
