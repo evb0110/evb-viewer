@@ -88,7 +88,7 @@ pub(super) fn settle(
                 && match document.standing(&grant) {
                     Standing::Same => false,
                     Standing::Unproven => true,
-                    Standing::Other => document.destination() == grant.path,
+                    Standing::Other => grant.names(&document.destination()),
                 }
         })
         .map(|document| document.downgrade())

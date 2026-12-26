@@ -282,7 +282,9 @@ mod tests {
     /// The window compares a chosen file with every open one. The drive of any can be gone by then.
     #[test]
     fn a_comparison_asks_no_drive() {
+        // The folder for temporary files can itself lie behind a link.
         let dir = crate::store::testing::scratch("grant-of-a-lost-drive");
+        let dir = fsio::resolve_destination(&dir).unwrap();
         let folder = dir.join("folder");
         fs::create_dir(&folder).unwrap();
         let path = folder.join("sample.pdf");
