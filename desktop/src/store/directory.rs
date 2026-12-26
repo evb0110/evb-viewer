@@ -393,6 +393,7 @@ impl DocumentDirectory {
                     initial.mark_prepared_open(kind);
                 }
                 initial.note_approval(look.lasting());
+                initial.require_proof();
                 doc.commit_with(initial, true, None)
             }
             Init::Source {

@@ -2072,6 +2072,12 @@ mod tests {
             assert_eq!(viewer.document.as_ref().unwrap().path, path);
             assert_eq!(viewer.page, 2);
             assert_eq!(viewer.zoom, super::super::Zoom::Manual(2.));
+            // What is made for the new file is stored for the version that opened.
+            let opened = &viewer.shared().unwrap().read(cx).scan.on_disk;
+            assert_eq!(
+                opened.as_ref().unwrap().file.version,
+                crate::store::witness::approval(&path).unwrap()
+            );
         });
         let _ = fs::remove_dir_all(dir);
     }
