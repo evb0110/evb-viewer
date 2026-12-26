@@ -49,8 +49,6 @@ pub(super) const PREVIEW_ZOOM_MIN: f32 = crate::layout::ZOOM_MIN as f32;
 pub(super) const PREVIEW_ZOOM_FIT: f32 = 1.0;
 pub(super) const PREVIEW_ZOOM_MAX: f32 = crate::layout::ZOOM_MAX as f32;
 const PREVIEW_ZOOM_EPSILON: f32 = 0.001;
-/// Double-click zoom target when toggling out of Fit.
-const PREVIEW_ZOOM_DOUBLE_CLICK: f32 = 2.0;
 
 pub(super) fn step_preview_zoom(zoom: f32, direction: i8) -> f32 {
     clamp_preview_zoom(crate::layout::step_zoom(f64::from(zoom), direction) as f32)
@@ -71,6 +69,8 @@ pub(super) struct PreviewUiState {
     pub(super) stage_bounds: Option<Bounds<Pixels>>,
     /// The sheet at Fit, before zoom and pan.
     pub(super) fitted: Option<Bounds<Pixels>>,
+    /// Logical pixels per preview pixel at Fit, before pan or detail tiles.
+    fit_scale: f32,
     pub(super) stage_scale_factor: f32,
     pub(super) cleaned_cutter: Option<CutterLine>,
     pub(super) error_details_open: bool,
@@ -859,11 +859,40 @@ impl Viewer {
         self.scan_pan_to((self.scan.pan.0 + dx, self.scan.pan.1 + dy), cx);
     }
 
-    fn scan_toggle_zoom(&mut self, cx: &mut Context<Self>) {
-        if is_fit_zoom(self.scan.zoom) {
-            self.scan_set_zoom(PREVIEW_ZOOM_DOUBLE_CLICK, cx);
+    fn scan_measure_fit(
+        &mut self,
+        stage: Bounds<Pixels>,
+        fitted: Bounds<Pixels>,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let ui = &mut self.scan.preview_ui;
+        ui.stage_bounds = Some(stage);
+        ui.fitted = Some(fitted);
+        // The spread shares one scale. Its height is the taller sheet's, without the gutter.
+        let scale = if height > 0.0 {
+            f32::from(fitted.size.height) / height
         } else {
+            0.0
+        };
+        if ui.fit_scale != scale {
+            ui.fit_scale = scale;
+            if !is_fit_zoom(self.scan.zoom) {
+                cx.notify();
+            }
+        }
+    }
+
+    fn scan_toggle_zoom(&mut self, pointer: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        if !is_fit_zoom(self.scan.zoom) {
             self.scan_set_zoom(PREVIEW_ZOOM_FIT, cx);
+        } else if self.scan.preview_ui.fit_scale > 0.0 {
+            let actual = self.scan.preview_ui.fit_scale.recip();
+            if let Some(pointer) = pointer {
+                self.scan_zoom_around(actual, pointer, cx);
+            } else {
+                self.scan_set_zoom(actual, cx);
+            }
         }
     }
 
@@ -1245,12 +1274,17 @@ impl Viewer {
         let at_fit = is_fit_zoom(self.scan.zoom);
         let can_zoom_out = self.scan.zoom > PREVIEW_ZOOM_MIN + PREVIEW_ZOOM_EPSILON;
         let can_zoom_in = self.scan.zoom < PREVIEW_ZOOM_MAX - PREVIEW_ZOOM_EPSILON;
-        let zoom_label = if at_fit {
+        let zoom_label = if at_fit || self.scan.preview_ui.fit_scale <= 0.0 {
             strings.text("scanCleanup.preview.zoomFit").to_owned()
         } else {
             fill(
                 strings.text("scanCleanup.preview.zoomValue"),
-                &[("zoom", (self.scan.zoom * 100.0).round().to_string())],
+                &[(
+                    "zoom",
+                    (self.scan.zoom * self.scan.preview_ui.fit_scale * 100.0)
+                        .round()
+                        .to_string(),
+                )],
             )
         };
         let toggle_zoom_label = fill(
@@ -1373,7 +1407,7 @@ impl Viewer {
                                 window.prevent_default();
                             })
                             .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                viewer.scan_toggle_zoom(cx);
+                                viewer.scan_toggle_zoom(None, cx);
                             }))
                     })
                     .when(running, |el| el.opacity(tokens::OPACITY_DISABLED))
@@ -2093,8 +2127,12 @@ impl Viewer {
                                         let fitted = zoomed_bounds(unzoomed, zoom, pan);
                                         let scale_factor = window.scale_factor();
                                         entity_orig.update(cx, |viewer, cx| {
-                                            viewer.scan.preview_ui.stage_bounds = Some(bounds);
-                                            viewer.scan.preview_ui.fitted = Some(unzoomed);
+                                            viewer.scan_measure_fit(
+                                                bounds,
+                                                unzoomed,
+                                                orig_h as f32,
+                                                cx,
+                                            );
                                             viewer.scan_painted(Some(fitted), scale_factor, cx);
                                         });
                                         let over = window
@@ -2149,7 +2187,7 @@ impl Viewer {
                             }
                             if !viewer.scan_press(event, cx) {
                                 if event.click_count == 2 {
-                                    viewer.scan_toggle_zoom(cx);
+                                    viewer.scan_toggle_zoom(Some(event.position), cx);
                                 } else {
                                     viewer.scan_start_pan(event.position, cx);
                                 }
@@ -2342,8 +2380,16 @@ impl Viewer {
                                             .flatten();
                                         let scale_factor = window.scale_factor();
                                         entity_clean.update(cx, |viewer, cx| {
-                                            viewer.scan.preview_ui.stage_bounds = Some(bounds);
-                                            viewer.scan.preview_ui.fitted = Some(fitted_union);
+                                            let height = canvas_sizes
+                                                .iter()
+                                                .map(|size| size.1)
+                                                .fold(0.0, f32::max);
+                                            viewer.scan_measure_fit(
+                                                bounds,
+                                                fitted_union,
+                                                height,
+                                                cx,
+                                            );
                                             viewer.scan.preview_ui.stage_scale_factor =
                                                 scale_factor;
                                             viewer.scan.preview_ui.cleaned_cutter = rest_cutter;
@@ -2481,7 +2527,7 @@ impl Viewer {
                                 return;
                             }
                             if event.click_count == 2 {
-                                viewer.scan_toggle_zoom(cx);
+                                viewer.scan_toggle_zoom(Some(event.position), cx);
                             } else if viewer.scan.zoom > PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON {
                                 viewer.scan_start_pan(event.position, cx);
                             } else if held {
@@ -2906,5 +2952,42 @@ impl Viewer {
             .children(zone_bar)
             .child(stage)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod actual_size_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn actual_size_shows_one_preview_pixel_per_logical_pixel_and_returns_to_fit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-actual-size", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let stage = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(500.)));
+                for sizes in [
+                    vec![(1200., 1500.)],
+                    vec![(900., 1200.), (800., 1000.)],
+                    vec![(200., 300.)],
+                ] {
+                    let (fitted, _, _) = fit_cleaned_spread(stage, &sizes, 1., (0., 0.));
+                    viewer.scan_measure_fit(stage, fitted, sizes[0].1, cx);
+                    viewer.scan_toggle_zoom(Some(stage.center()), cx);
+                    let (_, _, sheets) =
+                        fit_cleaned_spread(stage, &sizes, viewer.scan.zoom, viewer.scan.pan);
+                    for (sheet, (width, height)) in sheets.iter().zip(sizes) {
+                        assert!((f32::from(sheet.size.width) - width).abs() < 0.01);
+                        assert!((f32::from(sheet.size.height) - height).abs() < 0.01);
+                    }
+                    viewer.scan_toggle_zoom(None, cx);
+                    assert!(is_fit_zoom(viewer.scan.zoom));
+                    assert_eq!(viewer.scan.pan, (0., 0.));
+                }
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
