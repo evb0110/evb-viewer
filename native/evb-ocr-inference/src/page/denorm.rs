@@ -6,7 +6,6 @@
 //! The subset of normalis.cpp DENORM used in page layout: a layer chain containing rotation and scale
 //! (ColumnFinder `denorm_`: the `rotation_` layer, the RTL mirror layer (x scale -1),
 //! the deskew layer). Origin 0, final shift 0; no block; no x/y map.
-#![allow(dead_code)]
 
 use super::geom::{FCoord, ICoord};
 
@@ -70,24 +69,5 @@ impl Denorm {
             super::geom::int_cast_rounded_f(f.x),
             super::geom::int_cast_rounded_f(f.y),
         )
-    }
-    /// `LocalNormTransform(FCOORD)`: layer `i`
-    fn local_norm(&self, i: usize, pt: FCoord) -> FCoord {
-        let l = &self.layers[i];
-        let mut t = FCoord::new(pt.x - 0.0, pt.y - 0.0);
-        t.x *= l.x_scale;
-        t.y *= l.y_scale;
-        if let Some(r) = l.rotation {
-            t.rotate(r);
-        }
-        FCoord::new(t.x + 0.0, t.y + 0.0)
-    }
-    /// `NormTransform(nullptr, FCOORD)`: from the first layer to the last
-    pub fn norm_transform_f(&self, pt: FCoord) -> FCoord {
-        let mut p = pt;
-        for i in 0..self.layers.len() {
-            p = self.local_norm(i, p);
-        }
-        p
     }
 }

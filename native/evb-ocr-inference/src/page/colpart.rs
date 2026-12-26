@@ -9,13 +9,12 @@
 //! In Tesseract partitions are traversed via pointers; here they are held by id (u32) in the `Parts` arena.
 //! The slot of a deleted partition is not reused (pointer comparisons remain valid).
 //! Blobs are accessed via `&mut [BlobNBox]` (Heap::bb).
-#![allow(dead_code)]
 #![allow(clippy::too_many_arguments)]
 
 use super::bbgrid::{sort_by_box_bottom, sort_by_box_left};
 use super::blobbox::{BlobNBox, FlowType, RegionType, dominates_in_merge};
 use super::elist::{CLinks, EIt, Links, ListId, NIL};
-use super::geom::{DetLineFit, ICoord, Stats, TBox};
+use super::geom::{ICoord, Stats, TBox};
 use super::ocr::PolyType;
 use crate::act::ContractFma;
 
@@ -31,8 +30,6 @@ pub const K_MIN_CHAIN_TEXT_VALUE: i32 = 3;
 pub const K_HORZ_STRONG_TEXTLINE_COUNT: i32 = 8;
 pub const K_HORZ_STRONG_TEXTLINE_HEIGHT: i32 = 10;
 pub const K_HORZ_STRONG_TEXTLINE_ASPECT: i32 = 5;
-pub const K_MAX_BASELINE_ERROR: f64 = 0.4375;
-pub const K_MIN_BASELINE_COVERAGE: f64 = 0.5;
 /// tabfind.h `kColumnWidthFactor`
 pub const K_COLUMN_WIDTH_FACTOR: i32 = 20;
 /// BSTT_COUNT
@@ -105,10 +102,6 @@ pub fn is_line_type(t: RegionType) -> bool {
 pub fn unmergeable_type(t: RegionType) -> bool {
     is_line_type(t) || t == RegionType::RectImage || t == RegionType::PolyImage
 }
-/// `BLOBNBOX::IsImageType`
-pub fn is_image_type(t: RegionType) -> bool {
-    t == RegionType::RectImage || t == RegionType::PolyImage
-}
 /// `BLOBNBOX::IsTextType`
 pub fn is_text_type(t: RegionType) -> bool {
     t == RegionType::Text || t == RegionType::VertText
@@ -166,10 +159,6 @@ impl BlobNBox {
             return false;
         }
         true
-    }
-    /// `DeletableNoise`
-    pub fn deletable(&self) -> bool {
-        self.owner == NIL && self.region_type == RegionType::Noise
     }
 }
 
@@ -281,6 +270,7 @@ impl DpPoint {
 
 // ------------------------------------------------------------------ ColPartition
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub struct ColPartition {
     pub alive: bool,
     pub left_margin: i32,
@@ -336,12 +326,6 @@ impl ColPartition {
     pub fn mid_y(&self) -> i32 {
         (self.bounding_box.t + self.bounding_box.b) / 2
     }
-    pub fn median_y(&self) -> i32 {
-        (self.median_top + self.median_bottom) / 2
-    }
-    pub fn mid_x(&self) -> i32 {
-        (self.bounding_box.l + self.bounding_box.r) / 2
-    }
     pub fn sort_key(&self, x: i32, y: i32) -> i32 {
         sort_key(self.vertical, x, y)
     }
@@ -365,9 +349,6 @@ impl ColPartition {
     }
     pub fn right_at_y(&self, y: i32) -> i32 {
         self.x_at_y(self.right_key, y)
-    }
-    pub fn is_left_of(&self, o: &ColPartition) -> bool {
-        self.bounding_box.r < o.bounding_box.r
     }
     pub fn column_contains(&self, x: i32, y: i32) -> bool {
         self.left_at_y(y) - 1 <= x && x <= self.right_at_y(y) + 1
@@ -434,9 +415,6 @@ impl ColPartition {
     }
     pub fn is_unmergeable_type(&self) -> bool {
         unmergeable_type(self.blob_type) || self.type_ == PolyType::Noise
-    }
-    pub fn is_vertical_line(&self) -> bool {
-        self.is_vertical_type() && self.is_line_type()
     }
     pub fn is_horizontal_line(&self) -> bool {
         self.is_horizontal_type() && self.is_line_type()
@@ -625,34 +603,6 @@ impl ColPartition {
         self.median_height as f64 <= o.median_height as f64 * K_MAX_SIZE_RATIO
             && o.median_height as f64 <= self.median_height as f64 * K_MAX_SIZE_RATIO
     }
-    /// `ThisPartitionBetter`
-    pub fn this_partition_better(&self, bx: &TBox, other: &ColPartition) -> bool {
-        let (left, right) = (bx.l, bx.r);
-        if left < self.left_margin || right > self.right_margin {
-            return false;
-        }
-        if left < other.left_margin || right > other.right_margin {
-            return true;
-        }
-        let (top, bottom) = (bx.t, bx.b);
-        let this_overlap = top.min(self.median_top) - bottom.max(self.median_bottom);
-        let other_overlap = top.min(other.median_top) - bottom.max(other.median_bottom);
-        let this_miss = self.median_top - self.median_bottom - this_overlap;
-        let other_miss = other.median_top - other.median_bottom - other_overlap;
-        if this_miss < other_miss {
-            return true;
-        }
-        if this_miss > other_miss {
-            return false;
-        }
-        if this_overlap > other_overlap {
-            return true;
-        }
-        if this_overlap < other_overlap {
-            return false;
-        }
-        self.median_top >= other.median_top
-    }
 }
 
 /// ColPartition store: arena + ColPartition_LIST links (ELIST2) + CLIST cells (boxes, partners).
@@ -698,9 +648,6 @@ impl Parts {
     }
     pub fn new_list(&mut self) -> ListId {
         self.l.new_list()
-    }
-    pub fn new_clist(&mut self) -> ListId {
-        self.cl.new_list()
     }
 
     /// `ColPartition(blob_type, vertical)`
@@ -1118,34 +1065,6 @@ impl Parts {
     /// `RightBlobRule`
     pub fn right_blob_rule(&self, bb: &[BlobNBox], p: u32) -> i32 {
         bb[self.cl.last_data(self.v[p as usize].boxes) as usize].right_rule
-    }
-
-    /// `SpecialBlobsCount`
-    pub fn special_blobs_count(
-        &self,
-        bb: &[BlobNBox],
-        p: u32,
-        t: super::blobbox::SpecialText,
-    ) -> i32 {
-        self.boxes(p)
-            .iter()
-            .filter(|&&b| bb[b as usize].spt_type == t)
-            .count() as i32
-    }
-    /// `ComputeSpecialBlobsDensity`
-    pub fn compute_special_blobs_density(&mut self, bb: &[BlobNBox], p: u32) {
-        self.v[p as usize].special_blobs_densities = [0.0; BSTT_COUNT];
-        let ids = self.boxes(p);
-        if ids.is_empty() {
-            return;
-        }
-        for &b in &ids {
-            self.v[p as usize].special_blobs_densities[bb[b as usize].spt_type as usize] += 1.0;
-        }
-        let n = ids.len() as f32;
-        for d in self.v[p as usize].special_blobs_densities.iter_mut() {
-            *d /= n;
-        }
     }
 
     /// `AddPartner`
@@ -1726,65 +1645,6 @@ impl Parts {
         }
     }
 
-    /// `HasGoodBaseline`
-    pub fn has_good_baseline(&self, bb: &[BlobNBox], p: u32) -> bool {
-        let mut linepoints = DetLineFit::default();
-        let mut total_height = 0;
-        let mut coverage = 0;
-        let mut height_count = 0;
-        let ids = self.boxes(p);
-        let n = ids.len();
-
-        let mut bx = bb[ids[0] as usize].bx;
-        let width = if self.v[p as usize].is_vertical_type() {
-            let first_pt = ICoord { x: bx.r, y: bx.b };
-            linepoints.add(first_pt);
-            let mut i = 1;
-            while i < n && i != n - 1 {
-                bx = bb[ids[i] as usize].bx;
-                linepoints.add(ICoord {
-                    x: bx.r,
-                    y: w16((bx.t + bx.b) / 2),
-                });
-                total_height += bx.width();
-                coverage += bx.height();
-                height_count += 1;
-                i += 1;
-            }
-            let last = if n == 1 { ids[0] } else { ids[n - 1] };
-            bx = bb[last as usize].bx;
-            let last_pt = ICoord { x: bx.r, y: bx.t };
-            linepoints.add(last_pt);
-            last_pt.y - first_pt.y
-        } else {
-            let first_pt = ICoord { x: bx.l, y: bx.b };
-            linepoints.add(first_pt);
-            let mut i = 1;
-            while i < n && i != n - 1 {
-                bx = bb[ids[i] as usize].bx;
-                linepoints.add(ICoord {
-                    x: w16((bx.l + bx.r) / 2),
-                    y: bx.b,
-                });
-                total_height += bx.height();
-                coverage += bx.width();
-                height_count += 1;
-                i += 1;
-            }
-            let last = if n == 1 { ids[0] } else { ids[n - 1] };
-            bx = bb[last as usize].bx;
-            let last_pt = ICoord { x: bx.r, y: bx.b };
-            linepoints.add(last_pt);
-            last_pt.x - first_pt.x
-        };
-        if height_count == 0 {
-            return false;
-        }
-        let max_error = K_MAX_BASELINE_ERROR * total_height as f64 / height_count as f64;
-        let (error, _, _) = linepoints.fit();
-        error < max_error && coverage as f64 >= K_MIN_BASELINE_COVERAGE * width as f64
-    }
-
     /// `SmoothPartnerRun`
     pub fn smooth_partner_run(&mut self, p: u32, working_set_count: i32) {
         let mut left_stats = Stats::new(0, working_set_count - 1);
@@ -1915,9 +1775,6 @@ impl Parts {
     pub fn list_ids(&self, l: ListId) -> Vec<u32> {
         self.l.ids(l)
     }
-    pub fn list_push(&mut self, l: ListId, p: u32) {
-        self.l.push_back(l, p);
-    }
     pub fn list_sort(&mut self, l: ListId, cmp: impl Fn(&ColPartition, &ColPartition) -> i32) {
         let v = &self.v;
         self.l.sort(l, |a, b| cmp(&v[a as usize], &v[b as usize]));
@@ -1928,12 +1785,10 @@ impl Parts {
 }
 
 // ------------------------------------------------------------------ LineSpacingBlocks helpers
-const PN_ABOVE2: usize = 0;
 const PN_ABOVE1: usize = 1;
 const PN_UPPER: usize = 2;
 const PN_LOWER: usize = 3;
 const PN_BELOW1: usize = 4;
-const PN_BELOW2: usize = 5;
 const PN_COUNT: usize = 6;
 
 /// `MedianSpacing(page_height, it)`: from the iterator's position to the end of the loop

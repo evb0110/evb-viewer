@@ -6,7 +6,6 @@
 
 //! textlineprojection.cpp port: TextlineProjection — the projection of blobs spread along the text line
 //! direction (8 bpp, scale = resolution/100) and box/partition evaluations on that projection.
-#![allow(dead_code)]
 
 use super::blobbox::{BND_ABOVE, BND_BELOW, BND_LEFT, BND_RIGHT, BlobNBox, Heap};
 use super::colpart::{ColPartition, Parts};
@@ -477,36 +476,6 @@ impl TextlineProjection {
         div_rounded(total, count)
     }
 
-    /// `IncrementRectangle8Bit(box)`
-    fn increment_rectangle_8bit(&mut self, bx: &TBox) {
-        let scaled_left = self.image_x_to_projection_x(bx.l);
-        let scaled_top = self.image_y_to_projection_y(bx.t);
-        let scaled_right = self.image_x_to_projection_x(bx.r);
-        let scaled_bottom = self.image_y_to_projection_y(bx.b);
-        let p = self.pix.as_mut().unwrap();
-        for y in scaled_top..=scaled_bottom {
-            for x in scaled_left..=scaled_right {
-                let pixel = p.get(x, y);
-                if pixel < 255 {
-                    p.set(x, y, (pixel + 1) as u8);
-                }
-            }
-        }
-    }
-
-    /// `ProjectBlobs(blobs, rotation, nontext_map_box, nontext_map)`
-    fn project_blobs(
-        &mut self,
-        h: &Heap,
-        blobs: ListId,
-        rotation: FCoord,
-        nontext_map_box: &TBox,
-        nontext_map: &PBits,
-    ) {
-        let rects = self.blob_rects(h, blobs, rotation, nontext_map_box, nontext_map);
-        self.add_rectangles_8bit(&rects);
-    }
-
     /// The projection rectangles (scaled, inclusive: left, top, right, bottom) of `IncrementRectangle8Bit`
     /// for the blobs' spread boxes (`ProjectBlobs`). The boxes only read the blobs and the non-text map:
     /// computed in parallel.
@@ -672,5 +641,4 @@ fn denorm_pt(d: &Denorm, p: TPoint) -> TPoint {
     TPoint::new(r.x, r.y)
 }
 
-#[allow(unused)]
 fn _u(_: LBox) {}

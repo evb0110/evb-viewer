@@ -334,12 +334,6 @@ fn float_w(g: &[&Weights]) -> bool {
     matches!(g[0], Weights::Float { .. })
 }
 
-/// Panicking version of `try_prepare` (old signature). It may panic on unverified, hand-built
-/// networks; library users should use `try_prepare`.
-pub fn prepare(l: &Layer) -> Prep {
-    try_prepare(l).unwrap_or_else(|e| panic!("invalid network: {e}"))
-}
-
 /// Verifies that the weight matrices are in the same mode, `rows` x `cols` and (if int) sufficiently scaled.
 fn check_weights(ws: &[&Weights], rows: usize, cols: usize) -> Result<(), String> {
     let int = ws[0].is_int();

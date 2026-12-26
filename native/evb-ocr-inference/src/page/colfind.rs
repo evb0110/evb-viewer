@@ -10,7 +10,6 @@
 //!
 //! OSD (PSM 0/1 orientation detection) and equation detection (legacy) are absent: `osd_orientation` = 0,
 //! `equation_detect_` = nullptr (same as LSTM-only Tesseract).
-#![allow(dead_code)]
 #![allow(clippy::too_many_arguments)]
 
 use super::blobbox::{BlobNBox, FlowType, Heap, RegionType};
@@ -36,10 +35,6 @@ const K_MIN_GUTTER_WIDTH_GRID: f64 = 0.5;
 const K_MAX_DIST_TO_PART_SIZE_RATIO: f64 = 1.5;
 /// textord_tabfind_find_tables
 const TEXTORD_TABFIND_FIND_TABLES: bool = true;
-/// textord_tabfind_aligned_gap_fraction
-pub const TEXTORD_TABFIND_ALIGNED_GAP_FRACTION: f64 = 0.75;
-/// textord_tabfind_vertical_text_ratio
-pub const TEXTORD_TABFIND_VERTICAL_TEXT_RATIO: f64 = 0.5;
 /// kMinCredibleResolution / kMaxCredibleResolution / kResolutionEstimationFactor
 pub const K_MIN_CREDIBLE_RESOLUTION: i32 = 70;
 pub const K_MAX_CREDIBLE_RESOLUTION: i32 = 2400;
@@ -1481,20 +1476,9 @@ pub struct AutoSegOut {
     pub diacritic_blobs: ListId,
 }
 
-/// `Tesseract::AutoPageSeg` (+ `SetupPageSegAndDetectOrientation`): column/block finding on the binary image `bin` (lines are
-/// removed). `rtl`: the main language is right-to-left (`right_to_left()`).
-/// Returns the Heap and the block lists; if the blocks are empty the page is empty.
-pub fn auto_page_seg(
-    bin: &mut Bitmap,
-    source_resolution: i32,
-    pageseg_mode: i32,
-    rtl: bool,
-    lp: &super::lparams::LayoutParams,
-) -> (Heap, AutoSegOut) {
-    auto_page_seg_in(bin, false, source_resolution, pageseg_mode, rtl, lp)
-}
-
-/// [`auto_page_seg`]; `release`: the caller does not need `bin` afterwards, its memory is freed (`bin` becomes
+/// `Tesseract::AutoPageSeg` (+ `SetupPageSegAndDetectOrientation`): column/block finding on the binary image
+/// `bin` (lines are removed). `rtl`: the main language is right-to-left (`right_to_left()`).
+/// Returns the Heap and the block lists; if the blocks are empty the page is empty. `release`: the caller does not need `bin` afterwards, its memory is freed (`bin` becomes
 /// empty) as soon as the components have been found (the rest of the analysis works on the blobs and the
 /// packed masks).
 pub(crate) fn auto_page_seg_in(
@@ -1607,5 +1591,4 @@ pub(crate) fn auto_page_seg_in(
     (h, out)
 }
 
-#[allow(unused)]
 fn _unused(_: &ColPartition, _: &BlobNBox, _: FlowType) {}

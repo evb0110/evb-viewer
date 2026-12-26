@@ -8,7 +8,6 @@
 //!
 //! AlignedBlob is a BlobGrid: `grid` holds blob ids (`Heap::bb[id]`). Debugging
 //! (`WithinTestRegion`, textord_debug_tabfind = 0) is always off.
-#![allow(dead_code)]
 
 use super::bbgrid::{BBGrid, GridSearch};
 use super::blobbox::{BlobNBox, TabType};
@@ -147,11 +146,6 @@ impl AlignedBlob {
         AlignedBlob {
             grid: BBGrid::new(gridsize, bleft, tright),
         }
-    }
-
-    /// `WithinTestRegion`: always false because the debug level is 0.
-    pub fn within_test_region(_detail_level: i32, _x: i32, _y: i32) -> bool {
-        false
     }
 
     /// `FindVerticalAlignment`: id of the TabVector found (None if none).

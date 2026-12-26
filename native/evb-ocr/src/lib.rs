@@ -8,10 +8,8 @@ pub use projection::Recognition;
 
 pub use evb_ocr_inference::result::{iter::StrongDirection, BBox, BlockKind, Orientation};
 use evb_ocr_inference::{
-    multilang::MultiEngine,
-    page::{api::recognize_page_multi, thresh::ThresholdMethod},
-    result::iter::Level,
-    Engine, ImageRef as InferenceImageRef, PageOptions,
+    multilang::MultiEngine, recognize_page_multi, result::iter::Level, Engine,
+    ImageRef as InferenceImageRef, PageOptions, ThresholdMethod,
 };
 use evb_ocr_policy::recognition;
 use std::{path::Path, sync::Arc};

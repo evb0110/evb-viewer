@@ -10,7 +10,6 @@
 //! `reduced_box_next`, `reduced_box_for_blob`). The parameters are Tesseract defaults (tosp_*); those the
 //! language configuration can change (`tosp_old_to_method`, `tosp_old_to_constrain_sp_kn`,
 //! `tosp_old_sp_kn_th_factor`, `tosp_only_small_gaps_for_kern`, `tosp_use_pre_chopping`) are read from `Heap::lp`.
-#![allow(dead_code)]
 #![allow(unused_assignments)]
 #![allow(clippy::too_many_arguments)]
 

@@ -45,6 +45,7 @@ pub const CXX: Cxx = if cfg!(any(
 /// Every place was verified by disassembly (macOS: Apple clang 17 / Xcode 26; Linux arm64: Ubuntu 24.04
 /// GCC 13.3, default cmake Release; docker/Dockerfile environment). When a new place is added it is recorded in [`fused`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code)]
 pub enum Site {
     /// functions.h:56/71 `Tanh`/`Logistic`: `i0 + (i1 - i0) * (x - index)`
     ActInterp,
@@ -65,7 +66,7 @@ pub enum Site {
     /// dotproductfma.cpp / dotproductavx512.cpp tail `result += *u++ * *v++` (these files are compiled
     /// with `-mfma` / `-mavx512f`, which also enables FMA). This entry is only the *default* of the
     /// scalar remainder; the exact shape of the tail depends on the compiler AND the optimization
-    /// level and is selected at runtime by [`crate::gemm::x86_tail`] (disassembly, GCC 11–15 / clang 18–21):
+    /// level (disassembly, GCC 11–15 / clang 18–21):
     /// clang: every element fused; GCC `-O3` (cmake Release): an unfused 8-wide (`vmulps`) block,
     /// for DotProductFMA also an unfused 4-wide block, the rest fused; GCC `-O2` (autotools /
     /// distribution packages, e.g. Ubuntu `libtesseract5`): vectorized but never contracted -> all unfused.
@@ -91,6 +92,7 @@ pub enum Site {
 /// x86-64-v3 (AVX2 + FMA) and above do, and GCC contracts by default (`-ffp-contract=fast`).
 ///
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code)]
 pub enum X86Level {
     /// `-march=x86-64` / `x86-64-v2`: no FMA instructions, nothing is contracted.
     Baseline,
@@ -116,7 +118,7 @@ pub const fn x86_level() -> X86Level {
 /// | x86_64 + GCC, x86-64-v3 ([`fused_in`]) | yes | — | no | yes | yes | yes¹ |
 /// | x86_64 + MSVC | no | — | no | no | no | no (not verified) |
 ///
-/// ¹ the scalar remainder only; see [`Site::X86DotTail`] and [`crate::gemm::X86Tail`].
+/// ¹ the scalar remainder only; see [`Site::X86DotTail`].
 pub const fn fused_default(site: Site) -> bool {
     if let Site::X86DotTail = site {
         return cfg!(target_arch = "x86_64") && !matches!(CXX, Cxx::Msvc);
@@ -136,8 +138,7 @@ pub const fn fused_default(site: Site) -> bool {
 /// from the disassembly of Tesseract 5.5.4 built by Ubuntu 26.04's amd64v3 `gcc-15` (cmake Release, -O3):
 /// `Tanh`/`Logistic` interpolation `vfmadd132ss`/`vfnmsub132ss`, the LSTM `MultiplyAccumulate` and
 /// `LTRResultIterator::Confidence` `vfmadd`, the hOCR choice confidence `vfnmadd132sd`, `LLSQ::add` as in
-/// [`Site::LlsqAdd`]/[`Site::LlsqAddPair`], `LLSQ::remove` `vfnmadd`; DotProductAVX/SSE tails see
-/// [`crate::gemm::avx_sse_tail`].
+/// [`Site::LlsqAdd`]/[`Site::LlsqAddPair`], `LLSQ::remove` `vfnmadd`.
 pub const fn fused_in(level: X86Level, site: Site) -> bool {
     match level {
         X86Level::Baseline => matches!(site, Site::X86DotTail),
@@ -198,6 +199,7 @@ impl ContractFma for f64 {
 /// Compile-time default of the activation interpolation contraction ([`Site::ActInterp`] per
 /// [`fused_default`]); the aarch64 vector kernels choose by it. On x86-64 the run-time [`fma_contract`]
 /// decides ([`x86_level`]).
+#[allow(dead_code)]
 pub const FMA_CONTRACT: bool = fused_default(Site::ActInterp);
 
 /// Does the reference contract `a * b + c` ([`Site::Contract`], run time: includes [`x86_level`])? For the
@@ -277,9 +279,6 @@ pub fn logistic(x: f32) -> f32 {
     }
 }
 
-/// Old API (tables are static; no warmup needed). Can be deleted once the calls are removed.
-pub fn warm() {}
-
 pub fn tanh_slice(v: &mut [f32]) {
     apply(v, false)
 }
@@ -299,6 +298,7 @@ fn apply_scalar_n<const F: bool>(v: &mut [f32], logistic_fn: bool) {
 }
 
 #[inline(always)]
+#[allow(dead_code)]
 fn apply_scalar(v: &mut [f32], logistic_fn: bool) {
     if fused(Site::ActInterp) {
         apply_scalar_n::<true>(v, logistic_fn)
@@ -311,6 +311,7 @@ fn apply_scalar(v: &mut [f32], logistic_fn: bool) {
 /// scalar [`tanh`]/[`logistic`] (same f32 operations in the same order); they differ only in how the
 /// two table entries per element are fetched.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code)]
 pub enum ActImpl {
     /// scalar loop
     Scalar,
@@ -329,6 +330,7 @@ pub enum ActImpl {
 
 impl ActImpl {
     /// Can it run on this CPU (with the active [`crate::gemm::isa`])?
+    #[allow(dead_code)]
     pub fn available(self) -> bool {
         #[cfg(target_arch = "x86_64")]
         {
@@ -350,6 +352,7 @@ impl ActImpl {
         }
     }
 
+    #[allow(dead_code)]
     pub fn detect() -> ActImpl {
         if ActImpl::Pair.available() {
             ActImpl::Pair
@@ -359,6 +362,7 @@ impl ActImpl {
     }
 }
 
+#[allow(dead_code)]
 pub fn act_impl() -> ActImpl {
     static M: std::sync::OnceLock<ActImpl> = std::sync::OnceLock::new();
     *M.get_or_init(ActImpl::detect)
@@ -371,6 +375,7 @@ fn apply(v: &mut [f32], logistic: bool) {
 
 /// tanh (`logistic == false`) or logistic in place with a specific implementation (benchmarks/tests);
 /// an implementation unavailable on this CPU falls back to scalar. Bit-identical for every `imp`.
+#[allow(dead_code)]
 pub fn apply_with(imp: ActImpl, v: &mut [f32], logistic: bool) {
     let imp = if imp.available() {
         imp

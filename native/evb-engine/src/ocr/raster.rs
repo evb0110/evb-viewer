@@ -99,23 +99,6 @@ impl OcrRaster {
         }
     }
 
-    #[cfg(test)]
-    #[allow(dead_code)]
-    pub(crate) fn to_ocr_image(&self) -> Image {
-        match &self.pixels {
-            Pixels::Gray(data) => Image::Gray {
-                width: self.width,
-                height: self.height,
-                data: data.clone(),
-            },
-            Pixels::Rgb(data) => Image::Rgb {
-                width: self.width,
-                height: self.height,
-                data: data.clone(),
-            },
-        }
-    }
-
     pub(crate) fn detect_orientation(&self) -> OrientationPrediction {
         let w = self.width;
         let h = self.height;

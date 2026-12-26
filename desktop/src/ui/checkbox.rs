@@ -32,14 +32,6 @@ pub enum CheckboxState {
 }
 
 impl CheckboxState {
-    pub fn is_checked(self) -> bool {
-        self == Self::Checked
-    }
-
-    pub fn is_indeterminate(self) -> bool {
-        self == Self::Indeterminate
-    }
-
     fn toggled(self) -> Toggled {
         match self {
             Self::Unchecked => Toggled::False,

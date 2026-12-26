@@ -140,14 +140,6 @@ pub fn binarize(planes: &[&Gray]) -> Vec<bool> {
     out
 }
 
-/// Crop box of the single word of PSM 13 (raw line): all blobs are one line, flat baseline, no noise
-/// cleanup; the word box is extended to baseline + descender/x-height + ascender (`LSTMRecognizeWord`,
-/// int16 truncation), expanded by `kImagePadding` and clipped to the image (`GetRectImage`). (x, y, w, h) top-down.
-/// In Tesseract, while the base language's PSM is 8/13, sub-languages with a different PSM recognize this box.
-pub fn raw_line_word_box(planes: &[&Gray]) -> Rect {
-    single_word_box(planes, 13)
-}
-
 /// PSM 8 (single word) / 13 (raw line) / 10 (single character) word crop box; see [`raw_line_word_box`].
 pub fn single_word_box(planes: &[&Gray], psm: i32) -> Rect {
     single_word_box_lp(planes, psm, &crate::page::lparams::LayoutParams::default())

@@ -10,13 +10,12 @@
 //! Port of imagefind.cpp: `ImageFind::FindImages` (photo region mask via the Leptonica halftone mask).
 //! Leptonica `pixGenerateHalftoneMask` (pageseg.c) is here too. Also `FindImagePartitions` /
 //! `TransferImagePartsToImageMask` and their helpers (building image ColPartitions from the mask).
-#![allow(dead_code)]
 
 use super::bbgrid::GridSearch;
 use super::blobbox::{BND_ABOVE, BND_BELOW, BND_LEFT, BND_RIGHT, FlowType, Heap, RegionType};
 use super::colpart::Parts;
+pub use super::colpartgrid::count_pixels_in_rotated_box;
 use super::colpartgrid::{PartGrid, any_pixels_in_rotated_box};
-pub use super::colpartgrid::{blank_image_in_between, count_pixels_in_rotated_box};
 use super::elist::{EIt, ListId, NIL};
 use super::geom::{FCoord, TBox};
 use super::lept::{self, LBox};
@@ -27,12 +26,7 @@ use super::pbits::WordCounts;
 
 const K_MIN_IMAGE_FIND_SIZE: i32 = 100;
 
-/// `pixGenerateHalftoneMask(pixs, NULL, &htfound, NULL)`: (mask, found); None if the image is < 100.
-pub fn generate_halftone_mask(pixs: &Bitmap) -> Option<(Bitmap, bool)> {
-    generate_halftone_mask_p(&PBits::from_bitmap(pixs)).map(|(m, f)| (m.to_bitmap(), f))
-}
-
-/// [`generate_halftone_mask`] on packed images.
+/// `pixGenerateHalftoneMask(pixs, NULL, &htfound, NULL)` on packed images: (mask, found); None if the image is < 100.
 fn generate_halftone_mask_p(pixs: &PBits) -> Option<(PBits, bool)> {
     if pixs.w < 100 || pixs.h < 100 {
         return None;
@@ -49,19 +43,7 @@ fn generate_halftone_mask_p(pixs: &PBits) -> Option<(PBits, bool)> {
     Some((pixd, found))
 }
 
-/// `ImageFind::FindImages`: photo mask the same size as the input (all zero if none is found).
-/// Computed on packed 1 bpp images (pixel-for-pixel the byte operations).
-pub fn find_images(pix: &Bitmap) -> Bitmap {
-    find_images_bits(pix).to_bitmap()
-}
-
-/// [`find_images`] returning the packed mask (1 bit per pixel; the page-sized masks of the layout analysis
-/// are kept packed).
-pub fn find_images_bits(pix: &Bitmap) -> PBits {
-    find_images_packed(&PBits::from_bitmap(pix))
-}
-
-/// [`find_images_bits`] on the packed image.
+/// `ImageFind::FindImages` on the packed image: photo mask the same size as the input (all zero if none is found).
 pub fn find_images_packed(pixp: &PBits) -> PBits {
     let (width, height) = (pixp.w, pixp.h);
     if width / 2 < K_MIN_IMAGE_FIND_SIZE || height / 2 < K_MIN_IMAGE_FIND_SIZE {
@@ -303,11 +285,6 @@ fn conn_comp_and_rectangularize(pix: &PBits) -> Vec<(LBox, Option<Bitmap>)> {
     out
 }
 
-/// `pixClipToForeground`: the foreground box of the whole image
-fn clip_to_foreground(pix: &Bitmap) -> Option<LBox> {
-    lept::scan_bounds(pix, 0, 0, pix.w - 1, pix.h - 1)
-}
-
 /// Leptonica `boxCreate` (negative x/y are clipped; None if invalid)
 fn box_create(mut x: i32, mut y: i32, mut w: i32, mut h: i32) -> Option<LBox> {
     if w < 0 || h < 0 {
@@ -328,49 +305,6 @@ fn box_create(mut x: i32, mut y: i32, mut w: i32, mut h: i32) -> Option<LBox> {
         }
     }
     Some(LBox::new(x, y, w, h))
-}
-
-/// `pixClipBoxToForeground(pix, box, NULL, &boxd)`
-fn clip_box_to_foreground(pix: &Bitmap, bx: Option<LBox>) -> Option<LBox> {
-    let Some(b) = bx else {
-        return clip_to_foreground(pix);
-    };
-    let cbw = b.w.min(pix.w - b.x);
-    let cbh = b.h.min(pix.h - b.y);
-    if cbw < 0 || cbh < 0 {
-        return None;
-    }
-    let boxt = box_create(b.x, b.y, cbw, cbh)?;
-    // pixScanForForeground: boxClipToRectangle
-    if boxt.x >= pix.w || boxt.y >= pix.h || boxt.x + boxt.w <= 0 || boxt.y + boxt.h <= 0 {
-        return None;
-    }
-    let c = boxt
-        .clip_to(pix.w, pix.h)
-        .unwrap_or(LBox::new(boxt.x, boxt.y, 0, 0));
-    // four-direction scan = bounding box of the foreground pixels
-    lept::scan_bounds(pix, c.x, c.y, c.x + c.w - 1, c.y + c.h - 1)
-}
-
-/// `ImageFind::BoundsWithinRect`: shrinks the rectangle to the black pixels inside it; false if there are none.
-pub fn bounds_within_rect(
-    pix: &Bitmap,
-    x_start: &mut i32,
-    y_start: &mut i32,
-    x_end: &mut i32,
-    y_end: &mut i32,
-) -> bool {
-    let input_box = box_create(*x_start, *y_start, *x_end - *x_start, *y_end - *y_start);
-    match clip_box_to_foreground(pix, input_box) {
-        Some(b) => {
-            *x_start = b.x;
-            *y_start = b.y;
-            *x_end = b.x + b.w;
-            *y_end = b.y + b.h;
-            true
-        }
-        None => false,
-    }
 }
 
 /// `AttemptToShrinkBox`: shrinks the x bounds of the slice until the outermost columns contain a black pixel.

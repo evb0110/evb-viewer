@@ -2105,30 +2105,6 @@ pub fn clean_page_with_color(
     .map_err(|error| error.to_string())
 }
 
-pub fn clean_page_with_color_and_document_prior(
-    source: &GrayImage,
-    color_source: Option<&RgbImage>,
-    options: &CleanupOptions,
-    source_page_index: usize,
-    document_prior: Option<DocumentPrior>,
-) -> Result<PageCleanupResult, String> {
-    let mut timings = PageStageTimings::default();
-    clean_page_with_color_and_calibration_config(
-        source,
-        color_source,
-        None,
-        None,
-        None,
-        options,
-        source_page_index,
-        CalibrationConfig::default(),
-        document_prior,
-        PageRenderPolicy::COMPLETE,
-        &mut timings,
-    )
-    .map_err(|error| error.to_string())
-}
-
 /// Test/diagnostic entrypoint for proving that a fixed analysis plane owns all
 /// decisions while a different raster supplies only rendered output pixels.
 #[doc(hidden)]

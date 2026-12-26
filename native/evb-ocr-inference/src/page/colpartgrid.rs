@@ -7,7 +7,6 @@
 
 //! Port of colpartitiongrid.cpp (ColPartitionGrid: the BBGrid of ColPartitions) and
 //! ColPartition::RefinePartners / RefineTextPartnersByMerge (the ones that need the grid).
-#![allow(dead_code)]
 #![allow(clippy::too_many_arguments)]
 
 use super::bbgrid::{BBGrid, GridSearch, sort_by_box_left};
@@ -96,16 +95,6 @@ impl PixIntegral {
         let _ = SAT_POOL.try_with(|p| p.borrow_mut().clear());
     }
 
-    /// Table over the black pixels' bounding box (found by a scan first: pays off for sparse images).
-    pub fn new(b: &Bitmap) -> PixIntegral {
-        let fg = if b.w > 0 && b.h > 0 {
-            super::lept::scan_bounds(b, 0, 0, b.w - 1, b.h - 1)
-        } else {
-            None
-        };
-        Self::build(b, fg)
-    }
-
     /// [`PixIntegral::new`] for a packed image (the foreground box is unpacked for the build).
     pub fn new_bits(p: &super::pbits::PBits) -> PixIntegral {
         let fg = if p.w > 0 && p.h > 0 {
@@ -128,12 +117,6 @@ impl PixIntegral {
         let mut r = Self::build(&crop, Some(super::lept::LBox::new(0, 0, fg.w, fg.h)));
         (r.w, r.h, r.ox, r.oy) = (p.w, p.h, fg.x, fg.y);
         r
-    }
-
-    /// Table over the whole image (for dense images, e.g. a component's own clip).
-    pub fn new_full(b: &Bitmap) -> PixIntegral {
-        let fg = (b.w > 0 && b.h > 0).then(|| super::lept::LBox::new(0, 0, b.w, b.h));
-        Self::build(b, fg)
     }
 
     fn build(b: &Bitmap, fg: Option<super::lept::LBox>) -> PixIntegral {
@@ -491,9 +474,6 @@ impl PartGrid {
     }
     pub fn gridheight(&self) -> i32 {
         self.g.gridheight()
-    }
-    pub fn gridwidth(&self) -> i32 {
-        self.g.gridwidth()
     }
     pub fn bleft(&self) -> ICoord {
         self.g.bleft()
@@ -991,13 +971,6 @@ impl PartGrid {
         NIL
     }
 
-    /// `ClaimBoxes`
-    pub fn claim_boxes(&self, ps: &Parts, bb: &mut [BlobNBox]) {
-        for p in self.all_parts(ps) {
-            ps.claim_boxes(bb, p);
-        }
-    }
-
     /// `ReTypeBlobs(im_blobs)`: image blobs are added to the `im_blobs` list
     pub fn retype_blobs(&mut self, ps: &mut Parts, h: &mut Heap, im_blobs: ListId) {
         let mut im_it = EIt::new(&h.bbl, im_blobs);
@@ -1048,25 +1021,6 @@ impl PartGrid {
         }
     }
 
-    /// `RecomputeBounds(gridsize, bleft, tright, vertical)`
-    pub fn recompute_bounds(
-        &mut self,
-        ps: &mut Parts,
-        bb: &[BlobNBox],
-        gridsize: i32,
-        bleft: ICoord,
-        tright: ICoord,
-        vertical: ICoord,
-    ) {
-        let parts = self.all_parts(ps);
-        self.init(gridsize, bleft, tright);
-        for p in parts {
-            ps[p].vertical = vertical;
-            ps.compute_limits(bb, p);
-            self.insert(ps, true, true, p);
-        }
-    }
-
     /// `GridFindMargins(best_columns)`
     pub fn grid_find_margins(&self, ps: &mut Parts, sets: &Sets, best_columns: Option<&[u32]>) {
         let mut gs = GridSearch::new();
@@ -1089,25 +1043,6 @@ impl PartGrid {
         for (&(part, _), (l, r)) in todo.iter().zip(margins) {
             ps[part].left_margin = l;
             ps[part].right_margin = r;
-        }
-    }
-
-    /// `ListFindMargins(best_columns, parts)`
-    pub fn list_find_margins(
-        &self,
-        ps: &mut Parts,
-        sets: &Sets,
-        best_columns: Option<&[u32]>,
-        parts: ListId,
-    ) {
-        for part in ps.l.ids(parts) {
-            let mut columns = NIL;
-            if let Some(bc) = best_columns {
-                let pb = ps[part].bounding_box;
-                let (_, gy) = self.g.grid_coords(pb.l, pb.b);
-                columns = bc[gy as usize];
-            }
-            self.find_partition_margins(ps, sets, columns, part);
         }
     }
 
@@ -1272,14 +1207,6 @@ impl PartGrid {
         }
     }
 
-    /// `FindPartitionPartners(upper, part)`
-    pub fn find_partition_partners(&self, ps: &mut Parts, upper: bool, part: u32) {
-        let best = self.partition_partner(ps, upper, part);
-        if best != NIL {
-            ps.add_partner(part, upper, best);
-        }
-    }
-
     /// The partner `FindPartitionPartners(upper, part)` adds (NIL: none).
     fn partition_partner(&self, ps: &Parts, upper: bool, part: u32) -> u32 {
         if ps[part].type_ == PolyType::Noise {
@@ -1329,14 +1256,6 @@ impl PartGrid {
             }
         }
         best_neighbour
-    }
-
-    /// `FindVPartitionPartners(to_the_left, part)`
-    pub fn find_v_partition_partners(&self, ps: &mut Parts, to_the_left: bool, part: u32) {
-        let best = self.v_partition_partner(ps, to_the_left, part);
-        if best != NIL {
-            ps.add_partner(part, to_the_left, best);
-        }
     }
 
     /// The partner `FindVPartitionPartners(to_the_left, part)` adds (NIL: none).
@@ -1566,35 +1485,6 @@ impl PartGrid {
         out
     }
 
-    /// `SmoothRegionType(nontext_map, im_box, rerotation, debug, part)`
-    fn smooth_region_type(
-        &self,
-        ps: &mut Parts,
-        bb: &mut [BlobNBox],
-        nontext_map: &PixIntegral,
-        im_box: &TBox,
-        rerotation: FCoord,
-        part: u32,
-    ) -> bool {
-        match self.smooth_decision(
-            ps,
-            bb,
-            nontext_map,
-            im_box,
-            rerotation,
-            part,
-            &mut Vec::new(),
-        ) {
-            Some((flow, blob_type)) => {
-                ps[part].flow = flow;
-                ps[part].blob_type = blob_type;
-                ps.set_blob_types(bb, part);
-                true
-            }
-            None => false,
-        }
-    }
-
     /// The reading part of `SmoothRegionType`: the new (flow, blob type) if they change. The partitions
     /// returned by the neighbour searches are appended to `reads`.
     fn smooth_decision(
@@ -1817,13 +1707,6 @@ impl PartGrid {
             d.sort();
         }
         dists
-    }
-
-    /// `FindPartitionMargins(columns, part)`
-    pub fn find_partition_margins(&self, ps: &mut Parts, sets: &Sets, columns: u32, part: u32) {
-        let (l, r) = self.partition_margins(ps, sets, columns, part);
-        ps[part].left_margin = l;
-        ps[part].right_margin = r;
     }
 
     /// The (left, right) margins `FindPartitionMargins` assigns.

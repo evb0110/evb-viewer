@@ -17,7 +17,6 @@
 //! (pitsync1, `pitsync_linear_version & 3 <= 1`), the old `check_pitch_sync2` body (when version >= 4
 //! `check_pitch_sync3` is called directly), the CJK model (`compute_fixed_pitch_cjk`).
 //! float/double types and libtesseract's FMA fusions (per the disassembly) are preserved.
-#![allow(dead_code)]
 #![allow(unused_assignments)]
 #![allow(clippy::too_many_arguments)]
 
@@ -31,7 +30,6 @@ use crate::act::ContractFma;
 
 // tovars.cpp / topitch.cpp / pitsync1.cpp defaults
 const TEXTORD_DOTMATRIX_GAP: i32 = 3;
-const TEXTORD_DEBUG_BLOCK: i32 = 0;
 const TEXTORD_PITCH_RANGE: i32 = 2;
 const TEXTORD_WORDSTATS_SMOOTH_FACTOR: f64 = 0.05;
 const TEXTORD_WORDS_MAXSPACE: f64 = 4.0;
@@ -278,45 +276,6 @@ fn block_pitch_setup(h: &mut Heap, tb: u32) -> bool {
 /// `compute_rows_pitch` with the rows' projections already computed.
 fn compute_rows_pitch_projected(h: &mut Heap, tb: u32, block_index: i32) {
     for row in h.rowl.ids(h.to_blocks[tb as usize].rows) {
-        let maxwidth = (h.rows[row as usize].xheight as f64 * TEXTORD_WORDS_MAXSPACE).ceil() as i32;
-        if row_pitch_stats(h, row, maxwidth)
-            && find_row_pitch(h, row, maxwidth, TEXTORD_DOTMATRIX_GAP + 1, tb, block_index)
-        {
-            let r = &mut h.rows[row as usize];
-            if r.fixed_pitch == 0.0 {
-                r.space_size = r.pr_space;
-                r.kern_size = r.pr_nonsp;
-            }
-        } else {
-            let r = &mut h.rows[row as usize];
-            r.fixed_pitch = 0.0;
-            r.pitch_decision = PitchType::Dunno;
-        }
-    }
-}
-
-/// `compute_block_pitch`
-fn compute_block_pitch(h: &mut Heap, tb: u32, block_index: i32) {
-    {
-        let b = &mut h.to_blocks[tb as usize];
-        b.min_space = (b.xheight as f64 * h.lp.textord_words_default_minspace).floor() as i32;
-        b.max_nonspace = (b.xheight as f64 * TEXTORD_WORDS_DEFAULT_NONSPACE).ceil() as i32;
-        b.fixed_pitch = 0.0;
-        b.space_size = b.min_space as f32;
-        b.kern_size = b.max_nonspace as f32;
-        b.pr_nonsp = (b.xheight as f64 * WORDS_DEFAULT_PROP_NONSPACE) as f32;
-        b.pr_space = (b.pr_nonsp as f64 * TEXTORD_SPACESIZE_RATIOPROP) as f32;
-    }
-    if !h.rowl.empty(h.to_blocks[tb as usize].rows) {
-        find_repeated_chars(h, tb);
-        compute_rows_pitch(h, tb, block_index);
-    }
-}
-
-/// `compute_rows_pitch`
-fn compute_rows_pitch(h: &mut Heap, tb: u32, block_index: i32) {
-    for row in h.rowl.ids(h.to_blocks[tb as usize].rows) {
-        h.compute_vertical_projection(row);
         let maxwidth = (h.rows[row as usize].xheight as f64 * TEXTORD_WORDS_MAXSPACE).ceil() as i32;
         if row_pitch_stats(h, row, maxwidth)
             && find_row_pitch(h, row, maxwidth, TEXTORD_DOTMATRIX_GAP + 1, tb, block_index)
@@ -912,6 +871,7 @@ fn compute_pitch_sd2(
 
 // ------------------------------------------------------------------ pithsync.cpp
 #[derive(Clone, Copy, Default)]
+#[allow(dead_code)]
 struct FpCutPt {
     faked: bool,
     terminal: bool,
@@ -1187,60 +1147,6 @@ fn cut_assign(
         p.fake_count = seg.fake_count + faking as i16;
         p.mid_cuts = seg.mid_cuts + mid_cut as i16;
         p.region_index = r_index;
-    }
-    c[i] = p;
-}
-
-fn cut_assign_cheap(
-    c: &mut [FpCutPt],
-    origin: i32,
-    x: i32,
-    faking: bool,
-    mid_cut: bool,
-    offset: i32,
-    proj: &Stats,
-    projection_scale: f32,
-    zero_count: i32,
-    pitch: i32,
-) {
-    let i = (x - origin) as usize;
-    let (back, fwd) = balance_head(c, i, x, proj, zero_count, pitch);
-    let mut p = FpCutPt {
-        back_balance: back,
-        fwd_balance: fwd,
-        xpos: x,
-        cost: f32::MAX as f64,
-        pred: -1,
-        faked: faking,
-        terminal: false,
-        region_index: 0,
-        fake_count: i16::MAX,
-        ..Default::default()
-    };
-    let index = x - pitch;
-    if index >= origin {
-        let seg = c[(index - origin) as usize];
-        if !seg.terminal && seg.fake_count < i16::MAX {
-            let mut balance_count: i32 = 0;
-            if TEXTORD_BALANCE_FACTOR > 0.0 {
-                let mut lf = back ^ seg.fwd_balance;
-                while lf != 0 {
-                    balance_count += 1;
-                    lf &= lf - 1;
-                }
-                balance_count = (balance_count as f64 * TEXTORD_BALANCE_FACTOR
-                    / projection_scale as f64) as i16 as i32;
-            }
-            let (factor, total, sq_dist, r_index) =
-                cut_cost(&seg, x, balance_count as i16, offset, pitch);
-            p.cost = factor;
-            p.pred = index - origin;
-            p.mean_sum = total;
-            p.sq_sum = sq_dist;
-            p.fake_count = seg.fake_count + faking as i16;
-            p.mid_cuts = seg.mid_cuts + mid_cut as i16;
-            p.region_index = r_index;
-        }
     }
     c[i] = p;
 }

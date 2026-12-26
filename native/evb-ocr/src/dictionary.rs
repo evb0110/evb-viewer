@@ -1,6 +1,6 @@
 use evb_ocr_inference::{
-    dict::{DawgType, SquishedDawg, SYSTEM_DAWG_PERM},
-    model::{split_traineddata, Unicharset, TESSDATA_LSTM_UNICHARSET},
+    split_traineddata, DawgType, SquishedDawg, Unicharset, SYSTEM_DAWG_PERM,
+    TESSDATA_LSTM_UNICHARSET,
 };
 use std::collections::HashSet;
 

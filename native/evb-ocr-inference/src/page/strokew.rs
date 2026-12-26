@@ -7,9 +7,7 @@
 // Translated to Rust and modified by the tesseroxide Authors. See NOTICE, sections 1 and 2.
 
 //! `SetBlobStrokeWidth` (tordmain.cpp) and Leptonica `pixDistanceFunction(pix, 4, 8, L_BOUNDARY_BG)`.
-#![allow(dead_code)]
 
-use super::blobbox::Heap;
 use super::geom::{Stats, TBox};
 use super::outline::Bitmap;
 
@@ -56,14 +54,6 @@ pub fn distance_function_4_8(pix: &Bitmap) -> Vec<u8> {
         i -= 1;
     }
     d
-}
-
-/// `SetBlobStrokeWidth(pix, blob)`
-pub fn set_blob_stroke_width(h: &mut Heap, pix: &Bitmap, blob: u32) {
-    let (hw, vw) = blob_stroke_width(h.bb[blob as usize].bx, pix);
-    let b = &mut h.bb[blob as usize];
-    b.horz_stroke_width = hw;
-    b.vert_stroke_width = vw;
 }
 
 /// The computing part of `SetBlobStrokeWidth`: (horz_stroke_width, vert_stroke_width) of a blob with box

@@ -9,7 +9,6 @@
 //! `compute_row_descdrop`, `correct_row_xheight`), `separate_underlines`, `pre_associate_blobs`,
 //! `make_spline_rows` (`make_baseline_spline`, `segment_baseline`), `mark_repeated_chars`.
 //! float/double distinctions are the same as C++ (CCStruct ratios are double, all TO_ROW fields float).
-#![allow(dead_code)]
 #![allow(unused_assignments)]
 #![allow(clippy::too_many_arguments)]
 

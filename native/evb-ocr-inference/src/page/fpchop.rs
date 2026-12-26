@@ -6,7 +6,6 @@
 //! fpchop.cpp port: splitting outlines at a vertical chop line (`split_to_blob`,
 //! `fixed_chop_cblob`, `fixed_split_coutline`, `fixed_chop_coutline`, C_OUTLINE_FRAG merging) and
 //! word generation from a fixed-pitch row (`fixed_pitch_words`, `add_repeated_word`).
-#![allow(dead_code)]
 
 use super::blobbox::Heap;
 use super::elist::{EIt, Links, ListId, NIL};

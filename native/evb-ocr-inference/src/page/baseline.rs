@@ -6,7 +6,6 @@
 
 //! baselinedetect.cpp port: BaselineRow / BaselineBlock / BaselineDetect (`ComputeStraightBaselines`,
 //! `ComputeBaselineSplinesAndXheights`).
-#![allow(dead_code)]
 
 use super::blobbox::Heap;
 use super::geom::{DetLineFit, FCoord, ICoord, Llsq, QSpline, Stats, TBox, int_cast_rounded};
@@ -108,15 +107,6 @@ impl BaselineRow {
             return 0.0;
         }
         (distance * distance / sqlength).sqrt()
-    }
-    /// `FitBaseline`
-    fn fit_baseline(&mut self, h: &mut Heap, use_box_bottoms: bool) -> bool {
-        if !use_box_bottoms {
-            for b in h.bbl.ids(h.rows[self.row as usize].blobs) {
-                h.estimate_baseline_position(b);
-            }
-        }
-        self.fit_baseline_estimated(h)
     }
 
     /// `FitBaseline` after the blobs' baseline positions are estimated (only reads the heap).
@@ -296,19 +286,6 @@ impl BaselineBlock {
             model_error: 0.0,
             rows,
         }
-    }
-
-    fn fit_baselines_and_find_skew(&mut self, h: &mut Heap, use_box_bottoms: bool) -> bool {
-        if self.non_text {
-            return false;
-        }
-        let mut angles = Vec::new();
-        for row in &mut self.rows {
-            if row.fit_baseline(h, use_box_bottoms) {
-                angles.push(row.angle());
-            }
-        }
-        self.finish_skew(angles)
     }
 
     /// The block skew from its good rows' angles (end of `FitBaselinesAndFindSkew`).

@@ -5,7 +5,6 @@
 // Translated to Rust and modified by the tesseroxide Authors. See NOTICE, section 1.
 
 //! ocrblock / ocrrow / werd port: BLOCK, ROW, WERD (textord output; recognition runs on these).
-#![allow(dead_code)]
 
 use super::blobbox::Heap;
 use super::elist::{EIt, Links, ListId, NIL};
@@ -13,6 +12,7 @@ use super::geom::{FCoord, QSpline, TBox};
 
 /// Tesseract PolyBlockType (same subset and order used)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[allow(dead_code)]
 pub enum PolyType {
     #[default]
     Unknown,
@@ -66,6 +66,7 @@ pub struct PolyBlock {
 
 /// BLOCK (+PDBLK)
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub struct Block {
     pub bx: TBox,
     pub poly: Option<PolyBlock>,
@@ -97,6 +98,7 @@ impl Block {
 
 /// ROW
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub struct Row {
     pub kerning: i32,
     pub spacing: i32,
@@ -121,14 +123,8 @@ impl Row {
     }
 }
 
-pub const W_SEGMENTED: u32 = 0;
-pub const W_ITALIC: u32 = 1;
-pub const W_BOLD: u32 = 2;
 pub const W_BOL: u32 = 3;
 pub const W_EOL: u32 = 4;
-pub const W_NORMALIZED: u32 = 5;
-pub const W_SCRIPT_HAS_XHEIGHT: u32 = 6;
-pub const W_SCRIPT_IS_LATIN: u32 = 7;
 pub const W_DONT_CHOP: u32 = 8;
 pub const W_REP_CHAR: u32 = 9;
 pub const W_FUZZY_SP: u32 = 10;

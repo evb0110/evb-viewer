@@ -12,23 +12,6 @@ pub fn otsu_threshold(image: &GrayImage) -> u8 {
     otsu_from_histogram(&histogram)
 }
 
-/// Otsu threshold with excluded pixels omitted from the histogram.
-pub fn otsu_threshold_excluding(image: &GrayImage, excluded: &BinaryImage) -> u8 {
-    assert_eq!(
-        (image.width(), image.height()),
-        (excluded.width(), excluded.height())
-    );
-    let mut histogram = [0u64; 256];
-    for y in 0..image.height() {
-        for x in 0..image.width() {
-            if !excluded.get(x, y) {
-                histogram[image.get(x, y) as usize] += 1;
-            }
-        }
-    }
-    otsu_from_histogram(&histogram)
-}
-
 /// Otsu threshold of a precomputed 256-bin histogram, with the same dark
 /// `< threshold` convention and plateau midpoint tie-break.
 pub fn otsu_from_histogram(histogram: &[u64; 256]) -> u8 {

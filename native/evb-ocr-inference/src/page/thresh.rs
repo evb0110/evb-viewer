@@ -24,7 +24,6 @@
 use super::outline::Bitmap;
 use crate::act::ContractFma;
 use crate::image::ImageRef;
-use crate::netinput::Pix;
 use crate::preprocess::Gray;
 
 /// Tesseract `thresholding_method`
@@ -98,11 +97,7 @@ pub fn effective_dpi(image_dpi: i32, user_dpi: i32) -> i32 {
 }
 
 /// Binarizes the image like Tesseract (1 = black). `dpi`: the result of [`effective_dpi`] (Tesseract `yres_`).
-pub fn threshold(pix: &Pix, dpi: i32, p: &ThresholdParams) -> Bitmap {
-    threshold_ref(pix.into(), dpi, p)
-}
-
-/// [`threshold`] on a borrowed image (a gray image is not copied).
+/// The image is borrowed (a gray image is not copied).
 pub fn threshold_ref(img: ImageRef<'_>, dpi: i32, p: &ThresholdParams) -> Bitmap {
     let (w, h) = (img.width() as i32, img.height() as i32);
     let gray = img.as_gray_parts();
@@ -185,11 +180,6 @@ fn otsu_page(img: ImageRef<'_>) -> Bitmap {
     })
 }
 
-/// Methods 1/2 on a gray image (`ImageThresholder::Threshold`).
-pub fn threshold_gray(g: &Gray, dpi: i32, p: &ThresholdParams) -> Bitmap {
-    threshold_gray_slice(g.w, g.h, &g.data, dpi, p)
-}
-
 fn threshold_gray_slice(
     gw: usize,
     gh: usize,
@@ -246,18 +236,6 @@ fn tile_span(n: i32, total: i32, idx: i32) -> (i32, i32) {
         t
     };
     (start, start + len)
-}
-
-/// `pixOtsuAdaptiveThreshold` (binary output)
-pub fn otsu_adaptive_threshold(
-    g: &Gray,
-    sx: i32,
-    sy: i32,
-    smoothx: i32,
-    smoothy: i32,
-    scorefract: f32,
-) -> Bitmap {
-    otsu_adaptive_threshold_slice(g.w, g.h, &g.data, sx, sy, smoothx, smoothy, scorefract)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -509,6 +487,7 @@ fn accum_u32(src: &[u8], w: i32, h: i32) -> Vec<u32> {
 
 // ------------------------------------------------------------------ Sauvola
 /// `pixSauvolaBinarizeTiled` (binary output). None = Leptonica returns an error (Tesseract counts thresholding as failed).
+#[allow(dead_code)]
 pub fn sauvola_binarize_tiled(
     g: &Gray,
     whsize: i32,

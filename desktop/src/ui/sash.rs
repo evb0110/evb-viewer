@@ -597,14 +597,6 @@ pub(crate) fn painted_sash(id: impl Into<ElementId>, cx: &App) -> Option<Painted
 }
 
 #[cfg(test)]
-#[allow(dead_code)]
-pub(crate) fn clear_painted_sashes(cx: &mut App) {
-    if cx.has_global::<PaintedSashes>() {
-        cx.global_mut::<PaintedSashes>().entries.clear();
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use gpui::{Context, Modifiers, Render, TestAppContext};

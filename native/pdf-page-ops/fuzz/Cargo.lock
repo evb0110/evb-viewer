@@ -381,7 +381,6 @@ dependencies = [
  "getrandom",
  "harfrust",
  "hayro-font",
- "libc",
  "lopdf",
  "png",
  "rayon",

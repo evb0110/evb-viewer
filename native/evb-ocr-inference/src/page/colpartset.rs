@@ -7,7 +7,6 @@
 //! colpartitionset.cpp, workingpartset.cpp and the block-producing part of colpartition.cpp
 //! (LineSpacingBlocks, MakeBlock, MakeVerticalTextBlock, MoveBlobsToBlock, MakeToRow,
 //! AddToWorkingSet, SetPartitionType, ColumnRange) port.
-#![allow(dead_code)]
 #![allow(clippy::too_many_arguments)]
 
 use super::blobbox::{Heap, RegionType};
@@ -91,9 +90,6 @@ impl Sets {
     }
     pub fn parts(&self, ps: &Parts, s: u32) -> Vec<u32> {
         ps.l.ids(self.v[s as usize].parts)
-    }
-    pub fn empty(&self, ps: &Parts, s: u32) -> bool {
-        ps.l.empty(self.v[s as usize].parts)
     }
     pub fn column_count(&self, ps: &Parts, s: u32) -> i32 {
         ps.l.length(self.v[s as usize].parts)

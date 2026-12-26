@@ -9,7 +9,6 @@
 //!
 //! The image is in Leptonica layout (`Bitmap`, y downwards). No music mask (pageseg_apply_music_mask = false)
 //! and no debug images.
-#![allow(dead_code)]
 
 use super::alignedblob::{AlignedBlob, AlignedBlobParams};
 use super::bbgrid::GridSearch;
@@ -638,23 +637,9 @@ pub fn set_with_shrink(x: i32, y: i32) -> ICoord {
     ICoord::new((x / factor) as i16 as i32, (y / factor) as i16 as i32)
 }
 
-/// `LineFinder::FindAndRemoveLines`: finds the lines, removes them from `pix`; the vertical/horizontal line
+/// `LineFinder::FindAndRemoveLines`: finds the lines, removes them from `pix_bytes`; the vertical/horizontal line
 /// vectors are appended to the `v_lines` / `h_lines` lists; `vertical_x/y` is the sum of the vertical line vectors.
-pub fn find_and_remove_lines(
-    resolution: i32,
-    pix_bytes: &mut Bitmap,
-    vertical_x: &mut i32,
-    vertical_y: &mut i32,
-    tvs: &mut TabVectors,
-    v_lines: ListId,
-    h_lines: ListId,
-) {
-    find_and_remove_lines_bits(
-        resolution, pix_bytes, vertical_x, vertical_y, tvs, v_lines, h_lines,
-    );
-}
-
-/// [`find_and_remove_lines`] also returning the packed image after the line removal (identical to `pix_bytes`).
+/// Also returns the packed image after the line removal (identical to `pix_bytes`).
 pub fn find_and_remove_lines_bits(
     resolution: i32,
     pix_bytes: &mut Bitmap,
@@ -687,7 +672,7 @@ pub fn find_and_remove_lines_bits(
     packed
 }
 
-/// [`find_and_remove_lines`] on the packed image.
+/// [`find_and_remove_lines_bits`] on the packed image.
 fn find_and_remove_lines_packed(
     resolution: i32,
     pix: &mut PBits,
@@ -751,6 +736,7 @@ fn find_and_remove_lines_packed(
 
 /// Result of the AutoPageSeg preparation.
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub struct PagePrep {
     /// TabVector store (the v_lines and h_lines lists live inside it)
     pub tvs: TabVectors,
@@ -767,18 +753,10 @@ pub struct PagePrep {
     pub bits: Option<PBits>,
 }
 
-/// The part of `Tesseract::SetupPageSegAndDetectOrientation` before `find_components`: finds and removes
-/// the lines from `bin`, finds the photo mask. `col_find` = PSM_COL_FIND_ENABLED(psm); if off, v_lines
-/// is emptied (vertical_x/y is preserved).
-pub fn prepare_page_seg(bin: &mut Bitmap, resolution: i32, col_find: bool) -> PagePrep {
-    let mut p = prepare_lines(bin, resolution, col_find);
-    let bits = p.bits.take().expect("prepare_lines packs the image");
-    p.photo_mask = Some(super::imagefind::find_images_packed(&bits).to_bitmap());
-    p
-}
-
-/// The part of [`prepare_page_seg`] excluding the photo mask (`ImageFind::FindImages`): finds and removes
-/// the lines from `bin`. The mask is computed by the caller (e.g. in parallel with component finding).
+/// The part of `Tesseract::SetupPageSegAndDetectOrientation` before `find_components`, excluding the photo mask
+/// (`ImageFind::FindImages`): finds and removes the lines from `bin`. The mask is computed by the caller (e.g. in
+/// parallel with component finding). `col_find` = PSM_COL_FIND_ENABLED(psm); if off, v_lines is emptied
+/// (vertical_x/y is preserved).
 pub fn prepare_lines(bin: &mut Bitmap, resolution: i32, col_find: bool) -> PagePrep {
     let mut tvs = TabVectors::new();
     let v_lines = tvs.new_list();
