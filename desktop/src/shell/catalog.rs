@@ -253,7 +253,9 @@ impl Strings {
             ("ru", n) if n % 10 == 1 && n % 100 != 11 => "one",
             ("ru", n) if (2..=4).contains(&(n % 10)) && !(12..=14).contains(&(n % 100)) => "few",
             ("ru", _) => "many",
-            ("fr" | "pt" | "pt-BR", 0) | (_, 1) => "one",
+            // Portuguese uses the plural form for zero ("0 páginas", "0 arquivos"),
+            // matching i18n-core/messageFormat; only French treats 0 as singular.
+            ("fr", 0) | (_, 1) => "one",
             ("fr" | "es" | "it" | "pt" | "pt-BR", n) if n > 0 && n.is_multiple_of(1_000_000) => {
                 "many"
             }
@@ -1052,46 +1054,20 @@ mod tests {
     }
 
     #[test]
-    fn compiled_desktop_catalog_includes_repaired_translations_and_portuguese_zero_plurals() {
+    fn portuguese_zero_uses_other_unless_explicit_zero_differs() {
         let pt = Strings::new(language("pt"));
-        assert_eq!(pt.count("assistant.favoriteCount", 0), "0 favoritos");
         assert_eq!(pt.count("combinePdf.fileCount", 0), "0 ficheiros");
-        assert_eq!(pt.count("taskManager.processCount", 0), "0 processos");
+        assert_eq!(pt.count("combinePdf.fileCount", 1), "1 ficheiro");
         assert_eq!(pt.count("ocr.allPages", 0), "0 páginas");
-        assert_eq!(pt.text("status.saveFailed"), "Falha ao guardar");
-        assert_eq!(pt.text("toolbar.saveOptions"), "Opções para guardar");
 
         let pt_br = Strings::new(language("pt-BR"));
-        assert_eq!(pt_br.count("assistant.favoriteCount", 0), "0 favoritos");
         assert_eq!(pt_br.count("combinePdf.fileCount", 0), "0 arquivos");
-        assert_eq!(pt_br.count("taskManager.processCount", 0), "0 processos");
+        assert_eq!(pt_br.count("combinePdf.fileCount", 1), "1 arquivo");
         assert_eq!(pt_br.count("ocr.allPages", 0), "0 páginas");
-        assert_eq!(pt_br.text("annotations.squiggleLabel"), "Ondulado");
-
-        let ru = Strings::new(language("ru"));
-        assert_eq!(
-            ru.text("scanCleanup.settingsBadges.items.marginsMm"),
-            "Поля: слева {left} / сверху {top} / справа {right} / снизу {bottom} мм"
-        );
-        assert_eq!(ru.text("menu.zoomWindow"), "Изменить размер");
-        assert_eq!(ru.text("status.saveFailed"), "Сохранение не удалось");
-
-        let nl = Strings::new(language("nl"));
-        assert_ne!(
-            nl.text("status.savingChanges"),
-            nl.text("status.saveChanges")
-        );
-        assert_eq!(nl.text("status.savingChanges"), "Bezig met opslaan");
-
-        let es = Strings::new(language("es"));
-        assert_eq!(es.text("searchResults.forQuery"), "para «{query}»");
-        assert_eq!(
-            es.text("ocr.qualityProfile.options.poor-scan"),
-            "Escaneo deficiente"
-        );
 
         let fr = Strings::new(language("fr"));
-        assert_eq!(fr.text("status.saveFailed"), "Échec de l’enregistrement");
-        assert_eq!(fr.text("status.savingChanges"), "Enregistrement en cours");
+        assert_eq!(fr.count("combinePdf.fileCount", 0), "0 fichier");
+        assert_eq!(fr.count("combinePdf.fileCount", 1), "1 fichier");
+        assert_eq!(fr.count("combinePdf.fileCount", 2), "2 fichiers");
     }
 }

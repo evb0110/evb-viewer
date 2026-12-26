@@ -122,7 +122,7 @@ export default {
             mixedNote: 'As zonas de imagem têm efeito no modo de saída «Texto + imagens».',
             useMixedOutput: 'Usar saída mista',
             delete: 'Eliminar a zona selecionada',
-            resizeHandle: 'Redimensionar a zona a partir de {direction}',
+            resizeHandle: 'Redimensionar a zona a partir do {direction}',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'canto superior esquerdo',
@@ -171,7 +171,6 @@ export default {
             label: 'Recortar cada página pelo conteúdo',
             skipBlank: 'Saltar páginas em branco',
             blankDetected: plural({
-                zero: '{count} páginas parecem estar em branco',
                 one: '{count} página parece estar em branco',
                 other: '{count} páginas parecem estar em branco',
             }),
@@ -192,7 +191,6 @@ export default {
             resize: 'Redimensionar lista de páginas',
             resetAction: 'Repor',
             count: plural({
-                zero: '{count} páginas de origem',
                 one: '{count} página de origem',
                 other: '{count} páginas de origem',
             }),
@@ -378,13 +376,11 @@ export default {
                 fittedBoth: 'A página {page} foi reduzida para caber no tamanho de página comum.',
                 affects: 'A página {page} influencia o tamanho de página comum.',
                 multiple: plural({
-                    zero: '{count} páginas influenciam o tamanho de página comum.',
                     one: '{count} página influencia o tamanho de página comum.',
                     other: '{count} páginas influenciam o tamanho de página comum.',
                 }),
                 reviewPage: 'Rever a página {page}',
                 reviewPages: plural({
-                    zero: 'Rever {count} páginas',
                     one: 'Rever {count} página',
                     other: 'Rever {count} páginas',
                 }),
@@ -393,7 +389,7 @@ export default {
             cutterHint: 'Arraste para a mover; faça duplo clique para repor. Utilize as teclas de seta para pequenos ajustes.',
             contentBoxFor: 'Caixa de conteúdo editável para {half}',
             placement: 'Colocação da {half}; arraste ou utilize as teclas de seta para encaixar numa âncora',
-            resizeContent: 'Redimensione a caixa de conteúdo da {half} a partir de {direction}',
+            resizeContent: 'Redimensione a caixa de conteúdo da {half} ({direction})',
             resizeDirections: {
                 n: 'borda superior',
                 ne: 'canto superior direito',
@@ -554,22 +550,18 @@ export default {
         summary: 'Páginas de origem: {input}. Páginas de saída: {output}.',
         summaryDetails: {
             spreads: plural({
-                zero: 'Foram divididas {count} páginas duplas.',
                 one: 'Foi dividida {count} página dupla.',
                 other: 'Foram divididas {count} páginas duplas.',
             }),
             offcuts: plural({
-                zero: 'Foram descartados {count} recortes.',
                 one: 'Foi descartado {count} recorte.',
                 other: 'Foram descartados {count} recortes.',
             }),
             blank: plural({
-                zero: 'Foram ignoradas {count} páginas em branco.',
                 one: 'Foi ignorada {count} página em branco.',
                 other: 'Foram ignoradas {count} páginas em branco.',
             }),
             excluded: plural({
-                zero: 'Foram deixadas de fora {count} páginas excluídas.',
                 one: 'Foi deixada de fora {count} página excluída.',
                 other: 'Foram deixadas de fora {count} páginas excluídas.',
             }),
@@ -594,7 +586,6 @@ export default {
         unsupportedTitle: 'Não é possível abrir {names}',
         unsupportedDescription: 'O EVB Viewer abre ficheiros PDF, DjVu e imagens comuns como PNG, JPEG e TIFF.',
         openSupported: plural({
-            zero: 'Abrir {count} ficheiros suportados',
             one: 'Abrir {count} ficheiro suportado',
             other: 'Abrir {count} ficheiros suportados',
         }),
@@ -802,12 +793,10 @@ export default {
         hiddenModels: 'Ocultos do seletor',
         noReportedModels: 'Ainda não foram comunicados modelos para este fornecedor.',
         modelCount: plural({
-            zero: '{count} modelos',
             one: '{count} modelo',
             other: '{count} modelos',
         }),
         favoriteCount: plural({
-            zero: '{count} favoritos',
             one: '{count} favorito',
             other: '{count} favoritos',
         }),
@@ -870,7 +859,6 @@ export default {
             reasoningActive: 'A pensar',
             reasoningDone: 'Raciocínio concluído',
             steps: plural({
-                zero: '{count} passos',
                 one: '{count} passo',
                 other: '{count} passos',
             }),
@@ -1117,14 +1105,12 @@ export default {
         copyOrSave: 'Copiar ou guardar anotações',
         copyAll: 'Copiar tudo',
         copyShown: plural({
-            zero: 'Copiar {count} mostradas',
             one: 'Copiar {count} mostrada',
             other: 'Copiar {count} mostradas',
         }),
         saveAsText: 'Guardar como texto…',
         saveAsWord: 'Guardar como Word…',
         copied: plural({
-            zero: '{count} anotações copiadas',
             one: '{count} anotação copiada',
             other: '{count} anotações copiadas',
         }),
@@ -1267,7 +1253,6 @@ export default {
             removeAria: 'Remover {language}',
             atLimit: 'Remova um idioma para adicionar outro.',
             packs: plural({
-                zero: '{count} pacotes de idioma',
                 one: '{count} pacote de idioma',
                 other: '{count} pacotes de idioma',
             }),
@@ -1373,7 +1358,6 @@ export default {
     djvu: {
         sourceTextOmitted: 'Não foi possível manter parte do texto de origem. Execute OCR para adicionar texto para pesquisa e cópia.',
         textLostPages: plural({
-            zero: 'O texto não foi mantido em {count} páginas: {pages}.',
             one: 'O texto não foi mantido em {count} página: {pages}.',
             other: 'O texto não foi mantido em {count} páginas: {pages}.',
         }),
@@ -1458,7 +1442,6 @@ export default {
         orientationPortrait: 'Vertical',
         orientationLandscape: 'Horizontal',
         summary: plural({
-            zero: 'A imprimir {count} páginas com {layout} e orientação {orientation}.',
             one: 'A imprimir {count} página com {layout} e orientação {orientation}.',
             other: 'A imprimir {count} páginas com {layout} e orientação {orientation}.',
         }),
@@ -1481,7 +1464,6 @@ export default {
             'A imprimir {pages} páginas com resolução reduzida para manter o navegador dentro dos limites de memória. Para resolução total, imprima intervalos de páginas mais pequenos.',
         omittedAnnotationsTitle: 'Algumas anotações não puderam ser impressas',
         omittedAnnotationsDescription: plural({
-            zero: '{count} anotações sem aparência imprimível foram omitidas desta impressão.',
             one: '{count} anotação sem aparência imprimível foi omitida desta impressão.',
             other: '{count} anotações sem aparência imprimível foram omitidas desta impressão.',
         }),
@@ -1724,7 +1706,6 @@ export default {
             '{name} foi guardado, mas este separador não conseguiu mudar para esse ficheiro. Abra-o para continuar a trabalhar com o ficheiro mais pequeno.',
         summary: {
             pages: plural({
-                zero: '{count} páginas',
                 one: '{count} página',
                 other: '{count} páginas',
             }),
@@ -1737,7 +1718,6 @@ export default {
             jpegImages: '{count} JPEG',
             monochromeImages: '{count} de 1 bit',
             scannedPages: plural({
-                zero: '{count} páginas digitalizadas',
                 one: '{count} página digitalizada',
                 other: '{count} páginas digitalizadas',
             }),
@@ -1820,27 +1800,22 @@ export default {
             reduction: '{percent} mais pequeno',
             switchNote: 'Ao guardar a cópia, esta abre neste separador. O ficheiro original não é alterado.',
             pagesOptimized: plural({
-                zero: '{count} páginas otimizadas',
                 one: '{count} página otimizada',
                 other: '{count} páginas otimizadas',
             }),
             imagesRecompressed: plural({
-                zero: '{count} imagens comprimidas',
                 one: '{count} imagem comprimida',
                 other: '{count} imagens comprimidas',
             }),
             flateConverted: plural({
-                zero: '{count} fotografias convertidas em JPEG',
                 one: '{count} fotografia convertida em JPEG',
                 other: '{count} fotografias convertidas em JPEG',
             }),
             losslessOptimized: plural({
-                zero: '{count} imagens otimizadas sem perdas',
                 one: '{count} imagem otimizada sem perdas',
                 other: '{count} imagens otimizadas sem perdas',
             }),
             thumbnailsRemoved: plural({
-                zero: '{count} miniaturas removidas',
                 one: '{count} miniatura removida',
                 other: '{count} miniaturas removidas',
             }),
@@ -1907,13 +1882,11 @@ export default {
         addMore: 'Adicionar mais',
         listTitle: 'Ordem no PDF',
         fileCount: plural({
-            zero: '{count} ficheiros',
             one: '{count} ficheiro',
             other: '{count} ficheiros',
         }),
         clear: 'Limpar',
         combineCountAction: plural({
-            zero: 'Combinar {count} ficheiros',
             one: 'Combinar {count} ficheiro',
             other: 'Combinar {count} ficheiros',
         }),
@@ -1934,12 +1907,10 @@ export default {
         progressWriting: 'A escrever o PDF…',
         outputHint: 'O PDF combinado abre como um documento por guardar para que o possa rever antes de guardar.',
         unsupportedFiles: plural({
-            zero: '{count} ficheiros não suportados foram ignorados.',
             one: '{count} ficheiro não suportado foi ignorado.',
             other: '{count} ficheiros não suportados foram ignorados.',
         }),
         notAdded: plural({
-            zero: 'Não foi possível adicionar {count} ficheiros. Abra a aplicação e tente novamente.',
             one: 'Não foi possível adicionar {count} ficheiro. Abra a aplicação e tente novamente.',
             other: 'Não foi possível adicionar {count} ficheiros. Abra a aplicação e tente novamente.',
         }),
@@ -1971,7 +1942,6 @@ export default {
         app: 'Aplicação',
         documents: 'Documentos',
         openTabCount: plural({
-            zero: '{count} separadores abertos',
             one: '{count} separador aberto',
             other: '{count} separadores abertos',
         }),
@@ -2013,7 +1983,6 @@ export default {
         enterSearchHint:
             'A pesquisa é feita página a página, pelo que as expressões não podem abranger quebras de página. Utilize aspas duplas ("...") para preservar os espaços no início ou no fim.',
         typeMinChars: plural({
-            zero: 'Escreva pelo menos {count} caracteres',
             one: 'Escreva pelo menos {count} caractere',
             other: 'Escreva pelo menos {count} caracteres',
         }),
@@ -2028,7 +1997,6 @@ export default {
         regexTooComplex: 'Esta expressão regular é demasiado complexa. Simplifique-a e tente novamente.',
         queryTooLong: 'Reduza a pesquisa para {count} caracteres ou menos.',
         resultCount: plural({
-            zero: '{count} resultados',
             one: '{count} resultado',
             other: '{count} resultados',
         }),
@@ -2036,7 +2004,6 @@ export default {
         showingRange: 'Correspondências {start}–{end}. Continue com Seguinte ou Anterior.',
         page: 'Página {page}',
         pageWithCount: plural({
-            zero: 'Página {page} ({count} correspondências)',
             one: 'Página {page} ({count} correspondência)',
             other: 'Página {page} ({count} correspondências)',
         }),
@@ -2072,7 +2039,6 @@ export default {
         fileUnavailable: 'Indisponível',
         locationBrowser: 'Armazenamento do navegador',
         itemsCount: plural({
-            zero: '{count} itens',
             one: '{count} item',
             other: '{count} itens',
         }),
@@ -2146,7 +2112,6 @@ export default {
         targetUnavailableNonContiguous: 'Selecione páginas seguidas, sem intervalos.',
         targetNone: 'Destino: nenhum. Introduza um intervalo ou selecione miniaturas contíguas.',
         pageWord: plural({
-            zero: 'páginas',
             one: 'página',
             other: 'páginas',
         }),
@@ -2184,13 +2149,11 @@ export default {
         defaultColor: 'Usar cor de texto predefinida',
         setColor: 'Definir cor {color}',
         styleSelectedBookmarks: plural({
-            zero: 'O estilo aplica-se a {count} marcadores selecionados',
             one: 'O estilo aplica-se a {count} marcador selecionado',
             other: 'O estilo aplica-se a {count} marcadores selecionados',
         }),
         removeBookmark: 'Remover marcador',
         removeSelectedBookmarks: plural({
-            zero: 'Remover {count} marcadores selecionados',
             one: 'Remover {count} marcador selecionado',
             other: 'Remover {count} marcadores selecionados',
         }),
@@ -2214,19 +2177,16 @@ export default {
     relativeTime: {
         yesterday: 'Ontem',
         daysAgo: plural({
-            zero: 'Há {count} dias',
             one: 'Há {count} dia',
             other: 'Há {count} dias',
         }),
         oneHourAgo: 'Há 1 hora',
         hoursAgo: plural({
-            zero: 'Há {count} horas',
             one: 'Há {count} hora',
             other: 'Há {count} horas',
         }),
         oneMinuteAgo: 'Há 1 minuto',
         minutesAgo: plural({
-            zero: 'Há {count} minutos',
             one: 'Há {count} minuto',
             other: 'Há {count} minutos',
         }),
@@ -2244,7 +2204,6 @@ export default {
         selectAll: 'Selecionar tudo',
         invertSelection: 'Inverter seleção',
         pagesSelected: plural({
-            zero: '{count} páginas selecionadas',
             one: '{count} página selecionada',
             other: '{count} páginas selecionadas',
         }),
@@ -2271,7 +2230,6 @@ export default {
         timeLeft: 'faltam {time}',
         percent: '{percent}%',
         more: plural({
-            zero: '+{count} outras',
             one: '+{count} outra',
             other: '+{count} outras',
         }),
@@ -2622,7 +2580,6 @@ export default {
 
             openPermissionDenied: 'O sistema recusou o acesso a «{name}».',
             openLimit: plural({
-                zero: 'Selecionou {count} ficheiros, o que excede o limite de {limit}. Não foi aberto nenhum ficheiro.',
                 one: 'Selecionou {count} ficheiro, o que excede o limite de {limit}. Não foi aberto nenhum ficheiro.',
                 other: 'Selecionou {count} ficheiros, o que excede o limite de {limit}. Não foi aberto nenhum ficheiro.',
             }),
@@ -2729,7 +2686,6 @@ export default {
             unencryptedSaveCopy: 'Guardar uma cópia…',
             assistantRemovedTitle: 'Guardar sem as páginas removidas?',
             assistantRemovedDescription: plural({
-                zero: 'O assistente removeu {count} páginas deste documento desde a última vez que foi guardado. Se guardar agora, essas páginas também desaparecem do ficheiro. Se cancelar, o ficheiro e as suas alterações por guardar ficam como estão.',
                 one: 'O assistente removeu {count} página deste documento desde a última vez que foi guardado. Se guardar agora, essa página também desaparece do ficheiro. Se cancelar, o ficheiro e as suas alterações por guardar ficam como estão.',
                 other: 'O assistente removeu {count} páginas deste documento desde a última vez que foi guardado. Se guardar agora, essas páginas também desaparecem do ficheiro. Se cancelar, o ficheiro e as suas alterações por guardar ficam como estão.',
             }),
@@ -2888,7 +2844,6 @@ export default {
             loadDescriptionWithMessage: 'Tente carregar a área de trabalho novamente. ({message})',
             sessionRestoreTitle: 'Sessão anterior não restaurada',
             panicRecovery: plural({
-                zero: 'A aplicação encerrou inesperadamente. Foram restaurados {count} separadores.',
                 one: 'A aplicação encerrou inesperadamente. Foi restaurado {count} separador.',
                 other: 'A aplicação encerrou inesperadamente. Foram restaurados {count} separadores.',
             }),
@@ -3008,7 +2963,6 @@ export default {
         successImages: 'Imagens exportadas',
         successTiff: 'TIFF exportado',
         pageCount: plural({
-            zero: '{count} páginas',
             one: '{count} página',
             other: '{count} páginas',
         }),
@@ -3111,7 +3065,6 @@ export default {
         restartBusyTooltip: 'Não é possível reiniciar enquanto guarda ou altera o documento',
         total: 'Total',
         processCount: plural({
-            zero: '{count} processos',
             one: '{count} processo',
             other: '{count} processos',
         }),
@@ -3164,7 +3117,6 @@ export default {
         assistantServerEmbeddedSubtitle: 'Para o assistente integrado',
         assistantServerListening: 'A escutar na porta {port}',
         assistantServerHandling: plural({
-            zero: 'Ativo ({count} pedidos)',
             one: 'Ativo ({count} pedido)',
             other: 'Ativo ({count} pedidos)',
         }),

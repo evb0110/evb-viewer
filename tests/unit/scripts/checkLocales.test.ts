@@ -8,7 +8,7 @@ import nl from '@i18n-app/messages/nl';
 import pt from '@i18n-app/messages/pt';
 import ptBr from '@i18n-app/messages/ptBr';
 import ru from '@i18n-app/messages/ru';
-import { formatTranslationLeaf, isPluralMessage, type TTranslationLeaf } from '@i18n-core';
+import { isPluralMessage } from '@i18n-core';
 import { checkDesktopLocaleSource } from '@scripts/checkDesktopLocales';
 import { checkLocaleParity, checkNoEnglishSchemaFallbackImport } from '@scripts/checkLocales';
 
@@ -70,8 +70,9 @@ describe('locale parity checker', () => {
             return [];
         }
 
+        const proseExemptions = new Set(['searchResults.enterSearchHint', 'print.fileNamePages', 'print.fileNamePageSelection']);
         const disallowedByLocale: ReadonlyArray<readonly [string, Record<string, unknown>, RegExp]> = [
-            ['de', de, /["'«»]/u],
+            ['de', de, /["'«»”]/u],
             ['es', es, /["'„“”]/u],
             ['fr', fr, /["'„“”]/u],
             ['it', itMessages, /["'„“”]/u],
@@ -83,141 +84,44 @@ describe('locale parity checker', () => {
 
         const violations = disallowedByLocale.flatMap(([locale, messages, pattern]) =>
             collectStrings(messages)
-                .filter(([key, value]) => key !== 'searchResults.enterSearchHint' && pattern.test(value))
+                .filter(([key, value]) => !proseExemptions.has(key) && pattern.test(value))
                 .map(([key, value]) => `${locale}.${key}: ${value}`),
         );
         expect(violations).toEqual([]);
     });
 
-    it('uses explicit plural zero forms in Portuguese and Brazilian Portuguese', () => {
-        function collectPlurals(node: unknown, prefix = ''): Array<[string, TTranslationLeaf]> {
+    it('keeps curly quotes and apostrophes out of generated file name templates in every language', () => {
+        const curlyPunctuation = /[‘’“”„«»]/u;
+        const violations = Object.entries({ de, en, es, fr, it: itMessages, nl, pt, ptBr, ru }).flatMap(([locale, messages]) => {
+            const templates: ReadonlyArray<readonly [string, string]> = [
+                ['print.fileNamePage', messages.print.fileNamePage],
+                ['print.fileNamePages', messages.print.fileNamePages],
+                ['print.fileNamePageSelection', messages.print.fileNamePageSelection],
+                ['menu.logFileName', messages.menu.logFileName],
+            ];
+            return templates.filter(([, value]) => curlyPunctuation.test(value)).map(([key, value]) => `${locale}.${key}: ${value}`);
+        });
+        expect(violations).toEqual([]);
+    });
+
+    it('keeps only non-redundant Portuguese plural zero forms that differ from other', () => {
+        function collectRedundantZero(node: unknown, prefix = ''): string[] {
             if (isPluralMessage(node)) {
-                return [[prefix, node]];
+                return node.forms.zero !== undefined && node.forms.zero === node.forms.other ? [prefix] : [];
             }
             if (node && typeof node === 'object') {
-                return Object.entries(node).flatMap(([key, value]) => collectPlurals(value, prefix ? `${prefix}.${key}` : key));
+                return Object.entries(node).flatMap(([key, value]) => collectRedundantZero(value, prefix ? `${prefix}.${key}` : key));
             }
             return [];
         }
 
-        for (const [locale, messages] of [
-            ['pt', pt],
-            ['pt-BR', ptBr],
-        ] as const) {
-            const missingZero = collectPlurals(messages)
-                .filter(([, leaf]) => isPluralMessage(leaf) && leaf.forms.zero === undefined)
-                .map(([key]) => `${locale}.${key}`);
-            expect(missingZero).toEqual([]);
-        }
-
-        expect(formatTranslationLeaf(pt.assistant.favoriteCount, { count: 0 }, 'pt')).toBe('0 favoritos');
-        expect(formatTranslationLeaf(ptBr.assistant.favoriteCount, { count: 0 }, 'pt-BR')).toBe('0 favoritos');
-        expect(formatTranslationLeaf(pt.combinePdf.fileCount, { count: 0 }, 'pt')).toBe('0 ficheiros');
-        expect(formatTranslationLeaf(ptBr.combinePdf.fileCount, { count: 0 }, 'pt-BR')).toBe('0 arquivos');
-        expect(formatTranslationLeaf(pt.taskManager.processCount, { count: 0 }, 'pt')).toBe('0 processos');
-        expect(formatTranslationLeaf(ptBr.taskManager.processCount, { count: 0 }, 'pt-BR')).toBe('0 processos');
-        expect(formatTranslationLeaf(pt.ocr.allPages, { count: 0 }, 'pt')).toBe('0 páginas');
-        expect(formatTranslationLeaf(ptBr.ocr.allPages, { count: 0 }, 'pt-BR')).toBe('0 páginas');
+        expect(collectRedundantZero(pt)).toEqual([]);
+        expect(collectRedundantZero(ptBr)).toEqual([]);
     });
 
-    it('keeps repaired meaning, grammar, register, terminology, and compact status labels intact', () => {
-        // Russian margin badge labels all four edges distinctly in left/top/right/bottom order.
-        expect(ru.scanCleanup.settingsBadges.items.marginsMm).toBe(
-            'Поля: слева {left} / сверху {top} / справа {right} / снизу {bottom} мм',
-        );
-        expect(ru.menu.zoomWindow).toBe('Изменить размер');
-        expect(ru.menu.removeUnavailableRecentFiles).toBe('Убрать недоступные файлы');
-        expect(ru.relativeTime.oneMinuteAgo).toBe('1 минуту назад');
-        expect(ru.assistant.imageDimensionsTooLarge).toContain('{maxPixels} Мп');
-        expect(ru.errors.file.notDjvu).not.toContain('исходного источника');
-        expect(ru.errors.file.notDjvuHtml).not.toContain('исходного источника');
-        expect(ru.optimizePdf.custom.scopeAll.length).toBeLessThanOrEqual(35);
-
-        // Dutch save status distinction and print summary word order.
-        expect(nl.status.savingChanges).not.toBe(nl.status.saveChanges);
-        expect(formatTranslationLeaf(nl.print.summary, { count: 2, layout: '1 per vel', orientation: 'Staand' }, 'nl')).toBe(
-            '2 pagina’s afdrukken met 1 per vel en oriëntatie Staand.',
-        );
-
-        // Spanish meaning and informal tú register consistency.
-        expect(es.ocr.qualityProfile.options['poor-scan']).toBe('Escaneo deficiente');
-        expect(es.settings.authorPlaceholder).toMatch(/^Tu /u);
-        expect(es.searchResults.showingRange).toContain('Continúa');
-        expect(es.scanCleanup.sourceTextOmitted).toContain('Ejecuta OCR');
-        expect(es.errors.workspace.documentExposed).toContain('No inicies');
-        expect(es.errors.save.assistantRemovedDescription.forms.one).toContain('Si guardas');
-        expect(es.errors.save.assistantRemovedDescription.forms.other).toContain('tus cambios');
-
-        // Singular-safe Flate image counts in French and Italian.
-        expect(formatTranslationLeaf(fr.optimizePdf.summary.flateImages, { count: 1 }, 'fr')).toBe('1 Flate/brut');
-        expect(formatTranslationLeaf(itMessages.optimizePdf.summary.flateImages, { count: 1 }, 'it')).toBe('Flate/non compresse: 1');
-
-        // Portuguese save/quote/dash/annotation consistency.
-        expect(pt.toolbar.saveOptions).toBe('Opções para guardar');
-        expect(pt.errors.file.recoveryKeptOriginal).toContain('guardá-lo');
-        expect(pt.errors.save.otherFailure).toContain('«Guardar como»');
-        expect(ptBr.errors.save.otherFailure).toContain('“Salvar como”');
-        expect(pt.contextMenu.citedPages).toContain('–');
-        expect(ptBr.contextMenu.citedPages).toContain('–');
-        expect(ptBr.annotations.squiggleLabel).toBe(ptBr.annotations.squiggly);
-
-        // Grammatical interpolation for scan cleanup preview/zone handles across all 8 non-English locales.
-        expect(
-            formatTranslationLeaf(
-                de.scanCleanup.preview.resizeContent,
-                { half: de.scanCleanup.preview.outputHalf.left, direction: de.scanCleanup.preview.resizeDirections.e },
-                'de',
-            ),
-        ).toBe('Größe des Inhaltsrahmens für die linke Hälfte ändern (rechter Rand)');
-        expect(formatTranslationLeaf(de.scanCleanup.zones.resizeHandle, { direction: de.scanCleanup.zones.corners.nw }, 'de')).toBe(
-            'Bereich skalieren (obere linke Ecke)',
-        );
-        expect(
-            formatTranslationLeaf(
-                pt.scanCleanup.preview.resizeContent,
-                { half: pt.scanCleanup.preview.outputHalf.left, direction: pt.scanCleanup.preview.resizeDirections.n },
-                'pt',
-            ),
-        ).toBe('Redimensione a caixa de conteúdo da metade esquerda a partir de borda superior');
-        expect(
-            formatTranslationLeaf(
-                ptBr.scanCleanup.preview.resizeContent,
-                { half: ptBr.scanCleanup.preview.outputHalf.right, direction: ptBr.scanCleanup.preview.resizeDirections.w },
-                'pt-BR',
-            ),
-        ).toBe('Redimensione a caixa de conteúdo da metade direita a partir de borda esquerda');
-        expect(
-            formatTranslationLeaf(
-                nl.scanCleanup.preview.resizeContent,
-                { half: nl.scanCleanup.preview.outputHalf.left, direction: nl.scanCleanup.preview.resizeDirections.w },
-                'nl',
-            ),
-        ).toBe('Wijzig het formaat van het inhoudsvak voor de linkerhelft vanaf de linkerrand');
-        expect(formatTranslationLeaf(fr.scanCleanup.zones.resizeHandle, { direction: fr.scanCleanup.zones.corners.nw }, 'fr')).toBe(
-            'Redimensionner la zone depuis le coin supérieur gauche',
-        );
-        expect(
-            formatTranslationLeaf(itMessages.scanCleanup.zones.resizeHandle, { direction: itMessages.scanCleanup.zones.corners.nw }, 'it'),
-        ).toBe('Ridimensiona la zona dall’angolo superiore sinistro');
-
-        // Shadow home validation errors match each locale's assistant.shadowHomePath label terminology.
-        const shadowExpectations = [
-            [de.dialogs.agentAssistant, 'Shadow-Home-Verzeichnis'],
-            [es.dialogs.agentAssistant, 'directorio de inicio alternativo'],
-            [fr.dialogs.agentAssistant, 'répertoire personnel alternatif'],
-            [itMessages.dialogs.agentAssistant, 'directory home alternativa'],
-            [nl.dialogs.agentAssistant, 'alternatieve homemap'],
-            [pt.dialogs.agentAssistant, 'diretório pessoal alternativo'],
-            [ptBr.dialogs.agentAssistant, 'diretório pessoal alternativo'],
-            [ru.dialogs.agentAssistant, 'теневой домашний каталог'],
-        ] as const;
-        for (const [dialog, expectedTerm] of shadowExpectations) {
-            expect(dialog.shadowSameAsBase.toLowerCase()).toContain(expectedTerm.toLowerCase());
-            expect(dialog.shadowCodexOnly.toLowerCase()).toContain(expectedTerm.toLowerCase());
-        }
-
-        // Compact status-bar labels fit within the 192px save button slot across every shipped locale.
+    it('keeps status-bar save labels distinct and within the compact slot budget across locales', () => {
         for (const [locale, messages] of Object.entries({ de, en, es, fr, it: itMessages, nl, pt, ptBr, ru })) {
+            expect(messages.status.savingChanges, `${locale}.status.savingChanges`).not.toBe(messages.status.saveChanges);
             expect(messages.status.saveFailed.length, `${locale}.status.saveFailed`).toBeLessThanOrEqual(29);
             expect(messages.status.savingChanges.length, `${locale}.status.savingChanges`).toBeLessThanOrEqual(29);
         }

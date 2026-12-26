@@ -1724,7 +1724,7 @@ export default {
             imageShare: '{percent} % d’images',
             noImages: 'Aucune image',
             dpi: '~{dpi} DPI',
-            flateImages: '{count} Flate/brut',
+            flateImages: 'Flate/brut : {count}',
             jpegImages: '{count} JPEG',
             monochromeImages: '{count} 1 bit',
             scannedPages: plural({

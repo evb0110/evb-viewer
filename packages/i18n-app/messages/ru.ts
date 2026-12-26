@@ -1596,7 +1596,7 @@ export default {
         hideApp: 'Скрыть {app}',
         hideOthers: 'Скрыть остальные',
         showAll: 'Показать все',
-        zoomWindow: 'Изменить размер',
+        zoomWindow: 'Изменить масштаб',
         export: 'Экспорт',
     },
     dialogs: {

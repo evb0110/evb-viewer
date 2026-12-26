@@ -390,7 +390,7 @@ export default {
             cutterHint: 'Trascina per spostarla; fai doppio clic per ripristinarla. Usa i tasti freccia per regolarla.',
             contentBoxFor: 'Casella del contenuto modificabile per {half}',
             placement: 'Posizionamento della {half}; trascina o usa i tasti freccia per allinearlo a un punto di ancoraggio',
-            resizeContent: 'Ridimensiona il riquadro del contenuto della {half} da {direction}',
+            resizeContent: 'Ridimensiona il riquadro del contenuto della {half} ({direction})',
             resizeDirections: {
                 n: 'bordo superiore',
                 ne: 'angolo in alto a destra',

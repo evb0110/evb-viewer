@@ -390,7 +390,7 @@ export default {
             cutterHint: 'Arrastra para moverla; haz doble clic para restablecerla. Usa las teclas de flecha para desplazarla poco a poco.',
             contentBoxFor: 'Cuadro de contenido editable para {half}',
             placement: 'Colocación de la {half}; arrastra o usa las teclas de flecha para ajustarla a un anclaje',
-            resizeContent: 'Cambia el tamaño del cuadro de contenido de la {half} desde {direction}',
+            resizeContent: 'Cambia el tamaño del cuadro de contenido de la {half} ({direction})',
             resizeDirections: {
                 n: 'borde superior',
                 ne: 'esquina superior derecha',
