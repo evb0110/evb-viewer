@@ -1,6 +1,7 @@
 use crate::{io::png::RgbImage, DewarpOptions};
 use scan_primitives::parallel::{self, prelude::*};
 use scan_primitives::{GrayImage, Point, Projective};
+use std::sync::{Arc, OnceLock};
 use thiserror::Error;
 
 pub const DEWARP_GRID_SIZE: usize = 17;
@@ -43,6 +44,17 @@ pub struct DewarpModel {
     top: ArcPolyline,
     bottom: ArcPolyline,
     depth: f64,
+    approx_stations: Arc<OnceLock<Box<[DirectrixStation]>>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DirectrixStation {
+    u: f64,
+    top_x: f64,
+    top_y: f64,
+    dx: f64,
+    dy: f64,
+    length2: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -172,6 +184,7 @@ impl DewarpModel {
             top: ArcPolyline::new(top_points, "top")?,
             bottom: ArcPolyline::new(bottom_points, "bottom")?,
             depth: options.depth,
+            approx_stations: Arc::new(OnceLock::new()),
         };
         model.validate_jacobian()?;
         Ok(model)
@@ -194,29 +207,53 @@ impl DewarpModel {
 
     pub fn map_source_to_unit_approx(&self, source: Point) -> Option<Point> {
         let normalized = self.homography.apply(source)?;
-        let mut best = Point::new(0.0, 0.0);
-        let mut best_distance = f64::INFINITY;
-        for step in 0..=256 {
-            let u = step as f64 / 256.0;
-            let top = self.top.sample(u);
-            let bottom = self.bottom.sample(u);
-            let dx = bottom.x - top.x;
-            let dy = bottom.y - top.y;
-            let length2 = dx * dx + dy * dy;
-            if length2 <= 1e-12 {
-                continue;
+        let stations = self.approx_stations.get_or_init(|| {
+            let mut stations = Vec::with_capacity(257);
+            for step in 0..=256 {
+                let u = step as f64 / 256.0;
+                let top = self.top.sample(u);
+                let bottom = self.bottom.sample(u);
+                let dx = bottom.x - top.x;
+                let dy = bottom.y - top.y;
+                let length2 = dx * dx + dy * dy;
+                if length2 <= 1e-12 {
+                    continue;
+                }
+                stations.push(DirectrixStation {
+                    u,
+                    top_x: top.x,
+                    top_y: top.y,
+                    dx,
+                    dy,
+                    length2,
+                });
             }
-            let projected = ((normalized.x - top.x) * dx + (normalized.y - top.y) * dy) / length2;
-            let point = Point::new(top.x + dx * projected, top.y + dy * projected);
-            let distance = (point.x - normalized.x).powi(2) + (point.y - normalized.y).powi(2);
+            stations.into_boxed_slice()
+        });
+        let mut best_u = 0.0;
+        let mut best_projected = 0.0;
+        let mut best_distance = f64::INFINITY;
+        let mut found = false;
+        for station in stations.iter() {
+            let projected = ((normalized.x - station.top_x) * station.dx
+                + (normalized.y - station.top_y) * station.dy)
+                / station.length2;
+            let px = station.top_x + station.dx * projected;
+            let py = station.top_y + station.dy * projected;
+            let distance = (px - normalized.x).powi(2) + (py - normalized.y).powi(2);
             if distance < best_distance {
-                let p = projected.clamp(0.0, 1.0);
-                let v = p * (1.0 + self.depth) / (1.0 + p * self.depth);
-                best = Point::new(u, v);
+                best_u = station.u;
+                best_projected = projected;
                 best_distance = distance;
+                found = true;
             }
         }
-        Some(best)
+        if !found {
+            return Some(Point::new(0.0, 0.0));
+        }
+        let p = best_projected.clamp(0.0, 1.0);
+        let v = p * (1.0 + self.depth) / (1.0 + p * self.depth);
+        Some(Point::new(best_u, v))
     }
 
     /// Counts non-positive or non-finite samples on the same 17x17 Jacobian
@@ -1791,6 +1828,47 @@ mod tests {
                     integrate_quad_reference(&uniform_rgb, &quad, bounds),
                     "uniform rgb mismatch at ({x},{y})"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn map_source_to_unit_approx_cached_stations_match_direct_sampling_exact() {
+        let model = DewarpModel::from_options(&curves()).unwrap();
+        let reference = |source: Point| -> Option<Point> {
+            let normalized = model.homography.apply(source)?;
+            let mut best = Point::new(0.0, 0.0);
+            let mut best_distance = f64::INFINITY;
+            for step in 0..=256 {
+                let u = step as f64 / 256.0;
+                let top = model.top.sample(u);
+                let bottom = model.bottom.sample(u);
+                let dx = bottom.x - top.x;
+                let dy = bottom.y - top.y;
+                let length2 = dx * dx + dy * dy;
+                if length2 <= 1e-12 {
+                    continue;
+                }
+                let projected =
+                    ((normalized.x - top.x) * dx + (normalized.y - top.y) * dy) / length2;
+                let point = Point::new(top.x + dx * projected, top.y + dy * projected);
+                let distance = (point.x - normalized.x).powi(2) + (point.y - normalized.y).powi(2);
+                if distance < best_distance {
+                    let p = projected.clamp(0.0, 1.0);
+                    let v = p * (1.0 + model.depth) / (1.0 + p * model.depth);
+                    best = Point::new(u, v);
+                    best_distance = distance;
+                }
+            }
+            Some(best)
+        };
+        for row in 0..16 {
+            for col in 0..24 {
+                let p = Point::new(5.0 + col as f64 * 8.5, 5.0 + row as f64 * 10.5);
+                let got = model.map_source_to_unit_approx(p).unwrap();
+                let want = reference(p).unwrap();
+                assert_eq!(got.x.to_bits(), want.x.to_bits(), "x mismatch at {p:?}");
+                assert_eq!(got.y.to_bits(), want.y.to_bits(), "y mismatch at {p:?}");
             }
         }
     }

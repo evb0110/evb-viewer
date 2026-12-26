@@ -226,8 +226,10 @@ head -c 7 >> "$1/commit"
     let root = probe.root.path();
     ended(&probe);
     assert_eq!(fs::read(root.join("commit")).unwrap(), b"");
-    // A living waiter would write this right after the installer's end.
-    std::thread::sleep(Duration::from_millis(300));
+    // A living waiter would still hold the handoff lock and write answers after the installer ends.
+    eventually("the waiter stayed", || {
+        !lock_held(&probe.dir.join("handoff.lock"))
+    });
     assert!(!root.join("answers").exists());
     probe.uncharged();
 }
@@ -328,7 +330,21 @@ fn cancelling_ends_the_password_dialog_and_never_commits() {
 fn cancelling_lets_go_of_an_installer_that_does_not_read() {
     use std::io::Read as _;
     use std::process::{Command, Stdio};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    };
+    struct CountingReader<R> {
+        inner: R,
+        reads: Arc<AtomicUsize>,
+    }
+    impl<R: std::io::Read> std::io::Read for CountingReader<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let count = self.inner.read(buf)?;
+            self.reads.fetch_add(1, Ordering::AcqRel);
+            Ok(count)
+        }
+    }
     let mut installer = Command::new("sleep")
         .arg("60")
         .stdin(Stdio::piped())
@@ -337,10 +353,30 @@ fn cancelling_lets_go_of_an_installer_that_does_not_read() {
     let pipe = installer.stdin.take().unwrap();
     let cancelled = Arc::new(AtomicBool::new(false));
     let asked = cancelled.clone();
-    let more_than_fits = std::io::repeat(0).take(4 * 1024 * 1024);
-    let sending =
-        std::thread::spawn(move || send(pipe, more_than_fits, || asked.load(Ordering::Relaxed)));
-    std::thread::sleep(Duration::from_millis(200));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let seen_reads = reads.clone();
+    let (stalled_tx, stalled_rx) = mpsc::channel();
+    let last_reads = AtomicUsize::new(usize::MAX);
+    let stalled_once = AtomicBool::new(false);
+    let more_than_fits = CountingReader {
+        inner: std::io::repeat(0).take(4 * 1024 * 1024),
+        reads,
+    };
+    let sending = std::thread::spawn(move || {
+        send(pipe, more_than_fits, || {
+            let current = seen_reads.load(Ordering::Acquire);
+            if current > 0
+                && last_reads.swap(current, Ordering::AcqRel) == current
+                && !stalled_once.swap(true, Ordering::AcqRel)
+            {
+                let _ = stalled_tx.send(());
+            }
+            asked.load(Ordering::Relaxed)
+        })
+    });
+    stalled_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("send never blocked on the full pipe");
     assert!(!sending.is_finished());
     cancelled.store(true, Ordering::Relaxed);
     eventually("the pipe stayed open", || sending.is_finished());
@@ -554,8 +590,17 @@ fn a_manual_package_install_is_not_interrupted_while_apt_or_dpkg_holds_its_lock(
         let lock = File::create(&path).unwrap();
         lock.try_lock().unwrap();
         assert_eq!(report(), None, "{name} is held");
+        lock.unlock().unwrap();
         drop(lock);
-        assert_eq!(report(), Some(Problem::Incomplete), "{name} is idle");
+        // A parallel test can fork a child while the lock is held, keeping the
+        // inherited descriptor in `/proc/locks` until exec; wait briefly for it to clear.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut after = report();
+        while after.is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+            after = report();
+        }
+        assert_eq!(after, Some(Problem::Incomplete), "{name} is idle");
     }
 }
 

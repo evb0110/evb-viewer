@@ -28,21 +28,7 @@ fn validate_text_layer(instructions: TextLayerFile) -> Result<TextLayerFile> {
             return Err("overlay-text matrix must be invertible".into());
         }
         if let Some(region) = instruction.source_region {
-            crate::split_pages::validate_crop_rect(region.rect)?;
-            let determinant =
-                region.matrix[0] * region.matrix[3] - region.matrix[1] * region.matrix[2];
-            if !region
-                .matrix
-                .into_iter()
-                .all(crate::split_pages::is_instruction_number)
-                || !determinant.is_finite()
-                || determinant.abs() <= f64::EPSILON
-            {
-                return Err(
-                    "overlay-text sourceRegion matrix must be finite, in range and invertible"
-                        .into(),
-                );
-            }
+            region.validated("overlay-text sourceRegion")?;
         }
         if !output_pages.insert(instruction.output_page_index) {
             return Err("overlay-text outputPageIndex values must be unique".into());
@@ -99,6 +85,28 @@ pub(crate) struct TextLayerInstruction {
 pub(crate) struct TextLayerSourceRegion {
     pub(crate) rect: SplitCropRect,
     pub(crate) matrix: [f64; 6],
+    /// This is the only output page of its source page, and nobody chose to leave
+    /// the rest out: annotations outside the region stay with it. Text does not.
+    #[serde(default)]
+    pub(crate) sole_output: bool,
+}
+
+impl TextLayerSourceRegion {
+    pub(crate) fn validated(self, field: &str) -> Result<([f64; 6], PdfRect)> {
+        let rect = crate::split_pages::validate_crop_rect(self.rect)?;
+        let [a, b, c, d, ..] = self.matrix;
+        let determinant = a * d - b * c;
+        if !self
+            .matrix
+            .into_iter()
+            .all(crate::split_pages::is_instruction_number)
+            || !determinant.is_finite()
+            || determinant.abs() <= f64::EPSILON
+        {
+            return Err(format!("{field} matrix must be finite, in range and invertible").into());
+        }
+        Ok((self.matrix, rect))
+    }
 }
 
 pub(crate) type OverlayPage<'a> = (ObjectId, ObjectId, &'a TextLayerInstruction, PdfRect);
@@ -982,8 +990,13 @@ pub(crate) fn overlay_text_to_sink<S: ByteSource, K: ByteSource, W: Write>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn overlay_text_to_sink_with_limit<S: ByteSource, K: ByteSource, W: Write>(
-    target_source: impl Fn() -> S,
+pub(crate) fn overlay_text_to_sink_with_limit<
+    T: ByteSource,
+    S: ByteSource,
+    K: ByteSource,
+    W: Write,
+>(
+    target_source: impl Fn() -> T,
     target_len: u64,
     orig_source: impl Fn() -> S,
     orig_len: u64,
@@ -993,7 +1006,7 @@ fn overlay_text_to_sink_with_limit<S: ByteSource, K: ByteSource, W: Write>(
     mut append_at: impl FnMut(u64, &[u8]) -> Result<Vec<u8>>,
     max_in_memory_bytes: u64,
 ) -> Result<(u32, Vec<u8>)> {
-    let read_all = |src: &S, len: u64| -> Result<Vec<u8>> {
+    fn read_all<B: ByteSource>(src: &B, len: u64) -> Result<Vec<u8>> {
         let len_usize = usize::try_from(len)?;
         let mut buf = Vec::new();
         buf.try_reserve_exact(len_usize).map_err(|_| {
@@ -1005,7 +1018,7 @@ fn overlay_text_to_sink_with_limit<S: ByteSource, K: ByteSource, W: Write>(
         buf.resize(len_usize, 0);
         src.read_at(0, &mut buf).map_err(io_domain_error)?;
         Ok(buf)
-    };
+    }
     if target_len <= max_in_memory_bytes && orig_len <= max_in_memory_bytes {
         let data = read_all(&target_source(), target_len)?;
         let source_data = read_all(&orig_source(), orig_len)?;
@@ -1133,6 +1146,184 @@ fn overlay_text_to_sink_with_limit<S: ByteSource, K: ByteSource, W: Write>(
         Vec::new()
     };
     Ok((pages_out, report))
+}
+
+fn is_image_stream(doc: &Document, stream: &lopdf::Stream) -> bool {
+    stream
+        .dict
+        .get(b"Subtype")
+        .ok()
+        .and_then(|obj| doc.dereference(obj).ok())
+        .and_then(|(_, obj)| obj.as_name().ok())
+        == Some(b"Image")
+}
+
+/// Hydrate non-image streams in `source_doc` plus any streams reachable from
+/// referenced pages' `/Annots` or `/Resources /Font` within `budget` bytes,
+/// leaving full-page scan `/Image` streams unread on disk.
+/// Returns `Ok(false)` if the hydrated stream bytes would exceed `budget`.
+fn hydrate_source_overlay_streams<S: ByteSource>(
+    source_pdf: &SourcePdf<S>,
+    source_doc: &mut Document,
+    instructions: &TextLayerFile,
+    budget: usize,
+) -> Result<bool> {
+    let mut left = budget;
+    let non_image_ids: Vec<ObjectId> = source_pdf
+        .stream_keys()
+        .filter(|id| {
+            source_doc
+                .objects
+                .get(id)
+                .and_then(|obj| obj.as_stream().ok())
+                .is_some_and(|stream| {
+                    stream.content.is_empty() && !is_image_stream(source_doc, stream)
+                })
+        })
+        .collect();
+    for id in non_image_ids {
+        let Some((_, _, len)) = source_pdf.stream_range(id) else {
+            continue;
+        };
+        let Ok(len_usize) = usize::try_from(len) else {
+            return Ok(false);
+        };
+        if len_usize > left {
+            return Ok(false);
+        }
+        let mut bytes = Vec::new();
+        if bytes.try_reserve_exact(len_usize).is_err() {
+            return Ok(false);
+        }
+        source_pdf.copy_stream_range(id, &mut bytes)?;
+        left = left.saturating_sub(bytes.len());
+        if let Some(Object::Stream(stream)) = source_doc.objects.get_mut(&id) {
+            stream.set_content(bytes);
+        }
+    }
+    let resolver = PageTreeResolver::new(source_doc)?;
+    let source_pages = referenced_source_pages(instructions)?;
+    let mut extra_roots = Vec::new();
+    for page_index in source_pages {
+        let page_num = overlay_page_number(page_index, "sourcePageIndex")?;
+        let page_id = resolver.page_id(source_doc, page_num)?;
+        if let Ok(annots) = source_doc.get_dictionary(page_id)?.get(b"Annots") {
+            extra_roots.push(annots.clone());
+        }
+        if let Ok(resources) = page_resources(source_doc, page_id) {
+            if let Ok(fonts) = resources.get(b"Font") {
+                extra_roots.push(fonts.clone());
+            }
+        }
+    }
+    if !extra_roots.is_empty() {
+        match source_pdf.read_streams_into(source_doc, &Object::Array(extra_roots), |_| false, left)
+        {
+            Ok(()) => {}
+            Err(error) if is_too_large_error(error.as_ref()) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(true)
+}
+
+/// Streams `overlay-text` directly from disk-backed `target` and `orig` sources
+/// without loading target or source scan image streams into RAM.
+///
+/// Writes the rewritten base PDF via `create_base`, rebinds retained
+/// destinations on top of `open_base`, and passes any optional appended
+/// revision to `publish`. Returns `Ok(None)` when the source's non-image
+/// streams alone exceed `MAX_ENCODED_PDF_BYTES` so callers can fall back to
+/// batched incremental append.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn overlay_text_streaming<T: ByteSource, S: ByteSource, B: ByteSource, W: Write>(
+    target_source: impl Fn() -> T,
+    target_len: u64,
+    orig_source: impl Fn() -> S,
+    orig_len: u64,
+    instructions: &[u8],
+    create_base: impl FnOnce() -> Result<W>,
+    open_base: impl FnOnce() -> Result<(B, u64)>,
+    publish: impl FnOnce(Option<&[u8]>) -> Result<()>,
+) -> Result<Option<(u32, Vec<u8>)>> {
+    use evb_pdf_reader::pdf_source::RangeCacheSource;
+
+    let parsed = validate_text_layer(parse_json_sidecar_bytes(
+        instructions,
+        "text-layer instructions",
+    )?)?;
+    let mut target_pdf =
+        SourcePdf::open_plaintext(RangeCacheSource::new(target_source()), target_len)
+            .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
+    let mut source_pdf = SourcePdf::open_plaintext(RangeCacheSource::new(orig_source()), orig_len)
+        .map_err(|error| classify_pdf_load_error(error, "Failed to parse source PDF structure"))?;
+    let mut source_doc = std::mem::take(&mut source_pdf.document);
+    if !hydrate_source_overlay_streams(
+        &source_pdf,
+        &mut source_doc,
+        &parsed,
+        MAX_ENCODED_PDF_BYTES,
+    )? {
+        return Ok(None);
+    }
+    drop(source_pdf);
+
+    let mut target_doc = std::mem::take(&mut target_pdf.document);
+    let omitted = append_overlay_pages(&mut target_doc, &source_doc, &parsed, None, None)?;
+    drop(source_doc);
+
+    let id = file_identifiers(Some(&target_doc), &target_doc.max_id.to_le_bytes())?;
+    target_doc.trailer.set("ID", id);
+    target_doc.prune_objects();
+    // Compress newly added uncompressed streams only; never touch lazy streams
+    // backed by `target_pdf` (their in-memory `content` is intentionally empty).
+    for (&obj_id, object) in &mut target_doc.objects {
+        if target_pdf.stream_range(obj_id).is_none() {
+            if let Object::Stream(stream) = object {
+                if stream.dict.get(b"Filter").is_err() && !stream.content.is_empty() {
+                    let _ = stream.compress();
+                }
+            }
+        }
+    }
+    {
+        let base_writer = create_base()?;
+        let mut written = write_document(
+            &target_doc,
+            |obj_id| target_pdf.stream_range(obj_id),
+            |obj_id, path, value| target_pdf.spelling(obj_id, path, value),
+            base_writer,
+        )?;
+        written.flush().map_err(io_domain_error)?;
+    }
+    drop(target_doc);
+    drop(target_pdf);
+
+    let (base_bytes, base_len) = open_base()?;
+    let mut base_pdf = SourcePdf::open_append_base(RangeCacheSource::new(base_bytes), base_len)?;
+    let mut incremental = base_pdf.take_append_base()?;
+    let rebind = rebind_retained_destinations_in(
+        &mut incremental,
+        crate::split_navigation::navigation_source(RangeCacheSource::new(orig_source()), orig_len)?,
+        &parsed,
+    )?;
+    let pages_out = page_count(&incremental.previous_document);
+    let revision = if rebind.appends_revision {
+        Some(appended_revision_bytes(&mut incremental)?)
+    } else {
+        None
+    };
+    drop(incremental);
+    drop(base_pdf);
+
+    publish(revision.as_deref())?;
+    Ok(Some((
+        pages_out,
+        scan_cleanup_page_ops_report(
+            rebind.accessibility_tags_removed,
+            &omitted_source_pages(&parsed, &omitted),
+        )?,
+    )))
 }
 
 #[cfg(test)]
@@ -2064,5 +2255,182 @@ mod tests {
             .check_and_record_revision(1, 1, 0, true)
             .unwrap_err();
         assert!(is_too_large_error(err.as_ref()));
+    }
+
+    #[test]
+    fn overlay_text_streaming_copies_text_without_reading_source_scan_image() {
+        use std::cell::Cell;
+
+        struct CountingBytes<'a> {
+            data: &'a [u8],
+            read_bytes: Cell<u64>,
+        }
+        impl ByteSource for &CountingBytes<'_> {
+            fn read_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+                self.read_bytes
+                    .set(self.read_bytes.get() + buffer.len() as u64);
+                self.data.read_at(offset, buffer)
+            }
+            fn copy_range(
+                &self,
+                offset: u64,
+                len: u64,
+                output: &mut impl Write,
+            ) -> std::io::Result<()> {
+                self.read_bytes.set(self.read_bytes.get() + len);
+                self.data.copy_range(offset, len, output)
+            }
+        }
+
+        // Source PDF carries a 1 MiB uncompressed scan image plus hidden OCR text.
+        let image_bytes = vec![200u8; 1024 * 1024];
+        let mut src = Document::with_version("1.4");
+        let font_id = src.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+        let img_id = src.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 1024,
+                "Height" => 1024,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            image_bytes,
+        ));
+        let content_id = src.add_object(Stream::new(
+            dictionary! {},
+            b"q 400 0 0 500 0 0 cm /Im0 Do Q BT /F1 10 Tf 3 Tr 50 400 Td (Streamed OCR layer) Tj ET"
+                .to_vec(),
+        ));
+        let pages_id = src.new_object_id();
+        let page_id = src.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 400.into(), 500.into()],
+            "Resources" => dictionary! {
+                "Font" => dictionary! { "F1" => font_id },
+                "XObject" => dictionary! { "Im0" => img_id },
+            },
+            "Contents" => content_id,
+        });
+        src.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let cat_id = src.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        src.trailer.set("Root", cat_id);
+        let mut src_bytes = Vec::new();
+        src.save_to(&mut src_bytes).unwrap();
+
+        // Target PDF is a clean image-only page (no text yet).
+        let mut tgt = Document::with_version("1.4");
+        let tgt_img_id = tgt.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 64,
+                "Height" => 64,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            vec![240u8; 64 * 64],
+        ));
+        let tgt_content_id = tgt.add_object(Stream::new(
+            dictionary! {},
+            b"q 400 0 0 500 0 0 cm /Im0 Do Q".to_vec(),
+        ));
+        let tgt_pages_id = tgt.new_object_id();
+        let tgt_page_id = tgt.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => tgt_pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 400.into(), 500.into()],
+            "Resources" => dictionary! {
+                "XObject" => dictionary! { "Im0" => tgt_img_id },
+            },
+            "Contents" => tgt_content_id,
+        });
+        tgt.objects.insert(
+            tgt_pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![tgt_page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let tgt_cat_id = tgt.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => tgt_pages_id,
+        });
+        tgt.trailer.set("Root", tgt_cat_id);
+        let mut tgt_bytes = Vec::new();
+        tgt.save_to(&mut tgt_bytes).unwrap();
+
+        let plan = serde_json::to_vec(&serde_json::json!({
+            "pages": [{
+                "sourcePageIndex": 0,
+                "outputPageIndex": 0,
+                "matrix": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+            }]
+        }))
+        .unwrap();
+
+        let counting_src = CountingBytes {
+            data: &src_bytes,
+            read_bytes: Cell::new(0),
+        };
+        let base_path = std::env::temp_dir().join(format!(
+            "evb-overlay-streaming-test-{}.pdf",
+            std::process::id()
+        ));
+        let mut final_buf = Vec::new();
+        let streamed = overlay_text_streaming(
+            || tgt_bytes.as_slice(),
+            tgt_bytes.len() as u64,
+            || &counting_src,
+            src_bytes.len() as u64,
+            &plan,
+            || Ok(File::create(&base_path)?),
+            || open_source_file(&base_path),
+            |rev| {
+                final_buf = fs::read(&base_path)?;
+                if let Some(rev) = rev {
+                    final_buf.extend_from_slice(rev);
+                }
+                Ok(())
+            },
+        );
+        let _ = fs::remove_file(&base_path);
+        let (pages, _) = streamed
+            .unwrap()
+            .expect("streaming overlay should handle normal source");
+
+        assert_eq!(pages, 1);
+        // The 1 MiB scan image in `src_bytes` must never be read when copying OCR text.
+        // Only the header/trailer range-cache pages and small content stream are read.
+        assert!(
+            counting_src.read_bytes.get() < 512 * 1024,
+            "streaming overlay read {} bytes from source (expected < 512 KiB, skipping the 1 MiB image)",
+            counting_src.read_bytes.get()
+        );
+        let loaded = load_pdf_bytes(&final_buf).unwrap();
+        assert_eq!(page_count(&loaded), 1);
+        let page_id = loaded.get_pages()[&1];
+        let content_bytes = loaded.get_page_content(page_id);
+        let content_text = String::from_utf8_lossy(&content_bytes);
+        assert!(
+            content_text.contains("Streamed OCR layer"),
+            "missing overlaid text in output content: {content_text}"
+        );
     }
 }

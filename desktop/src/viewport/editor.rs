@@ -245,6 +245,17 @@ impl Drop for SaveReceipt {
     }
 }
 
+/// How often a pen touched a page in this run of the app. Never stored: after a restart, or without
+/// a tablet, Pen tablet mode takes no tool from the mouse.
+#[derive(Clone, Copy, Default, PartialEq, PartialOrd)]
+struct PenTouches(u64);
+
+impl gpui::Global for PenTouches {}
+
+fn pen_touches(cx: &gpui::App) -> PenTouches {
+    cx.try_global().copied().unwrap_or_default()
+}
+
 #[derive(Default)]
 pub(super) struct Editor {
     pub(super) pending_agent_save: Option<SaveReceipt>,
@@ -254,7 +265,13 @@ pub(super) struct Editor {
     pub(super) fill_popover: Option<gpui::Entity<crate::ui::Popover>>,
     pub(super) style_entry: Option<super::styles::StyleEntry>,
     pub(super) tool: Option<Tool>,
-    pub(super) annotation_select: bool,
+    /// The Hand was on when the tool was armed; it comes back when the tool ends, or the picture
+    /// placed after it.
+    pub(super) hand_before: bool,
+    /// The pen touches counted when the mouse last chose a tool (`Viewer::tool_for`).
+    mouse_chose_at: PenTouches,
+    /// The mouse or the pen, whichever last moved over the window.
+    in_hand: evb_pointer::Source,
     /// The device that started the current annotation gesture.
     pub(super) pointer: evb_pointer::Source,
     pub(super) pen_hover: Option<(Point<Pixels>, evb_pointer::Source)>,
@@ -282,7 +299,6 @@ pub(super) struct Editor {
     pub(super) selected: Vec<String>,
     /// A pointer carrying the selected annotation.
     pub(super) carry: Option<super::annotations::Carry>,
-    pub(super) carry_scroll: Option<super::annotations::CarryScroll>,
     /// Stable's `PdfNoteTooltip` hover/focus state for sticky-note markers.
     pub(super) note_tooltip: note::NoteTooltip,
     #[cfg(test)]
@@ -290,15 +306,29 @@ pub(super) struct Editor {
 }
 
 impl Editor {
+    pub(super) fn annotation_button(&self) -> Option<gpui::MouseButton> {
+        if let Some(eraser) = &self.eraser {
+            return Some(eraser.button);
+        }
+        (self.drawing() || self.carry.is_some()).then_some(gpui::MouseButton::Left)
+    }
+
+    /// Only the initiating device can report capture loss with a buttonless move.
+    pub(super) fn foreign_annotation_event(
+        &self,
+        source: evb_pointer::Source,
+        button: Option<gpui::MouseButton>,
+    ) -> bool {
+        self.annotation_button().is_some_and(|held| {
+            source != self.pointer || button.is_some_and(|button| button != held)
+        })
+    }
+
     pub(super) fn pen_down(&self) -> bool {
         matches!(
             self.pointer,
             evb_pointer::Source::Pen | evb_pointer::Source::Eraser
-        ) && (self.eraser.is_some()
-            || self.stroke.is_some()
-            || self.sketch.is_some()
-            || self.placing.is_some()
-            || self.carry.is_some())
+        ) && self.annotation_button().is_some()
     }
 
     pub(super) fn composing(&self) -> bool {
@@ -334,7 +364,7 @@ impl Editor {
     pub(super) fn disarm(&mut self) {
         if !self.busy() {
             self.tool = None;
-            self.annotation_select = false;
+            self.hand_before = false;
             self.feedback_key("");
         }
     }
@@ -342,7 +372,6 @@ impl Editor {
     pub(super) fn select(&mut self, id: Option<String>) {
         if id.is_none() {
             self.carry = None;
-            self.carry_scroll = None;
         }
         self.selected.clear();
         self.selected.extend(id);
@@ -415,6 +444,12 @@ impl Editor {
         self.notice = Some(notice);
         self.detail = detail.filter(|s| !s.trim().is_empty());
         self.notice_warning = persistent_warning;
+    }
+
+    /// A freehand stroke is being drawn. The wheel and a pinch leave the page still under it; a figure or a text
+    /// box follows a scroll, so it can reach past the window.
+    pub(super) fn inking(&self) -> bool {
+        self.stroke.is_some()
     }
 
     /// A tool is dragging out a stroke, a figure or a text box.
@@ -563,8 +598,9 @@ impl Viewer {
         if let Some(note) = self.editor.sticky_draft() {
             return note.annotation().fields.get("color")?.as_str();
         }
-        if self.editor.tool.is_some() || self.editor.selected.is_empty() {
-            return Some(match self.editor.tool {
+        let tool = self.tool_in_hand(cx);
+        if tool.is_some() || self.editor.selected.is_empty() {
+            return Some(match tool {
                 Some(tool) => self.tool_style(tool.action(), cx).0,
                 None => &cx.global::<Settings>().active.default_annotation_color,
             });
@@ -596,7 +632,8 @@ impl Viewer {
         if self.editor.busy() {
             return;
         }
-        if self.editor.tool.is_none() && self.editor.selected().is_some() {
+        let tool = self.tool_in_hand(cx);
+        if tool.is_none() && self.editor.selected().is_some() {
             let Some((_, mut edits)) = self.edit_snapshot() else {
                 return;
             };
@@ -616,7 +653,7 @@ impl Viewer {
                     .feedback_error("errors.annotation.update", &error),
             }
         } else {
-            match self.editor.tool {
+            match tool {
                 Some(tool) => {
                     let mut styles = cx.global::<Settings>().active.annotation_styles.clone();
                     match tool {
@@ -653,7 +690,9 @@ impl Viewer {
     }
 
     pub(super) fn apply_armed_markup(&mut self, cx: &mut Context<Self>) {
-        if let Some(tool) = self.editor.tool.filter(|tool| tool.markup())
+        if let Some(tool) = self
+            .tool_for(self.editor.pointer, cx)
+            .filter(|tool| tool.markup())
             && self
                 .document
                 .as_ref()
@@ -661,8 +700,7 @@ impl Viewer {
             && self.mark_selection(tool.action(), cx).is_some()
             && !self.keep_tool_active(tool, cx)
         {
-            self.editor.disarm();
-            self.editor.annotation_select = true;
+            self.end_tool();
         }
     }
 
@@ -721,15 +759,15 @@ impl Viewer {
     }
 
     pub(super) fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
-        self.step_history(redo, true, None, cx);
+        self.step_history(redo, false, None, cx);
     }
 
-    /// One Undo or Redo, for which the reader agreed to stop the OCR run `stops`. `shown`: the reader asked
-    /// for it here, so this view goes to what it changed.
+    /// One Undo or Redo, for which the reader agreed to stop the OCR run `stops`.
+    /// Only a reader step takes the view to what changed.
     pub(super) fn step_history(
         &mut self,
         redo: bool,
-        shown: bool,
+        by_agent: bool,
         stops: Option<Job>,
         cx: &mut Context<Self>,
     ) {
@@ -756,7 +794,7 @@ impl Viewer {
                 self.drop_missing(&edits);
                 self.commit_edits(edits, cx);
                 self.stepped(redo, cx);
-                if shown {
+                if !by_agent {
                     self.tab.changed_places = Some((self.shown_generation(), places));
                     self.show_changed_places(cx);
                 }
@@ -767,13 +805,13 @@ impl Viewer {
                 self.ask_after_ocr(
                     AfterOcr::Step {
                         redo,
-                        shown,
+                        by_agent,
                         ticket,
                     },
                     cx,
                 );
             }
-            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, shown, stops, cx),
+            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, by_agent, stops, cx),
             Err(error) if picture_open && !note_open && error.code == "note" => {
                 self.editor.feedback_key("errors.annotation.finishPicture");
             }
@@ -788,14 +826,20 @@ impl Viewer {
         &mut self,
         ticket: StepTicket,
         redo: bool,
-        shown: bool,
+        by_agent: bool,
         stops: Option<Job>,
         cx: &mut Context<Self>,
     ) {
         let Some(shared) = self.shared().cloned() else {
             return self.step_failed(&StepTicket::busy());
         };
-        let task = match shared.update(cx, |shared, cx| shared.run_step(ticket, cx)) {
+        let task = match shared.update(cx, |shared, cx| {
+            shared.run_step(
+                ticket,
+                by_agent.then(crate::pilot_edit::Commit::default),
+                cx,
+            )
+        }) {
             Ok(task) => task,
             Err(error) => return self.step_failed(&error),
         };
@@ -817,7 +861,7 @@ impl Viewer {
                     Ok(()) => {
                         let generation = shared.read(cx).generation;
                         if let Some(edits) = shared.read(cx).edits.clone() {
-                            if shown {
+                            if !by_agent {
                                 // This view reads the new bytes first.
                                 viewer.tab.changed_places =
                                     Some((generation, edits.stepped_places()));
@@ -879,20 +923,111 @@ impl Viewer {
             || (cx.global::<Settings>().active.annotation_keep_active && tool != Tool::Note)
     }
 
-    /// Arms `tool` for the next press on a page, or disarms it when it is armed.
+    /// The tool a press of `source` on a page uses. The press, the cursor and the marked button all
+    /// ask here. In Pen tablet mode the mouse leaves the tool to a pen that has touched a page, until
+    /// a tool is chosen again without the pen.
+    pub(super) fn tool_for(&self, source: evb_pointer::Source, cx: &gpui::App) -> Option<Tool> {
+        self.editor.tool.filter(|_| {
+            source != evb_pointer::Source::Mouse
+                || !cx.global::<Settings>().active.pen_tablet_mode
+                || pen_touches(cx) <= self.editor.mouse_chose_at
+        })
+    }
+
+    pub(super) fn tool_in_hand(&self, cx: &gpui::App) -> Option<Tool> {
+        self.tool_for(self.editor.in_hand, cx)
+    }
+
+    /// The mouse or a pen moved or pressed. A palm or finger changes nothing.
+    pub(super) fn take_in_hand(&mut self, source: evb_pointer::Source, cx: &mut Context<Self>) {
+        if source != evb_pointer::Source::Touch
+            && source != self.editor.in_hand
+            && !self.editor.foreign_annotation_event(source, None)
+        {
+            self.editor.in_hand = source;
+            if self.tool_in_hand(cx).is_some() {
+                self.retire_form_notice();
+            }
+            cx.notify();
+        }
+    }
+
+    /// A pen touched a page: from now on it has the tools.
+    pub(super) fn pen_touched(&mut self, cx: &mut Context<Self>) {
+        let PenTouches(count) = pen_touches(cx);
+        cx.set_global(PenTouches(count + 1));
+        cx.notify();
+    }
+
+    /// The tool or Zoom to Area is done: the pointer that was on before comes back, the Hand or
+    /// Text selection. With something selected the reader goes on with that, so Text selection
+    /// stays, and a picture being placed keeps it until `clear_picture`. Whatever takes the presses on the page next calls this first: only one does at a time.
+    pub(super) fn end_tool(&mut self) {
+        self.retire_form_notice();
+        self.drag = None;
+        self.area_armed = false;
+        if self.editor.busy() {
+            return;
+        }
+        let hand_before = self.editor.hand_before;
+        let placing = self.editor.image.is_some();
+        if self.editor.tool.is_some() {
+            self.hand = hand_before && self.editor.selected.is_empty() && !placing;
+        }
+        self.editor.disarm();
+        self.editor.hand_before = hand_before && placing;
+    }
+
+    /// The reader chose the Hand or Text selection.
+    pub(super) fn choose_pointer(&mut self, hand: bool, cx: &mut Context<Self>) {
+        self.cancel_capture(cx);
+        self.end_tool();
+        self.editor.hand_before = false;
+        self.hand = hand;
+        if hand && let Some(doc) = &mut self.document {
+            doc.text.clear();
+        }
+        cx.notify();
+    }
+
+    /// Zooms to the next area dragged on a page, or calls that off.
+    pub(super) fn toggle_area(&mut self, cx: &mut Context<Self>) {
+        let on = !self.area_armed;
+        if on && self.editor.tool.is_some() && self.editor.busy() {
+            return;
+        }
+        self.end_tool();
+        self.area_armed = on;
+        cx.notify();
+    }
+
+    /// Arms `tool` for the next press on a page, or ends it when its button is marked as on.
     pub(super) fn arm(&mut self, tool: Tool, cx: &mut Context<Self>) {
         if self.editor.busy() || !self.can_annotate() {
             return;
         }
-        self.hand = false;
+        self.cancel_capture(cx);
+        self.retire_form_notice();
         self.drag = None;
         self.area_armed = false;
-        let toggle_off = self.editor.tool == Some(tool);
-        self.editor.disarm();
-        self.editor.annotation_select = toggle_off;
-        if !toggle_off {
+        // A shortcut can arrive while the last pointer to move was the pen.
+        let source = evb_pointer::current().source;
+        self.take_in_hand(source, cx);
+        if self.tool_for(source, cx) == Some(tool) {
+            self.end_tool();
+        } else {
+            let hand_before = match self.editor.tool {
+                Some(_) => self.editor.hand_before,
+                None => self.hand || self.editor.hand_before,
+            };
+            self.editor.disarm();
+            self.hand = false;
             self.editor.tool = Some(tool);
+            self.editor.hand_before = hand_before;
             self.editor.select(None);
+            if source == evb_pointer::Source::Mouse {
+                self.editor.mouse_chose_at = pen_touches(cx);
+            }
         }
         self.record(json!({"event":"tool","tool":format!("{:?}", self.editor.tool)}));
         cx.notify();
@@ -928,7 +1063,6 @@ impl Viewer {
         self.suppress_note_tooltip(&note_id, cx);
         self.hide_edited_label();
         self.editor.carry = None;
-        self.editor.carry_scroll = None;
         self.editor.feedback_key("");
         self.record(json!({"event":"note-edit","page":page}));
         cx.notify();
@@ -1119,8 +1253,12 @@ impl Viewer {
         if let Some(tool) = self.editor.tool
             && !self.keep_tool_active(tool, cx)
         {
-            self.editor.tool = None;
-            self.editor.annotation_select = true;
+            if tool == Tool::Note {
+                self.end_tool();
+            } else {
+                // The new text box is selected, to be moved and resized.
+                self.editor.tool = None;
+            }
         }
         let note = match placed {
             Ok(note) => note.authored(Settings::author_name(cx)),
@@ -1216,7 +1354,6 @@ impl Viewer {
                 self.editor.select(None);
             }
             self.editor.carry = None;
-            self.editor.carry_scroll = None;
             if !draft.note.sticky_note()
                 && let Some(doc) = &mut self.document
             {
@@ -1448,7 +1585,6 @@ impl Viewer {
                 self.editor.select(None);
             }
             self.editor.carry = None;
-            self.editor.carry_scroll = None;
             if !draft.note.sticky_note()
                 && let Some(doc) = &mut self.document
             {
@@ -1528,7 +1664,6 @@ impl Viewer {
             return;
         }
         self.editor.carry = None;
-        self.editor.carry_scroll = None;
         let Some((doc, edits)) = self
             .document
             .as_ref()

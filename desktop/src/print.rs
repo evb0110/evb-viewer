@@ -630,7 +630,8 @@ mod platform {
     pub fn deliver(path: &Path, title: &str, request: &Request) -> Result<Value, Error> {
         let printer = Printer::open(request.printer.as_deref(), request.dialog_parent)?;
         raster::check(&request.stop)?;
-        let sheets = engine::read_page_sizes(path)?.page_count;
+        let sheets =
+            engine::read_page_sizes_cancellable(path, &|| request.stop.stopped())?.page_count;
         if sheets == 0
             || request
                 .expected_sheets
@@ -648,14 +649,18 @@ mod platform {
             lpszDatatype: ptr::null(),
             fwType: 0,
         };
+        raster::check(&request.stop)?;
         if unsafe { StartDocW(printer.0, &info) } <= 0 {
             return Err(Error::new("printer", std::io::Error::last_os_error()));
         }
         raster::draw(
             sheets,
             raster::resolution(&printer.paper()),
+            engine::run_budget(1),
             &request.stop,
-            |scratch, job| engine::run(&[path], scratch, job),
+            |scratch, job, stopped| {
+                engine::run_cancellable(&[path], scratch, job, stopped, |_, _| {})
+            },
             |png, size, dpi| printer.page(png, size, dpi),
         )
         .and_then(|()| printer.finish())

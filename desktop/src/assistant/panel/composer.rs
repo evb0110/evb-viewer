@@ -5,6 +5,7 @@ use super::{
     Pasted, SendMessage, Target, focus_composer, key_of, picker, selected_instance, sign_in_needed,
     text,
 };
+use crate::ui::ControlStates as _;
 use crate::{
     application::update,
     assistant::{
@@ -120,7 +121,7 @@ pub(super) fn deliver(
 
 /// The composer's draft and images. While a turn runs this steers it.
 pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
-    let Some((field, images)) = cx
+    let Some((field, action_focus, images)) = cx
         .global::<Assistant>()
         .panels
         .get(&target.owner)
@@ -128,6 +129,7 @@ pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
         .map(|p| {
             (
                 p.field.clone(),
+                p.buttons[2].clone(),
                 p.images
                     .iter()
                     .map(|i| i.attachment.clone())
@@ -153,12 +155,16 @@ pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
         images,
         settings: runtime::settings_for(&target.owner, &instance, cx),
     };
+    let action_was_focused = action_focus.is_focused(window);
     if deliver(target, outgoing, window, cx) {
         field.update(cx, |field, cx| field.clear_text(cx));
         if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner) {
             panel.images.clear();
             panel.expanded_image = None;
             panel.error = None;
+        }
+        if action_was_focused {
+            focus_composer(&target.owner, window, cx);
         }
         runtime::trace(cx);
         cx.refresh_windows();
@@ -382,7 +388,7 @@ pub(super) fn render_presets(
                 })
                 .when(!disabled, |el| {
                     el.keyboard_control(theme)
-                        .hover(move |s| s.bg(theme.hover))
+                        .control_states(theme.raised, false)
                         .on_click(move |_: &ClickEvent, window, cx| {
                             send_preset(&preset_target, sent.clone(), prompt, window, cx);
                         })
@@ -455,7 +461,6 @@ pub(super) fn render_composer(
         - 2.0 * tokens::CONTROL_HEIGHT_SM
         - 2.0 * footer_gap)
         .max(1.0);
-    let field_focused = field_read.focus_handle(cx).is_focused(window);
     let field_focus_handle = field_read.focus_handle(cx);
 
     let provider_reason = provider_disabled_reason(owner, has_document, cx);
@@ -474,6 +479,10 @@ pub(super) fn render_composer(
     } else {
         send_disabled_reason.is_some()
     };
+    if action_disabled && action_focus.is_focused(window) {
+        window.focus(&field_focus_handle, cx);
+    }
+    let field_focused = field_focus_handle.is_focused(window);
     let action_icon = if show_stop { "ph:stop" } else { "ph:arrow-up" };
     let action_label = if show_stop {
         text(cx, "assistant.stop")
@@ -512,7 +521,6 @@ pub(super) fn render_composer(
         })
         .role(A11y::Button)
         .aria_label(SharedString::from(action_label.clone()))
-        .track_focus(&action_focus.tab_stop(!action_disabled))
         .flex_none()
         .size(px(tokens::CONTROL_HEIGHT_SM))
         .rounded(px(tokens::RADIUS_FULL))
@@ -526,8 +534,12 @@ pub(super) fn render_composer(
                 .cursor_default()
         })
         .when(!action_disabled, |el| {
-            el.keyboard_control(theme)
+            el.track_focus(&action_focus.tab_stop(true))
+                .keyboard_control(theme)
                 .hover(|s| s.opacity(0.9))
+                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                    window.prevent_default();
+                })
                 .on_click(move |_: &ClickEvent, window, cx| {
                     if show_stop {
                         stop(&act_target, cx);
@@ -631,7 +643,7 @@ pub(super) fn render_composer(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .hover(move |s| s.bg(theme.hover))
+                        .control_states(theme.raised, false)
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                             cx.stop_propagation();
                         })
@@ -665,7 +677,7 @@ pub(super) fn render_composer(
     .size(px(tokens::CONTROL_HEIGHT_SM))
     .icon_size(px(tokens::ICON_SIZE_MD))
     .icon_color(theme.muted)
-    .hover_bg(theme.hover)
+    .states(theme.raised)
     .focus_handle(paste_image_focus)
     .on_click(move |_, window, cx| {
         paste_image_explicit(&paste_button_owner, cx);
@@ -888,7 +900,7 @@ pub(super) fn render_lightbox(
                 .flex()
                 .items_center()
                 .justify_center()
-                .hover(move |s| s.bg(theme.hover))
+                .control_states(theme.raised, false)
                 .on_click(move |_: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     close_image_preview(&close_btn, cx);
@@ -916,7 +928,7 @@ pub(super) fn render_lightbox(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .hover(move |s| s.bg(theme.hover))
+                    .control_states(theme.raised, false)
                     .on_click(move |_: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         step_image_preview(&prev_owner, -1, cx);
@@ -968,7 +980,7 @@ pub(super) fn render_lightbox(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .hover(move |s| s.bg(theme.hover))
+                    .control_states(theme.raised, false)
                     .on_click(move |_: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         step_image_preview(&next_owner, 1, cx);
