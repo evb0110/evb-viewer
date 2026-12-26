@@ -2,8 +2,8 @@
 //! file URLs, for opening or for the Combine list, or the count of a refused batch, never command-line options.
 //! No network listener, periodic timer or stored document list is needed.
 mod predecessor;
+use super::Inbox;
 use crate::store::fsio;
-use futures::channel::mpsc::UnboundedSender;
 #[cfg(unix)]
 use std::os::unix::{
     fs::DirBuilderExt,
@@ -89,7 +89,7 @@ fn connect(endpoint: &Path, timeout: Duration) -> io::Result<UnixStream> {
         .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
 }
 
-fn receive(mut stream: UnixStream, sender: &UnboundedSender<Activation>) -> io::Result<()> {
+fn receive(mut stream: UnixStream, sender: &Inbox) -> io::Result<()> {
     deadline(&stream, TIMEOUT)?;
     let mut len = [0; 4];
     stream.read_exact(&mut len)?;
@@ -110,13 +110,20 @@ fn receive(mut stream: UnixStream, sender: &UnboundedSender<Activation>) -> io::
         Activation::OverLimit { attempted } if *attempted as usize > MAX_FILES => {}
         _ => return Err(io::Error::other("invalid activation count")),
     }
-    sender
-        .unbounded_send(activation)
-        .map_err(io::Error::other)?;
-    stream.write_all(b"ok")
+    stream.write_all(if sender.send(activation).is_ok() {
+        b"ok"
+    } else {
+        b"qt"
+    })
 }
 
-fn forward(ready: &Path, paths: &[PathBuf], combine: bool) -> io::Result<()> {
+/// True if this process acquired the lock, false if another accepted the batch.
+fn forward_or_claim(
+    lock: &File,
+    ready: &Path,
+    paths: &[PathBuf],
+    combine: bool,
+) -> io::Result<bool> {
     let activation = if paths.len() > MAX_FILES {
         Activation::OverLimit {
             attempted: u32::try_from(paths.len()).map_err(io::Error::other)?,
@@ -143,34 +150,52 @@ fn forward(ready: &Path, paths: &[PathBuf], combine: bool) -> io::Result<()> {
         return Err(io::Error::other("activation too large"));
     }
     let timeout = if combine { COMBINE_TIMEOUT } else { TIMEOUT };
-    let start = Instant::now();
-    let mut stream = loop {
-        // The first process can still be creating its socket. Once connected,
-        // never retry a submission, even if the acknowledgement is lost.
-        let opened = fs::read_to_string(ready).and_then(|id| {
-            if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(io::Error::other("invalid instance identity"));
-            }
-            connect(
-                &activation_path(&id),
-                timeout.saturating_sub(start.elapsed()),
-            )
-        });
-        match opened {
-            Ok(stream) => break stream,
-            Err(error) if start.elapsed() >= timeout => return Err(error),
-            Err(_) => thread::sleep(Duration::from_millis(25)),
+    let mut until = Instant::now() + timeout;
+    let mut retiring = None;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(true),
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+            Err(fs::TryLockError::WouldBlock) => {}
         }
-    };
-    deadline(&stream, timeout)?;
-    stream.write_all(&(bytes.len() as u32).to_le_bytes())?;
-    stream.write_all(&bytes)?;
-    let mut ack = [0; 2];
-    stream.read_exact(&mut ack)?;
-    if &ack != b"ok" {
-        return Err(io::Error::other("activation refused"));
+        let Some(left) = until.checked_duration_since(Instant::now()) else {
+            return Err(io::ErrorKind::TimedOut.into());
+        };
+        let id = fs::read_to_string(ready).unwrap_or_default();
+        if id.len() == 32
+            && id.bytes().all(|b| b.is_ascii_hexdigit())
+            && retiring.as_ref() != Some(&id)
+            && let Ok(mut stream) = connect(&activation_path(&id), left.min(timeout))
+        {
+            deadline(&stream, timeout)?;
+            let mut ack = [0; 2];
+            let result = stream
+                .write_all(&(bytes.len() as u32).to_le_bytes())
+                .and_then(|_| stream.write_all(&bytes))
+                .and_then(|_| stream.read_exact(&mut ack));
+            match result {
+                Ok(()) if &ack == b"ok" => return Ok(false),
+                Ok(()) if &ack == b"qt" => {
+                    if retiring.is_none() {
+                        until = Instant::now() + crate::jobs::shutdown::Clocks::BASE.fatal();
+                    }
+                    retiring = Some(id);
+                }
+                Ok(()) => return Err(io::Error::other("activation refused")),
+                // The old socket can close before its ready file disappears.
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::UnexpectedEof
+                            | io::ErrorKind::ConnectionAborted
+                    ) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        thread::sleep(Duration::from_millis(25));
     }
-    Ok(())
 }
 
 impl Instance {
@@ -185,7 +210,7 @@ impl Instance {
         profile: &Path,
         paths: &[PathBuf],
         combine: bool,
-        sender: UnboundedSender<Activation>,
+        sender: Arc<Inbox>,
     ) -> io::Result<Option<Self>> {
         let installed = crate::version::product_name() != crate::version::NEXT_NAME;
         Self::claim_as(
@@ -202,7 +227,7 @@ impl Instance {
         profile: &Path,
         paths: &[PathBuf],
         combine: bool,
-        sender: UnboundedSender<Activation>,
+        sender: Arc<Inbox>,
         installed: bool,
         open_anyway: &dyn Fn(Option<&str>) -> bool,
     ) -> io::Result<Option<Self>> {
@@ -223,12 +248,12 @@ impl Instance {
         match lock.try_lock() {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => {
-                return forward(&ready, paths, combine)
-                    .map(|()| None)
-                    .map_err(|error| {
-                        stderr_line!("evb-viewer-next: the open app does not answer: {error}");
-                        predecessor::busy()
-                    });
+                if !forward_or_claim(&lock, &ready, paths, combine).map_err(|error| {
+                    stderr_line!("evb-viewer-next: the open app does not answer: {error}");
+                    predecessor::busy()
+                })? {
+                    return Ok(None);
+                }
             }
             Err(fs::TryLockError::Error(error)) => return Err(error),
         }
@@ -274,7 +299,7 @@ impl Instance {
             .name("evb-activation".into())
             .spawn(move || {
                 for stream in listener.incoming() {
-                    if stopping.load(Ordering::Acquire) || sender.is_closed() {
+                    if stopping.load(Ordering::Acquire) {
                         break;
                     }
                     // Windows reports a process that gave up while it waited here.
@@ -292,8 +317,8 @@ impl Instance {
 impl Drop for Instance {
     fn drop(&mut self) {
         drop(self.predecessor.take());
-        self.stopping.store(true, Ordering::Release);
         let _ = fs::remove_file(&self.ready);
+        self.stopping.store(true, Ordering::Release);
         // Wakes the thread that listens, unless its queue is full: then it is awake or it hangs.
         let _ = connect(&self.endpoint, Duration::from_millis(250));
         let _ = fs::remove_file(&self.endpoint);
@@ -307,7 +332,6 @@ impl Drop for Instance {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures::{StreamExt, channel::mpsc, executor::block_on};
 
     #[test]
     fn q85_activation_socket_uses_the_old_name_until_it_exceeds_the_byte_limit() {
@@ -333,31 +357,33 @@ mod tests {
     #[test]
     fn an_oversized_invocation_delivers_only_the_distinct_count_to_the_owner() {
         let profile = crate::store::testing::scratch("oversized-activation");
-        let (tx, mut rx) = mpsc::unbounded();
+        let (tx, _signals) = Inbox::new();
+        let rx = tx.clone();
         let first = Instance::claim(&profile, &[], false, tx).unwrap().unwrap();
         let count = MAX_FILES + 5;
         let paths = (0..count)
             .flat_map(|i| std::iter::repeat_n(profile.join(format!("{i}.pdf")), 2))
             .collect();
         let input = super::super::distinct(paths);
-        let (tx, _) = mpsc::unbounded();
+        let (tx, _) = Inbox::new();
         let forwarded = Instance::claim(&profile, &input, false, tx);
         drop(first);
         fs::remove_dir_all(profile).unwrap();
         assert!(forwarded.unwrap().is_none());
         assert_eq!(input.len(), count);
         assert!(matches!(
-            rx.try_recv().unwrap(),
+            rx.take().unwrap(),
             Activation::OverLimit { attempted } if attempted as usize == count
         ));
-        assert!(rx.try_recv().is_err());
+        assert!(rx.take().is_none());
     }
 
     #[test]
     fn pictures_sent_one_process_each_all_arrive_while_the_owner_starts() {
         let profile = crate::store::testing::scratch("combine-activation");
         // Nothing reads the channel yet, and the processes come many at a time.
-        let (tx, mut rx) = mpsc::unbounded();
+        let (tx, _signals) = Inbox::new();
+        let rx = tx.clone();
         let first = Instance::claim(&profile, &[], true, tx).unwrap().unwrap();
         let mut pictures: Vec<_> = (0..300)
             .map(|i| profile.join(format!("scan {i}.png")))
@@ -367,7 +393,7 @@ mod tests {
                 for picture in batch {
                     let profile = &profile;
                     scope.spawn(move || {
-                        let (tx, _) = mpsc::unbounded();
+                        let (tx, _) = Inbox::new();
                         let one = std::slice::from_ref(picture);
                         assert!(Instance::claim(profile, one, true, tx).unwrap().is_none());
                     });
@@ -375,7 +401,7 @@ mod tests {
             });
         }
         let mut received = Vec::new();
-        while let Ok(Activation::Combine { combine }) = rx.try_recv() {
+        while let Some(Activation::Combine { combine }) = rx.take() {
             received.extend(combine.iter().filter_map(|url| super::super::file_url(url)));
         }
         drop(first);
@@ -388,7 +414,8 @@ mod tests {
     #[test]
     fn malformed_limit_markers_are_never_delivered_or_acknowledged() {
         let profile = crate::store::testing::scratch("invalid-activation");
-        let (tx, mut rx) = mpsc::unbounded();
+        let (tx, _signals) = Inbox::new();
+        let rx = tx.clone();
         let first = Instance::claim(&profile, &[], false, tx).unwrap().unwrap();
         for payload in [
             serde_json::json!({"attempted": MAX_FILES}),
@@ -408,7 +435,7 @@ mod tests {
                 .unwrap();
             stream.write_all(&bytes).unwrap();
             assert!(stream.read_exact(&mut [0; 2]).is_err(), "{payload}");
-            assert!(rx.try_recv().is_err(), "{payload}");
+            assert!(rx.take().is_none(), "{payload}");
         }
         drop(first);
         fs::remove_dir_all(profile).unwrap();
@@ -447,7 +474,7 @@ mod tests {
         let hung = full_queue(&endpoint);
         let start = profile.clone();
         let error = soon(move || {
-            let (tx, _) = mpsc::unbounded();
+            let (tx, _) = Inbox::new();
             Instance::claim(&start, &[], false, tx).err().unwrap()
         });
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
@@ -489,10 +516,10 @@ mod tests {
     fn start_with_an_unusable_temporary_folder() {
         let profile = PathBuf::from(std::env::var_os("EVB_TEST_PROFILE").unwrap());
         assert!(listen(&activation_path(&fsio::random_hex(16))).is_err());
-        let (tx, _rx) = mpsc::unbounded();
+        let (tx, _rx) = Inbox::new();
         let owner = Instance::claim_as(&profile, &[], false, tx, true, &|_| false).unwrap();
         assert!(owner.is_some());
-        let (tx, _rx) = mpsc::unbounded();
+        let (tx, _rx) = Inbox::new();
         let second = Instance::claim_as(&profile, &[], false, tx, true, &|_| false)
             .err()
             .unwrap();
@@ -528,7 +555,8 @@ mod tests {
             fs::write(profile.join("lockfile"), b"").unwrap();
             #[cfg(unix)]
             std::os::unix::fs::symlink("former-name-1", profile.join("SingletonLock")).unwrap();
-            let (tx, mut rx) = mpsc::unbounded();
+            let (tx, _signals) = Inbox::new();
+            let rx = tx.clone();
             let together = std::sync::Barrier::new(2);
             let start = |tx| {
                 together.wait();
@@ -543,7 +571,7 @@ mod tests {
             })
             .map(Result::unwrap);
             assert_eq!(starts.iter().flatten().count(), 1);
-            assert!(matches!(rx.try_recv(), Ok(Activation::Urls(urls)) if urls.len() == 1));
+            assert!(matches!(rx.take(), Some(Activation::Urls(urls)) if urls.len() == 1));
         }
         fs::remove_dir_all(profile).unwrap();
     }
@@ -551,20 +579,21 @@ mod tests {
     #[test]
     fn another_invocation_transfers_one_ordered_batch_and_cannot_become_a_writer() {
         let profile = crate::store::testing::scratch("instance");
-        let (tx, mut rx) = mpsc::unbounded();
+        let (tx, _signals) = Inbox::new();
+        let rx = tx.clone();
         let first = Instance::claim(&profile, &[], false, tx).unwrap().unwrap();
         let input = [
             profile.join("a #1.pdf"),
             PathBuf::new(),
             profile.join("ܫܠܡܐ.djvu"),
         ];
-        let (tx, _) = mpsc::unbounded();
+        let (tx, _) = Inbox::new();
         assert!(
             Instance::claim(&profile, &input, false, tx)
                 .unwrap()
                 .is_none()
         );
-        let Some(Activation::Urls(batch)) = block_on(rx.next()) else {
+        let Some(Activation::Urls(batch)) = rx.take() else {
             panic!("activation missing")
         };
         let paths: Vec<_> = batch
@@ -572,14 +601,74 @@ mod tests {
             .map(|item| super::super::file_url(item).unwrap_or_default())
             .collect();
         assert_eq!(paths, input);
-        assert!(rx.try_recv().is_err());
+        assert!(rx.take().is_none());
         drop(rx);
         // A concurrent fork holds this same open file description until exec.
         #[cfg(unix)]
         let _inherited = first.lock.try_clone().unwrap();
         drop(first);
-        let (tx, _) = mpsc::unbounded();
+        let (tx, _) = Inbox::new();
         assert!(Instance::claim(&profile, &[], false, tx).unwrap().is_some());
         fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn closing_the_inbox_hands_off_queued_opens_and_refuses_later_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let (inbox, _signals) = Inbox::new();
+        let owner = Instance::claim(profile, &[], false, inbox.clone())
+            .unwrap()
+            .unwrap();
+        let path = profile.join("before.pdf");
+        assert!(
+            Instance::claim(profile, std::slice::from_ref(&path), false, Inbox::new().0)
+                .unwrap()
+                .is_none()
+        );
+        let mut pending = inbox.stop();
+        let Some(Activation::Urls(urls)) = pending.pop_front() else {
+            panic!("queued open was lost")
+        };
+        assert_eq!(super::super::file_url(&urls[0]), Some(path));
+        assert!(pending.is_empty());
+        assert!(inbox.take().is_none());
+        let mut stream = UnixStream::connect(&owner.endpoint).unwrap();
+        deadline(&stream, TIMEOUT).unwrap();
+        let bytes = br#"["file:///after.pdf"]"#;
+        stream
+            .write_all(&(bytes.len() as u32).to_le_bytes())
+            .unwrap();
+        stream.write_all(bytes).unwrap();
+        let mut ack = [0; 2];
+        stream.read_exact(&mut ack).unwrap();
+        assert_eq!(&ack, b"qt");
+        assert!(inbox.take().is_none());
+    }
+
+    #[test]
+    fn a_second_start_claims_the_profile_after_the_owner_refuses_an_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let lock = File::create(profile.join("native-instance.lock")).unwrap();
+        lock.try_lock().unwrap();
+        let id = fsio::random_hex(16);
+        let endpoint = activation_path(&id);
+        let listener = listen(&endpoint).unwrap();
+        fs::write(profile.join("native-instance"), id).unwrap();
+        let owner = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            deadline(&stream, TIMEOUT).unwrap();
+            let mut len = [0; 4];
+            stream.read_exact(&mut len).unwrap();
+            let mut bytes = vec![0; u32::from_le_bytes(len) as usize];
+            stream.read_exact(&mut bytes).unwrap();
+            stream.write_all(b"qt").unwrap();
+            lock.unlock().unwrap();
+        });
+        let result = Instance::claim(profile, &[profile.join("later.pdf")], false, Inbox::new().0);
+        owner.join().unwrap();
+        fs::remove_dir_all(endpoint.parent().unwrap()).unwrap();
+        assert!(result.unwrap().is_some());
     }
 }

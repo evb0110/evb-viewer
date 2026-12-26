@@ -985,6 +985,7 @@ export default {
             targetWindowsUnavailable: 'No se pudieron listar las otras ventanas.',
             sourceChanged: 'El documento cambió mientras se movía la pestaña.',
             rolledBack: 'No se pudo mover la pestaña. El documento y tus cambios permanecen en esta ventana.',
+            finishMove: 'Se está moviendo una pestaña a otra ventana. Vuelve a intentar cerrar cuando termine.',
             noTargetPane: 'No hay ningún panel de destino disponible en la ventana de destino.',
             noTargetTab: 'No hay ninguna pestaña de destino disponible en la ventana de destino.',
             restoreFailed: 'No se pudo restaurar el estado de la pestaña transferida.',

@@ -856,6 +856,24 @@ fn moving_a_start_tab_to_an_existing_start_window(cx: &mut gpui::TestAppContext)
                 Job::Remove { .. } | Job::Barrier(_) => None,
             })
             .expect("destination checkpoint");
+        cx.update(quit);
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(!is_quitting(cx), "a move must not leave Quit armed");
+            let notice = cx
+                .global::<Settings>()
+                .active
+                .strings
+                .text("tabs.transferErrors.finishMove");
+            assert!([source, destination].iter().any(|handle| {
+                handle
+                    .read(cx)
+                    .unwrap()
+                    .notice_texts()
+                    .iter()
+                    .any(|t| t == notice)
+            }));
+        });
         receipt.send(success).unwrap();
         cx.run_until_parked();
         cx.read(|cx| {

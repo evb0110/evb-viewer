@@ -2088,6 +2088,7 @@ pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
     if std::mem::replace(&mut quitting.ended, true) {
         return;
     }
+    crate::application::shutdown::stop_accepting();
     let answers = std::mem::take(&mut quitting.answers);
     stop_extractions(cx);
     for handle in workspaces(cx) {

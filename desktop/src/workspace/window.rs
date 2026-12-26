@@ -3853,10 +3853,14 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Decision {
-        if !self.outgoing.is_empty()
-            || !self.incoming.is_empty()
-            || self.restore_blocks_close(scope, cx)
-        {
+        if !self.outgoing.is_empty() || !self.incoming.is_empty() {
+            if matches!(scope, Scope::Quit | Scope::Window) {
+                window.activate_window();
+                self.notice("tabs.transferErrors.finishMove", "", cx);
+            }
+            return Decision::Blocked;
+        }
+        if self.restore_blocks_close(scope, cx) {
             return Decision::Blocked;
         }
         let mut here: HashMap<u64, usize> = HashMap::new();
@@ -3912,6 +3916,9 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if session::is_quitting(cx) {
+            return;
+        }
         let Some(viewer) = self.interactive_viewer(tab).cloned() else {
             return;
         };

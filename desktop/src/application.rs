@@ -31,7 +31,7 @@ use std::{
     collections::VecDeque,
     ffi::OsString,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -72,6 +72,82 @@ enum Activation {
     },
     #[serde(skip)]
     Reopen,
+}
+
+/// The socket and Finder share one admission point. The UI takes a batch only
+/// when it can use it. Closing the inbox hands every queued batch to the next app.
+struct Inbox {
+    pending: Mutex<Option<VecDeque<Activation>>>,
+    wake: mpsc::UnboundedSender<()>,
+}
+
+impl Inbox {
+    fn new() -> (Arc<Self>, mpsc::UnboundedReceiver<()>) {
+        let (wake, signals) = mpsc::unbounded();
+        (
+            Arc::new(Self {
+                pending: Mutex::new(Some(VecDeque::new())),
+                wake,
+            }),
+            signals,
+        )
+    }
+
+    fn send(&self, event: Activation) -> Result<(), Activation> {
+        let mut queue = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(queue) = queue.as_mut() else {
+            return Err(event);
+        };
+        queue.push_back(event);
+        if queue.len() == 1 {
+            let _ = self.wake.unbounded_send(());
+        }
+        Ok(())
+    }
+
+    fn take(&self) -> Option<Activation> {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()?
+            .pop_front()
+    }
+
+    fn stop_accepting(&self) {
+        for event in self.stop() {
+            hand_off(event);
+        }
+    }
+
+    fn stop(&self) -> VecDeque<Activation> {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .unwrap_or_default()
+    }
+}
+
+fn hand_off(event: Activation) {
+    let (urls, combine) = match event {
+        Activation::Urls(urls) => (urls, false),
+        Activation::Combine { combine } => (combine, true),
+        Activation::Reopen | Activation::OverLimit { .. } => return,
+    };
+    let paths: Vec<_> = urls.iter().filter_map(|url| file_url(url)).collect();
+    if paths.is_empty() {
+        return;
+    }
+    let result = std::env::current_exe().and_then(|exe| {
+        let mut command = std::process::Command::new(exe);
+        if combine {
+            command.arg("--combine");
+        }
+        command.arg("--").args(paths).spawn()
+    });
+    if let Err(error) = result {
+        stderr_line!("evb-viewer-next: could not pass files to the next start: {error}");
+    }
 }
 
 fn file_url(value: &str) -> Option<PathBuf> {
@@ -685,7 +761,7 @@ pub fn run(
     reader_teardown: Option<u32>,
 ) -> Result<(), startup::Failure> {
     // Explorer can start as many processes as there are selected pictures while this one starts.
-    let (tx, mut rx) = mpsc::unbounded();
+    let (inbox, mut signals) = Inbox::new();
     // The M07 pilot is a measurement child too: it never claims the user's profile.
     let diagnostic = options.pilot
         || options.log.is_some()
@@ -696,7 +772,7 @@ pub fn run(
     if !diagnostic {
         paths = distinct(paths);
         let dir = profile_root()?;
-        let instance = match instance::Instance::claim(&dir, &paths, combine, tx.clone()) {
+        let instance = match instance::Instance::claim(&dir, &paths, combine, inbox.clone()) {
             Ok(Some(instance)) => instance,
             Ok(None) => return Ok(()),
             Err(error) if combine => {
@@ -759,12 +835,15 @@ pub fn run(
     #[cfg(windows)]
     let driver_failed = graphics::prepare(profile.as_deref(), &settings.active.strings);
     let app = gpui_platform::application().with_assets(crate::ui::Assets);
-    let reopen = tx.clone();
+    let reopen = inbox.clone();
+    let finder = inbox.clone();
     app.on_open_urls(move |urls| {
-        let _ = tx.unbounded_send(Activation::Urls(urls));
+        if let Err(event) = finder.send(Activation::Urls(urls)) {
+            hand_off(event)
+        }
     });
     app.on_reopen(move |_| {
-        let _ = reopen.unbounded_send(Activation::Reopen);
+        let _ = reopen.send(Activation::Reopen);
     });
     app.run(move |cx| {
         #[cfg(target_os = "macos")]
@@ -797,7 +876,7 @@ pub fn run(
             session::set_next_import(notice, cx);
         }
         session::set_next_exports(next_exports, cx);
-        shutdown::install(cx);
+        shutdown::install(inbox.clone(), cx);
         crate::default_app::install(!diagnostic, cx);
         if takes_over_next && let Some((profile, root)) = session::profile(cx).zip(store_root) {
             let retired = cx.background_executor().spawn(async move {
@@ -944,7 +1023,8 @@ pub fn run(
             // File associations can arrive before the startup window exists.
             let mut empty_start = no_file_argument && empty_start;
             cx.update(|cx| {
-                while let Ok(event) = rx.try_recv() {
+                while !session::is_quitting(cx) {
+                    let Some(event) = inbox.take() else { break };
                     empty_start &= !handle_activation(event, cx);
                 }
                 if empty_start {
@@ -952,8 +1032,15 @@ pub fn run(
                     cx.refresh_windows();
                 }
             });
-            while let Some(event) = rx.next().await {
-                cx.update(|cx| handle_activation(event, cx));
+            while signals.next().await.is_some() {
+                cx.update(|cx| {
+                    // A reversible quit can still be refused. Keep the files until
+                    // it is called off or the shutdown owner hands them over.
+                    while !session::is_quitting(cx) {
+                        let Some(event) = inbox.take() else { break };
+                        handle_activation(event, cx);
+                    }
+                });
             }
         })
         .detach();
@@ -987,7 +1074,7 @@ mod tests {
         let config = fsio::resolve_linked_directory(alias.join("config")).unwrap();
         assert_eq!(config, real.join("config"));
         let profile = config.join(crate::version::product_name());
-        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        let (tx, _rx) = Inbox::new();
         drop(
             instance::Instance::claim(&profile, &[], false, tx)
                 .unwrap()
@@ -995,7 +1082,7 @@ mod tests {
         );
         fs::remove_dir_all(&profile).unwrap();
         symlink(&real, &profile).unwrap();
-        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        let (tx, _rx) = Inbox::new();
         assert!(instance::Instance::claim(&profile, &[], false, tx).is_err());
     }
 
@@ -1019,15 +1106,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().canonicalize().unwrap().join("profile");
         let bad = dir.path().join(OsStr::from_bytes(b"bad\xff.pdf"));
-        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let (tx, _signals) = Inbox::new();
+        let rx = tx.clone();
         let owner = instance::Instance::claim(&profile, &[], false, tx).unwrap();
-        let (tx, _) = futures::channel::mpsc::unbounded();
+        let (tx, _) = Inbox::new();
         assert!(
             instance::Instance::claim(&profile, std::slice::from_ref(&bad), false, tx)
                 .unwrap()
                 .is_none()
         );
-        let Activation::Urls(urls) = rx.try_recv().unwrap() else {
+        let Activation::Urls(urls) = rx.take().unwrap() else {
             panic!("missing forwarded files");
         };
         let received = file_url(&urls[0]).unwrap();
