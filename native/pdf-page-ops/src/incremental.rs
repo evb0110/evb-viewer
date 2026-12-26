@@ -4662,7 +4662,7 @@ mod targeted_incremental_tests {
                 p2_stream.len(),
                 std::str::from_utf8(p2_stream).unwrap(),
             ),
-            "<< /Type /Annot /Subtype /Highlight /Rect [10 10 80 30] /QuadPoints [10 30 80 30 10 10 80 10] /C [1 1 0] >>".into(),
+            "<< /Type /Annot /Subtype /Highlight /F 4 /Rect [10 10 80 30] /QuadPoints [10 30 80 30 10 10 80 10] /C [1 1 0] >>".into(),
         ];
         let mut bytes = b"%PDF-1.7\n".to_vec();
         let mut offsets = Vec::new();
@@ -4734,8 +4734,9 @@ mod targeted_incremental_tests {
         let highlight = read_native_mutations_bytes(
             br##"{"markup":{"hints":[{
                 "source":"editor","subtype":"Highlight","pageIndex":0,
-                "quadPoints":[[20,240,120,240,20,220,120,220]],
-                "color":"#ffe066","opacity":0.5
+                "appAnnotationId":"mark-long-comment","color":"#ffe066","opacity":0.5,
+                "markerRect":{"left":0.1,"top":0.7,"width":0.3,"height":0.05},
+                "markupGeometry":[{"left":0.1,"top":0.7,"width":0.3,"height":0.05}]
             }]}}"##,
         )
         .unwrap();

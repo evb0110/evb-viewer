@@ -3186,8 +3186,9 @@ fn automatic_repair_never_resurrects_a_freed_annotation_still_named_in_annots() 
     let highlight = read_native_mutations_bytes(
         br##"{"markup":{"hints":[{
             "source":"editor","subtype":"Highlight","pageIndex":0,
-            "quadPoints":[[10,80,70,80,10,60,70,60]],
-            "color":"#ffe066","opacity":0.5
+            "appAnnotationId":"mark-freed-annot","color":"#ffe066","opacity":0.5,
+            "markerRect":{"left":0.1,"top":0.7,"width":0.3,"height":0.05},
+            "markupGeometry":[{"left":0.1,"top":0.7,"width":0.3,"height":0.05}]
         }]}}"##,
     )
     .unwrap();
