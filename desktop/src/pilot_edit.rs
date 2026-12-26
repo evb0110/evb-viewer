@@ -176,6 +176,8 @@ pub enum Saved {
 /// One document's store directory, created at the first Save or the first unsaved edit, whichever comes
 /// first. Every copy of a document's edits shares this slot, so a Save and a drafts write never create two.
 struct Slot {
+    /// What `remember_sample` read of a large file. No proof for a Save.
+    sample: std::sync::OnceLock<String>,
     store: Option<Store>,
     directory: Mutex<Option<DocumentDirectory>>,
     /// The file as it opened, held open: when its name leaves the folder before the first edit, the
@@ -680,6 +682,40 @@ fn holds_content(path: &Path, opened: &str) -> Option<String> {
     let fact = store::witness::metadata_fact(&file).ok()?;
     (content(&mut file).ok()? == opened && store::witness::holds_version(path, &fact))
         .then_some(fact)
+}
+
+/// What was read of a file when it opened.
+#[derive(Clone, Debug)]
+pub enum OpenedContent {
+    /// The content witness of the whole file.
+    Whole(String),
+    /// The `sample` of a large one. It only settles the settings of Scan Cleanup, never a Save or a recovery.
+    Sample(String),
+}
+
+/// A hash of the length and of 64 blocks of 64 KiB, spread evenly over the file from its first to its last.
+/// It does not see a change between the blocks: with size, time and file number as they were, too, that
+/// change stays unnoticed.
+pub fn sample(path: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek, SeekFrom};
+    const BLOCKS: u64 = 64;
+    const BLOCK_BYTES: u64 = 64 * 1024;
+    let mut file = File::open(path)?;
+    let length = file.metadata()?.len();
+    let last = length.saturating_sub(BLOCK_BYTES);
+    let mut hash = Sha256::new();
+    hash.update(length.to_le_bytes());
+    let mut block = Vec::new();
+    for index in 0..BLOCKS {
+        // Divided first, so that no length overflows.
+        let at = last / (BLOCKS - 1) * index + last % (BLOCKS - 1) * index / (BLOCKS - 1);
+        file.seek(SeekFrom::Start(at))?;
+        block.clear();
+        (&mut file).take(BLOCK_BYTES).read_to_end(&mut block)?;
+        hash.update(&block);
+    }
+    Ok(store::witness::hex(&hash.finalize()))
 }
 
 fn content(file: &mut File) -> std::io::Result<String> {
@@ -1344,6 +1380,7 @@ impl PilotEdit {
                     .as_ref()
                     .and_then(|file| store::witness::metadata_fact(file).ok()),
                 content: Default::default(),
+                sample: Default::default(),
                 revision_bytes: Default::default(),
                 changed_since_crash: false,
                 on_earlier_version: false,
@@ -1397,6 +1434,32 @@ impl PilotEdit {
         {
             let _ = slot.content.set(content);
         }
+    }
+
+    /// Reads a sample of the opened file above `limit` bytes, which `remember_content` leaves out. Call it
+    /// on a worker.
+    pub fn remember_sample(&self, limit: u64) {
+        let slot = &self.document;
+        let same = || store::witness::path_fact(&self.source).ok().flatten() == slot.fact;
+        if std::fs::metadata(&self.source).is_ok_and(|file| file.len() > limit)
+            && same()
+            && let Ok(sample) = sample(&self.source)
+            && same()
+        {
+            let _ = slot.sample.set(sample);
+        }
+    }
+
+    /// What was read of the file as it opened, if that was `version`.
+    pub fn opened_content(&self, version: &str) -> Option<OpenedContent> {
+        // The metadata fact leads each kind of version.
+        let slot = &self.document;
+        (slot.fact.as_deref()? == version.split(' ').next()?)
+            .then(|| {
+                let whole = slot.content.get().cloned().map(OpenedContent::Whole);
+                whole.or_else(|| slot.sample.get().cloned().map(OpenedContent::Sample))
+            })
+            .flatten()
     }
 
     /// Reads the SHA-256 of the file as it opened, if that was the version `revision`, also after a Save
