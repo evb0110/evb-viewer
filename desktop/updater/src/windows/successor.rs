@@ -1,28 +1,23 @@
-//! Runs EVB Viewer's setup from EVB Viewer Next, and Next's uninstaller from
-//! EVB Viewer. Both products come from the same per-user NSIS setup, which
+//! Runs EVB Viewer's setup from EVB Viewer Next. Both products come from the same per-user NSIS setup, which
 //! records its folder under a fixed key.
 
 use std::ffi::OsStr;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, RRF_RT_REG_SZ, RegCloseKey,
     RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW,
 };
-use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
-use super::shipped;
 use super::sys::{WindowsPlatform, is_running};
 use super::{
     AuthenticodeVerifier, InstallerExit, LAUNCHER_EXECUTABLE, Platform, Scope, Timeouts, rights,
     setup_problem,
 };
-use crate::successor::{NEXT_CACHES, Native, NextApp, Open, Place};
+use crate::successor::{Native, NextApp, Open, Place};
 use crate::{
     Blocked, Identity, Problem, PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage,
 };
@@ -305,7 +300,7 @@ impl Successor {
             .filter(|path| path.is_absolute())
             .ok_or("missing local application data directory")?;
         Ok(Self {
-            staging: local.join(NEXT_CACHES[1]),
+            staging: local.join("evb-viewer-next-successor"),
         })
     }
 }
@@ -410,33 +405,35 @@ fn start(app: &Path) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-/// The uninstaller of every Next release deletes the program folder with all
-/// that is in it. So it runs only if nothing else is there than what our setups
-/// have installed. It also removes the shortcuts and the registry keys, but not
-/// the profile. An installation for all users is not ours to remove without
-/// asking. The uninstaller works on after this returns, so only the next call
-/// sees that its registry key, which goes last, is gone.
-pub(crate) fn remove_next() -> io::Result<NextApp> {
+/// Some older uninstallers delete the entire folder. Check both registrations
+/// before suggesting Installed apps, even when a private copy comes first.
+pub fn installed_next() -> Option<NextApp> {
     let key = format!(r"Software\{NEXT_KEY}");
-    let Some(dir) = registry_value(HKEY_CURRENT_USER, &key, "InstallLocation")? else {
-        return Ok(NextApp::Gone);
-    };
-    let dir = PathBuf::from(dir);
-    if !dir.is_absolute() {
-        return Err(io::Error::other("Next's setup recorded no folder"));
+    let mut found = NextApp::Missing;
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let Some(dir) = registry_value(root, &key, "InstallLocation").ok()? else {
+            continue;
+        };
+        let dir = PathBuf::from(dir);
+        if !dir.is_absolute() {
+            return None;
+        }
+        let exe = dir.join(Identity::Next.windows_executable());
+        match dir.symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Ok(meta) if meta.is_dir() => {}
+            _ => return Some(NextApp::Unreadable(dir)),
+        }
+        match super::shipped::foreign(&dir, Identity::Next) {
+            Ok(Some(_)) => return Some(NextApp::CheckFolder(dir)),
+            Err(_) => return Some(NextApp::Unreadable(dir)),
+            Ok(None) => {}
+        }
+        if exe.is_file() {
+            found = NextApp::Installed(exe);
+        }
     }
-    let uninstaller = dir.join(shipped::uninstaller(Identity::Next));
-    if !uninstaller.try_exists()? || !WindowsPlatform.processes_inside(&dir)?.is_empty() {
-        return Ok(NextApp::Later);
-    }
-    if shipped::foreign(&dir, Identity::Next)?.is_some() {
-        return Ok(NextApp::Kept(dir));
-    }
-    Command::new(uninstaller)
-        .args(["/currentuser", "/S"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()?;
-    Ok(NextApp::Later)
+    Some(found)
 }
 
 #[cfg(test)]
@@ -563,6 +560,25 @@ mod tests {
 
         // Only a copy for all users: it is started, or replaced for all users.
         let registry = Registry::new();
+        let next = folder.path().join("next");
+        fs::create_dir(&next).unwrap();
+        let exe = next.join(Identity::Next.windows_executable());
+        fs::write(&exe, "Next").unwrap();
+        let key = format!(r"Software\{NEXT_KEY}");
+        for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            assert_eq!(installed_next(), Some(NextApp::Missing));
+            set(root, &key, "InstallLocation", next.to_str().unwrap());
+            assert_eq!(installed_next(), Some(NextApp::Installed(exe.clone())));
+            let pdf = next.join("notes.pdf");
+            fs::write(&pdf, b"mine").unwrap();
+            assert_eq!(installed_next(), Some(NextApp::CheckFolder(next.clone())));
+            assert_eq!(fs::read(&pdf).unwrap(), b"mine");
+            fs::remove_file(pdf).unwrap();
+            set(root, &key, "InstallLocation", exe.to_str().unwrap());
+            assert_eq!(installed_next(), Some(NextApp::Unreadable(exe.clone())));
+            assert_eq!(fs::read(&exe).unwrap(), b"Next");
+            delete(root, &key);
+        }
         assert_eq!((scope().unwrap(), found()), (Scope::ThisUser, None));
         assert!(!setup_unfinished());
         let for_all = copy(HKEY_LOCAL_MACHINE, &shared, "0.2.0", true);

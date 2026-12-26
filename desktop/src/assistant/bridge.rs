@@ -1153,7 +1153,7 @@ mod tests {
         let cancel = Cancel::default();
         let mut pool = crate::search::Pool::default();
         let source = crate::search::Source::Pdf {
-            path: fixture,
+            grant: crate::application::grant::Grant::acquire(fixture).unwrap(),
             pages: 2,
         };
 
@@ -1270,7 +1270,7 @@ mod tests {
         // Search reports incomplete coverage instead of silently returning zero hits.
         let mut pool = crate::search::Pool::default();
         let source = crate::search::Source::Pdf {
-            path: pdf,
+            grant: crate::application::grant::Grant::acquire(pdf).unwrap(),
             pages: 2,
         };
         let (worker, events) = pool.subscribe(source.clone(), &revision).unwrap();

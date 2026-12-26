@@ -20,6 +20,11 @@ use windows_sys::Win32::{
 /// The server end of the launcher's control pipe. It is not inheritable.
 pub type Control = File;
 
+/// Prevents a console subsystem child from flashing a console window.
+pub fn hide_console(command: &mut Command) {
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
 pub fn command(
     launcher: &Path,
     program: &Path,
@@ -56,7 +61,7 @@ pub fn command(
         .arg("1")
         .arg("--")
         .arg(program)
-        .args(args)
-        .creation_flags(CREATE_NO_WINDOW);
+        .args(args);
+    hide_console(&mut command);
     Ok((command, control))
 }

@@ -1,5 +1,6 @@
 import { assertNever } from '@contracts/assertNever';
 import type { TDocumentRef } from '@contracts/documentRef';
+import { storeEngineResult, type IEngineHold } from '@contracts/engine';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import type {
     IOcrDiagnostic,
@@ -55,6 +56,8 @@ export type TBrowserOcrJobOutcome =
     | {
           kind: 'written';
           stage: TBrowserOcrStagedOutput;
+          /** The host's own copy of the result, kept until the result is applied or not wanted. */
+          hold?: IEngineHold | undefined;
           length: number;
           sha256: string;
           sourceRevisionToken: TDocumentRevisionToken;
@@ -434,10 +437,11 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
 
     stage('processing');
     const runOptions = buildEngineOcrOptions(input.selection, input.options, readyModels);
-    const { output, report } = await pinnedSource.withBlob(
+    const { output, report, hold } = await pinnedSource.withBlob(
         (source) =>
             runBrowserEngine<'ocr'>({ kind: 'ocr', options: runOptions }, androidNative ? [source] : [source, ...modelBlobs], {
                 signal,
+                hold: true,
                 onProgress: (completed, total) => {
                     const effectiveTotal = total > 0 ? total : totalPages;
                     totalPages = effectiveTotal;
@@ -454,105 +458,113 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
             }),
         signal,
     );
-    throwIfAborted(signal);
-    await pinnedSource.assertCurrent();
+    if (report.outcome !== 'written') {
+        await hold?.release('discard');
+    }
+    // The document may have changed since: the result then fits only the old version, and its host offers it separately.
+    return storeEngineResult(hold, signal, async (): Promise<TBrowserOcrJobOutcome> => {
+        throwIfAborted(signal);
+        await pinnedSource.assertCurrent();
 
-    const diagnostics = toOcrDiagnostics(report.diagnostics);
-    switch (report.outcome) {
-        case 'no-pages-to-process':
-            return {
-                kind: 'nothing-written',
-                targeted: false,
-                errors: [...report.errors],
-                diagnostics,
-                omittedCount: report.omittedCount,
-            };
-        case 'no-text-recognized':
-            return {
-                kind: 'nothing-written',
-                targeted: true,
-                errors: [...report.errors],
-                diagnostics,
-                omittedCount: report.omittedCount,
-            };
-        case 'failed':
-            return {
-                kind: 'nothing-written',
-                targeted: true,
-                errors: report.errors.length > 0 ? [...report.errors] : ['No page was recognized'],
-                diagnostics,
-                omittedCount: report.omittedCount,
-            };
-        case 'selected':
-            throw new Error('OCR engine returned selection-only outcome');
-        case 'written': {
-            if (!output) {
-                throw new Error('OCR engine did not return a searchable PDF');
-            }
-            stage('merging');
-            throwIfAborted(signal);
-            const sha256 = parseValidOcrSha256(report.resultSha256) ?? (await sha256OfBlob(output, signal));
-            throwIfAborted(signal);
+        const diagnostics = toOcrDiagnostics(report.diagnostics);
+        switch (report.outcome) {
+            case 'no-pages-to-process':
+                return {
+                    kind: 'nothing-written',
+                    targeted: false,
+                    errors: [...report.errors],
+                    diagnostics,
+                    omittedCount: report.omittedCount,
+                };
+            case 'no-text-recognized':
+                return {
+                    kind: 'nothing-written',
+                    targeted: true,
+                    errors: [...report.errors],
+                    diagnostics,
+                    omittedCount: report.omittedCount,
+                };
+            case 'failed':
+                return {
+                    kind: 'nothing-written',
+                    targeted: true,
+                    errors: report.errors.length > 0 ? [...report.errors] : ['No page was recognized'],
+                    diagnostics,
+                    omittedCount: report.omittedCount,
+                };
+            case 'selected':
+                throw new Error('OCR engine returned selection-only outcome');
+            case 'written': {
+                if (!output) {
+                    throw new Error('OCR engine did not return a searchable PDF');
+                }
+                stage('merging');
+                throwIfAborted(signal);
+                const sha256 = parseValidOcrSha256(report.resultSha256) ?? (await sha256OfBlob(output, signal));
+                throwIfAborted(signal);
 
-            const incremental = await isIncrementalAppendOnSource(pinnedSource.getBlob(), output, signal);
-            throwIfAborted(signal);
+                const incremental = await isIncrementalAppendOnSource(pinnedSource.getBlob(), output, signal);
+                throwIfAborted(signal);
 
-            if (incremental) {
-                const expectedBase = pinnedSource.size;
-                const lease = await browserDocumentStore.stageAppend(input.sourceRef, pinnedSource.token, async (file, base) => {
-                    if (base !== expectedBase || output.size <= base) {
-                        return null;
-                    }
-                    for (let offset = base; offset < output.size; offset += BROWSER_DOCUMENT_CHUNK_SIZE) {
+                if (incremental) {
+                    const expectedBase = pinnedSource.size;
+                    const lease = await browserDocumentStore.stageAppend(input.sourceRef, pinnedSource.token, async (file, base) => {
+                        if (base !== expectedBase || output.size <= base) {
+                            return null;
+                        }
+                        for (let offset = base; offset < output.size; offset += BROWSER_DOCUMENT_CHUNK_SIZE) {
+                            throwIfAborted(signal);
+                            const end = Math.min(offset + BROWSER_DOCUMENT_CHUNK_SIZE, output.size);
+                            const chunk = new Uint8Array(await awaitWithAbort(output.slice(offset, end).arrayBuffer(), signal));
+                            throwIfAborted(signal);
+                            await file.writeAt(offset, chunk);
+                        }
                         throwIfAborted(signal);
-                        const end = Math.min(offset + BROWSER_DOCUMENT_CHUNK_SIZE, output.size);
-                        const chunk = new Uint8Array(await awaitWithAbort(output.slice(offset, end).arrayBuffer(), signal));
+                        return output.size;
+                    });
+                    if (signal.aborted) {
+                        if (lease !== null) {
+                            await browserDocumentStore.discardAppend(input.sourceRef, lease).catch(() => undefined);
+                        }
                         throwIfAborted(signal);
-                        await file.writeAt(offset, chunk);
                     }
-                    throwIfAborted(signal);
-                    return output.size;
+                    if (lease !== null) {
+                        return {
+                            kind: 'written',
+                            stage: { kind: 'append', lease },
+                            hold,
+                            length: output.size,
+                            sha256,
+                            sourceRevisionToken: pinnedSource.token,
+                            errors: [...report.errors],
+                            diagnostics,
+                            omittedCount: report.omittedCount,
+                        };
+                    }
+                }
+
+                const stagedRef = await browserDocumentStore.createStoredDocument(getBrowserDocumentFileName(input.sourceRef), output, {
+                    ...TRANSIENT_OCR_PDF_OUTPUT,
+                    memoryFallback: !(await browserDocumentStore.keepsFiles()),
                 });
                 if (signal.aborted) {
-                    if (lease !== null) {
-                        await browserDocumentStore.discardAppend(input.sourceRef, lease).catch(() => undefined);
-                    }
+                    await browserDocumentStore.remove(stagedRef).catch(() => undefined);
                     throwIfAborted(signal);
                 }
-                if (lease !== null) {
-                    return {
-                        kind: 'written',
-                        stage: { kind: 'append', lease },
-                        length: output.size,
-                        sha256,
-                        sourceRevisionToken: pinnedSource.token,
-                        errors: [...report.errors],
-                        diagnostics,
-                        omittedCount: report.omittedCount,
-                    };
-                }
+                return {
+                    kind: 'written',
+                    stage: { kind: 'document', stagedRef },
+                    hold,
+                    length: output.size,
+                    sha256,
+                    sourceRevisionToken: pinnedSource.token,
+                    errors: [...report.errors],
+                    diagnostics,
+                    omittedCount: report.omittedCount,
+                };
             }
-
-            const stagedRef = await browserDocumentStore.createStoredDocument(getBrowserDocumentFileName(input.sourceRef), output, {
-                ...TRANSIENT_OCR_PDF_OUTPUT,
-                memoryFallback: !(await browserDocumentStore.keepsFiles()),
-            });
-            if (signal.aborted) {
-                await browserDocumentStore.remove(stagedRef).catch(() => undefined);
-                throwIfAborted(signal);
-            }
-            return {
-                kind: 'written',
-                stage: { kind: 'document', stagedRef },
-                length: output.size,
-                sha256,
-                sourceRevisionToken: pinnedSource.token,
-                errors: [...report.errors],
-                diagnostics,
-                omittedCount: report.omittedCount,
-            };
+            default:
+                return assertNever(report.outcome);
         }
-        default:
-            return assertNever(report.outcome);
-    }
+    });
 }

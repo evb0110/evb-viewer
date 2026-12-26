@@ -257,7 +257,7 @@ impl OutputNotice {
             receipt: None,
         }
     }
-    fn diagnostic(line: String, detail: impl std::fmt::Display) -> Self {
+    pub(crate) fn diagnostic(line: String, detail: impl std::fmt::Display) -> Self {
         Self {
             line,
             detail: Some(detail.to_string()),

@@ -403,10 +403,10 @@ impl Viewer {
     ) {
         match result {
             // The selection follows its pages when this view reads the new bytes.
-            Ok(Paged::Done { text_lost, .. }) => {
+            Ok(Paged::Done { losses, .. }) => {
                 self.editor.feedback_key("");
-                if !text_lost.is_empty() {
-                    cx.emit(super::TabEvent::DjvuTextLost(text_lost));
+                if !losses.is_empty() {
+                    cx.emit(super::TabEvent::InsertLost(losses));
                 }
                 self.record(json!({"event": "page-operation-done", "operation": name}));
             }
@@ -539,6 +539,9 @@ impl Viewer {
             _ if error.message.contains("Cannot delete all pages") => self
                 .editor
                 .feedback_key_with_detail("errors.pageOps.deleteAll", detail),
+            _ if error.user_reason == Some(crate::engine::UserReason::OutputNameTaken) => {
+                self.editor.feedback_key("errors.export.nameTaken")
+            }
             _ if error.user_reason == Some(crate::engine::UserReason::ChangeUncertain) => self
                 .editor
                 .feedback_error("errors.pageOps.uncertain", error),
@@ -681,19 +684,36 @@ impl Viewer {
             cx.emit(super::TabEvent::DropNotice(text));
             return;
         }
-        let (sources, left_out): (Vec<_>, Vec<_>) = files
-            .into_iter()
-            .partition(|path| crate::pilot_edit::combine::combinable(path));
-        if !left_out.is_empty() {
-            let text = not_inserted(&left_out, &cx.global::<Settings>().active.strings);
-            self.record(json!({"event": "page-drop-left-out", "files": left_out.len()}));
-            cx.emit(super::TabEvent::DropNotice(text));
-        }
-        if !sources.is_empty() {
-            self.after_note(window, cx, move |viewer, _, cx| {
-                viewer.run_page_op(PageOp::Insert { after, sources }, generation, cx);
+        let id = self.document.as_ref().map(|doc| doc.id);
+        let work = cx.background_executor().spawn(async move {
+            files
+                .into_iter()
+                .partition::<Vec<_>, _>(|path| crate::pilot_edit::combine::combinable(path))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (sources, left_out) = work.await;
+            let _ = this.update_in(cx, |viewer, window, cx| {
+                if viewer.document.as_ref().map(|doc| doc.id) != id {
+                    return;
+                }
+                if !left_out.is_empty() {
+                    let text = not_inserted(&left_out, &cx.global::<Settings>().active.strings);
+                    viewer.record(json!({"event": "page-drop-left-out", "files": left_out.len()}));
+                    cx.emit(super::TabEvent::DropNotice(text));
+                }
+                if !sources.is_empty() {
+                    if let Some(key) = viewer.insert_refusal(cx) {
+                        let text = cx.global::<Settings>().active.strings.text(key).to_owned();
+                        cx.emit(super::TabEvent::DropNotice(text));
+                        return;
+                    }
+                    viewer.after_note(window, cx, move |viewer, _, cx| {
+                        viewer.run_page_op(PageOp::Insert { after, sources }, generation, cx);
+                    });
+                }
             });
-        }
+        })
+        .detach();
     }
 
     /// Why no pages can go into this document now, as a catalog key.
@@ -922,12 +942,7 @@ impl Viewer {
                     return;
                 }
                 match outcome {
-                    Ok(Ok(Some(sources)))
-                        if !sources.is_empty()
-                            && sources
-                                .iter()
-                                .all(|path| crate::pilot_edit::combine::combinable(path)) =>
-                    {
+                    Ok(Ok(Some(sources))) if !sources.is_empty() => {
                         let op = PageOp::Insert { after, sources };
                         viewer.run_page_op_for(op, generation, agent, cx);
                     }
@@ -1102,6 +1117,7 @@ mod tests {
         paths.0.extend(names.iter().map(|name| dir.join(name)));
         cx.simulate_event(gpui::FileDropEvent::Entered { position, paths });
         cx.simulate_event(gpui::FileDropEvent::Submit { position });
+        cx.run_until_parked();
         drop(watch);
         let opened = cx.update(|_, cx| crate::application::queued_for_test(cx));
         let notices = notices.borrow().clone();
@@ -1142,7 +1158,8 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (dir, view, cx) = list_shown("list-drop-mixed", cx);
-        let names = ["b.pdf", "notes.docx", "a.PNG", "table.xlsx"];
+        std::fs::write(dir.join("attachment"), b"%PDF-1.7").unwrap();
+        let names = ["b.pdf", "notes.docx", "a.PNG", "table.xlsx", "attachment"];
         let (opened, notices) = drop_on_list(&dir, &view, &names, cx);
         assert!(opened.is_empty(), "opened as tabs instead: {opened:?}");
         assert_eq!(
@@ -1151,7 +1168,7 @@ mod tests {
                 "Not inserted, unsupported file type: \u{2068}notes.docx\u{2069}, \u{2068}table.xlsx\u{2069}"
             ]
         );
-        assert_eq!(inserted(&dir), [2]);
+        assert_eq!(inserted(&dir), [3]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1390,6 +1407,41 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_completed_extract_name_collision_is_in_the_notice_title(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("extract-taken", cx);
+        cx.executor().allow_parking();
+        let dir = dir.canonicalize().unwrap();
+        let taken = dir.join("taken.pdf");
+        std::fs::write(&taken, b"original").unwrap();
+        cx.update(|_, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir.join("store")).unwrap());
+            view.update(cx, |viewer, cx| {
+                let targets = viewer.page_targets();
+                viewer.extract_pages_with_options(targets, Default::default(), None, cx);
+            })
+        });
+        cx.simulate_new_path_selection(|_| Some(dir.join("taken")));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(taken).unwrap(), b"original");
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let toast = viewer
+                    .collect_toasts("t", &cx.entity(), cx)
+                    .into_iter()
+                    .find(|toast| toast.id.as_ref() == "viewer-editor-t")
+                    .unwrap();
+                let strings = &cx.global::<Settings>().active.strings;
+                assert_eq!(
+                    toast.title.as_ref(),
+                    strings.text("errors.export.nameTaken")
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn a_failed_page_operation_says_the_document_is_unchanged(cx: &mut gpui::TestAppContext) {
         crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
             viewer.page_op_failed("delete", &Error::new("io", "ENGINE_SENTINEL"), cx);
@@ -1594,7 +1646,7 @@ mod tests {
         let seen = emitted.clone();
         cx.update(|_, cx| {
             cx.subscribe(&view, move |_, event, _| {
-                if matches!(event, super::super::TabEvent::DjvuTextLost(_)) {
+                if matches!(event, super::super::TabEvent::InsertLost(_)) {
                     seen.fetch_add(1, Ordering::SeqCst);
                 }
             })
@@ -1607,7 +1659,7 @@ mod tests {
                 viewer.finish_page_op(
                     "insert",
                     Ok(Paged::Done {
-                        text_lost: Vec::new(),
+                        losses: Vec::new(),
                         change: crate::pilot_edit::Committed {
                             before: 0,
                             after: 1,
@@ -1634,9 +1686,9 @@ mod tests {
                 viewer.finish_page_op(
                     "insert",
                     Ok(Paged::Done {
-                        text_lost: vec![crate::pilot_edit::combine::LostText {
+                        losses: vec![crate::pilot_edit::combine::FileLoss {
                             file: "book.djvu".into(),
-                            pages: vec![1],
+                            lost: crate::pilot_edit::combine::Lost::Text(vec![1]),
                         }],
                         change: crate::pilot_edit::Committed {
                             before: 1,

@@ -639,8 +639,9 @@ impl Viewer {
                 };
                 match tool {
                     None => {
-                        if let Some(armed) = self.editor.tool {
-                            self.arm(armed, cx);
+                        if self.editor.tool.is_some() || self.area_armed {
+                            self.end_tool();
+                            cx.notify();
                         }
                     }
                     Some(tool) if self.editor.tool != Some(tool) => {

@@ -465,7 +465,7 @@ describe('Native desktop PDF reader', () => {
         }
     });
 
-    it('rejects malformed forms and honors stamp, widget, cropped authored, ActualText, hidden sentinel, and degenerate painted-text OCR selection in the Rust engine', async () => {
+    it('rejects malformed forms, looks past stamp and widget text, and honors cropped authored, ActualText, hidden sentinel, and degenerate painted-text OCR selection in the Rust engine', async () => {
         const dir = await ensureTempDir();
 
         // Malformed Form XObject dictionary fails closed in both ocr-probe and OCR selection.
@@ -492,7 +492,7 @@ describe('Native desktop PDF reader', () => {
             }),
         );
 
-        // Printable Stamp and text-widget appearance text keep the page out of OCR under all 3 policies.
+        // Text that a stamp or a text widget paints says nothing about the page under it: a scan with a note is still read.
         const apStream = 'BT /F1 12 Tf 10 15 Td (Author note) Tj ET';
         const stampPath = join(dir, 'stamp.pdf');
         await writeFile(
@@ -508,7 +508,7 @@ describe('Native desktop PDF reader', () => {
         );
         expect(await readNativeOcrProbeTexts(stampPath, [1])).toEqual([[1, { status: 'available', text: 'Author note' }]]);
         for (const policy of ['missing-only', 'replace-evb', 'replace-all'] as const) {
-            expect((await selectOcrPages(stampPath, [1], policy)).outcome, `stamp ${policy}`).toBe('no-pages-to-process');
+            expect((await selectOcrPages(stampPath, [1], policy)).outcome, `stamp ${policy}`).toBe('selected');
         }
 
         const widgetPath = join(dir, 'widget.pdf');
@@ -525,7 +525,7 @@ describe('Native desktop PDF reader', () => {
         );
         expect(await readNativeOcrProbeTexts(widgetPath, [1])).toEqual([[1, { status: 'available', text: 'Author note' }]]);
         for (const policy of ['missing-only', 'replace-evb', 'replace-all'] as const) {
-            expect((await selectOcrPages(widgetPath, [1], policy)).outcome, `widget ${policy}`).toBe('no-pages-to-process');
+            expect((await selectOcrPages(widgetPath, [1], policy)).outcome, `widget ${policy}`).toBe('selected');
         }
 
         // /ActualText logical heading is read in ocr-probe and keeps the page out of OCR.

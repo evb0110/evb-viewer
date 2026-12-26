@@ -64,7 +64,7 @@ impl ProgressBar {
 }
 
 impl RenderOnce for ProgressBar {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (dark, scale) = cx
             .try_global::<Settings>()
             .map_or((false, 1.0), |settings| {
@@ -101,6 +101,15 @@ impl RenderOnce for ProgressBar {
         });
 
         let indicator = match self.value {
+            // Software rasterization and reduced motion jump directly to the reported fraction
+            // rather than running a 60 fps spring that repaints the whole window on every tick.
+            Some(fraction) if super::motion::in_software(window) || cx.reduce_motion() => div()
+                .debug_selector(|| format!("{}-fill", self.id))
+                .h_full()
+                .w(relative(fraction))
+                .rounded(radius)
+                .bg(indicator_bg)
+                .into_any_element(),
             Some(fraction) => super::motion::glide(
                 div()
                     .debug_selector(|| format!("{}-fill", self.id))
@@ -250,5 +259,101 @@ mod tests {
                 "it rests: {asked}, {filled}"
             );
         }
+    }
+
+    #[gpui::test]
+    fn software_rendering_skips_progress_bar_glide(cx: &mut TestAppContext) {
+        struct ResetSoftware;
+        impl Drop for ResetSoftware {
+            fn drop(&mut self) {
+                super::super::motion::set_software_for_test(None);
+            }
+        }
+        let _reset = ResetSoftware;
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            cx.set_reduce_motion(false);
+        });
+
+        let mut run_stream = |software: bool| -> (usize, f32) {
+            super::super::motion::set_software_for_test(Some(software));
+            let handle = cx.open_window(size(px(280.), px(80.)), |_, _| ProgressHarness {
+                value: Some(0.0),
+            });
+            let view = handle.entity(cx).unwrap();
+            let mut visual = VisualTestContext::from_window(handle.into(), cx);
+            visual.run_until_parked();
+
+            let mut spring_frames = 0usize;
+            for step in 1..=20 {
+                let fraction = step as f32 / 20.0;
+                view.update(&mut visual, |bar, cx| {
+                    bar.value = Some(fraction);
+                    cx.notify();
+                });
+                visual.run_until_parked();
+                // Six 16 ms frames (~96 ms) between 10 Hz progress ticks.
+                for _ in 0..6 {
+                    visual
+                        .background_executor
+                        .advance_clock(std::time::Duration::from_millis(16));
+                    let asked = visual.update(|window, cx| window.simulate_next_frame(cx));
+                    if asked > 0 {
+                        spring_frames += 1;
+                    }
+                    visual.run_until_parked();
+                }
+            }
+            if !software {
+                // Let the final hardware spring settle so both modes are compared at 100%.
+                for _ in 0..20 {
+                    visual
+                        .background_executor
+                        .advance_clock(std::time::Duration::from_millis(16));
+                    let asked = visual.update(|window, cx| window.simulate_next_frame(cx));
+                    if asked > 0 {
+                        spring_frames += 1;
+                    }
+                    visual.run_until_parked();
+                }
+            }
+            let filled = f32::from(visual.debug_bounds("prog-inline-fill").unwrap().size.width)
+                / f32::from(visual.debug_bounds("prog-inline").unwrap().size.width);
+            (spring_frames, filled)
+        };
+
+        // 7 alternating pairs (hardware glide vs software direct fill).
+        let mut hardware_frames = Vec::new();
+        let mut software_frames = Vec::new();
+        for pair in 0..7 {
+            let order = if pair % 2 == 0 {
+                [false, true]
+            } else {
+                [true, false]
+            };
+            for software in order {
+                let (frames, filled) = run_stream(software);
+                assert!(
+                    (filled - 1.0).abs() < 0.01,
+                    "final fill must match 100% (software={software}): {filled}"
+                );
+                if software {
+                    software_frames.push(frames);
+                } else {
+                    hardware_frames.push(frames);
+                }
+            }
+        }
+        assert!(
+            software_frames.iter().all(|&frames| frames == 0),
+            "software rendering must schedule 0 spring glide frames: {software_frames:?}"
+        );
+        assert!(
+            hardware_frames.iter().all(|&frames| frames >= 100),
+            "hardware rendering keeps gliding across steps: {hardware_frames:?}"
+        );
+        eprintln!(
+            "PERF_PROGRESS_BAR_GLIDE hardware_spring_frames={hardware_frames:?} software_spring_frames={software_frames:?}"
+        );
     }
 }

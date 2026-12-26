@@ -583,7 +583,7 @@ fn only_a_session_with_a_profile_settles_interrupted_exports(cx: &mut gpui::Test
 }
 
 #[gpui::test]
-fn settings_load_failure_toast_has_a_title_and_storage_detail(cx: &mut gpui::TestAppContext) {
+fn settings_load_failure_toast_has_a_title_and_says_what_to_do(cx: &mut gpui::TestAppContext) {
     let profile = tempfile::tempdir().unwrap();
     std::fs::create_dir(profile.path().join("settings.json")).unwrap();
     let options = cx.update(|cx| {
@@ -603,7 +603,9 @@ fn settings_load_failure_toast_has_a_title_and_storage_detail(cx: &mut gpui::Tes
         assert_eq!(item.title.as_ref(), "Could not load the settings");
         assert_eq!(
             item.description.as_deref(),
-            Some("Access to storage is blocked. Allow access and try again."),
+            Some(
+                "The settings file could not be used. It was left unchanged, and the default settings apply for now. Check the file, then restart EVB Viewer."
+            ),
         );
     });
 }
@@ -638,7 +640,14 @@ fn a_long_image_opened_at_launch_shows_its_pages_and_cancels(cx: &mut gpui::Test
     let stop = Stop::default();
     cx.update(|cx| {
         test_session(cx);
-        follow_image(PathBuf::from("scan.tif"), None, stop.clone(), events, cx);
+        follow_image(
+            PathBuf::from("scan.tif"),
+            None,
+            false,
+            stop.clone(),
+            events,
+            cx,
+        );
     });
     cx.run_until_parked();
     assert!(
@@ -722,7 +731,14 @@ fn a_picture_opens_in_the_window_that_was_opened_for_it(cx: &mut gpui::TestAppCo
     let stop = Stop::default();
     let options = cx.update(|cx| {
         let options = test_session(cx);
-        follow_image(PathBuf::from("scan.tif"), None, stop.clone(), events, cx);
+        follow_image(
+            PathBuf::from("scan.tif"),
+            None,
+            false,
+            stop.clone(),
+            events,
+            cx,
+        );
         options
     });
     cx.run_until_parked();
@@ -1409,6 +1425,47 @@ fn held_combined_pdf_keeps_its_name_save_as_and_close_prompt(cx: &mut gpui::Test
 }
 
 #[gpui::test]
+fn a_completed_log_name_collision_is_in_the_notice_title(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let taken = root.join("log.txt");
+    std::fs::write(&taken, b"original").unwrap();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().store = Some(Store::open(&root.join("store")).unwrap());
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        save_log_for_period(
+            crate::app_log::Period::All,
+            jiff::Timestamp::now(),
+            None,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    cx.simulate_new_path_selection(|_| Some(root.join("log")));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read(taken).unwrap(), b"original");
+    cx.read(|cx| {
+        let toasts = workspaces(cx)[0].read(cx).unwrap().toasts();
+        let host = toasts.read(cx);
+        let expected = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .text("errors.export.nameTaken");
+        assert!(
+            host.ids()
+                .iter()
+                .any(|id| host.item_for_test(id).unwrap().title.as_ref() == expected)
+        );
+    });
+}
+
+#[gpui::test]
 fn a_file_that_appears_or_changes_after_the_choice_is_not_replaced_by_the_log(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -1425,7 +1482,14 @@ fn a_file_that_appears_or_changes_after_the_choice_is_not_replaced_by_the_log(
     cx.run_until_parked();
     let path = root.join("log.txt");
     let save = |cx: &mut gpui::TestAppContext| {
-        cx.update(save_log);
+        cx.update(|cx| {
+            save_log_for_period(
+                crate::app_log::Period::All,
+                jiff::Timestamp::now(),
+                None,
+                cx,
+            )
+        });
         cx.run_until_parked();
         cx.simulate_new_path_selection(|_| Some(path.clone()));
         cx.run_until_parked();
@@ -1439,7 +1503,9 @@ fn a_file_that_appears_or_changes_after_the_choice_is_not_replaced_by_the_log(
         testing::clear();
     }
     // The reader chose this file as it is.
-    assert!(save(cx).contains("This log may contain document names."));
+    assert!(
+        save(cx).contains("This log may contain document names, file paths and account names.")
+    );
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -1766,6 +1832,126 @@ fn work_the_start_could_not_keep_from_electron_is_kept_during_the_session(
     wait(cx, 121);
     assert_eq!(std::fs::read(&marker).unwrap(), b"");
     assert!(work.join("r2.pdf").exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A recovery copy that exists on disk but cannot be checked at start is named without claiming
+/// it is usable, dismissing that warning does not silence it, and a background retry upgrades
+/// it once the file can be checked.
+#[gpui::test]
+fn an_unreadable_recovery_copy_is_named_at_start_and_verified_later(cx: &mut gpui::TestAppContext) {
+    use crate::store::drill::testing as hooks;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = crate::store::testing::scratch("left-out-unchecked-copy");
+    let store_dir = root.join("document-store");
+    let book = store_dir.join("documents").join("book");
+    std::fs::create_dir_all(&book).unwrap();
+    let drafts = book.join("drafts-1.json");
+    std::fs::write(&drafts, b"unsaved text").unwrap();
+    let kept = left_out::keep_changes(&store_dir, "book", "drafts-1.json", &drafts).unwrap();
+    let drafts_open = book.join("drafts-2.json");
+    std::fs::write(&drafts_open, b"more unsaved text").unwrap();
+    let kept_open =
+        left_out::keep_changes(&store_dir, "book", "drafts-2.json", &drafts_open).unwrap();
+
+    #[cfg(unix)]
+    let using_chmod = {
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&kept).is_ok() {
+            std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).unwrap();
+            false
+        } else {
+            std::fs::set_permissions(&kept_open, std::fs::Permissions::from_mode(0o000)).unwrap();
+            true
+        }
+    };
+    #[cfg(not(unix))]
+    let using_chmod = false;
+    if !using_chmod {
+        hooks::on("full-sync", || Err(std::io::ErrorKind::StorageFull.into()));
+    }
+
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().store = Some(Store::open(&store_dir).unwrap());
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+
+    let (unchecked_kept, checked_kept, unchecked_open, checked_open) = cx.read(|cx| {
+        let strings = &cx.global::<Settings>().active.strings;
+        (
+            left_out::notice(strings, "errors.workspace.changesLeftOutUnchecked", &kept),
+            left_out::notice(strings, "errors.workspace.changesLeftOut", &kept),
+            left_out::notice(
+                strings,
+                "errors.workspace.changesLeftOutUnchecked",
+                &kept_open,
+            ),
+            left_out::notice(strings, "errors.workspace.changesLeftOut", &kept_open),
+        )
+    });
+    let notices = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert!(notices.contains(&unchecked_kept), "{notices:?}");
+    assert!(notices.contains(&unchecked_open), "{notices:?}");
+
+    // Dismissing one unchecked notice does not mark its copy as seen; the other stays open.
+    let dismissed_index = notices.iter().position(|n| n == &unchecked_kept).unwrap();
+    cx.update(|cx| {
+        workspaces(cx)[0]
+            .update(cx, |workspace, _, cx| {
+                workspace.dismiss_notice(dismissed_index, cx)
+            })
+            .unwrap();
+    });
+    assert_eq!(
+        left_out::untold(&store_dir)
+            .take_unchecked_copies(&store_dir)
+            .len(),
+        2
+    );
+
+    // Retry while still blocked keeps both unchecked; once readable/flushable, retry replaces
+    // the open unchecked notice in place and re-shows the dismissed one as checked.
+    let wait = |cx: &mut gpui::TestAppContext, seconds| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(seconds));
+        cx.run_until_parked();
+    };
+    wait(cx, 61);
+    assert_eq!(
+        cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts()),
+        [unchecked_open]
+    );
+
+    if using_chmod {
+        #[cfg(unix)]
+        {
+            std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).unwrap();
+            std::fs::set_permissions(&kept_open, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    } else {
+        hooks::clear();
+    }
+    wait(cx, 121);
+    let notices = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert!(notices.contains(&checked_kept), "{notices:?}");
+    assert!(notices.contains(&checked_open), "{notices:?}");
+
+    for _ in 0..2 {
+        cx.update(|cx| {
+            workspaces(cx)[0]
+                .update(cx, |workspace, _, cx| workspace.dismiss_notice(0, cx))
+                .unwrap();
+        });
+    }
+    assert!(left_out::untold(&store_dir).is_empty());
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -2488,7 +2674,7 @@ fn edit_undo_redo_acts_on_focused_text_field_before_document(cx: &mut gpui::Test
 
     // Open the page-navigation text field and type into it so it holds focus and its own undo history.
     let go_to_page = if cfg!(target_os = "macos") {
-        "cmd-g"
+        "cmd-alt-g"
     } else {
         "ctrl-g"
     };
@@ -2612,6 +2798,33 @@ fn tabs_drag_onto_pane_edges_and_across_panes(cx: &mut gpui::TestAppContext) {
             .unwrap()
             .unwrap()
     };
+
+    // A release after switching away cannot accept the split preview.
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    let pane = pane_of(&mut view, gamma);
+    let content = bounds(&mut view, format!("content-{pane}"));
+    let from = bounds(&mut view, format!("tab-{gamma}")).center();
+    let edge = gpui::point(content.right() - gpui::px(10.), content.center().y);
+    view.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    view.simulate_mouse_move(
+        content.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.simulate_mouse_move(edge, gpui::MouseButton::Left, gpui::Modifiers::none());
+    let preview: &'static str = Box::leak(format!("drop-preview-{pane}").into_boxed_str());
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(view.debug_bounds(preview).is_some());
+    view.deactivate_window();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(view.debug_bounds(preview).is_none());
+    assert!(!view.read(|cx| cx.has_active_drag()));
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    view.simulate_mouse_up(edge, gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert_eq!(panes(handle, &mut view), std::slice::from_ref(&tabs));
 
     // Beta is not shown: on its own pane's right edge it moves into a new pane there.
     let first = pane_of(&mut view, beta);
@@ -5444,6 +5657,21 @@ fn a_painted_password_question_is_a_usable_start(cx: &mut gpui::TestAppContext) 
     assert!(cx.read(test_support::launched));
 }
 
+fn wait_for_open(view: &mut gpui::VisualTestContext, seen: &mut u64) {
+    // The probe runs on its own thread.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        view.run_until_parked();
+        if view.update(|_, cx| crate::application::pending(cx)) == 0 {
+            return;
+        }
+        assert!(
+            view.update(|_, cx| { crate::application::wait_probe_for_test(cx, seen, deadline) }),
+            "open results were never presented"
+        );
+    }
+}
+
 #[gpui::test]
 fn open_failure_messages_follow_each_file_across_retry_and_tab_reuse(
     cx: &mut gpui::TestAppContext,
@@ -5465,22 +5693,6 @@ fn open_failure_messages_follow_each_file_across_retry_and_tab_reuse(
             .inert_pdf(path.to_owned(), page)
     };
     let good_reader = view.update(|_, cx| seed_pdf(&good, cx));
-    let wait_for_open = |view: &mut gpui::VisualTestContext, seen: &mut u64| {
-        // The probe runs on its own thread.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        loop {
-            view.run_until_parked();
-            if view.update(|_, cx| crate::application::pending(cx)) == 0 {
-                return;
-            }
-            assert!(
-                view.update(|_, cx| {
-                    crate::application::wait_probe_for_test(cx, seen, deadline)
-                }),
-                "open results were never presented"
-            );
-        }
-    };
     let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
     let mut seen = view.update(|_, cx| crate::application::probe_seq_for_test(cx));
     view.update(|_, cx| {
@@ -6467,14 +6679,31 @@ fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::T
     view.simulate_click(row.center(), gpui::Modifiers::none());
     view.run_until_parked();
     view.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(
-        handle
-            .update(&mut view, |w, _, cx| {
-                w.active_viewer().unwrap().read(cx).is_settings_page()
-            })
-            .unwrap(),
-        "Help > About/Acknowledgements must open Settings"
-    );
+    if cfg!(target_os = "macos") {
+        assert!(
+            handle
+                .update(&mut view, |w, _, cx| {
+                    w.active_viewer().unwrap().read(cx).is_settings_page()
+                })
+                .unwrap(),
+            "Help > Acknowledgements must open Settings on macOS"
+        );
+    } else {
+        assert!(
+            view.read(about_window).is_some(),
+            "Help > About must open the small About window on Windows and Linux"
+        );
+        assert!(
+            !handle
+                .update(&mut view, |w, _, cx| {
+                    w.active_viewer().unwrap().read(cx).is_settings_page()
+                })
+                .unwrap(),
+            "Help > About must not switch the Start tab to Settings on Windows and Linux"
+        );
+        view.update(|_, cx| close_about_window(cx));
+        view.run_until_parked();
+    }
     assert_no_menu_open("Start > Help > About/Acknowledgements", &mut view);
 
     // 2. From PDF tab: test submenu items across File, View, Pages, Annotate, Scan & OCR, Help.
@@ -9163,28 +9392,256 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
     std::fs::remove_dir_all(root).unwrap();
 }
 
-#[gpui::test]
-fn a_start_that_took_over_next_says_so_once(cx: &mut gpui::TestAppContext) {
-    let options = cx.update(|cx| {
+fn start_with_old_folder(cx: &mut gpui::TestAppContext, path: PathBuf) -> oneshot::Receiver<()> {
+    let (options, read) = cx.update(|cx| {
         let options = test_session(cx);
-        let kept = std::path::PathBuf::from("/kept/EVB Viewer Next moved 1");
-        set_next_import(crate::store::installed::next::Notice::Moved(vec![kept]), cx);
-        options
+        let read = set_next_import(crate::store::installed::next::Notice::Moved(vec![path]), cx);
+        (options, read.unwrap())
     });
     cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
         .detach();
     cx.run_until_parked();
+    read
+}
+
+#[gpui::test]
+fn next_folder_notice_requires_dismissal(cx: &mut gpui::TestAppContext) {
+    let mut read = start_with_old_folder(cx, PathBuf::from("/kept/EVB Viewer Next moved 1"));
     let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+    let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
     cx.read(|cx| {
-        let host = handle.read(cx).unwrap().toasts().read(cx);
+        let host = toasts.read(cx);
         assert_eq!(host.ids().len(), 1);
         let item = host.item_for_test("next-import-notice").unwrap();
         assert_eq!(item.title.as_ref(), "EVB Viewer Next is now EVB Viewer");
-        // What did not move is named, so the reader can find it.
-        let description = item.description.as_ref().unwrap();
-        assert!(description.contains("EVB Viewer Next moved 1"));
+        assert!(
+            item.description
+                .as_ref()
+                .unwrap()
+                .contains("EVB Viewer Next moved 1")
+        );
+        assert_eq!(item.actions[0].label.as_ref(), "Show old folder");
     });
-    assert!(cx.read(|cx| cx.global::<Session>().next_import.is_none()));
+    assert_eq!(read.try_recv().unwrap(), None);
+    handle
+        .window()
+        .update(cx, |_, window, cx| {
+            toasts.update(cx, |host, cx| {
+                assert!(host.dismiss("next-import-notice", window, cx))
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(read.try_recv().unwrap(), Some(()));
+}
+
+#[gpui::test]
+fn next_folder_notice_survives_window_close(cx: &mut gpui::TestAppContext) {
+    let mut read = start_with_old_folder(cx, PathBuf::from("/kept/EVB Viewer Next moved 1"));
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let open = |cx: &mut App| {
+        window::open(
+            cx.global::<Session>().options.clone(),
+            vec![Seed::blank()],
+            None,
+            cx,
+        )
+    };
+    cx.update(open);
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| workspaces(cx).len()), 2);
+    handle
+        .window()
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    let other = cx.read(|cx| workspaces(cx)[0]);
+    assert!(cx.read(|cx| {
+        other
+            .read(cx)
+            .unwrap()
+            .toasts()
+            .read(cx)
+            .contains("next-import-notice")
+    }));
+    other
+        .window()
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(read.try_recv().unwrap(), None);
+    cx.update(open);
+    cx.run_until_parked();
+    let reopened = cx.read(|cx| workspaces(cx)[0]);
+    let toasts = cx.read(|cx| reopened.read(cx).unwrap().toasts());
+    assert!(cx.read(|cx| toasts.read(cx).contains("next-import-notice")));
+    reopened
+        .window()
+        .update(cx, |_, window, cx| {
+            toasts.update(cx, |host, cx| host.dismiss_all(window, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(read.try_recv().unwrap(), Some(()));
+    reopened
+        .window()
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.update(open);
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| {
+        workspaces(cx)[0]
+            .read(cx)
+            .unwrap()
+            .toasts()
+            .read(cx)
+            .contains("next-import-notice")
+    }));
+}
+
+#[gpui::test]
+fn next_folder_notice_releases_completion_on_reveal(cx: &mut gpui::TestAppContext) {
+    let old = tempfile::tempdir().unwrap();
+    let mut read = start_with_old_folder(cx, old.path().to_owned());
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
+    let show = cx.read(|cx| {
+        toasts
+            .read(cx)
+            .item_for_test("next-import-notice")
+            .unwrap()
+            .actions[0]
+            .on_click
+            .clone()
+    });
+    handle
+        .window()
+        .update(cx, |_, window, cx| show(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(read.try_recv().unwrap(), Some(()));
+    assert!(!cx.read(|cx| toasts.read(cx).contains("next-import-notice")));
+}
+
+#[gpui::test]
+fn next_completion_is_recorded_at_paint_and_only_offers_an_installed_app(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::store::installed::next::Notice;
+    let dir = tempfile::tempdir().unwrap();
+    use evb_updater::successor::NextApp;
+    let record = dir.path().join("native-migration/next-1.told");
+    std::fs::create_dir(record.parent().unwrap()).unwrap();
+    let options = cx.update(test_session);
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
+    cx.update(|cx| {
+        tell_about_next_app(
+            Notice::Complete {
+                advice: None,
+                marks: vec![record.clone()],
+            },
+            cx,
+        );
+        assert!(!record.exists());
+    });
+    cx.run_until_parked();
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+    assert!(record.exists());
+    cx.read(|cx| {
+        let item = toasts.read(cx).item_for_test("next-moved-notice").unwrap();
+        assert_eq!(
+            item.title.as_ref(),
+            "Your work from EVB Viewer Next is now in EVB Viewer."
+        );
+        assert!(item.description.is_none());
+        assert!(item.actions.is_empty() && item.copy_text.is_none());
+    });
+    cx.update(|cx| {
+        tell_about_next_app(
+            Notice::Complete {
+                advice: Some(NextApp::Installed(dir.path().to_owned())),
+                marks: vec![],
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let item = toasts.read(cx).item_for_test("next-app-notice").unwrap();
+        assert_eq!(
+            item.actions.len() + usize::from(item.copy_text.is_some()),
+            1
+        );
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(item.actions[0].label.as_ref(), "Show in Finder");
+            assert!(
+                item.description
+                    .as_deref()
+                    .unwrap()
+                    .contains("Check for your own files")
+            );
+        }
+        #[cfg(windows)]
+        assert_eq!(item.actions[0].label.as_ref(), "Installed apps");
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            item.copy_text.as_deref(),
+            Some("sudo apt remove evb-viewer-next")
+        );
+    });
+    for (advice, action, reason) in [
+        (
+            NextApp::CheckFolder(dir.path().to_owned()),
+            "Open folder",
+            "items the app didn’t install",
+        ),
+        (
+            NextApp::Unreadable(dir.path().to_owned()),
+            "Open folder",
+            "could not check",
+        ),
+        (
+            NextApp::Hidden(dir.path().to_owned()),
+            "Show in Finder",
+            "hidden copy",
+        ),
+    ] {
+        cx.update(|cx| {
+            tell_about_next_app(
+                Notice::Complete {
+                    advice: Some(advice),
+                    marks: vec![],
+                },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let item = toasts.read(cx).item_for_test("next-app-notice").unwrap();
+            assert_eq!(item.actions.len(), 1);
+            assert_eq!(item.actions[0].label.as_ref(), action);
+            let message = item.description.as_deref().unwrap();
+            assert!(message.contains(dir.path().to_str().unwrap()));
+            assert!(message.contains(reason));
+            assert!(!message.contains("You can delete"));
+            assert!(item.copy_text.is_none());
+        });
+    }
+    // Advice has its own slot and cannot replace a queued move confirmation.
+    cx.read(|cx| {
+        let item = toasts.read(cx).item_for_test("next-moved-notice").unwrap();
+        assert!(item.description.is_none() && item.actions.is_empty() && item.copy_text.is_none());
+    });
 }
 
 /// The same words as for an export of this app.
@@ -9204,7 +9661,7 @@ fn a_start_says_what_became_of_the_exports_of_next(cx: &mut gpui::TestAppContext
     cx.run_until_parked();
     let notices = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
     assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].contains("could not be put back yet"));
+    assert!(notices[0].contains("could not finish checking the files"));
 }
 
 #[gpui::test]
@@ -9567,6 +10024,31 @@ fn a_crash_is_asked_about_once_and_the_answer_is_kept(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
+fn explorer_adds_to_the_same_list_while_an_earlier_picture_is_being_identified(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("1");
+    let second = dir.path().join("2.jpg");
+    std::fs::write(&first, b"\x89PNG\r\n\x1a\n").unwrap();
+    std::fs::write(&second, b"picture").unwrap();
+    let options = cx.update(test_session);
+    cx.update(|cx| window::open(options, vec![Seed::blank()], None, cx));
+    cx.run_until_parked();
+    // Both deferred deliveries run before the foreground task can finish the first probe.
+    cx.update(|cx| {
+        combine(vec![first], cx);
+        combine(vec![second], cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let tabs = workspaces(cx)[0].read(cx).unwrap().agent_tabs().1;
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].3.read(cx).combine_names_for_test(), ["1", "2.jpg"]);
+    });
+}
+
+#[gpui::test]
 fn pictures_from_explorer_join_one_combine_list(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let pictures: Vec<_> = ["10.png", "2.jpg", "1.tif"]
@@ -9725,7 +10207,7 @@ type SplitPane = (String, String, Entity<crate::viewport::Viewer>);
 
 /// Helper: opens a window with two multi-page PDFs split side-by-side
 /// (Pane A left, Pane B right) with Pane A active.
-fn two_pane_pdf_split(
+pub(crate) fn two_pane_pdf_split(
     root: &std::path::Path,
     cx: &mut gpui::TestAppContext,
 ) -> (
@@ -13484,12 +13966,22 @@ fn a_shown_password_question_takes_the_keyboard(cx: &mut gpui::TestAppContext) {
         gpui::TestAppContext::read(view, |cx| viewer.read(cx).password_rows(cx)[0].clone())
     };
     assert_eq!(typed(&view), "field:3");
+    view.update(|_, cx| cx.dispatch_action(&crate::shell::commands::SaveLog));
+    view.run_until_parked();
+    assert_eq!(
+        typed(&view),
+        "field:3",
+        "Save Log must leave the password question intact"
+    );
     view.deactivate_window();
     view.run_until_parked();
     view.update(|window, _| window.activate_window());
     view.run_until_parked();
     view.simulate_input("de");
     assert_eq!(typed(&view), "field:5");
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert_eq!(view.read(|cx| viewer.read(cx).dialog_kind()), None);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -14413,6 +14905,911 @@ fn a_closed_window_ends_the_wait_for_its_opening_tabs(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
+fn assistant_start_screen_stays_silent_on_check_announces_failure_above_composer_and_opens_settings(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::assistant::{
+        panel,
+        providers::{Driver, Instance},
+        runtime::{self, Assistant, Catalog},
+    };
+    use crate::shell::settings::PreferenceEdit;
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("document.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
+        runtime::install_with(Some(root.path().to_path_buf()), true, vec![], cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut visual = gpui::VisualTestContext::from_window(handle.window(), cx);
+    visual.simulate_resize(gpui::size(gpui::px(1100.), gpui::px(700.)));
+    handle
+        .update(&mut visual, |workspace, window, cx| {
+            let tab = workspace.agent_tabs().0.unwrap().clone();
+            let viewer = workspace.active_viewer().cloned().unwrap();
+            panel::toggle(Some(tab), Some(viewer), window, cx);
+            let assistant = cx.global_mut::<Assistant>();
+            assistant.instances = Some(vec![Instance {
+                id: "codex".into(),
+                driver: Driver::Codex,
+                display_name: "Codex".into(),
+                accent_color: None,
+                enabled: true,
+                binary_path: None,
+                home_path: None,
+                shadow_home_path: None,
+                launch_args: None,
+                launch_args_secret: false,
+                launch_args_blob: false,
+                environment: vec![],
+                custom_models: vec![],
+                hidden_models: vec![],
+                customized: true,
+            }]);
+            assistant.selected = Some("codex".into());
+            assistant.catalogs.insert("codex".into(), Catalog::Checking);
+            assistant
+                .checking_delay
+                .force_elapsed_for_test(crate::ui::motion::LOADING_REVEAL_DELAY);
+            cx.refresh_windows();
+        })
+        .unwrap();
+    visual.simulate_accessibility_activation();
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+
+    // Routine check stays silent on the start screen.
+    assert!(
+        visual.debug_bounds("assistant-provider-banner").is_none(),
+        "routine check must not show a banner on the start screen"
+    );
+
+    // Failure appears just above the composer, announces via status::Message, disables presets,
+    // and offers Try again beside Assistant settings.
+    visual.update(|window, cx| {
+        cx.global_mut::<Assistant>().catalogs.insert(
+            "codex".into(),
+            Catalog::Failed("Provider binary missing".into()),
+        );
+        cx.refresh_windows();
+        window.draw(cx).clear(cx);
+    });
+
+    let presets = visual
+        .debug_bounds("assistant-presets")
+        .expect("preset row");
+    let banner = visual
+        .debug_bounds("assistant-provider-banner")
+        .expect("failure banner");
+    let composer = visual
+        .debug_bounds("assistant-composer")
+        .expect("composer card");
+    let retry_btn = visual
+        .debug_bounds("assistant-banner-refresh-btn")
+        .expect("Try again button");
+    let settings_btn = visual
+        .debug_bounds("assistant-banner-settings-btn")
+        .expect("Assistant settings button");
+
+    assert!(
+        banner.top() >= presets.bottom() - gpui::px(1.)
+            && banner.bottom() <= composer.top() + gpui::px(1.),
+        "failure notice {banner:?} must sit below start-screen presets {presets:?} and just above composer {composer:?}"
+    );
+    assert!(
+        settings_btn.size.width > gpui::px(0.) && retry_btn.size.width > gpui::px(0.),
+        "both Try again and Assistant settings buttons must be laid out"
+    );
+
+    visual.update(|window, cx| {
+        let nodes = crate::ui::a11y_nodes(window);
+        let alert = nodes.values().find(|n| {
+            n["aria"]["role"] == "Alert"
+                && n["aria"]["label"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("Provider binary missing"))
+                && n["aria"]["value"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("Provider binary missing"))
+        });
+        assert!(
+            alert.is_some(),
+            "failure notice must announce label and value as Alert: {nodes:?}"
+        );
+        for key in [
+            "assistant.presetAddBookmarks",
+            "assistant.presetNumberPages",
+            "assistant.presetDoBothDescription",
+        ] {
+            let label = cx.global::<Settings>().active.strings.text(key);
+            let node = nodes
+                .values()
+                .find(|n| n["aria"]["role"] == "Button" && n["aria"]["label"] == label)
+                .unwrap_or_else(|| panic!("preset button {label:?} missing"));
+            let clickable = node["aria"]["on_action"].to_string().contains("Click");
+            assert!(
+                !clickable,
+                "preset {label:?} must be disabled on failure: {node:?}"
+            );
+        }
+    });
+
+    // Keep the in-memory provider fixture when Settings opens. A disk profile
+    // would reload real provider defaults and start probes off GPUI's test thread.
+    visual.update(|_, cx| cx.global_mut::<Assistant>().profile = None);
+
+    // Clicking "Assistant settings" opens the Settings page.
+    visual.simulate_click(settings_btn.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    visual.run_until_parked();
+    let settings_open = handle
+        .update(&mut visual, |workspace, _, cx| {
+            workspace
+                .active_viewer()
+                .is_some_and(|viewer| viewer.read(cx).is_settings_page())
+        })
+        .unwrap();
+    assert!(
+        settings_open,
+        "Assistant settings button must open the Settings page"
+    );
+}
+
+#[gpui::test]
+fn assistant_panel_stays_open_when_view_is_split(cx: &mut gpui::TestAppContext) {
+    use crate::assistant::{panel, runtime};
+    use crate::shell::settings::PreferenceEdit;
+
+    let root = tempfile::tempdir().unwrap();
+    let path_a = root.path().join("first.pdf");
+    let path_b = root.path().join("second.pdf");
+    std::fs::write(&path_a, b"%PDF-1.4\n").unwrap();
+    std::fs::write(&path_b, b"%PDF-1.4\n").unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
+        runtime::install_with(Some(root.path().to_path_buf()), true, vec![], cx);
+        let opened_a = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(path_a.clone(), page);
+        let opened_b = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(path_b.clone(), page);
+        window::open(
+            options,
+            vec![Seed::opened(Ok(opened_a)), Seed::opened(Ok(opened_b))],
+            None,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut visual = gpui::VisualTestContext::from_window(handle.window(), cx);
+    visual.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(800.)));
+
+    let is_panel_open = |handle: WorkspaceHandle, visual: &mut gpui::VisualTestContext| {
+        handle
+            .update(visual, |workspace, _, cx| {
+                let tab = workspace.agent_tabs().0.unwrap().clone();
+                let viewer = workspace.active_viewer().unwrap();
+                panel::is_open(&tab, viewer.read(cx), cx)
+            })
+            .unwrap()
+    };
+
+    // Splitting while the panel is closed must NOT spontaneously open it.
+    assert!(!is_panel_open(handle, &mut visual));
+    visual.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::SplitRight), cx);
+    });
+    visual.run_until_parked();
+    assert!(!is_panel_open(handle, &mut visual));
+
+    // Open the assistant panel, then split right (linked view): it must stay open.
+    handle
+        .update(&mut visual, |workspace, window, cx| {
+            let tab = workspace.agent_tabs().0.unwrap().clone();
+            let viewer = workspace.active_viewer().cloned().unwrap();
+            panel::toggle(Some(tab), Some(viewer), window, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(is_panel_open(handle, &mut visual));
+    assert!(visual.debug_bounds("assistant-composer").is_some());
+
+    let before_tab = handle
+        .update(&mut visual, |workspace, _, _| {
+            workspace.agent_tabs().0.unwrap().clone()
+        })
+        .unwrap();
+    visual.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::SplitRight), cx);
+    });
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    let after_linked_tab = handle
+        .update(&mut visual, |workspace, _, _| {
+            workspace.agent_tabs().0.unwrap().clone()
+        })
+        .unwrap();
+    assert_ne!(before_tab, after_linked_tab);
+    handle
+        .update(&mut visual, |workspace, _, cx| {
+            let original = workspace.tab_viewer(&before_tab).unwrap();
+            assert!(panel::is_open(&before_tab, original.read(cx), cx));
+        })
+        .unwrap();
+    assert!(
+        is_panel_open(handle, &mut visual),
+        "linked split must keep the assistant panel open"
+    );
+    assert!(
+        visual.debug_bounds("assistant-composer").is_some(),
+        "assistant panel must remain mounted after linked split"
+    );
+
+    // Splitting into an empty pane and opening a file in it must keep the panel open too.
+    visual.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::NewPaneDown), cx);
+    });
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        is_panel_open(handle, &mut visual),
+        "blank split pane must keep the assistant panel open"
+    );
+    let opened_c = visual.update(|_, cx| {
+        cx.global::<Session>()
+            .readers
+            .inert_pdf(path_a.clone(), page)
+    });
+    handle
+        .update(&mut visual, |workspace, window, cx| {
+            workspace.open_document(opened_c, true, false, None, window, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        is_panel_open(handle, &mut visual),
+        "opening a document into the empty split tab must keep the assistant panel open"
+    );
+    assert!(visual.debug_bounds("assistant-composer").is_some());
+}
+
+#[gpui::test]
+fn save_log_dialog_shows_periods_sizes_truncation_and_writes_chosen_period(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::app_log::{LOG_FILE_NAME, Period, PeriodOverview, PeriodSummary};
+    let root = crate::store::testing::scratch("save-log-dialog")
+        .canonicalize()
+        .unwrap();
+    let log_dir = root.join("logs");
+    std::fs::create_dir_all(&log_dir).unwrap();
+    let now = crate::app_log::now_millis();
+    let ts_ago = |hours: i64| {
+        now.checked_sub(jiff::SignedDuration::from_hours(hours))
+            .unwrap()
+            .to_string()
+    };
+    let session_pid = 4242;
+    std::fs::write(
+        log_dir.join(LOG_FILE_NAME),
+        format!(
+            "{old} INFO  [pid=1] older-than-week-marker\n\
+             {week} INFO  [pid=2] within-week-marker\n\
+             {day} INFO  [pid=3] within-day-marker\n\
+             {start} INFO  [pid=4242] startup version=0.2.0\n\
+             {back} ERROR [pid=4242] backward-clock-session-marker\n",
+            old = ts_ago(24 * 30),
+            week = ts_ago(24 * 3),
+            day = ts_ago(6),
+            start = ts_ago(0),
+            back = ts_ago(48),
+        ),
+    )
+    .unwrap();
+
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().store = Some(Store::open(&root.join("store")).unwrap());
+        cx.global_mut::<Session>().test_log = Some((log_dir.clone(), session_pid));
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let active_descendant = |view: &mut gpui::VisualTestContext| -> (String, String) {
+        view.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let id = tree["active_descendant_focus"]
+                .as_str()
+                .expect("Save Log dialog must report active_descendant_focus");
+            let aria = &tree["nodes"][id]["aria"];
+            (
+                aria["role"].as_str().unwrap_or_default().to_owned(),
+                aria["label"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+    };
+
+    let week_description;
+    // 1. Open dialog, check keyboard navigation + a11y active_descendant, click card 2
+    //    ("Last 7 days"), then press Enter to submit — verifies RadioCard does not steal Enter
+    //    and that the written file actually contains only the chosen period's lines.
+    {
+        let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+        view.simulate_accessibility_activation();
+        view.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(700.)));
+
+        view.update(|_, cx| save_log(cx));
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert_eq!(
+            handle
+                .update(&mut view, |w, _, cx| w
+                    .active_viewer()
+                    .unwrap()
+                    .read(cx)
+                    .dialog_kind())
+                .unwrap(),
+            Some("save-log")
+        );
+        assert!(view.debug_bounds("save-log-privacy").is_some());
+        for selector in [
+            "save-log-periods-0",
+            "save-log-periods-1",
+            "save-log-periods-2",
+            "save-log-periods-3",
+        ] {
+            assert!(
+                view.debug_bounds(selector).is_some(),
+                "period card {selector} must be rendered"
+            );
+        }
+        assert!(
+            view.debug_bounds("save-log-limit-note").is_none(),
+            "non-truncated default period must not show the 20 MB limit note"
+        );
+        assert_eq!(
+            active_descendant(&mut view),
+            ("RadioButton".into(), "Since the app started".into())
+        );
+
+        // Down arrow moves selection AND updates screen-reader active descendant.
+        view.simulate_keystrokes("down");
+        view.run_until_parked();
+        assert_eq!(
+            active_descendant(&mut view),
+            ("RadioButton".into(), "Last 24 hours".into())
+        );
+
+        // Clicking a period card keeps focus on the dialog so Enter still submits.
+        let week_card = view.debug_bounds("save-log-periods-2").unwrap();
+        view.simulate_click(week_card.center(), gpui::Modifiers::none());
+        view.run_until_parked();
+        assert_eq!(
+            active_descendant(&mut view),
+            ("RadioButton".into(), "Last 7 days".into())
+        );
+
+        week_description = view.update(|window, _| {
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let id = tree["active_descendant_focus"].as_str().unwrap();
+            tree["nodes"][id]["aria"]["description"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        });
+        view.simulate_keystrokes("enter");
+        view.run_until_parked();
+        assert_eq!(
+            handle
+                .update(&mut view, |w, _, cx| w
+                    .active_viewer()
+                    .unwrap()
+                    .read(cx)
+                    .dialog_kind())
+                .unwrap(),
+            None,
+            "Enter after clicking a period card must submit Save Log"
+        );
+    }
+    // The displayed size and period describe the snapshot from before the picker opened.
+    let source = log_dir.join(LOG_FILE_NAME);
+    let original = std::fs::read(&source).unwrap();
+    std::fs::write(&source, format!("{now} INFO  [pid=4242] replacement-log\n")).unwrap();
+    let week_path = root.join("last-7-days.txt");
+    cx.simulate_new_path_selection(|_| Some(week_path.clone()));
+    cx.run_until_parked();
+    let week_written = std::fs::read_to_string(&week_path).unwrap();
+    std::fs::write(&source, original).unwrap();
+    assert!(!week_written.contains("replacement-log"));
+    let size = cx.read(|cx| {
+        cx.global::<Settings>()
+            .active
+            .strings
+            .format_log_bytes(week_written.len() as u64)
+    });
+    assert!(
+        week_description.ends_with(&size),
+        "{week_description} should end with {size}"
+    );
+    assert!(
+        week_written.contains("within-week-marker"),
+        "{week_written}"
+    );
+    assert!(week_written.contains("within-day-marker"), "{week_written}");
+    assert!(
+        week_written.contains("backward-clock-session-marker"),
+        "{week_written}"
+    );
+    assert!(
+        !week_written.contains("older-than-week-marker"),
+        "Last 7 days export must exclude 30-day-old lines: {week_written}"
+    );
+
+    // 2. Click a period card, Tab to Cancel and activate with Space, then reopen, click card 0
+    //    ("Since the app started"), Tab + Right to Save Log and activate with Space — verifying
+    //    both footer keyboard activation AND session-mark filtering under a backward clock step.
+    {
+        let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+        view.simulate_accessibility_activation();
+
+        view.update(|_, cx| save_log(cx));
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+
+        let day_card = view.debug_bounds("save-log-periods-1").unwrap();
+        view.simulate_click(day_card.center(), gpui::Modifiers::none());
+        view.run_until_parked();
+        view.simulate_keystrokes("tab");
+        view.run_until_parked();
+        assert_eq!(
+            active_descendant(&mut view),
+            ("Button".into(), "Cancel".into())
+        );
+        view.simulate_keystrokes("space");
+        view.run_until_parked();
+        assert_eq!(
+            handle
+                .update(&mut view, |w, _, cx| w
+                    .active_viewer()
+                    .unwrap()
+                    .read(cx)
+                    .dialog_kind())
+                .unwrap(),
+            None,
+            "Space on Cancel after clicking a card must dismiss Save Log"
+        );
+
+        view.update(|_, cx| save_log(cx));
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+
+        let session_card = view.debug_bounds("save-log-periods-0").unwrap();
+        view.simulate_click(session_card.center(), gpui::Modifiers::none());
+        view.run_until_parked();
+        view.simulate_keystrokes("tab");
+        view.run_until_parked();
+        view.simulate_keystrokes("right");
+        view.run_until_parked();
+        assert_eq!(
+            active_descendant(&mut view),
+            ("Button".into(), "Save Log".into())
+        );
+        view.simulate_keystrokes("space");
+        view.run_until_parked();
+        assert_eq!(
+            handle
+                .update(&mut view, |w, _, cx| w
+                    .active_viewer()
+                    .unwrap()
+                    .read(cx)
+                    .dialog_kind())
+                .unwrap(),
+            None,
+            "Space on Save Log after Tab/Right must submit Save Log"
+        );
+    }
+    let session_path = root.join("this-session.txt");
+    cx.simulate_new_path_selection(|_| Some(session_path.clone()));
+    cx.run_until_parked();
+    let session_written = std::fs::read_to_string(&session_path).unwrap();
+    assert!(
+        session_written.contains("startup version=0.2.0"),
+        "{session_written}"
+    );
+    assert!(
+        session_written.contains("backward-clock-session-marker"),
+        "Since the app started must keep lines written after a backward clock step: {session_written}"
+    );
+    assert!(
+        !session_written.contains("within-day-marker"),
+        "Since the app started must exclude lines before startup: {session_written}"
+    );
+    assert!(
+        !session_written.contains("older-than-week-marker"),
+        "{session_written}"
+    );
+
+    // 3. Truncation UI: when "Everything kept" exceeds 20 MB, the last choice switches to
+    //    "Newest 20 MB" with a "From <date>" line and shows the 20 MB limit note on selection.
+    {
+        let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+        view.simulate_accessibility_activation();
+
+        view.update(|_, cx| save_log(cx));
+        view.run_until_parked();
+        let from_ts: jiff::Timestamp = "2026-12-24T09:15:00.000Z".parse().unwrap();
+        let overview = PeriodOverview {
+            periods: [
+                PeriodSummary {
+                    period: Period::Session,
+                    text: std::sync::Arc::new("x".repeat(1_536)),
+                    truncated: false,
+                    earliest: Some(from_ts),
+                    written_from: Some(from_ts),
+                },
+                PeriodSummary {
+                    period: Period::Last24Hours,
+                    text: std::sync::Arc::new("x".repeat(24_576)),
+                    truncated: false,
+                    earliest: Some(from_ts),
+                    written_from: Some(from_ts),
+                },
+                PeriodSummary {
+                    period: Period::Last7Days,
+                    text: std::sync::Arc::new("x".repeat(524_288)),
+                    truncated: false,
+                    earliest: Some(from_ts),
+                    written_from: Some(from_ts),
+                },
+                PeriodSummary {
+                    period: Period::All,
+                    text: std::sync::Arc::new("x".repeat(20_000_000)),
+                    truncated: true,
+                    earliest: Some("2026-12-01T00:00:00.000Z".parse().unwrap()),
+                    written_from: Some(from_ts),
+                },
+            ],
+        };
+        handle
+            .update(&mut view, |w, _, cx| {
+                w.active_viewer()
+                    .unwrap()
+                    .update(cx, |v, cx| v.set_save_log_overview_for_test(overview, cx));
+            })
+            .unwrap();
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+
+        let fourth_card = view.update(|window, _| {
+            let nodes = crate::ui::a11y_nodes(window);
+            nodes
+                .values()
+                .find(|node| {
+                    node["aria"]["role"] == "RadioButton" && node["aria"]["label"] == "Newest 20 MB"
+                })
+                .cloned()
+        });
+        let fourth_card =
+            fourth_card.expect("last choice must say 'Newest 20 MB' when > 20 MB kept");
+        let desc = fourth_card["aria"]["description"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            desc.contains("From ") && desc.contains("20.0 MB"),
+            "4th choice description must include its date and size, got: {desc}"
+        );
+
+        let card_bounds = view.debug_bounds("save-log-periods-3").unwrap();
+        view.simulate_click(card_bounds.center(), gpui::Modifiers::none());
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            view.debug_bounds("save-log-limit-note").is_some(),
+            "selecting a truncated period must show the 20 MB limit note"
+        );
+
+        view.update(|window, cx| {
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let privacy = cx
+                .global::<Settings>()
+                .active
+                .strings
+                .text("saveLog.privacyNotice");
+            assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                let aria = &node["aria"];
+                aria["role"] == "Dialog"
+                    && aria["description"]
+                        .as_str()
+                        .is_some_and(|d| d.contains(privacy) && d.contains("20 MB"))
+            }));
+        });
+        view.update(|_, cx| {
+            Settings::set_preference(crate::shell::settings::PreferenceEdit::UiScale(4), cx)
+        });
+        view.simulate_resize(gpui::size(gpui::px(800.), gpui::px(340.)));
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        view.simulate_keystrokes("tab");
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let cancel = view.debug_bounds("dialog-button-0").unwrap();
+        assert!(
+            cancel.top() >= gpui::px(0.) && cancel.bottom() <= gpui::px(340.),
+            "{cancel:?}"
+        );
+        for (key, row) in [
+            ("home", 0),
+            ("up", 3),
+            ("down", 0),
+            ("end", 3),
+            ("left", 2),
+            ("right", 3),
+        ] {
+            view.simulate_keystrokes(key);
+            view.run_until_parked();
+            view.update(|window, cx| window.draw(cx).clear(cx));
+            let card = view
+                .debug_bounds(
+                    [
+                        "save-log-periods-0",
+                        "save-log-periods-1",
+                        "save-log-periods-2",
+                        "save-log-periods-3",
+                    ][row],
+                )
+                .unwrap();
+            let surface = view.debug_bounds("dialog-surface").unwrap();
+            assert!(
+                card.top() >= surface.top() && card.bottom() <= surface.bottom(),
+                "{key}: {card:?} outside {surface:?}"
+            );
+        }
+        view.simulate_keystrokes("escape");
+        view.run_until_parked();
+        assert_eq!(
+            handle
+                .update(&mut view, |w, _, cx| w
+                    .active_viewer()
+                    .unwrap()
+                    .read(cx)
+                    .dialog_kind())
+                .unwrap(),
+            None
+        );
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn about_window_is_single_instance_accessible_and_does_not_block_restart_or_close(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().settled = true;
+        window::open(options.clone(), vec![Seed::blank()], None, cx);
+        options
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| workspaces(cx).len()), 1);
+    assert!(cx.read(about_window).is_none());
+
+    // 1. Opening About creates a single non-workspace window and reuses it on repeat calls.
+    cx.update(show_about_window);
+    cx.run_until_parked();
+    let first = cx.read(about_window).expect("About window must open");
+    assert_eq!(cx.read(|cx| workspaces(cx).len()), 1);
+    assert_eq!(cx.read(|cx| cx.windows().len()), 2);
+
+    cx.update(show_about_window);
+    cx.run_until_parked();
+    let second = cx.read(about_window).expect("About window must stay open");
+    assert_eq!(first.window_id(), second.window_id());
+    assert_eq!(cx.read(|cx| cx.windows().len()), 2);
+
+    // About window must not block update restart or alter single-window close detection.
+    assert!(
+        cx.read(can_restart),
+        "open About window must not block can_restart"
+    );
+    assert_eq!(
+        cx.read(|cx| ends_app(Scope::Window, cx)),
+        !cfg!(target_os = "macos"),
+        "open About window must not prevent last workspace window close from ending the app"
+    );
+
+    // 2. Verify content, Dialog role + name, Acknowledgements button, and Escape close.
+    {
+        let mut about_cx = gpui::VisualTestContext::from_window(first.into(), cx);
+        about_cx.simulate_accessibility_activation();
+        about_cx.update(|window, cx| window.draw(cx).clear(cx));
+        for selector in [
+            "about-window",
+            "about-window-title",
+            "about-window-version",
+            "about-window-copyright",
+            "about-window-acknowledgements",
+            "about-window-close",
+        ] {
+            assert!(
+                about_cx.debug_bounds(selector).is_some(),
+                "About window must render {selector}"
+            );
+        }
+        let unnamed = about_cx.update(|window, _| crate::ui::a11y_unnamed("about-window", window));
+        assert!(
+            unnamed.is_empty(),
+            "About window unnamed a11y nodes: {unnamed:#?}"
+        );
+        let has_named_dialog = about_cx.update(|window, _| {
+            crate::ui::a11y_nodes(window).values().any(|node| {
+                node["aria"]["role"] == "Dialog" && node["aria"]["label"] == "About EVB Viewer"
+            })
+        });
+        assert!(
+            has_named_dialog,
+            "About window root must expose Role::Dialog with name 'About EVB Viewer'"
+        );
+
+        // Open the credits themselves, with a way back to Start.
+        let ack = about_cx
+            .debug_bounds("about-window-acknowledgements")
+            .unwrap();
+        about_cx.simulate_click(ack.center(), gpui::Modifiers::none());
+        about_cx.run_until_parked();
+        let workspace = about_cx.read(|cx| workspaces(cx)[0]);
+        assert!(about_cx.read(|cx| {
+            workspace
+                .read(cx)
+                .unwrap()
+                .active_viewer()
+                .unwrap()
+                .read(cx)
+                .about_shown()
+        }));
+
+        // Escape closes the About window cleanly.
+        about_cx.simulate_keystrokes("escape");
+        about_cx.run_until_parked();
+    }
+    assert!(cx.read(about_window).is_none());
+    assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+
+    let workspace = cx.read(|cx| workspaces(cx)[0]);
+    {
+        let mut view = gpui::VisualTestContext::from_window(workspace.window(), cx);
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let back = view
+            .debug_bounds("settings-about-back")
+            .expect("credits have Back");
+        view.simulate_click(back.center(), gpui::Modifiers::none());
+        view.run_until_parked();
+        assert!(!view.read(|cx| {
+            workspace
+                .read(cx)
+                .unwrap()
+                .active_viewer()
+                .unwrap()
+                .read(cx)
+                .is_settings_page()
+        }));
+    }
+
+    // 3. Update restart closes the standalone About window.
+    cx.update(show_about_window);
+    cx.run_until_parked();
+    assert!(cx.read(about_window).is_some());
+    cx.update(finish_update_restart);
+    cx.run_until_parked();
+    assert!(
+        cx.read(about_window).is_none(),
+        "finish_update_restart must close the About window"
+    );
+
+    // 4. Closing the last workspace window on Windows/Linux closes About too (both when already
+    //    open AND when an async open is still in flight).
+    cx.update(show_about_window);
+    cx.run_until_parked();
+    assert!(cx.read(about_window).is_some());
+    let ws = cx.read(|cx| workspaces(cx)[0]);
+    cx.update(|cx| {
+        let _ = ws.update(cx, |_, window, _| window.remove_window());
+    });
+    cx.run_until_parked();
+    if cfg!(not(target_os = "macos")) {
+        assert!(
+            cx.read(about_window).is_none(),
+            "closing the last workspace window on Windows/Linux must close About"
+        );
+        assert!(cx.read(|cx| cx.windows().is_empty()));
+
+        // Async open race: opening About right as the last workspace closes must not leave
+        // About alive with zero workspace windows.
+        cx.update(|cx| {
+            window::open(options.clone(), vec![Seed::blank()], None, cx);
+        });
+        cx.run_until_parked();
+        let ws = cx.read(|cx| workspaces(cx)[0]);
+        cx.update(|cx| {
+            show_about_window(cx);
+            let _ = ws.update(cx, |_, window, _| window.remove_window());
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.read(about_window).is_none(),
+            "in-flight About open must not survive closing the last workspace window"
+        );
+        assert!(cx.read(|cx| cx.windows().is_empty()));
+    } else {
+        // Windowless quit on macOS closes any open About window.
+        assert!(cx.read(about_window).is_some());
+        cx.update(quit);
+        cx.run_until_parked();
+        assert!(
+            cx.read(about_window).is_none(),
+            "windowless quit must close About window"
+        );
+        cx.update(|cx| {
+            cx.global_mut::<Session>().quitting = None;
+        });
+    }
+
+    // 5. Ctrl+Q while About window has focus initiates quit and closes all windows.
+    cx.update(|cx| {
+        window::open(options.clone(), vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    cx.update(show_about_window);
+    cx.run_until_parked();
+    let about_for_quit = cx.read(about_window).expect("About window must reopen");
+    {
+        let mut about_cx = gpui::VisualTestContext::from_window(about_for_quit.into(), cx);
+        about_cx.update(|window, cx| window.draw(cx).clear(cx));
+        about_cx.simulate_keystrokes("ctrl-q");
+        about_cx.run_until_parked();
+    }
+    assert!(
+        cx.read(about_window).is_none(),
+        "Ctrl+Q in About window must close About window"
+    );
+    assert!(
+        cx.read(|cx| workspaces(cx).is_empty()),
+        "Ctrl+Q in About window must quit the workspace windows"
+    );
+}
+
+#[gpui::test]
 fn failed_copy_on_a_managed_board_blocks_automatic_save(cx: &mut gpui::TestAppContext) {
     use crate::shell::{
         catalog::Command,
@@ -14477,4 +15874,351 @@ fn save_failure_reaches_window_and_assistant_after_detach(cx: &mut gpui::TestApp
         "{answer}, {notices:?}"
     );
     delete_profile(&root, cx);
+}
+
+fn file_url_for_test(path: &Path) -> String {
+    url::Url::from_file_path(path)
+        .expect("absolute test path")
+        .into()
+}
+
+#[gpui::test]
+fn failed_external_activation_brings_inactive_window_forward(cx: &mut gpui::TestAppContext) {
+    use crate::{application::Activation, ui::toast::FAILURE_LIFETIME};
+
+    let (root, handle, mut view) = window_of("activation-failed-open", &[], cx);
+    cx.executor().allow_parking();
+    view.deactivate_window();
+    view.run_until_parked();
+    assert!(!view.update(|window, _| window.is_window_active()));
+
+    let bad = root.join("unsupported.txt");
+    let mut seen = view.read(crate::application::probe_seq_for_test);
+    gpui::TestAppContext::update(&view, |cx| {
+        crate::application::present_for_test(cx);
+        assert!(crate::application::handle_activation(
+            Activation::Urls(vec![file_url_for_test(&bad)]),
+            cx,
+        ));
+    });
+    wait_for_open(&mut view, &mut seen);
+
+    assert!(
+        view.update(|window, _| window.is_window_active()),
+        "the window showing the open failure must come forward"
+    );
+    let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
+    let toast_id = cx.read(|cx| {
+        let host = toasts.read(cx);
+        assert_eq!(host.dismissible_count(), 1);
+        let id = host.ids()[0].clone();
+        assert_eq!(host.remaining(&id), Some(FAILURE_LIFETIME));
+        id
+    });
+    // The failure notice remains visible for its full lifetime once the window comes forward.
+    view.background_executor
+        .advance_clock(FAILURE_LIFETIME - std::time::Duration::from_secs(1));
+    view.run_until_parked();
+    assert!(cx.read(|cx| toasts.read(cx).contains(&toast_id)));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn oversized_external_activation_brings_inactive_window_forward(cx: &mut gpui::TestAppContext) {
+    use crate::{application::Activation, ui::toast::FAILURE_LIFETIME};
+
+    let (root, handle, mut view) = window_of("activation-over-limit", &[], cx);
+    let expected = |attempted: usize, cx: &App| {
+        cx.global::<Settings>()
+            .active
+            .strings
+            .count("errors.file.openLimit", attempted)
+            .replace("{limit}", "256")
+    };
+
+    // Forwarded second-instance OverLimit activation.
+    view.deactivate_window();
+    view.run_until_parked();
+    assert!(!view.update(|window, _| window.is_window_active()));
+    gpui::TestAppContext::update(&view, |cx| {
+        assert!(crate::application::handle_activation(
+            Activation::OverLimit { attempted: 300 },
+            cx,
+        ));
+    });
+    view.run_until_parked();
+    assert!(
+        view.update(|window, _| window.is_window_active()),
+        "the window showing the over-limit notice must come forward"
+    );
+    let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
+    let toast_id = cx.read(|cx| {
+        assert_eq!(handle.read(cx).unwrap().notice_texts(), [expected(300, cx)]);
+        let host = toasts.read(cx);
+        let id = host.ids()[0].clone();
+        assert_eq!(host.remaining(&id), Some(FAILURE_LIFETIME));
+        id
+    });
+    view.background_executor
+        .advance_clock(FAILURE_LIFETIME - std::time::Duration::from_secs(1));
+    view.run_until_parked();
+    assert!(cx.read(|cx| toasts.read(cx).contains(&toast_id)));
+
+    // Direct URL batch and Combine batch over the 256-file cap also bring the window forward.
+    let urls: Vec<String> = (0..257)
+        .map(|i| file_url_for_test(&root.join(format!("batch-{i}.pdf"))))
+        .collect();
+    for event in [
+        Activation::Urls(urls.clone()),
+        Activation::Combine { combine: urls },
+    ] {
+        handle
+            .update(&mut view, |workspace, _, cx| {
+                workspace.dismiss_notice(0, cx)
+            })
+            .unwrap();
+        view.deactivate_window();
+        view.run_until_parked();
+        assert!(!view.update(|window, _| window.is_window_active()));
+        gpui::TestAppContext::update(&view, |cx| {
+            assert!(crate::application::handle_activation(event, cx));
+        });
+        view.run_until_parked();
+        assert!(view.update(|window, _| window.is_window_active()));
+        cx.read(|cx| {
+            assert_eq!(handle.read(cx).unwrap().notice_texts(), [expected(257, cx)]);
+        });
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn external_activation_of_open_file_raises_only_its_window(cx: &mut gpui::TestAppContext) {
+    use crate::application::Activation;
+    use std::{cell::Cell, rc::Rc};
+
+    let (root, window_a, mut view_a) = window_of("activation-two-windows", &["a.pdf"], cx);
+    cx.executor().allow_parking();
+    let a_pdf = root.join("a.pdf");
+
+    // Open a second window and make it the last front window before switching away from the app.
+    gpui::TestAppContext::update(&view_a, |cx| {
+        let options = cx.global::<Session>().options.clone();
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    view_a.run_until_parked();
+    let window_b = cx.read(|cx| {
+        workspaces(cx)
+            .into_iter()
+            .find(|handle| *handle != window_a)
+            .expect("second window")
+    });
+    let mut view_b = gpui::VisualTestContext::from_window(window_b.window(), cx);
+    view_b.update(|window, _| window.activate_window());
+    view_b.run_until_parked();
+    let b_activations = Rc::new(Cell::new(0usize));
+    window_b
+        .update(&mut view_b, |_, window, cx| {
+            let count = b_activations.clone();
+            cx.observe_window_activation(window, move |_, window, _| {
+                if window.is_window_active() {
+                    count.set(count.get() + 1);
+                }
+            })
+            .detach();
+        })
+        .unwrap();
+
+    // Leave both windows inactive while window B remains the remembered front window.
+    view_b.deactivate_window();
+    view_b.run_until_parked();
+    b_activations.set(0);
+    assert_eq!(cx.read(front), Some(window_b));
+    assert!(!view_a.update(|window, _| window.is_window_active()));
+    assert!(!view_b.update(|window, _| window.is_window_active()));
+
+    let mut seen = view_a.read(crate::application::probe_seq_for_test);
+    gpui::TestAppContext::update(&view_a, |cx| {
+        crate::application::present_for_test(cx);
+        assert!(crate::application::handle_activation(
+            Activation::Urls(vec![file_url_for_test(&a_pdf)]),
+            cx,
+        ));
+    });
+    wait_for_open(&mut view_a, &mut seen);
+
+    assert!(
+        view_a.update(|window, _| window.is_window_active()),
+        "the window that already holds a.pdf must come forward"
+    );
+    assert!(!view_b.update(|window, _| window.is_window_active()));
+    assert_eq!(
+        b_activations.get(),
+        0,
+        "the other front window must never activate when opening a file already in window A"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn external_open_failure_in_inactive_window_waits_for_activation_to_expire(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::ui::toast::FAILURE_LIFETIME;
+
+    let (root, handle, mut view) = window_of("activation-inactive-toast", &[], cx);
+    view.deactivate_window();
+    view.run_until_parked();
+    assert!(!view.update(|window, _| window.is_window_active()));
+
+    // Simulate a compositor refusing focus: the window stays inactive while the external open
+    // failure and an ordinary non-external error notice are posted to it.
+    let bad = root.join("unsupported.txt");
+    handle
+        .update(&mut view, |workspace, _, cx| {
+            workspace.open_error_with_reason(
+                "errors.file.unsupportedFileType",
+                Some(bad.clone()),
+                None,
+                None,
+                true,
+                cx,
+            );
+            workspace.add_error_notice("background notice".into(), None, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+
+    let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
+    let (external_id, regular_id) = cx.read(|cx| {
+        let host = toasts.read(cx);
+        let ids = host.ids();
+        assert_eq!(ids.len(), 2);
+        let external = ids
+            .iter()
+            .find(|id| id.starts_with("open-failure-"))
+            .unwrap()
+            .clone();
+        let regular = ids
+            .iter()
+            .find(|id| id.starts_with("window-notice-"))
+            .unwrap()
+            .clone();
+        (external, regular)
+    });
+
+    // Past the normal failure lifetime in an inactive window: the regular notice expires, while
+    // the external open failure stays paused at its full lifetime.
+    view.background_executor
+        .advance_clock(FAILURE_LIFETIME + std::time::Duration::from_secs(2));
+    view.run_until_parked();
+    cx.read(|cx| {
+        let host = toasts.read(cx);
+        assert!(
+            !host.contains(&regular_id),
+            "ordinary notices must not pause while the window is inactive"
+        );
+        assert!(
+            host.contains(&external_id),
+            "external open failure notice must stay until its window has been active"
+        );
+        assert_eq!(host.remaining(&external_id), Some(FAILURE_LIFETIME));
+    });
+
+    // Once the user activates the window, the external open failure counts down its full time.
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    view.background_executor
+        .advance_clock(FAILURE_LIFETIME - std::time::Duration::from_secs(1));
+    view.run_until_parked();
+    assert!(cx.read(|cx| toasts.read(cx).contains(&external_id)));
+
+    view.background_executor
+        .advance_clock(std::time::Duration::from_secs(2));
+    view.run_until_parked();
+    assert!(
+        !cx.read(|cx| toasts.read(cx).contains(&external_id)),
+        "external open failure notice must expire after its window has been active for its full time"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn mcp_commands_do_not_bring_inactive_window_forward(cx: &mut gpui::TestAppContext) {
+    use crate::assistant::{
+        bridge::{Bridge, Job},
+        http::Cancel,
+        scope::Turn,
+        workspace::{Command, Workspace as _},
+    };
+    use futures::channel::mpsc::unbounded;
+
+    let (root, handle, mut view) = window_of("mcp-stays-background", &["a.pdf", "b.pdf"], cx);
+    cx.executor().allow_parking();
+    let first_tab = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().0.cloned().unwrap());
+    let second_tab = cx.read(|cx| {
+        handle
+            .read(cx)
+            .unwrap()
+            .agent_tabs()
+            .1
+            .into_iter()
+            .find(|(id, ..)| **id != first_tab)
+            .unwrap()
+            .0
+            .clone()
+    });
+    view.deactivate_window();
+    view.run_until_parked();
+    assert!(!view.update(|window, _| window.is_window_active()));
+
+    let run_mcp = |view: &mut gpui::VisualTestContext, command: Command| {
+        let (send, jobs) = unbounded::<Job>();
+        let command = std::thread::spawn(move || {
+            Bridge::new(send).run(None, command, None, &Turn::default(), &Cancel::default())
+        });
+        // The command owns the only sender, so completion closes this stream.
+        for job in futures::executor::block_on_stream(jobs) {
+            gpui::TestAppContext::update(view, job);
+            view.run_until_parked();
+        }
+        command.join().unwrap()
+    };
+
+    run_mcp(
+        &mut view,
+        Command::ActivateTab {
+            tab_id: second_tab.clone(),
+        },
+    )
+    .expect("MCP ActivateTab should succeed");
+    assert!(!view.update(|window, _| window.is_window_active()));
+    assert_eq!(
+        cx.read(|cx| handle.read(cx).unwrap().agent_tabs().0.cloned()),
+        Some(second_tab)
+    );
+
+    // An external MCP UI action targeting the other tab switches tabs and opens its panel
+    // without taking OS focus from an inactive window.
+    run_mcp(
+        &mut view,
+        Command::Action {
+            tab_id: Some(first_tab.clone()),
+            id: "ui.open_sidebar_tab".into(),
+            input: json!({"tab": "bookmarks"}),
+            dry_run: false,
+            scoped: false,
+            edits: false,
+        },
+    )
+    .expect("MCP ui.open_sidebar_tab should succeed");
+    assert_eq!(
+        cx.read(|cx| handle.read(cx).unwrap().agent_tabs().0.cloned()),
+        Some(first_tab)
+    );
+    assert!(
+        !view.update(|window, _| window.is_window_active()),
+        "External MCP must never take focus from an inactive window"
+    );
+    std::fs::remove_dir_all(root).unwrap();
 }

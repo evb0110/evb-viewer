@@ -117,7 +117,8 @@ export default {
             toggle: 'Afbeeldings- en vulzones bewerken',
             toggleHint: 'Teken en bewerk afbeeldings- of achtergrondvulzones per pagina.',
             controlsLabel: 'Gereedschap voor handmatige zones',
-            editorLabel: 'Editor voor handmatige zones. Sleep over de pagina om een zone te tekenen.',
+            editorLabel:
+                'Editor voor handmatige zones. Sleep over de pagina om een zone te tekenen, of druk op Enter om er een in het midden toe te voegen.',
             kindLabel: 'Type nieuwe zone',
             picture: 'Afbeelding',
             fill: 'Vulling',
@@ -466,6 +467,8 @@ export default {
             panic: 'De native engine voor het opschonen van scans is onverwacht mislukt.',
             nativeFailure: 'De native engine voor het opschonen van scans kon de bewerking niet voltooien.',
             toolsUnavailable: 'De benodigde hulpprogramma’s voor het opschonen van scans zijn niet beschikbaar op dit systeem.',
+            temporaryFolderUnavailable:
+                'De map voor tijdelijke bestanden kan niet worden gebruikt. Controleer de vrije schijfruimte en uw toegang tot die map en probeer het opnieuw.',
             sourceMissing: 'De bron-PDF is niet meer beschikbaar. Mogelijk is deze verplaatst of verwijderd.',
             canceled: 'Het opschonen van de scan is geannuleerd.',
             detectionResultsUnavailable: 'De resultaten van de paginacontrole zijn niet meer beschikbaar. Controleer de pagina’s opnieuw.',
@@ -499,6 +502,7 @@ export default {
         },
         completedTitle: 'Scanopschoning voltooid',
         completedPartialTitle: 'Geselecteerde pagina’s opgeschoond',
+        settingsReset: 'De opgeslagen instellingen voor opschonen waren onleesbaar. De standaardinstellingen zijn gebruikt.',
         choicesNotStored: {
             close: 'Als u ‘{name}’ sluit, gaan de niet-opgeslagen instellingen voor opschonen verloren.',
             title: 'Deze opschooninstellingen worden niet opgeslagen',
@@ -628,6 +632,10 @@ export default {
         saveInterruptedDescription:
             'Android heeft EVB Viewer gesloten voordat ‘{name}’ werd geschreven, dus dat bestand is mogelijk leeg. Uw document is ongewijzigd.',
         retryFailed: 'Het document kon niet opnieuw worden geopend. Open het via Recente bestanden en kies opnieuw Opslaan als.',
+        resultUnsavedTitle: 'Het voltooide resultaat kon niet worden opgeslagen',
+        resultUnsavedDescription:
+            'Maak ruimte vrij op dit apparaat en probeer het opnieuw. EVB bewaart het resultaat totdat u het opslaat of verwijdert.',
+        discardResult: 'Resultaat verwijderen',
     },
     localPdf: {
         saveCopy: 'Een kopie opslaan',
@@ -678,6 +686,11 @@ export default {
         engineVisibility: 'Verwerking gepauzeerd. Houd EVB Viewer zichtbaar of schakel verwerkingsmeldingen in.',
         engineTimeout: 'Android heeft de verwerking gepauzeerd wegens de tijdslimiet voor achtergrondtaken.',
         engineResume: 'Hervatten',
+        savedPhotos: 'Opgeslagen foto’s',
+        choosePhoto: 'Een foto maken of kiezen',
+        keepPhoto: 'Deze foto blijft in EVB Viewer totdat je hem verwijdert.',
+        usePhoto: 'Foto gebruiken',
+        deletePhoto: 'Foto verwijderen',
         engineDiscard: 'Verwerpen',
         updateReady: 'Update klaar. Tik om te installeren.',
         updateFailed: 'Downloaden van update mislukt',
@@ -709,6 +722,9 @@ export default {
         dismissStatus: 'Deze status verbergen',
         documentPending: 'Document voorbereiden…',
         checkingInstance: '{label} controleren…',
+        checking: 'Controleren…',
+        tryAgain: 'Opnieuw proberen',
+        openSettings: 'Assistentinstellingen',
         instanceDisabled: 'Deze instantie is uitgeschakeld in Instellingen.',
         instanceMissing: 'Selecteer of configureer een providerinstantie in Instellingen.',
         signInRequired: 'Meld u aan bij deze instantie om een bericht te versturen.',
@@ -911,6 +927,8 @@ export default {
         presetAddBookmarks: 'Bladwijzers toevoegen',
         presetNumberPages: 'Pagina’s nummeren',
         presetCheckOcr: 'Controleren of OCR klaar is',
+        presetDoBoth: 'Allebei doen',
+        presetDoBothDescription: 'Pagina’s nummeren en bladwijzers toevoegen',
     },
     seo: {
         title: 'EVB Viewer Web',
@@ -1100,6 +1118,8 @@ export default {
         penTabletMode: 'Tekentabletmodus',
         penTabletModeDescription:
             'Gereedschappen blijven actief na elke markering. De pen gebruikt het gekozen gereedschap, de muis selecteert en verplaatst annotaties, en de zijknop of gum van de pen wist streken.',
+        penTabletModeHelp:
+            'Gereedschappen blijven actief na elke markering. Zodra u een pen gebruikt, tekent de pen en selecteert en verplaatst de muis. Kies een gereedschap met de muis om het met de muis te gebruiken. De zijknop of gum van de pen wist streken.',
         draw: 'Tekenen',
         text: 'Tekst',
         highlight: 'Markering',
@@ -1129,6 +1149,10 @@ export default {
         createNotes: 'Notitie toevoegen',
         stickyDescription: 'Plaats een plaknotitie op de pagina.',
         placeHint: 'Klik in het document om een plaknotitie te plaatsen.',
+        pressAgainToStop: 'Druk opnieuw om te stoppen.',
+        formFieldTitle: 'Dit formulier kan hier nog niet worden ingevuld.',
+        formFieldDescription: 'U kunt in plaats daarvan een tekstvak plaatsen.',
+        formFieldAction: 'Tekstvak plaatsen',
         page: 'Pagina',
         annotations: 'Annotaties',
         select: 'Tekening selecteren',
@@ -1203,6 +1227,68 @@ export default {
         color: 'Kleur',
         fill: 'Vulling',
         opacity: 'Dekking',
+        picker: {
+            noteColorTitle: 'Notitiekleur',
+            highlightColorTitle: 'Markeringskleur',
+            underlineColorTitle: 'Onderstrepingskleur',
+            strikethroughColorTitle: 'Doorhalingskleur',
+            squigglyColorTitle: 'Kleur van kronkellijn',
+            textColorTitle: 'Tekstkleur',
+            drawingColorTitle: 'Tekenkleur',
+            shapeColorTitle: 'Vormkleur',
+            appliesToThisNote: 'Geldt voor deze notitie',
+            appliesToSelectedOne: 'Geldt voor de geselecteerde annotatie',
+            appliesToSelectedMany: plural({
+                one: 'Geldt voor {count} geselecteerde annotatie',
+                other: 'Geldt voor {count} geselecteerde annotaties',
+            }),
+            appliesToNewNotes: 'Geldt voor nieuwe notities',
+            appliesToNewHighlights: 'Geldt voor nieuwe markeringen',
+            appliesToNewUnderlines: 'Geldt voor nieuwe onderstrepingen',
+            appliesToNewStrikethroughs: 'Geldt voor nieuwe doorhalingen',
+            appliesToNewSquigglies: 'Geldt voor nieuwe kronkellijnen',
+            appliesToNewTextBoxes: 'Geldt voor nieuwe tekstvakken',
+            appliesToNewDrawings: 'Geldt voor nieuwe tekeningen',
+            appliesToNewShapes: 'Geldt voor nieuwe vormen',
+            appliesToNewAnnotations: 'Geldt voor nieuwe annotaties',
+            usedLately: 'Onlangs gebruikt',
+            fineTuning: 'Fijnafstelling',
+            hue: 'Tint',
+            saturation: 'Verzadiging',
+            lightness: 'Lichtheid',
+            colors: {
+                black: 'Zwart',
+                white: 'Wit',
+                gray: 'Grijs',
+                mediumGray: 'Middelgrijs',
+                red: 'Rood',
+                orange: 'Oranje',
+                yellow: 'Geel',
+                green: 'Groen',
+                cyan: 'Cyaan',
+                blue: 'Blauw',
+                purple: 'Paars',
+                pink: 'Roze',
+            },
+            shadeColors: {
+                gray: 'grijs',
+                red: 'rood',
+                orange: 'oranje',
+                yellow: 'geel',
+                green: 'groen',
+                cyan: 'cyaan',
+                blue: 'blauw',
+                purple: 'paars',
+                pink: 'roze',
+            },
+            shades: {
+                veryDark: 'Zeer donker{color}',
+                dark: 'Donker{color}',
+                bright: 'Helder {color}',
+                light: 'Licht{color}',
+                pale: 'Bleek {color}',
+            },
+        },
     },
     ocr: {
         recognitionOptions: 'Herkenningsopties',
@@ -2012,6 +2098,9 @@ export default {
         regex: 'Reguliere expressie gebruiken',
         runSearch: 'Zoeken',
         runSearchHint: 'Zoeken (Enter)',
+        scopeLabel: 'Zoeken in',
+        scopeCurrent: 'Dit document',
+        scopeAll: 'Alle open',
     },
     searchResults: {
         searching: 'Zoeken…',
@@ -2019,6 +2108,13 @@ export default {
         enterSearchTerm: 'Voer een zoekterm in',
         enterSearchHint:
             'Er wordt per pagina gezocht, dus woordgroepen kunnen geen pagina-einden overspannen. Gebruik dubbele aanhalingstekens ("...") om spaties aan het begin of einde te behouden.',
+        enterSearchAllHint: 'Zoekt tegelijk in alle geopende documenten.',
+        documentsProgress: '{processed} van {total} documenten',
+        inDocuments: plural({
+            one: 'in {count} document',
+            other: 'in {count} documenten',
+        }),
+        documentTruncatedNotice: 'Maximaal {limit} overeenkomsten per document weergegeven.',
         typeMinChars: plural({
             one: 'Typ minstens {count} teken',
             other: 'Typ minstens {count} tekens',
@@ -2258,6 +2354,19 @@ export default {
         justNow: 'Zojuist',
     },
     pageOps: {
+        attachmentsDamaged: 'De lijst met bijgevoegde bestanden is beschadigd. Onleesbare bestanden zijn niet behouden.',
+        calculationDisabled: 'Sommige formulierberekeningen zijn uitgeschakeld. Controleer de opgeslagen waarden.',
+        formattingDisabled: 'De opmaak van sommige velden is uitgeschakeld.',
+        validationDisabled: 'De validatie van sommige velden is uitgeschakeld. Controleer de invoer.',
+        submitDisabled: 'Sommige acties voor het verzenden van het formulier zijn uitgeschakeld.',
+        resetDisabled: 'Sommige acties voor het opnieuw instellen van het formulier zijn uitgeschakeld.',
+        buttonDisabled: 'Sommige acties van formulierknoppen zijn uitgeschakeld.',
+        signatureRemoved: 'Digitale handtekeningen zijn verwijderd. Controleer de originelen.',
+        xfaRemoved: 'XFA is verwijderd. Controleer de resterende formuliervelden.',
+        scriptDisabled: 'Sommige documentscripts zijn uitgeschakeld.',
+        visibilityDisabled: 'Sommige acties voor veldzichtbaarheid zijn uitgeschakeld.',
+        keystrokeDisabled: 'Sommige invoerfilters zijn uitgeschakeld.',
+        importDisabled: 'Het importeren van formuliergegevens is uitgeschakeld.',
         deletePages: 'Pagina’s verwijderen',
         extractPages: 'Naar nieuwe PDF extraheren',
         rotateCw: 'Rechtsom draaien',
@@ -2331,6 +2440,25 @@ export default {
         privacyPolicyLinkLabel: 'Privacybeleid',
         backToViewer: 'Terug naar de viewer',
         backTo: 'Terug naar {name}',
+        copyright: 'Copyright © 2026 Eugene Barsky',
+    },
+    saveLog: {
+        title: 'Logboek opslaan',
+        periodLabel: 'Periode',
+        sinceStart: 'Sinds het starten van de app',
+        last24Hours: 'Afgelopen 24 uur',
+        last7Days: 'Afgelopen 7 dagen',
+        everythingKept: 'Alles wat bewaard is',
+        everythingKeptHint: 'Alle opgeslagen logbestanden',
+        newest20Mb: 'Nieuwste 20 MB',
+        sinceDate: 'Sinds {date}',
+        fromDate: 'Vanaf {date}',
+        limitNote: 'Alleen de nieuwste 20 MB wordt weggeschreven.',
+        limitNoteFrom: 'Alleen de nieuwste 20 MB wordt weggeschreven, vanaf {date}.',
+        privacyNotice:
+            'Het logboek kan bestandspaden, accountnamen en gegevens over de app en het systeem bevatten. Controleer het voordat je het deelt. Kies voor een crash vóór deze sessie een langere periode.',
+        calculatingSize: 'Berekenen…',
+        saveAction: 'Logboek opslaan',
     },
     settings: {
         search: 'Instellingen doorzoeken',
@@ -2795,7 +2923,11 @@ export default {
             writeFailed: 'De bestanden konden niet worden geschreven. Controleer de map en de vrije schijfruimte en exporteer opnieuw.',
             originalKept: '{file} is tijdens de export gewijzigd en daarom bewaard. De eerdere versie staat ernaast als {kept}.',
             restoredOnNextStart:
-                'Sommige bestanden die de export verving, konden nog niet worden teruggezet. EVB Viewer zet ze terug bij de volgende start.',
+                'EVB Viewer kon de bestanden van een onvoltooide export niet volledig controleren. Zorg dat hun map bereikbaar is en start EVB Viewer opnieuw. Bewaar tot die tijd de kopieën die naast uw bestanden staan.',
+            unfinishedFile:
+                'Na een onderbroken export is er een verborgen bestand achtergebleven op {path}. Het is mogelijk onvolledig. Controleer het voordat u het verwijdert.',
+            nameTaken:
+                'Er bestaat al een bestand met deze naam en dat is niet vervangen. Kies een andere naam of selecteer dat bestand om het te vervangen.',
             stillHidden:
                 'Een onderbroken export heeft eerdere versies van uw bestanden onder verborgen namen achtergelaten in {folder}: {files}. EVB Viewer probeert het bij elke start opnieuw. U kunt ze ook zelf hun oude naam teruggeven.',
             settledOnStart: 'Een onderbroken export is nu afgehandeld. U hoeft niets te doen.',
@@ -2832,8 +2964,9 @@ export default {
             start: 'Kan OCR niet starten',
             noPdfData: 'Geen PDF-gegevens of -pad in antwoord',
             createSearchablePdf: 'Kan doorzoekbare PDF niet maken',
-            changedReload:
-                'OCR-resultaten zijn niet toegepast omdat het document is gewijzigd. Laad het bestand opnieuw en voer OCR opnieuw uit.',
+            documentChanged: 'Het document is tijdens de OCR gewijzigd, daarom zijn de resultaten niet toegepast. Voer OCR opnieuw uit.',
+            fileChanged:
+                'EVB Viewer kon niet bevestigen dat het bestand op schijf nog hetzelfde is. Daarom zijn de OCR-resultaten niet toegepast. Hebt u niet-opgeslagen wijzigingen, bewaar die dan met ‘Opslaan als’. Laad daarna het bestand opnieuw en voer OCR opnieuw uit.',
             noText: 'Geen OCR-tekst gevonden. Voer eerst OCR uit.',
             exportDocx: 'Kan DOCX niet exporteren',
             cancel: 'Kan OCR niet annuleren',
@@ -2876,6 +3009,7 @@ export default {
         annotation: {
             gone: 'Deze annotatie is niet meer aanwezig.',
             lockedNote: 'Deze opmerking is in het bestand vergrendeld. Ze kan hier worden gelezen, maar niet gewijzigd.',
+            lockedReply: 'Deze opmerking heeft een vergrendeld antwoord in het bestand en kan daarom niet worden verwijderd.',
             readOnlyLabel: 'De randstijl van dit tekstvak kan hier niet worden bewerkt. Het oorspronkelijke uiterlijk blijft behouden.',
             enterText: 'Voer tekst in voor dit tekstvak.',
             textBoxMoved: 'Het tekstvak is verplaatst. Uw concept is bewaard.',
@@ -2948,6 +3082,8 @@ export default {
             earlierDraftMissing: 'Het eerdere concept ontbreekt op {path}. Alleen de leesbare wijzigingen konden worden hersteld.',
             changesLeftOut:
                 'Sommige niet-opgeslagen wijzigingen konden niet worden gelezen. De andere zijn geopend en een volledige kopie is bewaard in {path}.',
+            changesLeftOutUnchecked:
+                'Er staat een kopie van niet-opgeslagen wijzigingen in {path}, maar deze kon nu niet worden gecontroleerd. De inhoud is mogelijk niet leesbaar of onvolledig. De app controleert deze opnieuw.',
             windowLeftOut: 'De tabbladen van een eerder venster konden niet opnieuw worden geopend. De gegevens zijn bewaard in {path}.',
             storeLeftOut:
                 'Een deel van het werk uit een eerdere sessie staat in een andere map. De app heeft het niet geopend. Het is bewaard in {path}.',
@@ -2962,6 +3098,8 @@ export default {
                 'De geheimen van de assistent die de vorige versie heeft opgeslagen, kunnen niet worden gelezen. Voer ze in de instellingen opnieuw in voor: {accounts}.',
             graphicsDriverFailed:
                 'Het grafische stuurprogramma werkte niet meer, dus de app tekent nu zonder. Dit heeft geen gevolgen voor uw documenten, maar scrollen kan trager zijn. Het grafische stuurprogramma bijwerken helpt vaak.',
+            graphicsStartUnfinished:
+                'De vorige start is niet voltooid, dus de app tekent voorlopig zonder het grafische stuurprogramma. Dit heeft geen gevolgen voor uw documenten, maar scrollen kan trager zijn.',
             documentNotReopenedTitle: 'Document niet opnieuw geopend',
             pagesMissingDescription:
                 '{fileName} is beschadigd of onvolledig. Er is een herstelde kopie geopend waarin pagina’s kunnen ontbreken. Sla deze op onder een nieuwe naam. Het originele bestand blijft ongewijzigd.',
@@ -2989,6 +3127,8 @@ export default {
             quitAnyway: 'Toch afsluiten',
             storageFull: 'De opslag is vol. Maak ruimte vrij en probeer het opnieuw.',
             storageUnavailable: 'Toegang tot de opslag is geblokkeerd. Sta toegang toe en probeer het opnieuw.',
+            fileUnusable:
+                'Het instellingenbestand kon niet worden gebruikt. Het is niet gewijzigd en voorlopig gelden de standaardinstellingen. Controleer het bestand en start EVB Viewer opnieuw.',
             recovered:
                 'De opgeslagen instellingen konden niet worden gebruikt. De standaardinstellingen zijn hersteld. Het vorige bestand is indien mogelijk als herstelkopie bewaard.',
             recoveredWithPath:
@@ -3237,9 +3377,18 @@ export default {
             '{path} leidt naar een map die beide apps gebruiken. Er is niets overgezet en uw werk staat nog in EVB Viewer Next. Geef elke app een eigen map en start EVB Viewer opnieuw.',
         linkedDescription:
             'De gegevensmap van EVB Viewer Next, {path}, is een koppeling. Er is niets overgezet. Zet de echte map op de plaats van de koppeling en start EVB Viewer opnieuw.',
-        appKeptTitle: 'EVB Viewer Next is nog geïnstalleerd',
-        appKeptDescription:
-            'De map {path} bevat ook bestanden die niet bij de app horen, dus daar is niets verwijderd. Verplaats uw bestanden naar een andere map, dan verwijdert EVB Viewer de oude app bij een latere start.',
+        completeTitle: 'Uw werk uit EVB Viewer Next staat nu in EVB Viewer.',
+        completeDescription: 'U kunt EVB Viewer Next verwijderen.',
+        checkPersonalFiles: 'Controleer voor het verwijderen of de app persoonlijke bestanden bevat.',
+        checkFolder:
+            'De map {path} bevat onderdelen die niet bij de app horen. Verplaats uw bestanden naar een andere map voordat u EVB Viewer Next verwijdert.',
+        unreadable:
+            'De map {path} kon niet volledig worden gecontroleerd. Verplaats uw bestanden naar een andere map voordat u EVB Viewer Next verwijdert.',
+        hiddenCopy: 'Een eerdere update heeft een verborgen kopie van EVB Viewer Next achtergelaten op {path}.',
+        openFolder: 'Map openen',
+        showOldFolder: 'Oude map tonen',
+        showInFinder: 'Toon in Finder',
+        installedApps: 'Geïnstalleerde apps',
         unfinishedDescription:
             'Een deel van uw werk uit EVB Viewer Next is niet aangekomen. De map {path} bevat alles. Ontbreekt de map, zet die dan terug vanuit een back-up. Start daarna EVB Viewer opnieuw.',
     },

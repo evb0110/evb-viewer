@@ -16,8 +16,11 @@ use super::{
     scope::{Binding, Scopes, Turn},
     workspace::{Command, Kind, TabView, Workspace, WorkspaceView},
 };
+use flate2::read::GzDecoder;
 use serde_json::{Map, Value, json};
 use std::sync::OnceLock;
+
+const CONTRACT_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mcp_contract.json.gz"));
 
 const MAX_CHARS_PER_PAGE: usize = 6000;
 const MAX_CHARS_CAP: usize = 30_000;
@@ -188,7 +191,7 @@ pub fn contract() -> &'static Contract {
     static CONTRACT: OnceLock<Contract> = OnceLock::new();
     CONTRACT.get_or_init(|| {
         let mut data: Value =
-            serde_json::from_str(include_str!("contract.json")).expect("valid MCP contract");
+            serde_json::from_reader(GzDecoder::new(CONTRACT_GZ)).expect("valid MCP contract");
         let take = |data: &mut Value, key: &str| data[key].take();
         let mut tools: Vec<Value> =
             serde_json::from_value(take(&mut data, "tools")).unwrap_or_default();

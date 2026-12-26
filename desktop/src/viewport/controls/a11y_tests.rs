@@ -44,6 +44,19 @@ fn every_document_screen_names_its_controls(cx: &mut TestAppContext) {
             viewer.show_sidebar_panel(panel, window, cx)
         }));
     }
+    bad.extend(look("search all", &view, cx, |viewer, window, cx| {
+        viewer.show_sidebar_panel(SidebarPanel::Search, window, cx);
+        viewer.set_search_scope(crate::viewport::search_all::SearchScope::All, window, cx);
+    }));
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.set_search_scope(
+                crate::viewport::search_all::SearchScope::Current,
+                window,
+                cx,
+            );
+        })
+    });
 
     for (surface, action) in [
         ("OCR", Action::Reader(Command::Ocr)),
@@ -138,6 +151,20 @@ fn every_screen_without_a_document_names_its_controls(cx: &mut TestAppContext) {
     bad.extend(look("task manager", &view, cx, |viewer, window, cx| {
         viewer.open_task_manager_page(window, cx)
     }));
+    bad.extend(look("save log", &view, cx, |viewer, window, cx| {
+        viewer.open_save_log_dialog(window, cx)
+    }));
+    let save_log_dialogs = cx.update(|window, _| {
+        let nodes = ui::a11y_nodes(window);
+        nodes
+            .values()
+            .filter(|node| node["aria"]["role"] == "Dialog")
+            .count()
+    });
+    if save_log_dialogs != 1 {
+        bad.push(format!("save log: {save_log_dialogs} dialogs"));
+    }
+    cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.dismiss(window, cx)));
     assert!(bad.is_empty(), "{bad:#?}");
     let _ = std::fs::remove_dir_all(dir);
 }

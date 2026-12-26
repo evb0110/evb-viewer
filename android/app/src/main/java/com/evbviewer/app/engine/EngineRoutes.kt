@@ -38,6 +38,7 @@ internal class ModelStore(private val root: File, private val pins: JSONObject) 
     fun install(code: String, input: InputStream) {
         val pin = pin(code)
         root.mkdirs()
+        root.listFiles().orEmpty().filter { it.isFile && it.extension == "part" }.forEach { it.delete() }
         File(root, "$code.traineddata").publish { out ->
             verify(input, pin) { buffer, count -> out.write(buffer, 0, count) }
         }

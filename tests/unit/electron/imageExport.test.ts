@@ -117,7 +117,7 @@ const realFs = await vi.importActual<typeof FsPromises>('fs/promises');
 const realAtomicReplace = await vi.importActual<typeof TAtomicReplace>('@electron/utils/atomicReplace');
 const realManagedScratch = await vi.importActual<typeof TManagedScratch>('@electron/utils/managedScratchTemp');
 const RESTORED_ON_NEXT_START =
-    'Some files the export replaced could not be put back yet. EVB Viewer puts them back the next time it starts.';
+    'EVB Viewer could not finish checking the files of an unfinished export. Make sure their folder can be reached, then restart EVB Viewer. Until then, keep any copies it left beside your files.';
 
 // What an incomplete rollback tells a person about the files the export replaced.
 function readRollbackOutcome(failure: unknown) {

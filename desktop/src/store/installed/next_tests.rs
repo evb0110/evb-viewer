@@ -20,6 +20,7 @@ use crate::{
     },
 };
 use evb_updater::{ReleaseTag, successor::NextApp};
+use futures::{FutureExt, executor::block_on};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -113,7 +114,7 @@ impl Pair {
         let notice = self.run_with(plenty)?;
         let moved = matches!(notice, Some(Notice::Moved(_)));
         if moved {
-            acknowledge(&self.profile);
+            acknowledge(&self.profile, &self.asides());
         }
         Ok(moved)
     }
@@ -1142,7 +1143,7 @@ fn a_cut_export_of_next_waits_for_its_drive_in_the_folder_that_is_set_aside() {
             let notice = pair.run_exports(plenty, &mut exports).unwrap();
             let aside = pair.asides()[0].clone();
             assert_eq!(notice, Some(Notice::Moved(vec![aside.clone()])), "{at}");
-            acknowledge(&pair.profile);
+            acknowledge(&pair.profile, &pair.asides());
             assert_eq!(exports.problems.len(), 1, "{at}");
             let strings = crate::shell::catalog::Strings::default();
             assert_eq!(exports.notices(&strings).len(), 1);
@@ -1727,7 +1728,7 @@ fn new_work_of_next_moves_beside_an_import_that_did_not_arrive() {
     };
     assert_eq!(folders.len(), 1);
     assert!(folders[0].join("diary.txt").is_file());
-    acknowledge(&pair.profile);
+    acknowledge(&pair.profile, &folders);
     let later = pair.profile.join("Whiteboards/later.pdf");
     assert_eq!(fs::read(later).unwrap(), b"%PDF-1.7 a later drawing");
     assert_eq!(files(&staged), kept);
@@ -1960,60 +1961,344 @@ fn a_large_whiteboard_recovers_from_its_interrupted_save_after_the_move() {
     assert_eq!(fs::read(pair.board()).unwrap(), vec![b'n'; 300 * 1024]);
 }
 
-fn later(minutes: u64) -> SystemTime {
-    SystemTime::now() + Duration::from_secs(minutes * 60)
+fn next_notes(pair: &Pair) -> io::Result<Vec<Notice>> {
+    let mut notes = Vec::new();
+    completion_at(
+        || Ok(pair.next.clone()),
+        &pair.profile,
+        &pair.root,
+        None,
+        || Some(NextApp::Installed(pair.base.join("Next"))),
+        |notice| notes.push(notice),
+    )
+    .now_or_never()
+    .unwrap()?;
+    Ok(notes)
 }
 
-/// How often a start after the import asked for the removal of the Next app, and what came of it.
-fn retire(pair: &Pair) -> (io::Result<Option<Notice>>, u32) {
-    let removals = std::cell::Cell::new(0);
-    let told = retire_app_at(&pair.next, &pair.profile, &pair.root, later(11), || {
-        removals.set(removals.get() + 1);
-        Ok(NextApp::Gone)
-    });
-    (told, removals.get())
+fn complete(pair: &Pair) -> io::Result<bool> {
+    Ok(next_notes(pair)?.iter().any(|note| {
+        matches!(
+            note,
+            Notice::Complete {
+                advice: Some(_),
+                ..
+            }
+        )
+    }))
+}
+
+fn show_completion(pair: &Pair) {
+    let notes = next_notes(pair).unwrap();
+    assert!(!notes.is_empty());
+    for note in notes {
+        let Notice::Complete { marks, .. } = note else {
+            panic!("unexpected notice")
+        };
+        completion_shown(&marks);
+    }
 }
 
 #[test]
-fn the_next_app_goes_once_at_a_later_start() {
+fn a_missing_installation_gets_only_the_move_notice() {
+    let pair = Pair::filled();
+    pair.run_with(plenty).unwrap();
+    let mut notes = Vec::new();
+    block_on(completion_at(
+        || Ok(pair.next.clone()),
+        &pair.profile,
+        &pair.root,
+        None,
+        || Some(NextApp::Missing),
+        |note| notes.push(note),
+    ))
+    .unwrap();
+    assert!(matches!(
+        notes.as_slice(),
+        [Notice::Complete { advice: None, .. }]
+    ));
+}
+
+#[test]
+fn a_blocked_installation_check_does_not_hold_back_the_move() {
+    use std::sync::mpsc;
+    let pair = Pair::filled();
+    pair.run_with(plenty).unwrap();
+    std::thread::scope(|scope| {
+        let (send, notices) = mpsc::channel();
+        let (checking, started) = mpsc::channel();
+        let (release, wait) = mpsc::channel::<()>();
+        let work = &pair;
+        scope.spawn(move || {
+            block_on(completion_at(
+                || Ok(work.next.clone()),
+                &work.profile,
+                &work.root,
+                None,
+                || {
+                    // This drive gives no answer until the reader has seen the notice.
+                    checking.send(()).unwrap();
+                    let _ = wait.recv();
+                    None
+                },
+                |note| send.send(note).unwrap(),
+            ))
+            .unwrap();
+        });
+        started.recv_timeout(Duration::from_secs(10)).unwrap();
+        let Notice::Complete {
+            advice: None,
+            marks,
+        } = notices.try_recv().unwrap()
+        else {
+            panic!("expected the move confirmation first")
+        };
+        completion_shown(&marks);
+        assert!(matches!(
+            next_notes(&pair).unwrap().as_slice(),
+            [Notice::Complete {
+                advice: Some(_),
+                ..
+            }]
+        ));
+        drop(release);
+    });
+}
+
+#[test]
+fn a_held_model_transfer_delays_only_the_advice() {
+    use std::sync::mpsc;
+    let pair = Pair::filled();
+    pair.run_with(plenty).unwrap();
+    std::thread::scope(|scope| {
+        let (send, notices) = mpsc::channel();
+        let (copying, started) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let work = &pair;
+        let worker = scope.spawn(move || {
+            hooks::on("next-models", move || {
+                copying.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(30)).unwrap();
+                Ok(())
+            });
+            block_on(completion_at(
+                || Ok(work.next.clone()),
+                &work.profile,
+                &work.root,
+                None,
+                || Some(NextApp::Installed(work.base.join("Next"))),
+                |note| send.send(note).unwrap(),
+            ))
+            .unwrap();
+        });
+        started.recv_timeout(Duration::from_secs(10)).unwrap();
+        let Notice::Complete {
+            advice: None,
+            marks,
+        } = notices.try_recv().unwrap()
+        else {
+            panic!("the move must be confirmed before the models arrive")
+        };
+        completion_shown(&marks);
+        assert!(notices.try_recv().is_err());
+        release.send(()).unwrap();
+        worker.join().unwrap();
+        let Notice::Complete {
+            advice: Some(NextApp::Installed(_)),
+            marks,
+        } = notices.try_recv().unwrap()
+        else {
+            panic!("only the advice should follow the transfer")
+        };
+        completion_shown(&marks);
+        assert!(notices.try_recv().is_err());
+    });
+    assert!(next_notes(&pair).unwrap().is_empty());
+}
+
+#[test]
+fn an_unread_folder_from_an_older_import_does_not_silence_a_clean_move() {
+    let pair = Pair::filled();
+    write(&pair.next.join("diary.txt"), b"mine");
+    let Some(Notice::Moved(folders)) = pair.run_with(plenty).unwrap() else {
+        panic!("expected a folder notice")
+    };
+    assert_eq!(folders, pair.asides());
+    write(&pair.next.join("Whiteboards/new.pdf"), b"%PDF-1.7 new");
+    assert_eq!(
+        pair.run_with(plenty).unwrap(),
+        Some(Notice::Moved(folders.clone()))
+    );
+    let (read, wait) = futures::channel::oneshot::channel();
+    let (send, notices) = std::sync::mpsc::channel();
+    let mut finish = std::pin::pin!(completion_at(
+        || Ok(pair.next.clone()),
+        &pair.profile,
+        &pair.root,
+        Some(wait),
+        || Some(NextApp::Installed(pair.base.join("Next"))),
+        |note| send.send(note).unwrap(),
+    ));
+    assert!(finish.as_mut().now_or_never().is_none());
+    assert!(matches!(
+        notices.try_recv(),
+        Ok(Notice::Complete { advice: None, .. })
+    ));
+    assert!(notices.try_recv().is_err());
+    acknowledge(&pair.profile, &folders);
+    read.send(()).unwrap();
+    finish.now_or_never().unwrap().unwrap();
+    assert!(matches!(
+        notices.try_recv(),
+        Ok(Notice::Complete {
+            advice: Some(_),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn each_clean_import_is_reported_even_when_older_work_blocks_advice() {
+    let pair = Pair::filled();
+    let saved = pair.base.join("saved.pdf");
+    for board in [None, Some("second.pdf"), Some("third.pdf")] {
+        if let Some(board) = board {
+            write(
+                &pair.next.join("Whiteboards").join(board),
+                b"%PDF-1.7 a new drawing",
+            );
+        }
+        let blocked = board == Some("third.pdf");
+        if blocked {
+            fs::rename(pair.board(), &saved).unwrap();
+        }
+        assert_eq!(pair.run_with(plenty).unwrap(), Some(Notice::Moved(vec![])));
+        let notes = next_notes(&pair).unwrap();
+        assert!(matches!(
+            notes.first(),
+            Some(Notice::Complete { advice: None, .. })
+        ));
+        assert_eq!(complete(&pair).unwrap(), !blocked);
+        show_completion(&pair);
+        assert!(next_notes(&pair).unwrap().is_empty());
+    }
+    // Restore the original with its modification time so the draft opens again.
+    fs::rename(saved, pair.board()).unwrap();
+    assert!(pair.refused().is_empty());
+    assert!(matches!(
+        next_notes(&pair).unwrap().as_slice(),
+        [Notice::Complete {
+            advice: Some(_),
+            ..
+        }]
+    ));
+    show_completion(&pair);
+    assert!(next_notes(&pair).unwrap().is_empty());
+}
+
+#[gpui::test]
+fn a_settled_import_waits_for_a_usable_start(cx: &mut gpui::TestAppContext) {
+    use crate::application::update::{self, StateSummary, test_support};
+    let pair = std::rc::Rc::new(Pair::filled());
+    assert!(pair.run().unwrap());
+    for _ in 0..3 {
+        cx.update(|cx| {
+            test_support::install_mock(StateSummary::Idle, cx);
+            let work = pair.clone();
+            update::after_next_import(cx, move |_| show_completion(&work));
+            update::card_shown(cx);
+        });
+        assert!(complete(&pair).unwrap());
+    }
+    cx.update(update::window_painted);
+    assert!(!complete(&pair).unwrap());
+}
+
+#[test]
+fn completion_requires_a_move_and_is_remembered_only_after_paint() {
+    let pair = Pair::new();
+    fs::remove_dir(&pair.next).unwrap();
+    assert_eq!(pair.run_with(plenty).unwrap(), None);
+    assert!(!complete(&pair).unwrap());
+    assert!(pair.records().is_empty());
+    write(&pair.next.join("diary.txt"), b"mine");
+    assert!(pair.run().unwrap());
+    assert!(!complete(&pair).unwrap());
     let pair = Pair::filled();
     assert!(pair.run().unwrap());
-    let removals = std::cell::Cell::new(0);
-    let tidy = |minutes: u64, answer: Result<NextApp, &str>| {
-        retire_app_at(
-            &pair.next,
-            &pair.profile,
-            &pair.root,
-            later(minutes),
-            || {
-                removals.set(removals.get() + 1);
-                answer.clone().map_err(io::Error::other)
-            },
-        )
-    };
-    // Not while the start that moved the work still runs, and not while Next is in use again.
-    tidy(0, Ok(NextApp::Gone)).unwrap();
-    fs::create_dir_all(&pair.next).unwrap();
-    tidy(11, Ok(NextApp::Gone)).unwrap();
-    assert_eq!(removals.get(), 0);
-    fs::remove_dir_all(&pair.next).unwrap();
-    assert!(tidy(11, Err("a file is in use")).is_err());
-    assert_eq!(pair.records()[0]["appRemoved"], false);
-    // It runs, or its uninstaller has only just started: the app is still there.
-    tidy(12, Ok(NextApp::Later)).unwrap();
-    assert_eq!(pair.records()[0]["appRemoved"], false);
-    tidy(13, Ok(NextApp::Gone)).unwrap();
     assert_eq!(pair.records()[0]["appRemoved"], true);
-    // A Next the user installs after that stays.
-    tidy(14, Ok(NextApp::Gone)).unwrap();
-    assert_eq!(removals.get(), 3);
-    assert_eq!(pair.asides().len(), 1);
+    assert!(complete(&pair).unwrap());
+    assert!(complete(&pair).unwrap());
+    fs::create_dir(&pair.next).unwrap();
+    assert!(!complete(&pair).unwrap());
+    fs::remove_dir(&pair.next).unwrap();
+    show_completion(&pair);
+    assert!(!complete(&pair).unwrap());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn finding_next_never_moves_a_shared_or_private_app() {
+    let pair = Pair::filled();
+    let shared = pair.base.join("Applications");
+    let private = pair.base.join("home/Applications");
+    let find = || evb_updater::successor::next_bundle_in([private.clone(), shared.clone()]);
+    assert_eq!(find(), None);
+    for folder in [&shared, &private] {
+        let app = folder.join("EVB Viewer Next.app");
+        write(
+            &app.join("Contents/Info.plist"),
+            br#"<plist version="1.0"><dict>
+            <key>CFBundleIdentifier</key><string>com.evb.viewer.next</string>
+            <key>CFBundleExecutable</key><string>app</string>
+            <key>CFBundleShortVersionString</key><string>0.2.0</string>
+            </dict></plist>"#,
+        );
+        write(&app.join("notes"), b"mine");
+        assert_eq!(find(), Some(app));
+    }
+    assert!(pair.run().unwrap());
+    assert!(complete(&pair).unwrap());
+    for folder in [&shared, &private] {
+        assert_eq!(
+            fs::read(folder.join("EVB Viewer Next.app/notes")).unwrap(),
+            b"mine"
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_copy_hidden_by_the_old_release_is_only_reported() {
+    use std::os::unix::fs::MetadataExt as _;
+    let pair = Pair::filled();
+    pair.run().unwrap();
+    let hidden = pair.base.join(".com.evb.viewer.next.removed-0");
+    let record = pair.profile.join("native-migration/next-app-removed");
+    write(&hidden.join("notes"), b"mine");
+    let metadata = hidden.metadata().unwrap();
+    let folder = json!({"inode":metadata.ino(), "created":metadata.created().unwrap()});
+    write(
+        &record,
+        json!({"aside":hidden,"folder":folder})
+            .to_string()
+            .as_bytes(),
+    );
+    for _ in 0..2 {
+        assert_eq!(pair.run_with(plenty).unwrap(), None);
+        assert_eq!(previous_removal(&pair.profile).as_ref(), Some(&hidden));
+        assert_eq!(fs::read(hidden.join("notes")).unwrap(), b"mine");
+        assert!(record.exists());
+    }
+    fs::rename(&hidden, pair.base.join("original")).unwrap();
+    fs::create_dir(&hidden).unwrap();
+    assert_eq!(previous_removal(&pair.profile), None);
 }
 
 type Damage = fn(&Pair);
 
 #[test]
-fn the_next_app_stays_unless_the_store_says_that_it_holds_the_work() {
+fn completion_waits_unless_the_store_says_that_it_holds_the_work() {
     let empty = |pair: &Pair| {
         fs::remove_dir_all(&pair.root).unwrap();
         fs::create_dir_all(pair.root.join("documents")).unwrap();
@@ -2040,10 +2325,7 @@ fn the_next_app_stays_unless_the_store_says_that_it_holds_the_work() {
         let pair = Pair::filled();
         assert!(pair.run().unwrap());
         damage(&pair);
-        let (told, removals) = retire(&pair);
-        assert!(!matches!(told, Ok(Some(_))), "{name}");
-        assert_eq!(removals, 0, "{name}");
-        assert_eq!(pair.records()[0]["appRemoved"], false, "{name}");
+        assert!(!matches!(complete(&pair), Ok(true)), "{name}");
         // The draft of the user is in the old folder all the time.
         let draft = pair.asides()[0].join("document-store/documents/board");
         assert!(draft.is_dir(), "{name}");
@@ -2052,7 +2334,7 @@ fn the_next_app_stays_unless_the_store_says_that_it_holds_the_work() {
 
 /// The record of the import is there, but not all it names.
 #[test]
-fn the_next_app_stays_while_a_part_of_the_work_is_missing() {
+fn completion_waits_while_a_part_of_the_work_is_missing() {
     let board = format!("Whiteboards/{BOARD}");
     for lost in [
         "documents/book",
@@ -2071,17 +2353,16 @@ fn the_next_app_stays_while_a_part_of_the_work_is_missing() {
             &pair.root
         };
         fsio::remove(&home.join(lost)).unwrap();
-        assert!(matches!(retire(&pair), (Ok(None), 0)), "{lost}");
-        assert_eq!(pair.records()[0]["appRemoved"], false, "{lost}");
+        assert!(!complete(&pair).unwrap(), "{lost}");
         // It came again, so nothing is missing any more.
         copy_tree(&backup, &pair.next);
         assert!(pair.run().unwrap(), "{lost}");
-        assert!(matches!(retire(&pair), (Ok(None), 1)), "{lost}");
+        assert!(complete(&pair).unwrap(), "{lost}");
     }
 }
 
 #[test]
-fn one_import_the_store_does_not_hold_keeps_the_next_app() {
+fn one_unaccounted_import_blocks_completion() {
     let pair = Pair::filled();
     pair.run().unwrap();
     let first = fsio::list(&pair.root.join("next-imports")).unwrap();
@@ -2091,9 +2372,13 @@ fn one_import_the_store_does_not_hold_keeps_the_next_app() {
     let record = pair.root.join("next-imports").join(&first[0]);
     let bytes = fs::read(&record).unwrap();
     fs::remove_file(&record).unwrap();
-    assert_eq!(retire(&pair).1, 0);
+    assert!(!complete(&pair).unwrap());
     fs::write(&record, bytes).unwrap();
-    assert_eq!(retire(&pair).1, 1);
+    assert!(complete(&pair).unwrap());
+    let records = pair.profile.join("native-migration");
+    let missing = format!("next-{}.json", pair.records()[0]["id"].as_str().unwrap());
+    fs::remove_file(records.join(missing)).unwrap();
+    assert!(!complete(&pair).unwrap());
 }
 
 /// What the user closed since the move is not missing, and neither is the work of a backup that
@@ -2120,7 +2405,7 @@ fn work_the_user_went_on_with_still_counts_as_taken_over() {
             assert_eq!(pair.run().unwrap(), !closed);
         }
         assert_eq!(pair.records().len(), 1 + usize::from(again));
-        assert_eq!(retire(&pair).1, 1);
+        assert!(complete(&pair).unwrap());
         for record in pair.records() {
             assert_eq!(record["appRemoved"], true);
         }
@@ -2128,18 +2413,18 @@ fn work_the_user_went_on_with_still_counts_as_taken_over() {
 }
 
 #[test]
-fn the_next_app_stays_while_the_file_of_a_cleaned_up_document_is_gone() {
+fn completion_waits_while_the_file_of_a_cleaned_up_document_is_gone() {
     let pair = Pair::filled();
     pair.run().unwrap();
     let session = Store::open(&pair.root).unwrap();
     DocumentDirectory::remove_leftover(&session, "book").unwrap();
-    assert!(matches!(retire(&pair), (Ok(None), 0)));
+    assert!(!complete(&pair).unwrap());
     fs::write(pair.base.join("book.pdf"), b"%PDF-1.7 saved").unwrap();
-    assert_eq!(retire(&pair).1, 1);
+    assert!(complete(&pair).unwrap());
 }
 
 #[test]
-fn a_document_that_came_again_and_was_lost_keeps_the_next_app() {
+fn a_document_that_came_again_and_was_lost_blocks_completion() {
     let pair = Pair::filled();
     let backup = pair.base.join("backup");
     copy_tree(&pair.next, &backup);
@@ -2155,12 +2440,12 @@ fn a_document_that_came_again_and_was_lost_keeps_the_next_app() {
             fs::remove_dir_all(documents.join(id)).unwrap();
         }
     }
-    assert!(matches!(retire(&pair), (Ok(None), 0)));
+    assert!(!complete(&pair).unwrap());
 }
 
 /// A version that could take the work over but not remove the app wrote neither field.
 #[test]
-fn a_receipt_from_before_the_removal_is_read_and_keeps_the_app() {
+fn a_receipt_without_work_is_read_and_blocks_completion() {
     let (pair, before, _) = committed();
     let mut record = pair.records().remove(0);
     let fields = record.as_object_mut().unwrap();
@@ -2170,65 +2455,45 @@ fn a_receipt_from_before_the_removal_is_read_and_keeps_the_app() {
     fs::write(path, record.to_string()).unwrap();
     assert!(pair.run().unwrap());
     pair.assert_moved(&before);
-    assert!(matches!(retire(&pair), (Ok(None), 0)));
+    assert!(!complete(&pair).unwrap());
 }
 
 /// Documents without a manifest open in no app, so only the notice says where they are.
 #[test]
-fn the_next_app_stays_until_the_user_was_told_what_is_left_and_where() {
+fn completion_waits_until_the_user_was_told_what_is_left_and_where() {
     let pair = Pair::filled();
     let cut = pair.next.join("document-store/documents/cut/r1.pdf");
     write(&cut, b"%PDF-1.7 cut");
     let notice = pair.run_with(plenty).unwrap();
     assert_eq!(notice, Some(Notice::Moved(pair.asides())));
-    assert!(matches!(retire(&pair), (Ok(None), 0)));
-    acknowledge(&pair.profile);
+    let id = pair.records()[0]["id"].as_str().unwrap().to_owned();
+    write(
+        &pair
+            .profile
+            .join(format!("native-migration/next-{id}.told")),
+        b"",
+    );
+    assert_eq!(pair.run_with(plenty).unwrap(), notice);
+    assert!(!complete(&pair).unwrap());
+    acknowledge(&pair.profile, &pair.asides());
     let aside = pair.asides()[0].clone();
     let elsewhere = pair.base.join("elsewhere");
     fs::rename(&aside, &elsewhere).unwrap();
-    assert!(matches!(retire(&pair), (Ok(None), 0)));
+    assert!(!complete(&pair).unwrap());
     fs::rename(&elsewhere, &aside).unwrap();
-    assert!(matches!(retire(&pair), (Ok(None), 1)));
+    assert!(complete(&pair).unwrap());
 }
 
 #[cfg(unix)]
 #[test]
-fn a_next_profile_that_cannot_be_looked_at_keeps_the_app() {
+fn an_unreadable_next_profile_blocks_completion() {
     let mut pair = Pair::filled();
     pair.run().unwrap();
     // A link to itself: the system answers with an error that does not mean "not there".
     let circle = pair.base.join("circle");
     std::os::unix::fs::symlink(&circle, &circle).unwrap();
     pair.next = circle.join(crate::version::NEXT_NAME);
-    let (told, removals) = retire(&pair);
-    assert!(told.is_err());
-    assert_eq!(removals, 0);
-}
-
-#[test]
-fn an_app_folder_with_files_of_the_user_stays_and_is_told_once() {
-    let pair = Pair::filled();
-    pair.run().unwrap();
-    let folder = pair.base.join("Programs/evb-viewer-next");
-    let tidy = |answer: NextApp| {
-        retire_app_at(&pair.next, &pair.profile, &pair.root, later(11), || {
-            Ok(answer.clone())
-        })
-        .unwrap()
-    };
-    // Again until a window showed it.
-    for _ in 0..2 {
-        assert_eq!(
-            tidy(NextApp::Kept(folder.clone())),
-            Some(Notice::AppKept(folder.clone()))
-        );
-    }
-    acknowledge_kept_app(&pair.profile, &folder);
-    assert_eq!(tidy(NextApp::Kept(folder.clone())), None);
-    assert_eq!(pair.records()[0]["appRemoved"], false);
-    // The user moved the files out.
-    assert_eq!(tidy(NextApp::Gone), None);
-    assert_eq!(pair.records()[0]["appRemoved"], true);
+    assert!(complete(&pair).is_err());
 }
 
 #[test]
@@ -2418,7 +2683,7 @@ fn behind_a_link_the_work_of_both_apps_opens_from_one_store() {
             .unwrap()
             .notice;
         assert!(matches!(notice, Some(Notice::Moved(_))), "{notice:?}");
-        acknowledge(&pair.profile);
+        acknowledge(&pair.profile, &pair.asides());
         pair.assert_moved(&before);
         let build = ReleaseTag::parse_version("0.0.1-nightly.20261220.2").unwrap();
         let started = prepare_in(&pair.profile, chosen, &build, plenty).unwrap();
@@ -2499,7 +2764,7 @@ fn a_file_in_one_folder_under_two_paths_gets_a_copy_of_its_own() {
 }
 
 #[test]
-fn what_moved_is_told_until_a_window_showed_it() {
+fn what_moved_is_told_until_the_reader_acknowledges_it() {
     for stage in ["next-committed", "next-placed", "next-finished"] {
         let pair = Pair::filled();
         write(&pair.next.join("diary.txt"), b"mine");
@@ -2514,7 +2779,7 @@ fn what_moved_is_told_until_a_window_showed_it() {
             let notice = pair.run_with(plenty).unwrap();
             assert_eq!(notice, Some(Notice::Moved(pair.asides())), "{stage}");
         }
-        acknowledge(&pair.profile);
+        acknowledge(&pair.profile, &pair.asides());
         assert_eq!(pair.run_with(plenty).unwrap(), None, "{stage}");
     }
     // Two moves, and no window until after the second.
@@ -2531,6 +2796,11 @@ fn what_moved_is_told_until_a_window_showed_it() {
     asides.sort();
     assert_eq!(asides.len(), 2);
     assert_eq!(folders, asides);
+    acknowledge(&pair.profile, &folders[..1]);
+    assert_eq!(
+        pair.run_with(plenty).unwrap(),
+        Some(Notice::Moved(folders[1..].to_vec()))
+    );
 }
 
 #[test]

@@ -253,7 +253,7 @@ pub(crate) fn format_error_details(
     occurred_at: &str,
 ) -> String {
     let mut lines = Vec::new();
-    let safe_reason = crate::app_log::redact(reason.trim());
+    let safe_reason = crate::app_log::redact_private_paths(reason.trim());
     if !safe_reason.is_empty() {
         lines.push(format!("Reason: {safe_reason}"));
     }
@@ -345,20 +345,38 @@ impl Source {
     }
 }
 
+/// Last update failure remembered for Settings after its toast is dismissed or expires.
+struct LastError {
+    key: &'static str,
+    version: Option<String>,
+    reason: String,
+    step: UpdateStep,
+}
+
+/// A clean early quit proves update health, but only a usable page can
+/// accept a handover from Next.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LaunchHealth {
+    Pending,
+    Page,
+    Quit,
+}
+
 struct Owner {
     source: Source,
     check_origin: Origin,
     download_failed: bool,
     download_progress_seen: bool,
     last_up_to_date: Option<UpToDateStatus>,
-    /// Text key and redacted reason of the last failure. Outlives its toast.
-    last_error: Option<(&'static str, String)>,
+    /// Text key, version, and redacted reason of the last failure. Outlives its toast.
+    last_error: Option<LastError>,
     /// Technical details start closed for every new failure.
     details_open: bool,
     toast: Option<UpdateToast>,
     next_toast_seq: u64,
     changing: bool,
-    launched: bool,
+    health: LaunchHealth,
+    next_cleanup: Option<NextCleanup>,
     startup: Option<super::instance::Startup>,
     empty_start: Option<bool>,
     /// A card about a file, a question for its password or the Combine page is on
@@ -378,17 +396,17 @@ struct Owner {
 pub(super) fn activation_ready(startup: super::instance::Startup, cx: &mut App) {
     if cx.has_global::<Owner>() {
         let owner = cx.global_mut::<Owner>();
-        if owner.launched {
-            startup.confirm();
-        } else {
-            owner.startup = Some(startup);
+        match owner.health {
+            LaunchHealth::Pending => owner.startup = Some(startup),
+            LaunchHealth::Page => startup.confirm(),
+            LaunchHealth::Quit => {}
         }
     }
 }
 
 impl Owner {
-    fn confirm_launch(&mut self) {
-        self.launched = true;
+    fn confirm_page(&mut self) {
+        self.health = LaunchHealth::Page;
         if let Some(startup) = self.startup.take() {
             startup.confirm();
         }
@@ -436,6 +454,9 @@ impl Owner {
     }
 
     fn accepts_mutations(&self) -> bool {
+        if self.health == LaunchHealth::Quit {
+            return false;
+        }
         match &self.source {
             Source::Live(updates) => updates.accepts_mutations(),
             #[cfg(test)]
@@ -449,11 +470,26 @@ impl Owner {
         }
     }
 
-    fn set_toast(&mut self, kind: UpdateToastKind) {
+    fn set_toast(&mut self, mut kind: UpdateToastKind) {
+        if !matches!(kind, UpdateToastKind::UpToDate(_)) {
+            self.last_up_to_date = None;
+        }
+        if let UpdateToastKind::Error { reason, .. } = &mut kind {
+            *reason = crate::app_log::redact_private_paths(reason.trim());
+        }
         self.last_error = match &kind {
-            UpdateToastKind::Error { key, reason, .. } => {
-                Some((*key, crate::app_log::redact(reason.trim())))
-            }
+            UpdateToastKind::Error {
+                key,
+                version,
+                reason,
+                step,
+                ..
+            } => Some(LastError {
+                key,
+                version: version.clone(),
+                reason: reason.clone(),
+                step: *step,
+            }),
             _ => None,
         };
         self.details_open = false;
@@ -464,10 +500,32 @@ impl Owner {
         });
     }
 
+    fn clear_check_error(&mut self) {
+        if self
+            .last_error
+            .as_ref()
+            .is_some_and(|error| error.step == UpdateStep::Check)
+        {
+            self.last_error = None;
+            self.details_open = false;
+        }
+        if matches!(
+            self.toast.as_ref().map(|toast| &toast.kind),
+            Some(UpdateToastKind::Error {
+                step: UpdateStep::Check,
+                ..
+            })
+        ) {
+            self.toast = None;
+        }
+    }
+
     fn clear_toast(&mut self) {
         self.toast = None;
     }
 }
+
+type NextCleanup = Box<dyn FnOnce(&mut App)>;
 
 impl Global for Owner {}
 
@@ -497,7 +555,8 @@ pub(super) fn start(profile: Option<PathBuf>, preferences: &Settings) -> Option<
 fn startup_toast(updates: &Updates) -> Option<UpdateToastKind> {
     match updates.state() {
         State::Disabled(Disabled::Health(msg)) => {
-            let reason = format!("update health store failed: {msg}");
+            let reason =
+                crate::app_log::redact_private_paths(&format!("update health store failed: {msg}"));
             crate::app_log::error(&format!("update startup install failed: {reason}"));
             return Some(UpdateToastKind::Error {
                 key: "updates.installPreparationFailed",
@@ -509,7 +568,8 @@ fn startup_toast(updates: &Updates) -> Option<UpdateToastKind> {
             });
         }
         State::Disabled(Disabled::Handoff(msg)) => {
-            let reason = format!("update handoff unavailable: {msg}");
+            let reason =
+                crate::app_log::redact_private_paths(&format!("update handoff unavailable: {msg}"));
             crate::app_log::error(&format!("update startup install failed: {reason}"));
             return Some(UpdateToastKind::Error {
                 key: "updates.installPreparationFailed",
@@ -524,7 +584,7 @@ fn startup_toast(updates: &Updates) -> Option<UpdateToastKind> {
     }
     let report = updates.told_report()?;
     if let Some(note) = &report.outdated_marker {
-        crate::app_log::info(note);
+        crate::app_log::info(&crate::app_log::redact_private_paths(note));
     }
     startup_report_toast(report)
 }
@@ -561,7 +621,9 @@ fn blocked_install(problem: Problem) -> (&'static str, Command) {
 
 fn startup_report_toast(report: &updates::StartupReport) -> Option<UpdateToastKind> {
     if let Some(PreviousHandoff::Unsettled(error)) = &report.previous_handoff {
-        let reason = format!("the previous update is not finished: {error}");
+        let reason = crate::app_log::redact_private_paths(&format!(
+            "the previous update is not finished: {error}"
+        ));
         crate::app_log::error(&format!("update startup install failed: {reason}"));
         return Some(UpdateToastKind::Error {
             key: "updates.installPreparationFailed",
@@ -622,6 +684,7 @@ fn startup_report_toast(report: &updates::StartupReport) -> Option<UpdateToastKi
             (None, Some((version, legacy))) => (version, legacy),
             (None, None) => unreachable!(),
         };
+        let reason = crate::app_log::redact_private_paths(&reason);
         crate::app_log::error(&format!(
             "update startup install failed (running {APP_VERSION}): {problem:?}: {reason}"
         ));
@@ -718,7 +781,8 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         toast: None,
         next_toast_seq: 0,
         changing: false,
-        launched: false,
+        health: LaunchHealth::Pending,
+        next_cleanup: None,
         startup: None,
         empty_start: None,
         card: false,
@@ -738,7 +802,8 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
     cx.on_app_quit(|cx| {
         let updates = cx.global::<Owner>().source.live();
         if let Some(Err(error)) = updates.and_then(Updates::record_clean_shutdown) {
-            stderr_line!("Cannot record clean update shutdown: {error}");
+            let safe = crate::app_log::redact_private_paths(&error.to_string());
+            stderr_line!("Cannot record clean update shutdown: {safe}");
         }
         std::future::ready(())
     })
@@ -792,11 +857,12 @@ pub(super) fn observe_session(cx: &mut App) {
                 && let Ok(documents) = u32::try_from(inspected.documents)
                 && let Some(Err(error)) = updates.record_session_inspected(documents)
             {
-                stderr_line!("Cannot record update session inspection: {error}");
+                let safe = crate::app_log::redact_private_paths(&error.to_string());
+                stderr_line!("Cannot record update session inspection: {safe}");
                 owner.set_toast(UpdateToastKind::Error {
                     key: "updates.installPreparationFailed",
                     version: None,
-                    reason: format!("update session inspection failed: {error}"),
+                    reason: format!("update session inspection failed: {safe}"),
                     step: UpdateStep::Install,
                     occurred_at: local_time_now(),
                     retry: None,
@@ -853,8 +919,9 @@ pub(crate) fn card_shown(cx: &mut App) {
 
 /// Whether the next drawn window has to call [`window_painted`].
 pub(crate) fn start_is_open(cx: &App) -> bool {
-    cx.try_global::<Owner>()
-        .is_some_and(|owner| !owner.launched && (owner.card || !owner.painted))
+    cx.try_global::<Owner>().is_some_and(|owner| {
+        owner.health == LaunchHealth::Pending && (owner.card || !owner.painted)
+    })
 }
 
 pub(crate) fn window_painted(cx: &mut App) {
@@ -877,48 +944,66 @@ pub(super) fn confirm_by_quit(cx: &mut App) {
         return;
     }
     let owner = cx.global_mut::<Owner>();
-    if owner.launched {
+    if owner.health != LaunchHealth::Pending {
+        owner.health = LaunchHealth::Quit;
         // What the first page had to say may not have got through yet.
         if let Some(Err(error)) = owner.source.live().map(Updates::report_start) {
-            stderr_line!("Cannot confirm the update: {error}");
+            let safe = crate::app_log::redact_private_paths(&error.to_string());
+            stderr_line!("Cannot confirm the update: {safe}");
         }
         return;
     }
     if !owner.painted || !crate::engine::answered() {
         return;
     }
-    owner.confirm_launch();
+    owner.health = LaunchHealth::Quit;
     let Some(updates) = owner.source.live() else {
         return;
     };
     if let Err(error) = updates.report_start() {
-        stderr_line!("Cannot confirm the update: {error}");
+        let safe = crate::app_log::redact_private_paths(&error.to_string());
+        stderr_line!("Cannot confirm the update: {safe}");
     }
     if let Some(Err(error)) = updates.record_launch() {
-        stderr_line!("Cannot record update launch: {error}");
+        let safe = crate::app_log::redact_private_paths(&error.to_string());
+        stderr_line!("Cannot record update launch: {safe}");
+    }
+}
+
+/// The migration belongs to this launch. A failed restore or an early
+/// quit drops the work without touching the previous installation.
+pub(crate) fn after_next_import(cx: &mut App, cleanup: impl FnOnce(&mut App) + 'static) {
+    if cx.has_global::<Owner>() {
+        cx.global_mut::<Owner>().next_cleanup = Some(Box::new(cleanup));
     }
 }
 
 /// The one milestone of a usable start: a document's tile plan, an eligible
 /// Start page, the Combine page, or a card about a file or its password has
-/// painted. Whatever has to wait for a usable start waits here. The reader's
-/// quit before that can count too ([`confirm_by_quit`]).
+/// painted. Only updater health can also be confirmed by an early quit.
 pub(crate) fn page_ready(cx: &mut App) {
-    if cx.try_global::<Owner>().is_none_or(|owner| owner.launched) {
+    if cx
+        .try_global::<Owner>()
+        .is_none_or(|owner| owner.health != LaunchHealth::Pending)
+    {
         return;
     }
-    cx.global_mut::<Owner>().confirm_launch();
+    cx.global_mut::<Owner>().confirm_page();
+    if let Some(cleanup) = cx.global_mut::<Owner>().next_cleanup.take() {
+        cleanup(cx);
+    }
     cx.defer(|cx| {
         confirm_start(cx);
         let owner = cx.global_mut::<Owner>();
         let result = owner.source.live().and_then(Updates::record_launch);
         match result {
             Some(Err(error)) => {
-                stderr_line!("Cannot record update launch: {error}");
+                let safe = crate::app_log::redact_private_paths(&error.to_string());
+                stderr_line!("Cannot record update launch: {safe}");
                 owner.set_toast(UpdateToastKind::Error {
                     key: "updates.installPreparationFailed",
                     version: None,
-                    reason: format!("update launch health recording failed: {error}"),
+                    reason: format!("update launch health recording failed: {safe}"),
                     step: UpdateStep::Install,
                     occurred_at: local_time_now(),
                     retry: None,
@@ -956,7 +1041,8 @@ fn confirm_start(cx: &mut App) {
                         "the update is not confirmed yet, so the previous version is kept",
                     ),
                     Ok(Some(PreviousHandoff::Unsettled(error))) | Err(error) => {
-                        crate::app_log::error(&format!("cannot confirm the update: {error}"));
+                        let safe = crate::app_log::redact_private_paths(&error.to_string());
+                        crate::app_log::error(&format!("cannot confirm the update: {safe}"));
                     }
                     Ok(_) => return,
                 }
@@ -979,7 +1065,8 @@ fn look_again(look: updates::Look, cx: &mut App) {
                 Ok(Some(settled)) => return settled,
                 Ok(None) => crate::app_log::info("a setup may still be at work on this app"),
                 Err(error) => {
-                    crate::app_log::error(&format!("cannot read the last update: {error}"));
+                    let safe = crate::app_log::redact_private_paths(&error.to_string());
+                    crate::app_log::error(&format!("cannot read the last update: {safe}"));
                 }
             }
             timer.timer(pause).await;
@@ -1123,7 +1210,10 @@ fn other_ready<'a>(owner: &Owner, state: &'a StateSummary) -> Option<(Ready, &'a
 fn ready_text(way: &Way, version: &str, strings: &Strings) -> String {
     let text = offer_text(ready_texts(way).description, version, strings);
     match way {
-        Way::CopyDidNotStart { folder } => text.replace("{folder}", &folder.to_string_lossy()),
+        Way::CopyDidNotStart { folder } => text.replace(
+            "{folder}",
+            &crate::app_log::redact_private_paths(&folder.to_string_lossy()),
+        ),
         _ => text,
     }
 }
@@ -1152,9 +1242,12 @@ fn blocked_offer(owner: &Owner, state: &StateSummary, strings: &Strings) -> Opti
             Administrator::Guided { .. } => strings
                 .text("updates.installForEveryoneDescription")
                 .to_owned(),
-            Administrator::InFolder(folder) => strings
-                .text("updates.installInFolderDescription")
-                .replace("{folder}", &folder.to_string_lossy()),
+            Administrator::InFolder(folder) => {
+                strings.text("updates.installInFolderDescription").replace(
+                    "{folder}",
+                    &crate::app_log::redact_private_paths(&folder.to_string_lossy()),
+                )
+            }
         };
         format!(
             "{} {everyone}",
@@ -1238,7 +1331,9 @@ pub(crate) fn panel_status(cx: &App) -> Option<PanelStatus> {
     if let Some(text) = blocked_offer(owner, &summary, strings) {
         status.text = text;
     }
-    if let Some((_, version)) = other_ready(owner, &summary) {
+    if !status.error
+        && let Some((_, version)) = other_ready(owner, &summary)
+    {
         status.text = ready_text(owner.way(), version, strings);
     }
     Some(status)
@@ -1294,13 +1389,15 @@ pub(crate) fn dialog_presentation(cx: &App) -> DialogPresentation {
                 .insert(last, second_item(other, owner, strings));
         }
         if let Some(blocked) = owner.obstacle() {
-            dialog.detail = Some(crate::app_log::redact(blocked.detail.trim()));
+            dialog.detail = Some(crate::app_log::redact_private_paths(blocked.detail.trim()));
             dialog.actions.push(details_item(strings));
         }
     }
     if let Some((ready, version)) = other_ready(owner, &summary) {
-        dialog.title = strings.text(ready.title).to_owned();
-        dialog.description = ready_text(owner.way(), version, strings);
+        if !dialog.error {
+            dialog.title = strings.text(ready.title).to_owned();
+            dialog.description = ready_text(owner.way(), version, strings);
+        }
         for item in &mut dialog.actions {
             if item.action == DialogAction::Command(Command::Install) {
                 item.label = strings.text(ready.action).to_owned();
@@ -1548,18 +1645,60 @@ fn project_status(
     }
 }
 
+/// Active update failure, whether its toast is still on screen or remembered after dismissal.
+fn active_error<'a>(
+    toast: Option<&'a UpdateToast>,
+    last_error: Option<&'a LastError>,
+) -> Option<(&'static str, Option<&'a str>, Option<String>)> {
+    let (key, version, reason) = match (toast.map(|t| &t.kind), last_error) {
+        (
+            Some(UpdateToastKind::Error {
+                key,
+                version,
+                reason,
+                ..
+            }),
+            _,
+        ) => (*key, version.as_deref(), reason.as_str()),
+        (_, Some(error)) => (error.key, error.version.as_deref(), error.reason.as_str()),
+        _ => return None,
+    };
+    let reason = reason.trim();
+    Some((
+        key,
+        version,
+        (!reason.is_empty()).then(|| reason.to_owned()),
+    ))
+}
+
 /// The failure to describe: its text key and its reason, if there is one.
 fn shown_error(
     toast: Option<&UpdateToast>,
-    last_error: Option<&(&'static str, String)>,
+    last_error: Option<&LastError>,
 ) -> (&'static str, Option<String>) {
-    let (key, reason) = match (toast.map(|t| &t.kind), last_error) {
-        (Some(UpdateToastKind::Error { key, reason, .. }), _) => (*key, reason.as_str()),
-        (_, Some((key, reason))) => (*key, reason.as_str()),
-        _ => ("updates.downloadFailed", ""),
-    };
-    let reason = crate::app_log::redact(reason.trim());
-    (key, (!reason.is_empty()).then_some(reason))
+    active_error(toast, last_error).map_or(("updates.downloadFailed", None), |(key, _, detail)| {
+        (key, detail)
+    })
+}
+
+fn ready_status(version: &str, last_error: Option<&LastError>, strings: &Strings) -> PanelStatus {
+    if let Some(error) = last_error
+        && error.step == UpdateStep::Install
+        && error.version.as_deref() == Some(version)
+    {
+        return PanelStatus {
+            text: format_error_text(error.key, Some(version), Some(&error.reason), strings),
+            detail: (!error.reason.is_empty()).then(|| error.reason.clone()),
+            error: true,
+            percent: None,
+        };
+    }
+    PanelStatus {
+        text: offer_text("updates.readyDescription", version, strings),
+        detail: None,
+        error: false,
+        percent: None,
+    }
 }
 
 fn project_panel_status(
@@ -1567,11 +1706,10 @@ fn project_panel_status(
     download_failed: bool,
     download_progress_seen: bool,
     last_up_to_date: Option<&UpToDateStatus>,
-    last_error: Option<&(&'static str, String)>,
+    last_error: Option<&LastError>,
     toast: Option<&UpdateToast>,
     strings: &Strings,
 ) -> Option<PanelStatus> {
-    let (error_key, error_detail) = shown_error(toast, last_error);
     match state {
         StateSummary::Checking => Some(PanelStatus {
             text: strings.text("updates.checkingStatus").to_owned(),
@@ -1620,14 +1758,10 @@ fn project_panel_status(
             error: true,
             percent: None,
         }),
-        StateSummary::Ready { version } => Some(PanelStatus {
-            text: offer_text("updates.readyDescription", version, strings),
-            detail: None,
-            error: false,
-            percent: None,
-        }),
+        StateSummary::Ready { version } => Some(ready_status(version, last_error, strings)),
         StateSummary::Available { version } => {
             if download_failed {
+                let (error_key, error_detail) = shown_error(toast, last_error);
                 Some(PanelStatus {
                     text: format_error_text(error_key, None, error_detail.as_deref(), strings),
                     detail: error_detail,
@@ -1651,19 +1785,10 @@ fn project_panel_status(
                     error: false,
                     percent: None,
                 })
-            } else if let Some(UpdateToast {
-                kind: UpdateToastKind::Error { key, version, .. },
-                ..
-            }) = toast
-            {
+            } else if let Some((key, version, detail)) = active_error(toast, last_error) {
                 Some(PanelStatus {
-                    text: format_error_text(
-                        key,
-                        version.as_deref(),
-                        error_detail.as_deref(),
-                        strings,
-                    ),
-                    detail: error_detail,
+                    text: format_error_text(key, version, detail.as_deref(), strings),
+                    detail,
                     error: true,
                     percent: None,
                 })
@@ -1671,18 +1796,14 @@ fn project_panel_status(
                 None
             }
         }
-        StateSummary::Disabled => match toast {
-            Some(UpdateToast {
-                kind: UpdateToastKind::Error { key, version, .. },
-                ..
-            }) => Some(PanelStatus {
-                text: format_error_text(key, version.as_deref(), error_detail.as_deref(), strings),
-                detail: error_detail,
+        StateSummary::Disabled => {
+            active_error(toast, last_error).map(|(key, version, detail)| PanelStatus {
+                text: format_error_text(key, version, detail.as_deref(), strings),
+                detail,
                 error: true,
                 percent: None,
-            }),
-            _ => None,
-        },
+            })
+        }
     }
 }
 
@@ -1703,11 +1824,10 @@ fn project_dialog(
     download_failed: bool,
     download_progress_seen: bool,
     last_up_to_date: Option<&UpToDateStatus>,
-    last_error: Option<&(&'static str, String)>,
+    last_error: Option<&LastError>,
     toast: Option<&UpdateToast>,
     strings: &Strings,
 ) -> DialogPresentation {
-    let (error_key, error_detail) = shown_error(toast, last_error);
     let enabled = |cmd: Command| !changing && cmd.admitted_summary(state);
     let cmd_item =
         |cmd: Command, role: DialogButtonRole, label_key: &'static str| DialogActionItem {
@@ -1745,6 +1865,7 @@ fn project_dialog(
         },
         StateSummary::Available { version } => {
             let (title, description, detail, error, download_label) = if download_failed {
+                let (error_key, error_detail) = shown_error(toast, last_error);
                 (
                     strings.text("updates.errorTitle").to_owned(),
                     format_error_text(error_key, None, error_detail.as_deref(), strings),
@@ -1806,26 +1927,35 @@ fn project_dialog(
                 ],
             }
         }
-        StateSummary::Ready { version } => DialogPresentation {
-            title: strings.text("updates.readyTitle").to_owned(),
-            description: offer_text("updates.readyDescription", version, strings),
-            detail: None,
-            error: false,
-            progress: None,
-            actions: vec![
-                cmd_item(
-                    Command::Defer,
-                    DialogButtonRole::Ghost,
-                    "updates.deferAction",
-                ),
-                cmd_item(Command::Skip, DialogButtonRole::Ghost, "updates.skipAction"),
-                cmd_item(
-                    Command::Install,
-                    DialogButtonRole::Primary,
-                    "updates.installAction",
-                ),
-            ],
-        },
+        StateSummary::Ready { version } => {
+            let status = ready_status(version, last_error, strings);
+            DialogPresentation {
+                title: strings
+                    .text(if status.error {
+                        "updates.errorTitle"
+                    } else {
+                        "updates.readyTitle"
+                    })
+                    .to_owned(),
+                description: status.text,
+                detail: status.detail,
+                error: status.error,
+                progress: None,
+                actions: vec![
+                    cmd_item(
+                        Command::Defer,
+                        DialogButtonRole::Ghost,
+                        "updates.deferAction",
+                    ),
+                    cmd_item(Command::Skip, DialogButtonRole::Ghost, "updates.skipAction"),
+                    cmd_item(
+                        Command::Install,
+                        DialogButtonRole::Primary,
+                        "updates.installAction",
+                    ),
+                ],
+            }
+        }
         StateSummary::Preserving { .. } | StateSummary::Rechecking { .. } => DialogPresentation {
             title: strings.text("settings.updates").to_owned(),
             description: strings.text("updates.restartingStatus").to_owned(),
@@ -1865,15 +1995,11 @@ fn project_dialog(
                     None,
                     false,
                 )
-            } else if let Some(UpdateToast {
-                kind: UpdateToastKind::Error { key, version, .. },
-                ..
-            }) = toast
-            {
+            } else if let Some((key, version, detail)) = active_error(toast, last_error) {
                 (
                     strings.text("updates.errorTitle").to_owned(),
-                    format_error_text(key, version.as_deref(), error_detail.as_deref(), strings),
-                    error_detail,
+                    format_error_text(key, version, detail.as_deref(), strings),
+                    detail,
                     true,
                 )
             } else {
@@ -1904,25 +2030,22 @@ fn project_dialog(
             }
         }
         StateSummary::Disabled => {
-            let (title, description, detail, error) = if let Some(UpdateToast {
-                kind: UpdateToastKind::Error { key, version, .. },
-                ..
-            }) = toast
-            {
-                (
-                    strings.text("updates.errorTitle").to_owned(),
-                    format_error_text(key, version.as_deref(), error_detail.as_deref(), strings),
-                    error_detail,
-                    true,
-                )
-            } else {
-                (
-                    strings.text("updates.unsupportedTitle").to_owned(),
-                    strings.text("updates.unsupportedDescription").to_owned(),
-                    None,
-                    false,
-                )
-            };
+            let (title, description, detail, error) =
+                if let Some((key, version, detail)) = active_error(toast, last_error) {
+                    (
+                        strings.text("updates.errorTitle").to_owned(),
+                        format_error_text(key, version, detail.as_deref(), strings),
+                        detail,
+                        true,
+                    )
+                } else {
+                    (
+                        strings.text("updates.unsupportedTitle").to_owned(),
+                        strings.text("updates.unsupportedDescription").to_owned(),
+                        None,
+                        false,
+                    )
+                };
             DialogPresentation {
                 title,
                 description,
@@ -1944,6 +2067,9 @@ const OCCUPIED: &str = "EVB Viewer is running";
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum EventResolution {
     Ignore,
+    /// A quiet automatic check succeeded with no newer version; clears an old
+    /// failed check in Settings while keeping any unfinished installation error.
+    QuietCheckSucceeded,
     /// Restart found a newer release. The user asked for the update, so fetch it.
     Download,
     DismissSkippedOffer,
@@ -2097,6 +2223,9 @@ fn resolve_event(
             mark_download_failed: false,
             mark_up_to_date: None,
         },
+        Event::UpToDate(_) | Event::Suppressed if origin == Origin::Auto => {
+            EventResolution::QuietCheckSucceeded
+        }
         _ if origin == Origin::Auto => EventResolution::Ignore,
         Event::UpToDate(latest) => {
             let status = UpToDateStatus::from_latest(latest.as_ref(), APP_VERSION);
@@ -2668,7 +2797,9 @@ fn begin_install(cx: &mut App) {
     let Some(ticket) = ticket else {
         return;
     };
-    cx.global_mut::<Owner>().clear_toast();
+    let owner = cx.global_mut::<Owner>();
+    owner.last_error = None;
+    owner.clear_toast();
     session::close_updates_dialog(cx);
     // Leave the initiating viewer's update before reading every window.
     cx.defer(move |cx| {
@@ -2739,17 +2870,39 @@ fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &
     cx.refresh_windows();
 }
 
+fn format_failure_log_line(
+    origin: Origin,
+    step: UpdateStep,
+    version: Option<&str>,
+    reason: &str,
+) -> String {
+    let origin_label = match origin {
+        Origin::Auto => "auto",
+        Origin::Manual => "manual",
+    };
+    let offered_label = version.unwrap_or("none");
+    let safe_reason = crate::app_log::redact_private_paths(reason.trim());
+    format!(
+        "update {origin_label} {} failed (running={APP_VERSION}, offered={offered_label}): {safe_reason}",
+        step.as_str()
+    )
+}
+
 fn apply_resolution(resolution: EventResolution, cx: &mut App) {
     match resolution {
         // A quiet outcome may still have ended an ongoing status. Let it
         // reach the common refresh without showing a notification.
         EventResolution::Ignore => {}
+        EventResolution::QuietCheckSucceeded => {
+            cx.global_mut::<Owner>().clear_check_error();
+        }
         EventResolution::Download => perform(Command::Download, cx),
         EventResolution::DismissSkippedOffer => {
             let owner = cx.global_mut::<Owner>();
             if let Some(updates) = owner.source.live_mut() {
                 updates.dismiss_offer();
             }
+            owner.clear_check_error();
         }
         EventResolution::OpenModalOrToast(toast) => {
             let owner = cx.global_mut::<Owner>();
@@ -2794,9 +2947,9 @@ fn run(job: Job, cx: &mut App) {
                 let download = matches!(updates.state(), State::Downloading { .. });
                 let installing = matches!(updates.state(), State::Rechecking(_));
                 let prior_version = match updates.state() {
-                    State::Downloading { tag, .. }
-                    | State::Rechecking(tag)
-                    | State::Ready(tag) => Some(tag.version().to_owned()),
+                    State::Downloading { tag, .. } | State::Rechecking(tag) | State::Ready(tag) => {
+                        Some(tag.version().to_owned())
+                    }
                     State::Available(offer, _) => Some(offer.tag.version().to_owned()),
                     _ => None,
                 };
@@ -2849,12 +3002,15 @@ fn run(job: Job, cx: &mut App) {
                     Event::Exit => "installer handoff started",
                     _ => "",
                 };
-                if !step.is_empty() { crate::app_log::info(&format!("update {step} from={APP_VERSION} to={version}")); }
+                if !step.is_empty() {
+                    crate::app_log::info(&format!("update {step} from={APP_VERSION} to={version}"));
+                }
             }
             if event == Event::Available
                 && let Some(blocked) = cx.global::<Owner>().obstacle()
             {
-                crate::app_log::warn(&format!("update cannot be installed here: {blocked}"));
+                let safe = crate::app_log::redact_private_paths(&blocked.to_string());
+                crate::app_log::warn(&format!("update cannot be installed here: {safe}"));
             }
             if event == Event::Exit {
                 session::finish_update_restart(cx);
@@ -2874,15 +3030,7 @@ fn run(job: Job, cx: &mut App) {
                 installing,
                 offered_version.as_deref(),
             ) {
-                let origin_label = match origin {
-                    Origin::Auto => "auto",
-                    Origin::Manual => "manual",
-                };
-                let offered_label = version.as_deref().unwrap_or("none");
-                let line = format!(
-                    "update {origin_label} {} failed (running={APP_VERSION}, offered={offered_label}): {reason}",
-                    step.as_str()
-                );
+                let line = format_failure_log_line(origin, step, version.as_deref(), &reason);
                 if origin == Origin::Auto {
                     crate::app_log::warn(&line);
                 } else {
@@ -2926,7 +3074,8 @@ pub(crate) mod test_support {
             toast: None,
             next_toast_seq: 0,
             changing: false,
-            launched: false,
+            health: LaunchHealth::Pending,
+            next_cleanup: None,
             startup: None,
             empty_start: None,
             card: false,
@@ -2941,7 +3090,7 @@ pub(crate) mod test_support {
     }
 
     pub(crate) fn launched(cx: &App) -> bool {
-        cx.global::<Owner>().launched
+        cx.global::<Owner>().health != LaunchHealth::Pending
     }
 
     pub(crate) fn set_state(state: StateSummary, cx: &mut App) {
@@ -3065,6 +3214,36 @@ mod tests {
                 assert_eq!(probe(&id).unwrap().phase, Phase::Ready);
                 assert!(!path.exists());
             });
+        }
+    }
+
+    #[gpui::test]
+    fn a_healthy_quit_cannot_make_a_handover_ready(cx: &mut gpui::TestAppContext) {
+        use crate::application::instance::handoff::{Phase, probe};
+        let dir = tempfile::tempdir().unwrap();
+        for quit_first in [false, true] {
+            let (tx, _rx) = futures::channel::mpsc::unbounded();
+            let instance = crate::application::Instance::claim(dir.path(), &[], false, tx)
+                .unwrap()
+                .unwrap();
+            let id = std::fs::read_to_string(dir.path().join("native-instance")).unwrap();
+            cx.update(|cx| {
+                test_support::install_mock(StateSummary::Idle, cx);
+                window_painted(cx);
+                if !quit_first {
+                    activation_ready(instance.startup(true).unwrap(), cx);
+                }
+                crate::engine::ANSWERED_HERE.set(true);
+                confirm_by_quit(cx);
+                assert!(test_support::launched(cx));
+                if quit_first {
+                    activation_ready(instance.startup(true).unwrap(), cx);
+                }
+            });
+            let status = probe(&id).unwrap();
+            assert_eq!(status.phase, Phase::Starting);
+            assert!(status.owner.confirm(dir.path()).is_err());
+            assert!(!dir.path().join("native-usable").exists());
         }
     }
 
@@ -3428,7 +3607,8 @@ mod tests {
             test_support::set_way(Way::CopyDidNotStart { folder }, cx);
             assert_eq!(ready_title(cx), "updates.copyNotStartedTitle");
             let dialog = dialog_presentation(cx);
-            for part in ["0.1.631", "/Users/example/Applications"] {
+            assert!(!dialog.description.contains("/Users/example"));
+            for part in ["0.1.631", "~/Applications"] {
                 assert!(dialog.description.contains(part), "{}", dialog.description);
             }
             assert_eq!(ready_description("0.1.631", cx), dialog.description);
@@ -3813,7 +3993,9 @@ mod tests {
                 panic!("not an error: {toast:?}")
             };
             assert_eq!(retry, Some(Command::Check));
-            assert!(format_error_details(&told, None, step, "").contains(reason));
+            let details = format_error_details(&told, None, step, "");
+            assert!(details.contains("version 0.1.637 is kept at ~/Library/Caches/swap.app"));
+            assert!(!details.contains("/Users/tester"));
         }
     }
 
@@ -4276,7 +4458,7 @@ mod tests {
                 }
             );
         }
-        // Auto UpToDate and errors stay silent.
+        // Auto UpToDate clears a stale check error silently; auto errors stay silent.
         assert_eq!(
             resolve_event(
                 &Event::UpToDate(None),
@@ -4288,7 +4470,7 @@ mod tests {
                 None,
                 ts()
             ),
-            EventResolution::Ignore
+            EventResolution::QuietCheckSucceeded
         );
         assert_eq!(
             resolve_event(
@@ -4701,6 +4883,447 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn settings_keeps_update_error_after_toast_is_dismissed_or_expired(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            test_support::install_mock(StateSummary::Idle, cx);
+            let reason = "Run: sudo dpkg --configure -a".to_owned();
+            test_support::emit_toast(
+                UpdateToastKind::Error {
+                    key: "updates.installIncomplete",
+                    version: Some("0.2.0".into()),
+                    reason: reason.clone(),
+                    step: UpdateStep::Install,
+                    occurred_at: "2026-12-26T00:00:00Z".into(),
+                    retry: None,
+                },
+                cx,
+            );
+            let seq = toast(cx).expect("error toast").seq;
+            dismiss_toast(seq, cx);
+            assert_eq!(toast(cx), None);
+
+            let status = panel_status(cx).expect("Settings must keep showing the dismissed error");
+            assert!(status.error);
+            assert_eq!(status.detail.as_deref(), Some(reason.as_str()));
+            assert!(
+                !status.text.contains("{version}"),
+                "version placeholder must be expanded: {}",
+                status.text
+            );
+
+            let dialog = dialog_presentation(cx);
+            assert!(dialog.error);
+            assert_eq!(dialog.detail.as_deref(), Some(reason.as_str()));
+
+            // Expiring a non-install error also leaves Settings showing it until a new check.
+            test_support::emit_toast(
+                UpdateToastKind::Error {
+                    key: "updates.checkFailed",
+                    version: None,
+                    reason: "network unreachable".into(),
+                    step: UpdateStep::Check,
+                    occurred_at: "2026-12-26T00:01:00Z".into(),
+                    retry: Some(Command::Check),
+                },
+                cx,
+            );
+            let seq = toast(cx).expect("check error toast").seq;
+            expire_toast(seq, cx);
+            assert_eq!(toast(cx), None);
+            let expired_status =
+                panel_status(cx).expect("Settings must keep showing an expired update error");
+            assert!(expired_status.error);
+            assert_eq!(
+                expired_status.detail.as_deref(),
+                Some("network unreachable")
+            );
+
+            // Disabled state keeps a dismissed error in Settings too.
+            test_support::install_mock(StateSummary::Disabled, cx);
+            test_support::emit_toast(
+                UpdateToastKind::Error {
+                    key: "updates.installIncomplete",
+                    version: Some("0.2.0".into()),
+                    reason: reason.clone(),
+                    step: UpdateStep::Install,
+                    occurred_at: "2026-12-26T00:02:00Z".into(),
+                    retry: None,
+                },
+                cx,
+            );
+            let seq = toast(cx).expect("disabled error toast").seq;
+            dismiss_toast(seq, cx);
+            assert_eq!(toast(cx), None);
+            let disabled_status =
+                panel_status(cx).expect("Disabled Settings keeps dismissed error");
+            assert!(disabled_status.error);
+            assert_eq!(disabled_status.detail.as_deref(), Some(reason.as_str()));
+            let disabled_dialog = dialog_presentation(cx);
+            assert!(disabled_dialog.error);
+            assert_eq!(disabled_dialog.detail.as_deref(), Some(reason.as_str()));
+
+            // Starting a fresh check from Idle clears the remembered error.
+            test_support::install_mock(StateSummary::Idle, cx);
+            test_support::emit_toast(
+                UpdateToastKind::Error {
+                    key: "updates.checkFailed",
+                    version: None,
+                    reason: "network unreachable".into(),
+                    step: UpdateStep::Check,
+                    occurred_at: "2026-12-26T00:03:00Z".into(),
+                    retry: Some(Command::Check),
+                },
+                cx,
+            );
+            let seq = toast(cx).expect("fresh check error toast").seq;
+            dismiss_toast(seq, cx);
+            perform(Command::Check, cx);
+            assert!(!panel_status(cx).unwrap().error);
+        });
+    }
+
+    #[gpui::test]
+    fn retryable_install_refusal_stays_visible_until_retry(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            let version = "0.2.1".to_owned();
+            let ready = StateSummary::Ready {
+                version: version.clone(),
+            };
+            test_support::install_mock(StateSummary::Rechecking { version }, cx);
+            test_support::simulate_event(
+                Event::Refused(Refusal::Unavailable("offline".into())),
+                ready.clone(),
+                Origin::Manual,
+                false,
+                true,
+                false,
+                cx,
+            );
+            dismiss_toast(toast(cx).unwrap().seq, cx);
+            let panel = panel_status(cx).unwrap();
+            let dialog = dialog_presentation(cx);
+            assert!(panel.error && dialog.error);
+            assert_eq!(panel.text, dialog.description);
+            assert_eq!(panel.detail, dialog.detail);
+            assert!(panel.detail.unwrap().contains("offline"));
+            assert!(dialog.actions.iter().any(|item| {
+                item.action == DialogAction::Command(Command::Install) && !item.disabled
+            }));
+            perform(Command::Install, cx);
+            test_support::set_state(ready, cx);
+            assert!(!panel_status(cx).unwrap().error);
+            assert!(!dialog_presentation(cx).error);
+        });
+    }
+
+    #[gpui::test]
+    fn suppressed_poll_retires_only_a_failed_check(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            for installing in [false, true] {
+                test_support::install_mock(StateSummary::Idle, cx);
+                test_support::simulate_event(
+                    Event::Refused(Refusal::Unavailable("offline".into())),
+                    StateSummary::Idle,
+                    Origin::Manual,
+                    false,
+                    installing,
+                    false,
+                    cx,
+                );
+                dismiss_toast(toast(cx).unwrap().seq, cx);
+                assert!(panel_status(cx).unwrap().error);
+                test_support::simulate_event(
+                    Event::Suppressed,
+                    StateSummary::Suppressed,
+                    Origin::Auto,
+                    false,
+                    false,
+                    false,
+                    cx,
+                );
+                assert!(toast(cx).is_none());
+                assert_eq!(panel_status(cx).is_some_and(|p| p.error), installing);
+                assert_eq!(dialog_presentation(cx).error, installing);
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn automatic_up_to_date_clears_dismissed_check_error_but_keeps_install_error(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            test_support::install_mock(StateSummary::Idle, cx);
+
+            // 1. Manual check fails, user dismisses toast -> Settings shows the check error.
+            test_support::emit_toast(
+                UpdateToastKind::Error {
+                    key: "updates.checkFailed",
+                    version: None,
+                    reason: "network unreachable".into(),
+                    step: UpdateStep::Check,
+                    occurred_at: "2026-12-26T00:00:00Z".into(),
+                    retry: Some(Command::Check),
+                },
+                cx,
+            );
+            let seq = toast(cx).expect("check error toast").seq;
+            dismiss_toast(seq, cx);
+            assert_eq!(toast(cx), None);
+            assert!(panel_status(cx).expect("dismissed check error").error);
+
+            // 2. A failed automatic check keeps the dismissed check error visible.
+            let auto_fail = resolve_event(
+                &Event::Refused(Refusal::Unavailable("still offline".into())),
+                &StateSummary::Idle,
+                Origin::Auto,
+                false,
+                false,
+                false,
+                None,
+                "2026-12-26T00:05:00Z".into(),
+            );
+            apply_resolution(auto_fail, cx);
+            assert_eq!(toast(cx), None);
+            assert!(panel_status(cx).expect("kept after auto fail").error);
+
+            // 3. A later successful automatic UpToDate clears the old failed CHECK silently.
+            let auto_ok = resolve_event(
+                &Event::UpToDate(None),
+                &StateSummary::Idle,
+                Origin::Auto,
+                false,
+                false,
+                false,
+                None,
+                "2026-12-26T00:10:00Z".into(),
+            );
+            apply_resolution(auto_ok, cx);
+            assert_eq!(
+                toast(cx),
+                None,
+                "automatic UpToDate must remain silent without popping a toast"
+            );
+            assert!(
+                panel_status(cx).is_none(),
+                "successful automatic check must clear old failed CHECK in Settings: {:?}",
+                panel_status(cx)
+            );
+
+            // 4. Automatic DismissSkippedOffer also clears an old failed CHECK silently.
+            test_support::emit_toast(
+                UpdateToastKind::Error {
+                    key: "updates.checkFailed",
+                    version: None,
+                    reason: "timeout".into(),
+                    step: UpdateStep::Check,
+                    occurred_at: "2026-12-26T00:11:00Z".into(),
+                    retry: Some(Command::Check),
+                },
+                cx,
+            );
+            dismiss_toast(toast(cx).unwrap().seq, cx);
+            let skipped_offer = resolve_event(
+                &Event::Available,
+                &StateSummary::Available {
+                    version: "0.2.1".into(),
+                },
+                Origin::Auto,
+                false,
+                false,
+                true,
+                Some("0.2.1"),
+                "2026-12-26T00:12:00Z".into(),
+            );
+            apply_resolution(skipped_offer, cx);
+            assert!(
+                panel_status(cx).is_none(),
+                "successful automatic skipped-offer check must clear old failed CHECK"
+            );
+
+            // 5. An unfinished INSTALLATION error must STAY in Settings after automatic UpToDate.
+            let install_reason = "Run: sudo dpkg --configure -a".to_owned();
+            test_support::emit_toast(
+                UpdateToastKind::Error {
+                    key: "updates.installIncomplete",
+                    version: Some("0.2.0".into()),
+                    reason: install_reason.clone(),
+                    step: UpdateStep::Install,
+                    occurred_at: "2026-12-26T00:15:00Z".into(),
+                    retry: None,
+                },
+                cx,
+            );
+            dismiss_toast(toast(cx).unwrap().seq, cx);
+            let auto_ok_after_install = resolve_event(
+                &Event::UpToDate(None),
+                &StateSummary::Idle,
+                Origin::Auto,
+                false,
+                false,
+                false,
+                None,
+                "2026-12-26T00:20:00Z".into(),
+            );
+            apply_resolution(auto_ok_after_install, cx);
+            let kept = panel_status(cx)
+                .expect("unfinished installation error must remain after automatic UpToDate");
+            assert!(kept.error);
+            assert_eq!(kept.detail.as_deref(), Some(install_reason.as_str()));
+        });
+    }
+
+    #[gpui::test]
+    fn late_update_error_supersedes_up_to_date_status_in_settings(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            test_support::install_mock(StateSummary::Idle, cx);
+
+            let up_to_date = resolve_event(
+                &Event::UpToDate(None),
+                &StateSummary::Idle,
+                Origin::Manual,
+                false,
+                false,
+                false,
+                None,
+                "2026-12-26T00:00:00Z".into(),
+            );
+            apply_resolution(up_to_date, cx);
+            assert!(!panel_status(cx).expect("up to date status").error);
+
+            // A late error emitted via set_toast without going through check() must not be hidden
+            // behind the lingering last_up_to_date status.
+            test_support::emit_toast(
+                UpdateToastKind::Error {
+                    key: "updates.installFailed",
+                    version: Some("0.2.0".into()),
+                    reason: "handoff failed".into(),
+                    step: UpdateStep::Install,
+                    occurred_at: "2026-12-26T00:01:00Z".into(),
+                    retry: Some(Command::Check),
+                },
+                cx,
+            );
+            let status = panel_status(cx).expect("Settings status");
+            assert!(
+                status.error,
+                "late update error must supersede Up to date in Settings: {status:?}"
+            );
+            assert_eq!(status.detail.as_deref(), Some("handoff failed"));
+            let dialog = dialog_presentation(cx);
+            assert!(
+                dialog.error,
+                "late update error must supersede Up to date in dialog"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn update_error_text_and_logs_redact_private_home_paths(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            test_support::install_mock(StateSummary::Idle, cx);
+
+            let raw_reason = "failed opening /Users/alice/Library/Application Support/EVB and /home/jane/.cache/evb and C:\\Users\\tester\\AppData\\Local\\EVB";
+            test_support::emit_toast(
+                UpdateToastKind::Error {
+                    key: "updates.installFailed",
+                    version: Some("0.2.0".into()),
+                    reason: raw_reason.into(),
+                    step: UpdateStep::Install,
+                    occurred_at: "2026-12-26T00:00:00Z".into(),
+                    retry: Some(Command::Check),
+                },
+                cx,
+            );
+
+            let check_no_private = |label: &str, text: &str| {
+                for secret in [
+                    "/Users/alice",
+                    "/home/jane",
+                    "C:\\Users\\tester",
+                    "alice",
+                    "jane",
+                    "tester",
+                ] {
+                    assert!(
+                        !text.contains(secret),
+                        "{label} leaked private path `{secret}` in: {text}"
+                    );
+                }
+            };
+
+            let UpdateToastKind::Error { reason: toast_reason, .. } =
+                toast(cx).expect("toast").kind
+            else {
+                panic!("expected error toast");
+            };
+            check_no_private("toast", &toast_reason);
+            dismiss_toast(toast(cx).unwrap().seq, cx);
+
+            let status = panel_status(cx).expect("Settings status");
+            check_no_private("panel_status.text", &status.text);
+            check_no_private("panel_status.detail", status.detail.as_deref().unwrap_or(""));
+
+            let dialog = dialog_presentation(cx);
+            check_no_private("dialog.description", &dialog.description);
+            check_no_private("dialog.detail", dialog.detail.as_deref().unwrap_or(""));
+
+            let details = format_error_details(
+                raw_reason,
+                Some("0.2.0"),
+                UpdateStep::Install,
+                "2026-12-26T00:00:00Z",
+            );
+            check_no_private("format_error_details", &details);
+
+            // Event::CopyKept also collapses private user home prefix while keeping the suffix.
+            let copy_res = resolve_event(
+                &Event::CopyKept(PathBuf::from("/Users/alice/Applications/EVB Viewer.app")),
+                &StateSummary::Idle,
+                Origin::Auto,
+                false,
+                false,
+                false,
+                None,
+                "2026-12-26T00:02:00Z".into(),
+            );
+            apply_resolution(copy_res, cx);
+            let copy_status = panel_status(cx).expect("CopyKept status");
+            check_no_private("copyKept.text", &copy_status.text);
+            check_no_private(
+                "copyKept.detail",
+                copy_status.detail.as_deref().unwrap_or(""),
+            );
+            assert!(
+                copy_status.text.contains("~/Applications/EVB Viewer.app"),
+                "CopyKept must keep relative path under ~: {}",
+                copy_status.text
+            );
+
+            // Logged failure lines also redact private home paths.
+            let log_line = format_failure_log_line(
+                Origin::Manual,
+                UpdateStep::Install,
+                Some("0.2.0"),
+                raw_reason,
+            );
+            check_no_private("failure_log_line", &log_line);
+            assert!(
+                log_line.contains("~/Library/Application Support/EVB"),
+                "failure log line should keep relative path under ~: {log_line}"
+            );
+        });
+    }
+
     #[test]
     fn dialog_projection_matches_every_phase_and_action_set() {
         let strings = Strings::new(0);
@@ -4774,10 +5397,12 @@ mod tests {
             strings.text("updates.downloadAction")
         );
 
-        let error = (
-            "updates.networkUnavailable",
-            "update service unavailable: connection reset".to_owned(),
-        );
+        let error = LastError {
+            key: "updates.networkUnavailable",
+            version: None,
+            reason: "update service unavailable: connection reset".to_owned(),
+            step: UpdateStep::Download,
+        };
         // Available after download failure: retry label, error tone, and failure reason.
         let retry = project_dialog(
             &StateSummary::Available {

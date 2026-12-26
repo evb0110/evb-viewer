@@ -3448,6 +3448,42 @@ fn large_placed_image_preserves_30_earlier_steps_in_undo_and_roundtrips_recovery
 }
 
 #[test]
+fn ocr_does_not_date_an_unconfirmed_file_change_to_the_run() {
+    for replaced_before_run in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.pdf");
+        std::fs::write(&path, ORIGINAL).unwrap();
+        let revision = engine::file_revision(&path).unwrap();
+        let edits = PilotEdit::new(
+            path.clone(),
+            Some(Store::open(&dir.path().join("store")).unwrap()),
+        );
+        edits.remember_content(u64::MAX);
+        if replaced_before_run {
+            std::fs::write(&path, b"%PDF-1.7\n% another edition\n%%EOF\n").unwrap();
+        }
+        let basis = edits.ocr_basis().unwrap();
+        let candidate = dir.path().join("candidate.pdf");
+        std::fs::copy(&basis.input, &candidate).unwrap();
+        if !replaced_before_run {
+            std::fs::rename(&path, dir.path().join("moved.pdf")).unwrap();
+        }
+        let error = edits
+            .adopt_ocr(
+                &basis,
+                &revision,
+                &candidate,
+                &NoteDrafts::default(),
+                &|| false,
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "file-changed");
+        assert!(error.message.contains("Could not confirm"));
+        assert!(!edits.dirty());
+    }
+}
+
+#[test]
 fn ocr_p10_mutable_source_requires_unchanged_revision() {
     for (changed, touched, should_apply) in [
         (false, false, true),
@@ -3493,7 +3529,7 @@ fn ocr_p10_mutable_source_requires_unchanged_revision() {
                 edits.ocr_adopted(adopted);
                 assert!(edits.dirty());
             }
-            Err(error) => assert_eq!(error.code, "revision"),
+            Err(error) => assert_eq!(error.code, "file-changed"),
         }
     }
 }
@@ -3581,7 +3617,7 @@ fn ocr_p10_aba_rejects_a_candidate_from_replaced_then_restored_source() {
         &NoteDrafts::default(),
         &|| false,
     );
-    assert_eq!(outcome.unwrap_err().code, "revision");
+    assert_eq!(outcome.unwrap_err().code, "file-changed");
     assert_eq!(std::fs::read(&path).unwrap(), ORIGINAL);
     assert!(edits.working().is_none());
 }
@@ -4325,4 +4361,113 @@ fn a_removal_whose_name_another_annotation_shares_is_found_by_its_object() {
     // A name on another page is no twin, and a name found once needs no object.
     let single = serde_json::json!([entry("shared", 1, 7), entry("shared", 2, 8)]);
     assert_eq!(find(single, Some("7 0 R")), Ok(vec![8]));
+}
+
+#[test]
+fn deleting_note_with_locked_reply_refuses_whole_batch() {
+    let mut edit = PilotEdit::new(PathBuf::from("/tmp/locked-reply.pdf"), None);
+    let unlocked = kinds::from_parse(&json!({
+        "kind": "note",
+        "pageIndex": 0,
+        "objectNumber": 10,
+        "generationNumber": 0,
+        "name": "note-unlocked",
+        "contents": "Unlocked note",
+        "author": "Reader",
+        "createdAt": null,
+        "modifiedAt": null,
+        "position": { "left": 0.1, "top": 0.1, "width": 0.05, "height": 0.05 },
+        "color": "#f59e0b",
+        "open": false,
+        "replies": []
+    }))
+    .unwrap();
+    let with_locked_reply = kinds::from_parse(&json!({
+        "kind": "note",
+        "pageIndex": 0,
+        "objectNumber": 11,
+        "generationNumber": 0,
+        "name": "note-locked-reply",
+        "contents": "Parent note",
+        "author": "Reader",
+        "createdAt": null,
+        "modifiedAt": null,
+        "position": { "left": 0.2, "top": 0.2, "width": 0.05, "height": 0.05 },
+        "color": "#f59e0b",
+        "open": false,
+        "replies": [{
+            "objectNumber": 12,
+            "generationNumber": 0,
+            "contents": "Locked reviewer reply",
+            "author": "Reviewer",
+            "createdAt": null,
+            "modifiedAt": null
+        }]
+    }))
+    .unwrap();
+    let unlocked_id = unlocked.identity.id.clone();
+    let parent_id = with_locked_reply.identity.id.clone();
+    edit.import(vec![unlocked, with_locked_reply], "rev-1")
+        .unwrap();
+    edit.set_locked_reply_refs(std::collections::BTreeSet::from(["11 0 R".to_owned()]));
+
+    let batch_err = edit
+        .change_selection([
+            (unlocked_id.as_str(), AnnotationEdit::Delete),
+            (parent_id.as_str(), AnnotationEdit::Delete),
+        ])
+        .expect_err("deleting a batch containing a locked reply must fail");
+    assert_eq!(batch_err.code, "read-only");
+    assert_eq!(
+        batch_err.user_reason,
+        Some(crate::engine::UserReason::LockedReply)
+    );
+    assert!(
+        edit.get(&unlocked_id).is_some(),
+        "unlocked sibling must not be partially deleted"
+    );
+    assert!(edit.get(&parent_id).is_some(), "parent note must remain");
+    let remove_err = edit
+        .remove(&parent_id)
+        .expect_err("Assistant remove must also refuse deleting a note with a locked reply");
+    assert_eq!(
+        remove_err.user_reason,
+        Some(crate::engine::UserReason::LockedReply)
+    );
+    assert!(edit.get(&parent_id).is_some());
+
+    // Editing the unlocked parent note itself must still work.
+    let mut patch = serde_json::Map::new();
+    patch.insert("contents".into(), json!("Updated parent note"));
+    edit.update(&parent_id, patch)
+        .expect("editing unlocked parent note with a locked reply remains allowed");
+
+    // A partial read also protects unrelated file annotations. Both reasons survive Undo.
+    edit.set_inventory(AnnotationInventory::interrupted(
+        1,
+        InventoryOmission::UnreadablePages,
+    ));
+    assert_eq!(
+        edit.change_selection([(unlocked_id.as_str(), AnnotationEdit::Delete)])
+            .unwrap_err()
+            .user_reason,
+        Some(crate::engine::UserReason::IncompleteThread)
+    );
+    // Undo after a page operation restores locked-reply knowledge on the previous side.
+    edit.apply_pages_for_test(crate::history::pages::PageMap::identity(1), Vec::new());
+    assert!(edit.get(&parent_id).is_none());
+    // The synthetic checkpoint has no files on disk. Undo its in-memory history.
+    assert!(Arc::make_mut(&mut edit.history).undo());
+    assert_eq!(
+        edit.remove(&unlocked_id).unwrap_err().user_reason,
+        Some(crate::engine::UserReason::IncompleteThread)
+    );
+    assert!(
+        edit.has_locked_reply_id(&parent_id),
+        "undoing a page operation must restore locked-reply refs for the restored side"
+    );
+    assert_eq!(
+        edit.remove(&parent_id).unwrap_err().user_reason,
+        Some(crate::engine::UserReason::LockedReply)
+    );
 }

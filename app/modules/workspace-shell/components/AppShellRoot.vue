@@ -483,6 +483,21 @@ function presentDocumentNotice(notice: TDocumentNotice) {
             });
             return;
         }
+        case 'result-unsaved': {
+            const { retry, discard } = notice;
+            presentNoticeToast({
+                tone: 'warning',
+                title: t('externalDocuments.resultUnsavedTitle'),
+                description: t('externalDocuments.resultUnsavedDescription'),
+                duration: Number.POSITIVE_INFINITY,
+                progress: false,
+                actions: [
+                    { label: t('common.retry'), onClick: retry },
+                    { label: t('externalDocuments.discardResult'), onClick: () => void discard() },
+                ],
+            });
+            return;
+        }
         default:
             assertNever(notice);
     }

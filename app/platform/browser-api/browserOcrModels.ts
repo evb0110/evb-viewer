@@ -147,7 +147,13 @@ async function migrateAndroidModel(code: TOcrModelCode, signal: AbortSignal) {
     if (valid) {
         await installAndroidModel(code, bytes, signal);
     }
-    await cache.delete(url);
+    // Native installation already published the verified model; a transient
+    // Cache Storage cleanup failure must not fail the OCR handoff.
+    try {
+        await cache.delete(url);
+    } catch {
+        // Ignore cleanup failure after verified native publication.
+    }
     return valid;
 }
 
@@ -206,7 +212,11 @@ export async function readCachedOcrModel(code: TOcrModelCode, signal?: AbortSign
         if (response.status !== 200) {
             throw new BrowserOcrModelError(`OCR model ${code} is not downloaded`, true);
         }
-        return new Uint8Array(await response.arrayBuffer());
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (bytes.byteLength !== OCR_LANGUAGE_MODEL_BYTES[code]) {
+            throw new BrowserOcrModelError(`The stored OCR model ${code} is incomplete; it will be downloaded again`, true);
+        }
+        return bytes;
     }
     const cache = await awaitWithAbort(openModelCache(code), signal);
     const url = getOcrModelDownloadUrl(code);

@@ -468,3 +468,36 @@ fn a_save_that_drops_the_protection_asks_until_the_user_agrees(cx: &mut TestAppC
             .read(|cx| case.shared.read(cx).asks_before_save(false, cx))
     );
 }
+
+#[gpui::test]
+fn save_log_leaves_the_protected_save_question_and_quit_can_be_cancelled(cx: &mut TestAppContext) {
+    let mut case = open("quit-protected-save-log", cx);
+    case.cx.update(|_, cx| {
+        case.shared
+            .update(cx, |document, _| document.protected = true)
+    });
+    case.delete_pages(false);
+    case.cx.update(|_, cx| quit(cx));
+    case.cx.run_until_parked();
+    assert_eq!(case.dialog(), Some("confirm-close"));
+    case.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let save = case.cx.debug_bounds("dialog-button-1").unwrap();
+    case.cx
+        .simulate_click(save.center(), gpui::Modifiers::none());
+    case.cx.run_until_parked();
+    assert_eq!(case.dialog(), Some("unprotected"));
+    case.cx
+        .update(|_, cx| cx.dispatch_action(&crate::shell::commands::SaveLog));
+    case.cx.run_until_parked();
+    assert_eq!(case.dialog(), Some("unprotected"));
+    case.cx.simulate_keystrokes("escape");
+    case.cx.run_until_parked();
+    assert!(!case.cx.read(is_quitting));
+    assert!(case.dirty());
+    case.cx.update(|_, cx| quit(cx));
+    case.cx.run_until_parked();
+    assert_eq!(case.dialog(), Some("confirm-close"));
+    case.cx.simulate_keystrokes("escape");
+    case.cx.run_until_parked();
+    assert!(!case.cx.read(is_quitting));
+}

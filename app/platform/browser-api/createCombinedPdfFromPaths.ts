@@ -2,6 +2,7 @@ import { emitBatchOpenProgress, type IBrowserBatchOpenProgressOptions } from '@a
 import { runBrowserEngine } from '@app/platform/browser-api/runBrowserEngine';
 import { browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
 import { isNativeLegacyDocumentRef } from '@contracts/documentRef';
+import type { IEngineHold } from '@contracts/engine';
 import { PdfCombineCapabilityError } from '@contracts/pdfCombineErrors';
 import { PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS } from '@contracts/pdfCombineOutputPolicy';
 import type { ICreateStoredDocumentOptions } from '@app/platform/browser/browserDocumentRepository';
@@ -43,6 +44,7 @@ export async function createCombinedPdfFromPaths(
         mimeType: 'application/pdf',
         saveKind: 'pdf',
     });
+    let hold: IEngineHold | undefined;
     try {
         signal?.throwIfAborted();
         const { token } = await browserDocumentStore.getDocumentRevision(ref);
@@ -64,19 +66,27 @@ export async function createCombinedPdfFromPaths(
                     {
                         signal,
                         outputPath: stage ?? undefined,
+                        hold: true,
                         onProgress: (done, total) => emitBatchOpenProgress(progressOptions, done, total, startedAt, 95),
                     },
                 );
+                hold = result.hold;
                 if (!stage && result.output) {
                     return new Uint8Array(await result.output.arrayBuffer());
                 }
                 return undefined;
             },
-            { imported: true, combineScratch: true },
+            // Unsaved, the PDF is kept and offered after a crash until a working copy has it.
+            { combineScratch: true },
         );
         return ref;
     } catch (error) {
         await browserDocumentStore.remove(ref).catch(() => undefined);
+        if (!signal?.aborted) {
+            hold?.keep();
+        }
         throw error;
+    } finally {
+        await hold?.release(signal?.aborted ? 'discard' : { stored: ref });
     }
 }

@@ -25,6 +25,7 @@ abstract class EnginePlugin : UpdaterPlugin() {
     private val host get() = activity as MainActivity
     private val worker = Executors.newSingleThreadExecutor()
     private var prompt: AlertDialog? = null
+    private val promptGate = EnginePromptGate()
     private var visible = false
     private var bound = false
     private var engine: IEngine? = null
@@ -96,6 +97,8 @@ abstract class EnginePlugin : UpdaterPlugin() {
     override fun handleOnDestroy() {
         detach()
         prompt?.dismiss()
+        prompt = null
+        promptGate.dismissed()
         connected(null)
         worker.shutdown()
         super.handleOnDestroy()
@@ -200,10 +203,7 @@ abstract class EnginePlugin : UpdaterPlugin() {
 
     @PluginMethod
     fun promptEngine(call: PluginCall) = activity.runOnUiThread {
-        if (!visible) {
-            call.resolve(JSObject().put("action", "later"))
-            return@runOnUiThread
-        }
+        val canShow = visible && !activity.isFinishing && !activity.isDestroyed
         val reason = call.getString("reason")
         val message = when (reason) {
             "interrupted" -> R.string.engine_interrupted
@@ -217,13 +217,21 @@ abstract class EnginePlugin : UpdaterPlugin() {
             "complete" -> R.string.engine_finished
             else -> R.string.engine_paused
         }
-        fun answer(action: String) = call.resolve(JSObject().put("action", action))
-        val dialog = AlertDialog.Builder(activity).setMessage(message)
-        when (reason) {
-            "failed", "complete", "review" -> dialog.setPositiveButton(android.R.string.ok) { _, _ -> answer("ok") }
-            else -> dialog.setPositiveButton(R.string.engine_resume) { _, _ -> answer("resume") }
-                .setNegativeButton(R.string.engine_discard) { _, _ -> answer("discard") }
-        }
-        prompt = dialog.setCancelable(false).setOnDismissListener { prompt = null }.show()
+        promptGate.open(
+            canShow = canShow,
+            resolve = { action -> call.resolve(JSObject().put("action", action)) },
+            show = {
+                val dialog = AlertDialog.Builder(activity).setMessage(message)
+                when (reason) {
+                    "failed", "complete", "review" -> dialog.setPositiveButton(android.R.string.ok) { _, _ -> promptGate.choose("ok") }
+                    else -> dialog.setPositiveButton(R.string.engine_resume) { _, _ -> promptGate.choose("resume") }
+                        .setNegativeButton(R.string.engine_discard) { _, _ -> promptGate.choose("discard") }
+                }
+                prompt = dialog.setCancelable(false).setOnDismissListener {
+                    prompt = null
+                    promptGate.dismissed()
+                }.show()
+            },
+        )
     }
 }
