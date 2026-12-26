@@ -1988,6 +1988,17 @@ impl DocumentDirectory {
                         progress.borrow_mut().staged = true;
                         Ok(())
                     },
+                    owe: &mut |kept, cause, is_owed| {
+                        let mut this = this.borrow_mut();
+                        let owed = PendingPublish::owed(destination_text.clone(), kept, cause);
+                        let mut next = this.manifest.clone();
+                        if is_owed {
+                            next.owe(vec![owed]);
+                        } else {
+                            next.pay(&owed);
+                        }
+                        this.commit(next).map_err(io::Error::other)
+                    },
                 },
                 &mut kept_originals,
             )
@@ -2516,7 +2527,7 @@ impl DocumentDirectory {
                 settled
                     .kept_originals
                     .into_iter()
-                    .map(|kept| KeptOriginal::new(destination, kept, KeptCause::FailedSave)),
+                    .map(|(kept, cause)| KeptOriginal::new(destination, kept, cause)),
             );
             Some(settled.witness)
         };

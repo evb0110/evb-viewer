@@ -1050,6 +1050,54 @@ fn every_kept_copy_is_known_under_its_new_name() {
     }
 }
 
+/// The takeover is cut after the list was written, and the next one reads the same list again. Its entries can be
+/// of a build that wrote no receipts, and the list here can have the same copy without one.
+#[test]
+fn a_notice_dismissed_after_a_cut_import_does_not_come_back() {
+    for has_receipt in [false, true] {
+        for is_here_already in [false, true] {
+            for is_dismissed_between in [false, true] {
+                let pair = Pair::filled();
+                let (book, kept) = (
+                    pair.base.join("Told.pdf"),
+                    pair.base.join("Told (original).pdf"),
+                );
+                write(&book, b"%PDF-1.7 told");
+                write(&kept, b"%PDF-1.7 before");
+                let entry = json!({ kept_notices::normalize_key(&book): text(&kept) }).to_string();
+                let list = kept_notices::path(&pair.next);
+                if has_receipt {
+                    fs::remove_file(&list).unwrap();
+                    let notice = KeptOriginal::new(&book, kept.clone(), KeptCause::OtherProgram);
+                    kept_notices::remember(&pair.next, &notice).unwrap();
+                } else {
+                    write(&list, entry.as_bytes());
+                }
+                if is_here_already {
+                    write(&kept_notices::path(&pair.profile), entry.as_bytes());
+                }
+                let find = || kept_notices::find(&pair.profile, &book);
+                let dismiss = || kept_notices::forget(&pair.profile, &find()[0]).unwrap();
+
+                hooks::on("next-merged", || Err(io::ErrorKind::Interrupted.into()));
+                assert!(pair.run().is_err());
+                hooks::clear();
+                assert_eq!(find().len(), 1);
+                if is_dismissed_between {
+                    dismiss();
+                }
+                assert!(pair.run().unwrap());
+                assert_eq!(find().len(), usize::from(!is_dismissed_between));
+                if !is_dismissed_between {
+                    dismiss();
+                }
+                let case = (has_receipt, is_here_already, is_dismissed_between);
+                assert_eq!(find(), [], "{case:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn an_interrupted_save_of_a_whiteboard_moves_with_it() {
     let pair = Pair::new();

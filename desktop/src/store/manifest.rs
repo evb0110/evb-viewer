@@ -237,6 +237,10 @@ impl PendingPublish {
         }
     }
 
+    pub(super) fn is_owed(&self) -> bool {
+        self.extra.contains_key(OTHER_PROGRAM)
+    }
+
     pub(super) fn is_installed(&self) -> bool {
         self.extra.get(INSTALLED) == Some(&Value::Bool(true))
     }
@@ -294,6 +298,14 @@ impl Manifest {
                 unsettled.push(owed);
             }
         }
+    }
+
+    /// Takes out the record of a version that did not get the name in it.
+    pub(super) fn pay(&mut self, owed: &PendingPublish) {
+        if let Some(unsettled) = &mut self.unsettled {
+            unsettled.retain(|known| known != owed);
+        }
+        self.unsettled = self.unsettled.take().filter(|left| !left.is_empty());
     }
 
     /// Recovery may have consumed the drafts into working bytes before
