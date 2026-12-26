@@ -278,6 +278,21 @@ fn body(spans: &mut [Span], syr: usize, passes: &[Reading]) {
             .get(i.wrapping_sub(1))
             .map_or(0., |n| confidence(n, other))
             .max(spans.get(i + 1).map_or(0., |n| confidence(n, other)));
+        // A Latin word with a number is a reference if Latin read it clearly
+        // better than every Syriac word it covers. A misread Syriac word scores
+        // about the same in both. An average over several words proves nothing.
+        let words: Vec<_> = s.kept().filter(|p| p.owned()).collect();
+        let reference = passes[other].script == Script::Latin
+            && matches!(words[..], [latin]
+                if latin.word.confidence >= 60.
+                    && latin.word.text.chars().any(number)
+                    && s.pieces
+                        .iter()
+                        .filter(|p| p.pass == syr && p.owned())
+                        .all(|p| latin.word.confidence >= p.word.confidence + 10.));
+        if reference {
+            continue;
+        }
         if score.min(neighbor) < 75. || score.max(neighbor) < 85. {
             spans[i].winner = Some(syr)
         }
@@ -316,6 +331,12 @@ fn digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())
 }
 
+/// A number the chosen passes of a line did not read. A single digit is no
+/// evidence: other scripts' models read commas and specks as one.
+fn amount(p: &Piece) -> bool {
+    p.word.confidence >= 60. && p.word.text.chars().filter(|&c| number(c)).count() > 1
+}
+
 fn neutral(s: &Span, anchor: usize, syr: bool, isolated: bool, has_run: bool) -> Option<usize> {
     if let [p] = s.pieces.as_slice() {
         if syr
@@ -332,7 +353,7 @@ fn neutral(s: &Span, anchor: usize, syr: bool, isolated: bool, has_run: bool) ->
     let first = s
         .pieces
         .iter()
-        .filter(|p| !has_run || p.word.text.chars().any(letter))
+        .filter(|p| !has_run || p.word.text.chars().any(letter) || amount(p))
         .min_by_key(|p| (p.pass != anchor, p.pass))?;
     if isolated
         && s.pieces.len() == 2

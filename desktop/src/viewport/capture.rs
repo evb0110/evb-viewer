@@ -161,8 +161,7 @@ pub(super) fn keyboard(bounds: Rect, area: Option<Rect>, key: &str, resize: bool
 
 impl Viewer {
     pub(super) fn arm_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.drag = None;
-        self.area_armed = false;
+        self.end_tool();
         window.focus(&self.focus, cx);
         self.capture = Capture::Select {
             start: None,

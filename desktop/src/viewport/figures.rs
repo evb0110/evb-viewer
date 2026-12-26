@@ -397,7 +397,7 @@ impl Viewer {
             .selected
             .iter()
             .filter_map(|id| doc.edits.as_ref()?.get(id));
-        doc.painted_annotations()
+        doc.painted_pictures()
             .chain(selected)
             .filter(|entity| {
                 entity.kind == Kind::PlacedImage
@@ -588,7 +588,6 @@ impl Viewer {
                     self.editor.select(None);
                 } else {
                     self.editor.tool = None;
-                    self.editor.annotation_select = true;
                     self.editor.select(Some(id));
                 }
                 self.record(json!({"event":"shape-added","tool":sketch.figure.tool(),
@@ -661,7 +660,10 @@ impl Viewer {
         if self.editor.picture_pending() && self.editor.picking() {
             self.editor.set_picture_picker(false);
         }
-        self.editor.image = None;
+        let placed = self.editor.image.take().is_some();
+        if placed && self.editor.tool.is_none() && std::mem::take(&mut self.editor.hand_before) {
+            self.hand = true;
+        }
         self.editor.picture_left = false;
         if let Some(lease) = self.editor.picture_lease.take() {
             if let Some(shared) = self.shared().cloned() {
@@ -725,10 +727,9 @@ impl Viewer {
         if let Some(doc) = &mut self.document {
             doc.text.clear();
         }
-        self.editor.tool = None;
-        self.editor.annotation_select = false;
         self.editor.select(None);
         self.editor.image = Some(image);
+        self.end_tool();
         self.sync_picture(cx);
         self.sync_loading_delays(cx);
         self.record(json!({"event":"image-draft","page":request.page_index+1}));
@@ -1343,7 +1344,7 @@ mod tests {
             for next in ["200 0 ab", "201 0 ab"] {
                 let read = pending(viewer).remove(0);
                 let pixels = image::Frame::new(image::RgbaImage::new(4, 2));
-                viewer.picture_read(id, read, Ok(RenderImage::new([pixels])), cx);
+                viewer.picture_read(id, read, Ok((RenderImage::new([pixels]), false)), cx);
                 viewer.load_pictures(cx);
                 viewer.load_pictures(cx);
                 assert_eq!(pending(viewer), [next], "one at a time");

@@ -14,7 +14,7 @@ use evb_ocr_policy::{
     layout::{self, Layout},
     raster,
     recognition::{self, Options as PolicyOptions},
-    selection, syriac,
+    selection, sideways, syriac,
     tables::{self, Assignment},
     Edits, Page, Script,
 };
@@ -347,30 +347,28 @@ pub(crate) fn recognize_page_cpu(
     rendered_raster.compact_grayscale();
 
     let mut page_diagnostics = initial_diagnostics;
-    let mut detected_turn: Option<u16> = None;
-    let mut detected_skew_degrees: Option<f64> = None;
-    let mut rotated_raster: Option<OcrRaster> = None;
+    let mut inherited_out = InheritedGeometry::default();
+    let mut active_override: Option<OcrRaster> = None;
 
     if attempt == 0 {
-        let prediction = rendered_raster.detect_orientation();
-        if let Some(turn) = raster::detected_turn(&prediction) {
+        if let Some(turn) = raster::detected_turn(&rendered_raster.detect_orientation()) {
             if let Some(rotated) = rendered_raster.turned(turn) {
-                detected_turn = Some(turn);
-                rotated_raster = Some(rotated);
+                inherited_out.turn = Some(turn);
+                active_override = Some(rotated);
             }
         }
     } else {
         if let Some(turn) = inherited.turn {
             if let Some(rotated) = rendered_raster.turned(turn) {
-                detected_turn = Some(turn);
-                rotated_raster = Some(rotated);
+                inherited_out.turn = Some(turn);
+                active_override = Some(rotated);
             }
         }
         if let Some(skew) = inherited.skew_degrees {
-            let base = rotated_raster.as_ref().unwrap_or(&rendered_raster);
+            let base = active_override.as_ref().unwrap_or(&rendered_raster);
             if let Some(straight) = base.deskewed(skew) {
-                detected_skew_degrees = Some(skew);
-                rotated_raster = Some(straight);
+                inherited_out.skew_degrees = Some(skew);
+                active_override = Some(straight);
             }
         }
     }
@@ -389,30 +387,48 @@ pub(crate) fn recognize_page_cpu(
             config.quality,
             false,
         )?;
-        let active_raster = rotated_raster.as_ref().unwrap_or(&rendered_raster);
-        let mut recognized = vec![
+        let read = |image: &OcrRaster| {
             recognizer
-                .recognize_page_borrowed_with_threads(active_raster.as_ocr_image(), page_threads)?
-                .page,
-        ];
+                .recognize_page_borrowed_with_threads(image.as_ocr_image(), page_threads)
+                .map(|reading| vec![reading.page])
+        };
+        let mut recognized = read(active_override.as_ref().unwrap_or(&rendered_raster))?;
 
-        // Verify orientation turn against upright recognition when not clearly readable.
-        if attempt == 0 && pass_idx == 0 && detected_turn.is_some() {
-            let rotated_score = raster::readability(&recognized);
-            if !rotated_score.clearly_readable() {
-                let upright = vec![
-                    recognizer
-                        .recognize_page_borrowed_with_threads(
-                            rendered_raster.as_ocr_image(),
-                            page_threads,
-                        )?
-                        .page,
-                ];
-                let upright_score = raster::readability(&upright);
-                if !rotated_score.beats(&upright_score) {
-                    detected_turn = None;
-                    rotated_raster = None;
-                    recognized = upright;
+        if attempt == 0 && pass_idx == 0 {
+            if active_override.is_some() {
+                let first = raster::readability(&recognized);
+                if !first.clearly_readable() {
+                    let upright = read(&rendered_raster)?;
+                    if !first.beats(&raster::readability(&upright)) {
+                        inherited_out.turn = None;
+                        active_override = None;
+                        recognized = upright;
+                    }
+                }
+            } else if plan.passes.len() == 1 {
+                let first = raster::horizontal_readability(&recognized);
+                if first.may_be_upside_down() {
+                    // Sparse print can fall outside both orientation crops. Only
+                    // retry a single script, as the first may be a minority here,
+                    // and score only horizontal lines so sideways blocks go to
+                    // `sideways::doubtful` without turning the whole page.
+                    if models.is_cancelled() {
+                        return Err("the job was cancelled".into());
+                    }
+                    if let Some(turned) = rendered_raster.turned(180) {
+                        match read(&turned) {
+                            Ok(other) => {
+                                let score = raster::horizontal_readability(&other);
+                                if score.clearly_readable() && score.beats(&first) {
+                                    inherited_out.turn = Some(180);
+                                    active_override = Some(turned);
+                                    recognized = other;
+                                }
+                            }
+                            Err(error) if models.is_cancelled() => return Err(error),
+                            Err(_) => {}
+                        }
+                    }
                 }
             }
         }
@@ -426,7 +442,7 @@ pub(crate) fn recognize_page_cpu(
                 if models.is_cancelled() {
                     return Err("the job was cancelled".into());
                 }
-                let base_raster = rotated_raster.as_ref().unwrap_or(&rendered_raster);
+                let base_raster = active_override.as_ref().unwrap_or(&rendered_raster);
                 let skew = base_raster.detect_skew(dpi);
                 if skew.accepted && skew.angle_degrees.abs() >= raster::MIN_TILT_DEGREES {
                     let baseline_agreed = baseline_tilt.is_some_and(|b| {
@@ -435,16 +451,12 @@ pub(crate) fn recognize_page_cpu(
                     });
                     if !first.clearly_readable() || baseline_agreed {
                         if let Some(straight) = base_raster.deskewed(skew.angle_degrees) {
-                            match recognizer.recognize_page_borrowed_with_threads(
-                                straight.as_ocr_image(),
-                                page_threads,
-                            ) {
-                                Ok(reading) => {
-                                    let other = vec![reading.page];
+                            match read(&straight) {
+                                Ok(other) => {
                                     let score = raster::readability(&other);
                                     if raster::prefers_deskewed(&first, &score, baseline_agreed) {
-                                        detected_skew_degrees = Some(skew.angle_degrees);
-                                        rotated_raster = Some(straight);
+                                        inherited_out.skew_degrees = Some(skew.angle_degrees);
+                                        active_override = Some(straight);
                                         recognized = other;
                                     }
                                 }
@@ -457,17 +469,14 @@ pub(crate) fn recognize_page_cpu(
             }
         }
 
-        let active_raster = rotated_raster.as_ref().unwrap_or(&rendered_raster);
+        let active_raster = active_override.as_ref().unwrap_or(&rendered_raster);
         if attempt == 0 && pass_idx == 0 {
             if let Some(lifted_dpi) =
                 raster::upsample_dpi(dpi, &active_raster.policy_raster(), &recognized)
             {
                 return Ok(PageCpuOutcome::NeedsUpsample {
                     lifted_dpi,
-                    inherited: InheritedGeometry {
-                        turn: detected_turn,
-                        skew_degrees: detected_skew_degrees,
-                    },
+                    inherited: inherited_out,
                 });
             }
         }
@@ -484,7 +493,7 @@ pub(crate) fn recognize_page_cpu(
         pass_pages.push(recognized);
     }
 
-    let active_raster = rotated_raster.unwrap_or(rendered_raster);
+    let active_raster = active_override.unwrap_or(rendered_raster);
     let mut pages: Vec<Page>;
     let mut edits = Edits::new();
 
@@ -633,12 +642,47 @@ fn finalize_page_checkpoint(
 ) -> Result<PageCpuOutcome, String> {
     let page_number = request.page_number;
 
+    // Early-print edits count words in recognition order, which a second
+    // reading would change.
+    if edits.is_empty() {
+        for block in sideways::doubtful(&pages) {
+            let Some(cropped) = active_raster.crop(block.crop()) else {
+                continue;
+            };
+            let Some(turned) = cropped.raster.turned(block.detected_turn()) else {
+                continue;
+            };
+            let Some(inverse) = turned.preprocess_inverse else {
+                continue;
+            };
+            // If this optional reading fails, the first one stays.
+            if let Ok(reread) = recognize_raster(&turned, plan, dpi, config, models, page_threads) {
+                block.resolve(&mut pages, reread, inverse, (cropped.left, cropped.top));
+            } else if models.is_cancelled() {
+                return Err("the job was cancelled".into());
+            }
+        }
+    }
+
     if let Some(diagnostic) = &active_raster.diagnostic {
         page_diagnostics.push(diagnostic.clone());
     }
 
-    let has_words = pages.iter().flat_map(Page::words).next().is_some();
-    let layout_analysis = has_words.then(|| active_raster.analyze_layout());
+    let lone = pages.iter().flat_map(Page::words).next().is_none();
+    if lone {
+        // An optional reading: if it fails, the page is as empty as it was.
+        if let Ok(Some(found)) =
+            read_lone_characters(active_raster, plan, dpi, config, models, page_threads)
+        {
+            pages = found;
+        } else if models.is_cancelled() {
+            return Err("the job was cancelled".into());
+        }
+    }
+
+    // Keep the single-block reading in row order. On isolated characters the
+    // layout model can invent figures or spanning cells across those rows.
+    let layout_analysis = (!lone).then(|| active_raster.analyze_layout());
 
     let layout = layout_analysis.as_ref().and_then(|analysis| {
         Layout::new(
@@ -696,6 +740,9 @@ fn finalize_page_checkpoint(
         &edits,
         &request.painted_text_boxes,
     );
+    if request.partly_readable {
+        built_layer.filter_partly_read(&request.painted_text_boxes);
+    }
 
     if let Some(layout) = &layout {
         layout.apply(&mut built_layer);
@@ -891,6 +938,136 @@ fn read_early_print(
     Ok(Some((vec![base.page], edits)))
 }
 
+/// Second reading of a page on which no pass found a word. Automatic page layout
+/// needs neighbouring characters to see a line of text, so a table of single
+/// digits looks empty to it. Reading the page as one block finds them, but also
+/// finds "text" in specks and pictures, so the reading counts only as a whole.
+fn read_lone_characters(
+    raster: &OcrRaster,
+    plan: &recognition::Plan,
+    dpi: f64,
+    config: &PageRecognizeConfig,
+    models: &ModelStore,
+    page_threads: usize,
+) -> Result<Option<Vec<Page>>, String> {
+    const SINGLE_BLOCK: u8 = 6;
+    if config.policy_options.page_segmentation_mode.is_some() {
+        return Ok(None);
+    }
+    let options = PolicyOptions {
+        page_segmentation_mode: Some(SINGLE_BLOCK),
+        ..config.policy_options.clone()
+    };
+    // In one block the rules of a table join its cells.
+    let Some(raster) = raster.without_rules(dpi) else {
+        return Ok(None);
+    };
+    for pass in &plan.passes {
+        let recognizer = models.recognizer_for(
+            &pass.languages,
+            &pass.models,
+            dpi,
+            &options,
+            config.quality,
+            false,
+        )?;
+        let page = recognizer
+            .recognize_page_borrowed_with_threads(raster.as_ocr_image(), page_threads)?
+            .page;
+        if certain(&page) {
+            return Ok(Some(vec![page]));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether nearly every word of a doubtful reading is a sure one.
+fn certain(page: &Page) -> bool {
+    let (mut words, mut sure) = (0, 0);
+    for word in page.words() {
+        words += 1;
+        sure += usize::from(word.confidence >= 75. && word.text.chars().any(char::is_alphanumeric));
+    }
+    words >= 3 && sure * 10 >= words * 9
+}
+
+#[test]
+fn a_failed_optional_read_can_finish_an_empty_page_unless_cancelled() {
+    let request = selection::Request {
+        page_number: 1,
+        languages: vec!["ara".into()],
+        painted_text_boxes: Vec::new(),
+        partly_readable: false,
+    };
+    let plan = recognition::plan(&request.languages).unwrap();
+    let config = PageRecognizeConfig {
+        quality: OcrQualityProfile::Balanced,
+        preprocessing_mode: None,
+        policy_options: PolicyOptions {
+            quality_profile: None,
+            page_segmentation_mode: None,
+        },
+    };
+    // A mark triggers the second reading. No model is available for it.
+    let mut rgb = vec![255; 16 * 16 * 3];
+    rgb[0..3].fill(0);
+    let raster = OcrRaster::from_rgb(16, 16, rgb);
+    let finish = |cancelled| {
+        let models = ModelStore::new(HashMap::new(), Some(Arc::new(AtomicBool::new(cancelled))));
+        finalize_page_checkpoint(
+            &request,
+            &raster,
+            &plan,
+            240.,
+            Vec::new(),
+            Edits::new(),
+            Vec::new(),
+            &config,
+            &models,
+            1,
+        )
+    };
+    assert!(matches!(finish(false), Ok(PageCpuOutcome::Done(page)) if page.layer.is_none()));
+    assert_eq!(finish(true).err().as_deref(), Some("the job was cancelled"));
+}
+
+#[test]
+fn only_a_sure_reading_of_lone_characters_counts() {
+    let page = |words: &[(&str, f64)]| -> Page {
+        let words = words
+            .iter()
+            .map(|&(text, confidence)| evb_ocr_policy::Word {
+                text: text.into(),
+                confidence,
+                ..Default::default()
+            })
+            .collect();
+        Page {
+            blocks: vec![evb_ocr_policy::Block {
+                paragraphs: vec![evb_ocr_policy::Paragraph {
+                    lines: vec![evb_ocr_policy::Line {
+                        words,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    };
+    assert!(certain(&page(&[("5", 96.), ("2", 79.), ("6", 93.)])));
+    assert!(!certain(&page(&[])));
+    assert!(!certain(&page(&[("1", 96.)])));
+    assert!(!certain(&page(&[("-", 96.), (".", 95.), ("|", 91.)])));
+    assert!(!certain(&page(&[
+        ("8", 86.),
+        ("o", 45.),
+        ("e", 30.),
+        ("2", 90.)
+    ])));
+}
+
 fn recognize_column_crop(
     raster: &OcrRaster,
     crop_box: [f64; 4],
@@ -903,6 +1080,20 @@ fn recognize_column_crop(
     let Some(cropped) = raster.crop(crop_box) else {
         return Ok(None);
     };
+    let mut pages = recognize_raster(&cropped.raster, plan, dpi, config, models, page_threads)?;
+    layout::offset(&mut pages, cropped.left, cropped.top);
+    Ok(Some(pages))
+}
+
+/// Reads part of a page with every pass of its plan.
+fn recognize_raster(
+    raster: &OcrRaster,
+    plan: &recognition::Plan,
+    dpi: f64,
+    config: &PageRecognizeConfig,
+    models: &ModelStore,
+    page_threads: usize,
+) -> Result<Vec<Page>, String> {
     let mut crop_pass_pages: Vec<Vec<Page>> = Vec::with_capacity(plan.passes.len());
     for pass in &plan.passes {
         let rec = models.recognizer_for(
@@ -914,11 +1105,11 @@ fn recognize_column_crop(
             false,
         )?;
         let result =
-            rec.recognize_page_borrowed_with_threads(cropped.raster.as_ocr_image(), page_threads)?;
+            rec.recognize_page_borrowed_with_threads(raster.as_ocr_image(), page_threads)?;
         crop_pass_pages.push(vec![result.page]);
     }
-    let mut pages = if crop_pass_pages.len() == 1 {
-        crop_pass_pages.remove(0)
+    if crop_pass_pages.len() == 1 {
+        Ok(crop_pass_pages.remove(0))
     } else {
         let readings: Vec<Reading> = plan
             .passes
@@ -931,10 +1122,8 @@ fn recognize_column_crop(
                 lexicon: models.pass_lexicon(&pass.models),
             })
             .collect();
-        fusion::fuse(&readings)
-    };
-    layout::offset(&mut pages, cropped.left, cropped.top);
-    Ok(Some(pages))
+        Ok(fusion::fuse(&readings))
+    }
 }
 
 fn extract_checkpoint_words(pages: &[Page], edits: &Edits) -> Vec<OcrCheckpointWord> {

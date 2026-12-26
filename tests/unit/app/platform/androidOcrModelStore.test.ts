@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { ensureBrowserOcrModel } from '@app/platform/browser-api/browserOcrModels';
+import { BrowserOcrModelError, ensureBrowserOcrModel, readCachedOcrModel } from '@app/platform/browser-api/browserOcrModels';
 import { OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256 } from '@contracts/ocrLanguages';
 
 const transfer = vi.hoisted(() => vi.fn());
@@ -41,4 +41,27 @@ it('keeps a downloaded WebView model until its native import succeeds, then reus
     expect(remove).toHaveBeenCalledOnce();
     await ensureBrowserOcrModel('eng');
     expect(transfer).toHaveBeenCalledTimes(2);
+});
+
+it('completes migration when Cache Storage cleanup fails after native install succeeds', async () => {
+    const bytes = new Uint8Array(OCR_LANGUAGE_MODEL_BYTES.eng);
+    const cache = {
+        match: async () => new Response(bytes),
+        delete: vi.fn().mockRejectedValue(new Error('Cache Storage locked')),
+    };
+    vi.stubGlobal('caches', { has: async () => true, open: async () => cache });
+    vi.stubGlobal('fetch', async () => new Response(null, { status: 404 }));
+    transfer.mockResolvedValueOnce(undefined);
+
+    await expect(ensureBrowserOcrModel('eng')).resolves.toBeUndefined();
+    expect(transfer).toHaveBeenCalledOnce();
+    expect(cache.delete).toHaveBeenCalledOnce();
+});
+
+it('rejects a truncated native OCR model read as a retryable model error', async () => {
+    vi.stubGlobal('fetch', async () => new Response(new Uint8Array(128), { status: 200 }));
+    await expect(readCachedOcrModel('eng')).rejects.toMatchObject({
+        name: BrowserOcrModelError.name,
+        retryable: true,
+    });
 });

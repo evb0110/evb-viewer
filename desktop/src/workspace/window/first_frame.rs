@@ -66,7 +66,8 @@ pub(super) fn record(workspace: &Entity<WorkspaceWindow>, window: &mut Window, c
     if FRAMES.with_borrow(Option::is_some) {
         let workspace = workspace.clone();
         window.defer(cx, move |window, cx| {
-            let frame = Frame::new(drawn(window, cx), workspace.read(cx), cx);
+            let workspace = workspace.read(cx);
+            let frame = Frame::new(drawn(window, workspace, cx), workspace, cx);
             FRAMES.with_borrow_mut(|frames| frames.iter_mut().for_each(|f| f.push(frame.clone())));
         });
     }
@@ -84,7 +85,7 @@ fn place(workspace: &WorkspaceWindow, cx: &App) -> (String, [(f64, f64); 2]) {
 }
 
 /// The outlines of the frame, and what overlaps in its toolbars and tab strips.
-fn drawn(window: &Window, cx: &App) -> (Outlines, Vec<[[f32; 4]; 2]>) {
+fn drawn(window: &Window, workspace: &WorkspaceWindow, cx: &App) -> (Outlines, Vec<[[f32; 4]; 2]>) {
     let scale = window.scale_factor();
     let sides = |b: Bounds<gpui::ScaledPixels>| {
         [
@@ -122,10 +123,34 @@ fn drawn(window: &Window, cx: &App) -> (Outlines, Vec<[[f32; 4]; 2]>) {
     }
     // A clip is rounded outward, so what it leaves may pass its own box by one device pixel.
     let inside = |a: &[f32; 4], b: &[f32; 4]| covers_within(a, b, 1. / scale + 0.01);
+    let tab_rects: Vec<[f32; 4]> = if shell::fullscreen(window) {
+        Vec::new()
+    } else {
+        workspace
+            .shown_layout(window)
+            .panes()
+            .into_iter()
+            .filter_map(|pane_id| workspace.model.pane(&pane_id))
+            .flat_map(|pane| pane.tabs.iter())
+            .filter_map(|tab| workspace.tab_bounds.get(tab))
+            .map(|b| {
+                [
+                    f32::from(b.origin.x),
+                    f32::from(b.origin.y),
+                    f32::from(b.size.width),
+                    f32::from(b.size.height),
+                ]
+            })
+            .collect()
+    };
     let mut crowded = Vec::new();
     for (bar, _) in &shown {
         let is_toolbar = (bar[3] - toolbar).abs() <= 1.;
-        let is_strip = (bar[3] - height(crate::ui::tokens::TABBAR_HEIGHT)).abs() <= 1.;
+        // Only classify a TABBAR_HEIGHT row as a tab strip when it actually holds a shown tab;
+        // Start-page recent-file rows also contain 36 px `DOCUMENT_ICON_HEIGHT` name cells whose
+        // overhanging SVG-parity file-type badge is intentional.
+        let is_strip = (bar[3] - height(crate::ui::tokens::TABBAR_HEIGHT)).abs() <= 1.
+            && tab_rects.iter().any(|tab| meet(tab, bar));
         if bar[2] < 200. || !is_toolbar && !is_strip {
             continue;
         }
@@ -217,10 +242,21 @@ pub(super) struct Rig {
 
 impl Rig {
     pub(super) fn new(root: PathBuf, cx: &mut TestAppContext) -> Self {
+        Self::new_with_recent(root, None, cx)
+    }
+
+    fn new_with_recent(
+        root: PathBuf,
+        recent: Option<crate::workspace::recent::Recent>,
+        cx: &mut TestAppContext,
+    ) -> Self {
         // A test reader sends no tiles, and a slow machine takes long for a change.
         crate::viewport::NO_LOADING_INDICATORS.set(true);
         cx.update(|cx| {
             let options = session::tests::test_session(cx);
+            if let Some(recent) = recent {
+                session::install(None, None, recent, options.clone(), (900., 672.), cx);
+            }
             cx.set_global(gpui::DebugBelow);
             let mut seed = |name: &str, editable: bool| {
                 let path = root.join(name);
@@ -275,15 +311,14 @@ impl Rig {
         self.view.run_until_parked();
         let mut last = Frame::default();
         for _ in 0..6 {
-            let handle = self.handle;
             let frame = self.view.update(|window, cx| {
                 window.refresh();
                 window.draw(cx).clear(cx);
-                drawn(window, cx)
+                let root = window.root::<ui::Root>().flatten().unwrap();
+                let workspace = workspace(root.read(cx));
+                let workspace = workspace.read(cx);
+                Frame::new(drawn(window, workspace, cx), workspace, cx)
             });
-            let frame = self
-                .view
-                .read(|cx| Frame::new(frame, handle.read(cx).unwrap(), cx));
             self.view.run_until_parked();
             if frame.place == last.place
                 && missing(&frame, &last).is_empty()
@@ -882,4 +917,51 @@ fn a_tab_opened_behind_has_its_first_page_ready(cx: &mut TestAppContext) {
         );
     });
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// The Start page with populated recent files (including an unavailable entry that
+/// shows "Remove unavailable") settles on its very first frame across window widths.
+#[gpui::test]
+fn start_page_with_recent_files_settles_on_the_first_frame(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = crate::store::testing::scratch("first-frame-recent");
+    let profile = root.join("profile");
+    std::fs::create_dir_all(&profile).unwrap();
+    let mut recent = crate::workspace::recent::Recent::load(Some(&profile), false).unwrap();
+    let gone = root.join("missing.pdf");
+    for path in [
+        root.join("first.pdf"),
+        root.join("second.pdf"),
+        gone.clone(),
+    ] {
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        assert!(recent.opened(&path).unwrap());
+    }
+    std::fs::remove_file(&gone).unwrap();
+
+    let mut rig = Rig::new_with_recent(root, Some(recent), cx);
+    let pdf = rig.pdf.clone();
+    rig.view.read(|cx| {
+        assert_eq!(session::recent_entries(cx).len(), 3);
+        assert!(session::has_gone_recent(cx));
+    });
+    for width in WIDTHS {
+        rig.check("resize", |rig| rig.resize(width));
+        rig.check("PDF to Start with recent files", |rig| {
+            rig.run(Action::NewTab)
+        });
+        rig.check("Start with recent files to Settings", |rig| {
+            rig.viewer_action(Action::Reader(Command::Settings))
+        });
+        rig.with(|w, window, cx| {
+            let front = w.model.active_tab().unwrap().clone();
+            if w.tabs[&front].read(cx).is_settings_page() {
+                w.close_tab(&front, window, cx);
+            }
+        });
+        rig.show(&pdf);
+    }
+    rig.run(Action::NewTab);
+    rig.sweep("Start with recent files");
+    rig.finish();
 }
