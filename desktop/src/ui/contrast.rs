@@ -2,7 +2,7 @@
 //! on, its few colours replace both of the app's palettes, as `forced-colors` does in Stable.
 //! [`palette`] is the one place that chooses a palette; pages keep their own colours.
 use super::tokens::{DARK, LIGHT, Palette};
-use gpui::{App, HighlightStyle, Hsla, rgba};
+use gpui::{App, HighlightStyle, rgba};
 use std::cell::Cell;
 
 /// The colours a contrast theme sets, as 0xRRGGBBAA.
@@ -52,14 +52,6 @@ pub fn is_dark(dark: bool) -> bool {
 
 pub fn active() -> bool {
     ACTIVE.get().is_some()
-}
-
-/// The ink on a filled control: `color`, unless a contrast theme names its own.
-pub fn on_fill(color: Hsla) -> Hsla {
-    match ACTIVE.get() {
-        Some(colors) => rgba(colors.palette().primary_fg).into(),
-        None => color,
-    }
 }
 
 /// Draw with the colours of a contrast theme, or with the app's own again.
@@ -310,7 +302,7 @@ mod windows {
 pub(crate) mod tests {
     use super::*;
     use crate::shell::{settings::Settings, theme::Theme};
-    use gpui::{Rgba, TestAppContext};
+    use gpui::{Hsla, Rgba, TestAppContext};
 
     const fn theme(
         window: u32,
