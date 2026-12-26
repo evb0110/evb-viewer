@@ -1772,6 +1772,12 @@ fn environment(assistant: &Assistant, profile: PathBuf) -> Arc<Environment> {
 }
 
 /// The conversations, created on the first message.
+#[cfg(test)]
+pub(super) fn disconnect_provider_events(cx: &mut App) {
+    // A real provider worker cannot wake GPUI's single-threaded test scheduler.
+    cx.global_mut::<Assistant>().events = mpsc::unbounded().0;
+}
+
 pub fn chats(cx: &mut App) -> Option<&mut Chats> {
     let assistant = cx.global_mut::<Assistant>();
     if !assistant.applied.0 {

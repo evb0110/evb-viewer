@@ -1466,6 +1466,7 @@ fn send_and_preset_wait_for_hidden_check_then_deliver_or_show_failure(
         crate::workspace::session::install(None, None, recent, options, (800., 600.), cx);
         crate::shell::install(cx);
         runtime::install_with(Some(dir.path().to_path_buf()), true, Vec::new(), cx);
+        runtime::disconnect_provider_events(cx);
         let assistant = cx.global_mut::<Assistant>();
         assistant.instances = Some(vec![Instance {
             id: "codex".into(),
