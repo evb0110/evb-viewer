@@ -364,12 +364,22 @@ fn start(app: &Path) -> Result<(), String> {
 /// that is in it. So it runs only if nothing else is there than what our setups
 /// have installed. It also removes the shortcuts and the registry keys, but not
 /// the profile. An installation for all users is not ours to remove without
-/// asking. The uninstaller works on after this returns, so only the next call
-/// sees that its registry key, which goes last, is gone.
+/// asking, so it stays kept along with Next's caches. The uninstaller works on
+/// after this returns, so only the next call sees that its registry key, which
+/// goes last, is gone.
 pub(crate) fn remove_next() -> io::Result<NextApp> {
     let key = format!(r"Software\{NEXT_KEY}");
     let Some(dir) = registry_value(HKEY_CURRENT_USER, &key, "InstallLocation")? else {
-        return Ok(NextApp::Gone);
+        return match registry_value(HKEY_LOCAL_MACHINE, &key, "InstallLocation")? {
+            Some(dir) => {
+                let dir = PathBuf::from(dir);
+                if !dir.is_absolute() {
+                    return Err(io::Error::other("Next's setup recorded no folder"));
+                }
+                Ok(NextApp::Kept(dir))
+            }
+            None => Ok(NextApp::Gone),
+        };
     };
     let dir = PathBuf::from(dir);
     if !dir.is_absolute() {
@@ -407,12 +417,17 @@ mod tests {
     struct Registry {
         name: String,
         keys: [HKEY; 2],
+        _guard: std::sync::MutexGuard<'static, ()>,
     }
 
     const ROOTS: [HKEY; 2] = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE];
+    static REGISTRY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     impl Registry {
         fn new() -> Self {
+            let guard = REGISTRY_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let name = format!(r"Software\evb-updater-test-{}", std::process::id());
             let keys = ["user", "machine"].map(|root| {
                 let path = wide(&format!(r"{name}\{root}"));
@@ -426,7 +441,11 @@ mod tests {
                 // SAFETY: a predefined key and one that stays open until `drop`.
                 assert_eq!(unsafe { RegOverridePredefKey(root, key) }, ERROR_SUCCESS);
             }
-            Self { name, keys }
+            Self {
+                name,
+                keys,
+                _guard: guard,
+            }
         }
     }
 
@@ -706,5 +725,46 @@ mod tests {
         set(HKEY_CURRENT_USER, &key, "InstallLocation", "nowhere");
         unclear("no folder");
         drop(registry);
+    }
+
+    #[test]
+    fn all_users_next_is_kept_when_not_installed_for_this_user() {
+        let _registry = Registry::new();
+        let folder = tempfile::tempdir().unwrap();
+        let shared = folder.path().join("shared-next");
+        let ours = folder.path().join("user-next");
+        let key = format!(r"Software\{NEXT_KEY}");
+
+        assert_eq!(remove_next().unwrap(), NextApp::Gone);
+
+        // Next installed only for all users is kept, never treated as gone.
+        set(
+            HKEY_LOCAL_MACHINE,
+            &key,
+            "InstallLocation",
+            shared.to_str().unwrap(),
+        );
+        assert_eq!(remove_next().unwrap(), NextApp::Kept(shared.clone()));
+
+        // While a per-user Next is also present without its uninstaller, it
+        // waits; once the per-user entry is gone, the all-users one still stays.
+        set(
+            HKEY_CURRENT_USER,
+            &key,
+            "InstallLocation",
+            ours.to_str().unwrap(),
+        );
+        assert_eq!(remove_next().unwrap(), NextApp::Later);
+        delete(HKEY_CURRENT_USER, &key);
+        assert_eq!(remove_next().unwrap(), NextApp::Kept(shared));
+
+        // A corrupt or non-absolute all-users entry is an error, not gone.
+        set(HKEY_LOCAL_MACHINE, &key, "InstallLocation", "relative");
+        assert!(remove_next().is_err());
+        set_number(HKEY_LOCAL_MACHINE, &key, "InstallLocation");
+        assert!(remove_next().is_err());
+
+        delete(HKEY_LOCAL_MACHINE, &key);
+        assert_eq!(remove_next().unwrap(), NextApp::Gone);
     }
 }
