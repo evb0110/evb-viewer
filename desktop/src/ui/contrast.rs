@@ -47,7 +47,7 @@ pub fn active() -> bool {
 }
 
 /// Whether the OS asks for increased contrast (macOS Increase Contrast or Linux portal contrast).
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn increased() -> bool {
     INCREASED.get()
 }
@@ -92,7 +92,12 @@ pub fn follow_system(cx: &mut App) {
         return;
     }
     #[cfg(windows)]
-    set(windows::colors(), cx);
+    {
+        set(windows::colors(), cx);
+        set_increased(false, cx);
+    }
+    #[cfg(not(windows))]
+    set(None, cx);
     #[cfg(target_os = "macos")]
     set_increased(
         objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast(),

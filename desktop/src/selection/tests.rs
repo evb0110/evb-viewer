@@ -1649,8 +1649,10 @@ fn tagged_pdf_preserves_nested_tables_lists_and_containers_in_a11y_tree(
     // Other containers: Blockquote -> Paragraph, Region -> Complementary -> Note, Figure, Link.
     let (_, quote) = find_role("Blockquote")[0];
     assert_eq!(child_roles(quote), vec!["Paragraph"]);
-    let (_, region) = find_role("Region")[0];
-    assert_eq!(region["aria"]["label"].as_str(), Some("Notes"));
+    let (_, region) = find_role("Region")
+        .into_iter()
+        .find(|(_, n)| n["aria"]["label"].as_str() == Some("Notes"))
+        .expect("Notes region");
     assert_eq!(child_roles(region), vec!["Complementary"]);
     let (_, figure) = find_role("Figure")[0];
     assert_eq!(figure["aria"]["label"].as_str(), Some("Sales chart"));

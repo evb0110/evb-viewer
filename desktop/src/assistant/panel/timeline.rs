@@ -583,7 +583,7 @@ pub(super) fn render_timeline(
     }
 
     let live_reply = {
-        let finalized_now: Vec<(usize, Option<String>)> = conversation_key
+        let (msg_count, finalized_now): (usize, Vec<(usize, Option<String>)>) = conversation_key
             .and_then(|key| {
                 cx.global::<Assistant>()
                     .chats
@@ -591,12 +591,15 @@ pub(super) fn render_timeline(
                     .and_then(|chats| chats.get(key))
             })
             .map(|c| {
-                c.messages
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, m)| m.role == Role::Assistant && m.finalized)
-                    .map(|(idx, m)| (idx, spoken_assistant_reply(m, strings)))
-                    .collect()
+                (
+                    c.messages.len(),
+                    c.messages
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, m)| m.role == Role::Assistant && m.finalized)
+                        .map(|(idx, m)| (idx, spoken_assistant_reply(m, strings)))
+                        .collect(),
+                )
             })
             .unwrap_or_default();
         timeline_state.update(cx, |state, _| {
@@ -608,6 +611,14 @@ pub(super) fn render_timeline(
                     state.seen_finalized.insert(idx);
                 }
             } else {
+                state.seen_finalized.retain(|&idx| idx < msg_count);
+                if state
+                    .live_reply
+                    .as_ref()
+                    .is_some_and(|(idx, _)| *idx >= msg_count)
+                {
+                    state.live_reply = None;
+                }
                 for (idx, spoken) in finalized_now {
                     if state.seen_finalized.insert(idx)
                         && let Some(reply) = spoken

@@ -336,7 +336,14 @@ fn assistant_panel_and_guide_name_every_control(cx: &mut TestAppContext) {
     visual.run_until_parked();
     let mut bad = visual.update(|window, cx| {
         window.draw(cx).clear(cx);
-        check_frame("assistant panel", window)
+        let mut issues = check_frame("assistant panel", window);
+        let has_panel = ui::a11y_nodes(window)
+            .values()
+            .any(|n| n["aria"]["role"] == "Complementary");
+        if !has_panel {
+            issues.push("assistant panel: Complementary region did not render".into());
+        }
+        issues
     });
 
     visual.update(|window, cx| {

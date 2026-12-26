@@ -1581,6 +1581,7 @@ impl Layer {
                     }
                 } else if !tagged_has_content
                     && !labels.no_text.is_empty()
+                    && matches!(page.state, State::Ready(_))
                     && (self.djvu_turns.is_some() || page.structure.is_some())
                 {
                     let id = builder.synthetic_node_id((document, number, "empty"));
