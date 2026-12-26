@@ -1137,6 +1137,7 @@ mod tests {
     fn heavy_items_never_overlap_and_run_alone_in_order() {
         let active = Arc::new(AtomicUsize::new(0));
         let peak = Arc::new(AtomicUsize::new(0));
+        let trace = Arc::new(Mutex::new(Vec::new()));
         let mut finished = Vec::new();
         // Budget 100: items with weights 120 (over budget), 60, 60 (pair > budget), 150 (over budget).
         let items = vec![(0usize, 120u64), (1, 60), (2, 60), (3, 150)];
@@ -1155,7 +1156,7 @@ mod tests {
                 );
                 let now = active.fetch_add(1, Ordering::SeqCst) + 1;
                 peak.fetch_max(now, Ordering::SeqCst);
-                std::thread::sleep(Duration::from_millis(5));
+                trace.lock().unwrap().push(("work", idx));
                 active.fetch_sub(1, Ordering::SeqCst);
                 Ok(idx)
             },
@@ -1163,6 +1164,7 @@ mod tests {
                 let BatchOutput::Worked(idx) = out else {
                     unreachable!()
                 };
+                trace.lock().unwrap().push(("finish", idx));
                 finished.push(idx);
                 Ok(())
             },
@@ -1171,6 +1173,19 @@ mod tests {
 
         assert_eq!(peak.load(Ordering::SeqCst), 1);
         assert_eq!(finished, vec![0, 1, 2, 3]);
+        assert_eq!(
+            *trace.lock().unwrap(),
+            vec![
+                ("work", 0),
+                ("finish", 0),
+                ("work", 1),
+                ("finish", 1),
+                ("work", 2),
+                ("finish", 2),
+                ("work", 3),
+                ("finish", 3),
+            ]
+        );
     }
 
     #[test]

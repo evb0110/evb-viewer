@@ -128,7 +128,7 @@ fn write_annotation_name_index_entries(
         "{{\"format\":\"{ANNOTATION_INDEX_FORMAT}\",\"schemaVersion\":{ANNOTATION_INDEX_SCHEMA_VERSION},\"pageCount\":{page_count},\"chunkBytes\":{chunk_limit}}}\n"
     );
     write_chunk(header.as_bytes())?;
-    let mut chunk = AnnotationIndexChunk::new(0);
+    let mut chunk = JsonlChunk::indexed(0);
     let mut next_chunk_index = 0_u64;
     for (page_number, page_id) in page_ids {
         let page_index = u64::from(
@@ -161,13 +161,12 @@ fn write_annotation_name_index_entries(
                     ));
                 }
                 let finished =
-                    std::mem::replace(&mut chunk, AnnotationIndexChunk::new(next_chunk_index))
-                        .finish();
+                    std::mem::replace(&mut chunk, JsonlChunk::indexed(next_chunk_index)).finish();
                 write_chunk(&finished)?;
                 next_chunk_index = next_chunk_index
                     .checked_add(1)
                     .ok_or("Annotation index chunk number overflow")?;
-                chunk = AnnotationIndexChunk::new(next_chunk_index);
+                chunk = JsonlChunk::indexed(next_chunk_index);
                 if !chunk.try_push(&encoded, chunk_limit) {
                     return Err(domain_error(
                         NativeErrorCode::TooLarge,
@@ -269,7 +268,7 @@ fn annotation_subtype_text(annotation: &Dictionary) -> String {
 struct AnnotationIndexWriter {
     output: AtomicOutput,
     chunk_limit: usize,
-    chunk: AnnotationIndexChunk,
+    chunk: JsonlChunk,
     next_chunk_index: u64,
     total_bytes: u64,
 }
@@ -294,7 +293,7 @@ impl AnnotationIndexWriter {
         let mut writer = Self {
             output,
             chunk_limit,
-            chunk: AnnotationIndexChunk::new(0),
+            chunk: JsonlChunk::indexed(0),
             next_chunk_index: 0,
             total_bytes: 0,
         };
@@ -331,17 +330,14 @@ impl AnnotationIndexWriter {
         if self.chunk.entry_count == 0 {
             return Ok(());
         }
-        let chunk = std::mem::replace(
-            &mut self.chunk,
-            AnnotationIndexChunk::new(self.next_chunk_index),
-        )
-        .finish();
+        let chunk =
+            std::mem::replace(&mut self.chunk, JsonlChunk::indexed(self.next_chunk_index)).finish();
         self.write_bounded(&chunk)?;
         self.next_chunk_index = self
             .next_chunk_index
             .checked_add(1)
             .ok_or("Annotation index chunk number overflow")?;
-        self.chunk = AnnotationIndexChunk::new(self.next_chunk_index);
+        self.chunk = JsonlChunk::indexed(self.next_chunk_index);
         Ok(())
     }
 
@@ -364,20 +360,24 @@ impl AnnotationIndexWriter {
     }
 }
 
-struct AnnotationIndexChunk {
+pub(crate) struct JsonlChunk {
     bytes: Vec<u8>,
-    entry_count: usize,
+    pub(crate) entry_count: usize,
 }
 
-impl AnnotationIndexChunk {
-    fn new(index: u64) -> Self {
+impl JsonlChunk {
+    pub(crate) fn new(prefix: String) -> Self {
         Self {
-            bytes: format!("{{\"chunkIndex\":{index},\"entries\":[").into_bytes(),
+            bytes: prefix.into_bytes(),
             entry_count: 0,
         }
     }
 
-    fn try_push(&mut self, entry: &[u8], chunk_limit: usize) -> bool {
+    pub(crate) fn indexed(index: u64) -> Self {
+        Self::new(format!("{{\"chunkIndex\":{index},\"entries\":["))
+    }
+
+    pub(crate) fn try_push(&mut self, entry: &[u8], chunk_limit: usize) -> bool {
         let separator_bytes = usize::from(self.entry_count > 0);
         let Some(candidate_len) = self
             .bytes
@@ -399,7 +399,7 @@ impl AnnotationIndexChunk {
         true
     }
 
-    fn finish(mut self) -> Vec<u8> {
+    pub(crate) fn finish(mut self) -> Vec<u8> {
         self.bytes.extend_from_slice(b"]}\n");
         self.bytes
     }

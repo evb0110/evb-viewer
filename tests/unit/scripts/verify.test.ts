@@ -568,9 +568,13 @@ it('checks changed test files for results that depend on chance', () => {
             .buildVerifyPlan({ files, mergeBase, env: {}, fileExists: () => true, noTests: true })
             .checks.find((step) => step.name === 'chance-tests')?.args;
     const args = ['scripts/check-chance-tests.mjs', 'abc1234'];
+    const rustOnly = ['scripts/check-chance-tests.mjs', '--rust-sleeps'];
     expect(chanceStep(['desktop/src/viewport.rs'], 'abc1234')).toEqual(args);
     expect(chanceStep(['tests/unit/a.test.ts'], 'abc1234')).toEqual(args);
+    expect(chanceStep(['scripts/rust-test-sleep-allowlist.json'], 'abc1234')).toEqual(args);
     expect(chanceStep(null, 'abc1234')).toEqual(args);
     expect(chanceStep(['app/a.vue', 'docs/a.md'], 'abc1234')).toBeUndefined();
-    expect(chanceStep(null, null)).toBeUndefined();
+    expect(chanceStep(null, null)).toEqual(rustOnly);
+    expect(chanceStep(['desktop/src/viewport.rs'], null)).toEqual(rustOnly);
+    expect(chanceStep(['app/a.vue'], null)).toBeUndefined();
 });

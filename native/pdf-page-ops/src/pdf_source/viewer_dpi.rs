@@ -315,6 +315,29 @@ pub fn page_export_dpi<S: ByteSource>(
         .map(|inspected| export_dpi_evidence(&inspected, view)))
 }
 
+/// At most what the pictures of a page take decoded, whatever size they are drawn
+/// at: the inventory doesn't tell gray from RGB. `None` when it is incomplete.
+pub fn page_picture_bytes<S: ByteSource>(
+    session: &mut ViewerSourceSession<S>,
+    page_number: u32,
+) -> Result<Option<u64>> {
+    Ok(inspect_rasters(session, page_number)?.map(|inspected| {
+        inspected
+            .raster_uses
+            .iter()
+            .map(|image| {
+                let side = |pixels: i64| u64::try_from(pixels).unwrap_or(0);
+                let samples = side(image.width_px).saturating_mul(side(image.height_px));
+                match image.bits_per_component {
+                    1 => samples.div_ceil(8),
+                    16 => samples.saturating_mul(6),
+                    _ => samples.saturating_mul(3),
+                }
+            })
+            .fold(0, u64::saturating_add)
+    }))
+}
+
 /// Existing clipped image coverage, for ambiguous external-image pages only.
 /// Every such page of a document reads the same index, opened for the first one.
 pub struct ClippedPageCoverage<'a, S> {

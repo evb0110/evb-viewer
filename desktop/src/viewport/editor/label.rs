@@ -182,8 +182,8 @@ impl Viewer {
         key: &str,
         value: serde_json::Value,
         cx: &mut Context<Self>,
-    ) {
-        if !self.editor.busy()
+    ) -> bool {
+        if !self.editor_busy(cx)
             && !self.note_waits_for_pages(cx)
             && let Some(draft) = &mut self.editor.draft
             && !draft.note.sticky_note()
@@ -191,6 +191,9 @@ impl Viewer {
             draft.note.restyle_label(key, value);
             self.sync_note(cx);
             cx.notify();
+            true
+        } else {
+            false
         }
     }
 

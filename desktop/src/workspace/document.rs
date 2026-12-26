@@ -578,9 +578,10 @@ impl SharedDocument {
             return;
         };
         let was_recovering = edits.recovering_drafts();
-        let result = read.and_then(|(entities, inventory, metadata)| {
+        let result = read.and_then(|(entities, locked_reply_refs, inventory, metadata)| {
             let count = entities.len();
             edits.import_with_pages(entities, &revision, &pages)?;
+            edits.set_locked_reply_refs(locked_reply_refs);
             edits.set_untitled(
                 cx.global::<crate::shell::settings::Settings>()
                     .active
@@ -770,6 +771,7 @@ impl SharedDocument {
             self.cancel_import(cx);
             self.ocr.cancel();
             self.scan.stop_all();
+            self.search.clear();
             self.flush_scan_preferences_sync(cx);
         }
         // An OCR result being committed settles like a Save: its directory stays for the next start.

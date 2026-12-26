@@ -351,7 +351,7 @@ impl Reader {
         grant.written().is_none()
             && self.revision == revision
             && self.grant.same_document(grant)
-            && self.djvu.is_some() == crate::djvu::is_djvu(&grant.path)
+            && self.djvu.is_some() == grant.is_djvu()
             // An indirect index grants siblings relative to its own directory.
             && (self.djvu.is_none() || self.grant.path == grant.path)
             && self.pid.load(Ordering::Acquire) != 0
