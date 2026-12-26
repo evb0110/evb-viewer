@@ -194,6 +194,25 @@ impl<C> Ledger<C> {
         Some(discarded)
     }
 
+    /// Makes one step of the applied entries that are newer than `after`. `join` puts the second
+    /// command into the first and returns the size of both.
+    pub fn join_applied(&mut self, after: Option<u64>, mut join: impl FnMut(&mut C, C) -> u64) {
+        let applied = &self.entries[..self.applied];
+        let start = applied.partition_point(|entry| after.is_some_and(|key| entry.key <= key));
+        if self.applied - start < 2 {
+            return;
+        }
+        let rest: Vec<_> = self.entries.drain(start + 1..self.applied).collect();
+        self.applied = start + 1;
+        let first = &mut self.entries[start];
+        for entry in rest {
+            first.bytes = join(&mut first.command, entry.command);
+            if let (Some(ids), Some(more)) = (&mut first.entities, entry.entities) {
+                ids.extend(more);
+            }
+        }
+    }
+
     pub fn next_undo_source(&self) -> Option<Source> {
         self.applied
             .checked_sub(1)

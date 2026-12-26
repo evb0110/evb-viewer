@@ -18,6 +18,7 @@ mod identity;
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod mcp_proxy;
 mod problem;
 mod selector;
 pub mod successor;
@@ -297,6 +298,8 @@ pub enum Refusal {
         staged: ReleaseTag,
         now: ReleaseTag,
     },
+    /// The feed names a newer oldest system than the one that runs.
+    SystemTooOld(ReleaseTag),
     /// The candidate does not move the running version forward.
     NotNewer {
         candidate: ReleaseTag,
@@ -331,6 +334,7 @@ impl Refusal {
             | Self::Integrity(_)
             | Self::Withdrawn { .. }
             | Self::Superseded { .. }
+            | Self::SystemTooOld(_)
             | Self::NotNewer { .. }
             | Self::Publisher(_) => Disposition::Discarded,
         }
@@ -351,6 +355,7 @@ impl fmt::Display for Refusal {
                 now: Some(now),
             } => write!(formatter, "{staged} was withdrawn; {now} is selected"),
             Self::Withdrawn { staged, now: None } => write!(formatter, "{staged} was withdrawn"),
+            Self::SystemTooOld(tag) => write!(formatter, "this system is too old for {tag}"),
             Self::Superseded { staged, now } => {
                 write!(formatter, "{staged} was superseded by {now}")
             }

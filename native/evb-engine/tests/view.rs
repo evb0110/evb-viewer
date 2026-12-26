@@ -933,6 +933,74 @@ fn dense_viewer_data_preserves_all_fonts_and_resumes_after_invisible_annotations
     assert_eq!(last, &replies[4].header["data"]);
 }
 
+/// Chrome wrote both pages. It gives an emoji and a variable font a Type 3 font
+/// whose glyphs have y down, and that must not cost the page its text.
+#[test]
+fn a_page_chrome_wrote_with_an_emoji_or_a_variable_font_has_text() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/chrome-type3-fonts.pdf");
+    let expected = [
+        ["Before the emoji.", "Smile 😀 here.", "After the emoji."],
+        [
+            "Before the phrase.",
+            "One variable phrase inside a line.",
+            "After the phrase.",
+        ],
+    ];
+    let lines = |content: &Value| -> Vec<String> {
+        let mut text = String::new();
+        for item in content["items"].as_array().unwrap() {
+            text.push_str(item["str"].as_str().unwrap_or_default());
+            if item["hasEOL"] == true {
+                text.push('\n');
+            }
+        }
+        text.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+
+    // What the viewer selects and copies.
+    let read = |page: usize| {
+        json!({"read": {"generation": page, "operation": "readViewerData", "payload": {
+            "kind": "text", "pageNumber": page, "includeGlyphlessFonts": true,
+            "options": {
+                "includeMarkedContent": true, "disableNormalization": true,
+                "textBox": "view", "omitUnmappedText": true, "includeCharMetrics": true,
+            },
+        }}})
+        .to_string()
+    };
+    let replies = view(&[open(&path, "v1"), read(1), read(2)]);
+    for (reply, expected) in replies[1..].iter().zip(&expected) {
+        assert_eq!(lines(&reply.header["data"]["content"]), expected);
+    }
+
+    // What Find looks through.
+    let scratch = Scratch::new("chrome-text");
+    let request = json!({
+        "inputs": [&path], "scratch": &scratch.0,
+        "job": {"kind": "search", "options": {
+            "op": "text", "purpose": "visible-search", "pages": [1, 2],
+        }},
+    });
+    let event = serde_json::to_value(run(
+        &serde_json::to_vec(&request).unwrap(),
+        &Control::default(),
+        &|_, _| {},
+    ))
+    .unwrap();
+    assert_eq!(event["type"], "result", "{event}");
+    let output = scratch.0.join(event["result"]["output"].as_str().unwrap());
+    let pages = fs::read_to_string(output).unwrap();
+    assert_eq!(pages.lines().count(), 2);
+    for (page, expected) in pages.lines().zip(&expected) {
+        let page: Value = serde_json::from_str(page).unwrap();
+        assert_eq!(lines(&page[1]["content"]), expected);
+    }
+}
+
 #[test]
 fn desktop_direct_scan_keeps_its_good_rows_and_matches_both_tile_paths() {
     use std::io::Write as _;

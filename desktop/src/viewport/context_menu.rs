@@ -258,7 +258,7 @@ impl Viewer {
         };
         let focus = self.focus_state(window, cx);
         let is_pdf = focus.pdf;
-        let has_selection = hit.selected_text
+        let mut has_selection = hit.selected_text
             || self
                 .document
                 .as_ref()
@@ -305,8 +305,12 @@ impl Viewer {
             // so the Annotations sidebar and Style Inspector reflect it at once.
             if !self.editor.selected.contains(&annot_id) {
                 self.editor.select(Some(annot_id.clone()));
-                if let Some(doc) = &mut self.document {
-                    doc.text.clear();
+                // A press on the selected words is about them, whatever mark lies there.
+                if !hit.selected_text {
+                    if let Some(doc) = &mut self.document {
+                        doc.text.clear();
+                    }
+                    has_selection = false;
                 }
             }
             push_separator(&mut entries);
@@ -1116,7 +1120,7 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_sidebar(window, cx);
                 viewer.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx);
-                viewer.add_top_level_bookmark(cx);
+                viewer.add_top_level_bookmark(window, cx);
             });
         });
         cx.run_until_parked();

@@ -58,7 +58,11 @@ export type ExportFile = { suffix: string, offset: number, length: number, };
 
 export type ExportFormat = "jpeg" | "png" | "tiff" | "multipage-tiff" | "zip";
 
-export type ExportOptions = { source: ExportSource, format: ExportFormat, pageNumbers?: Array<number>, desktop: boolean, print?: boolean, maxPartBytes?: number, components?: Array<string>, };
+export type ExportOptions = { source: ExportSource, format: ExportFormat, pageNumbers?: Array<number>, desktop: boolean, print?: boolean,
+/**
+ * The resolution wanted for a print job. The pixel limits may lower it.
+ */
+printDpi?: number, maxPartBytes?: number, components?: Array<string>, };
 
 export type ExportPageSize = { widthPts: number, heightPts: number, };
 

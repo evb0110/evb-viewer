@@ -1661,6 +1661,7 @@ dependencies = [
  "accesskit_atspi_common",
  "anyhow",
  "arboard",
+ "async-io",
  "base64",
  "block2 0.6.2",
  "dirs",
@@ -1723,6 +1724,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "evb-updater",
+ "libc",
  "rcgen",
  "rustls",
  "rustls-webpki",

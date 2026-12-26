@@ -36,6 +36,8 @@ use std::{
 
 const BOOKMARK_ROW_HEIGHT: f32 = 42.0;
 const BOOKMARK_DRAG_START: f32 = 4.0;
+/// The longest name the reader can give a bookmark. A longer one that came with the file stays.
+const MAX_TITLE_BYTES: usize = 4_096;
 /// Matches Stable's `BOOKMARK_DROP_EDGE_ZONE_RATIO` (`DocumentBookmarkTreeItem.vue`).
 const BOOKMARK_DROP_EDGE_ZONE_RATIO: f32 = 0.28;
 const BOOKMARK_DRAG_EDGE_ZONE: f32 = 40.0;
@@ -856,20 +858,8 @@ fn all_parent_paths(items: &[Value]) -> BTreeSet<Path> {
 /// An entry's colour as `#rrggbb`, as Stable's `normalizeBookmarkColor` reads it. Black is
 /// the PDF default for outline entries, so it means none and the row follows the theme.
 fn shown_color(item: &Value) -> Option<String> {
-    let value = item["color"].as_str()?.trim().to_ascii_lowercase();
-    let digits = value.strip_prefix('#')?;
-    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let color = match digits.len() {
-        3 => digits.chars().fold("#".to_owned(), |mut out, digit| {
-            out.extend([digit, digit]);
-            out
-        }),
-        6 => value,
-        _ => return None,
-    };
-    (color != "#000000").then_some(color)
+    crate::shell::settings::normalize_hex_rgb_opt(item["color"].as_str()?)
+        .filter(|color| color != "#000000")
 }
 
 /// The visible rows of `items`: an entry's children show unless it is collapsed.
@@ -1507,30 +1497,31 @@ impl Viewer {
         }
     }
 
-    /// Applies one outline edit as an undoable metadata change of the shared document.
+    /// Applies one outline edit as an undoable metadata change of the shared document, and says
+    /// whether it did.
     fn edit_outline(
         &mut self,
         name: &'static str,
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Vec<Value>) -> Option<EditOutcome>,
-    ) {
+    ) -> bool {
         if self.editor.busy() {
-            return;
+            return false;
         }
         let Some((doc, mut edits)) = self.edit_snapshot() else {
-            return;
+            return false;
         };
         let doc_id = doc.id;
         let mut next = edits.metadata().clone();
         let Some(items) = next.bookmarks.as_mut() else {
             self.editor.feedback_key("bookmarks.unavailable");
             cx.notify();
-            return;
+            return false;
         };
         let Some(outcome) = change(items) else {
-            return;
+            return false;
         };
-        match edits.set_metadata(next) {
+        let applied = match edits.set_metadata(next) {
             Ok(true) => {
                 let new_gen = edits.generation();
                 self.commit_edits(edits, cx);
@@ -1566,13 +1557,17 @@ impl Viewer {
                 }
                 self.scroll_selected_bookmark_into_view();
                 self.record(json!({"event": "bookmarks-edited", "edit": name}));
+                true
             }
-            Ok(false) => {}
-            Err(error) => self
-                .editor
-                .feedback_error("errors.annotation.bookmarks", &error),
-        }
+            Ok(false) => false,
+            Err(error) => {
+                self.editor
+                    .feedback_error("errors.annotation.bookmarks", &error);
+                false
+            }
+        };
         cx.notify();
+        applied
     }
 
     fn selected_bookmark(&self) -> Option<Path> {
@@ -1636,21 +1631,32 @@ impl Viewer {
 
     /// Appends a new bookmark for the current page at the top level regardless of selection
     /// (§7 C7 Second review).
-    pub(super) fn add_top_level_bookmark(&mut self, cx: &mut Context<Self>) {
-        let page = self.page.saturating_sub(1) as u32;
-        let title = text(cx, "bookmarks.newBookmark");
-        self.edit_outline("add", cx, |items| {
-            edit::add(items, None, new_entry(&title, page))
+    pub(super) fn add_top_level_bookmark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_and_name("add", window, cx, |items, entry| {
+            edit::add(items, None, entry)
         });
     }
 
-    /// Inserts a new bookmark for the current page after the selected entry, or at the top level.
-    pub(super) fn add_bookmark(&mut self, cx: &mut Context<Self>) {
+    /// Adds a bookmark for the current page and opens its name, selected, for typing.
+    fn add_and_name(
+        &mut self,
+        name: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        add: impl FnOnce(&mut Vec<Value>, Value) -> Option<EditOutcome>,
+    ) {
         let page = self.page.saturating_sub(1) as u32;
-        let title = text(cx, "bookmarks.newBookmark");
+        let entry = new_entry(&text(cx, "bookmarks.newBookmark"), page);
+        if self.edit_outline(name, cx, |items| add(items, entry)) {
+            self.start_rename(window, cx);
+        }
+    }
+
+    /// Inserts a new bookmark for the current page after the selected entry, or at the top level.
+    pub(super) fn add_bookmark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let after = self.selected_bookmark();
-        self.edit_outline("add", cx, |items| {
-            edit::add(items, after.as_deref(), new_entry(&title, page))
+        self.add_and_name("add", window, cx, |items, entry| {
+            edit::add(items, after.as_deref(), entry)
         });
     }
 
@@ -1756,8 +1762,6 @@ impl Viewer {
         else {
             return;
         };
-        let page = self.page.saturating_sub(1) as u32;
-        let title = text(cx, "bookmarks.newBookmark");
         match choice {
             Edit => {
                 if let Some(outline) = self.outline() {
@@ -1766,18 +1770,18 @@ impl Viewer {
                 self.start_rename(window, cx);
             }
             AddSiblingAbove => {
-                self.edit_outline("add-before", cx, |items| {
-                    edit::add_before(items, &path, new_entry(&title, page))
+                self.add_and_name("add-before", window, cx, |items, entry| {
+                    edit::add_before(items, &path, entry)
                 });
             }
             AddSiblingBelow => {
-                self.edit_outline("add", cx, |items| {
-                    edit::add(items, Some(&path), new_entry(&title, page))
+                self.add_and_name("add", window, cx, |items, entry| {
+                    edit::add(items, Some(&path), entry)
                 });
             }
             AddChild => {
-                self.edit_outline("add-child", cx, |items| {
-                    edit::add_child(items, &path, new_entry(&title, page))
+                self.add_and_name("add-child", window, cx, |items, entry| {
+                    edit::add_child(items, &path, entry)
                 });
             }
             ToggleBold => {
@@ -2194,7 +2198,8 @@ impl Viewer {
             return;
         };
         let label = text(cx, "bookmarks.editBookmark");
-        let field = cx.new(|cx| Field::inline_search(&title, label, cx));
+        let field =
+            cx.new(|cx| Field::inline_search(&title, label, cx).with_max_bytes(MAX_TITLE_BYTES));
         field.update(cx, |field, cx| field.select_all_text(window, cx));
         let focus = field.focus_handle(cx);
         let blur = std::rc::Rc::new(cx.on_blur(&focus, window, |viewer, window, cx| {
@@ -2226,6 +2231,39 @@ impl Viewer {
             return;
         }
         self.finish_rename_with(true, false, window, cx);
+    }
+
+    /// Commits a rename as it stands, composition included.
+    pub(super) fn keep_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_rename_with(true, false, window, cx);
+    }
+
+    /// Opens the first bookmark for renaming and types over its title.
+    #[cfg(test)]
+    pub(crate) fn type_bookmark_title(
+        &mut self,
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui::EntityInputHandler as _;
+        self.toggle_sidebar(window, cx);
+        self.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx);
+        self.toggle_bookmark_edit_mode(window, cx);
+        let _ = self.sync_outline();
+        self.outline().expect("outline").selection = Selection::single(Some(vec![0]));
+        self.start_rename(window, cx);
+        let rename = self.outline().and_then(|outline| outline.rename.as_ref());
+        let field = rename.expect("the title is open").field.clone();
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, title, window, cx);
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_typing_bookmark_title(&self) -> bool {
+        let sidebar = self.tab.sidebar.as_ref();
+        sidebar.is_some_and(|sidebar| sidebar.outline.rename.is_some())
     }
 
     fn finish_rename(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -2449,14 +2487,14 @@ impl Viewer {
                     }
                 }
             }
-            "enter" if !m.modified() => {
+            "enter" | "space" if !m.modified() => {
                 if let Some(row) = current.and_then(|i| shown.get(i)).cloned() {
                     self.go_to_bookmark(&row, cx);
                 }
             }
             "f2" if editing && !m.modified() => self.start_rename(window, cx),
             "delete" if editing && !m.modified() => self.remove_bookmark(cx),
-            "insert" if editing && !m.modified() => self.add_bookmark(cx),
+            "insert" if editing && !m.modified() => self.add_bookmark(window, cx),
             // While reading these stop here, so they cannot delete a selected annotation.
             "f2" | "delete" | "insert" if !m.modified() => {}
             _ => return,
@@ -2515,7 +2553,9 @@ impl Viewer {
             let unavailable = matches!(
                 self.outline_source(),
                 OutlineSource::Pdf { ready: true, .. } | OutlineSource::Djvu { items: None, .. }
-            );
+            ) || self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).annotations_unreadable());
             if unavailable {
                 self.bookmarks_load
                     .set_ready((doc_id, generation, false), ());
@@ -2669,7 +2709,7 @@ impl Viewer {
                         icon_button("bookmark-add", "bookmarks.addTopLevel", "ph:plus", editable)
                             .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                 viewer.commit_inline_editors(window, cx);
-                                viewer.add_top_level_bookmark(cx);
+                                viewer.add_top_level_bookmark(window, cx);
                             })),
                     );
             }
@@ -2777,8 +2817,8 @@ impl Viewer {
             if editable && self.bookmark_edit_mode() {
                 empty = empty.child(
                     text_button("bookmark-add-first", "bookmarks.addFirst", true).on_click(
-                        cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                            viewer.add_top_level_bookmark(cx)
+                        cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                            viewer.add_top_level_bookmark(window, cx)
                         }),
                     ),
                 );
@@ -4440,6 +4480,66 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_new_bookmark_opens_its_name_and_space_goes_to_a_bookmark(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = outline_tab("bookmarks-name-new", five(), cx);
+        set_editing(&view, cx);
+        let titles = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, _| {
+                    let _ = viewer.sync_outline();
+                    let tree = &viewer.tab.sidebar.as_ref().unwrap().outline;
+                    let tree = &tree.cache.as_ref().unwrap().tree;
+                    titles(tree)
+                })
+            })
+        };
+        let before = titles(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.add_top_level_bookmark(window, cx))
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Chapter");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(titles(cx).last().unwrap(), &(0, "Chapter".to_owned()));
+        for _ in 0..2 {
+            undo_redo(&view, false, cx);
+        }
+        assert_eq!(titles(cx), before);
+
+        // Inside a closed branch, and Escape keeps the row with its first name.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.set_expanded(&vec![0], false, cx);
+                let target = viewer.bookmark_identity(&[0]).unwrap();
+                let choice = super::super::context_menu::BookmarkChoice::AddChild;
+                viewer.apply_bookmark_choice(target, choice, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Nested");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(titles(cx).len(), before.len() + 1);
+        assert!(!titles(cx).iter().any(|(_, title)| title == "Nested"));
+
+        click(&view, "D", Default::default(), cx);
+        let page = cx.update(|_, cx| view.read(cx).page);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.jump(if page == 1 { 2 } else { 1 });
+                let focus = &viewer.tab.sidebar.as_ref().unwrap().focuses.outline;
+                window.focus(&focus.clone(), cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("space");
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| view.read(cx).page), page);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn modified_clicks_choose_rows_in_edit_mode_only(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = outline_tab("bookmarks-multi-click", five(), cx);
         let shift = gpui::Modifiers::shift();
@@ -4664,6 +4764,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The system ends the app while an input method still composes a title.
+    #[gpui::test]
+    fn a_title_in_composition_is_kept_when_the_system_ends_the_app(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let items = vec![json!({"title": "Original", "pageIndex": 0, "items": []})];
+        let (dir, view, cx) = outline_tab("bookmark-composition", items, cx);
+        set_editing(&view, cx);
+        select_path(&view, &[0], cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.start_rename(window, cx);
+                let rename = viewer.outline().and_then(|outline| outline.rename.as_ref());
+                let field = rename.expect("rename active").field.clone();
+                field.update(cx, |field, cx| {
+                    field.replace_text_in_range(None, "Chapter ", window, cx);
+                    field.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+                    assert!(field.is_composing());
+                });
+                viewer.commit_rename_on_leave(window, cx);
+                assert!(viewer.is_typing_bookmark_title());
+                viewer.keep_typed_values(window, cx);
+                let (_, edits) = viewer.edit_snapshot().unwrap();
+                let bookmarks = edits.metadata().bookmarks.as_ref().unwrap();
+                assert_eq!(bookmarks[0]["title"], "Chapter ni");
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     fn bookmark_rename_commits_on_blur_pencil_panel_switch_save_and_keeps_old_on_empty_or_escape(
         cx: &mut gpui::TestAppContext,
@@ -4710,6 +4839,24 @@ mod tests {
         // Enter Edit Mode.
         cx.update(|window, _| window.activate_window());
         set_editing(&view, cx);
+
+        // A pasted text that is too long ends at the limit, on a whole letter.
+        start_and_type(&[0], &"я€".repeat(1_000), cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.finish_rename(true, window, cx));
+        });
+        assert_eq!(title_of(0, cx), "я€".repeat(819));
+        // Where nothing more fits, typing over a selection deletes nothing.
+        cx.update(|window, cx| {
+            let long = "a".repeat(5_000);
+            let field = cx.new(|cx| {
+                Field::inline_search(&long, "Name".into(), cx).with_max_bytes(MAX_TITLE_BYTES)
+            });
+            field.update(cx, |field, cx| {
+                field.replace_text_in_range(Some(0..10), "b", window, cx);
+                assert_eq!(field.text(), long);
+            });
+        });
 
         // 1. Clicking elsewhere (blurring focus to reading surface) commits and closes rename.
         start_and_type(&[0], "After Blur", cx);

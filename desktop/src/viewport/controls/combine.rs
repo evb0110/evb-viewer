@@ -410,6 +410,7 @@ impl Viewer {
         if self.controls.combine_page.is_none() {
             self.controls.combine_page = Some(CombinePage::new());
         }
+        crate::application::update::combine_shown(cx);
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -521,7 +522,8 @@ impl Viewer {
                     cx.notify();
                 } else if page.is_running() {
                     self.combine_cancel(cx);
-                } else if !page.is_busy() {
+                } else if !page.is_busy() && page.files.is_empty() {
+                    // A chosen list has no Undo, so only the way back leaves it.
                     self.close_combine_page(window, cx);
                 }
                 return true;
@@ -1897,6 +1899,7 @@ mod tests {
             let version = String::from("0.1.638");
             let held = StateSummary::Held {
                 version: version.clone(),
+                refusal: false,
             };
             update::test_support::install_mock(held, cx);
             viewer.open_combine_page(window, cx);
@@ -1955,12 +1958,16 @@ mod tests {
                 vec!["two.png", "one.pdf"]
             );
 
-            // Escape closes Combine page back to Start Recent.
+            // Escape keeps the chosen files and closes only an empty page, back to Start Recent.
             let esc = gpui::KeyDownEvent {
                 keystroke: gpui::Keystroke::parse("escape").unwrap(),
                 is_held: false,
                 prefer_character_input: false,
             };
+            assert!(viewer.combine_key(&esc, window, cx));
+            let page = viewer.controls.combine_page.as_mut().unwrap();
+            assert_eq!(page.file_names(), vec!["two.png", "one.pdf"]);
+            assert!(page.clear_files());
             assert!(viewer.combine_key(&esc, window, cx));
             assert!(!viewer.is_combine_page());
         });

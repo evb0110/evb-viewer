@@ -131,7 +131,7 @@ fn spec(owner: OwnerId, options: Value, resumable: bool) -> Spec {
 
 fn next(updates: &mpsc::Receiver<Update>) -> Update {
     updates
-        .recv_timeout(Duration::from_secs(20))
+        .recv_timeout(Duration::from_secs(30))
         .expect("an update")
 }
 
@@ -149,7 +149,7 @@ fn ending(updates: &mpsc::Receiver<Update>) -> Update {
 }
 
 fn read_pid(path: &Path) -> u32 {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if let Ok(text) = fs::read_to_string(path)
             && let Ok(pid) = text.trim().parse()
@@ -297,6 +297,32 @@ fn a_cancelled_job_leaves_no_child_and_no_scratch() {
     }
 }
 
+/// More inputs than the pipe holds, for an engine that hangs before it reads any.
+#[test]
+fn cancel_ends_an_engine_that_never_reads_its_request() {
+    for resumable in [false, true] {
+        let fixture = Fixture::new(&format!("deaf-{resumable}"));
+        fs::write(&fixture.engine, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        let supervisor = fixture.supervisor(1);
+        let (sender, updates) = mpsc::channel();
+        let mut spec = spec(1, json!({}), resumable);
+        spec.inputs = (0..4000)
+            .map(|page| PathBuf::from(format!("/scans/{page}/{}", "x".repeat(200))))
+            .collect();
+        let id = supervisor.submit(spec, sender).unwrap();
+        let Report::Started { engine, .. } = next(&updates).report else {
+            panic!("the engine is not handed over");
+        };
+        assert!(alive(engine));
+        assert!(!fixture.leftovers().is_empty());
+
+        assert!(supervisor.cancel(id));
+        assert!(matches!(ending(&updates).report, Report::Cancelled));
+        assert!(!alive(engine), "engine {engine} survived the cancel");
+        assert!(fixture.leftovers().is_empty(), "{:?}", fixture.leftovers());
+    }
+}
+
 #[test]
 fn reports_of_a_cancelled_attempt_are_dropped() {
     let fixture = Fixture::new("stale");
@@ -347,6 +373,129 @@ fn reports_of_a_cancelled_attempt_are_dropped() {
         }
     }
     assert!(fixture.leftovers().is_empty(), "{:?}", fixture.leftovers());
+}
+
+/// One place, a long job in it and another one waiting for it.
+fn one_place_taken(fixture: &Fixture) -> (Supervisor, mpsc::Receiver<Update>, [JobId; 2]) {
+    let supervisor = fixture.supervisor(1);
+    let (sender, updates) = mpsc::channel();
+    let long = || spec(1, json!({"steps": 10_000, "delayMs": 5}), false);
+    let ids = [(); 2].map(|()| supervisor.submit(long(), sender.clone()).unwrap());
+    while !matches!(next(&updates).report, Report::Started { .. }) {}
+    (supervisor, updates, ids)
+}
+
+/// Whether the long jobs are as `one_place_taken` left them: one runs and one waits.
+fn long_jobs_stay(supervisor: &Supervisor, ids: [JobId; 2]) -> bool {
+    let jobs = supervisor.active_jobs();
+    let phase = |id| jobs.iter().find(|job| job.id == id).map(|job| job.phase);
+    ids.map(phase) == [Some(Phase::Running), Some(Phase::Queued)]
+}
+
+/// A Save waits for this read, and a long job can take hours.
+#[test]
+fn the_annotations_a_save_needs_are_read_while_a_long_job_has_the_only_place() {
+    let fixture = Fixture::new("short-beside-long");
+    let (supervisor, _updates, long) = one_place_taken(&fixture);
+    let (sender, read) = mpsc::channel();
+    let reader = supervisor.clone();
+    thread::spawn(move || {
+        let stop = Stop::default();
+        let path = Path::new("opened.pdf");
+        let result = crate::pilot_edit::kinds::read_inventory_in(&reader, path, 1, 2, &stop, 10);
+        let _ = sender.send(result.map(drop));
+    });
+    let result = read
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the read ends beside the long job");
+    // The stand-in ran, and it writes no annotations.
+    assert_eq!(result.unwrap_err().message, "Missing annotation parse");
+    assert!(long_jobs_stay(&supervisor, long));
+    assert!(supervisor.stop_all(false, Instant::now() + Duration::from_secs(20)));
+}
+
+#[test]
+fn only_one_short_job_at_a_time_runs_beyond_the_limit() {
+    let fixture = Fixture::new("short-limit");
+    let (supervisor, _updates, long) = one_place_taken(&fixture);
+    let path = fixture.pid_file("gate");
+    let gate = fs::File::create(&path).unwrap();
+    gate.lock().unwrap();
+    let readers = [2, 3].map(|owner| {
+        let supervisor = supervisor.clone();
+        let held = spec(owner, json!({"holdUntilReleased": path}), false);
+        thread::spawn(move || supervisor.run_short(held, &Stop::default()).is_ok())
+    });
+    let end = Instant::now() + Duration::from_secs(20);
+    while supervisor.active_jobs().len() < 4 {
+        assert!(Instant::now() < end, "both short jobs are known");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(supervisor.running(), 2);
+    drop(gate);
+    assert!(readers.into_iter().all(|reader| reader.join().unwrap()));
+    assert!(long_jobs_stay(&supervisor, long));
+    assert_eq!(supervisor.running(), 1);
+    assert!(supervisor.stop_all(false, Instant::now() + Duration::from_secs(20)));
+}
+
+/// The long job keeps what it was promised, so the two together stay within the free memory.
+#[test]
+fn a_short_job_beyond_the_limit_takes_no_memory_promised_to_the_long_one() {
+    let fixture = Fixture::new("short-memory");
+    let (supervisor, _updates, long) = one_place_taken(&fixture);
+    let promised = supervisor.shared.lock().jobs[&long[0]].granted_mb;
+    let short = spec(2, json!({}), false);
+    let (_, report) = supervisor.run_short(short, &Stop::default()).unwrap();
+    let granted = report["memoryMb"].as_u64().unwrap();
+    // The free memory moves a little between the two starts; an equal share would be a half.
+    assert!(
+        granted >= 1 && granted <= (promised / 4).max(512),
+        "{granted} beside {promised}"
+    );
+    // With the long jobs gone, nothing is promised to anybody.
+    assert!(supervisor.stop_all(false, Instant::now() + Duration::from_secs(20)));
+    let state = supervisor.shared.lock();
+    assert_eq!(
+        state.jobs.values().map(|job| job.granted_mb).sum::<u64>(),
+        0
+    );
+}
+
+/// A damaged file can end the read at any point, and the user can close it meanwhile.
+#[test]
+fn a_short_job_that_fails_or_is_stopped_gives_its_place_back_at_once() {
+    let fixture = Fixture::new("short-place");
+    let (supervisor, _updates, long) = one_place_taken(&fixture);
+    let path = fixture.pid_file("gate");
+    let gate = fs::File::create(&path).unwrap();
+    let place_is_free = || {
+        assert_eq!(supervisor.running(), 1);
+        let next = supervisor.run_short(spec(3, json!({}), false), &Stop::default());
+        assert!(next.is_ok());
+        assert!(long_jobs_stay(&supervisor, long));
+    };
+    let crash = json!({"holdUntilReleased": path, "failAfterGate": true});
+    let failed = supervisor.run_short(spec(2, crash, false), &Stop::default());
+    assert!(matches!(failed, Err(Some(_))));
+    place_is_free();
+
+    gate.lock().unwrap();
+    let stop = Stop::default();
+    let reader = {
+        let (supervisor, stop) = (supervisor.clone(), stop.clone());
+        let held = spec(2, json!({"holdUntilReleased": path}), false);
+        thread::spawn(move || supervisor.run_short(held, &stop))
+    };
+    let end = Instant::now() + Duration::from_secs(20);
+    while supervisor.running() < 2 {
+        assert!(Instant::now() < end, "the short job runs");
+        thread::sleep(Duration::from_millis(5));
+    }
+    stop.stop();
+    assert!(matches!(reader.join().unwrap(), Err(None)));
+    place_is_free();
+    assert!(supervisor.stop_all(false, Instant::now() + Duration::from_secs(20)));
 }
 
 #[test]
@@ -440,6 +589,29 @@ fn one_limit_holds_across_windows() {
     assert!(fixture.leftovers().is_empty(), "{:?}", fixture.leftovers());
 }
 
+#[gpui::test]
+fn an_open_app_sweeps_now_and_then(cx: &mut gpui::TestAppContext) {
+    let fixture = Fixture::new("now-and-then");
+    let supervisor = fixture.supervisor(1);
+    // Its job let it go while another program held a file in it.
+    let left = fixture
+        .root
+        .join(format!("{}1-0-1", super::scratch::PREFIX));
+    fs::create_dir_all(&left).unwrap();
+    fs::write(left.join(super::scratch::OWNER_FILE), b"").unwrap();
+    let executor = cx.executor();
+    executor
+        .spawn(super::keep_swept(supervisor, executor.clone()))
+        .detach();
+    for _ in 0..2 {
+        cx.run_until_parked();
+        assert!(left.is_dir());
+        executor.advance_clock(super::SWEEP_EVERY / 2);
+    }
+    cx.run_until_parked();
+    assert!(!left.exists());
+}
+
 #[test]
 fn shutdown_keeps_a_checkpoint_for_the_next_session() {
     let fixture = Fixture::new("next-session");
@@ -480,15 +652,16 @@ fn shutdown_keeps_a_checkpoint_for_the_next_session() {
 #[test]
 fn stalled_job_times_out_and_reaps_child_while_active_progress_resets_timer() {
     let fixture = Fixture::new("inactivity-timeout");
-    let supervisor = fixture.supervisor_with_timeout(1, Duration::from_millis(350));
+    let supervisor = fixture.supervisor_with_timeout(1, Duration::from_secs(3));
 
-    // Active job: 6 steps × 100 ms = 600 ms total > 350 ms timeout, but each step resets timer.
+    // The limit also covers the start of the engine, which takes long on a busy machine.
+    // Active job: 5 steps × 800 ms = 4 s total > 3 s limit, but each step resets the timer.
     let (sender, updates) = mpsc::channel();
     supervisor
         .submit(
             spec(
                 1,
-                json!({"steps": 6, "delayMs": 100, "checkpoint": false}),
+                json!({"steps": 5, "delayMs": 800, "checkpoint": false}),
                 false,
             ),
             sender,
@@ -502,14 +675,14 @@ fn stalled_job_times_out_and_reaps_child_while_active_progress_resets_timer() {
     assert!(report["cores"].as_u64().is_some_and(|c| c >= 1));
     assert!(report["memoryMb"].as_u64().is_some_and(|m| m >= 512));
 
-    // Stalled job: sleeps 2000 ms before emitting progress -> exceeds 350 ms timeout.
+    // Stalled job: sleeps far longer than the limit before it emits progress.
     let pid_file = fixture.pid_file("stalled");
     let (sender, updates) = mpsc::channel();
     supervisor
         .submit(
             spec(
                 1,
-                json!({"steps": 1, "delayMs": 2000, "pidFile": pid_file, "checkpoint": false}),
+                json!({"steps": 1, "delayMs": 60_000, "pidFile": pid_file, "checkpoint": false}),
                 false,
             ),
             sender,
@@ -533,32 +706,38 @@ fn active_jobs_reports_running_pid_progress_and_clears_on_end() {
     let fixture = Fixture::new("active-jobs");
     let supervisor = fixture.supervisor(1);
     let pid_file = fixture.pid_file("active");
+    let gate_path = fixture.pid_file("active-gate");
+    let gate = fs::File::create(&gate_path).unwrap();
+    gate.lock().unwrap();
     let (sender, updates) = mpsc::channel();
     let id = supervisor
         .submit(
             spec(
                 7,
-                json!({"steps": 3, "delayMs": 120, "pidFile": pid_file, "checkpoint": false}),
+                json!({
+                    "steps": 3,
+                    "holdUntilReleased": gate_path,
+                    "pidFile": pid_file,
+                    "checkpoint": false
+                }),
                 false,
             ),
             sender,
         )
         .unwrap();
+    let Report::Started { engine, .. } = next(&updates).report else {
+        panic!("expected started report for job {id}");
+    };
     let pid = read_pid(&pid_file);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut saw_running = false;
-    while Instant::now() < deadline {
-        let jobs = supervisor.active_jobs();
-        if let Some(job) = jobs.iter().find(|j| j.id == id)
-            && job.engine_pid == Some(pid)
-            && job.phase == Phase::Running
-        {
-            saw_running = true;
-            break;
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-    assert!(saw_running, "expected running job {id} with pid {pid}");
+    assert_eq!(engine, pid);
+    let jobs = supervisor.active_jobs();
+    assert!(
+        jobs.iter()
+            .any(|j| j.id == id && j.engine_pid == Some(pid) && j.phase == Phase::Running),
+        "expected running job {id} with pid {pid}, got {jobs:?}"
+    );
+    gate.unlock().unwrap();
+    drop(gate);
     let done = ending(&updates);
     assert!(matches!(done.report, Report::Completed { .. }));
     assert!(

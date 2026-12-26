@@ -11,6 +11,7 @@
 //! answers always decides, and the mirror never takes part in the selection.
 //! Linux has no such way around GitHub, because root installs what it accepts.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, Write};
@@ -21,7 +22,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha512};
 
-use crate::transport::{Endpoints, Route, Transport, TransportError};
+use crate::transport::{DownloadOutcome, Endpoints, Pace, Route, Sink, Transport, TransportError};
 use crate::version::{Channel, ReleaseTag};
 use crate::{Identity, PublisherEvidence, PublisherPolicy, PublisherVerifier, Refusal, Target};
 
@@ -53,7 +54,8 @@ pub struct CheckRequest<'a> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Selection {
-    /// Nothing newer is eligible. `latest` is the selected tag, if any.
+    /// Nothing newer is eligible, or it does not run on this system. `latest`
+    /// is the selected tag, if any and if it runs here.
     UpToDate {
         latest: Option<ReleaseTag>,
         cohort: Option<String>,
@@ -133,6 +135,8 @@ pub struct Updater {
     policy: PublisherPolicy,
     /// Offers only releases with [`NATIVE_MARKER`].
     native_only: bool,
+    /// Takes the release's disk image, which a person installs.
+    disk_image: bool,
 }
 
 /// A staged installer whose bytes, eligibility and publisher were verified
@@ -240,6 +244,7 @@ impl Updater {
             target,
             policy,
             native_only,
+            disk_image: false,
         })
     }
 
@@ -267,6 +272,7 @@ impl Updater {
             target: config.target,
             policy: config.policy,
             native_only: config.native_only,
+            disk_image: false,
         })
     }
 
@@ -280,6 +286,28 @@ impl Updater {
             target: self.target,
             policy: self.policy,
             native_only: self.native_only,
+            disk_image: self.disk_image,
+        }
+    }
+
+    /// The same updater for the disk image of the release instead of its update
+    /// file. Both close together.
+    pub fn for_disk_image(&self) -> Self {
+        Self {
+            transport: self.transport.clone(),
+            disk_image: true,
+            ..self.reconnected()
+        }
+    }
+
+    /// The release file that is staged for `tag`.
+    fn artifact_name(&self, tag: &ReleaseTag) -> Result<String, Refusal> {
+        let update = self.target.feed(tag)?.artifact;
+        if self.disk_image {
+            disk_image_of(&update)
+                .ok_or(Refusal::UnsupportedTarget("this system has no disk image"))
+        } else {
+            Ok(update)
         }
     }
 
@@ -317,7 +345,16 @@ impl Updater {
                 });
             }
         };
-        let artifact = self.authenticate(&selected)?;
+        let artifact = match self.authenticate(&selected) {
+            // Nothing newer runs here, which is no failure.
+            Err(Refusal::SystemTooOld(_)) => {
+                return Ok(Selection::UpToDate {
+                    latest: None,
+                    cohort,
+                });
+            }
+            artifact => artifact?,
+        };
         let tag = selected.tag;
         match artifact {
             None => Ok(Selection::NoFeed { tag, cohort }),
@@ -350,9 +387,12 @@ impl Updater {
         let record = match self.release_record(tag) {
             // Never after an answer that GitHub gave and this updater refused.
             // Landing relays only the update files, so it cannot say whether
-            // the release is a native one.
+            // the release is a native one, and it has no disk image.
             Err(Refusal::Unavailable(_))
-                if self.may_relay() && !self.native_only && !selected.relayed.is_empty() =>
+                if self.may_relay()
+                    && !self.native_only
+                    && !self.disk_image
+                    && !selected.relayed.is_empty() =>
             {
                 ReleaseRecord::relayed(selected, &self.endpoints)
             }
@@ -388,14 +428,33 @@ impl Updater {
             metadata,
             &feed.artifact,
         )?;
-        if !entry.runs_on(windows_version()) {
-            return Ok(None);
+        if !entry.runs_on(system_version()) {
+            return Err(Refusal::SystemTooOld(tag.clone()));
         }
         if entry.size != artifact.size {
             return Err(Refusal::Metadata(format!(
                 "{metadata} lists {} bytes for {}, GitHub {}",
                 entry.size, feed.artifact, artifact.size
             )));
+        }
+        if self.disk_image {
+            let name = self.artifact_name(tag)?;
+            let Some(image) = record.asset(&name, &self.endpoints, MAX_ARTIFACT_BYTES)? else {
+                return Ok(None);
+            };
+            // The feeds of Next do not list it.
+            let listed = entry.disk_image;
+            if listed.is_some_and(|(size, _)| size != image.size) {
+                return Err(Refusal::Metadata(format!(
+                    "{metadata} and GitHub give {name} different sizes"
+                )));
+            }
+            return Ok(Some(Asset {
+                name,
+                size: image.size,
+                sha256: image.sha256,
+                sha512: listed.map(|(_, sha512)| sha512),
+            }));
         }
         Ok(Some(Asset {
             name: feed.artifact,
@@ -428,7 +487,7 @@ impl Updater {
                     running: request.running.clone(),
                 });
             }
-            if self.target.feed(&candidate.tag)?.artifact != candidate.artifact.name {
+            if self.artifact_name(&candidate.tag)? != candidate.artifact.name {
                 return Err(Refusal::Metadata(
                     "candidate does not match the target and tag".into(),
                 ));
@@ -476,7 +535,7 @@ impl Updater {
             let staged = ReleaseTag::parse_tag(&receipt.tag).ok_or_else(|| {
                 Refusal::Integrity("the stage receipt names no valid tag".to_owned())
             })?;
-            if self.target.feed(&staged)?.artifact != receipt.artifact {
+            if self.artifact_name(&staged)? != receipt.artifact {
                 return Err(Refusal::Integrity(
                     "the stage receipt names another target's installer".to_owned(),
                 ));
@@ -561,6 +620,22 @@ impl Updater {
         clear_stage(dir)
     }
 
+    /// Removes what is staged in `dir` once `running` is no older, for a release
+    /// that a person installs, so that nothing else reports the end. The version
+    /// of another app says nothing about that. Whether something is left.
+    pub fn discard_installed(dir: &Path, running: &ReleaseTag) -> Result<bool, Refusal> {
+        let _lock = StageLock::acquire(dir)?;
+        let open = read_receipt(dir)
+            .ok()
+            .flatten()
+            .and_then(|receipt| ReleaseTag::parse_tag(&receipt.tag))
+            .is_some_and(|staged| staged.channel() != running.channel() || staged > *running);
+        if !open {
+            clear_stage(dir)?;
+        }
+        Ok(open)
+    }
+
     /// Each product line follows its own releases only. Next must never take a
     /// Stable release, which is another application.
     fn select_tag(
@@ -605,13 +680,9 @@ impl Updater {
         }
         match fetched.status {
             200 => {}
-            // Nothing is eligible. The Stable answer is a 503 during an outage
-            // too, which must not look like a withdrawal, so it says which.
-            503 if self.channel == Channel::Nightly
-                || fetched.catalog.as_deref() == Some("none-eligible") =>
-            {
-                return Ok(None);
-            }
+            // Nothing is eligible. An outage can be a 503 too, which must not
+            // look like a withdrawal, so the website says which.
+            503 if fetched.catalog.as_deref() == Some("none-eligible") => return Ok(None),
             status => {
                 return Err(Refusal::Unavailable(format!(
                     "{url} answered HTTP {status}"
@@ -808,19 +879,76 @@ impl Updater {
         dir: &Path,
         mut progress: impl FnMut(Option<u8>) -> ControlFlow<()>,
     ) -> Result<(), Refusal> {
-        first_reachable(
-            self.sources(&candidate.tag, &candidate.artifact.name),
-            |source| self.download_from(source, &candidate.artifact, dir, &mut progress),
-        )
+        let reported = Cell::new(0_u8);
+        let mut progress = |tick: Option<u8>| {
+            let tick = tick.filter(|&percent| {
+                if percent > reported.get() {
+                    reported.set(percent);
+                    true
+                } else {
+                    false
+                }
+            });
+            progress(tick)
+        };
+        let sources = self.sources(&candidate.tag, &candidate.artifact.name);
+        let [primary, rest @ ..] = sources.as_slice() else {
+            unreachable!("sources always contains GitHub");
+        };
+        let mirror = rest.first();
+        let mut try_mirror = |primary_eta_us: Option<u128>,
+                              progress: &mut _|
+         -> Result<bool, TransportError> {
+            let Some(mirror) = mirror else {
+                return Ok(false);
+            };
+            let before = reported.get();
+            let result =
+                self.try_faster_source(mirror, &candidate.artifact, dir, primary_eta_us, progress);
+            if !matches!(result, Ok(true)) {
+                reported.set(before);
+            }
+            result
+        };
+        let pace = if mirror.is_some() {
+            Pace::primary(&mut try_mirror)
+        } else {
+            Pace::Unlimited
+        };
+        let result = self.download_from(primary, &candidate.artifact, dir, pace, &mut progress);
+        match result {
+            Err(Refusal::Unavailable(first)) => {
+                let Some(mirror) = mirror else {
+                    return Err(Refusal::Unavailable(first));
+                };
+                match self.download_from(
+                    mirror,
+                    &candidate.artifact,
+                    dir,
+                    Pace::Unlimited,
+                    &mut progress,
+                ) {
+                    Err(Refusal::Unavailable(second)) => {
+                        Err(Refusal::Unavailable(format!("{first}; {second}")))
+                    }
+                    other => other,
+                }
+            }
+            other => other,
+        }
     }
 
-    fn download_from(
+    fn download_from<P>(
         &self,
         source: &Source,
         asset: &Asset,
         dir: &Path,
-        progress: impl FnMut(Option<u8>) -> ControlFlow<()>,
-    ) -> Result<(), Refusal> {
+        pace: Pace<'_, P>,
+        progress: &mut P,
+    ) -> Result<(), Refusal>
+    where
+        P: FnMut(Option<u8>) -> ControlFlow<()>,
+    {
         let partial = dir.join(format!("{}.partial", asset.name));
         let file = File::create_new(&partial).map_err(storage)?;
         let mut sink = HashingWriter::new(file);
@@ -829,19 +957,26 @@ impl Updater {
             Route::Origins(&source.origins),
             asset.size,
             &mut sink,
+            pace,
             progress,
         );
         let (file, sha256, sha512) = sink.finish();
+        if matches!(result, Ok(DownloadOutcome::OtherSource)) {
+            drop(file);
+            fs::remove_file(&partial).map_err(storage)?;
+            return Ok(());
+        }
         let failure = match result {
-            Ok(()) if asset.is((asset.size, sha256, sha512)) => {
+            Ok(DownloadOutcome::Completed) if asset.is((asset.size, sha256, sha512)) => {
                 crate::sync_file(&file).map_err(storage)?;
                 drop(file);
                 fs::rename(&partial, dir.join(&asset.name)).map_err(storage)?;
                 return sync_dir(dir);
             }
-            Ok(()) => {
+            Ok(DownloadOutcome::Completed) => {
                 Refusal::Integrity("the installer differs from the authenticated digests".into())
             }
+            Ok(DownloadOutcome::OtherSource) => unreachable!(),
             Err(TransportError::Length(message)) => Refusal::Integrity(message),
             Err(TransportError::Cancelled) => Refusal::Cancelled,
             Err(TransportError::Sink(message)) => Refusal::Storage(message),
@@ -850,6 +985,59 @@ impl Updater {
         drop(file);
         fs::remove_file(&partial).map_err(storage)?;
         Err(failure)
+    }
+
+    fn try_faster_source<P>(
+        &self,
+        source: &Source,
+        asset: &Asset,
+        dir: &Path,
+        primary_eta_us: Option<u128>,
+        progress: &mut P,
+    ) -> Result<bool, TransportError>
+    where
+        P: FnMut(Option<u8>) -> ControlFlow<()>,
+    {
+        let partial = dir.join(format!("{}.mirror.partial", asset.name));
+        let Ok(file) = File::create_new(&partial) else {
+            return Ok(false);
+        };
+        let mut sink = HashingWriter::new(file);
+        let result = self.transport.download(
+            &source.url,
+            Route::Origins(&source.origins),
+            asset.size,
+            &mut sink,
+            Pace::challenger(primary_eta_us),
+            progress,
+        );
+        let (file, sha256, sha512) = sink.finish();
+        match result {
+            Ok(DownloadOutcome::Completed) if asset.is((asset.size, sha256, sha512)) => {
+                let synced = crate::sync_file(&file);
+                drop(file);
+                let staged = synced.and_then(|()| fs::rename(&partial, dir.join(&asset.name)));
+                match staged {
+                    Ok(()) => sync_dir(dir)
+                        .map(|()| true)
+                        .map_err(|error| TransportError::Sink(error.to_string())),
+                    Err(error) => {
+                        let _ = fs::remove_file(&partial);
+                        Err(TransportError::Sink(error.to_string()))
+                    }
+                }
+            }
+            Err(TransportError::Cancelled) => {
+                drop(file);
+                let _ = fs::remove_file(&partial);
+                Err(TransportError::Cancelled)
+            }
+            _ => {
+                drop(file);
+                let _ = fs::remove_file(&partial);
+                Ok(false)
+            }
+        }
     }
 
     /// Re-hashes the bytes on disk against the fresh candidate and verifies the publisher.
@@ -977,8 +1165,9 @@ fn github_tag(tag: &ReleaseTag) -> String {
     }
 }
 
-/// `major.minor.build` of the running Windows, as electron-updater compares it.
-fn windows_version() -> Option<[u64; 3]> {
+/// `major.minor.build` of the running Windows or the Darwin version of the
+/// running macOS, as electron-updater compares them (`os.release()`).
+fn system_version() -> Option<[u64; 3]> {
     #[cfg(windows)]
     {
         use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
@@ -993,7 +1182,37 @@ fn windows_version() -> Option<[u64; 3]> {
             [info.dwMajorVersion, info.dwMinorVersion, info.dwBuildNumber].map(u64::from),
         )
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::{c_char, c_int, c_void};
+        unsafe extern "C" {
+            // <sys/sysctl.h>
+            fn sysctlbyname(
+                name: *const c_char,
+                old: *mut c_void,
+                old_size: *mut usize,
+                new: *mut c_void,
+                new_size: usize,
+            ) -> c_int;
+        }
+        let mut text = [0u8; 64];
+        let mut size = text.len();
+        // SAFETY: the name is NUL-terminated, and `text` holds `size` bytes.
+        let status = unsafe {
+            sysctlbyname(
+                c"kern.osrelease".as_ptr(),
+                text.as_mut_ptr().cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        let release = std::ffi::CStr::from_bytes_until_nul(&text).ok()?;
+        (status == 0)
+            .then(|| parse_system_version(release.to_str().ok()?))
+            .flatten()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         None
     }
@@ -1094,15 +1313,17 @@ impl ReleaseRecord {
 struct FeedEntry {
     size: u64,
     sha512: [u8; 64],
-    minimum_windows: Option<[u64; 3]>,
+    /// Size and SHA-512 of the disk image, if the feed lists it.
+    disk_image: Option<(u64, [u8; 64])>,
+    minimum_system: Option<[u64; 3]>,
 }
 
 impl FeedEntry {
     /// An unknown system version does not hold an update back. The installer
     /// checks the system itself.
-    fn runs_on(&self, windows: Option<[u64; 3]>) -> bool {
-        match (self.minimum_windows, windows) {
-            (Some(minimum), Some(windows)) => windows >= minimum,
+    fn runs_on(&self, system: Option<[u64; 3]>) -> bool {
+        match (self.minimum_system, system) {
+            (Some(minimum), Some(system)) => system >= minimum,
             _ => true,
         }
     }
@@ -1115,6 +1336,13 @@ struct FeedFile {
     size: Option<String>,
     block_map_size: Option<String>,
     admin: Option<String>,
+}
+
+/// The disk image beside a macOS update file.
+pub(crate) fn disk_image_of(artifact: &str) -> Option<String> {
+    artifact
+        .strip_suffix(".zip")
+        .map(|base| format!("{base}.dmg"))
 }
 
 /// Parses electron-builder's `latest*.yml` strictly: the fixed shape it writes,
@@ -1163,9 +1391,8 @@ fn parse_feed(
             "path" => set_once(&mut path, value),
             "sha512" => set_once(&mut sha512, value),
             "releaseDate" => set_once(&mut release_date, value),
-            // electron-updater compares it with the Darwin version on macOS, so
-            // only the Windows feeds of Stable may carry it.
-            "minimumSystemVersion" if metadata.starts_with("latest-win-") => {
+            // The Darwin version on macOS. Only the feeds of Stable may carry it.
+            "minimumSystemVersion" if metadata.starts_with("latest-") => {
                 set_once(&mut minimum, value)
             }
             "files" if value.is_empty() && !saw_files => {
@@ -1182,16 +1409,14 @@ fn parse_feed(
     if path.as_deref() != Some(artifact) {
         return Err(refuse(format!("path is not {artifact}")));
     }
-    let minimum_windows = minimum
+    let minimum_system = minimum
         .map(|value| {
             parse_system_version(&value)
                 .ok_or_else(|| refuse(format!("invalid minimumSystemVersion {value}")))
         })
         .transpose()?;
-    let mut matching = None;
-    let companion = artifact
-        .strip_suffix(".zip")
-        .map(|base| format!("{base}.dmg"));
+    let (mut matching, mut disk_image) = (None, None);
+    let companion = disk_image_of(artifact);
     let mut names = HashSet::new();
     for file in &files {
         let (Some(url), Some(file_sha512), Some(size)) = (&file.url, &file.sha512, &file.size)
@@ -1222,6 +1447,8 @@ fn parse_feed(
         }
         if url == artifact {
             matching = Some((file_sha512, size, digest));
+        } else {
+            disk_image = Some((size, digest));
         }
     }
     let (file_sha512, size, digest) =
@@ -1234,7 +1461,8 @@ fn parse_feed(
     Ok(FeedEntry {
         size,
         sha512: digest,
-        minimum_windows,
+        disk_image,
+        minimum_system,
     })
 }
 
@@ -1567,6 +1795,16 @@ impl HashingWriter {
     }
 }
 
+impl Sink for HashingWriter {
+    fn restart(&mut self) -> io::Result<()> {
+        self.file.set_len(0)?;
+        self.file.rewind()?;
+        self.sha256 = Sha256::new();
+        self.sha512 = Sha512::new();
+        Ok(())
+    }
+}
+
 impl Write for HashingWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let written = self.file.write(bytes)?;
@@ -1640,7 +1878,7 @@ releaseDate: '2026-12-19T13:32:32.386Z'
     }
 
     #[test]
-    fn minimum_windows_version_is_read_from_the_stable_windows_feeds_only() {
+    fn the_oldest_system_is_read_from_the_stable_feeds_only() {
         let tag = ReleaseTag::parse_tag("v0.1.638").unwrap();
         let digest = base64::engine::general_purpose::STANDARD.encode([7_u8; 64]);
         let name = "EVB-Viewer-0.1.638-x64-setup.exe";
@@ -1660,7 +1898,20 @@ releaseDate: '2026-12-19T13:32:32.386Z'
             assert!(parse("latest-win-x64.yml", invalid).is_err(), "{invalid}");
         }
         assert!(parse("next-win-x64.yml", "10.0.17134").is_err());
-        assert!(parse("latest-mac.yml", "10.0.17134").is_err());
+        assert!(parse("next-mac.yml", "23.0.0").is_err());
+        // macOS 14 is Darwin 23.
+        let entry = parse("latest-mac.yml", "23.0.0").unwrap();
+        assert!(entry.runs_on(Some([23, 0, 0])));
+        assert!(entry.runs_on(Some([25, 1, 0])));
+        assert!(!entry.runs_on(Some([22, 6, 0])));
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn the_running_system_has_a_version() {
+        // Windows 10 or macOS 11.
+        let oldest = if cfg!(windows) { 10 } else { 20 };
+        assert!(system_version().unwrap()[0] >= oldest);
     }
 
     #[test]

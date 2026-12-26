@@ -41,8 +41,9 @@ const DRAFT_REVISION: &str = "draftRevision";
 const DRAFT_DETACHED: &str = "draftDetached";
 /// On a text box's identity: where its open editor was placed, while the text still sizes the box.
 const DRAFT_GROWS: &str = "draftGrows";
-/// An editor the predecessor has no draft for: a comment on a markup, whose text then also stands in the
-/// entity, and an editor of a deleted annotation. One draft that names no active entity of its kind stops
+/// An editor the predecessor has no draft for: a comment on a markup and an editor of a deleted annotation.
+/// Its text then also stands in the entity, the only part that outlives the predecessor. A deleted one is
+/// there with that text, not deleted, as a Save writes it; `deletion` names the changes it really has. One draft that names no active entity of its kind stops
 /// the predecessor's draft writer, and an unknown draft kind refuses its whole record.
 const DRAFT_EDITOR: &str = "draftEditor";
 const UNSUPPORTED: &str = "Unsupported or incomplete annotation recovery data";
@@ -422,7 +423,14 @@ impl Entry {
             if id.as_str() != Some(&self.entity.identity.id) || self.editor.is_some() {
                 return None;
             }
-            if let Some(committed) = folded.get("contents") {
+            if let Some(text) = folded.get("text") {
+                let deletion = folded.get("deletion")?.as_array()?.iter();
+                let names = deletion.map(|name| name.as_str().map(str::to_owned));
+                self.changed = Some(names.collect::<Option<_>>()?);
+                self.entity.deleted = true;
+                let key = text_key(self.entity.kind)?;
+                self.entity.fields.insert(key.into(), text.clone());
+            } else if let Some(committed) = folded.get("contents") {
                 if folded.get("changes") == Some(&Value::Bool(true)) {
                     self.withdraw(&["contents"])?;
                 }
@@ -480,7 +488,7 @@ fn known(kind: Kind, key: &str) -> bool {
             ),
             Kind::Note => matches!(
                 key,
-                "contents" | "position" | "color" | "open" | "recoveryData"
+                "contents" | "position" | "color" | "open" | "readOnly" | "recoveryData"
             ),
             Kind::TextMarkup => matches!(
                 key,
@@ -514,6 +522,29 @@ fn portable(entity: Entity) -> Entity {
     entity
 }
 
+pub(super) fn is_too_long(note: &NoteDraft) -> bool {
+    note.text.encode_utf16().count() > MAX_TEXT
+}
+
+/// Whether the `record` holds the text of an open editor of one of the annotations `ids`.
+pub(super) fn holds_note(record: &Value, ids: &[String]) -> bool {
+    let payload = &record["annotationRecovery"]["payload"];
+    let is_one = |id: &Value| {
+        id.as_str()
+            .is_some_and(|id| ids.iter().any(|one| one == id))
+    };
+    let any = |list: &str, holds: &dyn Fn(&Value) -> bool| {
+        payload[list]
+            .as_array()
+            .is_some_and(|list| list.iter().any(holds))
+    };
+    any("drafts", &|draft| is_one(&draft["annotationId"]))
+        || any("entities", &|entity| {
+            let identity = &entity["identity"];
+            is_one(&identity["id"]) && identity.get(DRAFT_EDITOR).is_some()
+        })
+}
+
 /// The record a crash leaves of the edits the working bytes lack.
 /// `None` when they hold every edit, as after a page change that wrote them: the
 /// document is unsaved, but there is nothing to replay.
@@ -535,7 +566,7 @@ pub(super) fn encode(
     }
     let committed: BTreeSet<String> = changes.keys().cloned().collect();
     for (tab, note) in notes {
-        if note.text.encode_utf16().count() > MAX_TEXT {
+        if is_too_long(note) {
             return Err(Error::new("drafts", "The open note is too long to recover")
                 .with_reason(crate::engine::UserReason::RecoveryNoteTooLong));
         }
@@ -647,7 +678,19 @@ pub(super) fn encode(
             .find(|entity| entity["identity"]["id"] == note.id())
             .expect("the editor has an entity");
         let mut folded = json!({"draft": draft});
-        if !pending_deletion {
+        if pending_deletion {
+            let key = text_key(entity.kind).expect("the editor has a text");
+            if !note.text.trim().is_empty() && recorded[key] != note.text.as_str() {
+                folded["text"] = std::mem::replace(&mut recorded[key], json!(note.text));
+                recorded["deleted"] = json!(false);
+                let names = changes[note.id()]
+                    .as_array_mut()
+                    .expect("changed fields are a list");
+                folded["deletion"] = json!(names);
+                names.retain(|name| name != "deleted" && name != key);
+                names.push(json!(key));
+            }
+        } else {
             folded["contents"] = recorded["contents"].take();
             recorded["contents"] = json!(note.text);
             if !detached && folded["contents"] != recorded["contents"] {
@@ -699,22 +742,6 @@ pub(super) fn encode(
         "heldFields": {}, "metadata": metadata, "entities": entities, "drafts": drafts
     });
     Ok(Some(envelope(payload, edits.generation, id, &token)))
-}
-
-/// The record of recovered metadata a Save cannot write, for the revision it commits.
-pub(super) fn encode_waiting(
-    parts: crate::history::metadata::Recovered,
-    generation: u64,
-    id: &str,
-    revision: u64,
-) -> Value {
-    let token = revision.to_string();
-    let payload = json!({
-        "version": 3, "annotationReadRevision": token,
-        "annotationMutationGeneration": generation, "changedFields": {},
-        "heldFields": {}, "metadata": metadata_parts(parts, generation), "entities": [], "drafts": []
-    });
-    envelope(payload, generation, id, &token)
 }
 
 fn envelope(payload: Value, generation: u64, id: &str, token: &str) -> Value {
@@ -773,11 +800,23 @@ fn rect(value: Option<&Value>) -> Option<Rect> {
         .filter(Rect::valid)
 }
 
-fn on_page(value: Option<&Value>) -> bool {
-    let inside = |n: f64| (-1e-9..=1.0 + 1e-9).contains(&n);
-    let point = |p: &Value| {
-        finite(p.get("x")).is_some_and(inside) && finite(p.get("y")).is_some_and(inside)
-    };
+/// The limits of the shape writer (`validate_shape_geometry`): the rounding it takes at the page edge,
+/// how many page sizes a line or drawing may reach, and the widest stroke in points.
+const PAGE_EDGE_SLACK: f64 = 1e-6;
+const SHAPE_REACH: f64 = 10_000.;
+const MAX_SHAPE_STROKE_WIDTH: f64 = 1_000_000.;
+
+fn on_page(n: f64) -> bool {
+    (-PAGE_EDGE_SLACK..=1. + PAGE_EDGE_SLACK).contains(&n)
+}
+
+fn in_reach(n: f64) -> bool {
+    n.abs() <= SHAPE_REACH
+}
+
+fn points_fit(value: Option<&Value>, fits: fn(f64) -> bool) -> bool {
+    let point =
+        |p: &Value| finite(p.get("x")).is_some_and(fits) && finite(p.get("y")).is_some_and(fits);
     value.is_none_or(|v| {
         v.as_array().is_some_and(|items| {
             items.iter().all(|item| match item {
@@ -868,24 +907,30 @@ fn validate(entity: &Entity, page: PageBox) -> Result<(), &'static str> {
             let bounds: Option<Rect> = fields
                 .get("rect")
                 .and_then(|r| serde_json::from_value(r.clone()).ok());
+            // A line or drawing of another program can reach past the page.
+            let fits = match text("tool") {
+                Some("rectangle" | "circle") => on_page,
+                _ => in_reach,
+            };
             matches!(
                 text("tool"),
                 Some("draw" | "rectangle" | "circle" | "line" | "arrow")
             ) && bounds.is_some_and(|r| {
                 r.width >= 0.
                     && r.height >= 0.
-                    && r.left >= -1e-9
-                    && r.top >= -1e-9
-                    && r.left + r.width <= 1.0 + 1e-9
-                    && r.top + r.height <= 1.0 + 1e-9
-            }) && rgb(fields.get("strokeColor")).is_some()
-                && finite(fields.get("strokeWidth")).is_some_and(|n| n > 0.)
+                    && [r.left, r.top, r.left + r.width, r.top + r.height]
+                        .into_iter()
+                        .all(fits)
+            }) && (text("strokeColor") == Some("transparent")
+                || rgb(fields.get("strokeColor")).is_some())
+                && finite(fields.get("strokeWidth"))
+                    .is_some_and(|n| (0. ..=MAX_SHAPE_STROKE_WIDTH).contains(&n))
                 && fields
                     .get("fill")
                     .is_some_and(|v| v.is_null() || v == "transparent" || rgb(Some(v)).is_some())
                 && finite(fields.get("opacity")).is_some_and(|n| (0.0..=1.0).contains(&n))
-                && on_page(fields.get("points"))
-                && on_page(fields.get("strokes"))
+                && points_fit(fields.get("points"), fits)
+                && points_fit(fields.get("strokes"), fits)
                 && ["pdfSubtype", "lineStartStyle", "lineEndStyle"]
                     .iter()
                     .all(|key| fields.get(*key).is_none_or(Value::is_string))
@@ -894,21 +939,39 @@ fn validate(entity: &Entity, page: PageBox) -> Result<(), &'static str> {
     if valid { Ok(()) } else { Err(UNSUPPORTED) }
 }
 
-/// A draft's image bytes are there and are the image its record names: its length and SHA-256.
-fn media_resolves(image: &Value, data_base64: Option<&str>) -> bool {
+/// Whether `data_base64` decodes under standard base64 to `byte_length` bytes with lowercase
+/// hex SHA-256 `sha256`.
+pub(crate) fn raster_bytes_match(data_base64: &str, byte_length: u64, sha256: &str) -> bool {
     use base64::Engine as _;
     use sha2::{Digest, Sha256};
-    let Some(bytes) =
-        data_base64.and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
-    else {
+    base64::engine::general_purpose::STANDARD
+        .decode(data_base64)
+        .ok()
+        .is_some_and(|bytes| {
+            bytes.len() as u64 == byte_length
+                && crate::store::witness::hex(&Sha256::digest(&bytes)) == sha256
+        })
+}
+
+/// A draft's image bytes are there and are the image its record names: its length and SHA-256.
+fn media_resolves(image: &Value, data_base64: Option<&str>) -> bool {
+    let (Some(data), Some(length), Some(expected)) = (
+        data_base64,
+        image["byteLength"].as_u64(),
+        image["sha256"].as_str(),
+    ) else {
         return false;
     };
-    let digest: String = Sha256::digest(&bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    image["byteLength"].as_u64() == Some(bytes.len() as u64)
-        && image["sha256"].as_str() == Some(digest.as_str())
+    raster_bytes_match(data, length, expected)
+}
+
+/// The field that holds what the reader types into an annotation of `kind`.
+fn text_key(kind: Kind) -> Option<&'static str> {
+    match kind {
+        Kind::TextBox => Some("text"),
+        Kind::Note | Kind::TextMarkup => Some("contents"),
+        _ => None,
+    }
 }
 
 /// A new field is just a proposal. Reopening a nonempty label or sticky

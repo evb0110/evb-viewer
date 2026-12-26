@@ -2408,7 +2408,7 @@ fn page_tree_pdf(count: usize, kids: &[&str], pages: &[(u32, &str)]) -> Vec<u8> 
 /// which pages it has.
 fn open_widths(name: &str, input: &[u8]) -> Vec<f64> {
     use crate::structure::{execute, Operation};
-    let table = |pdf: &[u8]| crate::read_page_geometry_table(pdf, pdf.len() as u64);
+    let table = |pdf: &[u8]| crate::read_page_geometry_table(pdf, pdf.len() as u64, false);
     let table = table(input).unwrap_or_else(|error| {
         let code = error.downcast_ref::<NativeError>().map(|error| error.code);
         assert_eq!(code, Some(NativeErrorCode::CorruptXref), "{name}: {error}");
@@ -4529,4 +4529,49 @@ fn page_edits_keep_the_structure_namespaces_their_elements_use() {
         tree.get(b"Namespaces").ok(),
         Some(&Object::Array(vec![element.get(b"NS").unwrap().clone()]))
     );
+}
+
+#[test]
+fn page_edits_keep_fields_whose_actions_are_objects_of_their_own() {
+    let (mut doc, catalog, p1, p2) = ws09_two_page_doc();
+    let script = |doc: &mut Document, js: &str| {
+        doc.add_object(dictionary! {"S" => "JavaScript", "JS" => Object::string_literal(js)})
+    };
+    let mut fields = Vec::new();
+    for (page, name) in [(p1, "kept"), (p2, "other")] {
+        let click = script(&mut doc, "app.beep()");
+        let format = script(&mut doc, "AFNumber_Format(2)");
+        let field = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "FT" => "Tx",
+            "T" => Object::string_literal(name), "P" => page,
+            "Rect" => vec![10.into(), 10.into(), 60.into(), 30.into()],
+            "A" => click, "AA" => dictionary! {"F" => format},
+        });
+        doc.get_dictionary_mut(page).unwrap().set("Annots", vec![field.into()]);
+        fields.push(field.into());
+    }
+    doc.get_dictionary_mut(catalog)
+        .unwrap()
+        .set("AcroForm", dictionary! {"Fields" => fields});
+    let bytes = ws09_save(&mut doc);
+
+    for (edited, count) in [
+        (delete_browser_pdf_pages(&bytes, &[2]), 1),
+        (extract_browser_pdf_pages(&bytes, &[1]), 1),
+        (reorder_browser_pdf_pages(&bytes, &[2, 1]), 2),
+    ] {
+        let out = Document::load_mem(&edited.unwrap().data).unwrap();
+        let form = out.catalog().unwrap().get_deref(b"AcroForm", &out).unwrap();
+        let fields = form.as_dict().unwrap().get(b"Fields").unwrap();
+        let fields = fields.as_array().unwrap();
+        assert_eq!(fields.len(), count);
+        for field in fields {
+            let field = out.get_dictionary(field.as_reference().unwrap()).unwrap();
+            let action = field.get_deref(b"A", &out).unwrap().as_dict().unwrap();
+            assert_eq!(action.get(b"JS").unwrap().as_str().unwrap(), b"app.beep()");
+            let events = field.get_deref(b"AA", &out).unwrap().as_dict().unwrap();
+            let format = events.get_deref(b"F", &out).unwrap().as_dict().unwrap();
+            assert_eq!(format.get(b"JS").unwrap().as_str().unwrap(), b"AFNumber_Format(2)");
+        }
+    }
 }
