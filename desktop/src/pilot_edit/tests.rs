@@ -1869,6 +1869,59 @@ fn clones(root: &Path) -> bool {
     crate::store::fsio::clone_new_working(&from, &root.join("clone-to")).is_ok()
 }
 
+#[test]
+fn an_open_tab_can_finish_its_private_copy_after_space_returns() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, _, edits) = with_stored_note(root.path(), Copy::Absent);
+    store::fsio::NO_CLONE.set(true);
+    edits.keep_copy_with(|_, _| false, |_| None);
+    assert!(!copied(&edits));
+    edits.keep_copy_with(|_, _| true, |_| None);
+    store::fsio::NO_CLONE.set(false);
+    let guard = edits.document.directory.lock().unwrap();
+    let copy = guard
+        .as_ref()
+        .unwrap()
+        .baseline_copy()
+        .expect("the open tab must regain its copy");
+    assert_eq!(
+        std::fs::read(&copy.path).unwrap(),
+        std::fs::read(source).unwrap()
+    );
+}
+
+#[test]
+fn a_copy_retry_cannot_adopt_an_outside_edit_with_the_old_time() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, _, edits) = with_stored_note(root.path(), Copy::Absent);
+    store::fsio::NO_CLONE.set(true);
+    edits.keep_copy_with(|_, _| false, |n| (n < 2).then(page));
+    let mut file = File::options().write(true).open(&source).unwrap();
+    let modified = file.metadata().unwrap().modified().unwrap();
+    std::io::Write::write_all(&mut file, b"OTHER").unwrap();
+    file.set_modified(modified).unwrap();
+    drop(file);
+    let finished = edits.keep_copy_with(|_, _| true, |_| None);
+    store::fsio::NO_CLONE.set(false);
+    assert!(finished, "do not copy the wrong file again");
+    assert!(!copied(&edits));
+    assert!(std::fs::read(source).unwrap().starts_with(b"OTHER"));
+}
+
+#[test]
+fn an_open_tab_retries_a_missing_page_proof_without_room_for_a_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let (_, _, edits) = with_stored_note(root.path(), Copy::Absent);
+    store::fsio::NO_CLONE.set(true);
+    edits.keep_copy_with(|_, _| false, |_| None);
+    edits.keep_copy_with(|_, _| false, |n| (n < 2).then(page));
+    store::fsio::NO_CLONE.set(false);
+    let guard = edits.document.directory.lock().unwrap();
+    let record = guard.as_ref().unwrap().snapshot();
+    assert!(record.opened_pages().is_some());
+    assert!(record.current.is_none());
+}
+
 /// Leaves the record as versions wrote it that did not describe the opened file.
 fn as_an_older_version(store: &Store, id: &str) {
     let directory = DocumentDirectory::open(store, id).unwrap();
@@ -2154,10 +2207,6 @@ fn a_start_without_a_copy_judges_the_file_by_its_content_and_pages() {
         std::fs::create_dir(&dir).unwrap();
         let (source, store, edits) = with_stored_note(&dir, Copy::Absent);
         crate::store::fsio::NO_CLONE.set(true);
-        edits
-            .document
-            .copied
-            .store(false, std::sync::atomic::Ordering::Relaxed);
         edits.keep_copy_with(|_, _| false, page(own, 792., 3));
         crate::store::fsio::NO_CLONE.set(false);
         assert!(!copied(&edits), "{case}");
@@ -2302,10 +2351,6 @@ fn with_known_bytes(root: &Path, copy: Copy) -> (PathBuf, Store, String) {
     let (source, store, edits) = with_stored_note(root, copy);
     if copy == Copy::Absent {
         crate::store::fsio::NO_CLONE.set(true);
-        edits
-            .document
-            .copied
-            .store(false, std::sync::atomic::Ordering::Relaxed);
         edits.keep_copy_with(|_, _| false, |index| (index < 3).then(page));
         crate::store::fsio::NO_CLONE.set(false);
     }
@@ -2494,10 +2539,6 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
         let (source, store, edits) = with_stored_note(root.path(), copy);
         if known == Known::Content {
             crate::store::fsio::NO_CLONE.set(true);
-            edits
-                .document
-                .copied
-                .store(false, std::sync::atomic::Ordering::Relaxed);
             edits.keep_copy_with(|_, _| false, page);
             crate::store::fsio::NO_CLONE.set(false);
         }
@@ -2906,10 +2947,6 @@ fn pages_of_another_file_never_describe_the_opened_one() {
         }
         // The file at the path changes while its pages are read: to the other one, or back to the opened one.
         let is_swapped = std::cell::Cell::new(false);
-        edits
-            .document
-            .copied
-            .store(false, std::sync::atomic::Ordering::Relaxed);
         crate::store::fsio::NO_CLONE.set(true);
         edits.keep_copy_with(
             |_, _| false,
@@ -2963,10 +3000,6 @@ fn a_renumbered_file_is_the_opened_one_only_with_its_known_bytes() {
         let (source, store, edits) = with_stored_note(&dir, copy);
         if copy == Copy::Absent {
             crate::store::fsio::NO_CLONE.set(true);
-            edits
-                .document
-                .copied
-                .store(false, std::sync::atomic::Ordering::Relaxed);
             edits.keep_copy_with(|_, _| false, page);
             crate::store::fsio::NO_CLONE.set(false);
         }

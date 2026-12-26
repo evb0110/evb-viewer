@@ -884,6 +884,33 @@ fn a_tab_chosen_in_the_last_moment_of_a_shutdown_is_in_front_again(cx: &mut Test
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn an_open_tab_can_finish_a_copy_without_another_edit(cx: &mut TestAppContext) {
+    use crate::store::{ROOM, fsio::NO_CLONE, manifest};
+    let root = tempfile::tempdir().unwrap();
+    let disk = Disk::open(root.path(), cx);
+    NO_CLONE.set(true);
+    ROOM.set(Some(false));
+    let seed = cx.update(|cx| disk.seed("Book.pdf", Some(written("Mine")), cx));
+    let shared = seed.tab.shared.clone().unwrap();
+    cx.run_until_parked();
+    let id = cx.read(|cx| shared.read(cx).directory().unwrap());
+    let dir = disk.store.root().join(manifest::DOCUMENTS_DIR).join(id);
+    let record =
+        || manifest::decode_bytes(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+    assert!(record().current.is_none());
+    ROOM.set(Some(true));
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
+    ROOM.set(None);
+    NO_CLONE.set(false);
+    let copy = record().current.expect("space returned, no further edit");
+    assert_eq!(
+        std::fs::read(dir.join(copy.file)).unwrap(),
+        std::fs::read(root.path().join("Book.pdf")).unwrap()
+    );
+}
+
 /// The disk is full while the reader edits, and then has room again. Nobody types another word.
 #[cfg(unix)]
 #[gpui::test]

@@ -205,8 +205,6 @@ struct Slot {
     /// The destination's bytes were compared and are another version's, or could not be read after a crash.
     /// That it has the baseline's size, time and id then proves nothing until a comparison agrees.
     disproved: AtomicBool,
-    /// Whether a private copy was tried since the directory was made; one try is enough.
-    copied: AtomicBool,
     /// What `DocumentDirectory::uncertain` last answered, for the UI thread while a worker holds `directory`.
     uncertain: AtomicBool,
     /// The file is a result in the old app's own folder that the store could not take over. The reader
@@ -470,7 +468,7 @@ impl Slot {
     /// Gives the directory the private copy a disk that cannot share bytes did not give it at once, if
     /// that leaves `room`. The document stays usable meanwhile: only the ends hold the directory.
     fn keep_copy(&self, room: fn(&Path, u64) -> bool) -> Result<(), Error> {
-        let (id, destination, baseline, copy) = {
+        let (id, destination, baseline, copy, known) = {
             let mut slot = self.directory.lock().unwrap();
             let Some(directory) = slot.as_mut() else {
                 return Ok(());
@@ -489,11 +487,14 @@ impl Slot {
                 destination,
                 baseline,
                 directory.copy_path(),
+                self.opened_content(directory),
             )
         };
         let mine = |slot: &Option<DocumentDirectory>| {
             slot.as_ref().is_some_and(|directory| {
-                directory.id() == id && directory.snapshot().current.is_none()
+                directory.id() == id
+                    && directory.snapshot().current.is_none()
+                    && directory.snapshot().baseline.as_ref() == Some(&baseline)
             })
         };
         // A close removes the directory, and a Save leaves a copy of its own: both end this one.
@@ -503,6 +504,13 @@ impl Slot {
         };
         let kept = (|| {
             if copy_version(Path::new(&destination), &baseline, &copy, room, wanted)? {
+                // Another program may have rewritten the file while the disk was full
+                // and put its time back. Never attach those bytes to the stored edits.
+                if let Some(known) = known
+                    && content(&mut File::open(&copy)?)? != known
+                {
+                    return Err(changed());
+                }
                 let mut slot = self.directory.lock().unwrap();
                 if mine(&slot)
                     && let Some(directory) = slot.as_mut()
@@ -1414,7 +1422,6 @@ impl PilotEdit {
                 on_earlier_version: false,
                 replaced: Default::default(),
                 disproved: Default::default(),
-                copied: Default::default(),
                 uncertain: Default::default(),
                 unplaced: Default::default(),
                 opened: opened.map(Mutex::new),
@@ -1507,37 +1514,53 @@ impl PilotEdit {
     /// from one it changed, and after a crash the edits still have their pages. Where no copy can be, the
     /// directory describes the opened version instead. Copies or reads the whole file where the disk
     /// cannot share it: call it on a worker.
-    pub fn keep_copy(mut self) {
+    /// Returns false while the open document still needs another attempt.
+    pub fn keep_copy(mut self) -> bool {
         // The copy can take long: the next edit need not copy the history for it.
         self.history = Arc::default();
         let source = self.source.clone();
-        self.keep_copy_with(store::leaves_room, recovery::pages(&source));
+        self.keep_copy_with(store::leaves_room, recovery::pages(&source))
     }
 
-    fn keep_copy_with(&self, room: fn(&Path, u64) -> bool, page: impl Fn(u32) -> Option<PageBox>) {
+    fn keep_copy_with(
+        &self,
+        room: fn(&Path, u64) -> bool,
+        page: impl Fn(u32) -> Option<PageBox>,
+    ) -> bool {
         let slot = &self.document;
         // The next start would take a file that nobody compared for the opened one.
         if slot.changed_since_crash {
-            return;
+            return true;
         }
-        let copied = || {
-            let directory = slot.directory.lock().unwrap();
-            directory
-                .as_ref()
-                .is_none_or(|directory| directory.snapshot().current.is_some())
+        let id = {
+            let guard = slot.directory.lock().unwrap();
+            let Some(directory) = guard.as_ref().filter(|d| d.snapshot().current.is_none()) else {
+                return true;
+            };
+            directory.id().to_owned()
         };
-        if copied() || slot.copied.swap(true, Ordering::Relaxed) {
-            return;
-        }
-        if let Err(error) = slot.keep_copy(room) {
-            stderr_line!("evb-viewer-next: no private copy of the open file: {error}");
-        }
-        if copied() {
-            return;
+        let changed = match slot.keep_copy(room) {
+            Ok(()) => false,
+            Err(error) if error.code == "revision" => true,
+            Err(error) => {
+                stderr_line!("evb-viewer-next: no private copy of the open file: {error}");
+                false
+            }
+        };
+        let mine = |d: &DocumentDirectory| d.id() == id && d.snapshot().current.is_none();
+        {
+            let guard = slot.directory.lock().unwrap();
+            let Some(directory) = guard.as_ref().filter(|d| mine(d)) else {
+                return true;
+            };
+            // Space for a copy can take much longer to return than space for a proof.
+            if directory.snapshot().opened_pages().is_some() {
+                return changed;
+            }
         }
         self.remember_content(u64::MAX);
         let Some(content) = slot.content.get() else {
-            return;
+            return changed;
         };
         // The pages are read from the path. Another file there, even of the same size and time, has other ones.
         let is_opened = || {
@@ -1551,12 +1574,14 @@ impl PilotEdit {
             .filter(|_| is_opened());
         let (pages, marks) = described.unzip();
         if let Some(directory) = slot.directory.lock().unwrap().as_mut()
-            && directory.snapshot().current.is_none()
+            && mine(directory)
+            && (pages.is_some() || directory.snapshot().opened_content().is_none())
             && let Err(error) =
                 directory.describe_opened(content, pages.as_deref(), marks.flatten().as_deref())
         {
             stderr_line!("evb-viewer-next: cannot describe the open file: {error}");
         }
+        changed
     }
 
     #[cfg(test)]
@@ -2988,7 +3013,6 @@ impl PilotEdit {
             .is_some_and(|document| document.may_go(discarded))
             && let Some(document) = slot.take()
         {
-            self.document.copied.store(false, Ordering::Relaxed);
             return document.remove().map_err(store_error);
         }
         Ok(Vec::new())
