@@ -5090,10 +5090,10 @@ mod save_as_optimize_tests {
                 None,
             )
         };
-        // Normal local timeout stays publication.
+        // Any other file is on a drive that does not answer.
         assert_eq!(
             save_error(recall_timeout(), Some(&target), None).code,
-            "publication"
+            "drive-silent"
         );
         // Online-only placeholder recall failure reports online-only.
         let _online = crate::application::online::FakeOnline::mark(&target);
