@@ -1403,7 +1403,7 @@ pub fn show_about_window(cx: &mut App) {
         let task = about::open(cx);
         cx.spawn(async move |cx| {
             let opened = task.await;
-            let _ = cx.update(|cx| {
+            cx.update(|cx| {
                 if !cx.has_global::<Session>() {
                     return;
                 }

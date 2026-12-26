@@ -282,7 +282,6 @@ impl ToastItem {
         }
     }
 
-    #[cfg(any(test, target_os = "linux"))]
     pub fn copy_text(mut self, text: impl Into<SharedString>) -> Self {
         let text = text.into();
         if !text.is_empty() {
