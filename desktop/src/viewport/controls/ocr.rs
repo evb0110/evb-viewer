@@ -3615,6 +3615,22 @@ mod tests {
         cx.read(|cx| {
             assert!(view.read(cx).ocr_targets(cx).contains(&Act::JumpPage(2)));
         });
+        // A linked view finishes its held delete after paint. The same row number
+        // now belongs to another doubtful page, so checking membership is insufficient.
+        cx.update(|window, cx| {
+            let doc = view.read(cx).ocr_document().unwrap();
+            doc.update(cx, |doc, _| doc.paging = true);
+            window.draw(cx).clear(cx);
+            let painted = view.read(cx).ocr_targets(cx).into_iter()
+                .find(|act| act.id().as_ref() == "ocr-low-confidence-page-2").unwrap();
+            doc.update(cx, |doc, cx| {
+                doc.paging = false;
+                doc.commit_moved(crate::history::pages::PageMap::delete(4, &[0]).unwrap(), cx);
+            });
+            view.update(cx, |viewer, cx| viewer.ocr_activate(painted, window, cx));
+            assert_eq!(view.read(cx).page, 3, "a stale row must not navigate");
+            assert!(view.read(cx).ocr_dialog_open());
+        });
         press("enter", cx);
         cx.read(|cx| {
             assert!(!view.read(cx).ocr_dialog_open());
@@ -3687,6 +3703,29 @@ mod tests {
                 "stale OCR toast must disappear once OCR is undone"
             );
             assert!(doc.read(cx).ocr_low_confidence_pages().is_empty());
+
+            doc.update(cx, |doc, cx| {
+                let mut edits = doc.edits.clone().unwrap();
+                assert!(edits.step(Direction::Redo, false).unwrap());
+                doc.set_edits("tab-1", edits, cx);
+            });
+            assert_eq!(doc.read(cx).ocr_low_confidence_pages(), vec![LowConfidencePage {
+                page: 2, confidence: 45,
+            }]);
+            assert!(view.read(cx).ocr_toast(|_, _| {}, cx).is_some());
+
+            doc.update(cx, |doc, cx| {
+                let mut edits = doc.edits.clone().unwrap();
+                assert!(edits.step(Direction::Undo, false).unwrap());
+                doc.set_edits("tab-1", edits.clone(), cx);
+                let mut metadata = edits.metadata().clone();
+                metadata.opening = Some(crate::history::metadata::Opening(Some(1)));
+                assert!(edits.set_metadata(metadata).unwrap());
+                assert!(!edits.can_redo());
+                doc.set_edits("tab-1", edits, cx);
+            });
+            assert!(doc.read(cx).ocr_low_confidence_pages().is_empty());
+            assert!(view.read(cx).ocr_toast(|_, _| {}, cx).is_none());
         });
         let _ = std::fs::remove_dir_all(dir);
     }
