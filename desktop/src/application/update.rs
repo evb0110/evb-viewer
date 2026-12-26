@@ -359,6 +359,7 @@ struct Owner {
     next_toast_seq: u64,
     changing: bool,
     launched: bool,
+    next_cleanup: Option<NextCleanup>,
     startup: Option<super::instance::Startup>,
     empty_start: Option<bool>,
     /// A card about a file, a question for its password or the Combine page is on
@@ -468,6 +469,8 @@ impl Owner {
         self.toast = None;
     }
 }
+
+type NextCleanup = Box<dyn FnOnce(&mut App)>;
 
 impl Global for Owner {}
 
@@ -719,6 +722,7 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         next_toast_seq: 0,
         changing: false,
         launched: false,
+        next_cleanup: None,
         startup: None,
         empty_start: None,
         card: false,
@@ -899,6 +903,14 @@ pub(super) fn confirm_by_quit(cx: &mut App) {
     }
 }
 
+/// The migration belongs to this launch. A failed restore or an early
+/// quit drops the work without touching the previous installation.
+pub(crate) fn after_next_import(cx: &mut App, cleanup: impl FnOnce(&mut App) + 'static) {
+    if cx.has_global::<Owner>() {
+        cx.global_mut::<Owner>().next_cleanup = Some(Box::new(cleanup));
+    }
+}
+
 /// The one milestone of a usable start: a document's tile plan, an eligible
 /// Start page, the Combine page, or a card about a file or its password has
 /// painted. Whatever has to wait for a usable start waits here. The reader's
@@ -908,6 +920,9 @@ pub(crate) fn page_ready(cx: &mut App) {
         return;
     }
     cx.global_mut::<Owner>().confirm_launch();
+    if let Some(cleanup) = cx.global_mut::<Owner>().next_cleanup.take() {
+        cleanup(cx);
+    }
     cx.defer(|cx| {
         confirm_start(cx);
         let owner = cx.global_mut::<Owner>();
@@ -2927,6 +2942,7 @@ pub(crate) mod test_support {
             next_toast_seq: 0,
             changing: false,
             launched: false,
+            next_cleanup: None,
             startup: None,
             empty_start: None,
             card: false,
