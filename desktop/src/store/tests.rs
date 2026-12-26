@@ -3855,3 +3855,126 @@ fn a_name_that_another_file_takes_first_leaves_the_list() {
     assert_eq!(told(&profile, &book), [(kept, KeptCause::FailedSave)]);
     assert_eq!(fs::read(&first).unwrap(), EDIT_B);
 }
+
+/// The list takes nothing during the Save, and the app ends before the window can try again.
+#[test]
+fn a_version_that_never_got_on_the_list_is_told_at_the_next_start() {
+    let (fixture, profile) = listing("listed-never");
+    let list = kept_notices::path(&profile);
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    fs::create_dir(&list).unwrap();
+    append(&mut doc, EDIT_A);
+    foreign::change_at("s4-checked", &book);
+    assert_saved(&save(&mut doc));
+    hooks::clear();
+    assert!(!doc.state().dirty, "the PDF is saved");
+    drop(doc);
+    fs::remove_dir(&list).unwrap();
+
+    kept_notices::begin(&profile);
+    let mut doc = fixture.reopen();
+    assert!(!doc.state().dirty);
+    let told = [
+        told(&profile, &book),
+        doc.take_kept_originals()
+            .into_iter()
+            .map(|it| (it.kept, it.cause))
+            .collect(),
+    ]
+    .concat();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_ne!(fs::read(&told[0].0).unwrap(), ORIGINAL);
+    assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+}
+
+/// 0.1.637 reads only the plain key.
+#[test]
+fn the_old_app_finds_a_version_that_no_window_has_written_down() {
+    let (fixture, profile) = listing("listed-plain");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    let first = save_beside_a_change(&mut doc, &book);
+    hooks::clear();
+    let plain = || {
+        let list = fs::read(kept_notices::path(&profile)).unwrap();
+        let list: Value = serde_json::from_slice(&list).unwrap();
+        let plain = list.get(kept_notices::normalize_key(&book));
+        plain.map(|kept| PathBuf::from(kept.as_str().unwrap()))
+    };
+    assert_eq!(plain(), Some(first.clone()));
+    // A second copy does not take the place of the first.
+    let second = save_beside_a_change(&mut doc, &book);
+    hooks::clear();
+    assert_ne!(first, second);
+    assert_eq!(plain(), Some(first));
+}
+
+/// A version can also wait under the name of a staged copy.
+#[test]
+fn a_version_still_at_its_staging_name_is_told_there() {
+    let (fixture, profile) = listing("listed-staged");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let staged = book.with_file_name(".0123456789abcdef.tmp");
+    fs::write(&staged, EXTERNAL).unwrap();
+    hooks::on("kept-listed", || Err(io::Error::other(drill::Forced)));
+    let cause = Some(KeptCause::FailedSave);
+    assert!(publication::keep_original_beside(&staged, &book, cause).is_err());
+    hooks::clear();
+    for _ in 0..2 {
+        assert_eq!(
+            told(&profile, &book),
+            [(staged.clone(), KeptCause::FailedSave)]
+        );
+    }
+}
+
+/// A notice is about one copy, not about whatever has its name later.
+#[test]
+fn an_old_notice_does_not_dismiss_a_newer_copy_of_the_same_name() {
+    let (fixture, profile) = listing("listed-older");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let hidden = publication::displaced_path(&book);
+    let cause = Some(KeptCause::FailedSave);
+    let keep = |bytes: &[u8]| {
+        fs::write(&hidden, bytes).unwrap();
+        publication::keep_original_beside(&hidden, &book, cause).unwrap()
+    };
+    let kept = keep(EXTERNAL);
+    let old = kept_notices::find(&profile, &book).remove(0);
+    fs::rename(&kept, kept.with_file_name("Mine.pdf")).unwrap();
+    assert_eq!(keep(EDIT_B), kept);
+    kept_notices::forget(&profile, &old).unwrap();
+    assert_eq!(
+        told(&profile, &book),
+        [(kept.clone(), KeptCause::FailedSave)]
+    );
+
+    // Dismissing one that is still hidden leaves the others, which are only away.
+    let mine = kept.with_file_name("Mine.pdf");
+    fs::rename(&kept, &mine).unwrap();
+    fs::write(&hidden, EDIT_A).unwrap();
+    hooks::on("kept-listed", || Err(io::Error::other(drill::Forced)));
+    assert!(publication::keep_original_beside(&hidden, &book, cause).is_err());
+    hooks::clear();
+    let notice = kept_notices::find(&profile, &book).remove(0);
+    assert_eq!(notice.kept, hidden);
+    kept_notices::forget(&profile, &notice).unwrap();
+    fs::rename(&mine, &kept).unwrap();
+    assert_eq!(told(&profile, &book), [(kept, KeptCause::FailedSave)]);
+}
+
+/// Another volume can stand at the same place for a while, and a copy can be moved and put back.
+#[test]
+fn a_copy_that_is_away_for_a_while_is_told_again() {
+    let (fixture, profile) = listing("listed-away");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    let kept = save_beside_a_change(&mut doc, &book);
+    hooks::clear();
+    let away = kept.with_file_name("Away.pdf");
+    fs::rename(&kept, &away).unwrap();
+    assert_eq!(told(&profile, &book), []);
+    fs::rename(&away, &kept).unwrap();
+    assert_eq!(told(&profile, &book), [(kept, KeptCause::OtherProgram)]);
+}
