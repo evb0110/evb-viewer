@@ -5,6 +5,7 @@ use crate::store::{
     fsio,
     manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME, Revision},
 };
+use crate::workspace::checkpoint::{Checkpoints, WORKSPACES_DIR};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -19,7 +20,17 @@ fn prefix(dir: &Path, revision: &Revision) -> String {
     digest(&bytes[..usize::try_from(revision.length).unwrap()])
 }
 
-fn document(sandbox: &Sandbox, id: &str, recover: bool) -> Value {
+/// What a pass does with a document, as `readerModeSchema` in `contract.ts` describes it.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Mode {
+    Inspect,
+    Recover,
+    Claim,
+    Cancel,
+}
+
+/// `encrypted`: its tab says the file has a password, as a document the released app decrypted does.
+fn document(sandbox: &Sandbox, id: &str, encrypted: bool, mode: Mode) -> Value {
     assert!(manifest::is_store_id(id));
     let dir = sandbox.store.root().join(DOCUMENTS_DIR).join(id);
     let raw = manifest::decode_bytes(&fs::read(dir.join(MANIFEST_NAME)).unwrap()).unwrap();
@@ -35,7 +46,7 @@ fn document(sandbox: &Sandbox, id: &str, recover: bool) -> Value {
             sandbox.path(temp);
         }
     }
-    let doc = recover.then(|| DocumentDirectory::open(&sandbox.store, id).unwrap());
+    let doc = (mode != Mode::Inspect).then(|| DocumentDirectory::open(&sandbox.store, id).unwrap());
     let manifest = doc
         .as_ref()
         .map(DocumentDirectory::snapshot)
@@ -44,15 +55,21 @@ fn document(sandbox: &Sandbox, id: &str, recover: bool) -> Value {
     let relative = sandbox.path(destination);
     // Until a document has bytes of its own, its file is revision 1.
     let revision = manifest.current.as_ref().map_or(1, |current| current.id);
+    let saved = match fs::read(destination) {
+        Ok(bytes) => Some(digest(&bytes)),
+        Err(error) if fsio::is_missing(&error) => None,
+        Err(error) => panic!("the destination cannot be read: {error}"),
+    };
     let committed = match &manifest.current {
-        Some(current) => prefix(&dir, current),
-        None => digest(&fs::read(destination).unwrap()),
+        Some(current) => Some(prefix(&dir, current)),
+        None => saved.clone(),
     };
     let state = doc.as_ref().map(DocumentDirectory::state);
     if let Some(open) = &doc {
         assert!(!state.as_ref().unwrap().damaged);
         if let Some(current) = &manifest.current {
-            assert_eq!(digest(&open.read(0, current.length).unwrap()), committed);
+            let bytes = open.read(0, current.length).unwrap();
+            assert_eq!(Some(digest(&bytes)), committed);
         }
     }
     let drafts = manifest.drafts.as_ref().map(|name| {
@@ -79,24 +96,27 @@ fn document(sandbox: &Sandbox, id: &str, recover: bool) -> Value {
         .map(|revision| json!({"id":revision.id, "digest":prefix(&dir, revision)}))
         .collect::<Vec<_>>();
     let mut observed = json!({
-        "id":id, "destination":relative, "destinationDigest":digest(&fs::read(destination).unwrap()),
+        "id":id, "destination":relative, "destinationDigest":saved,
         "current":committed, "revision":revision, "history":history, "drafts":drafts, "work":null,
         "dirty":state.map_or_else(|| manifest.is_dirty(), |state| state.dirty),
         "pendingPublish":manifest.pending_publish.is_some(),
         "unsettled":manifest.unsettled.as_ref().map_or(0, Vec::len),
+        "protected":manifest.opened_decrypted() || encrypted,
     });
     if let Some(doc) = doc.filter(work::recorded) {
-        observed["work"] = work::replay(sandbox, doc);
+        observed["work"] = work::replay(sandbox, doc, mode);
     }
     observed
 }
 
 // Until the workspace owner is wired in, check the fixture's versioned envelope and
 // references independently. This does not claim startup collection or UI restoration.
-pub(super) fn observe(sandbox: &Sandbox, mode: &str) -> Value {
-    let recover = match mode {
-        "inspect" => false,
-        "recover" => true,
+pub(super) fn observe(sandbox: &Sandbox, name: &str) -> Value {
+    let mode = match name {
+        "inspect" => Mode::Inspect,
+        "recover" => Mode::Recover,
+        "claim" => Mode::Claim,
+        "cancel" => Mode::Cancel,
         _ => panic!("unknown reader mode"),
     };
     let user = &sandbox.user;
@@ -118,26 +138,52 @@ pub(super) fn observe(sandbox: &Sandbox, mode: &str) -> Value {
             recent.push(sandbox.path(entry["originalPath"].as_str().unwrap()));
         }
     }
-    let workspaces = sandbox.store.root().join("workspaces");
-    let mut references = Vec::new();
-    for name in fsio::list(&workspaces).unwrap() {
-        let checkpoint = json_file(&workspaces.join(name));
+    let workspaces = sandbox.store.root().join(WORKSPACES_DIR);
+    let checkpoints = Checkpoints::new(sandbox.store.clone());
+    let mut names = Vec::new();
+    let mut encrypted = Vec::new();
+    let mut unreadable = 0;
+    for (window, found) in checkpoints.read_all().unwrap() {
+        let Ok(stored) = found else {
+            unreadable += 1;
+            continue;
+        };
+        if let Some(stored) = stored {
+            for tab in &stored.workspace.tabs {
+                if tab.was_encrypted == Some(true) {
+                    encrypted.push(stored.directories[&tab.tab_id].clone());
+                }
+            }
+        }
+        let checkpoint = json_file(&workspaces.join(format!("{window}.json")));
         assert_eq!(checkpoint["version"], 1);
         for tab in checkpoint["tabs"].as_object().unwrap().values() {
-            references.push(tab["directory"].as_str().unwrap().to_owned());
+            names.push(tab["directory"].as_str().unwrap().to_owned());
         }
     }
-    references.sort();
-    let mut ids = fsio::list(&sandbox.store.root().join(DOCUMENTS_DIR)).unwrap();
-    ids.sort();
+    names.sort();
+    let stored = || {
+        let mut ids = fsio::list(&sandbox.store.root().join(DOCUMENTS_DIR)).unwrap();
+        ids.sort();
+        ids
+    };
+    let found = stored().len();
+    // The cleanup of a start must keep the work of a window whose record it cannot read.
+    if mode != Mode::Inspect && unreadable > 0 {
+        checkpoints.remove_leftovers();
+    }
+    let ids = stored();
+    let (references, dangling): (Vec<_>, Vec<_>) =
+        names.into_iter().partition(|id| ids.contains(id));
     assert_eq!(references, ids, "unclaimed or missing document");
     let documents = ids
         .iter()
-        .map(|id| document(sandbox, id, recover))
+        .map(|id| document(sandbox, id, encrypted.contains(id), mode))
         .collect::<Vec<_>>();
     json!({
-        "version":1, "reader":"native", "mode":mode, "documents":documents,
-        "checkpoints":references, "removedDocuments":0, "recentFiles":recent,
+        "version":1, "reader":"native", "mode":name, "documents":documents,
+        "checkpoints":references, "removedDocuments":found - ids.len(),
+        "strays":{"unreadable":unreadable, "dangling":dangling.len()}, "recentFiles":recent,
         "settings":{
             "present":present, "author":settings["authorName"] == "Round Trip",
             "nightly":settings["updateChannel"] == "nightly", "recovery":null,

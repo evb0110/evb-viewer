@@ -6151,7 +6151,39 @@ fn overlay_text_preserves_source_actual_text_and_refuses_partial_semantic_spans(
 }
 
 #[test]
-fn overlay_rejects_form_text_without_publishing() {
+fn a_whole_page_with_unbalanced_marked_content_goes_on_without_its_text() {
+    for content in [
+        b"BT /F1 10 Tf 10 20 Td (LOST) Tj ET EMC".as_slice(),
+        b"/Artifact BMC BT /F1 10 Tf 10 20 Td (LOST) Tj ET".as_slice(),
+    ] {
+        let source = path("marked-source", "pdf");
+        let input = path("marked-input", "pdf");
+        let output = path("marked-output", "pdf");
+        let instructions = path("marked-plan", "json");
+        save_single_page(
+            &source,
+            content.to_vec(),
+            dictionary! { "Font" => dictionary! { "F1" => measurable_helvetica_font() } },
+        );
+        save_single_page(&input, b"0 0 20 20 re f".to_vec(), Dictionary::new());
+        write(
+            &instructions,
+            r#"{"pages":[{"sourcePageIndex":0,"outputPageIndex":0,"matrix":[1,0,0,1,0,0]}]}"#,
+        )
+        .unwrap();
+        let result = run_overlay_text(&input, &source, &output, &instructions);
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
+        let report: serde_json::Value = serde_json::from_slice(&result.data).unwrap();
+        assert_eq!(report["textOmittedSourcePages"], serde_json::json!([1]));
+        assert!(Document::load(&output).is_ok());
+        for file in [source, input, output, instructions] {
+            remove_file(file).unwrap();
+        }
+    }
+}
+
+#[test]
+fn overlay_leaves_form_text_out_and_names_the_page() {
     let source = path("form-source", "pdf");
     let input = path("form-input", "pdf");
     let output = path("form-output", "pdf");
@@ -6175,11 +6207,13 @@ fn overlay_rejects_form_text_without_publishing() {
             .unwrap()
             .set_content(content.to_vec());
         doc.save(&source).unwrap();
-        write(&output, b"unchanged").unwrap();
         let result = run_overlay_text(&input, &source, &output, &instructions);
-        assert!(!result.is_ok());
-        assert!(String::from_utf8_lossy(&result.error).contains("Form XObject"));
-        assert_eq!(fs::read(&output).unwrap(), b"unchanged");
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
+        let report: serde_json::Value = serde_json::from_slice(&result.data).unwrap();
+        assert_eq!(report["textOmittedSourcePages"], serde_json::json!([1]));
+        assert_eq!(Document::load(&output).unwrap().get_pages().len(), 1);
+        let text = pdftotext_page(&output, 1, &[]);
+        assert!(!String::from_utf8_lossy(&text.stdout).contains("Form text"));
     }
     doc.get_object_mut(inner)
         .unwrap()
@@ -6188,10 +6222,10 @@ fn overlay_rejects_form_text_without_publishing() {
         .dict
         .set("Filter", Object::Name(b"UnknownFilter".to_vec()));
     doc.save(&source).unwrap();
-    write(&output, b"unchanged").unwrap();
     let result = run_overlay_text(&input, &source, &output, &instructions);
-    assert!(!result.is_ok());
-    assert_eq!(fs::read(&output).unwrap(), b"unchanged");
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
+    let report: serde_json::Value = serde_json::from_slice(&result.data).unwrap();
+    assert_eq!(report["textOmittedSourcePages"], serde_json::json!([1]));
     doc.get_object_mut(inner)
         .unwrap()
         .as_stream_mut()

@@ -54,6 +54,7 @@ pub(super) fn permanent_refusal(code: &str) -> bool {
             | "encrypted"
             | "needs-password"
             | "panic"
+            | "process-lost"
     )
 }
 
@@ -149,6 +150,8 @@ pub(super) struct Health {
     paint_error: Option<String>,
     tile_error: Option<String>,
     retry: Option<(u64, Task<()>)>,
+    /// The plan whose requests got no view process.
+    pub start_refused: Option<u64>,
 }
 
 impl Viewer {
@@ -240,6 +243,7 @@ impl Viewer {
                             cx.stop_propagation();
                             if let Some(doc) = viewer.document.as_mut() {
                                 doc.tiles.retry_page(page);
+                                viewer.health.start_refused = None;
                                 viewer.rested = false;
                                 window.focus(&viewer.focus, cx);
                                 cx.notify();
@@ -478,13 +482,13 @@ impl Viewer {
             (
                 "memory-refused",
                 format!("{} tiles refused by the memory budget", tiles.missing()),
-                NoticeText::Count("errors.file.renderMemoryTiles", tiles.missing()),
+                NoticeText::Key("errors.file.renderMemoryTiles"),
             )
         } else if tiles.undrawn() > 0 {
             (
                 "not-drawn",
                 format!("{} tile images were made but never drawn", tiles.undrawn()),
-                NoticeText::Count("errors.file.renderUndrawnTiles", tiles.undrawn()),
+                NoticeText::Key("errors.file.renderUndrawnTiles"),
             )
         } else if waiting {
             (
@@ -622,6 +626,7 @@ mod tests {
             "corrupt-xref",
             "invalid-request",
             "panic",
+            "process-lost",
         ] {
             assert!(permanent_refusal(code), "{code}");
         }
@@ -672,6 +677,7 @@ mod tests {
             viewer.last_complete_frame = Some(frame.clone());
             viewer.page_turn_hold = Some(PageTurnHold {
                 frame: frame.clone(),
+                marks: Vec::new(),
                 zoom: false,
                 pressed: false,
                 deadline: None,
@@ -692,6 +698,7 @@ mod tests {
             viewer.last_complete_frame = Some(frame.clone());
             viewer.page_turn_hold = Some(PageTurnHold {
                 frame,
+                marks: Vec::new(),
                 zoom: false,
                 pressed: false,
                 deadline: None,

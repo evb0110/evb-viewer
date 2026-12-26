@@ -7,16 +7,18 @@
 //! `CheckpointStore` is the seam for M12: the store can back it later with
 //! its own records. `DirCheckpoints` keeps the BASE layout, one directory
 //! per key under `engine-checkpoints`.
-use super::scratch::{OWNER_FILE, lock_owner, private_dir, release};
+use super::scratch::{OWNER_FILE, clear, lock_owner, private_dir, release};
 use crate::store::witness;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    sync::Mutex,
+    time::{Duration, Instant, SystemTime},
 };
 
 /// The bytes read from each end of an input for its fingerprint, as at BASE.
@@ -140,12 +142,45 @@ struct Record {
 /// Slots as directories under `<root>/engine-checkpoints`.
 pub struct DirCheckpoints {
     root: PathBuf,
+    known: Mutex<Known>,
+}
+
+/// What this process knows of the slots.
+#[derive(Default)]
+struct Known {
+    slots: HashMap<PathBuf, Seen>,
+    /// Whether it has looked at all of them before.
+    is_swept: bool,
+}
+
+/// A slot as this process first saw it since its last use.
+struct Seen {
+    /// The time its record has. Another running copy of the app can use the slot too.
+    touched: Option<SystemTime>,
+    since: Instant,
+    /// Its age then.
+    age: Duration,
+}
+
+impl Seen {
+    fn now(dir: &Path, age: Duration) -> Self {
+        Self::now_at(dir, age, Instant::now())
+    }
+
+    fn now_at(dir: &Path, age: Duration, since: Instant) -> Self {
+        Self {
+            touched: DirCheckpoints::touched(dir),
+            since,
+            age,
+        }
+    }
 }
 
 impl DirCheckpoints {
     pub fn new(root: &Path) -> Self {
         Self {
             root: root.join(CHECKPOINTS_DIR),
+            known: Mutex::default(),
         }
     }
 
@@ -166,26 +201,74 @@ impl DirCheckpoints {
     /// After release a new job can own the same path. Only remove empty
     /// directories then, so its owner and files can never be deleted.
     fn discard(dir: &Path, owner: File) -> io::Result<()> {
-        let result = Self::clear(dir).and_then(|()| fs::remove_file(dir.join(OWNER_FILE)));
+        let result = clear(dir).and_then(|()| fs::remove_file(dir.join(OWNER_FILE)));
         release(owner);
         result?;
         fs::remove_dir(dir)
     }
 
-    /// Removes everything in `dir` except its owner file.
-    fn clear(dir: &Path) -> io::Result<()> {
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
-            if entry.file_name() == OWNER_FILE {
+    /// When a slot was last used by the clock of that moment.
+    fn touched(dir: &Path) -> Option<SystemTime> {
+        fs::metadata(dir.join(RECORD_FILE))
+            .or_else(|_| fs::metadata(dir))
+            .and_then(|metadata| metadata.modified())
+            .ok()
+    }
+
+    /// How old a slot last used at `touched` is by the clock. One from the
+    /// future was used before the clock was set back, so its age starts now.
+    fn age(dir: &Path, touched: SystemTime, now: SystemTime) -> Duration {
+        now.duration_since(touched).unwrap_or_else(|_| {
+            let record = File::options().write(true).open(dir.join(RECORD_FILE));
+            let _ = record.and_then(|record| record.set_modified(now));
+            Duration::ZERO
+        })
+    }
+
+    /// `now` is what the clock says. It can have been set forward since this
+    /// process knew a slot as fresh, so a slot must also have been here for
+    /// the rest of its time. Only the first sweep takes the age from the clock
+    /// alone: a slot that is new or used since the last one starts at zero.
+    fn sweep_at(&self, max_age: Duration, now: SystemTime) -> usize {
+        self.sweep_at_with(max_age, now, Instant::now())
+    }
+
+    fn sweep_at_with(&self, max_age: Duration, now: SystemTime, monotonic: Instant) -> usize {
+        let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
+        let is_first = !std::mem::replace(&mut known.is_swept, true);
+        let slots = &mut known.slots;
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return 0;
+        };
+        let mut removed = 0;
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            let named = entry.file_name().to_str().is_some_and(|name| {
+                name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())
+            });
+            if !named || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 continue;
             }
-            if entry.file_type()?.is_dir() {
-                fs::remove_dir_all(entry.path())?;
-            } else {
-                fs::remove_file(entry.path())?;
+            let Ok(Some(owner)) = Self::lock(&dir) else {
+                continue;
+            };
+            let age = Self::touched(&dir).map_or(max_age, |touched| Self::age(&dir, touched, now));
+            // Read again: the age of one from the future was written anew.
+            let found = Seen::now_at(&dir, if is_first { age } else { Duration::ZERO }, monotonic);
+            let slot = match slots.remove(&dir) {
+                Some(slot) if slot.touched == found.touched => slot,
+                _ => found,
+            };
+            let here = slot.age + monotonic.saturating_duration_since(slot.since);
+            slots.insert(dir.clone(), slot);
+            if age < max_age || here < max_age {
+                release(owner);
+            } else if Self::discard(&dir, owner).is_ok() {
+                removed += 1;
             }
         }
-        Ok(())
+        slots.retain(|dir, _| dir.is_dir());
+        removed
     }
 }
 
@@ -205,7 +288,7 @@ impl CheckpointStore for DirCheckpoints {
             .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok());
         let resumed = previous.is_some_and(|record| record.identity == *identity);
         if !resumed {
-            Self::clear(&dir)?;
+            clear(&dir)?;
         }
         let record = Record {
             identity: identity.clone(),
@@ -227,6 +310,9 @@ impl CheckpointStore for DirCheckpoints {
             if let Ok(bytes) = fs::read(slot.dir.join(RECORD_FILE)) {
                 let _ = fs::write(slot.dir.join(RECORD_FILE), bytes);
             }
+            let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
+            let seen = Seen::now(&slot.dir, Duration::ZERO);
+            known.slots.insert(slot.dir.clone(), seen);
             return;
         }
         if let Some(owner) = slot.owner.take() {
@@ -236,38 +322,13 @@ impl CheckpointStore for DirCheckpoints {
     }
 
     fn sweep(&self, max_age: Duration) -> usize {
-        let Ok(entries) = fs::read_dir(&self.root) else {
-            return 0;
-        };
-        let mut removed = 0;
-        for entry in entries.flatten() {
-            let dir = entry.path();
-            let named = entry.file_name().to_str().is_some_and(|name| {
-                name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())
-            });
-            if !named || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                continue;
-            }
-            let Ok(Some(owner)) = Self::lock(&dir) else {
-                continue;
-            };
-            let touched = fs::metadata(dir.join(RECORD_FILE))
-                .or_else(|_| fs::metadata(&dir))
-                .and_then(|metadata| metadata.modified());
-            let young = touched.is_ok_and(|time| time.elapsed().is_ok_and(|age| age < max_age));
-            if young {
-                release(owner);
-            } else if Self::discard(&dir, owner).is_ok() {
-                removed += 1;
-            }
-        }
-        removed
+        self.sweep_at(max_age, SystemTime::now())
     }
 }
 
 /// Claims of slots whose worker's exit was not proven. They stay held until
 /// this process ends, so no retry or sweep takes a slot a worker may write.
-static HELD: std::sync::Mutex<Vec<File>> = std::sync::Mutex::new(Vec::new());
+static HELD: Mutex<Vec<File>> = Mutex::new(Vec::new());
 
 impl Slot {
     /// Keeps the claim and the checkpoint until this process ends.
@@ -414,6 +475,66 @@ mod tests {
         assert!(!kept_dir.exists());
         assert!(held.dir.is_dir());
         store.settle(held, false);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_clock_set_forward_or_back_does_not_age_a_fresh_checkpoint() {
+        let root = root("clock");
+        let store = DirCheckpoints::new(&root);
+        let slot = store.claim(&identity(&"d".repeat(64), "e"), 1).unwrap();
+        let dir = slot.as_ref().unwrap().dir.clone();
+        store.settle(slot.unwrap(), true);
+        let now = SystemTime::now();
+        assert_eq!(store.sweep_at(MAX_AGE, now + 2 * MAX_AGE), 0);
+
+        // One an earlier session left, seen while the clock was right.
+        let next = DirCheckpoints::new(&root);
+        assert_eq!(next.sweep_at(MAX_AGE, now), 0);
+        assert_eq!(next.sweep_at(MAX_AGE, now + 2 * MAX_AGE), 0);
+
+        // Set back: used in what is now the future. It starts to age again.
+        let before = now - 2 * MAX_AGE;
+        assert_eq!(DirCheckpoints::new(&root).sweep_at(MAX_AGE, before), 0);
+        let touched = fs::metadata(dir.join(RECORD_FILE)).unwrap().modified();
+        assert!(touched.unwrap() < now - MAX_AGE);
+
+        // A day old by the clock for a session that never saw it fresh.
+        assert_eq!(DirCheckpoints::new(&root).sweep_at(MAX_AGE, now), 1);
+        assert!(!dir.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Two copies of the app share the slots, and the clock is set forward while both run.
+    #[test]
+    fn what_another_copy_of_the_app_used_since_starts_to_age_again() {
+        let root = root("shared");
+        let (open, other) = (DirCheckpoints::new(&root), DirCheckpoints::new(&root));
+        let use_slot = |key: &str| {
+            let slot = other.claim(&identity(&key.repeat(64), "e"), 1).unwrap();
+            let slot = slot.unwrap();
+            let dir = slot.dir.clone();
+            other.settle(slot, true);
+            dir
+        };
+        let [renewed, left] = ["1", "2"].map(use_slot);
+        // Both have a minute left of their day when the open copy first looks.
+        let now = SystemTime::now();
+        let mono = Instant::now();
+        let moment = Duration::from_secs(60);
+        for dir in [&renewed, &left] {
+            let record = File::options().write(true).open(dir.join(RECORD_FILE));
+            let used = now - MAX_AGE + moment;
+            record.unwrap().set_modified(used).unwrap();
+        }
+        assert_eq!(open.sweep_at_with(MAX_AGE, now, mono), 0);
+        assert_eq!(use_slot("1"), renewed);
+        let new = use_slot("3");
+        assert_eq!(
+            open.sweep_at_with(MAX_AGE, now + 2 * MAX_AGE, mono + moment),
+            1
+        );
+        assert!(renewed.is_dir() && new.is_dir() && !left.exists());
         let _ = fs::remove_dir_all(&root);
     }
 }

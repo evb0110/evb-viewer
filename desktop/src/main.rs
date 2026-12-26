@@ -37,6 +37,7 @@ macro_rules! stderr_line {
 mod app_log;
 mod application;
 mod assistant;
+mod bounded_command;
 mod bounded_json;
 mod crash_report;
 mod default_app;
@@ -100,6 +101,32 @@ fn in_markdown_parser(file: &str) -> bool {
         .any(|part| part.starts_with("markdown-1."))
 }
 
+/// The tests of one run open more files together than the usual Linux limit of 1024, each window
+/// and scratch store taking a few. Runs before the test harness starts its threads.
+#[cfg(all(test, target_os = "linux"))]
+#[used]
+#[unsafe(link_section = ".init_array")]
+static RAISE_OPEN_FILE_LIMIT: extern "C" fn() = {
+    extern "C" fn raise() {
+        // SAFETY: both calls only read or write the local limit.
+        unsafe {
+            let mut limit = std::mem::zeroed::<libc::rlimit>();
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
+                limit.rlim_cur = limit.rlim_max;
+                libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+            }
+        }
+    }
+    raise
+};
+
+/// Whether an argument is a switch and not a file, as in the Electron app: it starts with a dash, or
+/// on Windows with a slash and names nothing on the disk. A file with such a name opens by a path
+/// (`./-a.pdf`) or after "--".
+fn is_switch(option: &str, cwd: &std::path::Path, windows: bool) -> bool {
+    option.starts_with('-') || (windows && option.starts_with('/') && !cwd.join(option).exists())
+}
+
 /// The name of a switch for the log, without its value and without anything a path could hold.
 fn switch_name(option: &str) -> String {
     option
@@ -107,6 +134,30 @@ fn switch_name(option: &str) -> String {
         .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
         .take(64)
         .collect()
+}
+
+fn install_panic_hook() {
+    // A panic unwinding out of an AppKit callback becomes a crash dialog;
+    // the viewer exits instead, as the probe does.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        // This hook runs before gpui-base can catch a panic of its Markdown
+        // parser and show the text plain, so it must let that one through.
+        if ocr::run::can_unwind()
+            || info
+                .location()
+                .is_some_and(|place| in_markdown_parser(place.file()))
+        {
+            return;
+        }
+        application::record_panic();
+        crash_report::record_panic(info.location());
+        app_log::record_panic(info);
+        default_hook(info);
+        #[cfg(windows)]
+        application::graphics::report_panic(info);
+        std::process::exit(70);
+    }));
 }
 
 fn main() {
@@ -284,7 +335,7 @@ fn main() {
             }
             // A shortcut can still carry a switch of the Electron app or of
             // Chromium, such as "--disable-gpu". It names no file.
-            Some(option) if option.starts_with("--") => {
+            Some(option) if is_switch(option, &cwd, cfg!(windows)) => {
                 unknown.push(switch_name(option));
             }
             _ => paths.push(application::argument(arg, &cwd)),
@@ -307,26 +358,7 @@ fn main() {
         eprintln!("Usage: evb-viewer-next --reader-teardown N --log LOG FILE_A FILE_B");
         std::process::exit(2);
     }
-    // A panic unwinding out of an AppKit callback becomes a crash dialog;
-    // the viewer exits instead, as the probe does.
-    let default_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        // This hook runs before gpui-base can catch a panic of its Markdown
-        // parser and show the text plain, so it must let that one through.
-        if info
-            .location()
-            .is_some_and(|place| in_markdown_parser(place.file()))
-        {
-            return;
-        }
-        application::record_panic();
-        crash_report::record_panic(info.location());
-        app_log::record_panic(info);
-        default_hook(info);
-        #[cfg(windows)]
-        application::graphics::report_panic(info);
-        std::process::exit(70);
-    }));
+    install_panic_hook();
     tiles::return_freed_buffers();
     let log = options.log.clone();
     if let Err(failure) = application::run(
@@ -346,7 +378,26 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{in_markdown_parser, switch_name};
+    use super::{in_markdown_parser, is_switch, switch_name};
+
+    #[test]
+    fn a_switch_is_not_a_file_but_a_path_to_a_dashed_name_is() {
+        let folder = std::env::temp_dir().join(format!("evb-switches-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("-a.pdf");
+        std::fs::write(&file, b"").unwrap();
+        for windows in [false, true] {
+            for option in ["--disable-gpu", "-psn_0_12345", "-n", "-"] {
+                assert!(is_switch(option, &folder, windows), "{option}");
+            }
+            for path in ["./-a.pdf", "a.pdf", "a-b.pdf", file.to_str().unwrap()] {
+                assert!(!is_switch(path, &folder, windows), "{path}");
+            }
+        }
+        assert!(is_switch("/evb-no-such-switch", &folder, true));
+        assert!(!is_switch("/evb-no-such-switch", &folder, false));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn an_unknown_switch_is_named_without_its_value_or_a_path() {

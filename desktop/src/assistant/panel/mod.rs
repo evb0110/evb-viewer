@@ -4,7 +4,7 @@
 //! control is a tab stop with a label and answers Enter and Space.
 mod composer;
 mod guide;
-pub(crate) use guide::OpenGuide;
+pub(crate) use guide::{OpenGuide, retire_guide};
 mod header;
 mod picker;
 pub(crate) mod provider_icon;
@@ -114,6 +114,7 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
         expanded_image: None,
         dismissed_banner: None,
         instance: None,
+        choose_again: false,
         copied: None,
     };
     cx.global_mut::<Assistant>()
@@ -204,6 +205,11 @@ fn key_of_state(
 pub(super) fn key_of(target: &Target, cx: &App) -> Option<(Key, Guard)> {
     let state = target.viewer.read(cx).agent_tab(cx);
     key_of_state(&target.owner, &state, cx)
+}
+
+fn sign_in_needed(instance: &super::providers::Instance, cx: &App) -> Option<String> {
+    let strings = &cx.global::<Settings>().active.strings;
+    cx.global::<Assistant>().sign_in_needed(instance, strings)
 }
 
 pub(super) fn selected_instance(
@@ -347,7 +353,11 @@ pub(super) fn show_guide(window: &mut Window, cx: &mut App) {
         .global_mut::<Assistant>()
         .guides
         .entry(id)
-        .or_insert(OpenGuide { focus, opener });
+        .or_insert(OpenGuide {
+            focus,
+            opener,
+            choice: 0,
+        });
     let focus = guide.focus.clone();
     window.focus(&focus, cx);
     cx.refresh_windows();

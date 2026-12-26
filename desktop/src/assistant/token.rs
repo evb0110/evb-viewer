@@ -8,6 +8,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::Path,
+    sync::{Mutex, PoisonError},
 };
 
 const DIRECTORY: &str = "agent-mcp";
@@ -185,11 +186,22 @@ fn write_new(path: &Path, token: &str) -> io::Result<()> {
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
     }
     file.write_all(format!("{token}\n").as_bytes())?;
-    file.sync_all()
+    crate::store::fsio::sync_file(&file)
 }
 
-/// The persistent token, created or rotated as needed.
+/// The external server's token: `configured` (`EVB_MCP_TOKEN`) when set, else the persistent one.
+pub fn external(profile: &Path, configured: Option<String>) -> io::Result<String> {
+    match configured.filter(|token| !token.trim().is_empty()) {
+        Some(token) => Ok(token.trim().to_owned()),
+        None => ensure(profile),
+    }
+}
+
+/// The persistent token, created or rotated as needed. Several workers can ask at once, so one of
+/// them must not read what another has half written.
 pub fn ensure(profile: &Path) -> io::Result<String> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     let dir = profile.join(DIRECTORY);
     let file = dir.join(FILE);
     private_dir(&dir)?;
