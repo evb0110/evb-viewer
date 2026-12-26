@@ -973,11 +973,16 @@ fn a_stalled_probe_cannot_keep_the_only_slot_or_block_the_next_page() {
     let blocked = Mutex::new(blocked);
     let reader = supervisor.clone();
     let lane = ProbeLane::new_for_test(move |path, stop| {
-        if !reader.wait_for_idle(stop) { return None; }
+        if !reader.wait_for_idle(stop) {
+            return None;
+        }
         if path.ends_with("held.tif") {
             entered.send(()).unwrap();
             // Model an OS read which cannot observe Stop until it returns.
-            let _ = blocked.lock().unwrap().recv_timeout(Duration::from_secs(30));
+            let _ = blocked
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(30));
         }
         probe_file(path, stop)
     });
@@ -986,7 +991,9 @@ fn a_stalled_probe_cannot_keep_the_only_slot_or_block_the_next_page() {
     started.recv_timeout(Duration::from_secs(10)).unwrap();
     lane.cancel(1, None);
     let (events, updates) = mpsc::channel();
-    let id = supervisor.submit(spec(8, json!({}), false), events).unwrap();
+    let id = supervisor
+        .submit(spec(8, json!({}), false), events)
+        .unwrap();
     assert!(matches!(next(&updates).report, Report::Started { .. }));
     assert!(matches!(ending(&updates).report, Report::Completed { .. }));
     assert!(supervisor.forget(id));
@@ -1008,7 +1015,9 @@ fn a_probe_waits_behind_real_work_and_can_be_cancelled_while_waiting() {
     let gate = fs::File::create(&path).unwrap();
     gate.lock().unwrap();
     let (tx, rx) = mpsc::channel();
-    let id = supervisor.submit(spec(1, json!({"holdUntilReleased": path}), false), tx).unwrap();
+    let id = supervisor
+        .submit(spec(1, json!({"holdUntilReleased": path}), false), tx)
+        .unwrap();
     assert!(matches!(next(&rx).report, Report::Started { .. }));
     let reader = supervisor.clone();
     let stop = Stop::default();

@@ -180,8 +180,12 @@ fn probe_file_with(
 }
 
 fn probe_pdf(supervisor: Option<&Supervisor>, path: &Path, stop: &Stop) -> Option<ProbeStatus> {
-    let Some(supervisor) = supervisor else { return Some(ProbeStatus::Unknown) };
-    let Ok(scratch) = Scratch::create() else { return Some(ProbeStatus::Unknown) };
+    let Some(supervisor) = supervisor else {
+        return Some(ProbeStatus::Unknown);
+    };
+    let Ok(scratch) = Scratch::create() else {
+        return Some(ProbeStatus::Unknown);
+    };
     let job = json!({"kind": "pdf-structure", "options": {"kind": "page-count"}});
     // Do not own an admission slot while a drive is stalled. Yield the optional
     // child process as soon as a real job starts.
@@ -225,28 +229,27 @@ fn probe_djvu(supervisor: Option<&Supervisor>, path: &Path, stop: &Stop) -> Opti
         return Some(ProbeStatus::Unknown);
     };
 
-        let Ok(revision) = engine::file_revision(path) else {
-            return Some(ProbeStatus::Unknown);
-        };
-        let stopped = || stop.stopped() || supervisor.running() != 0;
-        match crate::djvu::probe(path, revision, &stopped) {
-            Ok(0) => Some(ProbeStatus::Invalid(Error::new(
-                "no-pages",
-                "This DjVu has no pages",
-            ))),
-            Ok(pages) => Some(ProbeStatus::Pages(pages)),
-            Err(None) if stop.stopped() => None,
-            Err(None) => Some(ProbeStatus::Unknown),
-            Err(Some(error)) => {
-                if is_proven_djvu_invalid(&error.code) {
-                    Some(ProbeStatus::Invalid(error))
-                } else {
-                    Some(ProbeStatus::Unknown)
-                }
+    let Ok(revision) = engine::file_revision(path) else {
+        return Some(ProbeStatus::Unknown);
+    };
+    let stopped = || stop.stopped() || supervisor.running() != 0;
+    match crate::djvu::probe(path, revision, &stopped) {
+        Ok(0) => Some(ProbeStatus::Invalid(Error::new(
+            "no-pages",
+            "This DjVu has no pages",
+        ))),
+        Ok(pages) => Some(ProbeStatus::Pages(pages)),
+        Err(None) if stop.stopped() => None,
+        Err(None) => Some(ProbeStatus::Unknown),
+        Err(Some(error)) => {
+            if is_proven_djvu_invalid(&error.code) {
+                Some(ProbeStatus::Invalid(error))
+            } else {
+                Some(ProbeStatus::Unknown)
             }
         }
+    }
 }
-
 
 /// Reads only JPEG SOF header markers via a buffer, seeking past metadata segments without
 /// ever loading the compressed image payload into RAM.
@@ -888,7 +891,9 @@ impl ProbeLane {
             state
                 .current
                 .as_ref()
-                .and_then(|(page, id, row_stop, read_stop)| matches(*page, *id).then(|| (row_stop.clone(), read_stop.clone())))
+                .and_then(|(page, id, row_stop, read_stop)| {
+                    matches(*page, *id).then(|| (row_stop.clone(), read_stop.clone()))
+                })
         };
         if let Some((row_stop, read_stop)) = active {
             row_stop.stop();
@@ -897,10 +902,15 @@ impl ProbeLane {
     }
 
     fn read(self: &Arc<Self>, path: PathBuf, stop: &Stop) -> ProbeOutcome {
-        let unknown = ProbeOutcome { size: None, status: ProbeStatus::Unknown };
+        let unknown = ProbeOutcome {
+            size: None,
+            status: ProbeStatus::Unknown,
+        };
         {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.reads >= READ_LIMIT { return unknown; }
+            if state.reads >= READ_LIMIT {
+                return unknown;
+            }
             state.reads += 1;
         }
         // A blocked kernel call cannot be interrupted by Stop. Keep it charged
@@ -914,12 +924,16 @@ impl ProbeLane {
         let permit = Permit(self.clone());
         let (tx, rx) = std::sync::mpsc::channel();
         let token = stop.clone();
-        let worker = std::thread::Builder::new().name("evb-combine-read".into()).spawn(move || {
-            let outcome = (permit.0.runner)(&path, &token);
-            drop(permit);
-            let _ = tx.send(outcome);
-        });
-        if worker.is_err() { return unknown; }
+        let worker = std::thread::Builder::new()
+            .name("evb-combine-read".into())
+            .spawn(move || {
+                let outcome = (permit.0.runner)(&path, &token);
+                drop(permit);
+                let _ = tx.send(outcome);
+            });
+        if worker.is_err() {
+            return unknown;
+        }
         match rx.recv_timeout(READ_TIMEOUT) {
             Ok(Some(outcome)) => outcome,
             _ => {
@@ -938,7 +952,12 @@ impl ProbeLane {
                     state.worker_started = false;
                     return;
                 };
-                state.current = Some((req.generation, req.row_id, req.stop.clone(), read_stop.clone()));
+                state.current = Some((
+                    req.generation,
+                    req.row_id,
+                    req.stop.clone(),
+                    read_stop.clone(),
+                ));
                 req
             };
             let outcome = self.read(req.path, &read_stop);
@@ -1527,7 +1546,10 @@ mod tests {
         let lane = ProbeLane::new_for_test(move |_, _| {
             count.fetch_add(1, Ordering::SeqCst);
             let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(30));
-            Some(ProbeOutcome { size: Some(12), status: ProbeStatus::Pages(1) })
+            Some(ProbeOutcome {
+                size: Some(12),
+                status: ProbeStatus::Pages(1),
+            })
         });
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         for row in 1..=8 {

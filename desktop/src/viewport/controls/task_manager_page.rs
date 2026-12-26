@@ -3084,27 +3084,50 @@ mod tests {
                     let mut snap = page.snapshot.shown().cloned().unwrap();
                     snap.jobs = vec![UserJobSample {
                         descriptor: UserJobDescriptor {
-                            id: format!("job:{id}"), job_id: id, owner: combine_owner,
-                            target: StopTarget::Export(run), kind: ProcessKind::ExportJob,
-                            label: "Export".into(), document_name: Some("scan.png".into()),
-                            has_tab: true, status: "1 of 1 page".into(), fraction: Some(1.0),
-                            root_pid: None, can_stop: true,
+                            id: format!("job:{id}"),
+                            job_id: id,
+                            owner: combine_owner,
+                            target: StopTarget::Export(run),
+                            kind: ProcessKind::ExportJob,
+                            label: "Export".into(),
+                            document_name: Some("scan.png".into()),
+                            has_tab: true,
+                            status: "1 of 1 page".into(),
+                            fraction: Some(1.0),
+                            root_pid: None,
+                            can_stop: true,
                         },
-                        memory_bytes: None, cpu_percent: None, process_count: 0,
+                        memory_bytes: None,
+                        cpu_percent: None,
+                        process_count: 0,
                     }];
                     page.snapshot.set_ready(page.next_sample_key, snap);
                     cx.notify();
                 });
             });
             cx.refresh().unwrap();
-            let button = cx.debug_bounds(if id == 904 { "tm-job-stop-904" } else { "tm-job-stop-905" }).unwrap();
+            let button = cx
+                .debug_bounds(if id == 904 {
+                    "tm-job-stop-904"
+                } else {
+                    "tm-job-stop-905"
+                })
+                .unwrap();
             cx.simulate_click(button.center(), gpui::Modifiers::none());
             cx.run_until_parked();
             assert_eq!(current.stopped(), run == current.run());
             let notice = tm_viewer.read_with(&cx, |v, _| {
-                v.controls.task_manager_page.as_ref().unwrap().current_notice().map(str::to_owned)
+                v.controls
+                    .task_manager_page
+                    .as_ref()
+                    .unwrap()
+                    .current_notice()
+                    .map(str::to_owned)
             });
-            assert_eq!(notice.as_deref(), (run == previous.run()).then_some("This job has already finished."));
+            assert_eq!(
+                notice.as_deref(),
+                (run == previous.run()).then_some("This job has already finished.")
+            );
         }
     }
 }

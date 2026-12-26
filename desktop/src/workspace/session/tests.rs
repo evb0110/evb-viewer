@@ -7249,7 +7249,9 @@ fn extracts_from_closed(cx: &mut App) -> (close::Job, crate::jobs::Stop) {
 }
 
 #[gpui::test]
-fn task_manager_stops_only_the_sampled_extraction_after_its_tab_closes(cx: &mut gpui::TestAppContext) {
+fn task_manager_stops_only_the_sampled_extraction_after_its_tab_closes(
+    cx: &mut gpui::TestAppContext,
+) {
     let (root, _handle, mut view) = window_of("task-manager-extraction", &["other.pdf"], cx);
     view.update(|_, cx| {
         let (first, first_stop) = extracts_from_closed(cx);

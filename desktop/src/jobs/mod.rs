@@ -358,7 +358,6 @@ enum Lane {
     Short,
     /// Normal durable job started by the user or viewer.
     Normal,
-
 }
 
 struct Job {
@@ -684,12 +683,18 @@ impl Supervisor {
     pub fn wait_for_idle(&self, stop: &Stop) -> bool {
         {
             let mut slot = stop.lock();
-            if slot.0 { return false; }
+            if slot.0 {
+                return false;
+            }
             slot.1 = Some(StopActive::Waiter(self.clone()));
         }
         let mut state = self.shared.lock();
         while !state.closed && !stop.stopped() && state.running != 0 {
-            state = self.shared.settled.wait(state).unwrap_or_else(|e| e.into_inner());
+            state = self
+                .shared
+                .settled
+                .wait(state)
+                .unwrap_or_else(|e| e.into_inner());
         }
         stop.lock().1 = None;
         !state.closed && !stop.stopped()

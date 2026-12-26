@@ -47,10 +47,7 @@ pub enum EndAction {
     /// Restarts the document's `evb-engine view` process at the same page and zoom.
     RestartReader { document_key: u64 },
     /// Cancels a background job via `jobs::Supervisor::cancel` and its logical owner if uncommitted.
-    CancelJob {
-        job_id: u64,
-        target: StopTarget,
-    },
+    CancelJob { job_id: u64, target: StopTarget },
     /// Stops an assistant provider's process tree and keeps the chat.
     StopAssistantProgram(crate::assistant::chat::Key),
 }

@@ -1779,9 +1779,12 @@ pub(super) fn extraction_ended(job: close::Job, cx: &mut App) {
 
 /// Stop just the page extraction whose engine step Task Manager sampled.
 pub fn stop_extraction(run: u64, cx: &App) -> bool {
-    let Some(running) = cx.try_global::<Session>()
+    let Some(running) = cx
+        .try_global::<Session>()
         .and_then(|session| session.extracting.iter().find(|item| item.job.run == run))
-    else { return false };
+    else {
+        return false;
+    };
     running.stop.stop();
     true
 }
