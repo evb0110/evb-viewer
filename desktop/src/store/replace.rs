@@ -403,6 +403,9 @@ pub fn recover(destination: &Path) -> io::Result<bool> {
                     return Ok(());
                 }
                 attempt += 1;
+                drill::point("journal-backup-checked")?;
+                // The looks above can have waited for the drive.
+                reach::still_wanted()?;
                 let _step = reach::step(&journal.backup);
                 fs::remove_file(&journal.backup)
             })?;

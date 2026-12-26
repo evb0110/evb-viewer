@@ -287,17 +287,22 @@ impl CombinePage {
         id
     }
 
-    /// Takes the sizes read for added files. An empty or unreadable file (size 0) leaves the queue,
-    /// and the notice counts it with the `skipped` ones of the same drop. A run that already has
-    /// the file keeps it and reports it by name. Returns the number of removed files.
-    fn set_sizes(&mut self, sizes: Vec<(u64, u64)>, skipped: usize, strings: &Strings) -> usize {
+    /// Takes the sizes read for added files. An empty or missing file (size 0) leaves the queue, and the notice
+    /// counts it with the `skipped` ones of the same drop. One whose size nobody could tell stays, and the run
+    /// finds out. A run that already has a file keeps it and reports it by name. Returns the number of removed files.
+    fn set_sizes(
+        &mut self,
+        sizes: Vec<(u64, Option<u64>)>,
+        skipped: usize,
+        strings: &Strings,
+    ) -> usize {
         let mut removed = 0;
         for (id, size) in sizes {
             let Some(index) = self.files.iter().position(|file| file.id == id) else {
                 continue;
             };
-            self.files[index].size = Some(size);
-            if size > 0 || self.is_busy() {
+            self.files[index].size = size;
+            if size != Some(0) || self.is_busy() {
                 continue;
             }
             self.files.remove(index);
@@ -543,9 +548,15 @@ impl Viewer {
                 .into_iter()
                 .map(|(id, path)| {
                     let file = path.clone();
-                    let asked = move || std::fs::metadata(file).map(|found| found.len());
-                    let size = reach::within(&path, reach::SILENCE, asked);
-                    (id, size.and_then(Result::ok).unwrap_or(0))
+                    let asked = move || match std::fs::metadata(&file) {
+                        Ok(found) => Some(found.len()),
+                        // An error of the share or of the rights says nothing of the file. Windows also calls a
+                        // share that is away "not found", but then its folder is not there either.
+                        Err(error) => (crate::store::fsio::is_missing(&error)
+                            && file.parent().is_some_and(Path::is_dir))
+                        .then_some(0),
+                    };
+                    (id, reach::within(&path, reach::patience(), asked).flatten())
                 })
                 .collect::<Vec<_>>()
         });
@@ -1961,7 +1972,7 @@ mod tests {
         let sizes = added
             .into_iter()
             .zip([0, 9, 8])
-            .map(|((id, _), size)| (id, size))
+            .map(|((id, _), size)| (id, Some(size)))
             .collect();
         assert_eq!(page.set_sizes(sizes, skipped, &strings), 1);
         assert_eq!(page.file_names(), vec!["a.pdf", "b.jp2"]);
@@ -1998,7 +2009,7 @@ mod tests {
         let (_, added) = closed.add_paths(vec![PathBuf::from("/local/full.pdf")], &strings);
         let mut page = CombinePage::new();
         page.add_paths(vec![PathBuf::from("/local/full.pdf")], &strings);
-        let late = added.into_iter().map(|(id, _)| (id, 0)).collect();
+        let late = added.into_iter().map(|(id, _)| (id, Some(0))).collect();
         assert_eq!(page.set_sizes(late, 0, &strings), 0);
         assert_eq!(page.file_names(), ["full.pdf"]);
         assert_eq!(page.files[0].size, None);
@@ -2048,6 +2059,40 @@ mod tests {
             assert_eq!(rows(viewer), (read, true));
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A share that wakes too late, or one that refuses the question, says nothing of the file.
+    #[gpui::test]
+    fn combine_keeps_a_file_whose_drive_tells_no_size_in_time(cx: &mut gpui::TestAppContext) {
+        use crate::store::reach::drills;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-slow-share", cx);
+        cx.executor().allow_parking();
+        let (slow, missing) = (dir.join("slow.pdf"), dir.join("missing.pdf"));
+        std::fs::write(&slow, b"%PDF-1.4\n").unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.document = None;
+                viewer.status = crate::viewport::Status::Empty;
+                viewer.open_combine_page(window, cx);
+            });
+        });
+        let drive = drills::Dead::new(&slow);
+        view.update(cx, |viewer, cx| {
+            viewer.combine_add_paths(vec![slow.clone(), missing.clone()], cx);
+        });
+        cx.run_until_parked();
+        drive.answer();
+        drills::next_start(&slow);
+        view.read_with(cx, |viewer, _| {
+            let page = viewer.controls.combine_page.as_ref().unwrap();
+            assert_eq!(
+                page.file_names(),
+                ["slow.pdf"],
+                "only the missing one is gone"
+            );
+            assert_eq!(page.files[0].size, None);
+        });
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]

@@ -953,6 +953,70 @@ mod tests {
         assert!(file.exists() && aside.exists());
     }
 
+    /// A look before the last way to move a file, or before a removal, can wait for the drive. The answer comes when
+    /// nobody waits any more, and then nothing is changed.
+    #[test]
+    fn a_late_answer_starts_no_further_change() {
+        use crate::store::{drill::testing as hooks, replace};
+        for (case, point) in [
+            ("missing", "move-plain-rename"),
+            ("new", "move-plain-rename"),
+            ("new", "move-reserved"),
+            ("recover", "journal-backup-checked"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let [file, target, backup] =
+                ["book.pdf", "target.pdf", "book.pdf.bak-0123456789abcdef"]
+                    .map(|name| dir.path().join(name));
+            std::fs::write(&file, vec![0; 1000]).unwrap();
+            if case == "recover" {
+                std::fs::write(&backup, vec![1; 1000]).unwrap();
+                let seen = |path| replace::snapshot_json(&replace::capture(path).unwrap());
+                let journal = serde_json::json!({
+                    "version": 1, "sourcePath": target, "destinationPath": file,
+                    "backupPath": backup, "destinationSnapshot": seen(&backup),
+                    "sourceSnapshot": seen(&file),
+                });
+                std::fs::write(replace::journal_path(&file), journal.to_string()).unwrap();
+            }
+            let (ends, never) = mpsc::channel::<()>();
+            let (tx, answers) = mpsc::channel();
+            let (from, to) = (file.clone(), target.clone());
+            watched(std::slice::from_ref(&file), SHORT, move || {
+                for way in [
+                    "move-write-through",
+                    "move-hard-link",
+                    "move-exclusive-rename",
+                ] {
+                    hooks::on(way, || Err(io::Error::other("no such way")));
+                }
+                hooks::on(point, move || {
+                    let _ = never.recv();
+                    Ok(())
+                });
+                let done = match case {
+                    "missing" => fsio::move_to_missing(&from, &to, false),
+                    "new" => fsio::move_to_new(&from, &to),
+                    _ => replace::recover(&from).map(drop),
+                };
+                let _ = tx.send(done.is_err());
+            })
+            .unwrap_err();
+            drop(ends);
+            let is_refused = answers.recv_timeout(Duration::from_secs(30)).unwrap();
+            assert!(is_refused, "{case}, {point}");
+            assert_eq!(std::fs::read(&file).unwrap(), vec![0; 1000]);
+            // The empty file stays where it was made before the drive stopped, as after a crash.
+            let made = std::fs::read(&target).ok();
+            assert_eq!(
+                made,
+                (point == "move-reserved").then(Vec::new),
+                "{case}, {point}"
+            );
+            assert_eq!(backup.exists(), case == "recover");
+        }
+    }
+
     /// The first question was answered, and then the drive stops in the middle of a read.
     #[test]
     fn a_look_at_a_file_ends_soon_after_its_drive_stops() {
