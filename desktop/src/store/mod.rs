@@ -221,10 +221,12 @@ impl Store {
         })
     }
 
-    /// The folder that this app has in common with Stable.
-    fn begin_name_locks() -> io::Result<()> {
-        let state = guard::installed_state(&guard::Environment::current());
-        name_locks::begin(&state.map_or_else(crate::application::profile_root, Ok)?);
+    /// Before the first step on a file of the user, in every app of this user and in the takeover between them:
+    /// they meet only in one folder. On Windows that is the local application data, which does not roam.
+    pub(crate) fn begin_name_locks() -> io::Result<()> {
+        let state = guard::installed_state(&guard::Environment::current())
+            .ok_or_else(|| fsio::invalid("no local application state folder"))?;
+        name_locks::begin(&state);
         Ok(())
     }
 

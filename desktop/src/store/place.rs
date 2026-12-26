@@ -3,6 +3,12 @@
 //! No path tells that two names are the same file: one share can be mounted twice, and a drive can have a second,
 //! short name for an entry. So only the names in the folder count, and a name that can be a second one of an entry
 //! counts as unknown until its folder says what the entry is called.
+//!
+//! A Save also moves, replaces and removes files that it names after its document. They have the slot of the
+//! document, so whoever holds that holds everything the Save can change, before its first step. Two kinds of names
+//! do not tell their document: the random ones, which nobody else can mean, and the one with a digest. A file that
+//! somebody saves under such a name counts as unknown. An earlier version that stays beside the document gets its
+//! name later, by a step that replaces nothing (`publication::keep_original_beside`).
 use super::{fsio, reach};
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use sha2::{Digest, Sha256};
@@ -12,7 +18,7 @@ use std::{
     path::Path,
 };
 
-pub(super) type Slots = BTreeSet<u8>;
+pub(super) type Slots = BTreeSet<u16>;
 
 /// The slots of all `files`: of the name each was asked for by, and of the one its folder has for it. None when
 /// that one is not known for sure. Asks the drives, unless they are known to be silent.
@@ -22,19 +28,64 @@ pub(super) fn slots(files: &[&Path]) -> Option<Slots> {
     for file in files {
         let name = file.file_name().unwrap_or_default().to_string_lossy();
         if let Some(entry) = entry_name(file, &mut listed).ok()? {
-            slots.insert(slot(&entry));
+            slots.insert(slot(&entry)?);
         }
-        slots.insert(slot(&name));
+        slots.insert(slot(&name)?);
     }
     Some(slots)
 }
 
-/// Every build must find the same one, so this never changes. NTFS, APFS and exFAT each fold names in their own
-/// way, and Windows drops dots and spaces at the end. Whatever one of them takes for equal is equal here.
-fn slot(name: &str) -> u8 {
-    Sha256::digest(folded(name))[0]
+/// One of 4096. None for a name that does not tell its document.
+///
+/// This is a contract between all versions that can run beside each other. The folding, the names that lead to a
+/// document, the digest of the UTF-8 bytes and the number of slots never change: a build that finds another slot
+/// would write beside this one. A change needs both slots for as long as a version with the old one is in use.
+fn slot(name: &str) -> Option<u16> {
+    let mut name = folded(name);
+    loop {
+        let hidden = name.strip_prefix('.').and_then(|name| {
+            name.strip_suffix(".tmp")
+                .or_else(|| name.strip_suffix(DISPLACED))
+        });
+        if hidden.is_some_and(is_id) {
+            return None;
+        }
+        let document = subject(&name);
+        if document.len() == name.len() {
+            break;
+        }
+        name = folded(document);
+    }
+    let digest = Sha256::digest(name);
+    Some(u16::from_be_bytes([digest[0], digest[1]]) >> 4)
 }
 
+pub(super) const JOURNAL: &str = ".evb-atomic-replace.json";
+const DISPLACED: &str = ".evb-replaced";
+
+/// The file whose Save made one named `name`, or `name` itself.
+pub(super) fn subject(name: &str) -> &str {
+    if let Some(name) = name.strip_suffix(JOURNAL) {
+        return name;
+    }
+    if let Some(name) = name
+        .strip_prefix('.')
+        .and_then(|name| name.strip_suffix(DISPLACED))
+    {
+        return name;
+    }
+    match name.rsplit_once(".bak-") {
+        Some((name, id)) if is_id(id) => name,
+        _ => name,
+    }
+}
+
+fn is_id(text: &str) -> bool {
+    text.len() == 16 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// What a drive can take for equal is equal here. NTFS, APFS and exFAT each fold names in their own way, and
+/// Windows drops dots and spaces at the end.
 fn folded(name: &str) -> String {
     let normal = DecomposingNormalizerBorrowed::new_nfd();
     let folded = normal
@@ -131,15 +182,45 @@ mod tests {
     #[test]
     fn every_build_finds_the_same_slot() {
         for (names, known) in [
-            (&["Report.pdf", "REPORT.PDF", "report.pdf. "][..], 0x64),
-            (&["E\u{301}t\u{e9}.PDF", "\u{e9}T\u{c9}.pdf"], 0x9e),
-            (&["\u{3a3}\u{391}\u{3a3}", "\u{3c3}\u{3b1}\u{3c2}"], 0x15),
-            (&["stra\u{df}e.pdf", "STRASSE.pdf"], 0xb0),
-            (&["BOOK~1.PDF"], 0xca),
+            (&["Report.pdf", "REPORT.PDF", "report.pdf. "][..], 0x646),
+            (&["E\u{301}t\u{e9}.PDF", "\u{e9}T\u{c9}.pdf"], 0x9ee),
+            (&["\u{3a3}\u{391}\u{3a3}", "\u{3c3}\u{3b1}\u{3c2}"], 0x15d),
+            (&["stra\u{df}e.pdf", "STRASSE.pdf"], 0xb03),
+            (&["BOOK~1.PDF"], 0xca4),
         ] {
             for name in names {
-                assert_eq!(slot(name), known, "{name}");
+                assert_eq!(slot(name), Some(known), "{name}");
             }
+        }
+    }
+
+    /// Whoever holds the document holds what its Save names after it, also after what an earlier Save left.
+    #[test]
+    fn a_helper_has_the_slot_of_its_document_or_none() {
+        const ID: &str = "0123456789abcdef";
+        // The last one ends differently alone than before a suffix.
+        for document in ["Book.pdf", ".hidden", "\u{3a3}\u{391}\u{3a3}"] {
+            for helper in [
+                format!(".{document}.evb-replaced"),
+                format!("{document}.evb-atomic-replace.json"),
+                format!("{document}.bak-{ID}"),
+                format!("..{document}.evb-replaced.evb-replaced"),
+                format!(".{document}.EVB-REPLACED"),
+            ] {
+                assert!(slot(document).is_some());
+                assert_eq!(slot(&helper), slot(document), "{helper}");
+            }
+        }
+        for random in [
+            format!(".{ID}.tmp"),
+            format!(".{ID}.evb-replaced"),
+            format!(".{ID}.evb-replaced.evb-atomic-replace.json"),
+        ] {
+            assert_eq!(slots(&[Path::new(&random)]), None, "{random}");
+        }
+        let others = [".notes.tmp", "Book.pdf.bak-1", "Book.pdf.evb-replaced"];
+        for other in others {
+            assert_ne!(slot(other), slot("Book.pdf"), "{other}");
         }
     }
 
@@ -161,7 +242,7 @@ mod tests {
         for file in [&short, &long] {
             std::fs::write(file, b"").unwrap();
         }
-        assert_eq!(slots(&[&short]), Some([slot("Book.pdf")].into()));
+        assert_eq!(slots(&[&short]), Some([slot("Book.pdf").unwrap()].into()));
         let entry = &mut Listed::from([(dir.path(), [folded("Another.pdf")].into())]);
         assert!(entry_name(&short, entry).is_err());
         // The folder does not say.

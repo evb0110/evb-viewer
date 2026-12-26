@@ -449,6 +449,37 @@ pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
 /// Windows starts with a rename it is asked to write through: after a link or a plain rename, a loss of power
 /// could take the new name back although the old version is already removed.
 pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool) -> io::Result<()> {
+    move_by(source, target, keep_source_on_error, |source, target| {
+        fs::rename(source, target)
+    })
+}
+
+/// `move_to_missing` to a name whose lock the caller does not hold. The last way makes an empty file there first,
+/// which fails when another one has the name, and then replaces only that. An empty file can stay after a crash.
+pub fn move_to_new(source: &Path, target: &Path) -> io::Result<()> {
+    move_by(source, target, false, |source, target| {
+        drop(
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(target)?,
+        );
+        fs::rename(source, target).inspect_err(|_| {
+            // A share can answer with an error after it moved the file.
+            let is_empty = fs::symlink_metadata(target).is_ok_and(|meta| meta.len() == 0);
+            if is_empty && fs::symlink_metadata(source).is_ok() {
+                let _ = fs::remove_file(target);
+            }
+        })
+    })
+}
+
+fn move_by(
+    source: &Path,
+    target: &Path,
+    keep_source_on_error: bool,
+    last_way: fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     #[cfg(test)]
     super::drill::testing::takes_name(target)?;
     // The inner result is final: a share can answer with an error after it moved the file.
@@ -488,7 +519,7 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
                     )),
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
                         super::drill::point("move-plain-rename")?;
-                        fs::rename(source, target)
+                        last_way(source, target)
                     }
                     Err(error) => Err(error),
                 }

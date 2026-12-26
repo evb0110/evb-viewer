@@ -5,7 +5,7 @@
 //! process holds a lock for the name while it can still change the file.
 //!
 //! The locks are files that stay for good, in the state folder that the apps of this user have in common: one for
-//! each of the 256 values of `place`, and one common to all. Whoever knows the names of its files holds the common
+//! each of the 4096 slots of `place`, made when it is first needed, and one common to all. Whoever knows the names of its files holds the common
 //! one shared and those of the names exclusively. Whoever does not know them, or cannot use those locks, holds the
 //! common one exclusively. So two writers of one name always meet in a lock. The folder does not count: one share
 //! can be mounted twice. Two files of one name in two folders wait for each other then, which harms nobody.
@@ -14,7 +14,8 @@
 //! removed, and no age says that a lock is free. Without the common lock no name that others can know is written.
 //!
 //! It holds for this user on this computer with one state folder. It does not reach the versions up to 0.2.0, which
-//! do not ask, other computers, or a request that a server carries out after the process is gone.
+//! do not ask, other computers, or a request that a server carries out after the process is gone. And the state
+//! folder must be local: a program that synchronises it can put another file in the place of a lock.
 use super::{fsio, gate, place::Slots, reach};
 use std::{
     fmt,
@@ -132,7 +133,7 @@ fn attempt(state: &Path, slots: Option<&Slots>) -> io::Result<Try> {
     }
     let mut held = Held(vec![common]);
     for slot in slots.into_iter().flatten() {
-        let Ok(file) = open(&state.join(FOLDER).join(format!("{slot:02x}"))) else {
+        let Ok(file) = open(&state.join(FOLDER).join(format!("{slot:03x}"))) else {
             return Ok(Try::NoTable);
         };
         match file.try_lock() {
@@ -234,6 +235,28 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         taken.unwrap();
+    }
+
+    /// A step that hangs has its own slots only, and nobody gets from them to the lock of all names.
+    #[test]
+    fn a_slot_that_is_taken_is_a_refusal_and_not_a_broken_table() {
+        let dir = tempfile::tempdir().unwrap();
+        begin(dir.path());
+        let _left = testing::left(dir.path(), Path::new("Report 2026.pdf"));
+        let taken = super::super::place::slots(&[Path::new("REPORT 2026.pdf")]).unwrap();
+        let both = taken.iter().copied().chain([0, 4095]).collect();
+        for slots in [&taken, &both] {
+            let refused = take(Some(slots), Duration::ZERO).err().unwrap();
+            assert_eq!(refused.kind(), io::ErrorKind::TimedOut);
+            assert!(unknown(&refused).is_none());
+        }
+        // What the refused one had is free again, and only what was asked for was made.
+        assert!(matches!(
+            take(Some(&[0, 4095].into()), Duration::ZERO),
+            Ok(Some(_))
+        ));
+        let made = fs::read_dir(dir.path().join(FOLDER)).unwrap().count();
+        assert_eq!(made, 3);
     }
 
     #[cfg(unix)]

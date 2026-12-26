@@ -400,14 +400,16 @@ pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf>
             kept = target.with_file_name(name_within(limit, &name, &suffix)?);
             found = fsio::entry(&kept);
         }
-        let taken = found.is_ok();
-        // One that is not proved to be this file, also because it cannot be read, is another file.
-        if !taken || fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
-            if taken {
-                fsio::remove_on_drive(source)?;
-            } else {
-                fsio::move_to_missing(source, &kept, false)?;
+        if found.is_err() {
+            // This Save has no lock for the name, so another one can take it until the last moment.
+            match fsio::move_to_new(source, &kept) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                moved => return moved.map(|()| kept),
             }
+        }
+        // One that is not proved to be this file, also because it cannot be read, is another file.
+        if fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
+            fsio::remove_on_drive(source)?;
             return Ok(kept);
         }
     }

@@ -1428,6 +1428,100 @@ fn a_kept_original_takes_the_next_name_beside_an_unproved_file() {
     }
 }
 
+/// No lock covers this name, so another app can take it until the last moment. Its file stays, on a volume with a
+/// step that replaces nothing and on one without.
+#[test]
+fn a_kept_original_never_replaces_a_file_that_appears_at_the_last_moment() {
+    for (point, refused) in [
+        ("move-exclusive-rename", &["move-hard-link"][..]),
+        (
+            "move-plain-rename",
+            &["move-hard-link", "move-exclusive-rename"],
+        ),
+    ] {
+        let fixture = Fixture::new(&format!("kept-arrival-{point}"));
+        let source = fixture.file("source", ORIGINAL);
+        let first = fixture.files.join("Scan (original).pdf");
+        refuse_moves(&["move-write-through"]);
+        refuse_moves(refused);
+        let arrival = first.clone();
+        let is_there = std::cell::Cell::new(false);
+        hooks::on(point, move || {
+            if !is_there.replace(true) {
+                fs::write(&arrival, EXTERNAL)?;
+            }
+            Ok(())
+        });
+        let kept = publication::keep_original_beside(&source, &fixture.files.join("Scan.pdf"));
+        hooks::clear();
+        let second = fixture.files.join("Scan (original 2).pdf");
+        assert_eq!(kept.unwrap(), second, "{point}");
+        assert_eq!(fs::read(&first).unwrap(), EXTERNAL, "{point}");
+        assert_eq!(fs::read(&second).unwrap(), ORIGINAL, "{point}");
+        assert_eq!(fixture.beside().len(), 2, "{point}");
+    }
+}
+
+/// The lock of a document is that of every name a Save makes beside it, whichever way it goes. A new kind of
+/// helper that `place` does not know fails here.
+#[test]
+fn every_file_a_save_makes_beside_a_document_has_its_slot_or_a_random_name() {
+    use super::place;
+    use std::{cell::RefCell, rc::Rc};
+    const POINTS: [&str; 9] = [
+        "s3-copied",
+        "s3-staged",
+        "s4-checked",
+        "s4-swap",
+        "s4-exchanged",
+        "s4-displaced",
+        "s4-journal-displaced",
+        "s4-replaced",
+        "move-linked",
+    ];
+    let seen = Rc::new(RefCell::new(std::collections::BTreeSet::new()));
+    for way in ["exchange", "displace", "journal"] {
+        let fixture = Fixture::new(&format!("helpers-{way}"));
+        let book = fixture.file("A book.pdf", ORIGINAL);
+        let target = fixture.file("Its other name.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        for point in POINTS {
+            let (seen, files) = (seen.clone(), fixture.files.clone());
+            hooks::on(point, move || {
+                seen.borrow_mut().extend(fsio::list(&files)?);
+                Ok(())
+            });
+        }
+        match way {
+            "displace" => foreign::no_exchange(),
+            "journal" => hooks::on("s4-in-place", || Err(io::Error::other(drill::Forced))),
+            _ => {}
+        }
+        if way == "journal" {
+            assert_saved(&save_as(&mut doc, &target).unwrap());
+        } else {
+            assert_saved(&save(&mut doc));
+        }
+        hooks::clear();
+    }
+    let slot = |name: &str| place::slots(&[Path::new(name)]);
+    let documents = ["A book.pdf", "Its other name.pdf"].map(slot);
+    assert_ne!(documents[0], documents[1]);
+    let seen = seen.borrow();
+    for name in seen.iter() {
+        let slot = slot(name);
+        assert!(slot.is_none() || documents.contains(&slot), "{name}");
+    }
+    for made in [".tmp", ".evb-replaced", ".evb-atomic-replace.json"] {
+        assert!(
+            seen.iter().any(|name| name.ends_with(made)),
+            "{made}: {seen:?}"
+        );
+    }
+    assert!(seen.iter().any(|name| name.contains(".bak-")), "{seen:?}");
+}
+
 /// 0.1.637 writes `rawPath` as the tab has it, and in `lookupPath` the folder as the disk spells it, without
 /// `\\?\`. It folds the file name only where another file showed that the folder ignores case.
 #[cfg(windows)]
@@ -3495,6 +3589,14 @@ fn a_step_still_under_way_after_the_release_keeps_its_record_and_its_file() {
         assert!(doc.snapshot().pending_publish.is_some());
         assert!(lease::is_left_locked(&book));
         assert!(!lease::is_left_locked(&fixture.files.join("Other.pdf")));
+        // The Save can still change what it named after the file, and nobody can tell whose a random name is.
+        for helper in [
+            publication::displaced_path(&book),
+            replace::journal_path(&book),
+            replace::sibling_temp(&book),
+        ] {
+            assert!(lease::is_left_locked(&helper), "{helper:?}");
+        }
         if tries_to_save {
             assert!(save_fails(&mut doc));
         }
