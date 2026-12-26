@@ -1135,7 +1135,9 @@ fn an_update_that_leaves_the_app_closed_says_so() {
                 fail_launch: true,
                 ..with_exit(InstallerExit::Code(1245))
             },
-            Some("Sign in to Windows and try again."),
+            Some(
+                "Windows could not identify or open your signed-in account. Sign out and sign in again. If this persists, contact your administrator.",
+            ),
         ),
         (
             with_exit(InstallerExit::Code(3010)),

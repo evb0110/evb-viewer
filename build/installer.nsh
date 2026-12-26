@@ -2172,7 +2172,7 @@
       ${endIf}
     ${endIf}
     ${if} $evbPerson == ""
-      MessageBox MB_OK|MB_ICONEXCLAMATION "Sign in to Windows and try again." /SD IDOK
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Windows could not identify or open your signed-in account. Sign out and sign in again. If this persists, contact your administrator." /SD IDOK
       SetErrorLevel ${EVB_NOT_LOGGED_ON}
       Quit
     ${endIf}

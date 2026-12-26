@@ -346,9 +346,9 @@ impl Outcome {
             Self::InstallerFailed {
                 code,
                 relaunched: false,
-            } if setup_problem(*code) == Problem::NeedsSignIn => {
-                Some(format!("Sign in to Windows and try again. {SAFE}"))
-            }
+            } if setup_problem(*code) == Problem::NeedsSignIn => Some(format!(
+                "Windows could not identify or open your signed-in account. Sign out and sign in again. If this persists, contact your administrator. {SAFE}"
+            )),
             Self::Deferred { relaunched, .. }
             | Self::Replaced { relaunched, .. }
             | Self::Rejected { relaunched, .. }
