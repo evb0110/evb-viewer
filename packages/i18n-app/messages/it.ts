@@ -2930,7 +2930,7 @@ export default {
             noteDraftRetained: 'La bozza della nota è conservata. {reason}',
         },
         djvu: {
-            open: 'Conversione DjVu non riuscita',
+            open: 'Impossibile aprire il documento DjVu',
             convert: 'Conversione non riuscita',
         },
         workspace: {
@@ -3068,6 +3068,10 @@ export default {
         renderingTiff: 'Rendering delle pagine TIFF…',
         combiningTiff: 'Unione delle pagine TIFF…',
         loweredDpi: 'Pagine a risoluzione ridotta: {count} (la più alta richiesta: {requested} DPI, la più bassa usata: {used} DPI)',
+        eightBitPages: plural({
+            one: '{count} pagina è stata salvata con soli 8 bit per colore: {pages}.',
+            other: '{count} pagine sono state salvate con soli 8 bit per colore: {pages}.',
+        }),
         tiffSplit: 'Diviso in {count} file perché un file TIFF classico non può superare 4 GiB',
         statusDocx: 'Esportazione DOCX...',
         savingBeforeExport: 'Salvataggio prima dell’esportazione…',

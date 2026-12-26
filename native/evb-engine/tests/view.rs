@@ -1264,6 +1264,28 @@ fn combine_bilevel_tiff_at_desktop_reader_limit() {
             let event =
                 serde_json::to_value(run(&request, &Control::default(), &|_, _| {})).unwrap();
             assert_eq!(event["type"], "result", "{event}");
+            let path = output
+                .parent()
+                .unwrap()
+                .join(event["result"]["output"].as_str().unwrap());
+            let mut png = png::Decoder::new(std::io::BufReader::new(fs::File::open(path).unwrap()))
+                .read_info()
+                .unwrap();
+            // check_combine_limit's accepted fixture is one row below the limit.
+            let accepted_height = 39999;
+            assert_eq!(
+                (png.info().width, png.info().height),
+                (12800, accepted_height)
+            );
+            assert_eq!(png.info().color_type, png::ColorType::Grayscale);
+            assert_eq!(png.info().bit_depth, png::BitDepth::One);
+            for _ in 0..accepted_height {
+                let row = png.next_row().unwrap().unwrap();
+                assert_eq!(row.data().len(), 1600);
+                // TIFF WhiteIsZero 0xee -> PNG BlackIsZero 0x11.
+                assert!(row.data().iter().all(|&byte| byte == 0x11));
+            }
+            assert!(png.next_row().unwrap().is_none());
         },
     );
 }

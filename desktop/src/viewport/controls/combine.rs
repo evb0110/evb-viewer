@@ -2717,8 +2717,13 @@ fn combine_failure_notice(
     strings: &crate::shell::catalog::Strings,
 ) -> (String, Option<String>, Option<String>) {
     let detail = format!("[{}] {}", error.code, error.message);
-    // Combine classified the engine error before replacing the message with a filename.
-    if !matches!(error.code.as_str(), "input" | "online-only")
+    let input = combine::input_failure(error);
+    let file = input
+        .as_ref()
+        .map(|failure| strings.file_page(&failure.name, failure.page));
+    // The input label may itself contain an OS error number.
+    if input.is_none()
+        && error.code != "online-only"
         && let Some(key) = crate::shell::catalog::disk_full_key(error)
     {
         return (strings.text(key).to_owned(), Some(detail), None);
@@ -2731,23 +2736,21 @@ fn combine_failure_notice(
         );
     }
     if error.code == "online-only" {
-        let file = (!error.message.is_empty()).then(|| error.message.clone());
+        let file = file.or_else(|| (!error.message.is_empty()).then(|| error.message.clone()));
         let text = strings.text("errors.file.onlineOnly");
         let line = match &file {
             Some(name) => format!("{name}: {text}"),
             None => text.to_owned(),
         };
-        return (line, Some(detail), file);
+        return (line, input.is_none().then_some(detail), file);
     }
     let failed = strings.text("combinePdf.combineFailed");
-    let (file, size) = match error.code.as_str() {
-        "input" => match error.message.split_once('\n') {
-            Some((file, size)) => (Some(file.to_owned()), Some(size)),
-            None => (Some(error.message.clone()), None),
-        },
-        "too-large" => (None, Some(error.message.as_str())),
-        _ => (None, None),
-    };
+    let size = (error.code == "too-large").then(|| {
+        input
+            .as_ref()
+            .map_or(error.message.as_str(), |failure| failure.detail.as_str())
+    });
+    // A named file says enough. Keep names and paths out of the receipt.
     let toast_detail = file.is_none().then_some(detail);
     let reason = size
         .map(|size| strings.size_refusal(size, "combinePdf.combineFailed"))
@@ -3094,8 +3097,13 @@ mod tests {
                 viewer.status = crate::viewport::Status::Empty;
                 viewer.open_combine_page(window, cx);
                 viewer.combine_add_paths(vec![input.clone()], cx);
+                let failure = |name: &str, detail: &str| {
+                    let failure = json!({"input": 0, "name": name, "page": null, "detail": detail});
+                    format!("EVB_COMBINE_INPUT\n{failure}")
+                };
+                let message = failure("broken.pdf", &format!("cannot read {}", input.display()));
                 viewer.combine_event(
-                    Ran::Done(Err(Some(Error::new("input", input.display())))),
+                    Ran::Done(Err(Some(Error::new("native-failure", message)))),
                     cx,
                 );
 
@@ -3114,7 +3122,7 @@ mod tests {
                 let huge = "PNG dimensions are too large: 24000x24000 exceeds the 512000000 px limit";
                 for (code, message, name) in [
                     ("too-large", huge.to_owned(), ""),
-                    ("input", format!("huge.png\n{huge}"), "huge.png: "),
+                    ("too-large", failure("huge.png", huge), "\u{2068}huge.png\u{2069}: "),
                 ] {
                     viewer.combine_event(
                         Ran::Done(Err(Some(Error::new(code, message)))),
@@ -3814,6 +3822,48 @@ mod tests {
     }
 
     #[gpui::test]
+    fn combined_input_error_names_failed_frame_and_keeps_queue(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("combine-frame-failure", cx);
+        let paths = [dir.join("first.pdf"), dir.join("broken.tif")];
+        for path in &paths {
+            std::fs::write(path, b"generated").unwrap();
+        }
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.document = None;
+                viewer.status = crate::viewport::Status::Empty;
+                viewer.open_combine_page(window, cx);
+                viewer.combine_add_paths(paths.to_vec(), cx);
+                viewer.run_combine_for_test(Stop::default());
+                let marker = format!(
+                    "EVB_COMBINE_INPUT\n{}",
+                    json!({"input":1,"name":"broken.tif","page":7,"detail":"bad strip"})
+                );
+                viewer.combine_event(
+                    Ran::Done(Err(Some(Error::new("native-failure", marker)))),
+                    cx,
+                );
+                let page = viewer.controls.combine_page.as_ref().unwrap();
+                assert!(page.running.is_none());
+                assert_eq!(page.file_names(), vec!["first.pdf", "broken.tif"]);
+                let label = text(cx, "searchResults.page").replace(
+                    "{page}",
+                    &cx.global::<Settings>().active.strings.format_uint(7),
+                );
+                assert_eq!(
+                    page.notice.as_ref().unwrap().message,
+                    format!(
+                        "{} \u{2068}broken.tif\u{2069} ({label})",
+                        text(cx, "combinePdf.combineFailed")
+                    )
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn combine_picker_reports_errors_and_keeps_cancel_silent(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-picker", cx);
         let input = dir.join("pick.pdf");
@@ -4402,9 +4452,17 @@ mod tests {
         } else {
             "sample (os error 28).pdf"
         };
-        for code in ["input", "online-only"] {
-            let (line, _, file) = combine_failure_notice(&Error::new(code, name), &strings);
-            assert_eq!(file.as_deref(), Some(name));
+        let (line, _, file) = combine_failure_notice(&Error::new("online-only", name), &strings);
+        assert_eq!(file.as_deref(), Some(name));
+        assert!(line.contains(strings.text("errors.file.onlineOnly")));
+        let marker = format!(
+            "EVB_COMBINE_INPUT\n{}",
+            json!({"input":0,"name":name,"page":3,"detail":"bad strip"})
+        );
+        for code in ["native-failure", "online-only"] {
+            let (line, detail, file) = combine_failure_notice(&Error::new(code, &marker), &strings);
+            assert_eq!(file, Some(strings.file_page(name, Some(3))));
+            assert!(detail.is_none());
             assert!(line.contains(name));
             assert!(!line.contains(strings.text("errors.disk.full")));
         }

@@ -95,6 +95,13 @@ const translate: TTranslateFn = (key, ...args) => {
             return EN_MESSAGES.errors.browser.documentTooLarge.replace('{limitMiB}', String(params.limitMiB));
         }
     }
+
+    if (key === 'searchResults.page') {
+        const params = args[0];
+        if (typeof params === 'object' && params !== null && 'page' in params) {
+            return `Page ${String(params.page)}`;
+        }
+    }
     if (key === 'errors.browser.notEnoughMemory') {
         return EN_MESSAGES.errors.browser.notEnoughMemory;
     }
@@ -316,6 +323,23 @@ describe('mounted Combine PDF page state machine', () => {
             (page.host.querySelector('.combine') as HTMLButtonElement).click();
             await flushUpdates();
             expect(page.host.querySelector('.error')?.textContent).toBe('errors.file.invalid');
+            expect(page.host.querySelectorAll('.queue-row')).toHaveLength(2);
+            expect(page.host.querySelector('.combine')?.textContent).toBe('Combine');
+        } finally {
+            page.unmount();
+        }
+    });
+
+    it('names the actual failed input and page while keeping every queued file', async () => {
+        const message = 'EVB_COMBINE_INPUT\n' + JSON.stringify({ input: 1, name: 'effective.pdf', page: 7, detail: 'bad strip' });
+        mocks.combinePdfFiles.mockRejectedValueOnce(
+            new CombinePdfError('open-failed', { cause: Object.assign(new Error(message), { code: 'native-failure' }) }),
+        );
+        const page = await mountCombinePageStateMachine(vi.fn().mockResolvedValue(true));
+        try {
+            (page.host.querySelector('.combine') as HTMLButtonElement).click();
+            await flushUpdates();
+            expect(page.host.querySelector('.error')?.textContent).toBe('combinePdf.combineFailed second.pdf (Page 7)');
             expect(page.host.querySelectorAll('.queue-row')).toHaveLength(2);
             expect(page.host.querySelector('.combine')?.textContent).toBe('Combine');
         } finally {

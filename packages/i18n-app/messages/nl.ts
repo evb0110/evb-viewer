@@ -2938,7 +2938,7 @@ export default {
             noteDraftRetained: 'Uw notitieconcept blijft bewaard. {reason}',
         },
         djvu: {
-            open: 'DjVu-conversie mislukt',
+            open: 'Kan het DjVu-document niet openen',
             convert: 'Conversie mislukt',
         },
         workspace: {
@@ -3074,6 +3074,10 @@ export default {
         renderingTiff: 'TIFF-pagina’s renderen…',
         combiningTiff: 'TIFF-pagina’s samenvoegen…',
         loweredDpi: 'Pagina’s met lagere resolutie: {count} (hoogste gevraagde: {requested} DPI, laagste gebruikte: {used} DPI)',
+        eightBitPages: plural({
+            one: '{count} pagina is opgeslagen met slechts 8 bits per kleur: {pages}.',
+            other: '{count} pagina’s zijn opgeslagen met slechts 8 bits per kleur: {pages}.',
+        }),
         tiffSplit: 'Gesplitst in {count} bestanden, omdat een klassiek TIFF-bestand maximaal 4 GiB groot kan zijn',
         statusDocx: 'DOCX exporteren...',
         savingBeforeExport: 'Opslaan vóór export…',

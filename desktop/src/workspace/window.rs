@@ -2438,7 +2438,7 @@ impl WorkspaceWindow {
         &mut self,
         key: &'static str,
         path: Option<PathBuf>,
-        reason: Option<String>,
+        reason: Option<Error>,
         pane: Option<&str>,
         cx: &mut Context<Self>,
     ) {
@@ -2449,7 +2449,9 @@ impl WorkspaceWindow {
             path => {
                 if let Some((_, viewer)) = self.pane_viewer(pane) {
                     viewer.update(cx, |viewer, cx| {
-                        viewer.open_error_with_reason(key, path, reason, cx)
+                        let detail =
+                            reason.map(|error| format!("[{}] {}", error.code, error.message));
+                        viewer.open_error_with_reason(key, path, detail, cx)
                     });
                 }
             }
@@ -2460,9 +2462,17 @@ impl WorkspaceWindow {
         &self,
         key: &'static str,
         path: PathBuf,
-        technical: Option<String>,
+        error: Option<Error>,
         cx: &mut Context<Self>,
     ) {
+        let input = error
+            .as_ref()
+            .and_then(crate::pilot_edit::combine::input_failure);
+        let page = input.as_ref().and_then(|failure| failure.page);
+        let technical = error.map(|error| {
+            let detail = input.map_or(error.message, |failure| failure.detail);
+            format!("[{}] {detail}", error.code)
+        });
         crate::application::update::file_card_shown(key, cx);
         let strings = &cx.global::<Settings>().active.strings;
         let title = strings.text("errors.file.open");
@@ -2479,14 +2489,12 @@ impl WorkspaceWindow {
                 })
                 .to_owned()
         };
-        let name = format!(
-            "\u{2068}{}\u{2069}",
-            shown(
-                &path
-                    .file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy()
-            )
+        let name = strings.file_page(
+            &path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy(),
+            page,
         );
         let description = if reason.contains("{name}") {
             reason.replace("{name}", &name)

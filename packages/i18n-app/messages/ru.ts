@@ -2999,7 +2999,7 @@ export default {
             noteDraftRetained: 'Черновик заметки сохранён. {reason}',
         },
         djvu: {
-            open: 'Не удалось выполнить конвертацию DjVu',
+            open: 'Не удалось открыть документ DjVu',
             convert: 'Не удалось выполнить конвертацию',
         },
         workspace: {
@@ -3135,6 +3135,12 @@ export default {
         combiningTiff: 'Объединение страниц TIFF…',
         loweredDpi:
             'Страниц с уменьшенным разрешением: {count} (наибольшее запрошенное: {requested} DPI, наименьшее использованное: {used} DPI)',
+        eightBitPages: plural({
+            one: '{count} страница сохранена только с 8 битами на цвет: {pages}.',
+            few: '{count} страницы сохранены только с 8 битами на цвет: {pages}.',
+            many: '{count} страниц сохранено только с 8 битами на цвет: {pages}.',
+            other: '{count} страницы сохранено только с 8 битами на цвет: {pages}.',
+        }),
         tiffSplit: 'Разделено на файлы ({count}), потому что классический файл TIFF не может быть больше 4 ГиБ',
         statusDocx: 'Идет экспорт DOCX...',
         savingBeforeExport: 'Сохранение перед экспортом…',

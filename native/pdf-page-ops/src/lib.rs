@@ -142,7 +142,8 @@ pub(crate) use page_tree_repair::*;
 pub use pdf_source::viewer::{
     appearances::page_slice,
     dpi::{
-        export_page_is_mixed, page_export_dpi, page_source_dpi, ExportPageCoverage, ExportPageDpi,
+        export_page_is_mixed, page_export_pictures, page_source_dpi, ExportPageCoverage,
+        ExportPageDpi,
     },
     evb_read_viewer_data, evb_read_viewer_slice_with_prefix,
 };
@@ -267,4 +268,7 @@ pub(crate) fn load_print_layout_pdf_path(path: &Path) -> Result<Document> {
     .map_err(|error| Box::new(error) as Box<dyn Error>)?;
     load_policy::load_pdf_bytes_with_policy(&bytes, load_policy::PRINT_LAYOUT_LOAD_POLICY)
 }
-pub use scan_cleanup_pdf::ScanSource;
+pub use scan_cleanup_pdf::{
+    plan_exact_scan, read_exact_scan, stream_exact_scan, ExactScanPlan, ExactScanRaster,
+    ExactScanRows, ScanExport, ScanGrid, ScanSource,
+};
