@@ -263,6 +263,17 @@ fn workspace(root: &ui::Root) -> Entity<WorkspaceWindow> {
     ui::content(root).expect("a workspace window's root wraps its workspace")
 }
 
+/// Escape in `window` drops the page number being typed over its pages. Returns whether there was one.
+pub fn drop_page_entry(window: &Window, cx: &mut App) -> bool {
+    let Some(root) = window.root::<ui::Root>().flatten() else {
+        return false;
+    };
+    let Some(viewer) = workspace(root.read(cx)).read(cx).active_viewer().cloned() else {
+        return false;
+    };
+    viewer.update(cx, |viewer, cx| viewer.drop_page_entry(cx))
+}
+
 /// Opens a workspace window whose root wraps the view `build` makes.
 fn open_window(
     placement: Option<Placement>,
@@ -1930,7 +1941,7 @@ impl WorkspaceWindow {
         let strings = &cx.global::<Settings>().active.strings;
         let notice = WindowNotice {
             id: self.next_notice_id,
-            text: left_out::notice(strings, "errors.workspace.documentLeftOut", &folder),
+            text: left_out::unproved_notice(strings, &folder),
             detail: None,
             persistent: true,
             kept_original: None,
@@ -2245,8 +2256,10 @@ impl WorkspaceWindow {
                 continue;
             }
             let view = viewer.read(cx);
+            let extracted = view.extraction_notice().then(|| format!("export-{tab}"));
             for item in view.collect_toasts(tab, viewer, cx) {
-                push_unique(item.visible(false));
+                let shown = extracted.as_deref() == Some(item.id.as_ref());
+                push_unique(item.visible(shown));
             }
         }
         for tab in seen_tabs.iter().chain(self.tabs.keys()) {
@@ -2822,6 +2835,11 @@ impl WorkspaceWindow {
             TabEvent::DjvuTextLost(lost) => {
                 self.push_djvu_text_lost("insert-djvu-text", lost, cx);
             }
+            TabEvent::DropNotice(text) => {
+                let item =
+                    ui::ToastItem::new("page-list-drop", ui::ToastTone::Warning, text.clone());
+                self.toasts.update(cx, |host, cx| host.push(item, cx));
+            }
             TabEvent::OpenView {
                 document,
                 path,
@@ -2839,6 +2857,17 @@ impl WorkspaceWindow {
                 };
                 let id = self.add(seed, false, window, cx);
                 self.activate(&id, window, cx);
+            }
+            TabEvent::PagesExtracted(written) => {
+                if let Some(handle) = WorkspaceHandle::of(window.window_handle())
+                    && let Some(pane) = self.model.pane_of(tab).map(|pane| pane.id.clone())
+                {
+                    let target = crate::application::OpenTarget {
+                        window: handle,
+                        pane,
+                    };
+                    crate::application::submit_written(target, written.clone(), cx);
+                }
             }
             TabEvent::OpenInNewTab(path) => {
                 if let Some(pane) = self.model.pane_of(tab).map(|pane| pane.id.clone()) {
@@ -5756,11 +5785,11 @@ impl Render for WorkspaceWindow {
         let root = div()
             .id("workspace")
             .relative()
-            .when(crate::application::update::card_unpainted(cx), |root| {
+            .when(crate::application::update::start_is_open(cx), |root| {
                 root.child(
                     canvas(
                         |_, _, _| (),
-                        |_, (), _, cx| crate::application::update::page_ready(cx),
+                        |_, (), _, cx| crate::application::update::window_painted(cx),
                     )
                     .absolute()
                     .size_0(),

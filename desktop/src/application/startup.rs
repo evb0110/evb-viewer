@@ -1,7 +1,7 @@
 //! A startup error can precede GPUI or leave it without a window to prompt in.
 use crate::{
     shell::catalog::{Strings, language},
-    store::fsio,
+    store::{fsio, installed::left_out},
     workspace::session::Trace,
 };
 use std::{
@@ -42,6 +42,16 @@ fn language_in(settings: &[u8]) -> Option<usize> {
 
 /// What the user can do about `error`, and the system's own words for support.
 fn describe(strings: &Strings, error: &io::Error) -> String {
+    let (error, exposed) = left_out::exposed_by(error);
+    let mut text = describe_cause(strings, error);
+    for folder in exposed {
+        text += "\n\n";
+        text += &left_out::notice(strings, "errors.workspace.documentExposed", folder);
+    }
+    text
+}
+
+fn describe_cause(strings: &Strings, error: &io::Error) -> String {
     use io::ErrorKind::*;
     let key = match error.kind() {
         WouldBlock => return strings.text("errors.runtime.startupInUse").to_owned(),
@@ -237,9 +247,7 @@ fn helper(program: impl AsRef<std::ffi::OsStr>, args: &[&str], bus: bool) -> Opt
 
 #[cfg(target_os = "linux")]
 fn confirm(title: &str, question: &str, open: &str, quit: &str) -> bool {
-    let bus = zbus::connection::Builder::session()
-        .and_then(session_bus)
-        .is_ok();
+    let bus = session_bus(zbus::connection::Builder::session()).is_ok();
     // Return presses kdialog's "yes" button, so that one has to be Quit.
     let answer = helper(
         "kdialog",
@@ -317,7 +325,7 @@ fn dialog(title: &str, description: &str) {
         "--text",
         description,
     ];
-    let bus = zbus::connection::Builder::session().and_then(session_bus);
+    let bus = session_bus(zbus::connection::Builder::session());
     let answers = bus.is_ok();
     // All helpers are optional. The first one that the user saw is the last.
     if helper(
@@ -358,12 +366,12 @@ fn session_bus(address: zbus::connection::Builder<'static>) -> zbus::Result<zbus
 #[cfg(target_os = "linux")]
 fn notify(bus: zbus::Connection, title: &str, description: &str) -> zbus::Result<()> {
     use std::collections::HashMap;
-    use zbus::zvariant::Value;
+    use zbus::Variant;
     let title = title.to_owned();
     // The text may hold markup.
     let text = description.replace('&', "&amp;").replace('<', "&lt;");
     answer(async move {
-        let critical = HashMap::from([("urgency", Value::from(2_u8))]);
+        let critical = HashMap::from([("urgency", Variant::from(2_u8))]);
         let name = "org.freedesktop.Notifications";
         bus.call_method(
             Some(name),
@@ -504,6 +512,20 @@ mod tests {
             }
             assert_eq!(texts.len(), 4, "{code}");
         }
+        // Work that an older version would delete is named too, and the cause stays the first.
+        let work = Path::new("/store/documents/work");
+        let full = || io::Error::new(io::ErrorKind::StorageFull, "system words");
+        let text = describe(
+            &Strings::default(),
+            &left_out::with_exposed(full(), vec![work.to_owned()]),
+        );
+        let warning = left_out::notice(
+            &Strings::default(),
+            "errors.workspace.documentExposed",
+            work,
+        );
+        let cause = describe(&Strings::default(), &full());
+        assert_eq!(text, format!("{cause}\n\n{warning}"));
         // The folder that refused is named, or the one that does not let it be made.
         let base = crate::store::testing::scratch("refused");
         for folder in [base.clone(), base.join("missing").join("store")] {
@@ -559,7 +581,7 @@ mod tests {
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         thread::spawn(move || listener.incoming().collect::<Vec<_>>());
         let address = format!("unix:path={}", socket.display());
-        let bus = zbus::connection::Builder::address(address.as_str()).unwrap();
+        let bus = zbus::connection::Builder::address(address.as_str());
         let (tx, rx) = std::sync::mpsc::channel();
         thread::spawn(move || tx.send(session_bus(bus).is_err()));
         assert_eq!(rx.recv_timeout(UNSEEN * 3), Ok(true));

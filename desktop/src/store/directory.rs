@@ -230,6 +230,13 @@ struct Created {
     witness: Option<String>,
 }
 
+/// A combined record stays beside the previous drafts until the page reader accepts its contents.
+struct OpeningDrafts {
+    name: String,
+    number: u64,
+    value: Value,
+}
+
 pub struct DocumentDirectory {
     id: String,
     root: PathBuf,
@@ -247,6 +254,9 @@ pub struct DocumentDirectory {
     kept_originals: Vec<KeptOriginal>,
     /// What the last Save left written of the work done meanwhile, until drafts replace it.
     meanwhile: Option<Meanwhile>,
+    opening: Option<OpeningDrafts>,
+    /// The number under which a running Save writes that work.
+    running: Option<u64>,
     /// The drafts file this process wrote or read last, by name, and the hash of its bytes.
     drafts_seen: Option<(String, [u8; 32])>,
     /// The `witness::approval` of every revision file as this process wrote or found it, by name. Only in
@@ -276,8 +286,10 @@ fn open_rw(path: &Path) -> io::Result<File> {
 impl DocumentDirectory {
     fn blank(store: &Store, id: String, manifest: Manifest) -> Self {
         let dir = store.root.join(DOCUMENTS_DIR).join(&id);
+        let protected = signed::read(&store.root, &id)
+            .filter(|protected| !manifest.has_ended_protection(protected));
         Self {
-            protected: signed::read(&store.root, &id),
+            protected,
             id,
             root: store.root.clone(),
             dir,
@@ -289,6 +301,8 @@ impl DocumentDirectory {
             leases: Leases::default(),
             kept_originals: Vec::new(),
             meanwhile: None,
+            opening: None,
+            running: None,
             drafts_seen: None,
             files_seen: BTreeMap::new(),
         }
@@ -301,12 +315,14 @@ impl DocumentDirectory {
         let last = earlier.as_ref().map_or(0, |earlier| earlier.number);
         let ended = self.manifest.meanwhile_ended();
         let number = last.max(ended) + 1;
+        self.running = Some(number);
         (Meanwhile::new(&self.dir, number, ended), earlier)
     }
 
     /// The Save is over. The next drafts replace what it left.
     pub fn leave_meanwhile(&mut self, left: Meanwhile) {
         self.meanwhile = Some(left);
+        self.running = None;
     }
 
     pub fn has_meanwhile(&self) -> bool {
@@ -320,12 +336,46 @@ impl DocumentDirectory {
         }
     }
 
+    /// Notes in `next`, which a running Save commits with all unsaved work as its drafts, that this replaces
+    /// what earlier Saves left. A late write of one that failed can be over the same revision. What the
+    /// running Save writes is newer than its commit, so that stays.
+    fn replace_earlier_meanwhile(&self, next: &mut Manifest) {
+        if let Some(earlier) = self.running.map(|number| number - 1)
+            && earlier > next.meanwhile_ended()
+        {
+            next.end_meanwhile(earlier);
+        }
+    }
+
+    /// The drafts a start would take now, those written during a Save included, and the file they are in.
+    pub fn next_drafts(&self) -> io::Result<Option<(String, serde_json::Value)>> {
+        let found = meanwhile::adopted(&self.dir, &fsio::list(&self.dir)?, &self.manifest)?;
+        let (name, drafts) = found.map_or((self.manifest.drafts.clone(), None), |found| {
+            (found.manifest.drafts, found.drafts)
+        });
+        let Some(name) = name else { return Ok(None) };
+        let drafts = match drafts {
+            Some(drafts) => drafts,
+            None => crate::bounded_json::from_slice(&fs::read(self.dir.join(&name))?)?,
+        };
+        Ok(Some((name, drafts)))
+    }
+
     /// Takes what was written during a Save the last session did not finish as the drafts, if it is of the
     /// revision that is current now.
-    fn adopt_meanwhile(&mut self, names: &[String]) -> Result<(), StoreError> {
-        let Some(next) = meanwhile::adopted(&self.dir, names, &self.manifest)? else {
+    fn adopt_meanwhile(&mut self, found: Option<meanwhile::Adopted>) -> Result<(), StoreError> {
+        let Some(found) = found else {
             return Ok(());
         };
+        let next = found.manifest;
+        if let Some(value) = found.drafts {
+            self.opening = Some(OpeningDrafts {
+                number: next.meanwhile_ended(),
+                name: next.drafts.expect("the file holding the drafts"),
+                value,
+            });
+            return Ok(());
+        }
         self.check_drafts(&next)?;
         // This file was there before, as the only copy of that work: a commit that fails leaves it.
         let adopted = next.drafts.clone();
@@ -393,6 +443,7 @@ impl DocumentDirectory {
                     initial.mark_prepared_open(kind);
                 }
                 initial.note_approval(look.lasting());
+                initial.require_proof();
                 doc.commit_with(initial, true, None)
             }
             Init::Source {
@@ -487,6 +538,11 @@ impl DocumentDirectory {
         }
         let mut doc = Self::blank(store, id.into(), manifest);
         doc.recover(&names)?;
+        if signed::read(&doc.root, id)
+            .is_some_and(|record| doc.manifest.has_ended_protection(&record))
+        {
+            signed::clear(&doc.root, id);
+        }
         doc.resolve_linked_destination();
         // A draft of a version that did not check its repair has no record of the original to protect.
         if doc.protected.is_none()
@@ -541,6 +597,8 @@ impl DocumentDirectory {
     }
 
     fn recover(&mut self, names: &[String]) -> Result<(), StoreError> {
+        // A record that is refused leaves every file as it is.
+        let found = meanwhile::adopted(&self.dir, names, &self.manifest)?;
         // 1. Cut an unfinished append. A redo revision can name the same file further than `current`.
         if let Some(current) = &self.manifest.current {
             let named = std::iter::once(current)
@@ -564,7 +622,16 @@ impl DocumentDirectory {
         self.see_new_files();
         // 2. Delete what the manifest does not name, including drafts and temporary files of unfinished commits.
         // The copy of a takeover that was under way stays: it can be the only one.
-        self.adopt_meanwhile(names)?;
+        self.adopt_meanwhile(found)?;
+        if self.opening.is_none() {
+            self.retire_unused(names)?;
+            self.drafts_seen = self.check_drafts(&self.manifest)?;
+        }
+        // 3. Settle a publish that was under way.
+        self.resolve_pending()
+    }
+
+    fn retire_unused(&mut self, names: &[String]) -> Result<(), StoreError> {
         let mut keep = self.manifest.named_files();
         keep.extend(self.manifest.taken_file());
         for name in names {
@@ -573,9 +640,30 @@ impl DocumentDirectory {
             }
         }
         self.leases.retire(keep, Vec::new());
-        self.drafts_seen = self.check_drafts(&self.manifest)?;
-        // 3. Settle a publish that was under way.
-        self.resolve_pending()
+        Ok(())
+    }
+
+    /// Only after decoding, checking the pages and keeping any unread changes may the earlier
+    /// drafts go. A publish or a destination check may have updated the manifest in the meantime.
+    pub fn finish_recovery(&mut self) -> Result<(), StoreError> {
+        let Some(opening) = self.opening.take() else {
+            return Ok(());
+        };
+        let names = fsio::list(&self.dir)?;
+        let mut next = self.manifest.clone();
+        next.end_meanwhile(opening.number);
+        next.drafts = self.write_drafts(DraftsAfter::Replace(opening.value))?;
+        self.commit(next)?;
+        self.retire_unused(&names)
+    }
+
+    /// The draft being opened first, then the previous one if a Save interrupted it.
+    /// A partial recovery must keep both before the new draft replaces them.
+    pub fn draft_files(&self) -> impl Iterator<Item = &str> {
+        self.opening
+            .iter()
+            .map(|opening| opening.name.as_str())
+            .chain(self.manifest.drafts.as_deref())
     }
 
     pub fn id(&self) -> &str {
@@ -590,13 +678,21 @@ impl DocumentDirectory {
         &self.manifest
     }
 
-    /// The unsaved state on the disk. It can be large, and only a recovery needs it: nothing keeps it.
+    #[cfg(test)]
     pub fn drafts(&self) -> Result<Option<Value>, StoreError> {
+        Ok(self.recovery_drafts()?.map(std::borrow::Cow::into_owned))
+    }
+
+    /// Borrow the state already read from a combined record. An ordinary draft is read only here.
+    pub fn recovery_drafts(&self) -> Result<Option<std::borrow::Cow<'_, Value>>, StoreError> {
+        if let Some(opening) = &self.opening {
+            return Ok(Some(std::borrow::Cow::Borrowed(&opening.value)));
+        }
         let Some(name) = &self.manifest.drafts else {
             return Ok(None);
         };
         crate::bounded_json::from_slice(&fs::read(self.dir.join(name))?)
-            .map(Some)
+            .map(|value| Some(std::borrow::Cow::Owned(value)))
             .map_err(unreadable_drafts)
     }
 
@@ -708,7 +804,7 @@ impl DocumentDirectory {
             } else {
                 manifest.current_text_identity()
             },
-            dirty: self.damaged || manifest.is_dirty(),
+            dirty: self.damaged || self.opening.is_some() || manifest.is_dirty(),
             damaged: self.damaged,
             protected_original: self.protected.clone(),
         }
@@ -783,7 +879,20 @@ impl DocumentDirectory {
         self.apply_mutation(expected, mutation)
     }
 
+    /// The change of an edit and of a Save. All of its files are in the store.
     fn apply_mutation(
+        &mut self,
+        expected: Option<u64>,
+        mutation: Mutation<'_>,
+    ) -> Result<MutationResult, StoreError> {
+        self.write_mutation(expected, mutation)
+            .map_err(|error| match error {
+                StoreError::Io(error) => fsio::name_full_disk(&self.root, error).into(),
+                error => error,
+            })
+    }
+
+    fn write_mutation(
         &mut self,
         expected: Option<u64>,
         mutation: Mutation<'_>,
@@ -800,6 +909,8 @@ impl DocumentDirectory {
             self.manifest.current.clone()
         };
         // Drafts first: a failure leaves no revision file, only a drafts file recovery deletes.
+        // A running Save gives all of it, or nothing.
+        let has_all_unsaved_work = matches!(mutation.drafts, DraftsAfter::Replace(_));
         let drafts = self.write_drafts(mutation.drafts)?;
         drill::point("s2-drafts-written")?;
         let manifest = self.manifest.clone();
@@ -906,6 +1017,9 @@ impl DocumentDirectory {
             next.forget_opened();
         }
         self.replace_meanwhile(&mut next);
+        if has_all_unsaved_work {
+            self.replace_earlier_meanwhile(&mut next);
+        }
         self.commit_change(next)?;
         Ok(MutationResult::Committed(revision))
     }
@@ -1350,6 +1464,12 @@ impl DocumentDirectory {
     pub fn protect_signed_original(&mut self, path: &Path) -> Result<(), StoreError> {
         self.admit()?;
         let protected = signed::capture(path);
+        // On a volume without file ids it can equal a record that ended.
+        if self.manifest.has_ended_protection(&protected) {
+            let mut next = self.manifest.clone();
+            next.forget_ended_protection();
+            self.commit(next)?;
+        }
         signed::write(&self.root, &self.id, &protected)?;
         self.protected = Some(protected);
         Ok(())
@@ -1476,10 +1596,12 @@ impl DocumentDirectory {
             save_as_expected,
         } = options;
         // S0: refusals that need no effect come first, so a refused Save leaves the edits where they were.
+        let mut creates = false;
         let resolved_target = match save_as {
             Some(target) => {
                 Self::check_save_as_target(&self.manifest.ext, target)?;
                 self.check_reserved_target(target)?;
+                creates = self.names_unproved_original(target);
                 Some(fsio::resolve_destination(target)?)
             }
             None if self.protected.is_some() => return Ok(SaveResult::NeedsSaveAs),
@@ -1587,7 +1709,9 @@ impl DocumentDirectory {
             });
         }
         let destination = PathBuf::from(destination);
-        let expected = if save_as.is_some() {
+        let expected = if creates {
+            publication::Expected::New
+        } else if save_as.is_some() {
             save_as_expected
         } else {
             baseline.map_or(publication::Expected::Any, publication::Expected::Version)
@@ -1605,7 +1729,36 @@ impl DocumentDirectory {
             signed::clear(&self.root, &self.id);
             self.protected = None;
         }
+        if creates
+            && matches!(
+                result,
+                Ok(SaveResult::Conflict {
+                    acknowledgment_error: None,
+                    ..
+                })
+            )
+        {
+            return Err(match save_as.map(fsio::entry) {
+                Some(Err(error)) if fsio::is_missing(&error) => StoreError::ReservedTarget(
+                    "the volume cannot create a file without replacing one".into(),
+                ),
+                _ => StoreError::NameTaken,
+            });
+        }
         result
+    }
+
+    /// Whether `target` is the name in a protection record that nothing proves to be an original's. The old
+    /// app writes such a record also for a new document, by the name it suggests. A copy of a signed PDF that
+    /// it moved between windows can look the same while the drive of the original is away. So this document
+    /// may take the name, but never replace a file there.
+    fn names_unproved_original(&self, target: &Path) -> bool {
+        self.manifest.destination.is_none()
+            && self.manifest.baseline.is_none()
+            && !self.manifest.pages_missing()
+            && self.protected.as_ref().is_some_and(|protected| {
+                protected.found_no_file() && signed::is_same(target, protected)
+            })
     }
 
     /// A Save As name must represent the document's format and round-trip through the manifest.
@@ -1656,6 +1809,13 @@ impl DocumentDirectory {
             return Err(StoreError::ReservedTarget(
                 "cannot save into the application's own store".into(),
             ));
+        }
+        if self.names_unproved_original(target) {
+            return match fsio::entry(target) {
+                Ok(_) => Err(StoreError::NameTaken),
+                Err(error) if fsio::is_missing(&error) => Ok(()),
+                Err(error) => Err(error.into()),
+            };
         }
         if let Some(protected) = &self.protected
             && signed::is_same(target, protected)
@@ -1851,6 +2011,13 @@ impl DocumentDirectory {
                     ..self.manifest.clone()
                 };
                 next.acknowledge_publication(destination_text.clone(), published);
+                if save_as && let Some(protected) = &self.protected {
+                    next.end_protection(protected);
+                }
+                if let Some(left) = left_staged {
+                    let unsettled = next.unsettled.get_or_insert_default();
+                    unsettled.push(left.installed());
+                }
                 // The file is saved and the version before it may be gone, so a failure from here on only
                 // leaves the record for the next start: the Save still counts as done.
                 let acknowledged = acknowledged
@@ -2320,8 +2487,20 @@ impl DocumentDirectory {
             _ => None,
         };
         next.unsettled = (!left.is_empty()).then_some(left);
+        // A Save As created the document's file, and the app ended before it could remove the record.
+        let created = next
+            .destination
+            .as_deref()
+            .is_some_and(|destination| self.names_unproved_original(Path::new(destination)));
+        if created && let Some(protected) = &self.protected {
+            next.end_protection(protected);
+        }
         if next != manifest {
             self.commit(next)?;
+        }
+        if created {
+            signed::clear(&self.root, &self.id);
+            self.protected = None;
         }
         Ok(())
     }
@@ -2477,7 +2656,10 @@ impl DocumentDirectory {
         let text = manifest::encode_bytes(&next);
         let path = self.dir.join(MANIFEST_NAME);
         let mut failure = None;
-        if let Err(error) = drill::point("commit").and_then(|()| fsio::write_atomic(&path, &text)) {
+        if let Err(error) = drill::point("commit")
+            .and_then(|()| fsio::write_atomic(&path, &text))
+            .map_err(|error| fsio::name_full_disk(&self.root, error))
+        {
             let on_disk = fs::read(&path).ok();
             if on_disk.as_deref() != Some(text.as_slice()) {
                 if initial {
@@ -2517,7 +2699,7 @@ impl DocumentDirectory {
         if let Some(left) = self
             .meanwhile
             .take_if(|left| left.number <= self.manifest.meanwhile_ended())
-            && let Err(error) = left.remove(None)
+            && let Err(error) = left.remove()
         {
             // The manifest tells the next start that these are over.
             log::warn!("Cannot remove unsaved edits that were replaced: {error}");
@@ -2574,7 +2756,7 @@ impl DocumentDirectory {
                     // As with `commit_change`: a file that landed counts although the folder did not sync.
                     if fs::read(&path).ok().as_deref() != Some(bytes.as_slice()) {
                         let _ = fsio::remove(&path);
-                        return Err(error.into());
+                        return Err(fsio::name_full_disk(&self.root, error).into());
                     }
                     log::warn!("Unsaved edits were written with a sync error: {error}");
                 }
@@ -2647,7 +2829,7 @@ impl DocumentDirectory {
         if created.is_err() {
             self.discard_copy(name);
         }
-        Ok(created?)
+        Ok(created.map_err(|error| fsio::name_full_disk(&self.root, error))?)
     }
 }
 

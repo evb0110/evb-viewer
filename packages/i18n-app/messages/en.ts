@@ -634,7 +634,7 @@ export default {
             },
         },
         preprocessing: {
-            label: 'Preprocessing',
+            label: 'Image cleanup',
             options: {
                 off: 'Off',
                 clean: 'Clean scan',
@@ -733,8 +733,8 @@ export default {
             preprocessingFailed: 'Page {page}: scan cleanup failed; the original image was used.',
             earlyPrintUnavailable:
                 'Page {page} looks like early print, but the early-print models were unavailable, so its long s (ſ), æ and ligatures may be misread.',
-            preprocessingGeometryChanged: 'Page {page}: scan cleanup changed page geometry; the original image was used.',
-            sourceDpiLimited: 'Page {page}: source resolution limited the effective OCR DPI.',
+            preprocessingGeometryChanged: 'Page {page}: scan cleanup changed the page size; the original image was used.',
+            sourceDpiLimited: 'Page {page}: OCR ran at a lower resolution, which may limit text detail.',
             existingTextSkipped: 'Page {page}: existing text was preserved.',
             noTextRecognized: 'Page {page}: no text was recognized; the page was left unchanged.',
         },
@@ -746,7 +746,7 @@ export default {
         progressStage: {
             modelPrep: 'Downloading language models...',
             pdfPrep: 'Preparing PDF...',
-            dpiInspection: 'Inspecting source DPI...',
+            dpiInspection: 'Checking scan resolution...',
             pageSizeProbing: 'Checking page sizes...',
             merging: 'Merging searchable PDF...',
             indexing: 'Indexing OCR text...',
@@ -786,10 +786,10 @@ export default {
             items: {
                 preserveOriginalQuality: 'Quality: {value}',
                 layoutMode: 'Layout: {value}',
-                binarization: 'Binarization: {value}',
-                normalizeIllumination: 'Illumination normalization: {value}',
+                binarization: 'Black-and-white method: {value}',
+                normalizeIllumination: 'Even out lighting: {value}',
                 readingOrder: 'Reading order: {value}',
-                thickness: 'B&W threshold: {value}',
+                thickness: 'B&W ink: {value}',
                 crop: 'Crop: {value}',
                 matchPageSize: 'Match page size: {value}',
                 pageAlignment: 'Alignment: {value}',
@@ -804,6 +804,10 @@ export default {
         settings: {
             title: 'Settings',
             changedFromDefaults: 'Changed from the defaults: {settings}',
+            changed: 'Changed: {settings}',
+            changedValue: '{name}: {value}',
+            changedOn: '{name} is on',
+            changedOff: '{name} is off',
             tabs: {
                 document: 'Document',
                 page: 'Page {page}',
@@ -819,7 +823,7 @@ export default {
             override: 'Override',
             resetToDocument: 'Reset to document',
             manualSplit: 'Spread cutter',
-            manualSkew: 'Deskew angle',
+            manualSkew: 'Straighten angle',
             manualSkewRange: '{min}° to {max}°',
             returnToAutomatic: 'Return to automatic',
             contentBox: 'Content box',
@@ -827,7 +831,7 @@ export default {
             manual: 'Manual',
             contentPlacement: 'Content placement',
             contentPlacementFixedHint: 'Or pick a fixed position',
-            inkNeedsContentBoxes: 'Automatic dewarping replaces the detected content, so ink placement falls back to top center.',
+            inkNeedsContentBoxes: 'Page curvature correction replaces the detected content, so ink placement falls back to top center.',
             resetDocument: {
                 confirm: 'Reset everything to the defaults?',
                 body: "Every setting and every page's own settings return to their defaults. This can't be undone.",
@@ -912,11 +916,17 @@ export default {
         advanced: {
             title: 'Advanced',
             binarization: {
-                label: 'Binarization method',
+                label: 'Black-and-white method',
                 auto: 'Auto',
-                otsu: 'Otsu',
-                sauvola: 'Sauvola',
-                wolf: 'Wolf',
+                otsu: 'Balanced (Otsu)',
+                sauvola: 'Shadows and stains (Sauvola)',
+                wolf: 'Faded text (Wolf)',
+                description: {
+                    auto: 'Recommended: uses the default balanced method for crisp text and clean paper.',
+                    otsu: 'Uses the page’s overall ink and paper tones as a starting point, with local adjustments. Best for evenly lit scans.',
+                    sauvola: 'Adjusts to the nearby paper and ink. Helps on scans with shadows, stains, or uneven paper.',
+                    wolf: 'Uses the page’s darkest tones as a reference. Helps recover faint text on uneven paper.',
+                },
             },
             despeckle: {
                 label: 'Speckle removal',
@@ -925,15 +935,15 @@ export default {
                 normal: 'Normal',
                 aggressive: 'Aggressive',
             },
-            normalizeIllumination: 'Normalize uneven illumination',
+            normalizeIllumination: 'Even out uneven lighting',
             autoDewarp: 'Automatically correct page curvature (experimental)',
             autoDewarpDepth: 'Page curvature depth',
             autoDewarpDepthAutomatic: 'Automatic',
             bwThreshold: {
-                label: 'B&W threshold',
+                label: 'B&W ink',
                 lessInk: 'Less ink',
                 moreInk: 'More ink',
-                previewUnaffected: 'This page uses {mode}. The B&W threshold has no effect on this page.',
+                previewUnaffected: 'This page uses {mode}. B&W ink has no effect on this page.',
                 previewUnresolved: 'Output mode is undetermined for this page.',
             },
         },
@@ -965,7 +975,7 @@ export default {
                 other: '{count} source pages',
             }),
             technicalDetails: 'Technical details',
-            detecting: 'Detecting…',
+            detecting: 'Checking…',
             includeInOutput: 'Include in output',
             excludedFromOutput: 'Excluded from output',
             includeSelectedInOutput: 'Include {count} selected pages in output',
@@ -983,7 +993,7 @@ export default {
             keepThisSize: 'Keep this size',
             detectedSingle: 'Detected as a single page.',
             detectedSpread: 'Detected as a two-page spread.',
-            detectedOffcut: 'Detected as a page with an offcut.',
+            detectedOffcut: 'Detected as a page with an extra edge strip.',
             cohortConflictSpreadHint: 'Kept as one page, while most sheets of this size are two-page spreads.',
             cohortConflictSingleHint: 'Split into two pages, while most sheets of this size are single pages.',
             layoutFallbackHint: 'No safe place to cut this sheet was found, so it was kept whole.',
@@ -1011,7 +1021,7 @@ export default {
             sourceLoading: 'Loading source pages…',
             sourceUnavailable: 'Source pages are unavailable',
             sourceUnavailableHint: 'Return to the reader and reopen Scan Cleanup. If this persists, reopen the document.',
-            detectionPending: 'Detecting page {page}',
+            detectionPending: 'Checking page {page}',
             diagnostics: {
                 modeDecision: 'Mode decision',
                 contentTrim: 'Content trim',
@@ -1023,29 +1033,29 @@ export default {
                     blank: 'Page appears blank',
                     'color-chroma': 'Visible color content',
                     'text-with-pictures': 'Text with picture regions',
-                    'continuous-tone': 'Continuous-tone content',
+                    'continuous-tone': 'Photos or smooth shading',
                     'bimodal-text': 'Strong text/background separation',
-                    'uncertain-tonal': 'Uncertain evidence; preserving tones',
+                    'uncertain-tonal': 'Uncertain page type; keeping shades',
                 },
                 layout: 'Layout',
                 layoutValue: '{layout} · {confidence} layout confidence',
-                reconciled: 'Reconciled by document-level evidence',
-                splitAbstained: 'The split detector abstained',
-                deskew: 'Deskew',
+                reconciled: 'Adjusted to match the rest of the document',
+                splitAbstained: 'Could not safely decide where to split',
+                deskew: 'Straightening',
                 deskewManualValue: '{angle}° · manual',
-                binarization: 'Binarization',
+                binarization: 'Black-and-white method',
                 contrastIllumination: 'Contrast / light',
                 contrastIlluminationValue: '{contrast} / {illumination}',
                 edgeStroke: 'Edges / stroke',
                 edgeStrokeValue: '{edge} / {stroke} px',
                 borderAgreement: 'Dark border / agreement',
                 borderAgreementValue: '{border} / {agreement}',
-                despeckleFallback: 'Despeckle fallback',
+                despeckleFallback: 'Speckle removal fallback',
                 fallbackUsed: 'Used',
                 fallbackNotUsed: 'Not used',
-                dewarp: 'Auto-dewarp',
+                dewarp: 'Page curvature correction',
                 dewarpApplied: 'Applied · {confidence}',
-                dewarpGated: 'Not applied by quality gate · {confidence}',
+                dewarpGated: 'Not applied after quality check · {confidence}',
                 acceptedTrim: 'Accepted trim',
                 acceptedTrimValue: '{side} · {score} ≥ {threshold}',
                 removedBounds: 'Removed bounds',
@@ -1071,7 +1081,7 @@ export default {
             classification: {
                 single: 'Single',
                 spread: 'Spread',
-                offcut: 'Offcut',
+                offcut: 'Edge strip',
             },
             override: {
                 auto: 'Auto',
@@ -1172,7 +1182,7 @@ export default {
             },
         },
         rasterNotice:
-            'Color preserves scan color; grayscale converts it to gray. Pages are rasterized at the detected source resolution (150–600 DPI).',
+            'Color preserves scan color; grayscale converts it to gray. Pages are saved as images at the detected source resolution (150–600 DPI).',
         lossNotice:
             'Source text and annotations are preserved on the cleaned pages. A page whose curvature is corrected or that is otherwise reshaped keeps only its image, so a run that would reshape a page with annotations stops. Turn off page curvature correction or choose Original images to keep them. Forms, attachments, and vector drawings are not carried over.',
         imageOnly: 'Pages are rebuilt as images.',
@@ -1180,18 +1190,36 @@ export default {
         cleanUp: 'Clean up',
         cleanUpPage: 'Clean up page {page}',
         cleanUpPages: 'Clean up {count} pages',
+        cleanUpAll: plural({
+            one: 'Clean up {count} page',
+            other: 'Clean up {count} pages',
+        }),
+        cleanUpSelected: plural({
+            one: 'Clean up {count} selected page',
+            other: 'Clean up {count} selected pages',
+        }),
+        start: {
+            copy: 'Makes a cleaned copy. Your original stays unchanged.',
+            checking: 'Checking pages: {done} of {total}. You can start now.',
+            step: 'Checking pages',
+            ready: 'Ready. Press Clean up, or adjust a page first.',
+            worthALook: plural({
+                one: '{count} page is worth a look',
+                other: '{count} pages are worth a look',
+            }),
+        },
         estimateExact: 'Source pages: {input} → output pages: {output}',
         estimateAbout: 'Source pages: {input} → output pages: about {output}',
         detectAll: {
-            action: 'Detect layout for all pages',
-            cancelDetection: 'Stop detecting pages — pages already detected keep their results',
+            action: 'Check all pages',
+            cancelDetection: 'Stop checking pages — pages already checked keep their results',
             canceling: 'Canceling…',
-            failed: 'Page detection failed.',
-            evidenceMissing: 'Cleanup needs every page to be analyzed first. Run detection again.',
+            failed: 'Page check failed.',
+            evidenceMissing: 'Cleanup needs every page to be analyzed first. Check the pages again.',
         },
         errors: {
             alreadyRunning: 'Scan cleanup is already running.',
-            detectionSubscriptionFailed: 'Page detection could not be observed after the subscription failed.',
+            detectionSubscriptionFailed: 'The page check could not be observed after the subscription failed.',
             runSubscriptionFailed: 'Scan cleanup could not be observed after the subscription failed.',
             runRecoveryFailed: 'Scan cleanup could not be recovered after the renderer session was restored.',
             encrypted: 'This PDF is encrypted. Enter its password and try again.',
@@ -1212,12 +1240,12 @@ export default {
             insufficientScratch: 'Not enough free space on the temporary disk to analyze this document.',
             insufficientScratchSpace: 'Free up disk space and try again: {required} is needed, {available} is free.',
             canceled: 'Scan cleanup was canceled.',
-            detectionResultsUnavailable: 'The page detection results are no longer available. Detect the pages again.',
+            detectionResultsUnavailable: 'The page check results are no longer available. Check the pages again.',
             internal: 'Scan cleanup failed unexpectedly.',
             inkPlacementMissing:
-                'Ink placement evidence is unavailable for a selected page. Run detection again or choose another alignment.',
+                'Ink placement evidence is unavailable for a selected page. Check the pages again or choose another alignment.',
         },
-        documentChangedBeforeRun: 'The document changed while waiting for detection. Review it and start cleanup again.',
+        documentChangedBeforeRun: 'The document changed while its pages were being checked. Review it and start cleanup again.',
         runDisabled: {
             noSource: 'Open a source PDF before starting cleanup.',
             allBlank: 'No pages left. Turn off “Skip blank pages”.',
@@ -1237,6 +1265,7 @@ export default {
         completedTitle: 'Scan cleanup complete',
         completedPartialTitle: 'Selected pages cleaned',
         choicesNotStored: {
+            close: 'Closing “{name}” will discard its unsaved cleanup settings.',
             title: 'These cleanup settings are not saved',
             fileChanged: 'The file was changed after it was opened. Your settings apply until you close it.',
             tooManyPages: 'Settings for more than {max} pages cannot be saved. They apply until you close the file.',
@@ -1259,7 +1288,7 @@ export default {
             showDetails: 'Show progress details. {status}',
             step: {
                 read: 'Read page images',
-                detect: 'Detect page layout',
+                detect: 'Check page layout',
                 compare: 'Re-check uncertain pages',
                 prepare: 'Prepare document',
                 clean: 'Clean pages',
@@ -1268,10 +1297,10 @@ export default {
             },
             stepHint: {
                 read: 'Renders each page as an image for analysis.',
-                detect: 'Finds spreads, skew, margins and the best output mode for each page.',
+                detect: 'Finds spreads, tilt, margins and the best output mode for each page.',
                 compare: 'Compares pages with the rest of the document and re-reads the uncertain ones.',
                 prepare: 'Measures page resolution and reuses the source image layers where possible.',
-                clean: 'Deskews, crops and cleans every page.',
+                clean: 'Straightens, crops and cleans every page.',
                 build: 'Writes the cleaned pages into a new PDF.',
                 open: 'Opens the cleaned PDF in a new tab.',
             },
@@ -1283,7 +1312,7 @@ export default {
             detail: {
                 queued: 'Waiting to start',
                 read: 'Reading page images',
-                detect: 'Detecting page layout',
+                detect: 'Checking page layout',
                 compare: 'Re-checking uncertain pages',
                 calibrate: 'Aligning page placement',
                 starting: 'Starting cleanup',
@@ -1299,7 +1328,7 @@ export default {
             },
             subPageStage: {
                 decode: 'Decoding page',
-                background: 'Normalizing background',
+                background: 'Evening out background',
                 analyze: 'Analyzing page layout',
                 deskew: 'Straightening page',
                 render: 'Rendering cleaned page',
@@ -1322,8 +1351,8 @@ export default {
                 other: '{count} spreads were split.',
             }),
             offcuts: plural({
-                one: '{count} offcut was discarded.',
-                other: '{count} offcuts were discarded.',
+                one: '{count} extra edge strip was removed.',
+                other: '{count} extra edge strips were removed.',
             }),
             blank: plural({
                 one: '{count} blank page was skipped.',
@@ -1546,12 +1575,12 @@ export default {
         taskManager: 'Task Manager',
         showLog: 'Show Log',
         saveLog: 'Save Log…',
-        logFileName: 'EVB Viewer Next log',
+        logFileName: '{app} log',
         guide: 'EVB Viewer Guide',
         reportProblem: 'Report a Problem…',
         troubleshooting: 'Troubleshooting',
         services: 'Services',
-        hideApp: 'Hide EVB Viewer Next',
+        hideApp: 'Hide {app}',
         hideOthers: 'Hide Others',
         showAll: 'Show All',
         zoomWindow: 'Zoom',
@@ -1579,11 +1608,11 @@ export default {
         defaultViewer: {
             title: 'Default Viewer',
             message: 'Would you like to set EVB Viewer as the default application for PDF and DjVu files?',
-            messageNext: 'Would you like to set EVB Viewer Next as the default application for PDF and DjVu files?',
+            messageNext: 'Would you like to set {app} as the default application for PDF and DjVu files?',
             setDefault: 'Set as Default',
             notNow: 'Not Now',
             dontAskAgain: "Don't Ask Again",
-            setFailed: 'Could not set EVB Viewer Next as the default app.',
+            setFailed: 'Could not set {app} as the default app.',
             instructionsTitle: 'How to Set as Default',
             instructionsMac:
                 '1. Right-click any PDF file in Finder\n2. Select "Get Info"\n3. Under "Open with", select EVB Viewer\n4. Click "Change All"\n\nRepeat for .djvu files if needed.',
@@ -1970,6 +1999,7 @@ export default {
         incompleteCoverage: 'Only {processed} of {total} pages were searched because the text index reached its size limit.',
         incompleteCoverageHint: 'To continue, extract pages {nextPage}–{total} into a new PDF and search it.',
         noResultsHint: 'Try a different term or run OCR if visible scanned text is not found.',
+        noTextHint: 'These pages have no text to search. Text recognition (OCR) can add it.',
         error: 'Search error',
         invalidRegex: 'Check your regular expression and try again.',
         regexTooComplex: 'This regular expression is too complex. Simplify it and try again.',
@@ -2105,10 +2135,18 @@ export default {
         exitEditMode: 'Finish editing bookmarks',
         controls: 'Bookmark controls',
         addTopLevel: 'Add top-level bookmark',
+        addBookmark: 'Add bookmark',
         addFirst: 'Add first bookmark',
         editBookmark: 'Edit bookmark',
+        rename: 'Rename',
+        moveUp: 'Move up',
+        moveDown: 'Move down',
+        nest: 'Nest',
+        moveOut: 'Move out',
         addSiblingAbove: 'Add bookmark above',
         addSiblingBelow: 'Add bookmark below',
+        chooseParent: 'Choose another parent bookmark.',
+        chooseTarget: 'Choose a bookmark to rename.',
         addChild: 'Add nested bookmark',
         collapse: 'Collapse bookmark',
         expand: 'Expand bookmark',
@@ -2133,6 +2171,17 @@ export default {
         removeSelectedBookmarks: plural({
             one: 'Remove {count} selected bookmark',
             other: 'Remove {count} selected bookmarks',
+        }),
+        delete: 'Delete',
+        deleteSelectedBookmarks: plural({
+            one: 'Delete {count} selected bookmark',
+            other: 'Delete {count} selected bookmarks',
+        }),
+        defaultPageTitle: 'Page {page}',
+        removed: 'Bookmark removed',
+        removedMany: plural({
+            one: '{count} bookmark removed',
+            other: '{count} bookmarks removed',
         }),
         newBookmark: 'New Bookmark',
     },
@@ -2191,6 +2240,7 @@ export default {
         deselectPageTooltip: 'Deselect page',
         deselect: 'Deselect All',
         operationInProgress: 'Processing pages...',
+        notInserted: 'Not inserted, unsupported file type: {names}',
         movePages: 'Move Pages',
         movePagesUp: 'Move Pages Up',
         movePagesDown: 'Move Pages Down',
@@ -2266,8 +2316,8 @@ export default {
         language: 'Language',
         systemTitleBar: 'Use the system title bar for new windows',
         defaultViewer: 'Default App',
-        defaultViewerDescription: 'Open PDF and DjVu files in EVB Viewer Next by default.',
-        defaultViewerAlreadyDefault: 'EVB Viewer Next is your default app for PDF and DjVu.',
+        defaultViewerDescription: 'Open PDF and DjVu files in {app} by default.',
+        defaultViewerAlreadyDefault: '{app} is your default app for PDF and DjVu.',
         uiScale: 'Interface Size',
         uiScaleDescription: 'Auto adjusts on Windows displays scaled above 100%. Pick a preset to override.',
         uiScaleAuto: 'Auto',
@@ -2334,6 +2384,9 @@ export default {
         agentMcpStatusServerStopped: 'The local MCP server is not running.',
         agentMcpStatusStarting: 'Checking status',
         agentMcpStatusError: 'Status unavailable',
+        agentMcpEntryLeft: 'External MCP is off, but its entry is still in the Codex settings: {error}',
+        agentMcpEntryKept:
+            'External MCP is off, but the entry “{name}” in the Codex settings is not as EVB Viewer made it, so it is still there.',
         agentMcpServerName: 'Server',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Codex auto setup',
@@ -2406,20 +2459,44 @@ export default {
             'The last update is not finished: your system is still installing it. Wait a few minutes, then open the app again. If this does not end, restart the computer.',
         installIncomplete:
             'The update stopped halfway, so the app may not open any more. If the disk is full, free up some space. Then open a terminal and run “sudo dpkg --configure -a”. If the app still does not open, install it again from the website.',
+        setupIncomplete:
+            'The last update was not finished. Your documents are safe. Download the setup from the website and run it to finish the update.',
         packagesBusy:
             'Another program is installing software right now, but your current version keeps working: try again in a few minutes, or download the version and install it yourself.',
         dependenciesMissing:
             'The system could not provide the packages this update needs, but your current version keeps working: update your system and try again, or download the version and install it yourself.',
         installNeedsAdministrator:
             'Only an administrator can change the app in this folder, but your current version keeps working: ask an administrator to install the update, or download the new version and put it in the Applications folder inside your home folder, where it can update itself.',
+        installForMeDescription:
+            'The app in this folder can only be changed by an administrator, but your current version keeps working. You can install the update only for yourself, without a password: it goes to the Applications folder inside your home folder and updates itself there. The Dock icon and the default app for PDF files may still open the old copy.',
+        installForEveryoneDescription: 'With the name and password of an administrator you can replace the app for everyone instead.',
+        installInFolderDescription:
+            'To update the app for everyone, an administrator has to put the new version into this folder: {folder}',
+        imageNotOpened:
+            'The disk image with the new version did not open, so nothing was installed and your current version keeps working: check for updates and try again. If that does not help, open the image yourself. The details say where it is.',
+        installForMeAction: 'Install only for me',
+        installWithAdministratorAction: 'Install with an administrator',
+        administratorReadyDescription:
+            'The app closes, your work is kept, and a window with version {version} opens. Drag the app onto the Applications folder and choose “Replace”. Your Mac then asks for the name and password of an administrator. Open the app again when it is done.',
+        quitAndOpenAction: 'Quit and open',
+        newerCopyTitle: 'A newer version is installed for you',
+        newerCopyDescription:
+            'Version {version} is in the Applications folder inside your home folder. Your open documents and unsaved changes come along.',
+        openNewerCopyAction: 'Open it',
+        copyNotStartedTitle: 'The newer version did not start',
+        copyNotStartedDescription:
+            'Your newer version {version} was opened, but it did not get as far as showing a page. Your current version keeps working: open the newer one again, or download a version and install it yourself. The newer one is in this folder: {folder}',
+        openAgainAction: 'Open it again',
         installNeedsAdministratorWindows:
             'Only an administrator can change this app, but your current version keeps working: ask an administrator to install the update, or download the new version and install it only for yourself.',
         installMisplaced:
             'The app cannot update itself from the place where it is now, but your current version keeps working: quit it, move it to the Applications folder and open it from there.',
         installUpdateFolder:
             'EVB Viewer may not write to the folder where it keeps updates, but your current version keeps working: ask an administrator to give you access to that folder, or download the new version and install it yourself.',
+        installSignInWindows:
+            'Windows could not identify or open your signed-in account. Sign out and sign in again. If this persists, contact your administrator.',
         installStillRunning:
-            'The app had not closed completely, so the update was not installed, but your current version keeps working: try again, and restart your computer if it happens again.',
+            'Another program was still using the app’s files, so the update was not installed, but your current version keeps working: close programs that work with EVB Viewer, such as an AI assistant, then try again.',
         installUnverified:
             'The update could not be verified, so it was not installed, but your current version keeps working: check for updates again.',
         installChanged:
@@ -2540,6 +2617,8 @@ export default {
             djvuComponentsRequired:
                 'This DjVu index keeps its pages in separate files. Open it again and select the index together with the files next to it.',
             changedWhileOpening: 'The file changed while it was being opened. Open it again.',
+            replacedAfterExtract: 'Another file has taken the name of the extracted PDF. It was not opened.',
+            extractedUnchecked: 'The extracted PDF was written, but it could not be checked. It was not opened.',
             invalid: 'The file is damaged or is not a supported document.',
             emptyPdf: 'The PDF file is empty (0 bytes)',
             noPages: 'This PDF has no pages.',
@@ -2571,6 +2650,7 @@ export default {
             applyingOperation: 'An operation is still applying changes. Save again in a moment.',
             signedOriginal: 'That file is a signed original. Choose another name.',
             incompleteOriginal: 'That file is damaged and may still hold pages that are missing here. Choose another name.',
+            nameTaken: 'A file with this name is already there. Choose another name.',
             reservedTarget: 'The file cannot be saved there. Choose another folder.',
             chooseName: 'Choose a new file name to save a copy.',
             noPendingEdits: 'There are no pending edits to save.',
@@ -2599,6 +2679,10 @@ export default {
             fileBusy:
                 'The file is in use by another program, so it could not be written. Close that program and try again, or choose Save As to save your changes elsewhere.',
             diskFull: 'The disk is full. Free up space or use Save As on another disk.',
+            appDiskFull:
+                'The disk with the app’s own data is full, so the app cannot save or protect your edits. Keep the document open, free up space on the disk with this folder, then try again: {path}',
+            temporaryDiskFull:
+                'The disk with the app’s temporary files is full, so this Save could not be finished. Your file is unchanged and your edits are still open. Free up space on the disk with this folder, then save again: {path}',
             writeFailed: 'The file could not be written. Check write permissions and free disk space, or use Save As elsewhere.',
             tooLarge: 'This PDF is too large for EVB Viewer to write.',
             fileChanged: 'The file changed on disk since you opened it. Use Save As to keep both versions.',
@@ -2754,6 +2838,11 @@ export default {
             convert: 'Conversion failed',
         },
         workspace: {
+            openTabsTitle: 'The open tabs could not be recorded',
+            openTabsDiskFull:
+                'Your documents and their edits are safe. The app could not write down which tabs are open or your latest settings, because the disk with its own data is full. Free up space on the disk with this folder and quit again. If you quit now, your tabs may not reopen next time: {path}',
+            openTabsNotWritten:
+                'Your documents and their edits are safe. The app could not write down which tabs are open or your latest settings. Try to quit again. If you quit now, your tabs may not reopen next time.',
             recoveryNoteTooLong: 'The open note is too long to recover.',
             recoveryProtectionHint: 'Save {fileName} to protect its latest edits. A recovery copy could not be made.',
             revealInFolderFailed: 'Could not show the file in its folder.',
@@ -2770,6 +2859,8 @@ export default {
             sessionRestoreDescription: 'The tabs from your last session could not be reopened. Their recovery data was kept.',
             hearNoMore: 'Do not tell me again',
             documentLeftOut: 'One document from an earlier session could not be brought over. Its files are kept in {path}.',
+            documentExposed:
+                'One document from an earlier session could not be brought over. Its files are in {path}. Do not start an older version of EVB Viewer until these files are moved to another folder, because it would delete them.',
             changesLeftOut: 'Some unsaved changes could not be read. The others are open, and a full copy is kept in {path}.',
             windowLeftOut: 'The tabs of one earlier window could not be reopened. Their record is kept in {path}.',
             storeLeftOut: 'Some work from an earlier session is in another folder. The app did not open it. It is kept in {path}.',
@@ -2807,7 +2898,7 @@ export default {
             save: 'Settings could not be written to storage. Try again.',
             refusalNotKeptTitle: 'A privacy choice is not saved',
             refusalNotKept:
-                'You turned off error reports or the usage count, but this could not be saved. At the next start it may be on again. Check write permissions and free disk space, then try again.',
+                'You turned off error reports, the usage count or External MCP, but this could not be saved. At the next start it may be on again. Check write permissions and free disk space, then try again.',
             quitAnyway: 'Quit anyway',
             storageFull: 'Storage is full. Free some space and try again.',
             storageUnavailable: 'Access to storage is blocked. Allow access and try again.',

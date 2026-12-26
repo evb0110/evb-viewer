@@ -410,6 +410,7 @@ impl Viewer {
         if self.controls.combine_page.is_none() {
             self.controls.combine_page = Some(CombinePage::new());
         }
+        crate::application::update::combine_shown(cx);
         window.focus(&self.focus, cx);
         cx.notify();
     }

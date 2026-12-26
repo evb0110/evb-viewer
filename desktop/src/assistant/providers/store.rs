@@ -114,12 +114,11 @@ pub fn available_id(driver: Driver, name: &str, used: &[String]) -> String {
 
 /// The file as it is, or an empty one when there is none.
 pub(super) fn read(profile: &Path) -> Result<Value, String> {
-    let bytes = match std::fs::read(store_path(profile)) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(json!({"version": 1, "instances": []}));
-        }
-        Err(error) => return Err(error.to_string()),
+    let path = store_path(profile);
+    let Some(bytes) = crate::store::replace::read_recovered(&path, || std::fs::read(&path))
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(json!({"version": 1, "instances": []}));
     };
     let file: Value = crate::bounded_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     if file["version"].as_f64() != Some(1.0) {

@@ -131,7 +131,7 @@ fn spec(owner: OwnerId, options: Value, resumable: bool) -> Spec {
 
 fn next(updates: &mpsc::Receiver<Update>) -> Update {
     updates
-        .recv_timeout(Duration::from_secs(20))
+        .recv_timeout(Duration::from_secs(30))
         .expect("an update")
 }
 
@@ -149,7 +149,7 @@ fn ending(updates: &mpsc::Receiver<Update>) -> Update {
 }
 
 fn read_pid(path: &Path) -> u32 {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if let Ok(text) = fs::read_to_string(path)
             && let Ok(pid) = text.trim().parse()
@@ -343,7 +343,16 @@ fn reports_of_a_cancelled_attempt_are_dropped() {
     // attempt reported meanwhile now arrives after its stop.
     {
         let mut state = supervisor.shared.lock();
-        thread::sleep(Duration::from_millis(50));
+        let (waiting, notify) = &supervisor.shared.report_waiting;
+        let guard = waiting.lock().unwrap();
+        let (guard, _) = notify
+            .wait_timeout_while(guard, Duration::from_secs(30), |count| *count == 0)
+            .unwrap();
+        assert!(
+            *guard > 0,
+            "the engine did not queue a report while the supervisor lock was held"
+        );
+        drop(guard);
         assert!(supervisor.shared.stop(&mut state, id, false));
     }
     let cancelled = ending(&updates);
@@ -706,38 +715,108 @@ fn active_jobs_reports_running_pid_progress_and_clears_on_end() {
     let fixture = Fixture::new("active-jobs");
     let supervisor = fixture.supervisor(1);
     let pid_file = fixture.pid_file("active");
+    let gate_path = fixture.pid_file("active-gate");
+    let gate = fs::File::create(&gate_path).unwrap();
+    gate.lock().unwrap();
     let (sender, updates) = mpsc::channel();
     let id = supervisor
         .submit(
             spec(
                 7,
-                json!({"steps": 3, "delayMs": 120, "pidFile": pid_file, "checkpoint": false}),
+                json!({
+                    "steps": 3,
+                    "holdUntilReleased": gate_path,
+                    "pidFile": pid_file,
+                    "checkpoint": false
+                }),
                 false,
             ),
             sender,
         )
         .unwrap();
+    let Report::Started { engine, .. } = next(&updates).report else {
+        panic!("expected started report for job {id}");
+    };
     let pid = read_pid(&pid_file);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut saw_running = false;
-    while Instant::now() < deadline {
-        let jobs = supervisor.active_jobs();
-        if let Some(job) = jobs.iter().find(|j| j.id == id)
-            && job.engine_pid == Some(pid)
-            && job.phase == Phase::Running
-        {
-            saw_running = true;
-            break;
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-    assert!(saw_running, "expected running job {id} with pid {pid}");
+    assert_eq!(engine, pid);
+    let jobs = supervisor.active_jobs();
+    assert!(
+        jobs.iter()
+            .any(|j| j.id == id && j.engine_pid == Some(pid) && j.phase == Phase::Running),
+        "expected running job {id} with pid {pid}, got {jobs:?}"
+    );
+    gate.unlock().unwrap();
+    drop(gate);
     let done = ending(&updates);
     assert!(matches!(done.report, Report::Completed { .. }));
     assert!(
         supervisor.active_jobs().is_empty(),
         "completed jobs must leave active_jobs()"
     );
+}
+
+#[test]
+fn ocr_panic_during_engine_progress_releases_the_job_under_the_app_hook() {
+    use crate::ocr::{chooser::Pages, models::Models, run};
+    const CHILD: &str = "EVB_TEST_OCR_HOOK";
+    if env::var_os(CHILD).is_none() {
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "jobs::tests::ocr_panic_during_engine_progress_releases_the_job_under_the_app_hook",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+    crate::install_panic_hook();
+    let fixture = Fixture::new("ocr-panic");
+    let supervisor = fixture.supervisor(1);
+    let input = fixture.engine.with_extension("pdf");
+    fs::write(&input, b"fake input").unwrap();
+    let (tx, rx) = mpsc::channel();
+    let active = supervisor.clone();
+    let _handle = run::start(
+        run::Request {
+            input,
+            pages: Pages::All { count: 2 },
+            settings: Default::default(),
+            owner: 1,
+        },
+        Models::new(fixture.root.join("models")),
+        supervisor.clone(),
+        move |event| match event {
+            run::Event::Phase(run::Phase::Processing { done: 1, .. }) => {
+                let pid = active.active_jobs()[0].engine_pid.unwrap();
+                tx.send(Ok(pid)).unwrap();
+                panic!("recognition progress failed");
+            }
+            run::Event::Finished(finish) => tx.send(Err(finish)).unwrap(),
+            _ => {}
+        },
+    )
+    .unwrap();
+    let Ok(pid) = rx.recv_timeout(Duration::from_secs(20)).unwrap() else {
+        panic!("no progress")
+    };
+    assert!(matches!(rx.recv_timeout(Duration::from_secs(20)).unwrap(),
+            Err(run::Finish::Failed { code, .. }) if code == "worker-crashed"));
+    let shared = &supervisor.shared;
+    let (state, _) = shared
+        .settled
+        .wait_timeout_while(shared.lock(), Duration::from_secs(5), |state| {
+            state.running > 0
+        })
+        .unwrap();
+    assert!(state.jobs.is_empty());
+    drop(state);
+    assert!(!alive(pid));
+    assert!(!supervisor.prevents_idle_sleep());
+    assert!(fixture.leftovers().is_empty());
 }
 
 #[test]
@@ -768,7 +847,8 @@ fn ocr_distinguishes_supervisor_cancellation_from_engine_exit() {
                 run::Event::Finished(finish) => tx.send(finish).unwrap(),
                 run::Event::Phase(_) => {}
             },
-        );
+        )
+        .unwrap();
         let finish = rx.recv_timeout(Duration::from_secs(20)).unwrap();
         if count == 1 {
             assert!(matches!(finish, run::Finish::Failed { code, outline }

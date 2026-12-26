@@ -9,6 +9,7 @@ pub mod reveal;
 pub mod settings;
 pub mod status;
 pub mod theme;
+pub(crate) mod unprotected_notice;
 
 use crate::{application::update, workspace::session};
 use gpui::{App, Window};
@@ -110,7 +111,10 @@ pub fn install(cx: &mut App) {
             && window.is_window_active()
         {
             cx.stop_propagation();
-            toggle_fullscreen(window);
+            // A page number being typed takes the first one.
+            if !crate::workspace::window::drop_page_entry(window, cx) {
+                toggle_fullscreen(window);
+            }
         }
     })
     .detach();

@@ -714,12 +714,8 @@ impl Viewer {
     ) -> (gpui::Pixels, gpui::Pixels, gpui::Pixels) {
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let count = self.pages().len();
-        let page = if self.entry.is_empty() {
-            self.page_text()
-        } else {
-            format!("{}▏", self.entry)
-        };
-        let ordinal = if self.entry.is_empty() && page != self.page.to_string() {
+        let page = self.page_text();
+        let ordinal = if page != self.page.to_string() {
             format!(" ({})", self.page)
         } else {
             String::new()
@@ -984,12 +980,8 @@ impl Viewer {
         let page_action = Action::Reader(Command::PageNavigation);
         let page_state = page_action.state(focus);
         let count = self.pages().len();
-        let page = if self.entry.is_empty() {
-            self.page_text()
-        } else {
-            format!("{}▏", self.entry)
-        };
-        let ordinal = if self.entry.is_empty() && page != self.page.to_string() {
+        let page = self.page_text();
+        let ordinal = if page != self.page.to_string() {
             format!(" ({})", self.page)
         } else {
             String::new()
@@ -2456,21 +2448,7 @@ impl Viewer {
             // W08: recovery protection failures stay until explicitly dismissed.
             let title = text(cx, "errors.workspace.recoveryProtectionTitle");
             let strings = &cx.global::<Settings>().active.strings;
-            let mut description = crate::shell::catalog::NoticeText::FileName(
-                "errors.workspace.recoveryProtectionHint",
-                self.title(cx).to_string(),
-            )
-            .render(strings);
-            if error.user_reason.is_some() {
-                description.push(' ');
-                description.push_str(
-                    &crate::shell::catalog::NoticeText::from_error(
-                        error,
-                        "errors.save.notCompleted",
-                    )
-                    .render(strings),
-                );
-            }
+            let description = strings.unprotected_edits(error, self.title(cx).to_string());
             items.push(
                 ToastItem::error(
                     format!("viewer-recovery-{}", doc.entity_id()),
@@ -2566,7 +2544,10 @@ impl Viewer {
                     .dismissible(false),
             );
         }
-        let mut item = if notice_key == Some("noteWindow.writeNote") {
+        let mut item = if matches!(
+            notice_key,
+            Some("noteWindow.writeNote" | "pageOps.canceled")
+        ) {
             ToastItem::new(id, ToastTone::Info, title)
         } else {
             let kept_original = self.editor.feedback_persistent_warning();
@@ -2687,25 +2668,36 @@ impl Viewer {
                     .primary(),
                 )
             }
-            update::UpdateToastKind::ReadyToInstall { version } => ToastItem::new(
-                id,
-                ToastTone::Info,
-                strings.text("updates.readyTitle").to_owned(),
-            )
-            .description(update::offer_text(
-                "updates.readyDescription",
-                &version,
-                strings,
-            ))
-            .lifetime(ToastLifetime::Default)
-            .action(
-                ToastAction::new(
-                    "install-update",
-                    strings.text("updates.installAction").to_owned(),
-                    |_, cx| update::perform(update::Command::Install, cx),
+            update::UpdateToastKind::ReadyToInstall { version } => {
+                let other = update::second_offer(cx);
+                let item = ToastItem::new(
+                    id,
+                    ToastTone::Info,
+                    strings.text(update::ready_title(cx)).to_owned(),
                 )
-                .primary(),
-            ),
+                .description(update::ready_description(&version, cx))
+                .lifetime(if other.is_some() {
+                    ToastLifetime::Persistent
+                } else {
+                    ToastLifetime::Default
+                })
+                .action(
+                    ToastAction::new(
+                        "install-update",
+                        strings.text(update::Command::Install.label(cx)).to_owned(),
+                        |_, cx| update::perform(update::Command::Install, cx),
+                    )
+                    .primary(),
+                );
+                match other {
+                    Some(other) => item.action(ToastAction::new(
+                        "other-update",
+                        strings.text(other.label(cx)).to_owned(),
+                        move |_, cx| update::perform(other, cx),
+                    )),
+                    None => item,
+                }
+            }
             update::UpdateToastKind::UpToDate(status) => {
                 let tone = match status {
                     update::UpToDateStatus::Current { .. } => ToastTone::Success,
@@ -2760,6 +2752,10 @@ impl Viewer {
                         strings.text(label).to_owned(),
                         move |_, cx| update::perform(command, cx),
                     ));
+                }
+                // The app may have been away for minutes, so the reader need not be there.
+                if step == update::UpdateStep::Install {
+                    err = err.lifetime(ToastLifetime::Persistent);
                 }
                 err
             }
@@ -3759,9 +3755,9 @@ impl Viewer {
             | Panel::StopOcr(_) => {
                 // Cancel and one answer that cannot be taken back.
                 let clear = matches!(dialog.panel, Panel::ClearRecent | Panel::AgentSave(_));
-                let stops_job = match &dialog.panel {
+                let without_save = match &dialog.panel {
                     Panel::StopOcr(_) => true,
-                    Panel::ConfirmClose { changes, .. } => changes.only_jobs(),
+                    Panel::ConfirmClose { changes, .. } => changes.without_save(),
                     _ => false,
                 };
                 let (title, description, rows) = match &dialog.panel {
@@ -3776,31 +3772,51 @@ impl Viewer {
                             ],
                         )
                     }
-                    Panel::ConfirmClose { changes, .. } if stops_job => {
-                        let (t, d) = self.confirm_stop_copy(changes, cx);
-                        (
-                            t,
-                            d,
-                            vec![
-                                text(cx, "tabs.keepJobRunning"),
-                                text(cx, "tabs.closeAndStopJob"),
-                            ],
-                        )
-                    }
                     Panel::ConfirmClose { scope, changes, .. } => {
-                        let (t, mut d) = self.confirm_close_copy(*scope, cx);
-                        if !changes.jobs.is_empty() {
-                            d = format!("{d} {}", self.confirm_stop_copy(changes, cx).1);
+                        let (title, mut description, rows) = if !without_save {
+                            let (title, description) = self.confirm_close_copy(*scope, cx);
+                            (
+                                title,
+                                description,
+                                vec![
+                                    text(cx, "common.cancel"),
+                                    text(cx, "status.saveChanges"),
+                                    text(cx, "tabs.discardChanges"),
+                                ],
+                            )
+                        } else if !changes.jobs.is_empty() {
+                            let (title, description) = self.confirm_stop_copy(changes, cx);
+                            (
+                                title,
+                                description,
+                                vec![
+                                    text(cx, "tabs.keepJobRunning"),
+                                    text(cx, "tabs.closeAndStopJob"),
+                                ],
+                            )
+                        } else {
+                            (
+                                text(cx, "scanCleanup.choicesNotStored.title"),
+                                String::new(),
+                                vec![text(cx, "common.cancel"), text(cx, "common.close")],
+                            )
+                        };
+                        if !without_save && !changes.jobs.is_empty() {
+                            description =
+                                format!("{description} {}", self.confirm_stop_copy(changes, cx).1);
                         }
-                        (
-                            t,
-                            d,
-                            vec![
-                                text(cx, "common.cancel"),
-                                text(cx, "status.saveChanges"),
-                                text(cx, "tabs.discardChanges"),
-                            ],
-                        )
+                        if changes.scan.is_some() {
+                            if !description.is_empty() {
+                                description.push(' ');
+                            }
+                            description.push_str(
+                                &text(cx, "scanCleanup.choicesNotStored.close").replace(
+                                    "{name}",
+                                    &format!("\u{2068}{}\u{2069}", self.title(cx)),
+                                ),
+                            );
+                        }
+                        (title, description, rows)
                     }
                     Panel::ClearRecent => (
                         text(cx, "emptyState.clearHistoryConfirmTitle"),
@@ -3832,7 +3848,7 @@ impl Viewer {
                     modal.body_description(description).close_ring(false)
                 };
                 for (index, label) in rows.into_iter().enumerate() {
-                    let button = match (clear || stops_job, index) {
+                    let button = match (clear || without_save, index) {
                         (true, 0) => crate::ui::DialogButton::secondary(label, row(index)),
                         (true, _) => crate::ui::DialogButton::danger(label, row(index)),
                         (false, 0) => crate::ui::DialogButton::ghost(label, row(index)),
@@ -5159,6 +5175,58 @@ mod tests {
     }
 
     #[gpui::test]
+    fn only_the_last_view_asks_once_about_unstored_cleanup_choices(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::close::{Confirmations, Decision, Scope};
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-close", cx);
+        let answers = std::rc::Rc::new(std::cell::RefCell::new(Confirmations::default()));
+        let _subscription = cx.update(|_, cx| {
+            let answers = answers.clone();
+            cx.subscribe(&view, move |_, event: &crate::viewport::TabEvent, _| {
+                if let crate::viewport::TabEvent::Discarded { changes, .. } = event {
+                    answers.borrow_mut().record(changes);
+                }
+            })
+        });
+        let close = |survives, cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |viewer, window, cx| {
+                viewer.may_close(Scope::Tab, survives, &answers.borrow(), window, cx)
+            })
+        };
+        let shared = cx.read(|cx| view.read(cx).shared().unwrap().clone());
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, _| {
+                doc.scan
+                    .edit(|o| o.edit_page(1, |page| page.excluded = true));
+                doc.scan.not_stored = Some(crate::scan::preferences::NotStored::Failed);
+            })
+        });
+        assert_eq!(close(true, cx), Decision::Ready);
+        assert_eq!(close(false, cx), Decision::Prompted);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("dialog-button-2").is_none());
+        cx.simulate_keystrokes("enter");
+        assert!(answers.borrow().is_empty());
+        assert_eq!(close(false, cx), Decision::Prompted);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let button = cx.debug_bounds("dialog-button-1").unwrap();
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(!answers.borrow().is_empty());
+        assert_eq!(close(false, cx), Decision::Ready);
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, _| {
+                doc.scan
+                    .edit(|o| o.edit_page(2, |page| page.excluded = true));
+            })
+        });
+        assert_eq!(close(false, cx), Decision::Prompted);
+        cx.simulate_keystrokes("escape");
+        cx.update(|_, cx| shared.update(cx, |doc, _| doc.scan.not_stored = None));
+        assert_eq!(close(false, cx), Decision::Ready);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn confirm_close_places_discard_first_visually_but_cancel_has_initial_focus(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -5461,6 +5529,22 @@ mod tests {
             let check_copy = check_err.copy_text.as_deref().expect("check error copy");
             assert!(check_copy.contains("release metadata refused: bad checksum"));
             assert_eq!(check_err.actions.len(), 1);
+
+            // An update that was not installed says so until the reader closes it.
+            test_support::emit_toast(
+                UpdateToastKind::Error {
+                    key: "updates.installStillRunning",
+                    version: Some("0.1.639".into()),
+                    reason: "worker.dll is still in use".into(),
+                    step: crate::application::update::UpdateStep::Install,
+                    occurred_at: "2026-12-23 11:05:00".into(),
+                    retry: Some(crate::application::update::Command::Check),
+                },
+                cx,
+            );
+            let blocked = Viewer::update_toast(false, cx).expect("blocked update toast");
+            assert_eq!(blocked.lifetime, ToastLifetime::Persistent);
+            assert_eq!(blocked.actions.len(), 1);
 
             test_support::set_state(
                 StateSummary::Available {

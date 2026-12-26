@@ -15,7 +15,7 @@ fn invalid(message: impl Display) -> serde_json::Error {
     <serde_json::Error as serde::de::Error>::custom(message)
 }
 
-fn depth(bytes: &[u8]) -> Result<usize, serde_json::Error> {
+fn depth(bytes: &[u8], limit: usize) -> Result<usize, serde_json::Error> {
     let (mut nesting, mut peak) = (0_usize, 0_usize);
     let (mut quoted, mut escaped) = (false, false);
     for &byte in bytes {
@@ -32,7 +32,7 @@ fn depth(bytes: &[u8]) -> Result<usize, serde_json::Error> {
                 b'"' => quoted = true,
                 b'{' | b'[' => {
                     nesting += 1;
-                    if nesting > MAX_CONTAINERS {
+                    if nesting > limit {
                         return Err(invalid("JSON exceeds the outline container limit"));
                     }
                     peak = peak.max(nesting);
@@ -166,21 +166,29 @@ fn show_texts(value: &mut Value, place: bool) {
 /// Reads `bytes`. A text that is not whole Unicode has U+FFFD where it is not, and a path there has a mark:
 /// it counts as unknown (`is_place`), as U+FFFD could make it the name of another file.
 pub(crate) fn from_slice<T: DeserializeOwned + Send>(bytes: &[u8]) -> Result<T, serde_json::Error> {
-    read(bytes, false)
+    read(bytes, false, MAX_CONTAINERS)
+}
+
+/// `from_slice` for a file that holds whole files of this kind, each in a field of its own.
+pub(crate) fn files_from_slice(
+    bytes: &[u8],
+) -> Result<serde_json::Map<String, Value>, serde_json::Error> {
+    read(bytes, false, MAX_CONTAINERS + 1)
 }
 
 /// `from_slice` for a file in which every text is a path.
 pub(crate) fn places_from_slice<T: DeserializeOwned + Send>(
     bytes: &[u8],
 ) -> Result<T, serde_json::Error> {
-    read(bytes, true)
+    read(bytes, true, MAX_CONTAINERS)
 }
 
 fn read<T: DeserializeOwned + Send>(
     bytes: &[u8],
     only_places: bool,
+    limit: usize,
 ) -> Result<T, serde_json::Error> {
-    with_stack(bytes, || {
+    with_stack(bytes, limit, || {
         decode(bytes).or_else(|error| {
             let mut value: Value = decode(mended(bytes).ok_or(error)?.as_bytes())?;
             if !only_places {
@@ -210,11 +218,12 @@ fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::Error> {
 /// Runs `work` where the stack is large enough for `bytes`.
 fn with_stack<T: Send>(
     bytes: &[u8],
+    limit: usize,
     work: impl FnOnce() -> Result<T, serde_json::Error> + Send,
 ) -> Result<T, serde_json::Error> {
     // Counts JSON containers, including unknown fields, without recursive
     // traversal or allocations. Serde still validates all syntax.
-    if depth(bytes)? <= 120 {
+    if depth(bytes, limit)? <= 120 {
         return work();
     }
     thread::scope(|scope| {
@@ -235,7 +244,7 @@ mod tests {
     #[test]
     fn cr2_bounded_outline_json_honors_the_container_ceiling_and_string_escapes() {
         let quoted = serde_json::to_vec(&"\\\"[[[[{{}}]]\\\"".repeat(MAX_CONTAINERS)).unwrap();
-        assert_eq!(depth(&quoted).unwrap(), 0);
+        assert_eq!(depth(&quoted, MAX_CONTAINERS).unwrap(), 0);
         assert!(from_slice::<Value>(&quoted).unwrap().is_string());
         let at_limit = format!(
             "{}0{}",

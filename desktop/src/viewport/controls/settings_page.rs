@@ -1708,7 +1708,7 @@ impl Viewer {
                     .clone()
                     .tab_stop(ix == selected_ix.unwrap_or(0));
                 let handles = page.swatches.clone();
-                let hex_val = u32::from_str_radix(&swatch[1..], 16).unwrap_or(0);
+                let hex_val = crate::shell::settings::parse_hex_rrggbb(swatch).unwrap_or(0);
                 let aria = t("settings.annotationColorLabel").replace("{color}", swatch);
                 let choose = move |ix: usize, cx: &mut App| {
                     if can_edit_settings(cx) {
@@ -1792,7 +1792,7 @@ impl Viewer {
             let unencrypted = switch_with_help(
                 ui::Switch::new(
                     "settings-warn-unprotected-save",
-                    !active.suppress_unencrypted_save_notice,
+                    !active.unprotected_silenced.original,
                 )
                 .size(SwitchSize::Sm)
                 .label(unenc_label)
@@ -2072,8 +2072,8 @@ impl Viewer {
             }
 
             let palette = crate::ui::contrast::palette(active.dark);
-            let primary_fg: gpui::Hsla = gpui::rgb(palette.primary_fg).into();
-            let primary_hover: gpui::Hsla = gpui::rgb(palette.primary_hover).into();
+            let primary_fg: gpui::Hsla = gpui::rgba(palette.primary_fg).into();
+            let primary_hover: gpui::Hsla = gpui::rgba(palette.primary_hover).into();
             let action_btn = |id: &'static str,
                               label: String,
                               primary: bool,
@@ -2148,11 +2148,20 @@ impl Viewer {
                 actions = actions
                     .child(action_btn(
                         "settings-updates-install",
-                        t("updates.installAction"),
+                        t(update::Command::Install.label(cx)),
                         true,
                         true,
                         update::Command::Install,
                     ))
+                    .children(update::second_offer(cx).map(|other| {
+                        action_btn(
+                            "settings-updates-other-way",
+                            t(other.label(cx)),
+                            false,
+                            other.enabled(cx),
+                            other,
+                        )
+                    }))
                     .child(action_btn(
                         "settings-updates-skip",
                         t("updates.skipAction"),
@@ -2176,6 +2185,15 @@ impl Viewer {
                         true,
                         offer,
                     ))
+                    .children(update::second_offer(cx).map(|other| {
+                        action_btn(
+                            "settings-updates-other-way",
+                            t(other.label(cx)),
+                            false,
+                            other.enabled(cx),
+                            other,
+                        )
+                    }))
                     .child(action_btn(
                         "settings-updates-skip",
                         t("updates.skipAction"),
@@ -2995,7 +3013,7 @@ mod tests {
         open_on_empty_tab(&view, cx);
         for suppressed in [false, true, false] {
             assert_eq!(
-                cx.update(|_, cx| cx.global::<Settings>().suppresses_unencrypted_notice()),
+                cx.update(|_, cx| cx.global::<Settings>().suppresses_unencrypted_notice(false)),
                 suppressed
             );
             let switch = cx.debug_bounds("settings-warn-unprotected-save").unwrap();

@@ -313,7 +313,7 @@ fn save_as_answer_survives_the_same_document_reopening(cx: &mut gpui::TestAppCon
     let (dir, view, cx) = editable_tab("save-as-after-reopen", cx);
     let path = dir.join("copy.pdf");
     for choice in [None, Some(path.clone())] {
-        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
         cx.run_until_parked();
         assert!(cx.did_prompt_for_new_path());
         cx.update(|_, cx| view.update(cx, |viewer, _| viewer.document.as_mut().unwrap().id += 1));
@@ -427,6 +427,7 @@ fn a_failed_save_speaks_of_open_edits_only_where_there_are_some(cx: &mut gpui::T
                     "uncertain",
                     "signed-original",
                     "incomplete-original",
+                    "name-taken",
                     "reserved-target",
                     "native-failure",
                     "too-large",
@@ -553,7 +554,7 @@ fn a_save_after_a_failed_save_as_writes_the_documents_own_file(cx: &mut gpui::Te
         if let Some((point, error)) = fault {
             hooks::on(point, move || Err(error()));
         }
-        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
         cx.run_until_parked();
         cx.simulate_new_path_selection(|_| Some(copy.clone()));
         cx.run_until_parked();
@@ -592,7 +593,7 @@ fn a_save_after_a_failed_save_as_of_an_unchanged_document_writes_nothing(
     let (dir, view, cx) = editable_tab("failed-save-as-unchanged", cx);
     let path = dir.join("copy.pdf");
     for another_program in [false, true] {
-        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
         cx.run_until_parked();
         cx.simulate_new_path_selection(|_| Some(path.clone()));
         cx.run_until_parked();
@@ -675,7 +676,7 @@ fn save_as_does_not_ask_for_ever_without_a_usable_change_time(cx: &mut gpui::Tes
             let file = fs::File::options().write(true).open(&target)?;
             file.set_modified(file.metadata()?.modified()?)
         });
-        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
         cx.run_until_parked();
         cx.simulate_new_path_selection(|_| Some(copy.clone()));
         cx.run_until_parked();
@@ -824,13 +825,9 @@ fn close_after_a_save_that_left_bookmarks(
     };
     // Before any Save the reader is asked.
     assert_eq!(ask(cx), Decision::Prompted);
-    let before = cx.read(|cx| a.read(cx).agent_tab(cx));
-    assert!(
-        cx.read(|cx| a.read(cx).agent_repaired(&before, cx))
-            .is_err()
-    );
-    cx.update(|_, cx| a.update(cx, |viewer, cx| viewer.save(cx)));
+    let mut wait = cx.update(|window, cx| a.update(cx, |viewer, cx| viewer.agent_save(window, cx)));
     cx.run_until_parked();
+    let answer = cx.update(|_, cx| (wait.poll)(cx)).unwrap().unwrap();
     cx.read(|cx| {
         let viewer = a.read(cx);
         let told = viewer.editor.feedback_state().map(|n| n.key());
@@ -840,9 +837,8 @@ fn close_after_a_save_that_left_bookmarks(
         let shown = |id: &str| toasts.iter().any(|toast| toast.id.as_ref() == id);
         assert!(shown("viewer-recovered-tab-1"));
         assert_eq!(shown("viewer-editor-tab-1"), other.is_some());
-        // An assistant that waits for a repair Save learns the same.
+        // An assistant that waits for this Save learns the same.
         assert!(viewer.agent_tab(cx).dirty);
-        let answer = viewer.agent_repaired(&before, cx).unwrap();
         assert_eq!(answer["recoveredChangesNotWritten"], true);
     });
     assert_eq!(ask(cx), Decision::Ready);

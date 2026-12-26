@@ -90,6 +90,10 @@ pub enum UserReason {
     BookmarkDepth(usize),
     RecoveryNoteTooLong,
     PublicationUncertain,
+    /// The disk with the app's own data has no room. Another place for the file does not help.
+    AppDiskFull(PathBuf),
+    /// The disk with the temporary files has no room for a Save. The app may still protect the edits.
+    TemporaryDiskFull(PathBuf),
     /// Nobody can say whether the working copy took the change.
     ChangeUncertain,
     CapturePixels(usize),
@@ -298,6 +302,8 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
             let _ = sender.send(event);
         },
     )?;
+    #[cfg(test)]
+    watch::tell(|| watch::Seen::Started(job_name(&job)));
     // An engine whose exit is not proven may still write to its scratch.
     let gone = |ended: Result<(), Error>| ended.inspect_err(|_| scratch.keep());
     let result = loop {
@@ -327,10 +333,42 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
         }
     }
     let result = result?;
+    #[cfg(test)]
+    watch::tell(|| watch::Seen::Answered);
     Ok(TypedOutcome {
         output: result.output.map(|name| scratch.0.join(name)),
         report: result.report,
     })
+}
+
+/// Lets a test see each job of its thread start and answer.
+#[cfg(test)]
+pub mod watch {
+    use std::cell::RefCell;
+
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum Seen {
+        Started(String),
+        Answered,
+    }
+
+    type Watcher = Box<dyn FnMut(Seen)>;
+
+    thread_local! {
+        static WATCHER: RefCell<Option<Watcher>> = const { RefCell::new(None) };
+    }
+
+    pub fn set(watcher: Option<Watcher>) {
+        WATCHER.set(watcher);
+    }
+
+    pub(super) fn tell(seen: impl FnOnce() -> Seen) {
+        WATCHER.with_borrow_mut(|watcher| {
+            if let Some(watcher) = watcher {
+                watcher(seen());
+            }
+        });
+    }
 }
 
 /// Writes why a job failed to the app's log, whichever way it was run and whatever its caller shows.
@@ -370,6 +408,8 @@ fn run_typed<R: DeserializeOwned + Send>(
     let mut line = serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
     line.push(b'\n');
     let mut engine = Engine::spawn(&engine_path()?, "run")?;
+    #[cfg(test)]
+    watch::tell(|| watch::Seen::Started(job_name(&job)));
     let mut stdin = engine.child.stdin.take().expect("piped stdin");
     let stdout = engine.child.stdout.take().expect("piped stdout");
     stdin.write_all(&line)?;
@@ -387,6 +427,8 @@ fn run_typed<R: DeserializeOwned + Send>(
         Err(_) => engine.kill()?,
     }
     let result = result?;
+    #[cfg(test)]
+    watch::tell(|| watch::Seen::Answered);
     Ok(TypedOutcome {
         output: result.output.map(|name| scratch.0.join(name)),
         report: result.report,
@@ -612,6 +654,35 @@ fn catalog_job(job: &Value) -> bool {
     job["kind"] == "pdf-operation" && job["options"]["operation"] == "readCatalog"
 }
 
+/// Whether an engine of this process has said anything that could be read.
+static ANSWERED: AtomicBool = AtomicBool::new(false);
+
+/// An engine that has answered once can start, whatever a file did to it since.
+#[cfg(not(test))]
+pub(crate) fn answered() -> bool {
+    ANSWERED.load(Ordering::Relaxed)
+}
+
+/// The tests of one process share the engines, but not what they expect of them.
+#[cfg(test)]
+pub(crate) fn answered() -> bool {
+    ANSWERED_HERE.get()
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ANSWERED_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Our own codes for a reply that never came or cannot be read count as silence.
+/// An engine can use them too, which then only counts for less.
+fn is_answer<R>(result: &Result<JobResult<R>, Error>) -> bool {
+    match result {
+        Ok(_) => true,
+        Err(error) => !matches!(error.code.as_str(), "exited" | "io" | "protocol"),
+    }
+}
+
 /// Only the complete catalog carries recursive bookmark trees. Keep ordinary
 /// typed job replies streaming; capture this report raw before bounded decode.
 fn parse_job_reply<R: DeserializeOwned + Send>(
@@ -620,9 +691,13 @@ fn parse_job_reply<R: DeserializeOwned + Send>(
     catalog: bool,
 ) -> Result<JobResult<R>, Error> {
     if !catalog {
-        return parse_reply_typed(reader, progress);
+        let result = parse_reply_typed(reader, progress);
+        ANSWERED.fetch_or(is_answer(&result), Ordering::Relaxed);
+        return result;
     }
-    let raw = parse_reply_typed::<Box<serde_json::value::RawValue>>(reader, progress)?;
+    let raw = parse_reply_typed::<Box<serde_json::value::RawValue>>(reader, progress);
+    ANSWERED.fetch_or(is_answer(&raw), Ordering::Relaxed);
+    let raw = raw?;
     let report = crate::bounded_json::from_slice(raw.report.get().as_bytes())
         .map_err(|error| Error::new("protocol", error))?;
     Ok(JobResult {
@@ -1173,6 +1248,9 @@ impl ViewProcess {
                 let mut reader = BufReader::with_capacity(1 << 16, stdout);
                 loop {
                     let reply = read_reply(&mut reader);
+                    if reply.is_ok() {
+                        ANSWERED.store(true, Ordering::Relaxed);
+                    }
                     let last = reply.is_err();
                     if replies.send((epoch, reply)).is_err() || last {
                         break;
@@ -1199,12 +1277,28 @@ impl ViewProcess {
     /// Ends a process that failed, and reports a crash. A process that closed
     /// its pipe is ending by itself. How it ended is awaited on a thread, as
     /// the caller may draw the window.
-    pub fn fail(mut self, error: &Error) {
+    pub fn fail(self, error: &Error) {
+        self.fail_inner(
+            error,
+            #[cfg(test)]
+            || {},
+        );
+    }
+
+    #[cfg(all(test, unix))]
+    fn fail_with_hook(self, error: &Error, before_end: impl FnOnce() + Send + 'static) {
+        self.fail_inner(error, before_end);
+    }
+
+    fn fail_inner(self, error: &Error, #[cfg(test)] before_end: impl FnOnce() + Send + 'static) {
         let error = error.clone();
         let exited = error.code == "exited";
-        let mut end = move || {
-            self.engine.report_failure("view", &error);
-            let _ = self.engine.kill();
+        let end = move || {
+            #[cfg(test)]
+            before_end();
+            let mut engine = self.engine;
+            engine.report_failure("view", &error);
+            let _ = engine.kill();
         };
         if exited {
             // Without a thread the process is dropped, which kills it.
@@ -1361,12 +1455,34 @@ mod tests {
             stdin: BufWriter::new(child.stdin.take().unwrap()),
             engine: Engine { child },
         };
-        let start = Instant::now();
-        process.fail(&Error::new("exited", "closed"));
-        assert!(start.elapsed() < CRASH_TIMEOUT / 2);
+        let (reaper_entered_tx, reaper_entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (returned_tx, returned_rx) = std::sync::mpsc::channel();
+        let caller = thread::spawn(move || {
+            let caller_id = thread::current().id();
+            process.fail_with_hook(&Error::new("exited", "closed"), move || {
+                let _ = reaper_entered_tx.send((thread::current().id(), caller_id));
+                let _ = release_rx.recv();
+            });
+            let _ = returned_tx.send(());
+        });
+        let (reaper_id, caller_id) = reaper_entered_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("failure reaper never started");
+        if reaper_id == caller_id {
+            let _ = release_tx.send(());
+            caller.join().unwrap();
+            panic!("failed view process was reaped synchronously on the caller thread");
+        }
+        // The caller must return even while the detached reaper is still parked.
+        let returned = returned_rx.recv_timeout(Duration::from_secs(30));
+        let _ = release_tx.send(());
+        caller.join().unwrap();
+        returned.expect("caller waited for the failed view process instead of returning");
         // SAFETY: signal 0 only asks whether the process is there.
+        let deadline = Instant::now() + Duration::from_secs(30);
         while unsafe { libc::kill(pid, 0) } == 0 {
-            assert!(start.elapsed() < Duration::from_secs(20));
+            assert!(Instant::now() < deadline, "failed view process survived");
             thread::sleep(Duration::from_millis(10));
         }
     }
@@ -1790,6 +1906,25 @@ mod tests {
                 error,
                 Error::new("protocol", "inconsistent DjVu page sizes")
             );
+        }
+    }
+
+    #[test]
+    fn only_a_reply_shows_that_the_engine_can_start() {
+        for (reply, answers) in [
+            (
+                r#"{"type":"result","result":{"output":null,"report":{}}}"#,
+                true,
+            ),
+            (
+                r#"{"type":"error","code":"corrupt-xref","message":"broken"}"#,
+                true,
+            ),
+            ("", false),
+            ("Segmentation fault", false),
+        ] {
+            let result = parse_reply(reply.as_bytes(), &mut |_| ());
+            assert_eq!(is_answer(&result), answers, "{reply}");
         }
     }
 

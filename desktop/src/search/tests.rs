@@ -6,6 +6,22 @@ use serde::Deserialize;
 use serde_json::Value;
 
 #[cfg(unix)]
+fn recv_within<T: Send + 'static>(
+    mut rx: futures::channel::mpsc::UnboundedReceiver<T>,
+    timeout: std::time::Duration,
+) -> (Option<T>, futures::channel::mpsc::UnboundedReceiver<T>) {
+    use futures::StreamExt as _;
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let item = futures::executor::block_on(rx.next());
+        let _ = done_tx.send((item, rx));
+    });
+    done_rx
+        .recv_timeout(timeout)
+        .expect("timed out waiting for search event")
+}
+
+#[cfg(unix)]
 #[test]
 fn superseding_a_running_lookup_stops_the_process_before_the_next_answer() {
     use super::*;
@@ -23,14 +39,14 @@ options = request["job"]["options"]
 if options["op"] == "index":
     if not (root / "building").exists():
         (root / "building").touch()
-        time.sleep(30)
+        time.sleep(300)
     (root / "built").touch(exist_ok=False)
     (pathlib.Path(request["scratch"]) / "index").touch()
     print(json.dumps({"type":"result","result":{"output":"index","report":{"op":"coverage"}}}))
     sys.exit(0)
 if options["query"]["query"] == "slow":
     (root / "active").write_text(str(os.getpid()))
-    time.sleep(30)
+    time.sleep(300)
 else:
     try:
         os.kill(int((root / "active").read_text()), 0)
@@ -49,12 +65,12 @@ print(json.dumps({"type":"result","result":{"output":None,"report":report}}))
         path: dir.path().join("book.pdf"),
         pages: 0,
     };
-    let (search, mut receiver) = pool
+    let (search, receiver) = pool
         .connect(source.clone(), "test", engine.clone())
         .unwrap();
-    let (other, mut second) = pool.connect(source, "test", engine).unwrap();
+    let (other, second) = pool.connect(source, "test", engine).unwrap();
     let wait_for = |file| {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !dir.path().join(file).exists() {
             assert!(Instant::now() < deadline, "no {file} from the engine");
             thread::sleep(Duration::from_millis(10));
@@ -89,24 +105,16 @@ print(json.dumps({"type":"result","result":{"output":None,"report":report}}))
         offset: Offset::At(0),
     });
     send(2, "next");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let answer = loop {
-        if let Ok(event) = receiver.try_recv() {
-            break Some(event);
-        }
-        if Instant::now() >= deadline {
-            break None;
-        }
-        thread::sleep(Duration::from_millis(10));
-    };
+    let (answer, _receiver) = recv_within(receiver, Duration::from_secs(30));
     assert!(
         matches!(answer, Some(Event::Results { generation: 2, .. })),
         "{answer:?}"
     );
-    assert!(matches!(
-        second.try_recv(),
-        Ok(Event::Results { generation: 1, .. })
-    ));
+    let (linked_answer, _second) = recv_within(second, Duration::from_secs(30));
+    assert!(
+        matches!(linked_answer, Some(Event::Results { generation: 1, .. })),
+        "{linked_answer:?}"
+    );
 }
 
 #[cfg(unix)]
@@ -162,13 +170,18 @@ print(json.dumps({"type":"result","result":{"output":output,"report":report}}))
             events,
         })
         .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         let answer = loop {
-            match answers.try_recv() {
-                Ok(event @ (Event::Results { .. } | Event::Failed { .. })) => break event,
-                _ => assert!(Instant::now() < deadline, "no answer {generation}"),
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .unwrap_or_else(|| panic!("no answer {generation}"));
+            let (event, next_answers) = recv_within(answers, remaining);
+            answers = next_answers;
+            match event {
+                Some(event @ (Event::Results { .. } | Event::Failed { .. })) => break event,
+                Some(_) => {}
+                None => panic!("channel closed before answer {generation}"),
             }
-            thread::sleep(Duration::from_millis(5));
         };
         assert!(matches!(answer, Event::Results { .. }), "{answer:?}");
         // A cleaner takes the file, or the whole folder.
@@ -916,6 +929,28 @@ fn an_oversized_pdf_page_writes_a_missing_text_record_before_later_text() {
         records,
         b"\x01\0\0\0\x02\0\0\0\0\0\0\0\x02\0\0\0\0\0\0\0\x03\0\0\0hit"
     );
+}
+
+#[test]
+fn only_pages_read_and_empty_make_a_document_wordless() {
+    let wordless = |pages: Vec<PageText>| {
+        let mut records = super::Records {
+            file: std::io::BufWriter::new(tempfile::tempfile().unwrap()),
+            wordless: true,
+        };
+        for (page, text) in (1..).zip(&pages) {
+            records.write(page, text).unwrap();
+        }
+        records.wordless
+    };
+    let page = |text: &str, incomplete| PageText::Text {
+        text: text.into(),
+        incomplete,
+    };
+    assert!(wordless(vec![page("", false), page(" \n", false)]));
+    assert!(!wordless(vec![page("", false), page("word", false)]));
+    assert!(!wordless(vec![page("", true)]), "glyphs without letters");
+    assert!(!wordless(vec![page("", false), PageText::Unavailable]));
 }
 
 #[test]

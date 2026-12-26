@@ -141,11 +141,23 @@ pub fn setup_unfinished() -> bool {
 /// or its entry for the next sign-in.
 fn repair_remains(scope: Scope) -> io::Result<bool> {
     let (root, record) = (root(scope), setup_record());
-    // A setup that succeeded can leave these two. They name an old version that
-    // the next one removes.
+    // A setup that succeeded can leave these. Two name an old version that the next
+    // one removes. The others are its proof, if the record of the other scope was
+    // not its to delete.
     let mut harmless = 0;
-    for old_version in ["User", "Other"] {
-        harmless += u32::from(registry_value(root, &record, old_version)?.is_some());
+    for left in [
+        "User",
+        "Other",
+        "Whole",
+        "WholeAt",
+        // A setup of 0.2.0 does not know these, and leaves them.
+        "Repair",
+        "Digest",
+        "Installer",
+        "Unsure",
+        "OtherApp",
+    ] {
+        harmless += u32::from(registry_value(root, &record, left)?.is_some());
     }
     if registry_values(root, &record)? > harmless {
         return Ok(true);
@@ -157,6 +169,45 @@ fn repair_remains(scope: Scope) -> io::Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// The setups that Windows starts at the next sign-in to finish what a cut has left, and
+/// those that a person has to start, of both apps, because each stages the setup of the
+/// other. A setup of 0.2.0 does not say which one a person has to start, so a record of
+/// it is an error, like an entry that is not understood.
+pub(crate) fn awaited_setups() -> io::Result<Vec<PathBuf>> {
+    let mut setups = Vec::new();
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        for key in [STABLE_KEY, NEXT_KEY] {
+            // The last one shows a person that a setup for all users is not finished.
+            for entry in ["setup", "setup-again", "setup-all"] {
+                let entry = format!("!{key}-{entry}");
+                if let Some(command) = registry_value(root, RUN_ONCE, &entry)? {
+                    let program = super::entry_program(&command)
+                        .ok_or_else(|| io::Error::other(format!("{entry} runs {command}")))?;
+                    setups.push(program.to_owned());
+                }
+            }
+            let record = format!(r"Software\{key}-setup");
+            let folder = registry_value(root, &record, "Folder")?;
+            if folder.is_some_and(|folder| !folder.is_empty()) {
+                let text = |name| registry_value(root, &record, name);
+                // A setup of 0.2.0 that begins again leaves the installer of the one before,
+                // but writes its own time.
+                let own = text("Since")?
+                    .zip(text("Repair")?)
+                    .is_some_and(|(since, repair)| {
+                        let token = repair.strip_prefix(&since);
+                        !since.is_empty() && token.is_some_and(|rest| rest.starts_with('-'))
+                    });
+                let known = text("Installer")?.filter(|path| own && !path.is_empty());
+                setups.push(PathBuf::from(known.ok_or_else(|| {
+                    io::Error::other(format!("{record} names no installer"))
+                })?));
+            }
+        }
+    }
+    Ok(setups)
 }
 
 /// The EVB Viewer that the setup recorded for `scope`. `None` only if there is
@@ -392,9 +443,11 @@ pub(crate) fn remove_next() -> io::Result<NextApp> {
 mod tests {
     use super::*;
     use std::fs;
+    use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Registry::{
         REG_DWORD, REG_SZ, RegCreateKeyW, RegDeleteTreeW, RegOverridePredefKey, RegSetKeyValueW,
     };
+    use windows_sys::Win32::System::Threading::CreateMutexW;
 
     fn wide(text: &str) -> Vec<u16> {
         OsStr::new(text).encode_wide().chain([0]).collect()
@@ -574,6 +627,13 @@ mod tests {
         set(HKEY_CURRENT_USER, &record, "Other", "older");
         set(HKEY_LOCAL_MACHINE, &record, "User", "S-1-5-21-1");
         assert!(!setup_unfinished());
+        set(HKEY_CURRENT_USER, &record, "Whole", "proven");
+        set(HKEY_CURRENT_USER, &record, "WholeAt", "2");
+        set(HKEY_CURRENT_USER, &record, "Repair", "left by 0.2.0");
+        assert!(!setup_unfinished());
+        set(HKEY_CURRENT_USER, &record, "Folder", "proven");
+        assert!(setup_unfinished());
+        delete(HKEY_CURRENT_USER, &record);
         delete(HKEY_LOCAL_MACHINE, &record);
 
         // A damaged record: what it replaced is not named, or named by nothing.
@@ -595,6 +655,62 @@ mod tests {
             delete(HKEY_CURRENT_USER, RUN_ONCE);
         }
 
+        // The setup that Windows starts then stays staged, also by its short name.
+        let stage = folder.path().join("a stage");
+        fs::create_dir(&stage).unwrap();
+        let staged = ["EVB-Viewer-1-x64-setup.exe", "EVB-Viewer-2-x64-setup.exe"];
+        let staged = staged.map(|name| stage.join(name));
+        for (key, entry) in [(STABLE_KEY, ""), (NEXT_KEY, "-again")] {
+            for setup in &staged {
+                fs::write(setup, "setup").unwrap();
+            }
+            let entry = format!("!{key}-setup{entry}");
+            let command = format!("\"{}\" --evb-repair=a --updated /S", staged[0].display());
+            set(HKEY_CURRENT_USER, RUN_ONCE, &entry, &command);
+            crate::Updater::discard(&stage).unwrap();
+            let left = || staged.each_ref().map(|it| it.exists());
+            assert_eq!(left(), [true, false]);
+            // Windows also starts a path without quotes, but it can end anywhere.
+            for setup in &staged {
+                fs::write(setup, "setup").unwrap();
+            }
+            let command = command.replace('"', "");
+            set(HKEY_CURRENT_USER, RUN_ONCE, &entry, &command);
+            crate::Updater::discard(&stage).unwrap();
+            assert_eq!(left(), [true, true]);
+            delete(HKEY_CURRENT_USER, RUN_ONCE);
+            crate::Updater::discard(&stage).unwrap();
+            assert_eq!(left(), [false, false]);
+        }
+
+        // No repair is left, and a notice names the setup that a person has to start.
+        for root in ROOTS {
+            for key in [STABLE_KEY, NEXT_KEY] {
+                let record = format!("Software\\{key}-setup");
+                let left = || {
+                    for setup in &staged {
+                        fs::write(setup, "setup").unwrap();
+                    }
+                    crate::Updater::discard(&stage).unwrap();
+                    staged.each_ref().map(|it| it.exists())
+                };
+                set(root, &record, "Folder", "app");
+                // A record of 0.2.0 does not say it.
+                assert_eq!(left(), [true, true]);
+                set(root, &record, "Installer", staged[1].to_str().unwrap());
+                assert_eq!(left(), [true, true]);
+                set(root, &record, "Since", "2");
+                set(root, &record, "Repair", "2-a");
+                assert_eq!(left(), [false, true]);
+                // A setup of 0.2.0 has begun since.
+                set(root, &record, "Since", "22");
+                assert_eq!(left(), [true, true]);
+                set(root, &record, "Folder", "");
+                assert_eq!(left(), [false, false]);
+                delete(root, &record);
+            }
+        }
+
         // The record for all users, and then one that is no text.
         set(HKEY_LOCAL_MACHINE, &record, "Folder", "shared");
         assert!(setup_unfinished());
@@ -603,6 +719,94 @@ mod tests {
         set_number(HKEY_CURRENT_USER, &record, "Folder");
         assert!(setup_unfinished());
         delete(HKEY_CURRENT_USER, &record);
+
+        // The running app asks about its own folder.
+        use crate::windows::{ENGINE_EXECUTABLE, Installation, installation};
+        let judged = || match installation(&ours) {
+            Installation::Whole => "whole",
+            Installation::AtWork => "at work",
+            Installation::Incomplete(_) => "incomplete",
+            Installation::Unknown(_) => "unknown",
+        };
+        let name = Identity::THIS_BUILD.windows_setup_key();
+        let registered = format!(r"Software\{name}");
+        let own = format!(r"{registered}-setup");
+        for root in ROOTS {
+            set(root, &registered, "InstallLocation", "nowhere");
+        }
+        fs::create_dir_all(&ours).unwrap();
+        assert_eq!(judged(), "incomplete");
+        fs::create_dir(ours.join(ENGINE_EXECUTABLE)).unwrap();
+        assert_eq!(judged(), "incomplete");
+        fs::remove_dir(ours.join(ENGINE_EXECUTABLE)).unwrap();
+        fs::write(ours.join(ENGINE_EXECUTABLE), "engine").unwrap();
+        assert_eq!(judged(), "whole");
+        let (folder, other) = (ours.to_str().unwrap(), shared.to_str().unwrap());
+        let whole = |root, folder: &str, at: &str| {
+            set(root, &own, "Whole", folder);
+            set(root, &own, "WholeAt", at);
+        };
+        for (root, second) in [(ROOTS[0], ROOTS[1]), (ROOTS[1], ROOTS[0])] {
+            set(root, &own, "Folder", folder);
+            assert_eq!(judged(), "incomplete");
+            // It is certain, whatever the other record says.
+            set_number(second, &own, "Folder");
+            assert_eq!(judged(), "incomplete");
+            delete(second, &own);
+            // Without the time of its start nothing can come after it.
+            whole(root, folder, "3");
+            assert_eq!(judged(), "incomplete");
+            set(root, &own, "Since", "2");
+            // Setup has proven every file, and only its record is left.
+            assert_eq!(judged(), "whole");
+            // As numbers, not as text.
+            whole(root, folder, "10");
+            assert_eq!(judged(), "whole");
+            for (folder, at) in [(other, "3"), (folder, "2"), (folder, "1"), (folder, "")] {
+                whole(root, folder, at);
+                assert_eq!(judged(), "incomplete", "{folder} {at}");
+            }
+            set_number(root, &own, "Whole");
+            assert_eq!(judged(), "unknown");
+            set(root, &own, "Folder", other);
+            assert_eq!(judged(), "whole");
+            set_number(root, &own, "Folder");
+            assert_eq!(judged(), "unknown");
+
+            // Cut here once. The proof in the other record is for version 0.2.0 only.
+            set(root, &own, "Folder", folder);
+            whole(root, folder, "1");
+            whole(second, folder, "3");
+            assert_eq!(judged(), "incomplete");
+            // A setup for the other scope has installed here at some time, and nobody can
+            // say which of the two came last.
+            set(second, &registered, "InstallLocation", folder);
+            assert_eq!(judged(), "unknown");
+            // The other one was cut here too, and later.
+            whole(second, folder, "3");
+            set(second, &own, "Folder", folder);
+            set(second, &own, "Since", "4");
+            assert_eq!(judged(), "incomplete");
+            set(second, &registered, "InstallLocation", "nowhere");
+            delete(second, &own);
+            assert_eq!(judged(), "incomplete");
+
+            // Setup holds both names as long as it runs, and its record can go.
+            // SAFETY: a NUL-terminated name, and a handle that is closed once.
+            unsafe {
+                for name in [name.to_owned(), format!(r"Global\{name}-setup")] {
+                    let mutex = CreateMutexW(std::ptr::null(), 1, wide(&name).as_ptr());
+                    assert!(!mutex.is_null());
+                    assert_eq!(judged(), "at work", "{name}");
+                    whole(root, folder, "3");
+                    assert_eq!(judged(), "whole");
+                    whole(root, folder, "1");
+                    CloseHandle(mutex);
+                }
+            }
+            assert_eq!(judged(), "incomplete");
+            delete(root, &own);
+        }
 
         set(HKEY_CURRENT_USER, &key, "InstallLocation", "nowhere");
         unclear("no folder");

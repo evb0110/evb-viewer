@@ -15,10 +15,10 @@ export default {
             items: {
                 preserveOriginalQuality: 'Qualité : {value}',
                 layoutMode: 'Mise en page : {value}',
-                binarization: 'Binarisation : {value}',
+                binarization: 'Méthode noir et blanc : {value}',
                 normalizeIllumination: 'Éclairage : {value}',
                 readingOrder: 'Ordre de lecture : {value}',
-                thickness: 'Seuil N&B : {value}',
+                thickness: 'Encre N&B : {value}',
                 crop: 'Recadrage : {value}',
                 matchPageSize: 'Taille de page : {value}',
                 pageAlignment: 'Alignement : {value}',
@@ -33,6 +33,10 @@ export default {
         settings: {
             title: 'Réglages',
             changedFromDefaults: 'Modifié par rapport aux valeurs par défaut : {settings}',
+            changed: 'Modifié : {settings}',
+            changedValue: '{name} : {value}',
+            changedOn: '{name} : oui',
+            changedOff: '{name} : non',
             tabs: {
                 document: 'Document',
                 page: 'Page {page}',
@@ -57,7 +61,7 @@ export default {
             contentPlacement: 'Placement de contenu',
             contentPlacementFixedHint: 'Ou choisissez une position fixe',
             inkNeedsContentBoxes:
-                'Le redressement automatique remplace le contenu détecté : le placement selon l’encre bascule sur « En haut au centre ».',
+                'La correction de la courbure de la page remplace le contenu détecté : le placement selon l’encre bascule sur « En haut au centre ».',
             resetDocument: {
                 confirm: 'Tout rétablir aux valeurs par défaut ?',
                 body: 'Tous les réglages, y compris ceux propres à chaque page, seront rétablis à leurs valeurs par défaut. Cette action est irréversible.',
@@ -122,7 +126,7 @@ export default {
             mixedNote: 'Les zones d’image s’appliquent avec le mode de sortie « Texte + images ».',
             useMixedOutput: 'Utiliser la sortie mixte',
             delete: 'Supprimer la zone sélectionnée',
-            resizeHandle: 'Redimensionner la zone depuis {direction}',
+            resizeHandle: 'Redimensionner la zone depuis le {direction}',
             zoneLabel: 'Zone {number} : {kind}',
             corners: {
                 nw: 'coin supérieur gauche',
@@ -142,11 +146,17 @@ export default {
         advanced: {
             title: 'Avancé',
             binarization: {
-                label: 'Méthode de binarisation',
+                label: 'Méthode noir et blanc',
                 auto: 'Auto',
-                otsu: 'Otsu',
-                sauvola: 'Sauvola',
-                wolf: 'Wolf',
+                otsu: 'Équilibrée (Otsu)',
+                sauvola: 'Ombres et taches (Sauvola)',
+                wolf: 'Texte pâli (Wolf)',
+                description: {
+                    auto: 'Recommandé : utilise la méthode équilibrée par défaut pour un texte net et un papier propre.',
+                    otsu: 'Part des tons généraux de l’encre et du papier de la page, avec des ajustements locaux. Idéal pour les scans éclairés uniformément.',
+                    sauvola: 'S’ajuste au papier et à l’encre à proximité. Utile pour les scans avec ombres, taches ou papier irrégulier.',
+                    wolf: 'Utilise les tons les plus foncés de la page comme référence. Aide à faire ressortir le texte pâle sur papier irrégulier.',
+                },
             },
             despeckle: {
                 label: 'Suppression des taches',
@@ -160,10 +170,10 @@ export default {
             autoDewarpDepth: 'Profondeur de courbure de la page',
             autoDewarpDepthAutomatic: 'Automatique',
             bwThreshold: {
-                label: 'Seuil N&B',
+                label: 'Encre N&B',
                 lessInk: 'Moins d’encre',
                 moreInk: 'Plus d’encre',
-                previewUnaffected: 'Cette page utilise le mode « {mode} ». Le seuil N&B n’a aucun effet sur cette page.',
+                previewUnaffected: 'Cette page utilise le mode « {mode} ». Le réglage Encre N&B n’a aucun effet sur cette page.',
                 previewUnresolved: 'Le mode de sortie de cette page n’est pas encore déterminé.',
             },
         },
@@ -195,7 +205,7 @@ export default {
                 other: '{count} pages sources',
             }),
             technicalDetails: 'Détails techniques',
-            detecting: 'Détection…',
+            detecting: 'Vérification…',
             includeInOutput: 'Inclure dans la sortie',
             excludedFromOutput: 'Exclus de la sortie',
             includeSelectedInOutput: 'Inclure les {count} pages sélectionnées dans la sortie',
@@ -213,7 +223,7 @@ export default {
             keepThisSize: 'Garder cette taille',
             detectedSingle: 'Détectée comme page simple.',
             detectedSpread: 'Détectée comme double page.',
-            detectedOffcut: 'Détectée comme page avec chute.',
+            detectedOffcut: 'Détectée comme page avec une bande de bord en trop.',
             cohortConflictSpreadHint: 'Conservée en une seule page, alors que la plupart des feuilles de ce format sont des doubles pages.',
             cohortConflictSingleHint: 'Coupée en deux pages, alors que la plupart des feuilles de ce format sont des pages simples.',
             layoutFallbackHint: 'Aucun endroit sûr pour couper cette feuille n’a été trouvé ; elle a donc été conservée entière.',
@@ -241,7 +251,7 @@ export default {
             sourceLoading: 'Chargement des pages sources…',
             sourceUnavailable: 'Les pages sources ne sont pas disponibles',
             sourceUnavailableHint: 'Revenez au lecteur et rouvrez le Nettoyage des scans. Si le problème persiste, rouvrez le document.',
-            detectionPending: 'Détection de la page {page}',
+            detectionPending: 'Vérification de la page {page}…',
             diagnostics: {
                 modeDecision: 'Choix du mode',
                 contentTrim: 'Rognage du contenu',
@@ -253,17 +263,17 @@ export default {
                     blank: 'La page semble vide',
                     'color-chroma': 'Contenu couleur visible',
                     'text-with-pictures': 'Texte avec zones d’image',
-                    'continuous-tone': 'Contenu en tons continus',
+                    'continuous-tone': 'Photos ou dégradés continus',
                     'bimodal-text': 'Séparation nette du texte et du fond',
-                    'uncertain-tonal': 'Indices incertains ; conservation des tons',
+                    'uncertain-tonal': 'Type de page incertain ; nuances conservées',
                 },
                 layout: 'Disposition',
                 layoutValue: '{layout} · {confidence}',
-                reconciled: 'Ajusté à partir des indices du document entier',
-                splitAbstained: 'Le détecteur de séparation n’a pas tranché',
+                reconciled: 'Ajusté pour correspondre au reste du document',
+                splitAbstained: 'Impossible de déterminer avec certitude où séparer',
                 deskew: 'Redressement',
                 deskewManualValue: '{angle}° · manuel',
-                binarization: 'Binarisation',
+                binarization: 'Méthode noir et blanc',
                 contrastIllumination: 'Contraste / lumière',
                 contrastIlluminationValue: '{contrast} / {illumination}',
                 edgeStroke: 'Contours / trait',
@@ -273,7 +283,7 @@ export default {
                 despeckleFallback: 'Méthode de repli pour les taches',
                 fallbackUsed: 'Utilisée',
                 fallbackNotUsed: 'Non utilisée',
-                dewarp: 'Correction automatique de courbure',
+                dewarp: 'Correction de la courbure de page',
                 dewarpApplied: 'Appliquée · {confidence}',
                 dewarpGated: 'Non appliquée après contrôle qualité · {confidence}',
                 acceptedTrim: 'Rognage accepté',
@@ -301,7 +311,7 @@ export default {
             classification: {
                 single: 'Page simple',
                 spread: 'Double page',
-                offcut: 'Chute',
+                offcut: 'Bande de bord',
             },
             override: {
                 auto: 'Auto',
@@ -389,8 +399,8 @@ export default {
             cutterHint:
                 'Faites glisser pour la déplacer ; double-cliquez pour la réinitialiser. Utilisez les touches fléchées pour l’ajuster.',
             contentBoxFor: 'Zone de contenu modifiable pour {half}',
-            placement: 'Placement de {half} ; faites glisser ou utilisez les touches fléchées pour l’aligner sur un point d’ancrage',
-            resizeContent: 'Redimensionnez la zone de contenu de {half} depuis le {direction}',
+            placement: 'Placement de la {half} ; faites glisser ou utilisez les touches fléchées pour l’aligner sur un point d’ancrage',
+            resizeContent: 'Redimensionnez la zone de contenu de la {half} depuis le {direction}',
             resizeDirections: {
                 n: 'bord supérieur',
                 ne: 'coin supérieur droit',
@@ -403,7 +413,7 @@ export default {
             },
         },
         rasterNotice:
-            'Le mode couleur préserve les couleurs du scan ; les niveaux de gris les convertissent en gris. Les pages sont rastérisées à la résolution source détectée (150–600 DPI).',
+            'Le mode couleur préserve les couleurs du scan ; les niveaux de gris les convertissent en gris. Les pages sont enregistrées sous forme d’images à la résolution source détectée (150–600 DPI).',
         lossNotice:
             'Le texte source et les annotations sont conservés sur les pages nettoyées. Une page dont la courbure est corrigée ou qui est autrement déformée ne garde que son image : un traitement qui déformerait une page annotée s’arrête donc. Désactivez la correction de la courbure de la page ou activez « Images d’origine » pour les conserver. Les formulaires, les pièces jointes et les dessins vectoriels ne sont pas repris.',
         imageOnly: 'Les pages sont reconstruites en images.',
@@ -411,14 +421,32 @@ export default {
         cleanUp: 'Nettoyer',
         cleanUpPage: 'Nettoyer la page {page}',
         cleanUpPages: 'Nettoyer {count} pages',
+        cleanUpAll: plural({
+            one: 'Nettoyer {count} page',
+            other: 'Nettoyer {count} pages',
+        }),
+        cleanUpSelected: plural({
+            one: 'Nettoyer {count} page sélectionnée',
+            other: 'Nettoyer {count} pages sélectionnées',
+        }),
+        start: {
+            copy: 'Crée une copie nettoyée. L’original reste inchangé.',
+            checking: 'Vérification des pages : {done} sur {total}. Vous pouvez déjà commencer.',
+            step: 'Vérification des pages',
+            ready: 'Prêt. Lancez le nettoyage ou ajustez d’abord une page.',
+            worthALook: plural({
+                one: '{count} page mérite un coup d’œil',
+                other: '{count} pages méritent un coup d’œil',
+            }),
+        },
         estimateExact: 'Pages sources : {input} → pages de sortie : {output}',
         estimateAbout: 'Pages sources : {input} → pages de sortie : environ {output}',
         detectAll: {
-            action: 'Détecter la mise en page pour toutes les pages',
-            cancelDetection: 'Arrêter la détection des pages — les pages déjà détectées conservent leur résultat',
+            action: 'Vérifier toutes les pages',
+            cancelDetection: 'Arrêter la vérification des pages — les pages déjà vérifiées conservent leur résultat',
             canceling: 'Annulation…',
-            failed: 'La détection des pages a échoué.',
-            evidenceMissing: 'Toutes les pages doivent d’abord être analysées avant le nettoyage. Relancez la détection.',
+            failed: 'La vérification des pages a échoué.',
+            evidenceMissing: 'Toutes les pages doivent d’abord être analysées avant le nettoyage. Relancez la vérification.',
         },
         errors: {
             encrypted: 'Ce PDF est chiffré. Saisissez son mot de passe et réessayez.',
@@ -437,18 +465,18 @@ export default {
             toolsUnavailable: 'Les outils nécessaires au nettoyage du scan ne sont pas disponibles sur ce système.',
             sourceMissing: 'Le PDF source n’est plus disponible. Il a peut-être été déplacé ou supprimé.',
             canceled: 'Le nettoyage du scan a été annulé.',
-            detectionResultsUnavailable: 'Les résultats de détection des pages ne sont plus disponibles. Relancez la détection.',
+            detectionResultsUnavailable: 'Les résultats de la vérification des pages ne sont plus disponibles. Relancez la vérification.',
             internal: 'Le nettoyage du scan a échoué de manière inattendue.',
             inkPlacementMissing:
-                'Les données de placement par encre manquent pour une page sélectionnée. Relancez la détection ou choisissez un autre alignement.',
+                'Les données de placement par encre manquent pour une page sélectionnée. Relancez la vérification ou choisissez un autre alignement.',
             alreadyRunning: 'Le nettoyage du scan est déjà en cours.',
-            detectionSubscriptionFailed: 'La détection des pages n’a pas pu être observée après l’échec de l’abonnement.',
+            detectionSubscriptionFailed: 'La vérification des pages n’a pas pu être observée après l’échec de l’abonnement.',
             runSubscriptionFailed: 'Le nettoyage du scan n’a pas pu être observé après l’échec de l’abonnement.',
             runRecoveryFailed: 'Le nettoyage du scan n’a pas pu être récupéré après la restauration de la session du moteur de rendu.',
             insufficientScratch: 'Espace libre insuffisant sur le disque temporaire pour analyser ce document.',
             insufficientScratchSpace: 'Libérez de l’espace disque et réessayez : {required} sont nécessaires, {available} sont libres.',
         },
-        documentChangedBeforeRun: 'Le document a changé pendant l’arrêt de la détection. Vérifiez-le et relancez le nettoyage.',
+        documentChangedBeforeRun: 'Le document a changé pendant la vérification des pages. Relisez-le et relancez le nettoyage.',
         runDisabled: {
             noSource: 'Ouvrez un PDF source avant de lancer le nettoyage.',
             allBlank: 'Il ne reste aucune page. Décochez « Ignorer les pages blanches ».',
@@ -468,6 +496,7 @@ export default {
         completedTitle: 'Nettoyage des scans terminé',
         completedPartialTitle: 'Pages sélectionnées nettoyées',
         choicesNotStored: {
+            close: 'Si vous fermez « {name} », les réglages de nettoyage non enregistrés seront perdus.',
             title: 'Ces réglages de nettoyage ne sont pas enregistrés',
             fileChanged: 'Le fichier a été modifié après son ouverture. Vos réglages s’appliquent jusqu’à sa fermeture.',
             tooManyPages:
@@ -475,7 +504,7 @@ export default {
             failed: 'Impossible d’enregistrer ces réglages. Ils s’appliquent jusqu’à la fermeture du document.',
         },
         notSavedYet: 'Pas encore enregistré.',
-        openResultFailed: "Le PDF nettoyé n'a pas pu être ouvert",
+        openResultFailed: 'Le PDF nettoyé n’a pas pu être ouvert',
         outputClosedBeforeSaveAs:
             'Enregistrer sous n’est plus disponible depuis cette notification. Utilisez Enregistrer sous dans l’onglet du PDF nettoyé, ou rouvrez le PDF.',
         saveAs: 'Enregistrer sous…',
@@ -491,7 +520,7 @@ export default {
             showDetails: 'Afficher le détail de la progression. {status}',
             step: {
                 read: 'Lire les images des pages',
-                detect: 'Détecter la mise en page',
+                detect: 'Vérifier la mise en page',
                 compare: 'Revérifier les pages incertaines',
                 prepare: 'Préparer le document',
                 clean: 'Nettoyer les pages',
@@ -515,7 +544,7 @@ export default {
             detail: {
                 queued: 'En attente de démarrage',
                 read: 'Lecture des images des pages',
-                detect: 'Détection de la mise en page',
+                detect: 'Vérification de la mise en page',
                 compare: 'Revérification des pages incertaines',
                 calibrate: 'Alignement du placement des pages',
                 starting: 'Démarrage du nettoyage',
@@ -531,7 +560,7 @@ export default {
             },
             subPageStage: {
                 decode: 'Décodage de la page',
-                background: 'Normalisation de l’arrière-plan',
+                background: 'Uniformisation de l’arrière-plan',
                 analyze: 'Analyse de la mise en page',
                 deskew: 'Redressement de la page',
                 render: 'Rendu de la page nettoyée',
@@ -554,8 +583,8 @@ export default {
                 other: '{count} doubles pages ont été divisées.',
             }),
             offcuts: plural({
-                one: '{count} chute a été supprimée.',
-                other: '{count} chutes ont été supprimées.',
+                one: '{count} bande de bord en trop a été supprimée.',
+                other: '{count} bandes de bord en trop ont été supprimées.',
             }),
             blank: plural({
                 one: '{count} page blanche a été ignorée.',
@@ -1091,10 +1120,10 @@ export default {
         stroke: 'Contour',
         textSize: 'Taille du texte',
         moveTextBox: 'Faire glisser pour déplacer la zone de texte',
-        moveImage: "Déplacer l'image",
-        resizeImageHandle: "Redimensionner l'image depuis {direction}",
-        rotateImage: "Faire pivoter l'image",
-        readOnlyBorderStyle: "Le style de bordure de cette étiquette ne peut pas être modifié ici ; elle garde son aspect d'origine.",
+        moveImage: 'Déplacer l’image',
+        resizeImageHandle: 'Redimensionner l’image depuis {direction}',
+        rotateImage: 'Faire pivoter l’image',
+        readOnlyBorderStyle: 'Le style de bordure de cette étiquette ne peut pas être modifié ici ; elle garde son aspect d’origine.',
         textResizeHint:
             'Faites glisser la poignée pour déplacer la zone. Double-cliquez sur le texte pour le modifier. Les coins redimensionnent le texte et les côtés ajustent les retours à la ligne.',
         penType: 'Type de stylo',
@@ -1221,7 +1250,7 @@ export default {
             },
         },
         preprocessing: {
-            label: 'Prétraitement',
+            label: 'Nettoyage de l’image',
             options: {
                 off: 'Désactivé',
                 clean: 'Nettoyer le scan',
@@ -1321,8 +1350,8 @@ export default {
             earlyPrintUnavailable:
                 'La page {page} ressemble à un imprimé ancien, mais les modèles d’imprimés anciens n’étaient pas disponibles : le s long (ſ), le æ et les ligatures peuvent être mal lus.',
             preprocessingGeometryChanged:
-                'Page {page} : le nettoyage du scan a modifié la géométrie de la page ; l’image originale a été utilisée.',
-            sourceDpiLimited: 'Page {page} : la résolution source a limité les DPI OCR effectifs.',
+                'Page {page} : le nettoyage du scan a modifié la taille de la page ; l’image originale a été utilisée.',
+            sourceDpiLimited: 'Page {page} : l’OCR a été exécuté à une résolution plus basse, ce qui peut limiter la finesse du texte.',
             existingTextSkipped: 'Page {page} : le texte existant a été conservé.',
             noTextRecognized: 'Page {page} : aucun texte n’a été reconnu ; la page n’a pas été modifiée.',
         },
@@ -1334,7 +1363,7 @@ export default {
         progressStage: {
             modelPrep: 'Téléchargement des modèles de langue...',
             pdfPrep: 'Préparation du PDF...',
-            dpiInspection: 'Inspection du DPI source...',
+            dpiInspection: 'Vérification de la résolution du scan...',
             pageSizeProbing: 'Vérification des tailles de page...',
             merging: 'Fusion du PDF indexable...',
             indexing: 'Indexation du texte OCR...',
@@ -1567,12 +1596,12 @@ export default {
         taskManager: 'Gestionnaire de tâches',
         showLog: 'Afficher le journal',
         saveLog: 'Enregistrer le journal…',
-        logFileName: 'Journal EVB Viewer Next',
+        logFileName: 'Journal {app}',
         guide: 'Guide d’EVB Viewer',
         reportProblem: 'Signaler un problème…',
         troubleshooting: 'Dépannage',
         services: 'Services',
-        hideApp: 'Masquer EVB Viewer Next',
+        hideApp: 'Masquer {app}',
         hideOthers: 'Masquer les autres',
         showAll: 'Tout afficher',
         zoomWindow: 'Réduire/agrandir',
@@ -1600,11 +1629,11 @@ export default {
         defaultViewer: {
             title: 'Visionneuse par défaut',
             message: 'Souhaitez-vous définir EVB Viewer comme application par défaut pour les fichiers PDF et DjVu ?',
-            messageNext: 'Souhaitez-vous définir EVB Viewer Next comme application par défaut pour les fichiers PDF et DjVu ?',
+            messageNext: 'Souhaitez-vous définir {app} comme application par défaut pour les fichiers PDF et DjVu ?',
             setDefault: 'Définir par défaut',
             notNow: 'Pas maintenant',
             dontAskAgain: 'Ne plus demander',
-            setFailed: 'Impossible de définir EVB Viewer Next comme application par défaut.',
+            setFailed: 'Impossible de définir {app} comme application par défaut.',
             instructionsTitle: 'Comment définir par défaut',
             instructionsMac:
                 '1. Faites un clic droit sur un fichier PDF dans le Finder\n2. Sélectionnez « Lire les informations »\n3. Sous « Ouvrir avec », sélectionnez EVB Viewer\n4. Cliquez sur « Tout modifier »\n\nRépétez pour les fichiers .djvu si nécessaire.',
@@ -1689,8 +1718,8 @@ export default {
             argsUnreadable:
                 '{label} : les arguments de lancement n’ont pas pu être déchiffrés sur cet ordinateur. Saisissez-les de nouveau dans les paramètres.',
             unmatchedQuote: 'Les arguments de lancement contiennent un guillemet non fermé.',
-            shadowSameAsBase: 'Le dossier fantôme de Codex doit différer de son dossier de base.',
-            shadowCodexOnly: '{label} : un dossier fantôme ne s’applique qu’aux instances Codex.',
+            shadowSameAsBase: 'Le répertoire personnel alternatif de Codex doit différer de son répertoire de base.',
+            shadowCodexOnly: '{label} : un répertoire personnel alternatif ne s’applique qu’aux instances Codex.',
             instanceNotConfigured: 'L’instance de fournisseur de l’assistant « {id} » n’est pas configurée.',
             storeUnsupported: 'Le fichier des instances de fournisseur de l’assistant n’est pas dans un format pris en charge.',
             launchArgUnsupported:
@@ -1724,7 +1753,7 @@ export default {
             imageShare: '{percent} % d’images',
             noImages: 'Aucune image',
             dpi: '~{dpi} DPI',
-            flateImages: '{count} Flate/brutes',
+            flateImages: 'Flate/brut : {count}',
             jpegImages: '{count} JPEG',
             monochromeImages: '{count} 1 bit',
             scannedPages: plural({
@@ -2004,6 +2033,7 @@ export default {
         incompleteCoverageHint:
             'Pour continuer, extrayez les pages {nextPage}–{total} dans un nouveau PDF et effectuez la recherche dans celui-ci.',
         noResultsHint: 'Essayez un autre terme ou lancez l’OCR si le texte visible sur les pages numérisées est introuvable.',
+        noTextHint: 'Ces pages ne contiennent aucun texte dans lequel chercher. La reconnaissance de texte (OCR) peut l’ajouter.',
         error: 'Erreur de recherche',
         invalidRegex: 'Vérifiez votre expression régulière et réessayez.',
         regexTooComplex: 'Cette expression régulière est trop complexe. Simplifiez-la et réessayez.',
@@ -2140,10 +2170,18 @@ export default {
         exitEditMode: 'Terminer la modification des signets',
         controls: 'Gestion des signets',
         addTopLevel: 'Ajouter un signet principal',
+        addBookmark: 'Ajouter un signet',
         addFirst: 'Ajouter un premier signet',
         editBookmark: 'Modifier le signet',
+        rename: 'Renommer',
+        moveUp: 'Monter',
+        moveDown: 'Descendre',
+        nest: 'Imbriquer',
+        moveOut: 'Remonter d’un niveau',
         addSiblingAbove: 'Ajouter un signet au-dessus',
         addSiblingBelow: 'Ajouter un signet en dessous',
+        chooseParent: 'Choisissez un autre signet parent.',
+        chooseTarget: 'Choisissez un signet à renommer.',
         addChild: 'Ajouter un sous-signet',
         collapse: 'Réduire le signet',
         expand: 'Développer le signet',
@@ -2169,6 +2207,17 @@ export default {
             one: 'Supprimer {count} signet sélectionné',
             other: 'Supprimer {count} signets sélectionnés',
         }),
+        delete: 'Supprimer',
+        deleteSelectedBookmarks: plural({
+            one: 'Supprimer {count} signet sélectionné',
+            other: 'Supprimer {count} signets sélectionnés',
+        }),
+        defaultPageTitle: 'Page {page}',
+        removed: 'Signet supprimé',
+        removedMany: plural({
+            one: '{count} signet supprimé',
+            other: '{count} signets supprimés',
+        }),
         newBookmark: 'Nouveau signet',
     },
     status: {
@@ -2176,9 +2225,9 @@ export default {
         noFileOpen: 'Aucun fichier ouvert',
         unsavedChanges: 'Modifications non enregistrées : cliquez pour enregistrer',
         allSaved: 'Toutes les modifications sont enregistrées',
-        saveFailed: 'Le dernier enregistrement a échoué',
+        saveFailed: 'Échec de l’enregistrement',
         saveChanges: 'Enregistrer les modifications',
-        savingChanges: 'Enregistrement des modifications',
+        savingChanges: 'Enregistrement en cours',
         fileSizeUnknown: 'Taille : -',
         fileSizeValue: 'Taille : {size}',
         zoomValue: 'Zoom : {zoom} %',
@@ -2226,6 +2275,7 @@ export default {
         deselectPageTooltip: 'Désélectionner la page',
         deselect: 'Tout désélectionner',
         operationInProgress: 'Traitement des pages...',
+        notInserted: 'Non inséré, type de fichier non pris en charge : {names}',
         movePages: 'Déplacer les pages',
         movePagesUp: 'Monter les pages',
         movePagesDown: 'Descendre les pages',
@@ -2303,8 +2353,8 @@ export default {
         language: 'Langue',
         systemTitleBar: 'Utiliser la barre de titre du système pour les nouvelles fenêtres',
         defaultViewer: 'Application par défaut',
-        defaultViewerDescription: 'Ouvrir par défaut les fichiers PDF et DjVu dans EVB Viewer Next.',
-        defaultViewerAlreadyDefault: 'EVB Viewer Next est votre application par défaut pour PDF et DjVu.',
+        defaultViewerDescription: 'Ouvrir par défaut les fichiers PDF et DjVu dans {app}.',
+        defaultViewerAlreadyDefault: '{app} est votre application par défaut pour PDF et DjVu.',
         uiScale: 'Taille de l’interface',
         uiScaleDescription:
             'Auto s’adapte aux écrans Windows mis à l’échelle au-delà de 100 %. Choisissez un préréglage pour passer outre.',
@@ -2377,6 +2427,9 @@ export default {
         agentMcpStatusServerStopped: 'Le serveur MCP local ne fonctionne pas.',
         agentMcpStatusStarting: 'Vérification de l’état',
         agentMcpStatusError: 'État indisponible',
+        agentMcpEntryLeft: 'Le MCP externe est désactivé, mais son entrée figure toujours dans les réglages de Codex : {error}',
+        agentMcpEntryKept:
+            'Le MCP externe est désactivé, mais l’entrée « {name} » des réglages de Codex n’est plus telle qu’EVB Viewer l’a créée ; elle y figure donc toujours.',
         agentMcpServerName: 'Serveur',
         agentMcpUrl: 'URL',
         agentMcpCodex: 'Configuration automatique de Codex',
@@ -2454,20 +2507,45 @@ export default {
             'La dernière mise à jour n’est pas terminée : votre système est encore en train de l’installer. Attendez quelques minutes, puis rouvrez l’application. Si cela ne se termine pas, redémarrez l’ordinateur.',
         installIncomplete:
             'La mise à jour s’est arrêtée en cours de route et l’application ne s’ouvrira peut-être plus. Si le disque est plein, libérez de l’espace. Ouvrez ensuite un terminal et exécutez « sudo dpkg --configure -a ». Si l’application ne s’ouvre toujours pas, réinstallez-la depuis le site web.',
+        setupIncomplete:
+            'La dernière mise à jour n’a pas été terminée. Vos documents sont en sécurité. Téléchargez le programme d’installation depuis le site web et exécutez-le pour terminer la mise à jour.',
         packagesBusy:
             'Un autre programme installe des logiciels en ce moment, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes, ou téléchargez la version et installez-la vous-même.',
         dependenciesMissing:
             'Le système n’a pas pu fournir les paquets nécessaires à cette mise à jour, mais votre version actuelle continue de fonctionner : mettez votre système à jour et réessayez, ou téléchargez la version et installez-la vous-même.',
         installNeedsAdministrator:
             'Seul un administrateur peut modifier l’application dans ce dossier, mais votre version actuelle continue de fonctionner : demandez à un administrateur d’installer la mise à jour, ou téléchargez la nouvelle version et placez-la dans le dossier Applications de votre dossier personnel, où elle peut se mettre à jour elle-même.',
+        installForMeDescription:
+            'Seul un administrateur peut modifier l’application dans ce dossier, mais votre version actuelle continue de fonctionner. Vous pouvez installer la mise à jour seulement pour vous, sans mot de passe : elle va dans le dossier Applications de votre dossier personnel et s’y met à jour elle-même. L’icône du Dock et l’application par défaut pour les fichiers PDF peuvent encore ouvrir l’ancienne copie.',
+        installForEveryoneDescription:
+            'Avec le nom et le mot de passe d’un administrateur, vous pouvez aussi remplacer l’application pour tout le monde.',
+        installInFolderDescription:
+            'Pour mettre à jour l’application pour tout le monde, un administrateur doit placer la nouvelle version dans ce dossier : {folder}',
+        imageNotOpened:
+            'L’image disque de la nouvelle version ne s’est pas ouverte. Rien n’a été installé et votre version actuelle continue de fonctionner : recherchez les mises à jour et réessayez. Si cela ne suffit pas, ouvrez l’image vous-même. Les détails indiquent où elle se trouve.',
+        installForMeAction: 'Installer seulement pour moi',
+        installWithAdministratorAction: 'Installer avec un administrateur',
+        administratorReadyDescription:
+            'L’application se ferme, votre travail est conservé et une fenêtre s’ouvre avec la version {version}. Faites glisser l’application sur le dossier Applications et choisissez « Remplacer ». Votre Mac demande alors le nom et le mot de passe d’un administrateur. Rouvrez ensuite l’application.',
+        quitAndOpenAction: 'Quitter et ouvrir',
+        newerCopyTitle: 'Une version plus récente est installée pour vous',
+        newerCopyDescription:
+            'La version {version} se trouve dans le dossier Applications de votre dossier personnel. Vos documents ouverts et vos modifications non enregistrées suivent.',
+        openNewerCopyAction: 'L’ouvrir',
+        copyNotStartedTitle: 'La version plus récente n’a pas démarré',
+        copyNotStartedDescription:
+            'Votre version plus récente {version} a été ouverte, mais n’a pas pu afficher de page. Votre version actuelle continue de fonctionner : rouvrez la plus récente, ou téléchargez une version et installez-la vous-même. La plus récente se trouve dans ce dossier : {folder}',
+        openAgainAction: 'La rouvrir',
         installNeedsAdministratorWindows:
             'Seul un administrateur peut modifier cette application, mais votre version actuelle continue de fonctionner : demandez à un administrateur d’installer la mise à jour, ou téléchargez la nouvelle version et installez-la uniquement pour vous.',
         installMisplaced:
             'L’application ne peut pas se mettre à jour depuis son emplacement actuel, mais votre version actuelle continue de fonctionner : quittez-la, déplacez-la dans le dossier Applications et ouvrez-la depuis ce dossier.',
         installUpdateFolder:
             'EVB Viewer ne peut pas écrire dans le dossier où il conserve les mises à jour, mais votre version actuelle continue de fonctionner : demandez à un administrateur de vous donner accès à ce dossier, ou téléchargez la nouvelle version et installez-la vous-même.',
+        installSignInWindows:
+            'Windows n’a pas pu identifier ou ouvrir le compte utilisé pour votre session. Déconnectez-vous, puis reconnectez-vous. Si le problème persiste, contactez votre administrateur.',
         installStillRunning:
-            'L’application n’était pas complètement fermée, la mise à jour n’a donc pas été installée, mais votre version actuelle continue de fonctionner : réessayez, et redémarrez votre ordinateur si cela se reproduit.',
+            'Un autre programme utilisait encore les fichiers de l’application, la mise à jour n’a donc pas été installée, mais votre version actuelle continue de fonctionner : fermez les programmes qui travaillent avec EVB Viewer, comme un assistant IA, puis réessayez.',
         installUnverified:
             'La mise à jour n’a pas pu être vérifiée et n’a donc pas été installée, mais votre version actuelle continue de fonctionner : recherchez à nouveau les mises à jour.',
         installChanged:
@@ -2591,6 +2669,8 @@ export default {
             djvuComponentsRequired:
                 'Cet index DjVu conserve ses pages dans des fichiers séparés. Ouvrez-le à nouveau et sélectionnez l’index avec les fichiers situés à côté.',
             changedWhileOpening: 'Le fichier a été modifié pendant son ouverture. Ouvrez-le à nouveau.',
+            replacedAfterExtract: 'Un autre fichier porte désormais le nom du PDF extrait. Il n’a pas été ouvert.',
+            extractedUnchecked: 'Le PDF extrait a été écrit, mais n’a pas pu être vérifié. Il n’a pas été ouvert.',
             invalid: 'Le fichier est endommagé ou n’est pas un document pris en charge.',
             emptyPdf: 'Le fichier PDF est vide (0 octet)',
             noPages: 'Ce PDF ne contient aucune page.',
@@ -2622,6 +2702,7 @@ export default {
             applyingOperation: 'Une opération applique encore des modifications. Réessayez d’enregistrer dans un instant.',
             signedOriginal: 'Ce fichier est un original signé. Choisissez un autre nom.',
             incompleteOriginal: 'Ce fichier est endommagé et contient peut-être encore des pages absentes ici. Choisissez un autre nom.',
+            nameTaken: 'Un fichier portant ce nom existe déjà à cet endroit. Choisissez un autre nom.',
             reservedTarget: 'Le fichier ne peut pas être enregistré à cet emplacement. Choisissez un autre dossier.',
             chooseName: 'Choisissez un nouveau nom de fichier pour enregistrer une copie.',
             noPendingEdits: 'Aucune modification en attente d’enregistrement.',
@@ -2656,6 +2737,10 @@ export default {
             fileBusy:
                 'Le fichier est utilisé par un autre programme, il n’a donc pas pu être écrit. Fermez ce programme et réessayez, ou choisissez « Enregistrer sous » pour enregistrer vos modifications ailleurs.',
             diskFull: 'Le disque est plein. Libérez de l’espace ou utilisez « Enregistrer sous » sur un autre disque.',
+            appDiskFull:
+                'Le disque qui contient les données de l’application est plein. L’application ne peut donc ni enregistrer ni protéger vos modifications. Gardez le document ouvert, libérez de l’espace sur le disque où se trouve ce dossier, puis réessayez : {path}',
+            temporaryDiskFull:
+                'Le disque qui contient les fichiers temporaires de l’application est plein. L’enregistrement n’a donc pas pu se terminer. Votre fichier est inchangé et vos modifications sont toujours ouvertes. Libérez de l’espace sur le disque où se trouve ce dossier, puis enregistrez à nouveau : {path}',
             writeFailed:
                 'Le fichier n’a pas pu être écrit. Vérifiez les autorisations d’écriture et l’espace libre, ou enregistrez-le ailleurs.',
             tooLarge: 'Ce PDF est trop volumineux pour qu’EVB Viewer puisse l’écrire.',
@@ -2818,6 +2903,11 @@ export default {
             convert: 'Échec de la conversion',
         },
         workspace: {
+            openTabsTitle: 'Les onglets ouverts n’ont pas pu être mémorisés',
+            openTabsDiskFull:
+                'Vos documents et leurs modifications sont en sécurité. L’application n’a pas pu mémoriser les onglets ouverts ou vos derniers réglages, car le disque qui contient ses propres données est plein. Libérez de l’espace sur le disque où se trouve ce dossier, puis quittez à nouveau. Si vous quittez maintenant, vos onglets ne se rouvriront peut-être pas la prochaine fois : {path}',
+            openTabsNotWritten:
+                'Vos documents et leurs modifications sont en sécurité. L’application n’a pas pu mémoriser les onglets ouverts ou vos derniers réglages. Essayez de quitter à nouveau. Si vous quittez maintenant, vos onglets ne se rouvriront peut-être pas la prochaine fois.',
             recoveryNoteTooLong: 'La note ouverte est trop longue pour être récupérée.',
             recoveryProtectionHint:
                 'Enregistrez {fileName} pour protéger ses dernières modifications. La copie de récupération n’a pas pu être créée.',
@@ -2837,6 +2927,8 @@ export default {
                 'Les onglets de votre dernière session n’ont pas pu être rouverts. Leurs données de récupération ont été conservées.',
             hearNoMore: 'Ne plus me le signaler',
             documentLeftOut: 'Un document d’une session précédente n’a pas pu être repris. Ses fichiers sont conservés dans {path}.',
+            documentExposed:
+                'Un document d’une session précédente n’a pas pu être repris. Ses fichiers se trouvent dans {path}. Ne lancez pas une version antérieure d’EVB Viewer avant que ces fichiers aient été déplacés dans un autre dossier, car elle les supprimerait.',
             changesLeftOut:
                 'Certaines modifications non enregistrées n’ont pas pu être lues. Les autres sont ouvertes et une copie complète est conservée dans {path}.',
             windowLeftOut: 'Les onglets d’une ancienne fenêtre n’ont pas pu être rouverts. Leurs informations sont conservées dans {path}.',
@@ -2877,7 +2969,7 @@ export default {
             save: 'Les paramètres n’ont pas pu être enregistrés. Réessayez.',
             refusalNotKeptTitle: 'Un choix de confidentialité n’est pas enregistré',
             refusalNotKept:
-                'Vous avez désactivé les rapports d’erreur ou le comptage d’utilisation, mais ce choix n’a pas pu être enregistré. Il pourrait être annulé au prochain démarrage. Vérifiez les droits d’écriture et l’espace disque disponible, puis réessayez.',
+                'Vous avez désactivé les rapports d’erreur, le comptage d’utilisation ou le MCP externe, mais ce choix n’a pas pu être enregistré. Il pourrait être annulé au prochain démarrage. Vérifiez les droits d’écriture et l’espace disque disponible, puis réessayez.',
             quitAnyway: 'Quitter quand même',
             storageFull: 'Le stockage est plein. Libérez de l’espace et réessayez.',
             storageUnavailable: 'L’accès au stockage est bloqué. Autorisez l’accès et réessayez.',

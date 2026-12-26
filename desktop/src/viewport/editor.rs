@@ -21,7 +21,7 @@ use crate::{
 use gpui::{Context, Entity, Focusable, Pixels, Point, Size, Window, prelude::*, px};
 use label::Label;
 use serde_json::json;
-use std::{collections::HashMap, path::Path};
+use std::collections::HashMap;
 
 type AfterNote = Box<dyn FnOnce(&mut Viewer, &mut Window, &mut Context<Viewer>)>;
 
@@ -217,32 +217,34 @@ enum BusyKind {
     Picker,
 }
 
-/// An Assistant Save As must settle on this request's publication, even if the tab is clean.
-pub(super) struct SaveAsReceipt(Option<super::agent::Answer>);
+/// An Assistant's Save, Save As or Repair settles on this request's own publication: the tab can be clean
+/// before it, and another pane can save the document meanwhile.
+pub(super) struct SaveReceipt {
+    answer: super::agent::Answer,
+    /// The answer when it is dropped, as nothing was published.
+    unfinished: &'static str,
+}
 
-impl SaveAsReceipt {
-    pub(super) fn new(answer: super::agent::Answer) -> Self {
-        Self(Some(answer))
+impl SaveReceipt {
+    pub(super) fn new(unfinished: &'static str) -> (Self, super::agent::Wait) {
+        let (answer, wait) = super::agent::later(crate::assistant::limits::SAVE_TIMEOUT);
+        (Self { answer, unfinished }, wait)
     }
 
-    pub(super) fn finish(mut self, result: Result<serde_json::Value, String>) {
-        if let Some(answer) = self.0.take() {
-            answer.send(result);
-        }
+    pub(super) fn finish(self, result: Result<serde_json::Value, String>) {
+        self.answer.send(result);
     }
 }
 
-impl Drop for SaveAsReceipt {
+impl Drop for SaveReceipt {
     fn drop(&mut self) {
-        if let Some(answer) = self.0.take() {
-            answer.finish_if_pending(Err("Save As did not complete.".into()));
-        }
+        self.answer.finish_if_pending(Err(self.unfinished.into()));
     }
 }
 
 #[derive(Default)]
 pub(super) struct Editor {
-    pub(super) pending_agent_save_as: Option<SaveAsReceipt>,
+    pub(super) pending_agent_save: Option<SaveReceipt>,
     pub(super) sliders: Vec<super::styles::ToolSlider>,
     pub(super) style_numbers: Vec<super::styles::StyleNumberField>,
     pub(super) color_popover: Option<gpui::Entity<crate::ui::Popover>>,
@@ -716,13 +718,15 @@ impl Viewer {
     }
 
     pub(super) fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
-        self.history_stopping_ocr(redo, None, cx);
+        self.step_history(redo, true, None, cx);
     }
 
-    /// One Undo or Redo, for which the reader agreed to stop the OCR run `stops`.
-    pub(super) fn history_stopping_ocr(
+    /// One Undo or Redo, for which the reader agreed to stop the OCR run `stops`. `shown`: the reader asked
+    /// for it here, so this view goes to what it changed.
+    pub(super) fn step_history(
         &mut self,
         redo: bool,
+        shown: bool,
         stops: Option<Job>,
         cx: &mut Context<Self>,
     ) {
@@ -743,18 +747,30 @@ impl Viewer {
             (shared.has_open_note(), shared.has_open_picture())
         });
         use crate::pilot_edit::Step;
+        let places = edits.next_places(direction);
         match edits.begin_step(direction, note_open || picture_open) {
             Ok(Step::Done(true)) => {
                 self.drop_missing(&edits);
                 self.commit_edits(edits, cx);
                 self.stepped(redo, cx);
+                if shown {
+                    self.tab.changed_places = Some((self.shown_generation(), places));
+                    self.show_changed_places(cx);
+                }
             }
             Ok(Step::Done(false)) => self.editor.feedback_key(""),
             // Nothing ran yet: the answer asks for the step again.
             Ok(Step::File(ticket)) if self.ocr_reading(cx) && self.ocr_now(cx) != stops => {
-                self.ask_after_ocr(AfterOcr::Step { redo, ticket }, cx);
+                self.ask_after_ocr(
+                    AfterOcr::Step {
+                        redo,
+                        shown,
+                        ticket,
+                    },
+                    cx,
+                );
             }
-            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, stops, cx),
+            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, shown, stops, cx),
             Err(error) if picture_open && !note_open && error.code == "note" => {
                 self.editor.feedback_key("errors.annotation.finishPicture");
             }
@@ -769,6 +785,7 @@ impl Viewer {
         &mut self,
         ticket: StepTicket,
         redo: bool,
+        shown: bool,
         stops: Option<Job>,
         cx: &mut Context<Self>,
     ) {
@@ -795,7 +812,13 @@ impl Viewer {
                 }
                 match result {
                     Ok(()) => {
+                        let generation = shared.read(cx).generation;
                         if let Some(edits) = shared.read(cx).edits.clone() {
+                            if shown {
+                                // This view reads the new bytes first.
+                                viewer.tab.changed_places =
+                                    Some((generation, edits.stepped_places()));
+                            }
                             viewer.drop_missing(&edits);
                             viewer.rested = false;
                             if let Some(document) = &mut viewer.document {
@@ -1699,6 +1722,11 @@ impl Viewer {
     }
 
     #[cfg(test)]
+    pub(crate) fn editor_notice_for_test(&self) -> String {
+        self.editor.notice_json().to_string()
+    }
+
+    #[cfg(test)]
     pub(crate) fn has_editor_feedback_for_test(&self) -> bool {
         !self.editor.notice_json().is_null()
     }
@@ -1721,8 +1749,17 @@ impl Viewer {
     /// The `save` command: the edits into the current destination through the store. A document with no
     /// destination a plain Save may write (a protected signed original) goes to Save As.
     pub(super) fn save(&mut self, cx: &mut Context<Self>) {
+        self.save_with_receipt(None, cx);
+    }
+
+    /// The `receipt` goes along where the reader has to choose a file first.
+    pub(super) fn save_with_receipt(
+        &mut self,
+        receipt: Option<SaveReceipt>,
+        cx: &mut Context<Self>,
+    ) {
         if self.retained_output() {
-            self.save_as(cx);
+            self.save_as_with_receipt(receipt, cx);
             return;
         }
         let (repair, unplaced) = self.shared().map_or((false, false), |shared| {
@@ -1735,20 +1772,13 @@ impl Viewer {
         });
         if unplaced {
             // It has no place of its own that a Save could write to.
-            self.save_as(cx);
+            self.save_as_with_receipt(receipt, cx);
         } else if repair {
-            self.publish(FailedSave::Repair, cx);
+            self.publish_with_receipt(FailedSave::Repair, receipt, cx);
         } else {
             // Also after a Save As that failed: only one that succeeded gives the document another file.
-            self.publish(FailedSave::Save, cx);
+            self.publish_with_receipt(FailedSave::Save, receipt, cx);
         }
-    }
-
-    /// Repair PDF and Save (M18): the document's bytes, its pending edits included, rebuilt and
-    /// validated, then published to its destination like a Save. A copy that fails validation writes
-    /// nothing and says so.
-    pub(super) fn repair_and_save(&mut self, cx: &mut Context<Self>) {
-        self.publish(FailedSave::Repair, cx);
     }
 
     #[cfg(test)]
@@ -1786,6 +1816,7 @@ impl Viewer {
             }
             "signed-original" => "errors.save.signedOriginal",
             "incomplete-original" => "errors.save.incompleteOriginal",
+            "name-taken" => "errors.save.nameTaken",
             "reserved-target" => "errors.save.reservedTarget",
             "save-as" => "errors.save.chooseName",
             "unchanged" => "errors.save.noPendingEdits",
@@ -1813,13 +1844,9 @@ impl Viewer {
 
     /// The `save-as` command: a destination from the picker, which proposes the current name, a copy's
     /// name for a protected PDF, or another one beside a damaged original that must stay.
-    pub(super) fn save_as(&mut self, cx: &mut Context<Self>) {
-        self.save_as_with_receipt(None, cx);
-    }
-
     pub(super) fn save_as_with_receipt(
         &mut self,
-        receipt: Option<SaveAsReceipt>,
+        receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
         self.pick_save_as(None, receipt, cx);
@@ -1830,7 +1857,7 @@ impl Viewer {
     fn pick_save_as(
         &mut self,
         changed: Option<std::path::PathBuf>,
-        mut receipt: Option<SaveAsReceipt>,
+        mut receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
         if self.editor.busy() {
@@ -1842,11 +1869,7 @@ impl Viewer {
             return;
         };
         let source = shared.read(cx).destination();
-        let directory = source
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."))
-            .to_owned();
+        let directory = crate::output::folder(&source);
         let name = shared.read(cx).save_as_name();
         let destination = cx.prompt_for_new_path(&directory, name.as_deref());
         self.editor.busy = Some(BusyKind::Picker);
@@ -1917,17 +1940,18 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Saves on a worker through the shared document: the edits are frozen here, and the Save settles
-    /// against the history as it is when it ends. Every view of the document then reopens the bytes that
-    /// hold the edits, at the place it shows.
+    #[cfg(test)]
     pub(super) fn publish(&mut self, intent: FailedSave, cx: &mut Context<Self>) {
         self.publish_with_receipt(intent, None, cx);
     }
 
+    /// Saves on a worker through the shared document: the edits are frozen here, and the Save settles
+    /// against the history as it is when it ends. Every view of the document then reopens the bytes that
+    /// hold the edits, at the place it shows.
     pub(super) fn publish_with_receipt(
         &mut self,
         intent: FailedSave,
-        mut receipt: Option<SaveAsReceipt>,
+        mut receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
         if self.editor.busy() {
@@ -1949,6 +1973,11 @@ impl Viewer {
             }
             self.editor.feedback_key("");
             self.settle_close(true, cx);
+            if let Some(receipt) = receipt.take()
+                && !self.unsaved(cx)
+            {
+                receipt.finish(Ok(super::agent::nothing_to_save()));
+            }
             cx.notify();
             return;
         }
@@ -2006,18 +2035,27 @@ impl Viewer {
         let work = cx.background_executor().spawn(async move { ticket.run() });
         cx.spawn(async move |this, cx| {
             let done = work.await;
-            let (result, partial) = shared.update(cx, |shared, cx| {
+            let (result, partial, later, own) = shared.update(cx, |shared, cx| {
                 let result = shared.finish_save(done, cx);
-                (result, shared.saved_without_waiting())
+                let partial = shared.saved_without_waiting();
+                (result, partial, shared.unsaved(), shared.destination())
             });
             if result.is_ok()
                 && let Some(receipt) = receipt.take()
             {
-                receipt.finish(Ok(if partial {
-                    super::agent::saved_in_part(json!({}))
+                let end = if partial {
+                    super::agent::saved_in_part()
+                } else if later {
+                    super::agent::saved_with_later_changes()
                 } else {
                     json!({})
-                }));
+                };
+                let place = match &intent {
+                    FailedSave::SaveAs { path, .. } => path,
+                    FailedSave::Save | FailedSave::Repair => &own,
+                };
+                let place = json!({"savedPath": place.to_string_lossy()});
+                receipt.finish(Ok(super::agent::completed(place, end)));
             }
             let _ = this.update(cx, |viewer, cx| {
                 viewer.editor.busy = None;
@@ -2093,7 +2131,7 @@ impl Viewer {
                             cx.notify();
                         });
                         viewer.record(json!({"event":"save-refused","code":error.code}));
-                        viewer.save_as(cx);
+                        viewer.save_as_with_receipt(receipt.take(), cx);
                     }
                     Err(error) => {
                         if let Some(receipt) = receipt.take() {

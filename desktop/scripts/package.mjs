@@ -12,6 +12,7 @@ import { parseArgs } from 'node:util';
 import { parse as parseYaml } from 'yaml';
 import { linuxFloor, linuxMimeTypes, hostPackagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
 import { polkitPolicy } from './deb/polkit-policy.mjs';
+import { preinst } from './deb/preinst.mjs';
 import { macDmgOptions, prepareMacBundle, verifyMacPackages } from './package-macos.mjs';
 import { checkWindowsPayload, prepareWindowsFiles, verifyWindowsInstaller } from './package-windows.mjs';
 
@@ -35,7 +36,7 @@ const { values } = parseArgs({
 });
 if (!values.bin || !values.out) {
     throw new Error(
-        'usage: package.mjs --bin DIR --out NEW_DIR [--identity next|rehearsal|nightly|stable|store --version V] [--unsigned [--drill]] [--check-only [--viewer-only] [--allow-debug]]',
+        'usage: package.mjs --bin DIR --out NEW_DIR [--identity next|rehearsal|nightly|native-nightly|stable|store --version V] [--unsigned [--drill]] [--check-only [--viewer-only] [--allow-debug]]',
     );
 }
 const checkOnly = values['check-only'];
@@ -59,7 +60,7 @@ const activePlan = viewerOnly
 const { appId, productName, packageName, version, executable, prefix, identity } = plan;
 const preview = identity === 'next';
 const store = identity === 'store';
-const stable = identity === 'stable';
+const stable = plan.expected.distribution === 'stable';
 const mac = process.platform === 'darwin';
 const windows = process.platform === 'win32';
 const shipping = parseYaml(readFileSync(path.join(root, 'electron-builder.yml'), 'utf8'));
@@ -167,7 +168,9 @@ try {
                 )
                 .join('\n');
             const floor = linuxFloor(versions, preview);
-            const fpm = ['--exclude', '*/resources/apparmor-profile'];
+            const beforeInstall = path.join(stage, 'preinst');
+            writeFileSync(beforeInstall, preinst(plan));
+            const fpm = ['--exclude', '*/resources/apparmor-profile', '--before-install', beforeInstall];
             if (policy) {
                 const file = path.join(stage, 'update.policy');
                 writeFileSync(file, policy.text);
@@ -196,6 +199,8 @@ try {
                     'mesa-vulkan-drivers',
                     'xdg-desktop-portal',
                     'xdg-desktop-portal-backend',
+                    // `lpstat` and `lp` print where no portal answers.
+                    'cups-client',
                     // Without it the app sends the user to the download page.
                     ...(policy ? ['pkexec'] : []),
                     // Its notify-send says that an installation hangs.
@@ -299,6 +304,9 @@ try {
             }
             const control = path.join(stage, 'control');
             execFileSync('dpkg-deb', ['--control', file, control]);
+            if (readFileSync(path.join(control, 'preinst'), 'utf8') !== preinst(plan)) {
+                throw new Error('Unexpected Debian preinst');
+            }
             const scripts = ['postinst', 'postrm'].map((name) => readFileSync(path.join(control, name), 'utf8')).join('\n');
             const listing = execFileSync('dpkg-deb', ['--contents', file], { encoding: 'utf8' });
             if (/chrome-sandbox|apparmor-profile|apparmor_parser|userns|\bunshare\b/u.test(scripts + listing)) {

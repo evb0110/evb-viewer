@@ -30,9 +30,10 @@ use crate::{
     pilot_edit::{
         PilotEdit, Unrecovered, combine,
         combine_progress::{self, Progress, Ran},
-        recovery,
+        recovery, store_error,
     },
     scan::completed::{Brought, Waiting},
+    shell::catalog::NoticeText,
     store::{Store, directory::DocumentDirectory, installed::left_out},
     ui,
     viewport::{Opened, Options, opening_state},
@@ -41,7 +42,7 @@ use futures::{FutureExt as _, Stream, StreamExt as _, channel::oneshot, future};
 use gpui::{AnyWindowHandle, App, AsyncApp, Context, Entity, Global, WeakEntity, Window, WindowId};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::File,
     io::Write as _,
     path::{Path, PathBuf},
@@ -87,7 +88,7 @@ struct Ledger {
     /// Windows that closed. None of them is written again: a removal and a write exclude each other.
     closed: Arc<Mutex<HashSet<String>>>,
     /// Windows whose last write failed, so what they hold is not on disk yet.
-    failed: Arc<Mutex<HashSet<String>>>,
+    failed: Arc<Mutex<HashMap<String, Error>>>,
     /// Closed windows whose file could not be deleted yet, each with the window its tabs went to.
     /// Every later job tries again.
     left: Arc<Mutex<BTreeMap<String, Option<String>>>>,
@@ -156,16 +157,16 @@ impl Ledger {
                 if let Err(error) = &result {
                     stderr_line!("evb-viewer-next: cannot write a workspace checkpoint: {error}");
                 }
+                let is_written = result.is_ok();
                 let mut failed = self.failed.lock().unwrap();
-                if result.is_ok() {
-                    failed.remove(&window);
-                } else {
-                    failed.insert(window);
-                }
+                match result {
+                    Ok(()) => failed.remove(&window),
+                    Err(error) => failed.insert(window, store_error(error.into())),
+                };
                 if let Some(written) = written {
-                    let _ = written.send(result.is_ok());
+                    let _ = written.send(is_written);
                 }
-                tag.filter(|_| result.is_ok())
+                tag.filter(|_| is_written)
             }
             Job::Barrier(done) => {
                 let _ = done.send(self.failed.lock().unwrap().is_empty());
@@ -649,7 +650,25 @@ pub fn checkpoint_failed(window: &str, cx: &App) -> bool {
     let writer = &cx.global::<Session>().writer;
     writer
         .as_ref()
-        .is_some_and(|writer| writer.ledger.failed.lock().unwrap().contains(window))
+        .is_some_and(|writer| writer.ledger.failed.lock().unwrap().contains_key(window))
+}
+
+/// Why the last edits or a window's record are not on disk, where the reader can be told.
+fn unprotected_reason(cx: &App) -> Option<Error> {
+    let session = cx.global::<Session>();
+    let records = session.writer.as_ref().and_then(|writer| {
+        let failed = writer.ledger.failed.lock().unwrap();
+        failed
+            .values()
+            .find(|error| error.user_reason.is_some())
+            .cloned()
+    });
+    records.or_else(|| {
+        documents(cx).find_map(|document| {
+            let error = document.read(cx).recovery_failure()?;
+            error.user_reason.is_some().then(|| error.clone())
+        })
+    })
 }
 
 /// A window closed for good: its checkpoint goes now, and no queued write brings it back
@@ -929,31 +948,10 @@ pub fn front(cx: &App) -> Option<WorkspaceHandle> {
         .or_else(|| windows.last().copied())
 }
 
-/// Brings the front workspace window forward for an external activation before any file opens or
-/// fails. Returns true when a workspace window existed to activate; otherwise the open or notice
-/// path opens one itself.
-pub(crate) fn come_forward(cx: &mut App) -> bool {
-    if !cx.has_global::<Session>() {
-        return false;
-    }
-    let Some(handle) = front(cx) else {
-        return false;
-    };
-    let _ = handle.update(cx, |_, window, _| activate_if_inactive(window));
-    true
-}
-
 /// Activates the front window, or opens a fresh empty workspace window when none
 /// remain (macOS W21 Dock reopen and windowless File > New Tab).
 pub fn reopen(cx: &mut App) {
-    if let Some(window) = cx.active_window() {
-        let _ = window.update(cx, |_, window, _| activate_if_inactive(window));
-        return;
-    }
-    if come_forward(cx) {
-        return;
-    }
-    if let Some(window) = cx.windows().first().copied() {
+    if let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) {
         let _ = window.update(cx, |_, window, _| activate_if_inactive(window));
         return;
     }
@@ -2016,6 +2014,26 @@ fn settle_quit_preservation(
     QuitPreserve::Ready { clean: written }
 }
 
+/// The title and text of a held quit. Without edits `at_risk`, only the record of the open tabs or the
+/// scan preferences are missing, and the notice must not worry the reader about the documents.
+fn held_notice(at_risk: bool, reason: Option<&Error>) -> (&'static str, NoticeText) {
+    use crate::engine::UserReason::AppDiskFull;
+    if at_risk {
+        let text = match reason {
+            Some(error) => NoticeText::from_error(error, "errors.save.writeFailed"),
+            None => NoticeText::Key("errors.save.writeFailed"),
+        };
+        return ("errors.workspace.recoveryProtectionTitle", text);
+    }
+    let text = match reason.and_then(|error| error.user_reason.as_ref()) {
+        Some(AppDiskFull(folder)) => {
+            NoticeText::Path("errors.workspace.openTabsDiskFull", folder.clone())
+        }
+        _ => NoticeText::Key("errors.workspace.openTabsNotWritten"),
+    };
+    ("errors.workspace.openTabsTitle", text)
+}
+
 /// Holds an ordinary quit after workspace preservation fails or times out, keeping windows open
 /// and offering one explicit choice to quit anyway.
 pub(crate) fn quit_held(attempt: u64, cx: &mut App) {
@@ -2030,21 +2048,23 @@ pub(crate) fn quit_held(attempt: u64, cx: &mut App) {
         _ => return,
     }
     let quitting = cx.global_mut::<Session>().quitting.take();
-    let work_written = quitting.is_some_and(|quitting| quitting.work_written);
+    let work_written = quitting.as_ref().is_some_and(|held| held.work_written);
+    let answers = quitting.map(|held| held.answers).unwrap_or_default();
     quit_stopped(cx);
     log(json!({"event": "quit-held"}), cx);
+    let at_risk = documents(cx).any(|document| document.read(cx).at_risk(&answers));
+    let (title, notice) = held_notice(at_risk, unprotected_reason(cx).as_ref());
     let (title, description, quit_label) = {
         let settings = cx.global::<crate::shell::settings::Settings>();
         let strings = &settings.active.strings;
         let refusal = strings.text("errors.settings.refusalNotKept");
-        let work = strings.text("errors.save.writeFailed");
-        let (title, description) = match (work_written, settings.refusal_unsaved()) {
-            (true, true) => ("errors.settings.refusalNotKeptTitle", refusal.to_owned()),
-            (false, true) => (
-                "errors.workspace.recoveryProtectionTitle",
-                format!("{work}\n{refusal}"),
-            ),
-            (_, false) => ("errors.workspace.recoveryProtectionTitle", work.to_owned()),
+        let work = notice.render(strings);
+        // Another window can have changed a document since the work was written.
+        let work_lost = !work_written || at_risk;
+        let (title, description) = match (work_lost, settings.refusal_unsaved()) {
+            (false, true) => ("errors.settings.refusalNotKeptTitle", refusal.to_owned()),
+            (true, true) => (title, format!("{work}\n{refusal}")),
+            (_, false) => (title, work),
         };
         (
             strings.text(title).to_owned(),
@@ -2691,16 +2711,16 @@ pub async fn start(
             }
         });
     }
-    let store_root = cx.update(|cx| {
+    let left_store = cx.update(|cx| {
         let store = cx.global::<Session>().store.as_ref();
-        store.map(|store| store.root().to_owned())
+        store.map(|store| (store.root().to_owned(), store.unrecorded()))
     });
     let profile_of_notices = profile_dir.clone();
-    let mut untold = match store_root {
-        Some(root) => {
+    let mut untold = match left_store {
+        Some((root, unrecorded)) => {
             cx.background_executor()
                 .spawn(async move {
-                    let mut untold = left_out::untold(&root);
+                    let mut untold = left_out::untold(&root).with(unrecorded);
                     if let Some(profile) = profile_of_notices {
                         if let Err(error) = crate::store::kept_notices::check(&profile) {
                             stderr_line!(
@@ -2832,9 +2852,29 @@ pub async fn start(
             }
         }
     }
+    protect_left_out(cx).detach();
     finish_stable_import(cx);
     cx.update(finish_next_import);
     empty_start
+}
+
+/// Work without a manifest that the start could not keep from Electron is tried again while the session runs,
+/// because a full disk or a virus scanner can be over in a minute.
+fn protect_left_out(cx: &mut AsyncApp) -> gpui::Task<()> {
+    cx.spawn(async move |cx| {
+        let mut pause = Duration::from_secs(60);
+        // Only while this session has the store.
+        while let Some(store) = cx.update(|cx| cx.global::<Session>().store.clone()) {
+            let exposed = cx
+                .background_executor()
+                .spawn(async move { left_out::protect(store.root(), &store.unrecorded()) });
+            if !exposed.await {
+                return;
+            }
+            cx.background_executor().timer(pause).await;
+            pause = (pause * 2).min(Duration::from_secs(60 * 60));
+        }
+    })
 }
 
 fn deliver_stable_import_summary(summary: crate::stable_import::ImportSummary, cx: &mut App) {

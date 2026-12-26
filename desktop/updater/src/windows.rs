@@ -46,13 +46,16 @@ pub(crate) mod successor;
 pub mod sys;
 
 #[cfg(windows)]
-pub use rights::obstacle;
+pub use rights::{installation, obstacle, repair_obstacle, setup_runs};
 #[cfg(windows)]
 pub use successor::setup_unfinished;
 
 /// Executable name the per-user NSIS package installs and its running-app
 /// check looks for (`APP_EXECUTABLE_FILENAME` in electron-builder's template).
 pub const APP_EXECUTABLE: &str = crate::Identity::THIS_BUILD.windows_executable();
+/// The engine beside it, without which the app can show nothing.
+#[cfg(windows)]
+const ENGINE_EXECUTABLE: &str = "evb-engine.exe";
 /// The launcher's name inside the staging directory.
 pub const LAUNCHER_EXECUTABLE: &str = "evb-update-launcher.exe";
 pub const HANDOFF_FILE: &str = "handoff.json";
@@ -181,7 +184,7 @@ pub enum AppExit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstallerExit {
     Code(i64),
-    /// Installer exit without a confirmed process tree.
+    /// The installer exited, and nothing is known of the processes it started.
     UntrackedCode(i64),
     /// The installer exited, but its job could not be confirmed empty.
     TreeUnconfirmed(i64),
@@ -196,6 +199,12 @@ pub trait Platform {
     -> io::Result<AppExit>;
     /// Image paths of other processes running from inside `dir`.
     fn processes_inside(&self, dir: &Path) -> io::Result<Vec<PathBuf>>;
+    /// Whether the app at `app_exe` runs. A proxy of it is not the app.
+    fn app_runs(&self, app_exe: &Path) -> io::Result<bool>;
+    /// Ends this user's MCP proxies of `app_exe`, which their clients hold open,
+    /// and waits for that, at most `timeout` for all of them. Does nothing while
+    /// the app itself runs.
+    fn end_proxies(&self, app_exe: &Path, timeout: Duration);
     /// Whether another handle prevents opening `path` exclusively.
     fn is_locked(&self, path: &Path) -> io::Result<bool>;
     /// Checks a valid Authenticode signature from exactly `publisher`.
@@ -210,6 +219,8 @@ pub trait Platform {
         timeouts: Timeouts,
     ) -> io::Result<InstallerExit>;
     fn launch_app(&self, app_exe: &Path) -> io::Result<()>;
+    /// Shows `text` in a window of the launcher until the user closes it.
+    fn notify(&self, text: &str);
     fn sleep(&self, duration: Duration);
 }
 
@@ -291,6 +302,8 @@ pub enum Outcome {
     Busy,
 }
 
+const SAFE: &str = "Your documents and settings are safe.";
+
 impl Outcome {
     pub fn exit_code(&self) -> u8 {
         match self {
@@ -303,6 +316,44 @@ impl Outcome {
             Self::Busy => 15,
             Self::InstallerStillRunning => 16,
             Self::InstalledUnverified { .. } => 17,
+        }
+    }
+
+    /// What the launcher itself has to say when it leaves the app closed. An app
+    /// that runs shows its own notice from the result file.
+    fn closed_notice(&self) -> Option<String> {
+        const FRESH: &str = "Download a fresh setup from https://evb-viewer.com/ and run it.";
+        match self {
+            Self::Installed | Self::Busy => None,
+            Self::RecoveryRequired { installer, .. } => {
+                let repair = installer.as_ref().map_or_else(
+                    || FRESH.to_owned(),
+                    |path| format!("Run this setup file again to repair the app:\n{path}"),
+                );
+                Some(format!(
+                    "The update was interrupted. {SAFE} Wait until any running setup has finished.\n\n{repair}"
+                ))
+            }
+            Self::InstallerStillRunning => Some(format!(
+                "The setup of the update has not finished yet. {SAFE} Wait until it has finished, then open the app again."
+            )),
+            Self::RebootRequired { .. } => Some(format!(
+                "The update is only complete after a restart. {SAFE} Restart the computer, then open the app again."
+            )),
+            Self::InstalledUnverified { .. } => Some(format!(
+                "The update was installed, but the new version did not start. {SAFE} Open the app again.\n\nIf it does not open: {FRESH}"
+            )),
+            Self::InstallerFailed {
+                code,
+                relaunched: false,
+            } if setup_problem(*code) == Problem::NeedsSignIn => Some(format!(
+                "Windows could not identify or open your signed-in account. Sign out and sign in again. If this persists, contact your administrator. {SAFE}"
+            )),
+            Self::Deferred { relaunched, .. }
+            | Self::Replaced { relaunched, .. }
+            | Self::Rejected { relaunched, .. }
+            | Self::InstallerFailed { relaunched, .. } => (!relaunched)
+                .then(|| format!("The update was not installed. {SAFE} Open the app again.")),
         }
     }
 
@@ -325,19 +376,70 @@ impl Outcome {
 
 /// Our setup ends with the system's error when it cannot get the rights of an
 /// administrator (patches/app-builder-lib@*.patch), when the folder of the app is
-/// in use, or when the disk is full (build/installer.nsh).
+/// in use, the disk is full or there is no signed-in user to notify (build/installer.nsh).
 pub(crate) fn setup_problem(code: i64) -> Problem {
     const ERROR_SHARING_VIOLATION: i64 = 32;
     const ERROR_DISK_FULL: i64 = 112;
     const ERROR_CANCELLED: i64 = 1223;
+    const ERROR_NOT_LOGGED_ON: i64 = 1245;
     const ERROR_ACCESS_DISABLED_BY_POLICY: i64 = 1260;
     match code {
         ERROR_SHARING_VIOLATION => Problem::StillRunning,
         ERROR_DISK_FULL => Problem::NoSpace,
         ERROR_CANCELLED => Problem::NotAuthorized,
+        ERROR_NOT_LOGGED_ON => Problem::NeedsSignIn,
         ERROR_ACCESS_DISABLED_BY_POLICY => Problem::NeedsAdministrator,
         _ => Problem::Other,
     }
+}
+
+/// What is known of the files of the app that runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Installation {
+    /// Setup can still have to clear up behind it, which is no concern of the user.
+    Whole,
+    /// A setup is at work, so the answer can change.
+    AtWork,
+    /// For certain, and why.
+    Incomplete(String),
+    /// Nobody can say, and why.
+    Unknown(String),
+}
+
+#[cfg(windows)]
+pub(crate) fn free_space(dir: &Path) -> io::Result<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let dir: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let (mut free, null) = (0, std::ptr::null_mut());
+    // SAFETY: a NUL-terminated name and a writable number. What is not asked for is null.
+    if unsafe { GetDiskFreeSpaceExW(dir.as_ptr(), &mut free, null, null) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(free)
+}
+
+/// The length of the token that ties a repair to the record of its setup.
+#[cfg(any(windows, test))]
+const REPAIR_TOKEN: usize = 16;
+
+/// What setup writes for the next sign-in, if it fits: Windows ignores 260 characters or
+/// more. The other command of a repair is as long as this one (`build/installer.nsh`).
+#[cfg(any(windows, test))]
+fn repair_command(setup: &Path) -> Option<String> {
+    let command = format!(
+        "\"{}\" --evb-repair={} --updated /S /currentuser",
+        setup.display(),
+        "0".repeat(REPAIR_TOKEN)
+    );
+    (command.encode_utf16().count() < 260).then_some(command)
+}
+
+/// The program that an entry for the next sign-in starts, as setup writes it.
+#[cfg(any(windows, test))]
+fn entry_program(command: &str) -> Option<&Path> {
+    let (program, _) = command.strip_prefix('"')?.split_once('"')?;
+    (!program.is_empty()).then(|| Path::new(program))
 }
 
 /// Whom an installation is for. The setup asks for an administrator only for
@@ -368,7 +470,7 @@ pub fn installed_scope(
     let ours = fs::canonicalize(install_dir)
         .map_err(|error| unknown(format!("installation directory: {error}")))?;
     // The launcher asks this too, but only once the app is closed.
-    installer_directory(&ours).map_err(&unknown)?;
+    install_target(&ours).map_err(&unknown)?;
     // This app runs from its folder, so a folder that cannot be opened is another one.
     let is_ours = |recorded: io::Result<Option<String>>| {
         recorded
@@ -400,19 +502,61 @@ pub fn nsis_arguments(install_dir: &str, scope: Scope) -> [String; 4] {
     ]
 }
 
-/// The form of a canonical path NSIS accepts for `/D=`. Strips the `\\?\`
-/// verbatim prefix of a drive path. Network and device paths are refused.
-pub fn installer_directory(canonical: &Path) -> Result<String, String> {
-    let text = canonical
-        .to_str()
-        .ok_or("installation directory is not valid Unicode")?;
-    let not_local = || "installation directory is not on a local drive".to_owned();
+/// A path as setup, Windows and people get it. A canonical path starts with
+/// `\\?\`, which is only good for comparing: Windows never starts such a program
+/// from its RunOnce key, where setup writes how it was started. A path that needs
+/// that form, because it is a device or longer than Windows takes without it, is
+/// refused, and so is one that names something else without it, such as a name
+/// that ends with a dot. So the path must exist.
+pub fn plain_path(path: &Path) -> Result<PathBuf, String> {
+    let plain = plain_form(path)?;
+    if plain != path {
+        let named = |path: &Path| {
+            fs::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))
+        };
+        if named(&plain)? != named(path)? {
+            return Err(format!(
+                "{} is another path in its plain form",
+                path.display()
+            ));
+        }
+    }
+    Ok(plain)
+}
+
+/// The text of a [`plain_path`], also of one that does not exist yet.
+pub fn plain_form(path: &Path) -> Result<PathBuf, String> {
+    const MAX_PATH: usize = 260;
+    let text = path.to_str().ok_or("the path is not valid Unicode")?;
     let text = match text.strip_prefix(r"\\?\") {
-        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest,
-        Some(_) => return Err(not_local()),
-        None if text.starts_with(r"\\") => return Err(not_local()),
-        None => text,
+        None => text.to_owned(),
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None if rest.as_bytes().get(1) == Some(&b':') => rest.to_owned(),
+            None => return Err(format!("{text} is no ordinary path")),
+        },
     };
+    // Windows counts the terminating zero too.
+    if text.encode_utf16().count() >= MAX_PATH {
+        return Err(format!("the path is too long: {text}"));
+    }
+    Ok(text.into())
+}
+
+/// The folder of the app as setup gets it.
+fn install_target(canonical: &Path) -> Result<String, String> {
+    plain_path(canonical)?;
+    installer_directory(canonical)
+}
+
+/// The form of a canonical path NSIS accepts for `/D=`: a [`plain_form`] on a
+/// local drive.
+pub fn installer_directory(canonical: &Path) -> Result<String, String> {
+    let plain = plain_form(canonical)?;
+    let text = plain.to_str().ok_or("the path is not valid Unicode")?;
+    if text.starts_with(r"\\") {
+        return Err("installation directory is not on a local drive".to_owned());
+    }
     if text.ends_with(':') || text.ends_with('\\') || text.ends_with('.') || text.ends_with(' ') {
         return Err("installation directory cannot be represented safely by NSIS".to_owned());
     }
@@ -473,9 +617,14 @@ pub fn run_handoff(
         discarded: false,
         relaunched: false,
     };
+    // The app has closed for this update, and nobody can say which one it was.
+    let lost = |reason: String| {
+        platform.notify(&not_started());
+        rejected(reason)
+    };
     let staging = match fs::canonicalize(staging_dir) {
         Ok(path) => path,
-        Err(error) => return rejected(format!("staging directory: {error}")),
+        Err(error) => return lost(format!("staging directory: {error}")),
     };
     // One launcher per staging directory for the whole handoff, so a second
     // one cannot run the same installer again after the first finished.
@@ -486,12 +635,12 @@ pub fn run_handoff(
         .open(staging.join(LOCK_FILE))
     {
         Ok(file) => file,
-        Err(error) => return rejected(format!("launcher lock: {error}")),
+        Err(error) => return lost(format!("launcher lock: {error}")),
     };
     let lock = match crate::StageLock::try_lock(lock) {
         Ok(lock) => lock,
         Err(fs::TryLockError::WouldBlock) => return Outcome::Busy,
-        Err(fs::TryLockError::Error(error)) => return rejected(format!("launcher lock: {error}")),
+        Err(fs::TryLockError::Error(error)) => return lost(format!("launcher lock: {error}")),
     };
     let launcher = Launcher {
         staging,
@@ -518,7 +667,27 @@ pub fn run_handoff(
         outcome.launch_failed(format!("starting the app: {error}"));
         launcher.report(version, &outcome);
     }
+    let Ok(handoff) = &handoff else {
+        platform.notify(&not_started());
+        return outcome;
+    };
+    if let Some(notice) = outcome.closed_notice()
+        && !matches!(
+            platform.app_runs(&handoff.install_dir.join(APP_EXECUTABLE)),
+            Ok(true)
+        )
+    {
+        platform.notify(&notice);
+    }
     outcome
+}
+
+/// The launcher cannot tell which app closed for it, so it starts none.
+fn not_started() -> String {
+    format!(
+        "The update did not start. {SAFE} Open {} again.",
+        crate::Identity::THIS_BUILD.product_name()
+    )
 }
 
 impl Outcome {
@@ -565,6 +734,46 @@ fn fingerprint(mut file: &File) -> io::Result<[u8; 32]> {
 
 fn image_missing(path: &Path) -> bool {
     matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
+}
+
+/// Whether another program holds the file open.
+fn in_use(error: &io::Error) -> bool {
+    #[cfg(windows)]
+    return sys::sharing_violation(error);
+    #[cfg(not(windows))]
+    {
+        let _ = error;
+        false
+    }
+}
+
+/// The files of the installation with their sizes. Setup writes its uninstaller
+/// anew, and the app does not need it to run.
+fn files(dir: &Path) -> io::Result<Vec<(PathBuf, u64)>> {
+    let mut found = Vec::new();
+    let mut pending = vec![dir.to_owned()];
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let metadata = entry.metadata()?;
+            if metadata.is_dir() {
+                pending.push(entry.path());
+            } else if !entry
+                .file_name()
+                .to_string_lossy()
+                .to_lowercase()
+                .starts_with("uninstall")
+            {
+                found.push((entry.path(), metadata.len()));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Whether every file that was in the installation before setup is still there.
+fn still_whole(dir: &Path, before: &[(PathBuf, u64)]) -> bool {
+    files(dir).is_ok_and(|now| before.iter().all(|file| now.contains(file)))
 }
 
 struct Launcher<'a> {
@@ -639,23 +848,16 @@ impl Launcher<'_> {
         if self.staging.starts_with(&install_dir) || install_dir.starts_with(&self.staging) {
             return refuse("staging and installation directories overlap".to_owned());
         }
-        let nsis_dir = match installer_directory(&install_dir) {
+        let nsis_dir = match install_target(&install_dir) {
             Ok(dir) => dir,
             Err(reason) => return refuse(reason),
         };
         // A stale staged launcher must not apply its older version floor or
         // publisher policy to an installation that has since been updated.
         let app_exe = install_dir.join(APP_EXECUTABLE);
-        let original = match self.original_image(&install_dir) {
-            Ok(digest) => digest,
-            #[cfg(windows)]
-            Err(error) if sys::sharing_violation(&error) => {
-                return Outcome::Deferred {
-                    reason: "the installation is still in use".to_owned(),
-                    problem: Problem::StillRunning,
-                    relaunched: false,
-                };
-            }
+        let mut original = match self.original_image(&install_dir) {
+            Err(error) if in_use(&error) => None,
+            Ok(digest) => Some(digest),
             Err(error) => return refuse(format!("checking the installation: {error}")),
         };
         // Ownership: the installation is ours to replace only after the app
@@ -680,7 +882,27 @@ impl Launcher<'_> {
                 };
             }
         }
-        let mut outcome = self.apply(handoff, &install_dir, &nsis_dir, original);
+        // Another program held the app or its launcher. It gets the same time as
+        // one that holds any other file.
+        let deadline = Instant::now() + self.timeouts.residual;
+        while original.is_none() {
+            match self.original_image(&install_dir) {
+                Ok(digest) => original = Some(digest),
+                Err(error) if !in_use(&error) => {
+                    return refuse(format!("checking the installation: {error}"));
+                }
+                Err(_) if Instant::now() >= deadline => break,
+                Err(_) => self.platform.sleep(self.timeouts.poll),
+            }
+        }
+        let mut outcome = match original {
+            Some(original) => self.apply(handoff, &install_dir, &nsis_dir, original),
+            None => Outcome::Deferred {
+                reason: "the installation is still in use".to_owned(),
+                problem: Problem::StillRunning,
+                relaunched: true,
+            },
+        };
         let installed = outcome == Outcome::Installed;
         if installed
             || matches!(
@@ -700,8 +922,17 @@ impl Launcher<'_> {
                 }
             )
         {
-            match self.prepare_launch(&app_exe, original, installed) {
-                Ok(file) => *launch = Some((app_exe, file)),
+            // Nothing was replaced if the app could never be compared.
+            let ready = match original {
+                Some(original) => self.prepare_launch(&app_exe, original, installed),
+                None => open_image(&app_exe)
+                    .and_then(|file| fingerprint(&file))
+                    .map_err(|error| error.to_string())
+                    .and_then(|found| self.prepare_launch(&app_exe, found, false)),
+            };
+            match ready {
+                // Setup took the folder, so only a very long name can fail here.
+                Ok(file) => *launch = Some((plain_path(&app_exe).unwrap_or(app_exe), file)),
                 Err(reason) => outcome.launch_failed(reason),
             }
         }
@@ -725,18 +956,7 @@ impl Launcher<'_> {
         original: [u8; 32],
         installed: bool,
     ) -> Result<File, String> {
-        if let Some(dir) = app.parent()
-            && self
-                .platform
-                .processes_inside(dir)
-                .map_err(|e| e.to_string())?
-                .iter()
-                .any(|image| {
-                    image
-                        .file_name()
-                        .is_some_and(|name| name.eq_ignore_ascii_case(APP_EXECUTABLE))
-                })
-        {
+        if self.platform.app_runs(app).map_err(|e| e.to_string())? {
             return Err("the app is already running".to_owned());
         }
         let file = open_image(app).map_err(|e| e.to_string())?;
@@ -804,6 +1024,16 @@ impl Launcher<'_> {
         if stage.version() != handoff.version {
             return reject(format!("{} is staged instead", stage.version()));
         }
+        let program = match plain_path(installer) {
+            Ok(program) => program,
+            Err(reason) => {
+                return Outcome::Deferred {
+                    reason: format!("the staged installer cannot be started: {reason}"),
+                    problem: Problem::ByHand,
+                    relaunched: true,
+                };
+            }
+        };
         if let Err(blocked) = self.wait_for_quiet_installation(install_dir) {
             return Outcome::Deferred {
                 reason: blocked.detail,
@@ -834,16 +1064,15 @@ impl Launcher<'_> {
         let installer = installer.to_owned();
         let digest = stage.sha256_hex();
         let args = nsis_arguments(nsis_dir, scope);
+        let before = files(install_dir);
         let exit = self
             .platform
-            .run_installer(&installer, &args, install_dir, self.timeouts);
+            .run_installer(&program, &args, install_dir, self.timeouts);
         let recovery = |code, attempts, reason: String, trusted: bool| Outcome::RecoveryRequired {
             code,
             attempts,
             reason,
-            installer: trusted.then(|| {
-                installer_directory(&installer).unwrap_or_else(|_| installer.display().to_string())
-            }),
+            installer: trusted.then(|| program.display().to_string()),
         };
         let app = install_dir.join(APP_EXECUTABLE);
         let code = match exit {
@@ -885,8 +1114,31 @@ impl Launcher<'_> {
                 };
             }
         };
-        // Keep the existing failed-install behaviour if an executable remains.
         if fs::symlink_metadata(&app).is_ok() {
+            // Setup or a child of it may still replace files unless setup refused
+            // before recovery for lack of rights or a signed-in user.
+            let unconfirmed = match exit {
+                Ok(InstallerExit::TreeUnconfirmed(_)) => true,
+                Ok(InstallerExit::UntrackedCode(code)) => !matches!(
+                    setup_problem(code),
+                    Problem::NotAuthorized | Problem::NeedsAdministrator | Problem::NeedsSignIn
+                ),
+                _ => false,
+            };
+            if unconfirmed {
+                return Outcome::InstallerStillRunning;
+            }
+            let replaced = open_image(&app)
+                .and_then(|file| fingerprint(&file))
+                .is_ok_and(|found| found != original);
+            if replaced || !before.is_ok_and(|before| still_whole(install_dir, &before)) {
+                return recovery(
+                    Some(code),
+                    1,
+                    "setup failed and left the app incomplete".into(),
+                    true,
+                );
+            }
             return Outcome::InstallerFailed {
                 code,
                 relaunched: true,
@@ -926,7 +1178,7 @@ impl Launcher<'_> {
         // Exactly one retry; the freshly verified stage stays locked through it.
         match self
             .platform
-            .run_installer(&installer, &args, install_dir, self.timeouts)
+            .run_installer(&program, &args, install_dir, self.timeouts)
         {
             Ok(InstallerExit::Code(0) | InstallerExit::UntrackedCode(0)) => {
                 if image_missing(&app) {
@@ -978,11 +1230,27 @@ impl Launcher<'_> {
 
     fn wait_for_quiet_installation(&self, dir: &Path) -> Result<(), Blocked> {
         let deadline = Instant::now() + self.timeouts.residual;
+        let app = dir.join(APP_EXECUTABLE);
         loop {
+            // Again each time, because a client can start its proxy anew.
+            self.platform
+                .end_proxies(&app, deadline.saturating_duration_since(Instant::now()));
             let running = self
                 .platform
                 .processes_inside(dir)
                 .map_err(|e| format!("listing processes: {e}"))?;
+            // A client that starts its proxy at once leaves no quiet moment. Setup ends
+            // that proxy and moves the folder in the same breath.
+            if !running.is_empty()
+                && running.iter().all(|image| {
+                    image
+                        .file_name()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(APP_EXECUTABLE))
+                })
+                && self.platform.app_runs(&app).is_ok_and(|app_runs| !app_runs)
+            {
+                return Ok(());
+            }
             let reason = if let Some(image) = running.first() {
                 format!(
                     "{} is still running from the installation",
@@ -1030,5 +1298,34 @@ impl Launcher<'_> {
             }
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{entry_program, repair_command};
+
+    #[test]
+    fn an_entry_names_its_program_in_quotes() {
+        let setup = r"C:\Some folder\setup.exe";
+        assert_eq!(
+            entry_program(&format!(r#""{setup}" --updated "/D=C:\App""#)),
+            Some(Path::new(setup))
+        );
+        for unknown in ["", "setup.exe /S", r#""setup.exe"#, r#""" /S"#] {
+            assert_eq!(entry_program(unknown), None, "{unknown}");
+        }
+    }
+
+    #[test]
+    fn a_repair_needs_a_command_that_windows_starts() {
+        let setup = |length: usize| format!(r"C:\{}", "ж".repeat(length - 3));
+        let longest = setup(201);
+        let command = repair_command(Path::new(&longest)).unwrap();
+        assert_eq!(command.encode_utf16().count(), 259);
+        assert_eq!(entry_program(&command), Some(Path::new(&longest)));
+        assert_eq!(repair_command(Path::new(&setup(202))), None);
     }
 }
