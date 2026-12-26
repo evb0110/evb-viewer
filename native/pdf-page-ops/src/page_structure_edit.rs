@@ -838,36 +838,32 @@ fn page_subset<S: ByteSource>(
                 }
             }
         }
-        struct SubsetFormCloner<'a, 'b> {
-            context: &'a mut PageCloneContext<'b>,
-        }
-        impl crate::split_catalog::split_forms::FormCloneTarget for SubsetFormCloner<'_, '_> {
-            fn target_mut(&mut self) -> &mut Document {
-                &mut self.context.target
-            }
-
-            fn copy_object(&mut self, object: Object) -> Result<Object> {
-                self.context.clone_object_references(0, object)
-            }
-
-            fn reserve_field_id(&mut self, source_id: Option<ObjectId>) -> ObjectId {
-                match source_id {
-                    Some(id) => *self
-                        .context
-                        .object_map
-                        .entry((0, id))
-                        .or_insert_with(|| self.context.target.new_object_id()),
-                    None => self.context.target.new_object_id(),
-                }
-            }
-        }
-        let mut form_cloner = SubsetFormCloner {
-            context: &mut clone_context,
-        };
+        let identities = &clone_context.object_map;
         let form = crate::split_catalog::split_forms::split_form_with_copy(
             source,
-            &mut form_cloner,
+            &mut clone_context.target,
             &annotations,
+            &mut |object| {
+                map_page_object_references(object, None, &mut |id| {
+                    if let Some(copy) = identities.get(&(0, id)) {
+                        return Ok(Object::Reference(*copy));
+                    }
+                    // Removed page/tree references were nulled by the worklist cloner.
+                    if source
+                        .get_dictionary(id)
+                        .ok()
+                        .and_then(|dict| {
+                            dict.get(b"Type")
+                                .ok()
+                                .and_then(|value| value.as_name().ok())
+                        })
+                        .is_some_and(|kind| matches!(kind, b"Page" | b"Pages"))
+                    {
+                        return Ok(Object::Null);
+                    }
+                    Err("Form property was not cloned".into())
+                })
+            },
         )?;
         if let Some(form) = form {
             catalog.set("AcroForm", form);
@@ -1041,9 +1037,6 @@ pub(crate) fn preserve_single_source_document_metadata(
                 | b"Dests"
                 | b"Names"
         ) {
-            continue;
-        }
-        if clone_context.sources.len() == 1 && key.as_slice() == b"AcroForm" {
             continue;
         }
         if !options.include_metadata && key.as_slice() == b"Metadata" {
