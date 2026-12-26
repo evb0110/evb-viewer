@@ -534,6 +534,29 @@ describe('desktop document store', () => {
         },
     );
 
+    it('removes a saved working copy on graceful quit but keeps an interrupted Save for recovery', async () => {
+        const { pdf, entry } = await openPdf();
+        const edited = await writeTemp('edited.pdf', EDITED);
+        const saved = await store.saveOpenDocument(entry, store.documentRevisionToken(entry), {
+            commit: { kind: 'rewrite', source: edited },
+        });
+        expect(saved.status).toBe('saved');
+
+        const other = await writeTemp('other.pdf', ORIGINAL);
+        const interrupted = await store.openDocumentFromFile(other, { ownerWebContentsId: 7 });
+        await crashDuringPublish(interrupted, await writeTemp('other-edited.pdf', EDITED));
+        await rename(other, displaced(other));
+
+        await store.settleOpenDocuments();
+        await store.clearAllWorkingCopies();
+
+        expect(await readFile(pdf)).toEqual(Buffer.from(EDITED));
+        expect(await store.getDocumentStore().port.list('documents')).toEqual([interrupted.doc.id]);
+        await restart();
+        await store.collectStaleDocuments();
+        expect(await readFile(other)).toEqual(Buffer.from(ORIGINAL));
+    });
+
     it('keeps the interrupted publication journal while the destination is inaccessible', async () => {
         const { pdf, entry } = await openPdf();
         await crashDuringPublish(entry, await writeTemp('edited.pdf', EDITED));

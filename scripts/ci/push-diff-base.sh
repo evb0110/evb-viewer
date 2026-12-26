@@ -40,17 +40,27 @@ if [ -z "$ancestors" ]; then
     exit 0
 fi
 
-passing_push_shas="$(gh api --method GET \
-    "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow_file}/runs" \
-    -f event=push \
-    -f branch="${GITHUB_REF_NAME}" \
-    -f status=success \
-    -f per_page=100 \
-    --jq '.workflow_runs[] | select(.status == "completed" and .conclusion == "success") | .head_sha' 2>/dev/null)" || {
-    # The API is unreachable, so no base can be trusted to have proved anything.
-    printf '%s\n' 'unavailable-push-base'
-    exit 0
-}
+# `electron` starts from a commit that a push run on main proved, so those runs
+# count for it too. It has none of its own until its first green one.
+branches=("$GITHUB_REF_NAME")
+if [ "$GITHUB_REF_NAME" = electron ]; then
+    branches+=(main)
+fi
+
+passing_push_shas=""
+for branch in "${branches[@]}"; do
+    passing_push_shas+="$(gh api --method GET \
+        "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow_file}/runs" \
+        -f event=push \
+        -f branch="$branch" \
+        -f status=success \
+        -f per_page=100 \
+        --jq '.workflow_runs[] | select(.status == "completed" and .conclusion == "success") | .head_sha' 2>/dev/null)"$'\n' || {
+        # The API is unreachable, so no base can be trusted to have proved anything.
+        printf '%s\n' 'unavailable-push-base'
+        exit 0
+    }
+done
 
 # Newest first, as `git rev-list` prints them.
 green_ancestors="$(printf '%s\n' "$ancestors" | grep -Fx -f <(printf '%s\n' "$passing_push_shas") || true)"
