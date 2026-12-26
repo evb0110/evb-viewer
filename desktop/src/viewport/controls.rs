@@ -1067,6 +1067,13 @@ impl Viewer {
             self.dismiss(window, cx);
         }
         let changes = Changes {
+            scan: self.shared().filter(|_| !survives).and_then(|shared| {
+                let document = shared.read(cx);
+                document
+                    .scan
+                    .not_stored
+                    .map(|_| (document.key, document.scan.prefs_dirty))
+            }),
             document: self.shared().and_then(|shared| {
                 let shared = shared.read(cx);
                 let edits = shared.edits.as_ref()?;
@@ -1095,6 +1102,7 @@ impl Viewer {
         // refused synchronously, `controls.closing` is already cleared -> `Blocked`.
         if self.is_managed_board(cx)
             && changes.document.is_some()
+            && changes.scan.is_none()
             && changes.note.is_none()
             && changes.jobs.is_empty()
         {
@@ -2892,8 +2900,8 @@ impl Viewer {
                 changes,
             } => {
                 let current = self.next_document == *target;
-                // The question about jobs alone has nothing to save: Keep running, or Close.
-                let close = if changes.only_jobs() { 1 } else { 2 };
+                // When there is nothing to save, the second button closes the tab.
+                let close = if changes.without_save() { 1 } else { 2 };
                 if index == 1 && close != 1 && current {
                     // Save, then close: commit any open note draft first, then save before closing.
                     let (scope, changes) = (*scope, changes.clone());
@@ -2955,7 +2963,7 @@ impl Viewer {
                 Panel::ClearRecent | Panel::AgentSave(_) | Panel::StopOcr(_) => 2,
                 Panel::Extract(state) => state.count() + 2,
                 Panel::PrintConfirm { .. } => return self.print_confirm_key(event, window, cx),
-                Panel::ConfirmClose { changes, .. } if changes.only_jobs() => 2,
+                Panel::ConfirmClose { changes, .. } if changes.without_save() => 2,
                 Panel::ConfirmClose { .. } => 3,
                 Panel::Crop(_) => return self.crop_key(event, window, cx),
                 Panel::Equalize(_) => {

@@ -190,7 +190,7 @@ describe('browser OCR preprocessing', () => {
                 await page.getByRole('menuitem', { name: 'Recognize text (OCR)…', exact: true }).click();
                 const dialog = page.getByRole('dialog');
                 await dialog.locator('.recognition-toggle').click();
-                const preprocessing = dialog.getByRole('combobox', { name: 'Preprocessing', exact: true });
+                const preprocessing = dialog.getByRole('combobox', { name: 'Image cleanup', exact: true });
                 await preprocessing.click();
                 await page.getByRole('option', { name: mode, exact: true }).click();
                 await expect.poll(() => preprocessing.innerText()).toBe(mode);
