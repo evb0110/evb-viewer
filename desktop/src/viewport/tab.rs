@@ -413,6 +413,10 @@ pub(super) struct Sidebar {
     pub marked_words: super::marked_words::MarkedWords,
     /// Scroll state for the outer Annotations panel container when short windows overflow.
     pub annotations_scroll: gpui::ScrollHandle,
+    /// Persisted focus targets for the Annotations header `"…"` menu trigger and mode chips.
+    pub annotations_more: gpui::FocusHandle,
+    pub keep_tool_chip: gpui::FocusHandle,
+    pub pen_tablet_chip: gpui::FocusHandle,
     pub query: Option<Entity<Field>>,
     pub text: String,
     pub selected: usize,
@@ -444,6 +448,9 @@ impl Sidebar {
             notes: None,
             marked_words: Default::default(),
             annotations_scroll: gpui::ScrollHandle::new(),
+            annotations_more: cx.focus_handle().tab_stop(true),
+            keep_tool_chip: cx.focus_handle().tab_stop(true),
+            pen_tablet_chip: cx.focus_handle().tab_stop(true),
             query: None,
             text,
             selected,
@@ -1404,12 +1411,18 @@ impl Viewer {
                 self.tab.record_recent = true;
             }
         }
-        let edits = self
-            .tab
-            .shared
-            .as_ref()
-            .and_then(|shared| shared.read(cx).edits.clone());
+        let (edits, lease) = self.tab.shared.as_ref().map_or((None, None), |shared| {
+            let shared = shared.read(cx);
+            let lease = self
+                .document
+                .as_ref()
+                .and_then(|doc| shared.lease_for(&doc.grant.path));
+            (shared.edits.clone(), lease)
+        });
         if let Some(document) = &mut self.document {
+            if document.lease.is_none() {
+                document.lease = lease;
+            }
             document.project(edits);
         }
         self.hide_edited_label();
@@ -1525,7 +1538,7 @@ impl Viewer {
         let Some(shared) = self.shared().cloned() else {
             return;
         };
-        let (edits, generation, path, moved) = {
+        let (edits, generation, (path, lease), moved) = {
             let shared = shared.read(cx);
             if shared.directory().is_some() {
                 // The tab has work of its own now; the lost work is offered beside it.
@@ -1545,7 +1558,7 @@ impl Viewer {
                 self.cancel_annotation();
                 None
             };
-            (edits, shared.generation, shared.view_path(), moved)
+            (edits, shared.generation, shared.view_source(), moved)
         };
         self.end_dropped_commit(cx);
         self.invalidate_optimize(cx);
@@ -1618,7 +1631,7 @@ impl Viewer {
                 self.start_open(path, cx);
             } else {
                 self.invalidate_all_search_entry(cx);
-                self.reopen(path, generation, moved, cx);
+                self.reopen(path, lease, generation, moved, cx);
             }
             self.refresh_review(cx);
         }
@@ -1677,6 +1690,7 @@ impl Viewer {
     fn reopen(
         &mut self,
         path: PathBuf,
+        lease: Option<std::sync::Arc<crate::store::lease::ReadLease>>,
         generation: u64,
         moved: Result<Option<crate::history::pages::PageMap>, document::Forgotten>,
         cx: &mut Context<Self>,
@@ -1699,7 +1713,6 @@ impl Viewer {
             self.scan_drop_gestures();
         }
         let readers = cx.global::<session::Session>().readers.clone();
-        let lease = self.owner().and_then(|owner| owner.read(cx).lease());
         #[cfg(test)]
         let gate = readers.take_open_gate();
         let task = cx.background_executor().spawn(async move {
@@ -1981,7 +1994,17 @@ impl Viewer {
         self.tab.history.can(
             self.history_key(cx),
             step,
-            self.page,
+            self.live_anchor().page,
+            self.navigation_rows(),
+        )
+    }
+
+    /// The page Back leads to.
+    pub(super) fn back_target(&self, cx: &gpui::App) -> Option<usize> {
+        self.tab.history.target(
+            self.history_key(cx),
+            Step::Back,
+            self.live_anchor().page,
             self.navigation_rows(),
         )
     }
@@ -2004,16 +2027,7 @@ impl Viewer {
             return;
         };
         self.wheel.fence();
-        self.hold_for_jump(target.page);
-        self.page = target.page;
-        let geometry = self.layout(self.viewport, self.scale_factor);
-        let anchor = Anchor {
-            page: self.geometry_page(target.page),
-            ..target
-        };
-        self.scroll = geometry.scroll_for_anchor(&anchor, None);
-        self.geometry = Some(geometry);
-        self.rested = false;
+        self.position_anchor(target);
         self.record(
             json!({"event": "navigate", "step": format!("{step:?}"), "page": target.page,
             "pageY": target.page_y_fraction}),
@@ -2334,10 +2348,13 @@ impl Viewer {
                 .child(
                     div()
                         .id("sidebar-number-pages-toggle")
+                        .debug_selector(|| "sidebar-number-pages-toggle".into())
                         .role(Role::Button)
                         .aria_label(strings.text("pageNumbering.numberPages").to_owned())
+                        .aria_expanded(open)
                         .keyboard_control(theme)
                         .flex()
+                        .flex_none()
                         .items_center()
                         .justify_between()
                         .gap_1p5()
@@ -2378,39 +2395,23 @@ impl Viewer {
                                 .text_color(theme.muted),
                         ),
                 )
-                // Only the fields scroll, and only in a window too low for them: Apply
-                // and the opening page stay in sight.
-                .when_some(inline_form, |d, form| {
-                    d.child(
-                        div()
-                            .relative()
-                            .flex()
-                            .flex_col()
-                            .min_h_0()
-                            .child(
-                                crate::ui::focus_ring_scroll_y("sidebar-number-pages-body", scale)
-                                    .debug_selector(|| "sidebar-number-pages-body".into())
-                                    .pt(crate::ui::focus_ring_bleed(scale))
-                                    .track_scroll(&scroll)
-                                    .child(
-                                        div()
-                                            .debug_selector(|| "sidebar-number-pages-form".into())
-                                            .child(form),
-                                    ),
-                            )
-                            .child(scroll_hint(scroll.clone(), theme.muted)),
-                    )
-                })
-                .children(apply.map(|apply| div().flex().flex_none().px_1().child(apply)))
+                // Opening Page applies immediately on Enter/blur, so it sits above the
+                // numbering section; only the numbering fields scroll on a short window,
+                // keeping Opening Page and Apply numbering in sight, with Apply numbering
+                // directly below its fields.
                 .when(open, |d| {
+                    let has_numbering = inline_form.is_some();
                     d.child(
                         div()
+                            .debug_selector(|| "sidebar-opening-page-row".into())
                             .flex()
                             .flex_col()
+                            .flex_none()
                             .gap_1()
-                            .pt_1()
-                            .border_t_1()
-                            .border_color(theme.border)
+                            .px_1()
+                            .when(has_numbering, |d| {
+                                d.pb_1p5().border_b_1().border_color(theme.border)
+                            })
                             .child(
                                 div()
                                     .flex()
@@ -2463,11 +2464,31 @@ impl Viewer {
                                     cx,
                                 )
                                 .compact()
-                            }))
-                            .flex_none()
-                            .px_1(),
+                            })),
                     )
                 })
+                .when_some(inline_form, |d, form| {
+                    d.child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .min_h_0()
+                            .child(
+                                crate::ui::focus_ring_scroll_y("sidebar-number-pages-body", scale)
+                                    .debug_selector(|| "sidebar-number-pages-body".into())
+                                    .pt(crate::ui::focus_ring_bleed(scale))
+                                    .track_scroll(&scroll)
+                                    .child(
+                                        div()
+                                            .debug_selector(|| "sidebar-number-pages-form".into())
+                                            .child(form),
+                                    ),
+                            )
+                            .child(scroll_hint(scroll.clone(), theme.muted)),
+                    )
+                })
+                .children(apply.map(|apply| div().flex().flex_none().px_1().child(apply)))
                 .into_any_element(),
         )
     }
@@ -2901,7 +2922,10 @@ pub(super) mod tests {
             &shared,
             |viewer, _, _: &document::ScanProgressChanged, cx| viewer.scan_progress_changed(cx),
         ));
-        let edits = shared.read(cx).edits.clone();
+        let (edits, lease) = {
+            let shared = shared.read(cx);
+            (shared.edits.clone(), shared.lease_for(&grant.path))
+        };
         shared.update(cx, |shared, _| {
             shared.attach();
             shared.set_pages(pages.clone().into());
@@ -2912,6 +2936,7 @@ pub(super) mod tests {
         viewer.rested = true;
         viewer.document = Some(Document {
             grant: grant.clone(),
+            lease,
             id: 1,
             name: "sample.pdf".into(),
             path: grant.path.clone(),
@@ -4043,6 +4068,7 @@ pub(super) mod tests {
                 viewer.rested = false;
                 viewer.document = Some(Document {
                     grant: grant.clone(),
+                    lease: None,
                     id: 1,
                     name: "sample.pdf".into(),
                     path: path.clone(),
@@ -4830,6 +4856,7 @@ pub(super) mod tests {
                         "export-images",
                         "rotate-pages-cw",
                         "rotate-pages-ccw",
+                        "crop",
                         "insert-pages-before",
                         "insert-pages-after"
                     ],
@@ -4842,7 +4869,7 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn global_pages_commands_require_selection_while_page_menu_acts_on_clicked_page(
+    fn global_rotate_acts_on_the_current_page_and_delete_needs_a_selection(
         cx: &mut TestAppContext,
     ) {
         let (linked, cx) = linked(cx, "global-pages-selection");
@@ -4854,7 +4881,7 @@ pub(super) mod tests {
             a.update(cx, |viewer, cx| {
                 viewer.page = 2;
                 let target = viewer.document.as_ref().map(|doc| doc.id);
-                // Global app menu disables Rotate/Extract/Delete when nothing is selected.
+                // Nothing is ticked: Rotate and Extract are for the current page, Delete waits.
                 viewer.dispatch(
                     Action::Menu,
                     crate::shell::commands::Origin::Keyboard,
@@ -4864,41 +4891,45 @@ pub(super) mod tests {
                 );
                 let choices = viewer.controls.choices(cx);
                 assert!(choices.contains(&"insert-pages-after"));
-                for id in [
-                    "delete-pages",
-                    "extract-pages",
-                    "rotate-pages-cw",
-                    "rotate-pages-ccw",
-                ] {
-                    assert!(
-                        !choices.contains(&id),
-                        "{id} must be disabled in global Pages menu with no selection"
-                    );
+                for id in ["extract-pages", "rotate-pages-cw", "rotate-pages-ccw"] {
+                    assert!(choices.contains(&id), "{id} acts on the current page");
                 }
+                assert!(!choices.contains(&"delete-pages"));
                 viewer.close_menu(window, cx);
-                // Direct global dispatch with no selection must not fall back to the current page.
-                for action in [
-                    Action::DeletePages,
-                    Action::RotatePagesClockwise,
-                    Action::RotatePagesCounterclockwise,
-                    Action::ExtractPages,
+                use crate::shell::commands::Origin;
+                // Delete never falls back to the current page, and the assistant's commands are for
+                // selected pages only.
+                for (action, origin) in [
+                    (Action::DeletePages, Origin::Menu),
+                    (Action::RotatePagesClockwise, Origin::Agent),
+                    (Action::ExtractPages, Origin::Agent),
                 ] {
-                    viewer.dispatch(
-                        action,
-                        crate::shell::commands::Origin::Menu,
-                        target,
-                        window,
-                        cx,
-                    );
+                    viewer.dispatch(action, origin, target, window, cx);
                 }
                 assert!(!viewer.controls.picking());
             })
         });
-        assert!(
-            operated(&log, "tab-a").is_empty(),
-            "zero-selection global page commands must not mutate the current page"
-        );
+        assert!(operated(&log, "tab-a").is_empty());
         assert!(!cx.update(|_, cx| shared.read(cx).paging));
+
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(
+                    Action::RotatePagesClockwise,
+                    crate::shell::commands::Origin::Menu,
+                    target,
+                    window,
+                    cx,
+                );
+            })
+        });
+        assert_eq!(
+            operated(&log, "tab-a"),
+            [json!([2])],
+            "Rotate turns the current page"
+        );
+        cx.run_until_parked();
 
         // Page context menu on clicked page 2 still acts on page 2 even with nothing selected.
         cx.update(|window, cx| {
@@ -4911,7 +4942,7 @@ pub(super) mod tests {
                 viewer.chosen(choice, window, cx);
             })
         });
-        assert_eq!(operated(&log, "tab-a"), [json!([2])]);
+        assert_eq!(operated(&log, "tab-a"), [json!([2]), json!([2])]);
         cx.run_until_parked();
         let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
         let _ = fs::remove_dir_all(dir);
@@ -5171,7 +5202,7 @@ pub(super) mod tests {
                 found.searching = running;
                 found.cancelled = cancelled;
                 found.error = error.clone();
-                viewer.reopen(dir.join("pages.pdf"), 0, Ok(None), cx);
+                viewer.reopen(dir.join("pages.pdf"), None, 0, Ok(None), cx);
             });
             cx.run_until_parked();
             cx.read(|cx| {

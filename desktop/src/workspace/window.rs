@@ -261,6 +261,20 @@ fn workspace(root: &ui::Root) -> Entity<WorkspaceWindow> {
     ui::content(root).expect("a workspace window's root wraps its workspace")
 }
 
+/// During key dispatch the window is borrowed, so read its root directly.
+pub(crate) fn has_open_menu_or_dialog(window: &Window, cx: &App) -> bool {
+    let Some(root) = window.root::<ui::Root>().flatten() else {
+        return false;
+    };
+    let workspace = workspace(root.read(cx));
+    let workspace = workspace.read(cx);
+    workspace.split_menu_open(cx)
+        || workspace.active_viewer().is_some_and(|viewer| {
+            let viewer = viewer.read(cx);
+            viewer.menu_open(cx) || viewer.dialog_kind().is_some()
+        })
+}
+
 /// Escape in `window` drops the page number being typed over its pages. Returns whether there was one.
 pub fn drop_page_entry(window: &Window, cx: &mut App) -> bool {
     let Some(root) = window.root::<ui::Root>().flatten() else {
@@ -394,6 +408,9 @@ pub(super) struct WindowNotice {
     /// The folder of a document that cannot open yet. Its notice comes at every start until the reader
     /// wants to hear no more of it.
     pub unproved: Option<PathBuf>,
+    /// The specific detached Scan Cleanup write whose failure this notice reports; acknowledged by
+    /// write id on dismissal or expiry so closing an older notice never clears a newer failure.
+    pub scan_failure: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1911,10 +1928,42 @@ impl WorkspaceWindow {
                 kept_original: None,
                 copy: None,
                 unproved: None,
+                scan_failure: None,
             };
             self.push_window_notice_toast(&notice, wait_for_active_window, cx);
             self.notices.push(notice);
         }
+        cx.notify();
+    }
+
+    pub(super) fn add_scan_failure_notice(
+        &mut self,
+        failure_id: u64,
+        text: String,
+        detail: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .notices
+            .iter()
+            .any(|notice| notice.scan_failure == Some(failure_id))
+        {
+            return;
+        }
+        let id = self.next_notice_id;
+        self.next_notice_id += 1;
+        let notice = WindowNotice {
+            id,
+            text,
+            detail: Some(detail),
+            persistent: false,
+            kept_original: None,
+            copy: None,
+            unproved: None,
+            scan_failure: Some(failure_id),
+        };
+        self.push_window_notice_toast(&notice, false, cx);
+        self.notices.push(notice);
         cx.notify();
     }
 
@@ -1935,6 +1984,7 @@ impl WorkspaceWindow {
                     kept_original: None,
                     copy: None,
                     unproved: None,
+                    scan_failure: None,
                 };
                 self.push_window_notice_toast(&notice, false, cx);
                 self.notices.push(notice);
@@ -1985,6 +2035,7 @@ impl WorkspaceWindow {
                 kept_original: Some(kept),
                 copy: None,
                 unproved: None,
+                scan_failure: None,
             };
             self.push_window_notice_toast(&notice, false, cx);
             self.notices.push(notice);
@@ -2013,6 +2064,7 @@ impl WorkspaceWindow {
             kept_original: None,
             copy: Some(copy),
             unproved: None,
+            scan_failure: None,
         };
         self.push_window_notice_toast(&notice, false, cx);
         match shown {
@@ -2059,6 +2111,7 @@ impl WorkspaceWindow {
             kept_original: None,
             copy: None,
             unproved: Some(folder),
+            scan_failure: None,
         };
         self.next_notice_id += 1;
         self.push_window_notice_toast(&notice, false, cx);
@@ -2101,7 +2154,16 @@ impl WorkspaceWindow {
         })
         .on_expire(move |cx| {
             let _ = expire_weak.update(cx, |workspace, cx| {
-                workspace.notices.retain(|entry| entry.id != notice_id);
+                if let Some(index) = workspace
+                    .notices
+                    .iter()
+                    .position(|entry| entry.id == notice_id)
+                {
+                    let removed = workspace.notices.remove(index);
+                    if let Some(failure_id) = removed.scan_failure {
+                        session::acknowledge_scan_write_failure(failure_id, cx);
+                    }
+                }
                 cx.notify();
             });
         });
@@ -2576,6 +2638,9 @@ impl WorkspaceWindow {
                     "evb-viewer-next: could not forget kept-original notice for {}: {error}",
                     kept.original.display()
                 );
+            }
+            if let Some(failure_id) = removed.scan_failure {
+                session::acknowledge_scan_write_failure(failure_id, cx);
             }
         }
         cx.notify();
@@ -3491,7 +3556,6 @@ impl WorkspaceWindow {
         }
     }
 
-    #[cfg(test)]
     pub(super) fn split_menu_open(&self, cx: &App) -> bool {
         self.split_menu.read(cx).is_open()
     }
@@ -5995,7 +6059,12 @@ impl Render for WorkspaceWindow {
         let panes = self.node_element(&layout, body, px(0.), window, cx);
         // The bars show the zoom, which follows the size of the active pane.
         let cache_chrome = !window.is_a11y_active() && shown_pane(cx) == old_pane;
-        let shared_toolbar = (!zen).then(|| {
+        let shared_toolbar = if zen {
+            // In fullscreen `SharedToolbar::render` yields only the active viewer's
+            // deferred menu overlay (or `Empty`) with zero layout height, keeping its
+            // viewer subscription live so command search paints immediately.
+            self.chrome.toolbar().clone().into_any_element()
+        } else {
             let cacheable = self
                 .active_viewer()
                 .is_none_or(|viewer| viewer.read(cx).toolbar_cacheable(cx));
@@ -6013,7 +6082,7 @@ impl Render for WorkspaceWindow {
             } else {
                 self.chrome.toolbar().clone().into_any_element()
             }
-        });
+        };
         let shared_status_bar = (!zen).then(|| {
             let status_bar = self.chrome.status_bar().clone();
             if cache_chrome {
@@ -6115,6 +6184,8 @@ impl Render for WorkspaceWindow {
             commands::TaskManager => Action::TaskManager,
             commands::Find => Action::Find,
             commands::PageNavigation => Action::Reader(Command::PageNavigation),
+            commands::FirstPage => Action::FirstPage,
+            commands::LastPage => Action::LastPage,
             commands::PreviousPage => Action::PreviousPage,
             commands::NextPage => Action::NextPage,
             commands::ZoomIn => Action::Reader(Command::Zoom),
@@ -6165,6 +6236,7 @@ impl Render for WorkspaceWindow {
             commands::Ocr => Action::Reader(Command::Ocr),
             commands::ToggleTextReview => Action::Reader(Command::ToggleTextReview),
             commands::AppMenu => Action::Menu,
+            commands::SearchCommands => Action::SearchCommands,
             commands::NavigateBack => Action::Reader(Command::NavigateBack),
             commands::NavigateForward => Action::Reader(Command::NavigateForward),
             commands::ToggleSidebar => Action::Reader(Command::ToggleSidebar),
@@ -6278,7 +6350,7 @@ impl Render for WorkspaceWindow {
         .capture_key_down(|_, window, cx| Settings::follow_display(window, cx))
         .child(display_follower())
         .children(top_strip)
-        .children(shared_toolbar)
+        .child(shared_toolbar)
         .child(
             div()
                 .flex_1()

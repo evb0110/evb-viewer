@@ -2386,6 +2386,7 @@ fn appends_and_updates_visible_free_text_editor_as_incremental_revision() {
                 text_boxes: vec![TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
                     page_index: 0,
                     stable_key: "pdfjs_internal_editor_0".to_string(),
                     annotation_id: None,
@@ -2471,6 +2472,7 @@ fn text_box_create_round_trips_canonical_properties_and_metadata() {
             text_boxes: vec![TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
                 page_index: 0,
                 stable_key: "text-box-create".to_string(),
                 annotation_id: None,
@@ -2581,6 +2583,7 @@ fn combined_note_geometry_and_text_box_save_preserves_entity_modified_at() {
             text_boxes: vec![TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
                 page_index: 0,
                 stable_key: "combined-text-box".to_string(),
                 annotation_id: None,
@@ -2636,6 +2639,7 @@ fn combined_note_geometry_and_text_box_save_preserves_entity_modified_at() {
             text_boxes: vec![TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
                 page_index: 0,
                 stable_key: "combined-text-box".to_string(),
                 annotation_id: Some(format_pdf_object_ref(text_box_id)),
@@ -2865,6 +2869,7 @@ fn updates_foreign_text_box_in_place_and_preserves_unowned_keys_and_popup() {
             text_boxes: vec![TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
                 page_index: 0,
                 stable_key: "foreign-text-box".to_string(),
                 annotation_id: Some(format!("{} {} R", foreign_id.0, foreign_id.1)),
@@ -2937,6 +2942,7 @@ fn updates_foreign_text_box_in_place_and_preserves_unowned_keys_and_popup() {
     let edit = TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
         page_index: 0, stable_key: "foreign-text-box".to_string(),
         annotation_id: Some(format_pdf_object_ref(foreign_id)), text: "edited foreign text".to_string(),
         rect: [20.0, 25.0, 160.0, 80.0], rotation: 0, font_size: 18.0, color: [200, 0, 0],
@@ -2979,6 +2985,7 @@ fn updates_foreign_text_box_in_place_and_preserves_unowned_keys_and_popup() {
         let edit = TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
             page_index: 0, stable_key: "foreign-text-box".to_string(),
             annotation_id: Some(format_pdf_object_ref(foreign_id)), text: text.to_string(),
             rect: [20.0, 25.0, 160.0, 80.0], rotation: 0, font_size: 12.0, color,
@@ -3011,6 +3018,7 @@ fn updates_foreign_text_box_in_place_and_preserves_unowned_keys_and_popup() {
     let edit = TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
         page_index: 0, stable_key: "foreign-text-box".to_string(),
         annotation_id: Some(format_pdf_object_ref(foreign_id)), text: "Fill probe".to_string(),
         rect: [20.0, 25.0, 160.0, 80.0], rotation: 0, font_size: 12.0, color: [245, 158, 11],
@@ -3113,6 +3121,7 @@ fn updates_imported_free_text_editor_by_pdf_reference_without_duplication() {
             text_boxes: vec![TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
                 page_index: 0,
                 stable_key: "pdf-ref-imported".to_string(),
                 annotation_id: Some(format_pdf_object_ref(imported_ref)),
@@ -3180,6 +3189,7 @@ fn incremental_mixed_free_text_mutations_preserve_every_page_annotation() {
                 TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
                     page_index: 0,
                     stable_key: "freetext-first".to_string(),
                     annotation_id: None,
@@ -3195,6 +3205,7 @@ fn incremental_mixed_free_text_mutations_preserve_every_page_annotation() {
                 TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
                     page_index: 0,
                     stable_key: "freetext-second".to_string(),
                     annotation_id: None,
@@ -3250,6 +3261,7 @@ fn accepts_pdfjs_free_text_border_rounding_past_the_page_edge() {
     let editor = TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
         page_index: 0,
         stable_key: "pdfjs_internal_editor_0".to_string(),
         annotation_id: None,
@@ -3672,6 +3684,7 @@ fn unicode_text_boxes_append_reopen_with_verified_font_subsets() {
         let editor = TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
                 page_index: 0,
                 stable_key: format!("unicode-{index}"),
                 annotation_id: None,
@@ -3729,6 +3742,7 @@ fn text_box_appearance_shrinks_text_that_needs_more_lines_than_its_box() {
         let editor = TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
             page_index: 0, stable_key: "fit".to_string(), annotation_id: None, text: text.to_string(),
             rect: [10.0, 10.0, 10.0 + width, 10.0 + height], rotation: 0, font_size: 16.0,
             color: [0, 0, 0], author: None, created_at: None, modified_at: None,
@@ -3758,6 +3772,7 @@ fn narrow_text_box_keeps_its_size_when_lines_end_in_spaces() {
     let editor = TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
         page_index: 0, stable_key: "narrow".to_string(), annotation_id: None,
         text: "A word. A phrase. A word. A phrase. A word. A phrase.".to_string(),
         rect: [540.0, 220.0, 600.6584, 671.7922], rotation: 0, font_size: 22.0,
@@ -3812,6 +3827,7 @@ fn edited_foreign_text_boxes_reopen_at_the_size_they_draw_whole() {
         let editor = TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
             page_index: 0, stable_key: "foreign".to_string(),
             annotation_id: Some(format!("{} {} R", foreign_id.0, foreign_id.1)), text: text.to_string(), rect: rect.map(|v| v + 1e-5),
             rotation: 0, font_size: 22.0, color: [245, 158, 11], author: None, created_at: None, modified_at: None,
@@ -3852,6 +3868,7 @@ fn text_boxes_of_one_save_share_one_font_subset() {
         let text_boxes = (0..count).map(|index| TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
             page_index: 0, stable_key: format!("latin-{index}"), annotation_id: None,
             text: format!("Box {index}: AV office ffi, pp. 12-15"),
             rect: [5.0, 5.0 + f64::from(index % 4) * 22.0, 195.0, 25.0 + f64::from(index % 4) * 22.0],
@@ -3883,6 +3900,7 @@ fn text_box_rotation_preserves_canonical_rect_for_every_page_rotation() {
             let editor = TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
                 page_index: 0, stable_key: "rotated-text".to_string(), annotation_id: None,
                 text: "Привет שלום".to_string(), rect: [60.0, 25.0, 140.0, 75.0], rotation,
                 font_size: 10.0, color: [0, 0, 0], author: None, created_at: None, modified_at: None,
@@ -3915,6 +3933,7 @@ fn text_box_rotation_preserves_canonical_rect_for_every_page_rotation() {
             let recolour = TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
                 page_index: 0, stable_key: "rotated-text".to_string(), annotation_id: None,
                 text: "Привет שלום".to_string(), rect: [60.00001, 25.0, 139.99998, 75.0], rotation,
                 font_size: 10.0, color: [200, 0, 0], author: None, created_at: None, modified_at: None,
@@ -3969,6 +3988,7 @@ fn rotated_text_box_accepts_canonical_rect_outside_page_when_visible_bounds_fit(
     let editor = TextBoxMutation {
                     source: None,
                     original_appearance: None,
+                    page_rotation: None,
         page_index: 0, stable_key: "rotated-edge-text".to_string(), annotation_id: None,
         text: "Edge".to_string(), rect: [-15.0, 40.0, 65.0, 60.0], rotation: 90,
         font_size: 10.0, color: [0, 0, 0], author: None, created_at: None, modified_at: None,
@@ -5388,6 +5408,7 @@ fn evb_affine_copy_keeps_editable_geometry_and_appearance_through_save() {
                      font_size: f64| TextBoxMutation {
                         source: None,
                         original_appearance: None,
+                        page_rotation: None,
                         page_index: 0,
                         stable_key: "affine-box".into(),
                         annotation_id,
@@ -5584,6 +5605,7 @@ fn evb_affine_copy_refuses_mirror_singular_nonfinite_and_keeps_foreign_matrix() 
     let editor = TextBoxMutation {
         source: None,
         original_appearance: None,
+        page_rotation: None,
         page_index: 0,
         stable_key: "affine-box".into(),
         annotation_id: None,

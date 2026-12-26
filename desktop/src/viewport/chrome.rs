@@ -5,16 +5,23 @@
 //! pane never notifies `WorkspaceWindow` or re-renders inactive panes. Controls
 //! bind directly to the active `Entity<Viewer>` through its own
 //! `Context<Viewer>`, with no proxy or second command router.
-use super::Viewer;
+use super::{
+    PilotEdit, Source, Status, Viewer, Zoom,
+    controls::status_bar::{
+        SaveDotState, resolve_save_dot_state, revision_file_bytes, status_save_action,
+    },
+};
 use crate::{
     field,
-    shell::{settings::Settings, theme::Theme},
+    shell::{commands::Focus, settings::Settings, theme::Theme},
     ui::tokens,
+    workspace::{document::SaveFailure, navigation::Step},
 };
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled,
-    Subscription, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Context, Entity, EntityId, IntoElement, ParentElement, Render,
+    Size, Styled, Subscription, Window, div, prelude::*, px,
 };
+use std::path::PathBuf;
 #[cfg(test)]
 use std::{cell::Cell, rc::Rc};
 
@@ -87,30 +94,407 @@ impl SharedChrome {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ZoomKey {
+    FitWidth,
+    FitHeight,
+    Manual(u64),
+}
+
+impl From<Zoom> for ZoomKey {
+    fn from(zoom: Zoom) -> Self {
+        match zoom {
+            Zoom::FitWidth => Self::FitWidth,
+            Zoom::FitHeight => Self::FitHeight,
+            Zoom::Manual(scale) => Self::Manual(scale.to_bits()),
+        }
+    }
+}
+
+/// Visual inputs last painted by `SharedToolbar`.
+/// Owner: `SharedToolbar`; limit: 1 entry per window, cleared on viewer switch, settings change,
+/// fullscreen, or whenever an overlay/editor/composition makes the toolbar uncacheable.
+#[derive(PartialEq, Eq)]
+struct ToolbarKey {
+    pane: Size<gpui::Pixels>,
+    viewport: (u64, u64),
+    docked_widths: (u32, u32),
+    page: usize,
+    total_pages: usize,
+    widest_label: usize,
+    page_label: Option<String>,
+    zoom: ZoomKey,
+    zoom_percent: i64,
+    rotation: u16,
+    status_opening: bool,
+    keeping_start: bool,
+    start_tool: bool,
+    dialog_more_tools: bool,
+    focus: Focus,
+}
+
+/// Visual inputs last painted by `SharedStatusBar`.
+/// Owner: `SharedStatusBar`; limit: 1 entry per window, cleared on viewer switch, settings change,
+/// fullscreen, or whenever review mode / missing revision size requires a fresh render.
+#[derive(PartialEq, Eq)]
+struct StatusBarKey {
+    pane: Size<gpui::Pixels>,
+    viewport: (u64, u64),
+    docked_widths: (u32, u32),
+    is_start_tool: bool,
+    has_document: bool,
+    visual_pending: bool,
+    file_path: Option<PathBuf>,
+    title: Option<String>,
+    revision_bytes: Option<u64>,
+    zoom_percent: i64,
+    save_state: SaveDotState,
+    save_actionable: bool,
+    failed_save: Option<SaveFailure>,
+    document_id: Option<u64>,
+}
+
+impl Viewer {
+    fn pending_toolbar_page(&self) -> usize {
+        if self.continuous
+            && let Some(geometry) = &self.geometry
+        {
+            self.indicated_page(geometry, geometry.settled(self.scroll))
+        } else {
+            self.page
+        }
+    }
+
+    fn pending_zoom_percent(&self, page: usize) -> i64 {
+        if self.document.is_none() || matches!(self.status, Status::Opening) {
+            return 0;
+        }
+        if !matches!(self.zoom, Zoom::Manual(_))
+            && (self.viewport.0 <= 0.0 || self.viewport.1 <= 0.0)
+        {
+            return 0;
+        }
+        (self.scale_for_target(page, self.viewport) * 100.0).round() as i64
+    }
+
+    fn docked_widths_bits(&self, cx: &App) -> (u32, u32) {
+        let [left, right] = self.docked_widths(cx);
+        (left.to_bits(), right.to_bits())
+    }
+
+    fn visual_chrome_focus(&self, page: usize, cx: &App) -> Focus {
+        let kept = self.keeping_start_while_opening(cx);
+        let document = self.document.as_ref().filter(|_| !kept);
+        let edits = document.and_then(|doc| doc.edits.as_ref());
+        let total_pages = self.pages().len();
+        let (previous, next) = self.view_mode.turn_targets(page, total_pages);
+        let visual_busy = self.visual_busy_shown(cx);
+        let raw_saving = self.shared().is_some_and(|shared| shared.read(cx).saving);
+        let opening_now = !kept && matches!(self.status, Status::Opening);
+        Focus {
+            document: document.map(|doc| doc.id),
+            pdf: document.is_some_and(|doc| matches!(doc.source, Source::Pdf(_))),
+            whiteboard: document.is_some() && self.is_whiteboard(cx),
+            editable: !kept && self.editable(),
+            can_annotate: !kept && self.can_annotate(),
+            has_path: !kept && self.saved_path(cx).is_some(),
+            tool: self.tool_in_hand(cx).map(super::editor::Tool::action),
+            dirty: self.unsaved(cx),
+            undo: self.editor.image.is_some() || edits.is_some_and(PilotEdit::can_undo),
+            redo: edits.is_some_and(PilotEdit::can_redo),
+            busy: if visual_busy {
+                self.editor.busy_non_save() || self.controls.picking() || opening_now
+            } else {
+                opening_now
+            },
+            continuous: self.continuous,
+            actual_size: matches!(self.zoom, Zoom::Manual(scale) if (scale - 1.0).abs() < 0.0001),
+            fit_width: self.zoom == Zoom::FitWidth,
+            fit_height: self.zoom == Zoom::FitHeight,
+            equalize_widths: self.equalize_widths,
+            view_mode: self.view_mode,
+            hand: self.hand,
+            facing: self.view_mode != crate::layout::ViewMode::Single,
+            has_previous_page: previous.is_some(),
+            has_next_page: next.is_some(),
+            zoom_area: self.area_armed,
+            assistant_enabled: crate::assistant::runtime::enabled(cx),
+            assistant_open: crate::assistant::panel::is_open(&self.tab.id, self, cx),
+            pen_tablet_mode: cx.global::<Settings>().active.pen_tablet_mode,
+            back: self.can_navigate(Step::Back, cx),
+            forward: self.can_navigate(Step::Forward, cx),
+            sidebar: self.tab.sidebar.as_ref().is_some_and(|s| s.open),
+            annotations_open: self
+                .tab
+                .sidebar
+                .as_ref()
+                .is_some_and(|s| s.open && s.panel == super::tab::Panel::Annotations),
+            saving: visual_busy && raw_saving,
+            save_failed: self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).save_failed()),
+            review: self.review_open(),
+            scan: self.scan_open(),
+            exporting: self.exporting() || matches!(self.capture, super::capture::Capture::Copying),
+            exporting_docx: self.exporting_docx(),
+            here: page.saturating_sub(1) as u32,
+            total_pages,
+            ..Focus::default()
+        }
+    }
+
+    fn toolbar_uncacheable(&self, cx: &App) -> bool {
+        !self.toolbar_cacheable(cx)
+            || self.controls.menu_stale()
+            || self.controls.page_editor_field().is_some()
+            || self.changed_places_ready()
+            || self.review_open()
+            || self.editor.composing()
+    }
+
+    fn toolbar_matches(&self, key: &ToolbarKey, cx: &App) -> bool {
+        if self.toolbar_uncacheable(cx) {
+            return false;
+        }
+        let page = self.pending_toolbar_page();
+        let viewport = (self.viewport.0.to_bits(), self.viewport.1.to_bits());
+        let docked_widths = self.docked_widths_bits(cx);
+        let widest_label = self
+            .document
+            .as_ref()
+            .map_or(0, |doc| doc.labels.widest_label());
+        let start_tool =
+            self.is_settings_page() || self.is_combine_page() || self.is_task_manager_page();
+        if key.pane != self.pane
+            || key.viewport != viewport
+            || key.docked_widths != docked_widths
+            || key.page != page
+            || key.total_pages != self.pages().len()
+            || key.widest_label != widest_label
+            || key.zoom != ZoomKey::from(self.zoom)
+            || key.zoom_percent != self.pending_zoom_percent(page)
+            || key.rotation != self.rotation
+            || key.status_opening != matches!(self.status, Status::Opening)
+            || key.keeping_start != self.keeping_start_while_opening(cx)
+            || key.start_tool != start_tool
+            || key.dialog_more_tools != (self.controls.dialog_kind() == Some("more-tools"))
+            || key.focus != self.visual_chrome_focus(page, cx)
+        {
+            return false;
+        }
+        let has_labels = self
+            .document
+            .as_ref()
+            .is_some_and(|doc| doc.labels.present());
+        if has_labels {
+            let label = self
+                .document
+                .as_ref()
+                .and_then(|doc| doc.labels.label(page));
+            key.page_label == label
+        } else {
+            key.page_label.is_none()
+        }
+    }
+
+    fn capture_toolbar_key(&self, cx: &App) -> Option<ToolbarKey> {
+        if self.toolbar_uncacheable(cx) {
+            return None;
+        }
+        let page = self.page;
+        let widest_label = self
+            .document
+            .as_ref()
+            .map_or(0, |doc| doc.labels.widest_label());
+        let page_label = self
+            .document
+            .as_ref()
+            .filter(|doc| doc.labels.present())
+            .and_then(|doc| doc.labels.label(page));
+        Some(ToolbarKey {
+            pane: self.pane,
+            viewport: (self.viewport.0.to_bits(), self.viewport.1.to_bits()),
+            docked_widths: self.docked_widths_bits(cx),
+            page,
+            total_pages: self.pages().len(),
+            widest_label,
+            page_label,
+            zoom: ZoomKey::from(self.zoom),
+            zoom_percent: self.pending_zoom_percent(page),
+            rotation: self.rotation,
+            status_opening: matches!(self.status, Status::Opening),
+            keeping_start: self.keeping_start_while_opening(cx),
+            start_tool: self.is_settings_page()
+                || self.is_combine_page()
+                || self.is_task_manager_page(),
+            dialog_more_tools: self.controls.dialog_kind() == Some("more-tools"),
+            focus: self.visual_chrome_focus(page, cx),
+        })
+    }
+
+    fn status_bar_matches(&self, viewer_id: EntityId, key: &StatusBarKey, cx: &App) -> bool {
+        if self.review_open() {
+            return false;
+        }
+        let is_start_tool = self.is_settings_page()
+            || self.is_combine_page()
+            || self.is_task_manager_page()
+            || self.keeping_start_while_opening(cx);
+        let has_document = !is_start_tool && self.document.is_some();
+        let visual_pending = matches!(self.status, Status::Opening | Status::Presenting);
+        let revision_bytes = self
+            .document
+            .as_ref()
+            .and_then(|doc| revision_file_bytes(&doc.revision));
+        if has_document && !visual_pending && revision_bytes.is_none() {
+            return false;
+        }
+        let page = self.pending_toolbar_page();
+        let viewport = (self.viewport.0.to_bits(), self.viewport.1.to_bits());
+        let docked_widths = self.docked_widths_bits(cx);
+        let zoom_percent = self.pending_zoom_percent(page);
+        let focus = self.visual_chrome_focus(page, cx);
+        let save_state = resolve_save_dot_state(
+            focus.pdf,
+            visual_pending,
+            focus.saving,
+            focus.save_failed,
+            self.shows_unsaved(cx),
+        );
+        let document_id = self.document.as_ref().map(|doc| doc.id);
+        let failed_save = self.shared().and_then(|shared| shared.read(cx).failed_save);
+        let failure = failed_save
+            .filter(|failed| {
+                failed
+                    .owner
+                    .is_some_and(|(view, id)| view == viewer_id && Some(id) == document_id)
+            })
+            .map(|failed| failed.kind);
+        let save_actionable = status_save_action(failure).state(focus).enabled;
+        if key.pane != self.pane
+            || key.viewport != viewport
+            || key.docked_widths != docked_widths
+            || key.is_start_tool != is_start_tool
+            || key.has_document != has_document
+            || key.visual_pending != visual_pending
+            || key.revision_bytes != revision_bytes
+            || key.zoom_percent != zoom_percent
+            || key.save_state != save_state
+            || key.save_actionable != save_actionable
+            || key.failed_save != failed_save
+            || key.document_id != document_id
+        {
+            return false;
+        }
+        let file_path = (!is_start_tool).then(|| self.saved_path(cx)).flatten();
+        if key.file_path.as_deref() != file_path {
+            return false;
+        }
+        if !is_start_tool && file_path.is_none() {
+            key.title.as_deref() == Some(self.title(cx).as_str())
+        } else {
+            key.title.is_none()
+        }
+    }
+
+    fn capture_status_bar_key(&self, viewer_id: EntityId, cx: &App) -> Option<StatusBarKey> {
+        if self.review_open() {
+            return None;
+        }
+        let is_start_tool = self.is_settings_page()
+            || self.is_combine_page()
+            || self.is_task_manager_page()
+            || self.keeping_start_while_opening(cx);
+        let has_document = !is_start_tool && self.document.is_some();
+        let visual_pending = matches!(self.status, Status::Opening | Status::Presenting);
+        let revision_bytes = self
+            .document
+            .as_ref()
+            .and_then(|doc| revision_file_bytes(&doc.revision));
+        if has_document && !visual_pending && revision_bytes.is_none() {
+            return None;
+        }
+        let page = self.page;
+        let focus = self.visual_chrome_focus(page, cx);
+        let save_state = resolve_save_dot_state(
+            focus.pdf,
+            visual_pending,
+            focus.saving,
+            focus.save_failed,
+            self.shows_unsaved(cx),
+        );
+        let document_id = self.document.as_ref().map(|doc| doc.id);
+        let failed_save = self.shared().and_then(|shared| shared.read(cx).failed_save);
+        let failure = failed_save
+            .filter(|failed| {
+                failed
+                    .owner
+                    .is_some_and(|(view, id)| view == viewer_id && Some(id) == document_id)
+            })
+            .map(|failed| failed.kind);
+        let save_actionable = status_save_action(failure).state(focus).enabled;
+        let file_path = (!is_start_tool)
+            .then(|| self.saved_path(cx))
+            .flatten()
+            .map(std::path::Path::to_path_buf);
+        let title = (!is_start_tool && file_path.is_none()).then(|| self.title(cx));
+        Some(StatusBarKey {
+            pane: self.pane,
+            viewport: (self.viewport.0.to_bits(), self.viewport.1.to_bits()),
+            docked_widths: self.docked_widths_bits(cx),
+            is_start_tool,
+            has_document,
+            visual_pending,
+            file_path,
+            title,
+            revision_bytes,
+            zoom_percent: self.pending_zoom_percent(page),
+            save_state,
+            save_actionable,
+            failed_save,
+            document_id,
+        })
+    }
+}
+
 pub(crate) struct SharedToolbar {
     viewer: Option<Entity<Viewer>>,
     _viewer_sub: Option<Subscription>,
     _settings_sub: Subscription,
+    last_key: Option<ToolbarKey>,
     #[cfg(test)]
     renders: Rc<Cell<usize>>,
 }
 
 impl SharedToolbar {
     fn new(cx: &mut Context<Self>) -> Self {
-        let _settings_sub = cx.observe_global::<Settings>(|_, cx| cx.notify());
+        let _settings_sub = cx.observe_global::<Settings>(|bar, cx| {
+            bar.last_key = None;
+            cx.notify();
+        });
         Self {
             viewer: None,
             _viewer_sub: None,
             _settings_sub,
+            last_key: None,
             #[cfg(test)]
             renders: Rc::new(Cell::new(0)),
         }
     }
 
     fn set_viewer(&mut self, next: Option<Entity<Viewer>>, cx: &mut Context<Self>) {
-        self._viewer_sub = next
-            .as_ref()
-            .map(|viewer| cx.observe(viewer, |_, _, cx| cx.notify()));
+        self.last_key = None;
+        self._viewer_sub = next.as_ref().map(|viewer| {
+            cx.observe(viewer, |bar, viewer, cx| {
+                if !bar
+                    .last_key
+                    .as_ref()
+                    .is_some_and(|key| viewer.read(cx).toolbar_matches(key, cx))
+                {
+                    cx.notify();
+                }
+            })
+        });
         self.viewer = next;
         cx.notify();
     }
@@ -121,14 +505,21 @@ impl Render for SharedToolbar {
         #[cfg(test)]
         self.renders.set(self.renders.get() + 1);
         if crate::shell::fullscreen(window) {
-            return gpui::Empty.into_any_element();
+            self.last_key = None;
+            return self
+                .viewer
+                .as_ref()
+                .and_then(|viewer| viewer.read(cx).controls.menu_layer(cx))
+                .unwrap_or_else(|| gpui::Empty.into_any_element());
         }
         let Some(viewer) = self.viewer.clone() else {
+            self.last_key = None;
             return empty_toolbar(cx);
         };
         let (bar, zoom_popover, menu_layer) = viewer.update(cx, |viewer, cx| {
             viewer.render_shared_toolbar(crate::ui::content_size(window).width, window, cx)
         });
+        self.last_key = viewer.read(cx).capture_toolbar_key(cx);
         let commit_page = viewer.clone();
         let cancel_page = viewer.clone();
         let commit_zoom = viewer.clone();
@@ -177,26 +568,40 @@ pub(crate) struct SharedStatusBar {
     viewer: Option<Entity<Viewer>>,
     _viewer_sub: Option<Subscription>,
     _settings_sub: Subscription,
+    last_key: Option<StatusBarKey>,
     #[cfg(test)]
     renders: Rc<Cell<usize>>,
 }
 
 impl SharedStatusBar {
     fn new(cx: &mut Context<Self>) -> Self {
-        let _settings_sub = cx.observe_global::<Settings>(|_, cx| cx.notify());
+        let _settings_sub = cx.observe_global::<Settings>(|bar, cx| {
+            bar.last_key = None;
+            cx.notify();
+        });
         Self {
             viewer: None,
             _viewer_sub: None,
             _settings_sub,
+            last_key: None,
             #[cfg(test)]
             renders: Rc::new(Cell::new(0)),
         }
     }
 
     fn set_viewer(&mut self, next: Option<Entity<Viewer>>, cx: &mut Context<Self>) {
-        self._viewer_sub = next
-            .as_ref()
-            .map(|viewer| cx.observe(viewer, |_, _, cx| cx.notify()));
+        self.last_key = None;
+        self._viewer_sub = next.as_ref().map(|viewer| {
+            cx.observe(viewer, |bar, viewer, cx| {
+                if !bar.last_key.as_ref().is_some_and(|key| {
+                    viewer
+                        .read(cx)
+                        .status_bar_matches(viewer.entity_id(), key, cx)
+                }) {
+                    cx.notify();
+                }
+            })
+        });
         self.viewer = next;
         cx.notify();
     }
@@ -207,12 +612,18 @@ impl Render for SharedStatusBar {
         #[cfg(test)]
         self.renders.set(self.renders.get() + 1);
         if crate::shell::fullscreen(window) {
+            self.last_key = None;
             return gpui::Empty.into_any_element();
         }
         let Some(viewer) = self.viewer.clone() else {
+            self.last_key = None;
             return empty_status_bar(cx);
         };
-        viewer.update(cx, |viewer, cx| viewer.status_bar(window, cx))
+        let element = viewer.update(cx, |viewer, cx| viewer.status_bar(window, cx));
+        self.last_key = viewer
+            .read(cx)
+            .capture_status_bar_key(viewer.entity_id(), cx);
+        element
     }
 }
 
@@ -306,7 +717,7 @@ impl Render for ChromeViewerHost {
             .flex_col()
             .bg(theme.chrome)
             .text_color(theme.text)
-            .children((!zen).then(|| self.chrome.toolbar().clone()))
+            .child(self.chrome.toolbar().clone())
             .child(div().flex_1().min_h_0().child(self.viewer.clone()))
             .children((!zen).then(|| self.chrome.status_bar().clone()))
     }

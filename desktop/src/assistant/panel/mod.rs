@@ -559,6 +559,7 @@ fn mount_with_state(
         conversation_status.as_ref(),
         field,
         popover_entity,
+        buttons[0].clone(),
         buttons[2].clone(),
         pasted,
         composer_error,

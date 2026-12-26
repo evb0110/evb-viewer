@@ -565,7 +565,7 @@ mod tests {
                     });
                 });
             }
-            cx.simulate_keystrokes("escape");
+            cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.cancel_note(window, cx)));
             cx.run_until_parked();
         }
         app.quit();

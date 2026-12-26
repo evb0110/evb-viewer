@@ -926,7 +926,7 @@ impl Viewer {
         self.delete_annotations(&self.editor.selected.clone(), cx);
     }
 
-    fn delete_annotations(&mut self, ids: &[String], cx: &mut Context<Self>) {
+    pub(super) fn delete_annotations(&mut self, ids: &[String], cx: &mut Context<Self>) {
         if self.editor.busy() {
             return;
         }
@@ -935,8 +935,13 @@ impl Viewer {
         };
         match edits.change_selection(ids.iter().map(|id| (id.as_str(), AnnotationEdit::Delete))) {
             Ok(true) => {
+                let generation = edits.generation();
+                let can_undo = edits.can_undo();
                 self.editor.select(None);
                 self.commit_edits(edits, cx);
+                if can_undo {
+                    self.record_annotation_removed(generation);
+                }
                 self.record(json!({"event":"annotation-deleted"}));
             }
             Ok(false) => {}
