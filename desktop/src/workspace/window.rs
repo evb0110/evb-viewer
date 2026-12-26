@@ -28,6 +28,7 @@ use super::{
     tab_menu::{self, TabCommand},
 };
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     bounded_json::shown,
     engine::Error,
@@ -51,9 +52,9 @@ use crate::{
         tokens,
     },
     viewport::{
-        ChoiceRow, LostWork, Opened, Options, SharedChrome, TabEvent, TabLifecycleInput, TabSeed,
-        TabTemperature, ViewState, Viewer, WorkspaceContext, pool_tier, resolve_tab_lifecycle,
-        text_lost_in_files,
+        AboutFrom, ChoiceRow, LostWork, Opened, Options, SharedChrome, TabEvent, TabLifecycleInput,
+        TabSeed, TabTemperature, ViewState, Viewer, WorkspaceContext, pool_tier,
+        resolve_tab_lifecycle, text_lost_in_files,
     },
 };
 use futures::channel::oneshot;
@@ -150,9 +151,6 @@ pub fn seeds(
                     // A recovered working copy supplies its owner explicitly.
                     // A plain source tab must not inherit its unsaved edits.
                     from_disk: document.is_none(),
-                    note: document
-                        .as_ref()
-                        .and_then(|d| d.read(cx).note(&tab.tab_id).cloned()),
                     lost_work: directory
                         .or(tab.lost_directory.as_ref())
                         .filter(|_| document.is_none())
@@ -1118,6 +1116,10 @@ impl WorkspaceWindow {
         (self.model.active_tab(), tabs)
     }
 
+    pub(super) fn tab_viewer(&self, tab: &str) -> Option<&Entity<Viewer>> {
+        self.tabs.get(tab)
+    }
+
     /// M23: brings a tab to the front as clicking it would.
     pub fn activate_tab(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.tabs.contains_key(tab) {
@@ -1755,6 +1757,7 @@ impl WorkspaceWindow {
         }
     }
 
+    #[cfg(any(test, not(target_os = "macos")))]
     pub(super) fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.run(
             Action::Reader(crate::shell::catalog::Command::Settings),
@@ -1764,6 +1767,39 @@ impl WorkspaceWindow {
         if let Some(viewer) = self.active_viewer().cloned() {
             viewer.update(cx, |viewer, cx| viewer.show_about(window, cx));
         }
+    }
+
+    /// Opens About and Acknowledgements, whose Back button leads to what is in front now.
+    pub(super) fn show_acknowledgements(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.active_viewer().cloned();
+        let before_tab = self.model.active_tab().cloned();
+        if let Some(viewer) = &before
+            && viewer.read(cx).about_shown()
+        {
+            return;
+        }
+        let in_settings = before
+            .as_ref()
+            .is_some_and(|viewer| viewer.read(cx).is_settings_page());
+        let tabs = self.tabs.len();
+        self.run(
+            Action::Reader(crate::shell::catalog::Command::Settings),
+            window,
+            cx,
+        );
+        let Some(viewer) = self.active_viewer().cloned() else {
+            return;
+        };
+        let from = match before {
+            Some(before) if before != viewer => AboutFrom::Tab {
+                tab: before_tab.unwrap_or_default(),
+                viewer: before.downgrade(),
+                opened: self.tabs.len() > tabs,
+            },
+            _ if in_settings => AboutFrom::Settings,
+            _ => AboutFrom::Start,
+        };
+        viewer.update(cx, |viewer, cx| viewer.show_acknowledgements(from, cx));
     }
 
     pub(super) fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2827,6 +2863,27 @@ impl WorkspaceWindow {
                 };
                 let id = self.add(seed, false, window, cx);
                 self.activate(&id, window, cx);
+            }
+            TabEvent::LeaveAbout { to, opened } => {
+                let from = tab.to_owned();
+                if self.tabs.contains_key(to) {
+                    self.activate(to, window, cx);
+                } else if let Some((handle, _)) = session::find_tab(to, cx) {
+                    let to = to.clone();
+                    // Last, so the close of this tab does not take the focus back.
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, |workspace, window, cx| {
+                            session::activate_if_inactive(window);
+                            workspace.activate_tab(&to, window, cx);
+                        });
+                    });
+                } else {
+                    // Closed since: the settings stay.
+                    return;
+                }
+                if *opened {
+                    self.close_tab(&from, window, cx);
+                }
             }
             TabEvent::PagesExtracted(written) => {
                 if let Some(handle) = WorkspaceHandle::of(window.window_handle())
@@ -4743,10 +4800,10 @@ impl WorkspaceWindow {
                         tab.bg(theme.tab_quiet)
                             .text_color(theme.muted)
                             .rounded_t(px(tokens::CONTROL_RADIUS))
-                            .hover(move |s| s.bg(theme.chrome).text_color(theme.text))
+                            .control_states(theme.strip.lifting(theme.text), false)
                     })
                     .when(!shown, |tab| {
-                        tab.hover(move |s| s.bg(theme.tab_hover).text_color(theme.text))
+                        tab.control_states(theme.strip.lifting(theme.text), false)
                     })
                     .when(moving, |tab| tab.opacity(0.6))
                     .when(divider, |tab| {
@@ -4851,7 +4908,7 @@ impl WorkspaceWindow {
                             .update(cx, |workspace, cx| workspace.activate(&lifted, window, cx));
                         cx.new(|_| dragged.clone())
                     })
-                    .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(theme.selected))
+                    .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(theme.strip.on))
                     .on_drop(cx.listener({
                         let pane = pane.id.clone();
                         move |workspace, paths: &gpui::ExternalPaths, window, cx| {
@@ -4935,7 +4992,7 @@ impl WorkspaceWindow {
                                 )
                                 .size(close_size)
                                 .radius(px(tokens::RADIUS_XS))
-                                .hover_bg(theme.row_action_hover)
+                                .states(theme.row)
                                 .on_click(cx.listener(
                                     move |workspace, _: &ClickEvent, window, cx| {
                                         cx.stop_propagation();
@@ -4988,7 +5045,7 @@ impl WorkspaceWindow {
                 .icon_size(px(14. * scale))
                 .radius(px(tokens::CONTROL_RADIUS))
                 .icon_color(theme.dimmed)
-                .hover_bg(theme.subtle_hover)
+                .states(theme.strip)
                 .hover_fg(theme.text)
                 .on_click(cx.listener(
                     move |workspace, _: &ClickEvent, window, cx| {
@@ -5017,17 +5074,9 @@ impl WorkspaceWindow {
         .size(px(action_size))
         .icon_size(px(14. * scale))
         .radius(px(tokens::CONTROL_RADIUS))
-        .icon_color(if split_open {
-            theme.primary
-        } else {
-            theme.dimmed
-        })
-        .bg(if split_open {
-            theme.subtle_hover
-        } else {
-            gpui::transparent_black()
-        })
-        .hover_bg(theme.subtle_hover)
+        .icon_color(if split_open { theme.text } else { theme.dimmed })
+        .open(split_open)
+        .states(theme.strip)
         .hover_fg(theme.text)
         .disabled(split_disabled)
         .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
@@ -5471,6 +5520,19 @@ impl WorkspaceWindow {
                     first_size.height = first_length;
                     second_size.height = second_length;
                 }
+                // The divider reaches further over a page, but never over the thumb of its bar.
+                let bar_above = !horizontal
+                    && first.panes_at_foot().iter().any(|pane| {
+                        let active = self.model.pane(pane).and_then(|pane| pane.active.as_ref());
+                        active
+                            .and_then(|tab| self.tabs.get(tab))
+                            .is_some_and(|viewer| viewer.read(cx).has_bar_at_foot())
+                    });
+                let above = if bar_above {
+                    ui::SashAdjacent::Scrollbar
+                } else {
+                    ui::SashAdjacent::Page
+                };
                 let entity = cx.entity();
                 let split = id.clone();
                 let orientation = *orientation;
@@ -5525,8 +5587,7 @@ impl WorkspaceWindow {
                     if horizontal {
                         [ui::SashAdjacent::Scrollbar, ui::SashAdjacent::Panel]
                     } else {
-                        // The tabs of a lower pane start right at the divider and keep their full height.
-                        [ui::SashAdjacent::Scrollbar, ui::SashAdjacent::Tabs]
+                        [above, ui::SashAdjacent::Tabs]
                     },
                     f32::from(first_length),
                     min_px..=max_px,

@@ -1116,9 +1116,29 @@ fn the_whole_toolbar_height_presses_a_button_and_only_there(cx: &mut gpui::TestA
         cx.read(|cx| view.read(cx).editor.tool.is_some())
     };
     let x = note.center().x;
+    let check_fill = |cx: &mut VisualTestContext, y, on| {
+        use crate::shell::{settings::Settings, theme::Theme};
+        cx.simulate_mouse_move(point(x, y), None, Modifiers::none());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let colors = Theme::new(cx.global::<Settings>().active.dark).bar;
+            let fill = if on { colors.on_hover } else { colors.hover };
+            let center = note.scale(window.scale_factor()).center();
+            assert!(
+                window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| quad.bounds.contains(&center)
+                        && quad.background == gpui::solid_background(fill)),
+                "toolbar fill at {y:?}, on={on}"
+            );
+        });
+    };
     for y in [bar.top() + px(0.5), bar.bottom() - px(2.)] {
+        check_fill(cx, y, false);
         cx.simulate_click(point(x, y), Modifiers::none());
         assert!(armed(cx), "a press at {y:?} is on the button");
+        check_fill(cx, y, true);
         cx.simulate_click(point(x, y), Modifiers::none());
         assert!(!armed(cx), "and is one press, not two");
     }

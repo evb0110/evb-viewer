@@ -126,7 +126,7 @@ export default {
             mixedNote: 'As zonas de imagem funcionam no modo de saída “Texto + imagens”.',
             useMixedOutput: 'Usar saída mista',
             delete: 'Excluir a zona selecionada',
-            resizeHandle: 'Redimensionar a zona a partir do {direction}',
+            resizeHandle: 'Redimensionar a zona ({direction})',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'canto superior esquerdo',
@@ -1159,6 +1159,9 @@ export default {
         inventoryIncompleteTitle: 'Lista de anotações incompleta',
         inventoryIncompleteDocumentParseFailure: 'Não foi possível ler as anotações existentes deste PDF.',
         inventoryIncompleteUnreadablePages: 'Algumas páginas não puderam ser lidas, portanto suas anotações não aparecem nesta lista.',
+        incompleteThread: 'Não é possível excluir este comentário porque podem faltar respostas.',
+        inventoryIncompleteUnreadablePageAt: 'Não foi possível ler algumas anotações da página {pages}.',
+        inventoryIncompleteUnreadablePagesAt: 'Não foi possível ler algumas anotações das páginas {pages}.',
         inventoryIncompleteScanLimit:
             'Este documento é grande demais para ser verificado por completo, portanto faltam algumas anotações nesta lista.',
         noAnnotationsFound: 'Nenhuma anotação encontrada.',
@@ -2032,7 +2035,11 @@ export default {
             other: '{count} resultados',
         }),
         forQuery: 'para “{query}”',
-        showingRange: 'Correspondências {start}–{end}. Continue com Próximo ou Anterior.',
+        showingRange: 'Correspondências {start}–{end}. Continue com “Próxima correspondência” ou “Correspondência anterior”.',
+        position: '{current} de {total}',
+        positionPartial: '{current} de {total}+',
+        wrappedToFirst: 'Continuando do primeiro resultado',
+        wrappedToLast: 'Continuando do último resultado',
         page: 'Página {page}',
         pageWithCount: plural({
             one: 'Página {page} ({count} correspondência)',
@@ -2090,6 +2097,7 @@ export default {
         citedPage: '(p. {page})',
         citedPages: '(p. {first}–{last})',
         copySelectionToClipboard: 'Copiar Seleção para a Área de Transferência',
+        searchInDocument: 'Localizar no Documento',
         markupSelection: 'Anotar Seleção',
         highlight: 'Destaque',
         underline: 'Sublinhado',
@@ -2214,6 +2222,8 @@ export default {
         unsavedChanges: 'Alterações não salvas: clique para salvar',
         allSaved: 'Todas as alterações salvas',
         saveFailed: 'O último salvamento falhou',
+        retryCopy: 'Tentar salvar uma cópia de novo…',
+        saveOriginal: 'Salvar em {name}',
         saveChanges: 'Salvar alterações',
         savingChanges: 'Salvando alterações',
         fileSizeUnknown: 'Tamanho: -',
@@ -2272,6 +2282,17 @@ export default {
         canceled: 'Operação de páginas cancelada. O documento não foi alterado.',
         elapsed: '{time} decorridos',
         exportPages: 'Exportar páginas',
+        extractUnknown: 'Não foi possível verificar os anexos ou os metadados. Escolha o que omitir.',
+        extractPageItems: 'Os itens exclusivos de cada página são mantidos.',
+        extractShared: 'Uma página ou outro item usa os dados a omitir. Nenhum PDF foi criado.',
+        extractIncludesBoth:
+            'Os anexos de todo o documento e os metadados do documento permanecem no novo PDF, a menos que você escolha deixá-los de fora.',
+        extractIncludesAttachments: 'Os anexos de todo o documento permanecem no novo PDF, a menos que você escolha deixá-los de fora.',
+        extractIncludesMetadata:
+            'Os metadados do documento (como título, autor e datas) permanecem no novo PDF, a menos que você escolha deixá-los de fora.',
+        extractOmitAttachments: 'Deixar de fora os anexos de todo o documento',
+        extractOmitMetadata: 'Deixar de fora os metadados do documento',
+        extractAction: 'Extrair…',
     },
     activity: {
         regionLabel: 'Tarefas em andamento',
@@ -2304,6 +2325,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Avisos de terceiros',
         privacyPolicyLinkLabel: 'Política de privacidade',
         backToViewer: 'Voltar ao visualizador',
+        backTo: 'Voltar para “{name}”',
     },
     settings: {
         search: 'Pesquisar nas configurações',
@@ -2588,6 +2610,11 @@ export default {
         },
     },
     errors: {
+        disk: {
+            appFull: 'O disco onde o EVB Viewer armazena seus dados está cheio. Libere espaço e tente novamente.',
+            full: 'Não há espaço livre em disco nem cota suficiente para concluir esta operação. Libere espaço e tente novamente.',
+            temporaryFull: 'O disco para arquivos temporários está cheio. Libere espaço e tente novamente.',
+        },
         capture: {
             smallerPixels: 'Selecione uma área menor (no máximo {limit} pixels de cada lado).',
             smallerFile: 'Selecione uma área menor (no máximo {limit} MiB em PNG).',
@@ -2635,6 +2662,8 @@ export default {
                 other: 'Você selecionou {count} arquivos, o que excede o limite de {limit}. Nenhum arquivo foi aberto.',
             }),
             openNotFound: 'Não foi possível abrir “{name}”. O arquivo pode ter sido movido ou excluído.',
+            onlineOnly: 'Este arquivo está armazenado apenas online e não pôde ser baixado. Verifique sua conexão e tente novamente.',
+            partDownloadFailed: 'Não foi possível baixar uma parte deste documento. Verifique sua conexão e tente novamente.',
             passwordPromptTitle: 'Senha necessária',
             passwordPromptDescription: 'Digite a senha de “{name}” para abrir este PDF.',
             passwordPromptLabel: 'Senha',
@@ -2905,6 +2934,7 @@ export default {
             documentLeftOut: 'Não foi possível recuperar um documento de uma sessão anterior. Os arquivos dele foram mantidos em {path}.',
             documentExposed:
                 'Não foi possível recuperar um documento de uma sessão anterior. Os arquivos dele estão em {path}. Não inicie uma versão anterior do EVB Viewer até que esses arquivos sejam movidos para outra pasta, porque ela os excluiria.',
+            earlierDraftMissing: 'O rascunho anterior não foi encontrado em {path}. Só foi possível recuperar as alterações legíveis.',
             changesLeftOut:
                 'Não foi possível ler algumas alterações não salvas. As demais estão abertas e uma cópia completa foi mantida em {path}.',
             windowLeftOut: 'Não foi possível reabrir as abas de uma janela anterior. Os dados delas foram mantidos em {path}.',

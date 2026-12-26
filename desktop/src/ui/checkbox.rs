@@ -13,6 +13,7 @@ use super::tokens::{
     OPACITY_DISABLED, RADIUS_2XL, RADIUS_XS, SPACE_3XL, SPACE_3XS, SPACE_10XL,
 };
 use crate::shell::{settings::Settings, theme::Theme};
+use crate::ui::ControlStates as _;
 use accesskit::Toggled;
 use gpui::{
     App, BoxShadow, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
@@ -289,8 +290,6 @@ impl RenderOnce for Checkbox {
         let on_click = self.on_change.clone();
         let click_focus = handle.clone();
         let is_card = self.variant == CheckboxVariant::Card;
-        let card_hover_bg = Hsla::from(rgba(palette.bg_elevated)).opacity(0.5);
-        let card_hover_border = theme.strong_border;
 
         let mut root = div()
             .id(self.id.clone())
@@ -311,8 +310,6 @@ impl RenderOnce for Checkbox {
             })
             .when(is_card, |el| {
                 // Permanent 1px border + inset focus shadow: zero layout shift across states.
-                let checked_bg = theme.primary.opacity(0.10);
-                let checked_border = theme.primary.opacity(0.50);
                 el.w_full()
                     .p(s(SPACE_10XL))
                     .rounded(s(RADIUS_2XL))
@@ -320,26 +317,24 @@ impl RenderOnce for Checkbox {
                     .border_color(if focused && !disabled {
                         theme.primary
                     } else if active_fill {
-                        checked_border
+                        theme.primary.opacity(0.50)
                     } else {
                         theme.border
                     })
-                    .bg(if active_fill {
-                        checked_bg
-                    } else {
-                        theme.chrome
+                    .bg(theme.chrome)
+                    .map(|card| match disabled {
+                        true if active_fill => theme.raised.mark_on(card),
+                        true => card,
+                        false => card.control_states(theme.raised, active_fill),
                     })
+                    // The card holds more than its title.
+                    .text_color(theme.text)
                     .when(focused && !disabled, |card| {
                         card.shadow(vec![
                             BoxShadow::new(px(0.), px(0.), theme.primary)
                                 .spread_radius(s(DROP_INDICATOR_HEIGHT))
                                 .inset(),
                         ])
-                    })
-                    .when(!disabled && !active_fill && !focused, |card| {
-                        card.hover(move |style| {
-                            style.bg(card_hover_bg).border_color(card_hover_border)
-                        })
                     })
             })
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())

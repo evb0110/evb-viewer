@@ -21,6 +21,7 @@ use super::{
     },
     tooltip::TooltipExt as _,
 };
+use crate::ui::ControlStates as _;
 use crate::{
     field::Field,
     shell::{settings::Settings, theme::Theme},
@@ -828,7 +829,6 @@ impl RenderOnce for NumberFieldElement {
             let focus_after_down = field_focus.clone();
             let focus_after_click = field_focus.clone();
             let hover_fg = theme.strong;
-            let hover_bg = theme.hover;
             let icon_color = if btn_disabled {
                 theme.dimmed
             } else {
@@ -852,7 +852,7 @@ impl RenderOnce for NumberFieldElement {
                 .text_color(icon_color)
                 .when(btn_disabled, |el| el.opacity(OPACITY_DISABLED))
                 .when(!btn_disabled, |el| {
-                    el.hover(move |st| st.bg(hover_bg).text_color(hover_fg))
+                    el.control_states(theme.raised.lifting(hover_fg), false)
                 })
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     window.prevent_default();
