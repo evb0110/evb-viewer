@@ -67,9 +67,9 @@ pub(super) enum Tool {
     Squiggly,
     /// A FreeText label.
     Text,
-    /// Freehand ink; stays armed for the next stroke.
+    /// Freehand ink.
     Draw,
-    /// A shape drawn by dragging; stays armed for the next one.
+    /// A shape drawn by dragging.
     Shape(super::figures::Figure),
 }
 
@@ -680,8 +680,10 @@ impl Viewer {
                     Tool::StrikeOut => styles.strikethrough_color = Some(color.into()),
                     Tool::Squiggly => styles.squiggly_color = Some(color.into()),
                     Tool::Text => styles.text_color = color.into(),
-                    Tool::Draw => styles.ink_color = Some(color.into()),
-                    Tool::Shape(_) => styles.shape_color = Some(color.into()),
+                    Tool::Draw | Tool::Shape(_) => {
+                        styles.ink_color = Some(color.into());
+                        styles.shape_color = Some(color.into());
+                    }
                 }
                 Settings::set_annotation_styles(styles, cx);
             }
@@ -1209,8 +1211,15 @@ impl Viewer {
         let page_index = stroke.page_index;
         let paths = stroke.finish();
         match edits.ink(page_index, &paths, color, width, opacity) {
-            Ok(_) => {
+            Ok(id) => {
                 self.commit_edits(edits, cx);
+                if self.keep_tool_active(Tool::Draw, cx) {
+                    self.editor.select(None);
+                } else {
+                    self.editor.tool = None;
+                    self.editor.hand_before = false;
+                    self.editor.select(Some(id));
+                }
                 self.record(json!({"event":"ink-added","page":page_index + 1,
                     "points":paths.iter().map(Vec::len).sum::<usize>(),"paths":paths.len()}));
             }

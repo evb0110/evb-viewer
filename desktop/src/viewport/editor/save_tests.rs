@@ -136,6 +136,10 @@ fn a_stroke_drawn_while_a_save_runs_is_kept_for_the_next_save(cx: &mut gpui::Tes
         viewer.stroke_end(cx);
     };
     cx.update(|window, cx| {
+        crate::shell::settings::Settings::set_preference(
+            crate::shell::settings::PreferenceEdit::AnnotationKeepActive(true),
+            cx,
+        );
         view.update(cx, |viewer, cx| {
             let (_, mut edits) = viewer.edit_snapshot().unwrap();
             edits.set_fake_publish_for_test();

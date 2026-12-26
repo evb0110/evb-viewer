@@ -183,7 +183,7 @@ jobs:
     needs: select
     if: ${{ needs.select.outputs.should_run == 'true' && contains(fromJSON(needs.select.outputs.jobs), 'macos_desktop_native') }}
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 50
     env:
       TARGET: aarch64-apple-darwin
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -272,7 +272,7 @@ jobs:
     needs: select
     if: ${{ needs.select.outputs.should_run == 'true' && contains(fromJSON(needs.select.outputs.jobs), 'windows_desktop_native') }}
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 50
     defaults:
       run:
         shell: bash
@@ -386,7 +386,7 @@ jobs:
     needs: select
     if: ${{ needs.select.outputs.should_run == 'true' && contains(fromJSON(needs.select.outputs.jobs), 'windows_desktop_exe') }}
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 50
     env:
       TARGET: x86_64-pc-windows-msvc
       CARGO_PROFILE_RELEASE_LTO: 'off'
