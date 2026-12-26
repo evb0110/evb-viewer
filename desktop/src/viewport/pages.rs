@@ -27,7 +27,6 @@ use gpui::{
 use serde_json::json;
 use std::{
     collections::BTreeSet,
-    path::Path,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -1095,12 +1094,7 @@ impl Viewer {
             return;
         };
         let Targets { pages, generation } = targets;
-        let directory = source
-            .destination
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or(Path::new("."))
-            .to_owned();
+        let directory = crate::output::folder(&source.destination);
         let name = extract_name(&source.destination, &pages);
         let destination = cx.prompt_for_new_path(&directory, Some(&name));
         self.controls.set_picker(true);
