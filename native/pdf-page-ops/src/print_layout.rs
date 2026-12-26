@@ -26,8 +26,8 @@ use print_annotations::*;
 pub(crate) use viewer_flatten::flatten_viewer_appearances;
 
 pub(crate) use crate::print_sheet::{
-    multiply_affine, plan_sheets, PrintDirection, PrintOrientation, PrintPaper, PrintScaling,
-    PrintViewMode, SlotPlacement, TargetPaper,
+    multiply_affine, plan_sheets, PrintDirection, PrintOrientation, PrintScaling, PrintViewMode,
+    SlotPlacement, TargetPaper,
 };
 
 pub(crate) const MAX_PRINT_LAYOUT_WARNING_SAMPLES: usize = 32;
@@ -1062,7 +1062,7 @@ fn build_print_layout_with_spellings(
         PrintDirection::Ltr,
         orientation,
         PrintScaling::Fit,
-        TargetPaper::FixedSheet(PrintPaper::a4()),
+        TargetPaper::LegacyA4,
     ) {
         let sheet = Sheet {
             width: plan.width,

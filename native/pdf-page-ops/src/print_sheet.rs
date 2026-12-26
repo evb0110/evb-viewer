@@ -5,7 +5,9 @@
 
 const A4_WIDTH_PT: f64 = 595.28;
 const A4_HEIGHT_PT: f64 = 841.89;
+#[cfg(test)]
 const PT_PER_INCH: f64 = 72.0;
+#[cfg(test)]
 const MM_PER_INCH: f64 = 25.4;
 
 /// A gain smaller than one percent is treated as rounding rather than a reason
@@ -54,8 +56,7 @@ pub enum PrintScaling {
     ShrinkToFit,
     /// Scale uniformly up or down to fill the printable area.
     Fit,
-    /// Print at 1:1 (scale 1.0), centred on the physical sheet and clipped to
-    /// the printable bounds.
+    /// Print at 1:1 (scale 1.0), centred in the printable area.
     ActualSize,
 }
 
@@ -124,6 +125,7 @@ impl PrintPaper {
 
     /// Builds a paper description from physical size and a top-left printable
     /// area in points (as reported by GDI or Direct2D after unit conversion).
+    #[cfg(test)]
     pub fn from_printable(
         width: f64,
         height: f64,
@@ -150,6 +152,7 @@ impl PrintPaper {
 
     /// Builds a paper description from millimeter values (as returned by the
     /// XDG Print portal `page-setup` dictionary).
+    #[cfg(test)]
     pub fn from_millimeters(
         width_mm: f64,
         height_mm: f64,
@@ -171,6 +174,7 @@ impl PrintPaper {
 
     /// Builds a paper description from device pixel counts and DPI (as reported
     /// by Windows `GetDeviceCaps`).
+    #[cfg(test)]
     pub fn from_device_pixels(
         dpi: (f64, f64),
         size: (f64, f64),
@@ -219,6 +223,8 @@ impl PrintPaper {
     }
 
     /// Printable area in physical sheet space (lower-left origin).
+    /// Each axis falls back to the full sheet span independently if its
+    /// margins leave no positive printable span.
     pub fn printable_rect(self) -> SheetRect {
         let width = positive_dimension(self.width);
         let height = positive_dimension(self.height);
@@ -226,22 +232,21 @@ impl PrintPaper {
         let bottom = non_negative(self.margin_bottom);
         let right = non_negative(self.margin_right);
         let top = non_negative(self.margin_top);
-        let printable_width = width - left - right;
-        let printable_height = height - bottom - top;
-        if printable_width > 0.0 && printable_height > 0.0 {
-            SheetRect {
-                x: left,
-                y: bottom,
-                width: printable_width,
-                height: printable_height,
-            }
+        let (x, printable_width) = if width - left - right > 0.0 {
+            (left, width - left - right)
         } else {
-            SheetRect {
-                x: 0.0,
-                y: 0.0,
-                width,
-                height,
-            }
+            (0.0, width)
+        };
+        let (y, printable_height) = if height - bottom - top > 0.0 {
+            (bottom, height - bottom - top)
+        } else {
+            (0.0, height)
+        };
+        SheetRect {
+            x,
+            y,
+            width: printable_width,
+            height: printable_height,
         }
     }
 }
@@ -249,15 +254,18 @@ impl PrintPaper {
 /// How the output sheet size relates to the printer's paper.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TargetPaper {
+    /// Original text protocol, including its spread and sub-point sizing rules.
+    LegacyA4,
     /// Size each sheet to the natural bounding box of the page or spread so a
     /// downstream system dialog (such as macOS `NSPrintPanel`) chooses paper.
     Natural,
     /// Place onto a known paper size, orienting the sheet MediaBox to match the
     /// chosen orientation (for PDF output handed to CUPS, portal, or browser).
     FixedSheet(PrintPaper),
-    /// Place onto a printer's fixed-orientation physical paper; in Auto
-    /// orientation, turn the content 90 degrees CCW on the sheet instead of
-    /// changing sheet dimensions (for Windows GDI and Direct2D).
+    /// Place onto a printer's fixed-orientation physical paper; turns content
+    /// 90 degrees CCW on the sheet instead of changing sheet dimensions when
+    /// Auto benefits from turning or when explicit Portrait/Landscape differs
+    /// from the paper's physical orientation (for Windows GDI and Direct2D).
     FixedFeed(PrintPaper),
 }
 
@@ -409,6 +417,53 @@ fn plan_one_sheet(
     };
 
     match target {
+        TargetPaper::LegacyA4 => {
+            let single = view_mode == PrintViewMode::Single;
+            let landscape = match orientation {
+                PrintOrientation::Auto => !single || natural_w > natural_h,
+                PrintOrientation::Landscape => true,
+                PrintOrientation::Portrait => false,
+            };
+            let paper = PrintPaper::a4().oriented(landscape);
+            let scale = if single {
+                (paper.width / natural_w.max(1.0)).min(paper.height / natural_h.max(1.0))
+            } else {
+                (paper.width / natural_w).min(paper.height / natural_h)
+            };
+            let x = (paper.width - natural_w * scale) / 2.0;
+            let y = (paper.height - natural_h * scale) / 2.0;
+            let content = SheetRect {
+                x,
+                y,
+                width: natural_w * scale,
+                height: natural_h * scale,
+            };
+            let slots = local_slots
+                .into_iter()
+                .map(|(page_index, lx, _, w, h)| SlotPlacement {
+                    page_index,
+                    x: x + lx * scale,
+                    y: if single {
+                        y
+                    } else {
+                        paper.height - y - h * scale
+                    },
+                    width: w * scale,
+                    height: h * scale,
+                    scale,
+                    turned: false,
+                })
+                .collect();
+            SheetPlan {
+                width: paper.width,
+                height: paper.height,
+                printable: paper.printable_rect(),
+                content,
+                scale,
+                turned: false,
+                slots,
+            }
+        }
         TargetPaper::Natural => {
             let slots = local_slots
                 .into_iter()
@@ -464,7 +519,8 @@ fn plan_one_sheet(
         TargetPaper::FixedFeed(paper) => {
             let printable = paper.printable_rect();
             let turned = match orientation {
-                PrintOrientation::Portrait | PrintOrientation::Landscape => false,
+                PrintOrientation::Portrait => paper.width > paper.height,
+                PrintOrientation::Landscape => paper.width < paper.height,
                 PrintOrientation::Auto => should_turn_for_boxes(
                     natural_w,
                     natural_h,
@@ -495,8 +551,14 @@ fn place_on_sheet(
     let scale = compute_scale(eff_w, eff_h, printable.width, printable.height, scaling);
     let drawn_w = eff_w * scale;
     let drawn_h = eff_h * scale;
-    let origin_x = center_axis(paper.width, printable.x, printable.width, drawn_w);
-    let origin_y = center_axis(paper.height, printable.y, printable.height, drawn_h);
+    let origin_x = center_axis(paper.width, printable.x, printable.width, drawn_w, scaling);
+    let origin_y = center_axis(
+        paper.height,
+        printable.y,
+        printable.height,
+        drawn_h,
+        scaling,
+    );
 
     let slots = local_slots
         .iter()
@@ -577,16 +639,16 @@ fn should_turn_for_boxes(
             turned > upright * AUTO_TURN_GAIN
         }
         PrintScaling::ActualSize => {
+            let fits = |b: (f64, f64)| content_w <= b.0 && content_h <= b.1;
+            if fits(upright_box) || fits(turned_box) {
+                return !fits(upright_box);
+            }
             let upright_visible = content_w.min(upright_box.0) * content_h.min(upright_box.1);
             let turned_visible = content_w.min(turned_box.0) * content_h.min(turned_box.1);
             if turned_visible > upright_visible * AUTO_TURN_GAIN {
                 return true;
             }
             if upright_visible > turned_visible * AUTO_TURN_GAIN {
-                return false;
-            }
-            let clipped = content_w > upright_box.0 || content_h > upright_box.1;
-            if !clipped {
                 return false;
             }
             let upright_fit = (upright_box.0 / content_w).min(upright_box.1 / content_h);
@@ -596,18 +658,13 @@ fn should_turn_for_boxes(
     }
 }
 
-/// Centres `drawn` on the physical sheet of length `sheet`. When `drawn` fits
-/// inside the printable span `[printable_start, printable_start + printable_len]`,
-/// clamps inside it so asymmetric hardware margins never clip a fitted page.
-/// When `drawn` exceeds the printable span (Actual Size), keeps the true
-/// physical centre so 1:1 rulers and margins do not shift off-centre.
-fn center_axis(sheet: f64, printable_start: f64, printable_len: f64, drawn: f64) -> f64 {
-    let centered = (sheet - drawn) / 2.0;
-    if drawn <= printable_len {
-        centered.clamp(printable_start, printable_start + printable_len - drawn)
-    } else {
-        centered
+fn center_axis(sheet: f64, start: f64, span: f64, drawn: f64, scaling: PrintScaling) -> f64 {
+    let remaining = span - drawn;
+    if scaling == PrintScaling::ActualSize {
+        return start + remaining / 2.0;
     }
+    // A fitted edge can overshoot by one ULP. Subtract before adding the margin.
+    ((sheet - drawn) / 2.0).clamp(start, start + remaining.max(0.0))
 }
 
 fn positive_dimension(value: f64) -> f64 {
@@ -734,7 +791,7 @@ mod tests {
     }
 
     #[test]
-    fn actual_size_keeps_exact_scale_and_physical_centre_with_asymmetric_margins() {
+    fn actual_size_keeps_exact_scale_and_printable_centre_with_asymmetric_margins() {
         let paper = asymmetric_a4();
         let actual = plan_sheets(
             &[A4],
@@ -749,9 +806,9 @@ mod tests {
         approx(plan.scale, 1.0);
         approx(plan.content.width, A4.0);
         approx(plan.content.height, A4.1);
-        // Physical centre, NOT shifted upward by the 36 pt bottom hardware margin.
+
         approx(plan.content.x, (paper.width - A4.0) / 2.0);
-        approx(plan.content.y, (paper.height - A4.1) / 2.0);
+        approx(plan.content.y, 36.0 + (plan.printable.height - A4.1) / 2.0);
         assert!(plan.content.y < plan.printable.y);
 
         // Contrast with ShrinkToFit: scales down (~0.943) to stay strictly inside printable area.
@@ -810,10 +867,10 @@ mod tests {
         );
         assert!(!small[0].turned);
         approx(small[0].scale, 1.0);
-        // Centred vertically on the physical sheet even with asymmetric margins.
+
         let bottom = small[0].content.y;
         let top = paper.height - bottom - small[0].content.height;
-        approx(top, bottom);
+        approx(top - paper.margin_top, bottom - paper.margin_bottom);
     }
 
     #[test]
@@ -929,5 +986,157 @@ mod tests {
         approx(oriented.width, mm_paper.height);
         approx(oriented.height, mm_paper.width);
         assert_eq!(oriented.oriented(false), mm_paper);
+    }
+
+    #[test]
+    fn exact_and_rounded_fits_respect_asymmetric_margins() {
+        let start = 113.0 * 0.12;
+        let span = 595.2 - start - 12.0;
+        assert_eq!(
+            center_axis(595.2, start, span, span, PrintScaling::Fit),
+            start
+        );
+        let paper = PrintPaper::from_printable(612., 792., 18., 18., 576., 738.);
+        for scaling in [PrintScaling::Fit, PrintScaling::ShrinkToFit] {
+            let plans = plan_sheets(
+                &[(700., 1070.)],
+                PrintViewMode::Single,
+                PrintDirection::Ltr,
+                PrintOrientation::Auto,
+                scaling,
+                TargetPaper::FixedFeed(paper),
+            );
+            approx(plans[0].slots[0].y, 36.);
+        }
+        let actual = |page, paper| {
+            plan_sheets(
+                &[page],
+                PrintViewMode::Single,
+                PrintDirection::Ltr,
+                PrintOrientation::Auto,
+                PrintScaling::ActualSize,
+                TargetPaper::FixedFeed(paper),
+            )
+            .remove(0)
+        };
+        assert!(actual((580., 576.), paper).turned);
+        let page = actual((500., 780.), asymmetric_a4());
+        approx(page.content.y, 42.96);
+        assert_eq!(page.scale, 1.);
+    }
+
+    #[test]
+    fn legacy_auto_keeps_spreads_landscape_and_single_page_denominator() {
+        let plan = |pages: &[(f64, f64)], mode| {
+            plan_sheets(
+                pages,
+                mode,
+                PrintDirection::Ltr,
+                PrintOrientation::Auto,
+                PrintScaling::Fit,
+                TargetPaper::LegacyA4,
+            )
+            .remove(0)
+        };
+        approx(plan(&[(200., 800.); 2], PrintViewMode::Facing).width, A4.1);
+        approx(plan(&[(601., 600.)], PrintViewMode::Single).width, A4.1);
+        approx(plan(&[(0.5, 0.5)], PrintViewMode::Single).scale, A4.0);
+    }
+
+    #[test]
+    fn fixed_feed_honors_explicit_portrait_and_landscape_without_double_rotation() {
+        let portrait_paper = asymmetric_a4();
+        let landscape_paper = portrait_paper.oriented(true);
+        let square_paper = PrintPaper::borderless(600.0, 600.0);
+
+        let landscape_on_portrait = plan_sheets(
+            &[A4],
+            PrintViewMode::Single,
+            PrintDirection::Ltr,
+            PrintOrientation::Landscape,
+            PrintScaling::ShrinkToFit,
+            TargetPaper::FixedFeed(portrait_paper),
+        );
+        assert!(
+            landscape_on_portrait[0].turned,
+            "explicit Landscape on portrait-fed paper must turn 90 degrees CCW"
+        );
+
+        let landscape_on_landscape = plan_sheets(
+            &[A4],
+            PrintViewMode::Single,
+            PrintDirection::Ltr,
+            PrintOrientation::Landscape,
+            PrintScaling::ShrinkToFit,
+            TargetPaper::FixedFeed(landscape_paper),
+        );
+        assert!(
+            !landscape_on_landscape[0].turned,
+            "explicit Landscape on already-landscape paper must not double-rotate"
+        );
+
+        let portrait_on_landscape = plan_sheets(
+            &[A4],
+            PrintViewMode::Single,
+            PrintDirection::Ltr,
+            PrintOrientation::Portrait,
+            PrintScaling::ShrinkToFit,
+            TargetPaper::FixedFeed(landscape_paper),
+        );
+        assert!(
+            portrait_on_landscape[0].turned,
+            "explicit Portrait on landscape-fed paper must turn 90 degrees CCW"
+        );
+
+        for orientation in [PrintOrientation::Portrait, PrintOrientation::Landscape] {
+            let on_square = plan_sheets(
+                &[A4],
+                PrintViewMode::Single,
+                PrintDirection::Ltr,
+                orientation,
+                PrintScaling::ShrinkToFit,
+                TargetPaper::FixedFeed(square_paper),
+            );
+            assert!(!on_square[0].turned);
+        }
+    }
+
+    #[test]
+    fn printable_rect_falls_back_per_axis_when_only_one_axis_margins_overflow() {
+        let bad_x = PrintPaper {
+            width: 500.0,
+            height: 800.0,
+            margin_left: 300.0,
+            margin_right: 300.0,
+            margin_top: 20.0,
+            margin_bottom: 40.0,
+        };
+        assert_eq!(
+            bad_x.printable_rect(),
+            SheetRect {
+                x: 0.0,
+                y: 40.0,
+                width: 500.0,
+                height: 740.0,
+            }
+        );
+
+        let bad_y = PrintPaper {
+            width: 500.0,
+            height: 800.0,
+            margin_left: 15.0,
+            margin_right: 25.0,
+            margin_top: 500.0,
+            margin_bottom: 400.0,
+        };
+        assert_eq!(
+            bad_y.printable_rect(),
+            SheetRect {
+                x: 15.0,
+                y: 0.0,
+                width: 460.0,
+                height: 800.0,
+            }
+        );
     }
 }
