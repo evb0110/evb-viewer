@@ -5706,3 +5706,96 @@ fn an_extraction_waits_its_turn_and_a_stop_leaves_no_file() {
     assert_eq!(engine::read_page_sizes(&chosen).unwrap().page_count, 1);
     assert_eq!(supervisor.running(), 0);
 }
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn bookmark_plan_round_trip_and_undo_after_save_keep_original_links() {
+    use crate::assistant::mcp::bookmarks::{Outline, plan, read, write};
+    let mut doc = check_pdf("plan-tagged", |path| {
+        write_pdf(path, [
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Resources <<>> >>",
+            "<< /Type /Page /Parent 2 0 R /Resources <<>> >>",
+            "<< /Type /Outlines /First 6 0 R /Last 9 0 R /Count 4 >>",
+            "<< /Title (Web) /Parent 5 0 R /Next 7 0 R /A << /S /URI /URI (https://example.org/) >> >>",
+            "<< /Title (Part) /Parent 5 0 R /Prev 6 0 R /Next 9 0 R /First 8 0 R /Last 8 0 R /Count -1 /SE 11 0 R >>",
+            "<< /Title (Intro) /Parent 7 0 R /Dest [3 0 R /Fit] >>",
+            "<< /Title (Part) /Parent 5 0 R /Prev 7 0 R /First 10 0 R /Last 10 0 R /Count 1 /SE 12 0 R >>",
+            "<< /Title (Intro) /Parent 9 0 R /Dest [4 0 R /Fit] >>",
+            "<< /Type /StructElem /S /H1 >>",
+            "<< /Type /StructElem /S /H2 >>",
+        ].into_iter().map(str::to_owned).collect());
+    });
+    doc.edits
+        .import_metadata(super::metadata::read(&doc.source, 2).unwrap());
+    let mut next = doc.edits.metadata().clone();
+    let items = next.bookmarks.as_deref().unwrap();
+    let outline = Outline {
+        items,
+        total: 2,
+        dirty: false,
+        untitled: "Untitled",
+    };
+    let mut input = read(&outline);
+    let (_, preview) = plan(&outline, &input, "bookmarks.preview_tree").unwrap();
+    assert_eq!(preview["diff"]["wouldChange"], false);
+    assert!(
+        write(&outline, "bookmarks.apply_plan", &input)
+            .unwrap()
+            .next
+            .is_none()
+    );
+    assert!(!doc.edits.dirty() && !doc.edits.can_undo());
+    input.get_mut("bookmarks").unwrap()[1]["title"] = "Part I".into();
+    let (_, preview) = plan(&outline, &input, "bookmarks.preview_tree").unwrap();
+    assert_eq!(preview["diff"]["updatedCount"], 1);
+    next.bookmarks = write(&outline, "bookmarks.apply_plan", &input)
+        .unwrap()
+        .next;
+    assert!(doc.edits.set_metadata(next).unwrap());
+    let inspect = |path: &Path| {
+        let reopened = catalog(path);
+        assert_eq!(reopened["bookmarks"][1]["title"], "Part I");
+        assert!(reopened["bookmarks"][0]["originalAction"].is_object());
+        let out = Command::new("qpdf")
+            .args(["--json=2", "--json-key=outlines", "--json-key=qpdf", "--"])
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let pdf: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let object = |row: &serde_json::Value| {
+            &pdf["qpdf"][1][format!("obj:{}", row["object"].as_str().unwrap())]["value"]
+        };
+        let rows = &pdf["outlines"];
+        assert_eq!(object(&rows[0])["/A"]["/URI"], "u:https://example.org/");
+        for (i, count, tag) in [(1, -1, "11 0 R"), (2, 1, "12 0 R")] {
+            assert_eq!(object(&rows[i])["/Count"], count);
+            assert_eq!(object(&rows[i])["/SE"], tag);
+            assert_eq!(rows[i]["kids"][0]["destpageposfrom1"], i);
+            assert_eq!(object(&rows[i]["kids"][0])["/Dest"][1], "/Fit");
+        }
+    };
+    doc.edits.save(None, &doc.revision, &boxes(&doc)).unwrap();
+    inspect(&doc.source);
+    for delete in [true, false] {
+        let mut edited = doc.edits.metadata().clone();
+        let roots = edited.bookmarks.as_mut().unwrap();
+        if delete {
+            roots.remove(1);
+        } else {
+            let child = roots[1]["items"].as_array_mut().unwrap().remove(0);
+            roots.push(child);
+        }
+        assert!(doc.edits.set_metadata(edited).unwrap());
+        doc.edits.save(None, &doc.revision, &boxes(&doc)).unwrap();
+        assert!(doc.edits.undo());
+        doc.edits.save(None, &doc.revision, &boxes(&doc)).unwrap();
+        inspect(&doc.source);
+    }
+}

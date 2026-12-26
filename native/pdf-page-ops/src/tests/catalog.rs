@@ -3844,3 +3844,77 @@ fn outline_identity_later_batches_keep_a_closed_shell_and_tagged_children() {
         );
     }
 }
+#[test]
+fn undo_after_save_restores_closed_tagged_heading_and_child() {
+    let date = "D:20261226100000Z";
+    let mut doc = create_opening_page_test_document(2);
+    let child = serde_json::json!({"title":"Child","pageIndex":1,"items":[]});
+    let parent = serde_json::json!({"title":"Part","items":[child.clone()]});
+    let original = serde_json::json!([parent]);
+    apply_native_mutations(
+        &mut doc,
+        &outline_edit(original.clone(), serde_json::Value::Null),
+        date,
+    )
+    .unwrap();
+    let root = outline_root(&doc);
+    let heading = outline_level_item_at(&doc, root, 0).unwrap();
+    let leaf = outline_level_item_at(&doc, heading, 0).unwrap();
+    let tag = doc.add_object(dictionary! {"Type"=>"StructElem"});
+    let child_tag = doc.add_object(dictionary! {"Type"=>"StructElem"});
+    doc.get_dictionary_mut(root).unwrap().set("Count", 1);
+    doc.get_dictionary_mut(heading).unwrap().set("Count", -1);
+    doc.get_dictionary_mut(heading).unwrap().set("SE", tag);
+    doc.get_dictionary_mut(leaf).unwrap().set("SE", child_tag);
+    let mut initial = Vec::new();
+    doc.save_to(&mut initial).unwrap();
+    let restore = outline_edit(original, serde_json::json!({"root":root,"indices":[0,1]}));
+    for first in [
+        outline_edit(serde_json::json!([]), serde_json::json!({"indices":[]})),
+        outline_edit(
+            serde_json::json!([{"title":"Part","items":[]},child]),
+            serde_json::json!({"indices":[0,1]}),
+        ),
+    ] {
+        for incremental in [false, true] {
+            let mut bytes = initial.clone();
+            for edit in [&first, &restore] {
+                if incremental {
+                    bytes = append_native_mutations_to_bytes(&bytes, edit, date)
+                        .unwrap()
+                        .data;
+                } else {
+                    let mut full = Document::load_mem(&bytes).unwrap();
+                    apply_native_mutations(&mut full, edit, date).unwrap();
+                    bytes.clear();
+                    full.save_to(&mut bytes).unwrap();
+                }
+            }
+            let saved = Document::load_mem(&bytes).unwrap();
+            let parent = outline_level_item_at(&saved, outline_root(&saved), 0).unwrap();
+            let kid = outline_level_item_at(&saved, parent, 0).unwrap();
+            assert_eq!(
+                saved
+                    .get_dictionary(parent)
+                    .unwrap()
+                    .get(b"Count")
+                    .unwrap()
+                    .as_i64()
+                    .unwrap(),
+                -1
+            );
+            for (id, expected) in [(parent, tag), (kid, child_tag)] {
+                assert_eq!(
+                    saved
+                        .get_dictionary(id)
+                        .unwrap()
+                        .get(b"SE")
+                        .unwrap()
+                        .as_reference()
+                        .unwrap(),
+                    expected
+                );
+            }
+        }
+    }
+}

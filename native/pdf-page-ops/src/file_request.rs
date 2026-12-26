@@ -762,6 +762,17 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     {
                         fields.remove("bookmarks");
                     }
+                    if include_bookmarks {
+                        if let Some(root) = source
+                            .catalog()
+                            .ok()
+                            .and_then(|catalog| catalog.get(b"Outlines").ok()?.as_reference().ok())
+                        {
+                            // The outline objects are immutable across bookmark saves.
+                            // History can still name them after a deletion was saved.
+                            catalog["bookmarkRoot"] = serde_json::json!(root);
+                        }
+                    }
                     if let Some(kind) = catalog_xfa_form(source) {
                         catalog["xfaForm"] = kind.into();
                     }

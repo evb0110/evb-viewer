@@ -215,7 +215,8 @@ pub struct Metadata {
 }
 
 // The editor clones and moves whole entries. New entries have no source identity.
-// The ordinal assigned on import is a token, not a position after subsequent saves.
+// An indirect source root and its ordinal stay valid through deletion and Undo.
+// Older catalog reports supply no root, so remap their tokens against the working tree.
 const OUTLINE_ID: &str = "_outlineId";
 
 fn visit_bookmarks(items: &mut [Value], visit: &mut impl FnMut(&mut Map<String, Value>)) {
@@ -245,14 +246,20 @@ fn bookmark_mutation(items: &[Value], working: &[Value], total: u32, untitled: &
     index(working, &mut 0, &mut positions);
     let mut items = items.to_vec();
     let mut indices = Vec::new();
+    let mut root = None;
     visit_bookmarks(&mut items, &mut |entry| {
-        indices.push(
-            entry
-                .remove(OUTLINE_ID)
-                .and_then(|id| positions.remove(&id.as_u64()?)),
-        );
+        let source = entry.remove(OUTLINE_ID);
+        let index = match source {
+            Some(Value::Array(pair)) if pair.len() == 2 => {
+                root.get_or_insert_with(|| pair[0].clone());
+                pair[1].as_u64().map(|i| i as usize)
+            }
+            Some(id) => id.as_u64().and_then(|id| positions.remove(&id)),
+            None => None,
+        };
+        indices.push(index);
     });
-    json!({"totalPages":total, "untitledLabel":untitled, "items":items, "source":{"indices":indices}})
+    json!({"totalPages":total, "untitledLabel":untitled, "items":items, "source":{"indices":indices, "root":root}})
 }
 
 impl Metadata {
@@ -272,7 +279,11 @@ impl Metadata {
             bookmarks: catalog["bookmarks"].as_array().cloned().map(|mut items| {
                 let mut next = 0_u64;
                 visit_bookmarks(&mut items, &mut |entry| {
-                    entry.insert(OUTLINE_ID.into(), next.into());
+                    let identity = match catalog.get("bookmarkRoot") {
+                        Some(root) => json!([root, next]),
+                        None => next.into(),
+                    };
+                    entry.insert(OUTLINE_ID.into(), identity);
                     next += 1;
                 });
                 items

@@ -763,6 +763,7 @@ fn split_metadata(metadata: &Map<String, Value>) -> (Map<String, Value>, Vec<Map
                                 parents.push(indices[offset - 1].clone());
                             }
                             entry["source"] = json!({
+                                "root": value["source"]["root"],
                                 "indices": &indices[offset..offset + count],
                                 "parent": parents.last(),
                                 "more": index + 1 < chunk_count,

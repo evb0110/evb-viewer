@@ -704,14 +704,23 @@ pub(crate) fn set_bookmarks(
         .get(b"Outlines")
         .ok()
         .cloned();
-    let original = match chunk {
-        None => current,
-        Some(_) if bookmarks.source.is_some() => current
-            .as_ref()
-            .and_then(|root| resolve_outline_dict(document, root))
-            .and_then(|root| root.get(OUTLINE_SOURCE).ok())
-            .cloned(),
-        Some(_) => None,
+    let history_root = bookmarks.source.as_ref().and_then(|source| source.root);
+    let original = if let Some(root) = history_root {
+        let dict = document.dictionary(root)?;
+        if dict.has(b"Parent") || !dict.has(b"First") || !dict.has(b"Last") {
+            return Err("Invalid bookmark history root".into());
+        }
+        Some(Object::Reference(root))
+    } else {
+        match chunk {
+            None => current,
+            Some(_) if bookmarks.source.is_some() => current
+                .as_ref()
+                .and_then(|root| resolve_outline_dict(document, root))
+                .and_then(|root| root.get(OUTLINE_SOURCE).ok())
+                .cloned(),
+            Some(_) => None,
+        }
     };
     let existing = original
         .as_ref()
@@ -747,7 +756,10 @@ pub(crate) fn set_bookmarks(
             &preserved.items,
             closed,
         )?;
-        if original.is_some() && chunk.chunk_index + 1 == chunk.chunk_count {
+        if history_root.is_none()
+            && original.is_some()
+            && chunk.chunk_index + 1 == chunk.chunk_count
+        {
             let root = document
                 .dictionary(document.root_id()?)?
                 .get(b"Outlines")?
@@ -764,7 +776,7 @@ pub(crate) fn set_bookmarks(
         }
         return Ok(());
     }
-    if bookmarks.source.as_ref().is_some_and(|source| source.more) {
+    if history_root.is_none() && bookmarks.source.as_ref().is_some_and(|source| source.more) {
         if let Some(root) = original {
             preserved.root_fields.push((OUTLINE_SOURCE.to_vec(), root));
         }

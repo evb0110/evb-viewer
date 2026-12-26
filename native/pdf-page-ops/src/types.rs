@@ -500,6 +500,7 @@ pub(crate) struct BookmarksMutation {
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct BookmarkSourceMap {
+    pub(crate) root: Option<ObjectId>,
     #[serde(deserialize_with = "deserialize_collection")]
     pub(crate) indices: Vec<Option<usize>>,
     pub(crate) parent: Option<usize>,

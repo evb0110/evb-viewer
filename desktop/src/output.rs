@@ -301,7 +301,7 @@ thread_local! {
     static TEST_ENV: std::cell::RefCell<Option<TestEnv>> = const { std::cell::RefCell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn with_test_env<T>(env: TestEnv, run: impl FnOnce() -> T) -> T {
     struct Reset(Option<TestEnv>);
     impl Drop for Reset {

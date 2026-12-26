@@ -298,20 +298,13 @@ fn load_for_mutations<S: ByteSource + ?Sized>(
     }
     if let Some(path) = plan.bookmarks_continuation_path {
         target.load_outlines_continuation_path(path)?;
-        if mutations
-            .bookmarks
-            .as_ref()
-            .and_then(|b| b.source.as_ref())
-            .is_some()
-        {
-            load_existing_outlines_for_preservation(target, true)?;
+    }
+    if let Some(bookmarks) = &mutations.bookmarks {
+        let continuation = plan.bookmarks_continuation_path.is_some();
+        if !bookmarks.items.is_empty() && (!continuation || bookmarks.source.is_some()) {
+            let root = bookmarks.source.as_ref().and_then(|source| source.root);
+            load_existing_outlines_for_preservation(target, continuation, root)?;
         }
-    } else if mutations
-        .bookmarks
-        .as_ref()
-        .is_some_and(|bookmarks| !bookmarks.items.is_empty())
-    {
-        load_existing_outlines_for_preservation(target, false)?;
     }
 
     let mut touched_located_ids = BTreeMap::new();
@@ -627,23 +620,25 @@ fn load_outline_keys_best_effort<S: ByteSource + ?Sized>(
 fn load_existing_outlines_for_preservation<S: ByteSource + ?Sized>(
     target: &mut TargetedLoader<'_, '_, S>,
     continuation: bool,
+    history_root: Option<ObjectId>,
 ) -> Result<()> {
     use crate::catalog::{CATALOG_WALK_DEPTH_LIMIT, CATALOG_WALK_NODE_LIMIT};
 
-    let Some(outlines_raw) = target
-        .document
-        .catalog()
-        .ok()
-        .and_then(|catalog| catalog.get(b"Outlines").ok())
-        .cloned()
-    else {
+    let Some(outlines_raw) = history_root.map(Object::Reference).or_else(|| {
+        target
+            .document
+            .catalog()
+            .ok()
+            .and_then(|catalog| catalog.get(b"Outlines").ok())
+            .cloned()
+    }) else {
         return Ok(());
     };
     let Some(Object::Dictionary(outlines)) = resolve_outline_best_effort(target, outlines_raw)?
     else {
         return Ok(());
     };
-    let outlines = if continuation {
+    let outlines = if continuation && history_root.is_none() {
         let Ok(original) = outlines.get(crate::outline::OUTLINE_SOURCE) else {
             return Ok(());
         };
