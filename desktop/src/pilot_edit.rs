@@ -222,22 +222,28 @@ impl Slot {
     /// Before accepting a late copy or hash as the opened version. A sample
     /// can disprove identity, never authorize deletion of a displaced file.
     fn check_opening(&self, path: &Path) -> Result<(), Error> {
-        let Some(seen) = &self.seen else {
-            return Ok(());
-        };
-        let now = store::witness::approval(path)?.ok_or_else(changed)?;
-        match seen.changed(&now) {
-            Some(false) => Ok(()),
-            Some(true) => Err(changed()),
-            None => {
-                if let Some(known) = self.sample.get()
-                    && sample(path)? != *known
-                {
-                    return Err(changed());
-                }
-                Ok(())
-            }
+        if let (Some(seen), Some(known)) = (&self.seen, self.sample.get())
+            && !seen.still_holds(path)?
+            && sample(path)? != *known
+        {
+            return Err(changed());
         }
+        Ok(())
+    }
+
+    /// The open handle still names this file. A change of modification
+    /// time alone need not force a full comparison at the first edit.
+    fn touched(&self, path: &Path) -> bool {
+        self.content.get().is_none()
+            && self.sample.get().is_some()
+            && self.opened.as_ref().is_some_and(|opened| {
+                let file = opened.lock().unwrap();
+                store::witness::metadata_fact(&file).is_ok_and(|fact| {
+                    store::witness::same_length(self.fact(), Some(&fact))
+                        && store::witness::path_fact(path).ok().flatten().as_ref() == Some(&fact)
+                })
+            })
+            && self.check_opening(path).is_ok()
     }
 
     /// Keeps a copy of the stored draft, of which not everything came back, before an edit replaces it.
@@ -303,7 +309,7 @@ impl Slot {
         use std::io::Seek;
         let mut file = self.opened.as_ref().ok_or_else(changed)?.lock().unwrap();
         if store::witness::metadata_fact(&file).ok().as_deref() != self.fact()
-            && content(&mut file).ok().as_ref() != Some(self.content.get().ok_or_else(changed)?)
+            && self.content.get().ok_or_else(changed)? != &content(&mut file)?
         {
             return Err(changed());
         }
@@ -327,10 +333,14 @@ impl Slot {
                 (opened.metadata().ok()?.len() == length).then(|| content(&mut opened).ok())??
             }
         };
-        (opened.starts_with(&format!("content-v2:{length}:"))
-            && content(&mut file).ok()? == opened
-            && store::witness::holds_version(path, &fact))
-        .then_some(fact)
+        if !opened.starts_with(&format!("content-v2:{length}:"))
+            || content(&mut file).ok()? != opened
+            || !store::witness::holds_version(path, &fact)
+        {
+            return None;
+        }
+        let _ = self.content.set(opened);
+        Some(fact)
     }
 
     /// The destination and its fact, while it holds the version the edits were made on. Another program can
@@ -433,12 +443,23 @@ impl Slot {
         }) else {
             return Ok(());
         };
+        let path = Path::new(path);
+        // A replacement can have the old size and time. Compare with the
+        // open handle here, once, and keep that proof for publication.
+        if self.seen.is_some()
+            && store::witness::path_fact(path)?.as_deref() != self.fact()
+            && !self.touched(path)
+            && self.unchanged(path).is_none()
+        {
+            return Err(changed());
+        }
         let opened = match self.content.get() {
             Some(content) => content.clone(),
             None => {
-                self.check_opening(Path::new(path))?;
+                self.check_opening(path)?;
                 let opened = content(&mut File::open(path)?)?;
-                self.check_opening(Path::new(path))?;
+                self.check_opening(path)?;
+                let _ = self.content.set(opened.clone());
                 opened
             }
         };
@@ -477,6 +498,26 @@ impl Slot {
                 kept: Kept::Working(lease),
             });
         }
+        if destination.is_none()
+            && !self.changed_since_crash
+            && !self.disproved.load(Ordering::Relaxed)
+            && directory.snapshot().opened_content().is_none()
+            && let Some(path) = directory
+                .snapshot()
+                .destination
+                .as_deref()
+                .map(PathBuf::from)
+            && self.touched(&path)
+            && let Some(fact) = store::witness::path_fact(&path)?
+        {
+            self.describe_opened(directory)?;
+            directory.rebaseline(fact.clone()).map_err(store_error)?;
+            self.replaced.store(false, Ordering::Relaxed);
+            return Ok(Base {
+                path,
+                kept: Kept::Destination(fact),
+            });
+        }
         if let Some((path, fact)) = destination {
             self.describe_opened(directory)?;
             return Ok(Base {
@@ -506,7 +547,11 @@ impl Slot {
                 return Ok(());
             }
             if let Some(path) = directory.snapshot().destination.as_deref() {
-                self.check_opening(Path::new(path))?;
+                let path = Path::new(path);
+                if store::witness::path_fact(path)?.as_deref() != self.fact() {
+                    return Err(changed());
+                }
+                self.check_opening(path)?;
             }
             if directory.clone_destination().is_ok() {
                 return Ok(());
@@ -543,6 +588,15 @@ impl Slot {
                 {
                     directory.adopt_copy(&copy).map_err(store_error)?;
                 }
+            } else if self.sample.get().is_none()
+                && self.content.get().is_none()
+                && wanted()
+                && store::witness::path_fact(Path::new(&destination))?.as_deref() == self.fact()
+                && let Ok(sample) = sample(Path::new(&destination))
+            {
+                // The opening read can still be pending when a background
+                // copy finds no room. Keep a bounded check for a later Save.
+                let _ = self.sample.set(sample);
             }
             Ok(())
         })();
@@ -1387,12 +1441,11 @@ fn ensure_directory<'a>(
         // A second view opened after the replacement names the new file, not the one the edits are on.
         let other = !moved
             && (engine::file_revision(source)? != revision
-                || (document.fact().is_some()
-                    && store::witness::path_fact(source)?.as_deref() != document.fact())
                 || document.opened.as_ref().is_some_and(|file| {
                     engine::handle_revision(&file.lock().unwrap())
                         .is_ok_and(|opened| opened != revision)
                 }))
+            && !document.touched(source)
             && document.unchanged(source).is_none();
         let created = if moved || other {
             // The file was moved, deleted or replaced after it opened: its bytes are still the open
@@ -1417,7 +1470,10 @@ fn ensure_directory<'a>(
                 },
             )
         } else {
-            let can_clone = document.check_opening(source).is_ok();
+            // A replacement with the same time need not cost two full
+            // reads here. Keep the original handle as the source of proof.
+            let can_clone = store::witness::path_fact(source)?.as_deref() == document.fact()
+                && document.check_opening(source).is_ok();
             DocumentDirectory::create(store, Name::File(&name), None, Init::Destination(source))
                 .map(|mut directory| {
                     // At once where that is free; `keep_copy` handles the other disks.
@@ -1512,7 +1568,14 @@ impl PilotEdit {
     /// on a worker.
     pub fn remember_sample(&self, limit: u64) {
         let slot = &self.document;
-        let same = || slot.seen.is_some() && slot.check_opening(&self.source).is_ok();
+        let same = || {
+            slot.seen.is_some()
+                && store::witness::path_fact(&self.source)
+                    .ok()
+                    .flatten()
+                    .as_deref()
+                    == slot.fact()
+        };
         if std::fs::metadata(&self.source).is_ok_and(|file| file.len() > limit)
             && same()
             && let Ok(sample) = sample(&self.source)
@@ -1583,7 +1646,15 @@ impl PilotEdit {
             return;
         };
         // The pages are read from the path. Another file there, even of the same size and time, has other ones.
-        let is_opened = || slot.seen.is_some() && slot.check_opening(&self.source).is_ok();
+        let is_opened = || {
+            slot.seen.is_some()
+                && store::witness::path_fact(&self.source)
+                    .ok()
+                    .flatten()
+                    .as_deref()
+                    == slot.fact()
+                && slot.check_opening(&self.source).is_ok()
+        };
         let described = is_opened()
             .then(|| page_fingerprint(page, u32::MAX))
             .flatten()

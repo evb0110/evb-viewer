@@ -3003,6 +3003,84 @@ fn edits_whose_file_is_away_at_the_start_wait_for_it() {
 }
 
 #[test]
+fn a_metadata_change_alone_allows_save_and_save_as() {
+    use store::drill::testing;
+    for save_as in [false, true] {
+        for change in ["attributes", "number", "modified"] {
+            let root = tempfile::tempdir().unwrap();
+            let source = root.path().join("book.pdf");
+            let target = root.path().join("elsewhere.pdf");
+            std::fs::write(&source, ORIGINAL).unwrap();
+            let store = Store::open(&root.path().join("store")).unwrap();
+            let revision = engine::file_revision(&source).unwrap();
+            testing::stop_clock();
+            let mut edits = PilotEdit::new(source.clone(), Some(store));
+            edits.remember_sample(0);
+            edits.import(vec![], &revision).unwrap();
+            edits.unpublished = true;
+            testing::clear();
+            if change == "modified" {
+                touch(&source);
+            } else if change == "number" {
+                let next = root.path().join("new.pdf");
+                std::fs::write(&next, ORIGINAL).unwrap();
+                File::options()
+                    .write(true)
+                    .open(&next)
+                    .unwrap()
+                    .set_modified(source.metadata().unwrap().modified().unwrap())
+                    .unwrap();
+                std::fs::rename(next, &source).unwrap();
+            }
+            store::fsio::NO_CLONE.set(true);
+            testing::take_read();
+            let mut slot = edits.document.directory.lock().unwrap();
+            ensure_directory(&mut slot, &edits.document, &source, &revision).unwrap();
+            drop(slot);
+            assert_eq!(
+                testing::take_read(),
+                0,
+                "no full reads before the first edit"
+            );
+            let saved = edits.save(save_as.then_some(target.as_path()), &revision, &[]);
+            store::fsio::NO_CLONE.set(false);
+            assert!(
+                saved.is_ok(),
+                "save_as {save_as}, change {change}: {saved:?}"
+            );
+            let destination = if save_as { &target } else { &source };
+            assert_eq!(std::fs::read(destination).unwrap(), ORIGINAL);
+            // Exercise publication of changed bytes, too. The empty plan
+            // above visits Save's input check but can skip writing in place.
+            use store::directory::{Change, Mutation, SaveOptions, SaveResult};
+            let mut guard = edits.document.directory.lock().unwrap();
+            let directory = guard.as_mut().unwrap();
+            let saved = directory
+                .save(SaveOptions {
+                    expected: directory.state().current.map(|r| r.id),
+                    commit: Some(Mutation::new(Change::Append(DELTA))),
+                    ..SaveOptions::default()
+                })
+                .unwrap();
+            assert!(matches!(
+                saved,
+                SaveResult::Saved {
+                    kept_original: None,
+                    ..
+                }
+            ));
+            assert_eq!(
+                std::fs::read(destination).unwrap(),
+                [ORIGINAL, DELTA].concat()
+            );
+            if save_as {
+                assert_eq!(std::fs::read(&source).unwrap(), ORIGINAL);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_save_cannot_adopt_a_rewrite_seen_only_by_the_change_time() {
     use store::drill::testing;
     let root = tempfile::tempdir().unwrap();

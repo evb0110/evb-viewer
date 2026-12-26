@@ -500,20 +500,9 @@ impl Seen {
         approved_fact(&self.approval).unwrap_or(&self.approval)
     }
 
-    /// A different file number or change time rules out an untouched file.
-    /// Matching numbers within one tick or on a drive without a local clock
-    /// are inconclusive, even when both modification times are identical.
-    pub fn changed(&self, now: &str) -> Option<bool> {
-        if approved_fact(now) != Some(self.fact()) {
-            return Some(true);
-        }
-        if !tells_last_change(&self.approval) || !tells_last_change(now) {
-            return None;
-        }
-        if self.approval != now {
-            return Some(true);
-        }
-        self.is_lasting.then_some(false)
+    /// A change of time or file number alone says nothing about the bytes.
+    pub fn still_holds(&self, path: &Path) -> io::Result<bool> {
+        Ok(self.is_lasting && is_approved(path, Some(&self.approval))?)
     }
 
     /// The approval, if a file that still has it later has not changed since this look. That takes a real file
