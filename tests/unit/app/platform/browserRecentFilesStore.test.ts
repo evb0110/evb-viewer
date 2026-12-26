@@ -223,48 +223,119 @@ describe('BrowserRecentFilesStore', () => {
         await expect.poll(async () => getBrowserDjvuComponentGroup('djvu-direct')).toBeNull();
     });
 
-    it('deduplicates non-handle picks with matching name and size, deletes superseded copies, and preserves handle-backed entries and failed writes', async () => {
+    it('merges non-handle picks only on proven equal full content (including indirect DjVu components) and keeps distinct or unknown entries', async () => {
         const store = new BrowserRecentFilesStore();
         const handleBackedRef = createBrowserDocumentRef('report.djvu', 'copy-handle');
         const firstFallbackRef = createBrowserDocumentRef('report.djvu', 'copy-fallback-1');
-        const secondFallbackRef = createBrowserDocumentRef('report.djvu', 'copy-fallback-2');
+        const diffIndexRef = createBrowserDocumentRef('report.djvu', 'copy-diff-index');
+        const diffComponentRef = createBrowserDocumentRef('report.djvu', 'copy-diff-component');
+        const duplicateFallbackRef = createBrowserDocumentRef('report.djvu', 'copy-fallback-2');
         const otherSizeRef = createBrowserDocumentRef('report.djvu', 'copy-other-size');
 
-        vi.spyOn(fileHandleStore, 'keys').mockResolvedValue(['copy-handle']);
+        const handleKeysSpy = vi.spyOn(fileHandleStore, 'keys').mockResolvedValue(['copy-handle']);
         await putBrowserDjvuComponentGroup('copy-handle', sampleGroup());
         await putBrowserDjvuComponentGroup('copy-fallback-1', sampleGroup());
+        await putBrowserDjvuComponentGroup('copy-diff-index', {
+            indexDigest: 'b'.repeat(64),
+            files: [new File([Uint8Array.of(1, 2, 3, 4)], 'page-1.djvu')],
+        });
+        await putBrowserDjvuComponentGroup('copy-diff-component', {
+            indexDigest: SAMPLE_DIGEST,
+            files: [new File([Uint8Array.of(9, 8, 7, 6)], 'page-1.djvu')],
+        });
+        await putBrowserDjvuComponentGroup('copy-fallback-2', sampleGroup());
         await putBrowserDjvuComponentGroup('copy-other-size', sampleGroup());
 
-        await store.touch(handleBackedRef, 'report.djvu', 7200);
-        await store.touch(firstFallbackRef, 'report.djvu', 7200, { deduplicateByNameAndSize: true });
-        await store.touch(otherSizeRef, 'report.djvu', 9100, { deduplicateByNameAndSize: true });
+        // Unique name/size touches do not query fileHandleStore or request deferred reconciliation.
+        expect(await store.touch(handleBackedRef, 'report.djvu', 7200)).toEqual({ needsReconcile: false });
+        expect(handleKeysSpy).not.toHaveBeenCalled();
+        expect(await store.touch(firstFallbackRef, 'report.djvu', 7200, { deduplicateByNameAndSize: true })).toEqual({
+            needsReconcile: false,
+        });
+        handleKeysSpy.mockClear();
+        expect(await store.touch(otherSizeRef, 'report.djvu', 9100, { deduplicateByNameAndSize: true })).toEqual({
+            needsReconcile: false,
+        });
+        expect(handleKeysSpy).not.toHaveBeenCalled();
+
+        // Same name and size with a different index digest OR same index digest with different component bytes keeps both copies
+        // during touch() without hashing, and keeps both even after deferred reconciliation runs.
+        expect(await store.touch(diffIndexRef, 'report.djvu', 7200, { deduplicateByNameAndSize: true })).toEqual({
+            needsReconcile: true,
+        });
+        expect(await store.reconcileSameNameSizeDuplicates(diffIndexRef)).toBe(false);
+        expect(await store.touch(diffComponentRef, 'report.djvu', 7200, { deduplicateByNameAndSize: true })).toEqual({
+            needsReconcile: true,
+        });
+        expect(await store.reconcileSameNameSizeDuplicates(diffComponentRef)).toBe(false);
+
+        expect(store.list().map((entry) => entry.originalPath)).toEqual([
+            diffComponentRef,
+            diffIndexRef,
+            otherSizeRef,
+            firstFallbackRef,
+            handleBackedRef,
+        ]);
+        expect(await getBrowserDjvuComponentGroup('copy-fallback-1')).not.toBeNull();
+        expect(await getBrowserDjvuComponentGroup('copy-diff-index')).not.toBeNull();
+        expect(await getBrowserDjvuComponentGroup('copy-diff-component')).not.toBeNull();
 
         // A failed storage write must preserve the existing fallback copy.
         vi.mocked(globalThis.localStorage.setItem).mockImplementationOnce(() => {
             throw new Error('quota exceeded');
         });
-        await expect(store.touch(secondFallbackRef, 'report.djvu', 7200, { deduplicateByNameAndSize: true })).rejects.toBeInstanceOf(
+        await expect(store.touch(duplicateFallbackRef, 'report.djvu', 7200, { deduplicateByNameAndSize: true })).rejects.toBeInstanceOf(
             BrowserRecentFilesStorageUnavailableError,
         );
         expect(await getBrowserDjvuComponentGroup('copy-fallback-1')).not.toBeNull();
 
-        // Successful write replaces only firstFallbackRef and deletes its stored copy,
-        // keeping the handle-backed entry and different-size entry intact.
-        await store.touch(secondFallbackRef, 'report.djvu', 7200, { deduplicateByNameAndSize: true });
+        // touch() keeps both entries until deferred reconciliation proves equality after first page paint.
+        expect(await store.touch(duplicateFallbackRef, 'report.djvu', 7200, { deduplicateByNameAndSize: true })).toEqual({
+            needsReconcile: true,
+        });
+        expect(store.list().map((entry) => entry.originalPath)).toEqual([
+            duplicateFallbackRef,
+            diffComponentRef,
+            diffIndexRef,
+            otherSizeRef,
+            firstFallbackRef,
+            handleBackedRef,
+        ]);
+        expect(await getBrowserDjvuComponentGroup('copy-fallback-1')).not.toBeNull();
 
-        expect(store.list().map((entry) => entry.originalPath)).toEqual([secondFallbackRef, otherSizeRef, handleBackedRef]);
+        // Deferred reconciliation merges only firstFallbackRef (proven identical full indirect DjVu group) and deletes its copy,
+        // keeping distinct same-name/same-size groups, handle-backed entry, and different-size entry intact.
+        expect(await store.reconcileSameNameSizeDuplicates(duplicateFallbackRef)).toBe(true);
+
+        expect(store.list().map((entry) => entry.originalPath)).toEqual([
+            duplicateFallbackRef,
+            diffComponentRef,
+            diffIndexRef,
+            otherSizeRef,
+            handleBackedRef,
+        ]);
         expect(await getBrowserDjvuComponentGroup('copy-fallback-1')).toBeNull();
+        expect(await getBrowserDjvuComponentGroup('copy-diff-index')).not.toBeNull();
+        expect(await getBrowserDjvuComponentGroup('copy-diff-component')).not.toBeNull();
         expect(await getBrowserDjvuComponentGroup('copy-handle')).not.toBeNull();
         expect(await getBrowserDjvuComponentGroup('copy-other-size')).not.toBeNull();
     });
 
-    it('resumes a fresh copy of an unchanged file where its replaced Recent entry was left, but not a changed one', async () => {
+    it('keeps same-name same-size entries when content is unknown or differs, inherits reading view only on proven equal content, and enforces RECENT_FILES_LIMIT', async () => {
         const store = new BrowserRecentFilesStore();
         vi.spyOn(fileHandleStore, 'keys').mockResolvedValue([]);
+        const unknown1 = createBrowserDocumentRef('notes.pdf', 'unknown-1');
+        const unknown2 = createBrowserDocumentRef('notes.pdf', 'unknown-2');
+        await store.touch(unknown1, 'notes.pdf', 4096, { deduplicateByNameAndSize: true });
+        await store.touch(unknown2, 'notes.pdf', 4096, { deduplicateByNameAndSize: true });
+        expect(store.list().map((entry) => entry.originalPath)).toEqual([unknown2, unknown1]);
+
+        await store.clear();
         const fromRecent = createBrowserDocumentRef('book.pdf', 'android-open-1');
         const fromFiles = createBrowserDocumentRef('book.pdf', 'android-open-2');
         const edited = createBrowserDocumentRef('book.pdf', 'android-open-3');
-        const witness = 'content-v2:' + 'b'.repeat(64);
+        const witness = `content-v2:98534:${'b'.repeat(64)}`;
+        const editedWitness = `content-v2:98534:${'c'.repeat(64)}`;
         const view = {
             currentPage: 10,
             pageCount: 10,
@@ -275,18 +346,36 @@ describe('BrowserRecentFilesStore', () => {
             viewRotation: 0 as const,
         };
 
-        await store.touch(fromRecent, 'book.pdf', 98_534, { deduplicateByNameAndSize: true });
+        await store.touch(fromRecent, 'book.pdf', 98_534, { deduplicateByNameAndSize: true, contentIdentity: witness });
         await store.rememberReadingView(fromRecent, witness, view);
-        await store.touch(fromFiles, 'book.pdf', 98_534, { deduplicateByNameAndSize: true });
+        await store.touch(fromFiles, 'book.pdf', 98_534, { deduplicateByNameAndSize: true, contentIdentity: witness });
 
         expect(store.list().map((entry) => entry.originalPath)).toEqual([fromFiles]);
         expect(store.readReadingView(fromFiles, witness)).toEqual(view);
-        // Same name and size with different bytes does not inherit the position.
-        await store.touch(edited, 'book.pdf', 98_534, { deduplicateByNameAndSize: true });
-        expect(store.readReadingView(edited, 'content-v2:' + 'c'.repeat(64))).toBeNull();
+
+        // Same name and size with different bytes keeps BOTH entries and does not inherit the reading position.
+        await store.touch(edited, 'book.pdf', 98_534, { deduplicateByNameAndSize: true, contentIdentity: editedWitness });
+        expect(store.list().map((entry) => entry.originalPath)).toEqual([edited, fromFiles]);
+        expect(store.readReadingView(edited, editedWitness)).toBeNull();
+        expect(store.readReadingView(fromFiles, witness)).toEqual(view);
+
         // Clearing Recent forgets the position for every later copy.
         await store.clear();
-        await store.touch(fromRecent, 'book.pdf', 98_534, { deduplicateByNameAndSize: true });
+        await store.touch(fromRecent, 'book.pdf', 98_534, { deduplicateByNameAndSize: true, contentIdentity: witness });
         expect(store.readReadingView(fromRecent, witness)).toBeNull();
+
+        // Distinct same-name/same-size files remain bounded by RECENT_FILES_LIMIT.
+        await store.clear();
+        const refs: ReturnType<typeof createBrowserDocumentRef>[] = [];
+        for (let index = 0; index < RECENT_FILES_LIMIT + 3; index += 1) {
+            const ref = createBrowserDocumentRef('same.pdf', `limit-${index}`);
+            refs.push(ref);
+            await store.touch(ref, 'same.pdf', 4096, {
+                deduplicateByNameAndSize: true,
+                contentIdentity: `content-v2:4096:${index.toString(16).padStart(64, '0')}`,
+            });
+        }
+        expect(store.list()).toHaveLength(RECENT_FILES_LIMIT);
+        expect(store.list()[0]?.originalPath).toBe(refs.at(-1));
     });
 });

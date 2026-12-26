@@ -2353,6 +2353,7 @@ export default {
         saveOriginal: 'Enregistrer dans {name}',
         saveChanges: 'Enregistrer les modifications',
         savingChanges: 'Enregistrement en cours',
+        checkingOriginalFile: 'Vérification du fichier d’origine…',
         fileSizeUnknown: 'Taille : -',
         fileSizeValue: 'Taille : {size}',
         zoomValue: 'Zoom : {zoom} %',

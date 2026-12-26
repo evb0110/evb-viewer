@@ -340,6 +340,9 @@ describe('browser OCR job over evb-engine', () => {
 describe('browser OCR model cache self-heal', () => {
     const code = 'eng';
     const pinned = new Uint8Array(OCR_LANGUAGE_MODEL_BYTES[code]);
+    for (let index = 0; index < pinned.byteLength; index += 1) {
+        pinned[index] = (index * 31 + 17) & 0xff;
+    }
 
     beforeEach(() => {
         vi.resetModules();
@@ -370,10 +373,10 @@ describe('browser OCR model cache self-heal', () => {
                 delete: async () => entries.delete('model'),
             }),
         });
-        // The pinned digest is the registry's; only these bytes have it.
+        // The pinned digest is the registry's; only these exact bytes have it.
         vi.doMock('@app/platform/browser/browserStagedArtifact', () => ({
             sha256Hex: async (bytes: Uint8Array) =>
-                bytes.byteLength === pinned.byteLength && bytes.every((byte) => byte === 0) ? OCR_LANGUAGE_MODEL_SHA256[code] : 'damaged',
+                bytes.byteLength === pinned.byteLength && Buffer.compare(bytes, pinned) === 0 ? OCR_LANGUAGE_MODEL_SHA256[code] : 'damaged',
         }));
         return { entries, fetchModel };
     }
@@ -413,13 +416,19 @@ describe('browser OCR model cache self-heal', () => {
         const { entries, fetchModel } = stubModelStorage(damaged, pinned);
         const { readCachedOcrModel } = await import('@app/platform/browser-api/browserOcrModels');
 
-        const bytes = await readCachedOcrModel(code);
+        const first = await readCachedOcrModel(code);
 
-        expect(bytes.every((byte) => byte === 0)).toBe(true);
+        expect(first.byteLength).toBe(pinned.byteLength);
+        expect(Buffer.compare(first, pinned)).toBe(0);
         expect(fetchModel).toHaveBeenCalledOnce();
-        expect(entries.get('model')!.every((byte) => byte === 0)).toBe(true);
-        // The healed entry now reads without another download.
-        await readCachedOcrModel(code);
+        const cached = entries.get('model');
+        expect(cached).toBeDefined();
+        expect(cached!.byteLength).toBe(pinned.byteLength);
+        expect(Buffer.compare(cached!, pinned)).toBe(0);
+        // The healed entry now reads the full pinned bytes without another download.
+        const second = await readCachedOcrModel(code);
+        expect(second.byteLength).toBe(pinned.byteLength);
+        expect(Buffer.compare(second, pinned)).toBe(0);
         expect(fetchModel).toHaveBeenCalledOnce();
     });
 
@@ -463,13 +472,14 @@ describe('browser OCR model cache self-heal', () => {
         });
         vi.doMock('@app/platform/browser/browserStagedArtifact', () => ({
             sha256Hex: async (bytes: Uint8Array) =>
-                bytes.byteLength === pinned.byteLength && bytes.every((byte) => byte === 0) ? OCR_LANGUAGE_MODEL_SHA256[code] : 'damaged',
+                bytes.byteLength === pinned.byteLength && Buffer.compare(bytes, pinned) === 0 ? OCR_LANGUAGE_MODEL_SHA256[code] : 'damaged',
         }));
 
         const { readCachedOcrModel } = await import('@app/platform/browser-api/browserOcrModels');
         const bytes = await readCachedOcrModel(code);
 
         expect(bytes.byteLength).toBe(pinned.byteLength);
+        expect(Buffer.compare(bytes, pinned)).toBe(0);
         expect(cacheStore.has(staleUrl)).toBe(false);
         expect(cacheStore.has(pinnedUrl)).toBe(true);
         // Memoized once per JS context: a second read does not re-scan keys().

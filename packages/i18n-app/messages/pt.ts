@@ -2343,6 +2343,7 @@ export default {
         saveOriginal: 'Guardar em {name}',
         saveChanges: 'Guardar alterações',
         savingChanges: 'A guardar alterações',
+        checkingOriginalFile: 'A verificar o ficheiro original…',
         fileSizeUnknown: 'Tamanho: -',
         fileSizeValue: 'Tamanho: {size}',
         zoomValue: 'Zoom: {zoom}%',
