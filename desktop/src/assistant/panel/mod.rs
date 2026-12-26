@@ -353,7 +353,11 @@ pub(super) fn show_guide(window: &mut Window, cx: &mut App) {
         .global_mut::<Assistant>()
         .guides
         .entry(id)
-        .or_insert(OpenGuide { focus, opener });
+        .or_insert(OpenGuide {
+            focus,
+            opener,
+            choice: 0,
+        });
     let focus = guide.focus.clone();
     window.focus(&focus, cx);
     cx.refresh_windows();
@@ -474,12 +478,7 @@ fn mount_with_state(
         theme,
         cx,
     );
-    let (checking_el, alert_el) =
-        match header::render_provider_banner(&owner, dismissed_banner.as_deref(), theme, cx) {
-            Some(header::ProviderBanner::Checking(line)) => (Some(line), None),
-            Some(header::ProviderBanner::Alert(card)) => (None, Some(card)),
-            None => (None, None),
-        };
+    let banner_el = header::render_provider_banner(&owner, dismissed_banner.as_deref(), theme, cx);
     let lightbox_el = composer::render_lightbox(&owner, &pasted, expanded_image, theme, window, cx);
 
     let persisted_width = cx.global::<Settings>().active.assistant_width as f32;
@@ -573,7 +572,7 @@ fn mount_with_state(
                     .on_action(|_: &PanelNext, window, cx| window.focus_next(cx))
                     .on_action(|_: &PanelPrevious, window, cx| window.focus_prev(cx))
                     .child(header_el)
-                    .when_some(alert_el, |el, banner| {
+                    .when_some(banner_el, |el, banner| {
                         el.child(
                             div()
                                 .id("assistant-provider-notice-scroll")
@@ -585,16 +584,7 @@ fn mount_with_state(
                         )
                     })
                     .children(secret_rows)
-                    .child(
-                        div()
-                            .relative()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_h_0()
-                            .child(messages)
-                            .children(checking_el),
-                    )
+                    .child(messages)
                     .child(composer_el),
             )
             .child(sash)

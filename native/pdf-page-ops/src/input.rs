@@ -155,12 +155,6 @@ pub(crate) fn validate_bookmark_items(items: &[BookmarkEntry], depth: usize) -> 
         ));
     }
     for item in items {
-        if item.title.len() > 4_096 {
-            return Err(domain_error(
-                NativeErrorCode::TooLarge,
-                "Bookmark title exceeds the 4096-byte admission ceiling",
-            ));
-        }
         if let Some(color) = item.color.as_deref() {
             if parse_pdf_color(Some(color)).is_none() {
                 return Err("Invalid bookmark color".into());
@@ -473,16 +467,6 @@ pub(crate) fn validate_markup_mutation(markup: &MarkupMutation) -> Result<()> {
             for rect in rects {
                 validate_marker_rect(*rect)?;
             }
-        }
-        if hint
-            .contents
-            .as_ref()
-            .is_some_and(|value| value.len() > 3 * 65_536)
-        {
-            return Err(domain_error(
-                NativeErrorCode::TooLarge,
-                "Text-markup hint string is too long",
-            ));
         }
         for value in [
             hint.annotation_id.as_deref(),
@@ -1418,6 +1402,15 @@ mod bounded_input_tests {
     }
 
     #[test]
+    fn a_long_bookmark_title_of_the_file_does_not_stop_a_save() {
+        let source = format!(
+            r#"{{"bookmarks":{{"totalPages":1,"untitledLabel":"Untitled","items":[{{"title":"{}","pageIndex":0,"items":[]}}]}}}}"#,
+            "a".repeat(100_000)
+        );
+        read_native_mutations_bytes(source.as_bytes()).unwrap();
+    }
+
+    #[test]
     fn typescript_save_packets_cross_native_admission() {
         use crate::placed_images::sha256_hex;
 
@@ -1784,7 +1777,8 @@ mod bounded_input_tests {
                     annotation_id: None,
                     author: None,
                     color: Some("#ffdf40".to_string()),
-                    contents: Some("x".repeat(4_096)),
+                    // Far more than a text field of 65,536 characters: a comment is saved whole.
+                    contents: Some("x".repeat(300_000)),
                     created_at: None,
                     modified_at: None,
                     id: None,
@@ -1796,7 +1790,7 @@ mod bounded_input_tests {
             ..NativeMutationsFile::default()
         };
         validate_native_mutations(dense_highlight)
-            .expect("2,000-quad highlight with 4 KiB comment must pass save admission");
+            .expect("2,000-quad highlight with a long comment must pass save admission");
 
         // Hostile oversized ink (MAX_SHAPE_MUTATION_POINTS + 1) and highlight (MAX_MARKUP_GEOMETRY_ITEMS + 1)
         // must still be refused with TooLarge.

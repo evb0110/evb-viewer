@@ -35,10 +35,15 @@ pub enum Problem {
     Changed,
     /// The new version was installed and did not start.
     DidNotStart,
+    /// The disk image for an administrator did not open after the quit.
+    NotOpened,
     /// An earlier update has to be settled first.
     Interrupted,
     /// The new version is only complete after a restart of the computer.
     RestartComputer,
+    /// The package manager or setup was cut off before it had finished with the
+    /// new version.
+    Incomplete,
     Other,
 }
 
@@ -57,12 +62,14 @@ impl Problem {
             | Self::StillRunning
             | Self::Dependencies
             | Self::NoSpace
-            | Self::Network => true,
+            | Self::Network
+            | Self::NotOpened => true,
             Self::Unverified
             | Self::Changed
             | Self::DidNotStart
             | Self::Interrupted
             | Self::RestartComputer
+            | Self::Incomplete
             | Self::Other => false,
         }
     }

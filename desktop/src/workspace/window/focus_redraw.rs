@@ -121,3 +121,26 @@ fn what_a_focus_listener_changes_is_drawn_at_once(cx: &mut TestAppContext) {
     rig.finish();
     assert!(wrong.is_empty(), "drawn late:\n{}", wrong.join("\n"));
 }
+
+/// The title row could show a DjVu twice; its tab's menu and the View menu did nothing.
+#[gpui::test]
+fn a_djvu_splits_from_the_menus_too(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let mut rig = Rig::new(crate::store::testing::scratch("djvu-split"), cx);
+    let djvu = rig.djvu.clone();
+    rig.with(|w, window, cx| w.activate(&djvu, window, cx));
+    rig.run(Action::SplitRight);
+    rig.with(|w, _, cx| {
+        let shown: Vec<_> = w
+            .model
+            .panes
+            .iter()
+            .filter_map(|p| p.active.clone())
+            .collect();
+        assert_eq!(shown.len(), 2);
+        let document = |tab: &String| w.tabs[tab].read(cx).shared().map(|d| d.entity_id());
+        assert!(document(&shown[0]).is_some());
+        assert_eq!(document(&shown[0]), document(&shown[1]));
+    });
+    rig.finish();
+}

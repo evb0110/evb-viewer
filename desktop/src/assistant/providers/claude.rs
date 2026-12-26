@@ -11,7 +11,7 @@
 //! that exposes anything else is refused. Stop is the CLI's interrupt
 //! control request; resume is `--resume` with the session id.
 use super::{Event, Events, Session, Start};
-use crate::assistant::process::{Line, Provider, Spec, last_words, receive_before};
+use crate::assistant::process::{Children, Line, Provider, Spec, last_words, receive_before};
 use serde_json::{Value, json};
 use std::{
     sync::{Arc, Mutex, mpsc},
@@ -73,7 +73,7 @@ pub fn args(start: &Start) -> Vec<String> {
     args.push(disallowed_tools().join(","));
     // As the SDK's `claude_code` preset with `append`.
     args.push("--append-system-prompt".into());
-    args.push(super::role_prompt().into());
+    args.push(super::role_argument());
     // Model, effort and Fast mode are fixed for the process, as for the
     // SDK query; a change starts a new process that resumes the session.
     let settings = &start.settings;
@@ -480,7 +480,11 @@ impl Drop for Claude {
 /// The models Claude Code reports in its `initialize` control response, as
 /// the SDK's `initializationResult` reads them: no prompt is sent, so no
 /// model turn runs, and no session is written.
-pub fn probe(launch: super::Launch, cwd: &std::path::Path) -> Result<super::Report, String> {
+pub fn probe(
+    launch: super::Launch,
+    cwd: &std::path::Path,
+    within: &Children,
+) -> Result<super::Report, String> {
     refuse_reserved(&launch.launch_args)?;
     let mut args: Vec<std::ffi::OsString> = [
         "--print",
@@ -508,7 +512,7 @@ pub fn probe(launch: super::Launch, cwd: &std::path::Path) -> Result<super::Repo
             args,
             env: launch.env.clone(),
             cwd,
-            within: None,
+            within: Some(within),
         },
         lines,
     )

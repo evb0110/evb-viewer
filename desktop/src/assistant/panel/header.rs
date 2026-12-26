@@ -221,21 +221,13 @@ pub(super) fn render_header(
         .into_any_element()
 }
 
-/// What the panel says about the selected provider.
-pub(super) enum ProviderBanner {
-    /// A check runs: one line over the top of the messages, which stay where they are.
-    Checking(AnyElement),
-    /// Something the user should read, in a place of its own above the messages.
-    Alert(AnyElement),
-}
-
 /// Dismissible provider status strip/banner matching Stable's `AssistantProviderBanner.vue`.
 pub(super) fn render_provider_banner(
     owner: &DocumentTab,
     dismissed: Option<&str>,
     theme: Theme,
     cx: &App,
-) -> Option<ProviderBanner> {
+) -> Option<AnyElement> {
     let assistant = cx.global::<Assistant>();
     let instance = selected_instance(owner, cx);
 
@@ -315,21 +307,18 @@ pub(super) fn render_provider_banner(
                 return None;
             }
             let checking_text = text(cx, "assistant.checkingInstance").replace("{label}", &label);
-            Some(ProviderBanner::Checking(
+            Some(
                 div()
                     .id("assistant-provider-banner")
-                    .debug_selector(|| "assistant-provider-checking".into())
                     .role(A11y::Status)
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
+                    .flex_none()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(tokens::SPACE_LG))
-                    .px(px(tokens::SPACE_9XL))
+                    .mx(px(tokens::SPACE_9XL))
+                    .mt(px(tokens::SPACE_9XL))
                     .py(px(tokens::SPACE_SM))
-                    .bg(theme.chrome)
                     .text_size(px(tokens::TEXT_SIZE_BODY_SM))
                     .text_color(theme.muted)
                     .child(crate::ui::motion::icon(
@@ -337,7 +326,7 @@ pub(super) fn render_provider_banner(
                         px(tokens::ICON_SIZE_XS),
                         theme.muted,
                     ))
-                    .child(div().min_w_0().truncate().child(checking_text))
+                    .child(checking_text)
                     .child(
                         IconButton::new(
                             "assistant-banner-refresh",
@@ -351,7 +340,7 @@ pub(super) fn render_provider_banner(
                         .on_click(move |_, _, cx| refresh_status(&refresh_owner, cx)),
                     )
                     .into_any_element(),
-            ))
+            )
         }
         BannerKind::Alert {
             title,
@@ -361,7 +350,7 @@ pub(super) fn render_provider_banner(
             let dismiss_owner = owner.clone();
             let refresh_label = text(cx, "assistant.refresh");
             let refresh_key_owner = owner.clone();
-            Some(ProviderBanner::Alert(
+            Some(
                 div()
                     .id("assistant-provider-banner")
                     .role(A11y::Alert)
@@ -446,7 +435,7 @@ pub(super) fn render_provider_banner(
                         ),
                     )
                     .into_any_element(),
-            ))
+            )
         }
     }
 }

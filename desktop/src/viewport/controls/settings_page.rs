@@ -282,6 +282,8 @@ pub(super) struct SettingsPage {
     pub(super) shortcuts_open: bool,
     /// About and Acknowledgements is open in place of the settings, from here.
     pub(super) about: Option<AboutFrom>,
+    /// The next frame scrolls to Keyboard Shortcuts, once its place is known.
+    show_shortcuts: Cell<bool>,
     synced_language: usize,
     last_author: String,
     #[cfg(test)]
@@ -406,6 +408,7 @@ impl SettingsPage {
             scroll,
             shortcuts_open: false,
             about: None,
+            show_shortcuts: Cell::new(false),
             synced_language: lang_idx,
             last_author: author_text,
             #[cfg(test)]
@@ -658,6 +661,17 @@ impl Viewer {
     pub(crate) fn show_acknowledgements(&mut self, from: AboutFrom, cx: &mut Context<Self>) {
         if let Some(page) = &mut self.controls.settings_page {
             page.about = Some(from);
+            cx.notify();
+        }
+    }
+
+    /// Unfolds Keyboard Shortcuts on the open Settings page and brings it to the top.
+    pub(crate) fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = &mut self.controls.settings_page {
+            page.about = None;
+            page.shortcuts_open = true;
+            page.search.update(cx, |s, cx| s.clear(window, cx));
+            page.show_shortcuts.set(true);
             cx.notify();
         }
     }
@@ -1734,18 +1748,12 @@ impl Viewer {
         let scroll_label = t("settings.defaultScrollMode");
         let remember_label = t("settings.rememberDocumentView");
         let color_label = t("settings.defaultAnnotationColor");
-        let mem_label = t("settings.tabMemoryPolicy");
         let viewer_options = zoom_options(cx)
             .into_iter()
             .map(|option| option.label)
             .chain(view_mode_options(cx).into_iter().map(|option| option.label))
             .chain(
                 scroll_mode_options(cx)
-                    .into_iter()
-                    .map(|option| option.label),
-            )
-            .chain(
-                tab_memory_options(cx)
                     .into_iter()
                     .map(|option| option.label),
             )
@@ -1757,7 +1765,6 @@ impl Viewer {
             &scroll_label,
             &remember_label,
             &color_label,
-            &mem_label,
         ];
         viewer_labels.extend(viewer_options.iter().map(AsRef::as_ref));
         if matches_query(&query, &viewer_labels) {
@@ -1867,16 +1874,6 @@ impl Viewer {
             }
             viewer_rows.push(form_row(color_label, row.into_any_element(), None));
 
-            let control = ui::select(
-                &page.tab_memory,
-                "settings-tab-memory",
-                mem_label.clone(),
-                cx,
-            )
-            .disabled(!editable)
-            .into_any_element();
-            viewer_rows.push(form_row(mem_label, control, None));
-
             sections.push(section_band(
                 "settings-section-viewer",
                 viewer_title,
@@ -1884,12 +1881,12 @@ impl Viewer {
             ));
         }
 
-        // 3. PDF Save As
+        // 3. Saving
         let save_title = t("settings.pdfSaveAs");
         let opt_label = t("settings.optimizePdfOnSaveAs");
         let opt_desc = t("settings.optimizePdfOnSaveAsDescription");
-        let unenc_label = t("settings.suppressUnencryptedSaveNotice");
-        let unenc_desc = t("settings.suppressUnencryptedSaveNoticeDescription");
+        let unenc_label = t("settings.warnBeforeUnprotectedSave");
+        let unenc_desc = t("settings.warnBeforeUnprotectedSaveDescription");
         if matches_query(
             &query,
             &[
@@ -1917,8 +1914,8 @@ impl Viewer {
             );
             let unencrypted = switch_with_help(
                 ui::Switch::new(
-                    "settings-suppress-unencrypted",
-                    active.suppress_unencrypted_save_notice,
+                    "settings-warn-unprotected-save",
+                    !active.unprotected_silenced.original,
                 )
                 .size(SwitchSize::Sm)
                 .label(unenc_label)
@@ -1926,7 +1923,7 @@ impl Viewer {
                 .on_change(move |checked, _, cx| {
                     if can_edit_settings(cx) {
                         Settings::set_preference(
-                            PreferenceEdit::SuppressUnencryptedSaveNotice(checked),
+                            PreferenceEdit::SuppressUnencryptedSaveNotice(!checked),
                             cx,
                         );
                     }
@@ -1969,7 +1966,27 @@ impl Viewer {
         let perf_intro = t("settings.performanceDescription");
         let perf_label = t("settings.performanceMode");
         let perf_desc = t("settings.performanceModeDescription");
-        if matches_query(&query, &[&perf_title, &perf_intro, &perf_label, &perf_desc]) {
+        let mem_label = t("settings.tabMemoryPolicy");
+        let mem_desc = t("settings.tabMemoryPolicyDescription");
+        let mem_options = tab_memory_options(cx);
+        let mut perf_labels = vec![
+            perf_title.as_str(),
+            &perf_intro,
+            &perf_label,
+            &perf_desc,
+            &mem_label,
+            &mem_desc,
+        ];
+        perf_labels.extend(mem_options.iter().map(|option| option.label.as_ref()));
+        if matches_query(&query, &perf_labels) {
+            let memory = ui::select(
+                &page.tab_memory,
+                "settings-tab-memory",
+                mem_label.clone(),
+                cx,
+            )
+            .disabled(!editable)
+            .into_any_element();
             let control = ui::select(
                 &page.performance_mode,
                 "settings-performance-mode",
@@ -1989,6 +2006,7 @@ impl Viewer {
                         .child(perf_intro)
                         .into_any_element(),
                     form_row(perf_label, control, Some(perf_desc)),
+                    form_row(mem_label, memory, Some(mem_desc)),
                 ],
             ));
         }
@@ -2110,6 +2128,10 @@ impl Viewer {
                 palette,
                 scale,
             ));
+            // Each section is one child of the scrolled column.
+            if page.show_shortcuts.take() {
+                page.scroll.scroll_to_top_of_item(sections.len());
+            }
             sections.push(
                 div()
                     .id("settings-section-shortcuts")
@@ -2173,8 +2195,8 @@ impl Viewer {
             }
 
             let palette = crate::ui::contrast::palette(active.dark);
-            let primary_fg: gpui::Hsla = gpui::rgb(palette.primary_fg).into();
-            let primary_hover: gpui::Hsla = gpui::rgb(palette.primary_hover).into();
+            let primary_fg: gpui::Hsla = gpui::rgba(palette.primary_fg).into();
+            let primary_hover: gpui::Hsla = gpui::rgba(palette.primary_hover).into();
             let action_btn = |id: &'static str,
                               label: String,
                               primary: bool,
@@ -2249,11 +2271,20 @@ impl Viewer {
                 actions = actions
                     .child(action_btn(
                         "settings-updates-install",
-                        t("updates.installAction"),
+                        t(update::Command::Install.label(cx)),
                         true,
                         true,
                         update::Command::Install,
                     ))
+                    .children(update::second_offer(cx).map(|other| {
+                        action_btn(
+                            "settings-updates-other-way",
+                            t(other.label(cx)),
+                            false,
+                            other.enabled(cx),
+                            other,
+                        )
+                    }))
                     .child(action_btn(
                         "settings-updates-skip",
                         t("updates.skipAction"),
@@ -2277,6 +2308,15 @@ impl Viewer {
                         true,
                         offer,
                     ))
+                    .children(update::second_offer(cx).map(|other| {
+                        action_btn(
+                            "settings-updates-other-way",
+                            t(other.label(cx)),
+                            false,
+                            other.enabled(cx),
+                            other,
+                        )
+                    }))
                     .child(action_btn(
                         "settings-updates-skip",
                         t("updates.skipAction"),
@@ -2556,7 +2596,7 @@ mod tests {
         assert!(matches_query("", &["Theme"]));
         assert!(matches_query("   ", &["Theme"]));
         assert!(matches_query("dark", &["Theme", "Dark", "Light"]));
-        assert!(matches_query("MEMORY", &["Tab Memory Saving"]));
+        assert!(matches_query("TABS", &["Background Tabs"]));
         assert!(!matches_query("whiteboard", &["Theme", "Language"]));
     }
 
@@ -2984,6 +3024,7 @@ mod tests {
             ("zoom", "settings-section-viewer"),
             ("dark", "settings-section-general"),
             ("password", "settings-section-save"),
+            ("background", "settings-section-performance"),
         ] {
             let full_height = cx.debug_bounds(section).unwrap().size.height;
             cx.simulate_input(query);
@@ -3082,6 +3123,23 @@ mod tests {
         cx.simulate_click(switch.center(), gpui::Modifiers::default());
         cx.run_until_parked();
         assert!(!count(cx));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_password_warning_is_on_until_it_is_turned_off(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("password-warning", cx);
+        cx.simulate_resize(gpui::size(px(1024.), px(3000.)));
+        open_on_empty_tab(&view, cx);
+        for suppressed in [false, true, false] {
+            assert_eq!(
+                cx.update(|_, cx| cx.global::<Settings>().suppresses_unencrypted_notice(false)),
+                suppressed
+            );
+            let switch = cx.debug_bounds("settings-warn-unprotected-save").unwrap();
+            cx.simulate_click(switch.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3342,6 +3400,7 @@ mod tests {
             "settings.scrollPageByPage",
             "settings.rememberDocumentView",
             "settings.tabMemoryPolicy",
+            "settings.tabMemoryPolicyDescription",
             "settings.tabMemoryConservative",
             "settings.tabMemoryAggressive",
             "settings.defaultAnnotationColor",
@@ -3349,8 +3408,8 @@ mod tests {
             "settings.pdfSaveAs",
             "settings.optimizePdfOnSaveAs",
             "settings.optimizePdfOnSaveAsDescription",
-            "settings.suppressUnencryptedSaveNotice",
-            "settings.suppressUnencryptedSaveNoticeDescription",
+            "settings.warnBeforeUnprotectedSave",
+            "settings.warnBeforeUnprotectedSaveDescription",
             "settings.privacy",
             "settings.clientDiagnostics",
             "settings.clientDiagnosticsDescription",

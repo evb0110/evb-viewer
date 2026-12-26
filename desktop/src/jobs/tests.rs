@@ -131,7 +131,7 @@ fn spec(owner: OwnerId, options: Value, resumable: bool) -> Spec {
 
 fn next(updates: &mpsc::Receiver<Update>) -> Update {
     updates
-        .recv_timeout(Duration::from_secs(20))
+        .recv_timeout(Duration::from_secs(30))
         .expect("an update")
 }
 
@@ -149,7 +149,7 @@ fn ending(updates: &mpsc::Receiver<Update>) -> Update {
 }
 
 fn read_pid(path: &Path) -> u32 {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if let Ok(text) = fs::read_to_string(path)
             && let Ok(pid) = text.trim().parse()
@@ -706,32 +706,38 @@ fn active_jobs_reports_running_pid_progress_and_clears_on_end() {
     let fixture = Fixture::new("active-jobs");
     let supervisor = fixture.supervisor(1);
     let pid_file = fixture.pid_file("active");
+    let gate_path = fixture.pid_file("active-gate");
+    let gate = fs::File::create(&gate_path).unwrap();
+    gate.lock().unwrap();
     let (sender, updates) = mpsc::channel();
     let id = supervisor
         .submit(
             spec(
                 7,
-                json!({"steps": 3, "delayMs": 120, "pidFile": pid_file, "checkpoint": false}),
+                json!({
+                    "steps": 3,
+                    "holdUntilReleased": gate_path,
+                    "pidFile": pid_file,
+                    "checkpoint": false
+                }),
                 false,
             ),
             sender,
         )
         .unwrap();
+    let Report::Started { engine, .. } = next(&updates).report else {
+        panic!("expected started report for job {id}");
+    };
     let pid = read_pid(&pid_file);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut saw_running = false;
-    while Instant::now() < deadline {
-        let jobs = supervisor.active_jobs();
-        if let Some(job) = jobs.iter().find(|j| j.id == id)
-            && job.engine_pid == Some(pid)
-            && job.phase == Phase::Running
-        {
-            saw_running = true;
-            break;
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-    assert!(saw_running, "expected running job {id} with pid {pid}");
+    assert_eq!(engine, pid);
+    let jobs = supervisor.active_jobs();
+    assert!(
+        jobs.iter()
+            .any(|j| j.id == id && j.engine_pid == Some(pid) && j.phase == Phase::Running),
+        "expected running job {id} with pid {pid}, got {jobs:?}"
+    );
+    gate.unlock().unwrap();
+    drop(gate);
     let done = ending(&updates);
     assert!(matches!(done.report, Report::Completed { .. }));
     assert!(

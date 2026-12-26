@@ -326,7 +326,6 @@ pub(super) fn render_presets(
     let palette = crate::ui::contrast::palette(cx.global::<Settings>().active.dark);
     let mut row = div()
         .id("assistant-presets")
-        .debug_selector(|| "assistant-presets".into())
         .flex()
         .flex_wrap()
         .justify_center()

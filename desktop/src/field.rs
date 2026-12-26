@@ -292,6 +292,8 @@ pub struct Field {
     password_too_long: bool,
     /// A PDF password, whose format limits its length; other masked text has no limit.
     pdf_password: bool,
+    /// The most UTF-8 bytes the reader can make the text; what does not fit is left out.
+    max_bytes: Option<usize>,
 }
 
 impl Drop for Field {
@@ -615,6 +617,12 @@ impl Field {
         field
     }
 
+    /// Keeps the text within `max` UTF-8 bytes. A longer text it starts with stays, but cannot grow.
+    pub(crate) fn with_max_bytes(mut self, max: usize) -> Self {
+        self.max_bytes = Some(max);
+        self
+    }
+
     /// A frameless single-line numeric input for `ui::NumberField`, using the
     /// monospace face so stepping digits never shifts surrounding layout.
     #[allow(dead_code)]
@@ -928,6 +936,7 @@ impl Field {
             read_only: false,
             password_too_long: false,
             pdf_password: false,
+            max_bytes: None,
         }
     }
 
@@ -1135,6 +1144,15 @@ impl Field {
         if self.read_only {
             return;
         }
+        let room = self.max_bytes.map_or(usize::MAX, |max| {
+            max.saturating_sub(self.text.len() - range.len())
+        });
+        let fits = &new_text[..new_text.floor_char_boundary(room)];
+        if fits.is_empty() && !new_text.is_empty() {
+            self.cancel_composition(window, cx);
+            return;
+        }
+        let new_text = fits;
         if !self.accepts_replacement(&range, new_text, cx) {
             self.cancel_composition(window, cx);
             return;
