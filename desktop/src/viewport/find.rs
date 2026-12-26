@@ -832,7 +832,18 @@ pub(super) mod tests {
         three_matches(&view, cx, false);
         cx.simulate_keystrokes("enter");
         let copies = cx.update(|window, cx| {
-            view.update(cx, |viewer, _| viewer.jump(4));
+            view.update(cx, |viewer, cx| {
+                // Both seeds share this reader. Use the linked-pane fixture so
+                // opening either tab skips the OS thread on GPUI's test scheduler.
+                let doc = viewer.document.as_mut().unwrap();
+                doc.reader = cx
+                    .global::<crate::workspace::session::Session>()
+                    .readers
+                    .inert_pdf_pages(doc.path.clone(), doc.pages.clone())
+                    .reader;
+                doc.session = doc.reader.subscribe().0;
+                viewer.jump(4);
+            });
             let viewer = view.read(cx);
             [
                 viewer.linked_seed(cx).unwrap(),

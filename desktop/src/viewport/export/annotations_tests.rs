@@ -57,8 +57,17 @@ fn each_annotation_gives_its_words_note_replies_and_printed_page() {
     ];
     let mut words = found(&[("quote", "the marked words"), ("scan", "")]);
     words.insert("lost".into(), None);
+    assert!(
+        compose(
+            &mut list,
+            &words,
+            &Strings::default(),
+            Some("Incomplete annotation list".into())
+        )
+        .starts_with("Incomplete annotation list\n\n")
+    );
     assert_eq!(
-        compose(&mut list, &words, &Strings::default()),
+        compose(&mut list, &words, &Strings::default(), None),
         "\"the marked words\"\nFirst line\nsecond line\nAnn: Agreed\nWhy?\np. xii (PDF page 12)\n\n\
          [no text under this mark]\np. 13\n\n\
          [the text of this page could not be read]\np. 14\n\n\
