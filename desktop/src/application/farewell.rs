@@ -58,7 +58,7 @@ fn settings(profile: &Path) -> Settings {
     {
         settings.active.dark = data["theme"] == "dark";
         settings.active.strings =
-            Strings::new(language(data["locale"].as_str().unwrap_or_default())).into();
+            Strings::new(language(data["locale"].as_str().unwrap_or_default()));
     }
     settings
 }

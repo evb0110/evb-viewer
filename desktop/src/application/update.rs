@@ -3429,7 +3429,7 @@ mod tests {
         cx.update(|cx| {
             cx.set_global(Settings::load(None));
             for code in 0..crate::shell::catalog::LANGUAGES.len() {
-                cx.global_mut::<Settings>().active.strings = Strings::new(code).into();
+                cx.global_mut::<Settings>().active.strings = Strings::new(code);
                 let state = StateSummary::Available {
                     version: "0.2.0".into(),
                 };
@@ -3494,7 +3494,7 @@ mod tests {
                 texts
             };
             for code in 0..crate::shell::catalog::LANGUAGES.len() {
-                cx.global_mut::<Settings>().active.strings = Strings::new(code).into();
+                cx.global_mut::<Settings>().active.strings = Strings::new(code);
                 let setting = Strings::new(code).text("settings.agentMcp").to_owned();
                 for (next, external, version, says) in [
                     (true, true, "0.2.0", true),
