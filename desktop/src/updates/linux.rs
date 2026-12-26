@@ -93,7 +93,7 @@ impl Installer for AnotherPackage {
     }
 
     fn took_over(&self) -> bool {
-        successor::has_receipt(&self.target)
+        has_receipt(&self.target)
     }
 }
 

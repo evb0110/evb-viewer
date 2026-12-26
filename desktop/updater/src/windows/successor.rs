@@ -180,7 +180,7 @@ fn installed(scope: Scope) -> io::Result<Option<PathBuf>> {
     }
     // An uninstaller that the setup runs deletes the folder's entry before the
     // setup deletes its record.
-    if interrupted(scope)? {
+    if interrupted(STABLE_KEY, scope)? {
         return Err(io::Error::other("a setup was interrupted"));
     }
     match dir {
@@ -397,6 +397,13 @@ pub(crate) fn remove_next() -> io::Result<NextApp> {
 /// user has installed it for themself, nothing of theirs is in its folder and no
 /// setup of either app still has to finish.
 pub(crate) fn own_uninstaller(exe: &Path) -> io::Result<Option<PathBuf>> {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return Ok(None);
+    };
+    own_uninstaller_at(exe, &PathBuf::from(local).join("Programs"))
+}
+
+fn own_uninstaller_at(exe: &Path, programs: &Path) -> io::Result<Option<PathBuf>> {
     let key = format!(r"Software\{NEXT_KEY}");
     let Some(dir) = registry_value(HKEY_CURRENT_USER, &key, "InstallLocation")? else {
         return Ok(None);
@@ -404,6 +411,8 @@ pub(crate) fn own_uninstaller(exe: &Path) -> io::Result<Option<PathBuf>> {
     let dir = PathBuf::from(dir);
     let uninstaller = dir.join(shipped::uninstaller(Identity::Next));
     let is_removable = dir.is_absolute()
+        && dir == programs.join(Identity::Next.package_name())
+        && dir.symlink_metadata()?.is_dir()
         && same_file(&dir.join(Identity::Next.windows_executable()), exe)
         && uninstaller.try_exists()?
         && !unfinished(NEXT_KEY)
@@ -555,6 +564,39 @@ mod tests {
         let registry = Registry::new();
         assert_eq!((scope().unwrap(), found()), (Scope::ThisUser, None));
         assert!(!setup_unfinished());
+        let programs = folder.path().join("Programs");
+        let next = programs.join(Identity::Next.package_name());
+        let exe = next.join(Identity::Next.windows_executable());
+        let uninstall = next.join(shipped::uninstaller(Identity::Next));
+        fs::create_dir_all(&next).unwrap();
+        fs::write(&exe, "next").unwrap();
+        fs::write(&uninstall, "remove").unwrap();
+        let location = format!(r"Software\{NEXT_KEY}");
+        let removable = || own_uninstaller_at(&exe, &programs).unwrap();
+        assert_eq!(removable(), None);
+        set(
+            HKEY_CURRENT_USER,
+            &location,
+            "InstallLocation",
+            next.to_str().unwrap(),
+        );
+        assert_eq!(removable().as_ref(), Some(&uninstall));
+        assert_eq!(own_uninstaller_at(&exe, &ours).unwrap(), None);
+        assert_eq!(own_uninstaller_at(&uninstall, &programs).unwrap(), None);
+        for key in [STABLE_KEY, NEXT_KEY] {
+            let setup = setup_record(key);
+            set_number(HKEY_CURRENT_USER, &setup, "Folder");
+            assert_eq!(removable(), None);
+            delete(HKEY_CURRENT_USER, &setup);
+            let entry = format!("!{key}-setup-again");
+            set(HKEY_CURRENT_USER, RUN_ONCE, &entry, "run");
+            assert_eq!(removable(), None);
+            delete(HKEY_CURRENT_USER, RUN_ONCE);
+        }
+        fs::write(next.join("notes.txt"), "keep").unwrap();
+        assert_eq!(removable(), None);
+        delete(HKEY_CURRENT_USER, &location);
+
         let for_all = copy(HKEY_LOCAL_MACHINE, &shared, "0.2.0", true);
         assert_eq!(scope().unwrap(), Scope::AllUsers);
         assert_eq!(found().as_ref(), Some(&for_all));

@@ -249,8 +249,18 @@ fn fonts() -> Vec<Cow<'static, [u8]>> {
 /// the application before it runs.
 pub struct Assets;
 
+pub(crate) fn viewer_icon(scale: f32) -> impl gpui::IntoElement {
+    use gpui::Styled as _;
+    gpui::img("evb/app-icon.png").size(gpui::px(48. * scale))
+}
+
 impl gpui::AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        if path == "evb/app-icon.png" {
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../../assets/evb/app-icon.png"
+            ))));
+        }
         Ok(crate::shell::icons::svg(path).map(Cow::Borrowed))
     }
 

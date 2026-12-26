@@ -17,7 +17,8 @@ use windows_sys::Wdk::System::Threading::{
 };
 use windows_sys::Win32::Foundation::{
     ERROR_INVALID_PARAMETER, ERROR_LOCK_VIOLATION, ERROR_NO_MORE_FILES, ERROR_SHARING_VIOLATION,
-    HANDLE, INVALID_HANDLE_VALUE, LocalFree, UNICODE_STRING, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, LocalFree, UNICODE_STRING, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Cryptography::{
     CERT_NAME_ATTR_TYPE, CertGetNameStringW, szOID_COMMON_NAME,
@@ -302,7 +303,7 @@ fn is_ours(process: &OwnedHandle) -> bool {
     }
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(super) fn same_file(a: &Path, b: &Path) -> bool {
     matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 

@@ -1957,6 +1957,48 @@ fn retire(pair: &Pair) -> (io::Result<Option<Notice>>, u32) {
 }
 
 #[test]
+fn farewell_requires_a_completed_move_and_no_new_work_in_next() {
+    let pair = Pair::filled();
+    let moved = || moved_in(&pair.next, &pair.profile, Some(&pair.state));
+    assert_eq!(moved(), None);
+    assert!(pair.run().unwrap());
+    assert_eq!(moved(), Some(Moved::Confirmed));
+    assert!(!pair.next.exists());
+    let second = pair.next.join("Whiteboards").join(BOARD_2);
+    write(&second, b"%PDF-1.7 new sketch");
+    assert_eq!(moved(), None);
+    assert_eq!(retire(&pair).1, 0);
+    assert!(pair.run().unwrap());
+    assert_eq!(moved(), Some(Moved::Confirmed));
+    assert_eq!(
+        fs::read(pair.profile.join("Whiteboards").join(BOARD_2)).unwrap(),
+        b"%PDF-1.7 new sketch"
+    );
+    fs::remove_file(pair.board()).unwrap();
+    assert_eq!(moved(), Some(Moved::Recorded));
+}
+
+#[test]
+fn farewell_never_uses_an_unreadable_missing_or_incomplete_receipt() {
+    let pair = Pair::filled();
+    assert!(pair.run().unwrap());
+    let mut receipt = pair.records().pop().unwrap();
+    let path = pair
+        .profile
+        .join("native-migration")
+        .join(format!("next-{}.json", receipt["id"].as_str().unwrap()));
+    receipt["placed"] = false.into();
+    fs::write(&path, receipt.to_string()).unwrap();
+    let moved = || moved_in(&pair.next, &pair.profile, Some(&pair.state));
+    assert_eq!(moved(), None);
+    fs::write(&path, b"{").unwrap();
+    assert_eq!(moved(), None);
+    fs::remove_file(&path).unwrap();
+    assert_eq!(moved(), None);
+    assert!(!pair.next.exists());
+}
+
+#[test]
 fn the_next_app_goes_once_at_a_later_start() {
     let pair = Pair::filled();
     assert!(pair.run().unwrap());

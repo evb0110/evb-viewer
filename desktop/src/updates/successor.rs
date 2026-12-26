@@ -13,19 +13,6 @@ use std::time::{Duration, Instant};
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub(super) const PATIENCE: Duration = Duration::from_secs(60);
 
-/// EVB Viewer keeps a receipt of every profile of Next that it has taken over.
-pub(super) fn has_receipt(target: &Path) -> bool {
-    fs::read_dir(target.join("native-migration")).is_ok_and(|mut entries| {
-        entries.any(|entry| {
-            entry.is_ok_and(|entry| {
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                name.starts_with("next-") && name.ends_with(".json")
-            })
-        })
-    })
-}
-
 pub(super) struct Successor {
     pub(super) place: Arc<dyn Place>,
     pub(super) profile: PathBuf,
@@ -245,13 +232,15 @@ impl Installer for Successor {
         use objc2_foundation::NSString;
 
         let id = NSString::from_str(Identity::Stable.bundle_id());
-        for app in NSRunningApplication::runningApplicationsWithBundleIdentifier(&id) {
-            // In front, where its questions are seen. Then the same request as its Quit
-            // command, which the app may refuse.
-            app.activateWithOptions(NSApplicationActivationOptions::empty());
-            if !app.terminate() {
-                return Err("macOS did not pass the request to quit on".into());
-            }
+        let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(&id);
+        if apps.count() != 1 {
+            return Err("no single EVB Viewer to close".into());
+        }
+        let app = apps.firstObject().ok_or("EVB Viewer has closed")?;
+        // Bring any questions to the front. The normal quit request can be refused.
+        app.activateWithOptions(NSApplicationActivationOptions::empty());
+        if !app.terminate() {
+            return Err("macOS did not pass the request to quit on".into());
         }
         Ok(())
     }

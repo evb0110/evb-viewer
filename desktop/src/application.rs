@@ -4,6 +4,7 @@
 pub(crate) mod ahead;
 #[cfg(target_os = "macos")]
 mod dock;
+mod farewell;
 pub mod grant;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -696,6 +697,11 @@ pub fn run(
     if !diagnostic {
         paths = distinct(paths);
         let dir = profile_root()?;
+        if crate::version::Identity::THIS_BUILD == crate::version::Identity::Next
+            && farewell::show(&dir, &paths, combine)
+        {
+            return Ok(());
+        }
         let instance = match instance::Instance::claim(&dir, &paths, combine, tx.clone()) {
             Ok(Some(instance)) => instance,
             Ok(None) => return Ok(()),

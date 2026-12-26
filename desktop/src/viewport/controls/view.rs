@@ -3598,6 +3598,9 @@ impl Viewer {
                     // Reserve space for two lines of text plus the progress bar so phase
                     // transitions never shift dialog geometry.
                     .min_h(px(56. * scale))
+                    .when(update::waiting_for_viewer(cx), |body| {
+                        body.child(crate::ui::viewer_icon(scale))
+                    })
                     .child(
                         div()
                             .id("update-dialog-status")

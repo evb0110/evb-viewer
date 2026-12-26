@@ -189,7 +189,11 @@ impl Codex {
         let below = format!("[mcp_servers.{name}.");
         let mut inside = false;
         let mut keys = Vec::new();
-        for line in config.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        for line in config
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+        {
             if line.starts_with('[') {
                 inside = line.starts_with(&own) || line.starts_with(&below);
             }
@@ -201,7 +205,14 @@ impl Codex {
             }
         }
         keys.sort_unstable();
-        let mut written = [&*own, &*env, "EVB_MCP_TOKEN", "EVB_MCP_URL", "args", "command"];
+        let mut written = [
+            &*own,
+            &*env,
+            "EVB_MCP_TOKEN",
+            "EVB_MCP_URL",
+            "args",
+            "command",
+        ];
         written.sort_unstable();
         keys == written
     }
@@ -462,7 +473,9 @@ mod tests {
             let config = home.path().join("config.toml");
             let codex = codex(home.path());
             codex.register(name, &launch, &token).unwrap();
-            let changed = std::fs::read_to_string(&config).unwrap().replacen(line, with, 1);
+            let changed = std::fs::read_to_string(&config)
+                .unwrap()
+                .replacen(line, with, 1);
             assert!(changed.contains(with));
             std::fs::write(&config, &changed).unwrap();
             assert_eq!(

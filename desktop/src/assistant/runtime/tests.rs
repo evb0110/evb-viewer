@@ -262,7 +262,11 @@ fn external_mcp_starts_after_the_yes_and_registers_with_codex(cx: &mut gpui::Tes
 fn the_move_to_evb_viewer_takes_only_our_own_codex_entry(cx: &mut gpui::TestAppContext) {
     for (behavior, change, goes) in [
         ("", None, true),
-        ("", Some(("args = ", "startup_timeout_sec = 30\nargs = ")), false),
+        (
+            "",
+            Some(("args = ", "startup_timeout_sec = 30\nargs = ")),
+            false,
+        ),
         ("", Some(("--mcp-proxy", "--my-proxy")), false),
         ("keep-entry", None, false),
     ] {

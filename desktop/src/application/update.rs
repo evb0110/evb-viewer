@@ -145,6 +145,7 @@ pub(crate) struct PanelStatus {
 /// Footer action offered by `Panel::Updates`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DialogAction {
+    CloseViewer,
     Command(Command),
     /// Opens or closes the technical details of a failure.
     Details,
@@ -345,6 +346,152 @@ impl Source {
     }
 }
 
+/// The installer remains Ready. Dropping the dialog cancels its observation and
+/// with it permission to resume the install.
+struct Occupied {
+    phase: Closing,
+    _watch: gpui::Task<()>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Closing {
+    Inspecting,
+    Offer,
+    Several,
+    Waiting,
+    Refused,
+}
+
+impl Closing {
+    fn dialog(self, strings: &Strings) -> DialogPresentation {
+        let key = match self {
+            Self::Inspecting | Self::Offer => "updates.successorOccupied",
+            Self::Several => "updates.successorCloseAll",
+            Self::Waiting => "updates.successorClosing",
+            Self::Refused => "updates.successorStillOpen",
+        };
+        let mut actions = vec![DialogActionItem {
+            action: DialogAction::Command(Command::Defer),
+            role: DialogButtonRole::Secondary,
+            label: strings.text("updates.deferAction").into(),
+            disabled: false,
+        }];
+        if self == Self::Offer {
+            actions.push(DialogActionItem {
+                action: DialogAction::CloseViewer,
+                role: DialogButtonRole::Primary,
+                label: strings.text("updates.successorCloseAction").into(),
+                disabled: false,
+            });
+        }
+        DialogPresentation {
+            title: strings.text("updates.successorOccupiedTitle").into(),
+            description: strings
+                .text(key)
+                .replace("{command}", strings.text("menu.quit"))
+                .replace("{menu}", strings.text("menu.file")),
+            detail: None,
+            error: self == Self::Refused,
+            progress: (self == Self::Waiting).then_some(None),
+            actions,
+        }
+    }
+}
+
+pub(crate) fn waiting_for_viewer(cx: &App) -> bool {
+    cx.try_global::<Owner>()
+        .is_some_and(|owner| owner.occupied.is_some())
+}
+
+pub(crate) fn stop_waiting(cx: &mut App) {
+    if waiting_for_viewer(cx) {
+        cx.global_mut::<Owner>().occupied = None;
+    }
+}
+
+pub(crate) fn close_viewer(cx: &mut App) {
+    if cx
+        .global::<Owner>()
+        .occupied
+        .as_ref()
+        .is_some_and(|wait| wait.phase == Closing::Offer)
+    {
+        watch_viewer(true, cx);
+    }
+}
+
+fn watch_viewer(ask: bool, cx: &mut App) {
+    let Some(app) = cx
+        .global::<Owner>()
+        .source
+        .live()
+        .and_then(Updates::in_the_way)
+    else {
+        return;
+    };
+    observe_viewer(app, ask, cx);
+}
+
+fn observe_viewer(app: std::sync::Arc<dyn updates::InTheWay>, ask: bool, cx: &mut App) {
+    let watch = cx.spawn(async move |cx| {
+        let started = std::time::Instant::now();
+        let mut request = ask;
+        loop {
+            let other = app.clone();
+            let phase = cx
+                .background_executor()
+                .spawn(async move {
+                    if !other.is_open() {
+                        return None;
+                    }
+                    if request && other.ask_to_close().is_err() {
+                        return Some(Closing::Refused);
+                    }
+                    Some(if ask {
+                        if started.elapsed() >= Duration::from_secs(120) {
+                            Closing::Refused
+                        } else {
+                            Closing::Waiting
+                        }
+                    } else if other.has_several_windows() {
+                        Closing::Several
+                    } else {
+                        Closing::Offer
+                    })
+                })
+                .await;
+            request = false;
+            let Some(phase) = phase else {
+                // Re-enter preservation and the installer's own check. EVB Viewer
+                // may have started again while the workspace was being saved.
+                cx.update(|cx| perform(Command::Install, cx));
+                return;
+            };
+            cx.update(|cx| {
+                if let Some(wait) = &mut cx.global_mut::<Owner>().occupied
+                    && wait.phase != phase
+                {
+                    wait.phase = phase;
+                    cx.refresh_windows();
+                }
+            });
+            if phase == Closing::Refused {
+                return;
+            }
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+        }
+    });
+    cx.global_mut::<Owner>().occupied = Some(Occupied {
+        phase: if ask {
+            Closing::Waiting
+        } else {
+            Closing::Inspecting
+        },
+        _watch: watch,
+    });
+    cx.refresh_windows();
+}
+
 struct Owner {
     source: Source,
     check_origin: Origin,
@@ -371,6 +518,8 @@ struct Owner {
     /// That the user's own copy did not start is told once per start, and then
     /// only to a user who asks.
     copy_told: bool,
+    from_package: bool,
+    occupied: Option<Occupied>,
 }
 
 impl Owner {
@@ -705,6 +854,8 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         engine_failed: false,
         painted: false,
         copy_told: false,
+        from_package: updates::is_from_package(),
+        occupied: None,
     };
     if let Some(kind) = initial {
         owner.set_toast(kind);
@@ -1161,6 +1312,8 @@ fn blocked_offer(owner: &Owner, state: &StateSummary, strings: &Strings) -> Opti
             "{} {everyone}",
             strings.text("updates.installForMeDescription")
         )
+    } else if problem == Problem::AnotherPackage && !owner.from_package {
+        strings.text("updates.successorByHandOnly").to_owned()
     } else {
         strings
             .text(blocked_install(problem).0)
@@ -1280,6 +1433,9 @@ pub(crate) fn dialog_presentation(cx: &App) -> DialogPresentation {
         );
     };
     let summary = owner.summary();
+    if let Some(occupied) = &owner.occupied {
+        return occupied.phase.dialog(strings);
+    }
     let mut dialog = project_dialog(
         &summary,
         owner.changing,
@@ -1964,6 +2120,7 @@ enum EventResolution {
     /// Restart found a newer release. The user asked for the update, so fetch it.
     Download,
     DismissSkippedOffer,
+    Occupied,
     OpenModalOrToast(UpdateToastKind),
     ShowToast {
         toast: UpdateToastKind,
@@ -2114,6 +2271,7 @@ fn resolve_event(
             mark_download_failed: false,
             mark_up_to_date: None,
         },
+        Event::Occupied => EventResolution::Occupied,
         _ if origin == Origin::Auto => EventResolution::Ignore,
         Event::UpToDate(latest) => {
             let status = UpToDateStatus::from_latest(latest.as_ref(), APP_VERSION);
@@ -2174,19 +2332,6 @@ fn resolve_event(
                 step: UpdateStep::Install,
                 occurred_at,
                 retry: Some(Command::Check),
-            },
-            close_modal: true,
-            mark_download_failed: false,
-            mark_up_to_date: None,
-        },
-        Event::Occupied => EventResolution::ShowToast {
-            toast: UpdateToastKind::Error {
-                key: "updates.successorOccupied",
-                version: offered_version.map(str::to_owned),
-                reason: OCCUPIED.to_owned(),
-                step: UpdateStep::Install,
-                occurred_at,
-                retry: Some(Command::Install),
             },
             close_modal: true,
             mark_download_failed: false,
@@ -2402,6 +2547,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
     if !command.enabled(cx) {
         return;
     }
+    stop_waiting(cx);
     #[cfg(test)]
     if let Source::Mock(mock) = &mut cx.global_mut::<Owner>().source {
         mock.performed.push(command);
@@ -2761,6 +2907,14 @@ fn apply_resolution(resolution: EventResolution, cx: &mut App) {
         // A quiet outcome may still have ended an ongoing status. Let it
         // reach the common refresh without showing a notification.
         EventResolution::Ignore => {}
+        EventResolution::Occupied => {
+            if session::open_updates_dialog(cx) {
+                watch_viewer(false, cx);
+            } else if let StateSummary::Ready { version } = cx.global::<Owner>().summary() {
+                cx.global_mut::<Owner>()
+                    .set_toast(UpdateToastKind::ReadyToInstall { version });
+            }
+        }
         EventResolution::Download => perform(Command::Download, cx),
         EventResolution::DismissSkippedOffer => {
             let owner = cx.global_mut::<Owner>();
@@ -2964,6 +3118,8 @@ pub(crate) mod test_support {
             engine_failed: false,
             painted: false,
             copy_told: false,
+            from_package: false,
+            occupied: None,
         });
     }
 
@@ -3279,6 +3435,13 @@ mod tests {
                 };
                 test_support::install_mock(state, cx);
                 test_support::set_obstacle(Blocked::new(Problem::AnotherPackage, "deb"), cx);
+                let unpacked = dialog_presentation(cx);
+                assert!(
+                    !unpacked.description.contains("apt remove"),
+                    "{}",
+                    unpacked.description
+                );
+                cx.global_mut::<Owner>().from_package = true;
                 let dialog = dialog_presentation(cx);
                 let text = &dialog.description;
                 assert!(!text.contains("purge") && !text.contains('{'), "{text}");
@@ -3286,8 +3449,12 @@ mod tests {
                 let (steps, after) = text.split_once(command).expect(text);
                 assert_eq!(after, "");
                 // Close the old app, open the new one, look at the documents, only then remove.
-                let close = steps.find("EVB Viewer Next").expect(text);
-                assert_eq!(steps[close + 15..].matches("EVB Viewer").count(), 2, "{text}");
+                let close = steps.rfind("EVB Viewer Next").expect(text);
+                assert_eq!(
+                    steps[close + 15..].matches("EVB Viewer").count(),
+                    2,
+                    "{text}"
+                );
                 assert_eq!(&offer_description("0.2.0", cx), text);
                 assert_eq!(panel_status(cx).unwrap().text, *text);
                 assert_eq!(offer(cx), Command::DownloadPage);
@@ -3308,8 +3475,11 @@ mod tests {
         let _reset = Reset;
         cx.update(|cx| {
             cx.set_global(Settings::load(None));
-            let mut texts = |version: &str, cx: &mut App| {
-                let mut texts = vec![offer_description(version, cx), ready_description(version, cx)];
+            let texts = |version: &str, cx: &mut App| {
+                let mut texts = vec![
+                    offer_description(version, cx),
+                    ready_description(version, cx),
+                ];
                 let version = version.to_owned();
                 for state in [
                     StateSummary::Available {
@@ -3783,6 +3953,24 @@ mod tests {
                 "updates.successorReadyDescription",
                 "updates.successorOccupied",
                 "updates.successorByHand",
+                "updates.successorByHandOnly",
+                "updates.successorConnections",
+                "updates.successorOccupiedTitle",
+                "updates.successorCloseAll",
+                "updates.successorCloseAction",
+                "updates.successorClosing",
+                "updates.successorStillOpen",
+                "updates.movedTitle",
+                "updates.movedDescription",
+                "updates.movedRemoveSafe",
+                "updates.movedAwayTitle",
+                "updates.movedMissing",
+                "updates.movedOpenAction",
+                "updates.movedDownloadAction",
+                "updates.movedRemoveAction",
+                "updates.movedRemoveCommand",
+                "updates.movedCopyAction",
+                "updates.movedRemoveFailed",
                 "updates.upToDateDescription",
                 "updates.noNewerVersionDescription",
                 "updates.noNewerVersionWithLatestDescription",
@@ -3834,6 +4022,9 @@ mod tests {
                         .replace("{version}", APP_VERSION)
                         .replace("{percent}", "50")
                         .replace("{folder}", "/Applications/Utilities")
+                        .replace("{setting}", strings.text("settings.agentMcp"))
+                        .replace("{command}", strings.text("menu.quit"))
+                        .replace("{menu}", strings.text("menu.file"))
                         .contains('{'),
                     "{code} {key}"
                 );
@@ -3925,31 +4116,103 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn a_refused_close_or_dismissal_ends_permission_to_move(cx: &mut gpui::TestAppContext) {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        struct Viewer(AtomicBool);
+        impl updates::InTheWay for Viewer {
+            fn is_open(&self) -> bool {
+                self.0.load(Ordering::SeqCst)
+            }
+            fn has_several_windows(&self) -> bool {
+                false
+            }
+            fn ask_to_close(&self) -> Result<(), String> {
+                Err("declined".into())
+            }
+        }
+
+        for ask in [true, false] {
+            let app = Arc::new(Viewer(AtomicBool::new(true)));
+            cx.update(|cx| {
+                cx.set_global(Settings::load(None));
+                test_support::install_mock(
+                    StateSummary::Ready {
+                        version: "0.2.0".into(),
+                    },
+                    cx,
+                );
+                observe_viewer(app.clone(), ask, cx);
+            });
+            cx.run_until_parked();
+            cx.update(|cx| {
+                if ask {
+                    let dialog = dialog_presentation(cx);
+                    assert_eq!(
+                        dialog.description,
+                        Strings::default().text("updates.successorStillOpen")
+                    );
+                    assert!(dialog.error);
+                } else {
+                    stop_waiting(cx);
+                }
+            });
+            app.0.store(false, Ordering::SeqCst);
+            cx.executor().advance_clock(Duration::from_secs(2));
+            cx.run_until_parked();
+            cx.update(|cx| {
+                assert!(matches!(
+                    test_support::summary(cx),
+                    StateSummary::Ready { .. }
+                ))
+            });
+        }
+    }
+
     #[test]
     fn an_evb_viewer_that_runs_leaves_the_move_one_click_away() {
         let ready = StateSummary::Ready {
             version: "0.1.700".into(),
         };
-        let EventResolution::ShowToast { toast, .. } = resolve_event(
-            &Event::Occupied,
-            &ready,
-            Origin::Manual,
-            false,
-            true,
-            false,
-            Some("0.1.700"),
-            String::new(),
-        ) else {
-            panic!("the user is not told")
-        };
-        assert!(matches!(
-            toast,
-            UpdateToastKind::Error {
-                key: "updates.successorOccupied",
-                retry: Some(Command::Install),
-                ..
-            }
-        ));
+        assert_eq!(
+            resolve_event(
+                &Event::Occupied,
+                &ready,
+                Origin::Manual,
+                false,
+                true,
+                false,
+                Some("0.1.700"),
+                String::new()
+            ),
+            EventResolution::Occupied
+        );
+        let strings = Strings::default();
+        for phase in [
+            Closing::Offer,
+            Closing::Several,
+            Closing::Waiting,
+            Closing::Refused,
+        ] {
+            let dialog = phase.dialog(&strings);
+            assert!(!dialog.description.contains('{'));
+            assert_eq!(
+                dialog
+                    .actions
+                    .iter()
+                    .any(|item| item.action == DialogAction::CloseViewer),
+                phase == Closing::Offer
+            );
+            assert!(
+                dialog
+                    .actions
+                    .iter()
+                    .any(|item| item.action == DialogAction::Command(Command::Defer))
+            );
+        }
     }
 
     #[test]

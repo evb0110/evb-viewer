@@ -918,7 +918,10 @@ pub fn leave_codex(cx: &mut App) -> gpui::Task<()> {
         }
         Either::Left((Ok(_), _)) => {}
         Either::Left((Err(error), _)) => {
-            log::warn!("the Codex entry of EVB Viewer Next stays: {}", super::sanitize(&error));
+            log::warn!(
+                "the Codex entry of EVB Viewer Next stays: {}",
+                super::sanitize(&error)
+            );
         }
         Either::Right(_) => log::warn!("Codex did not remove the entry of EVB Viewer Next in time"),
     })

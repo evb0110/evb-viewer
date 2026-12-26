@@ -766,6 +766,61 @@ fn aside(next: &Path, id: &str) -> PathBuf {
     next.with_file_name(format!("{} moved {id}", crate::version::NEXT_NAME))
 }
 
+/// Whether Next can say goodbye before it creates a new profile. An import
+/// receipt proves the move. Only the store itself can prove that removal is safe.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Moved {
+    Recorded,
+    Confirmed,
+}
+
+pub(crate) fn moved(next: &Path, stable: &Path) -> Option<Moved> {
+    let state = super::guard::installed_state(&super::guard::Environment::current());
+    moved_in(next, stable, state.as_deref())
+}
+
+pub(super) fn moved_in(next: &Path, stable: &Path, state: Option<&Path>) -> Option<Moved> {
+    if next.symlink_metadata().err()?.kind() != io::ErrorKind::NotFound {
+        return None;
+    }
+    let profile = fsio::resolve_linked_directory(stable.to_owned()).ok()?;
+    let records = receipts(&profile).ok()?;
+    if records.is_empty() || records.iter().any(|receipt| !receipt.placed) {
+        return None;
+    }
+    let safe = state
+        .and_then(|state| super::choose(&profile, Some(stable.to_owned()), state).ok())
+        .is_some_and(|(root, _)| confirmed(&records, next, &profile, &root).unwrap_or(false));
+    Some(if safe {
+        Moved::Confirmed
+    } else {
+        Moved::Recorded
+    })
+}
+
+fn confirmed(records: &[Receipt], next: &Path, profile: &Path, root: &Path) -> io::Result<bool> {
+    for receipt in records {
+        if !holds_all(root, profile, &receipt.work)? {
+            log::warn!(
+                "not all of import {} is here, so the EVB Viewer Next app stays",
+                receipt.id
+            );
+            return Ok(false);
+        }
+        // The notice named the folder with the rest, and that folder is still there.
+        let is_named = receipt.left.is_empty()
+            || is_file(&receipt.told(profile)) && is_folder(&aside(next, &receipt.id))?;
+        if !is_named {
+            log::warn!(
+                "the user was not told where the rest of import {} is, so the EVB Viewer Next app stays",
+                receipt.id
+            );
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The lock of Next's profile, held while its work is copied.
 struct ProfileLock(File);
 
@@ -1270,24 +1325,8 @@ pub(super) fn retire_app_at(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    for receipt in &open {
-        if !holds_all(root, profile, &receipt.work)? {
-            log::warn!(
-                "not all of import {} is here, so the EVB Viewer Next app stays",
-                receipt.id
-            );
-            return Ok(None);
-        }
-        // The notice named the folder with the rest, and that folder is still there.
-        let is_named = receipt.left.is_empty()
-            || is_file(&receipt.told(profile)) && is_folder(&aside(next, &receipt.id))?;
-        if !is_named {
-            log::warn!(
-                "the user was not told where the rest of import {} is, so the EVB Viewer Next app stays",
-                receipt.id
-            );
-            return Ok(None);
-        }
+    if !confirmed(&open, next, profile, root)? {
+        return Ok(None);
     }
     let told = kept_app(profile);
     match remove_app()? {

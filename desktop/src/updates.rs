@@ -1814,6 +1814,19 @@ fn platform_installer(profile: PathBuf, notices: Notices) -> Result<Arc<dyn Inst
     }
 }
 
+/// EVB Viewer keeps a receipt of every profile of Next that it has taken over.
+fn has_receipt(target: &Path) -> bool {
+    std::fs::read_dir(target.join("native-migration")).is_ok_and(|mut entries| {
+        entries.any(|entry| {
+            entry.is_ok_and(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with("next-") && name.ends_with(".json")
+            })
+        })
+    })
+}
+
 fn successor_installer(profile: PathBuf) -> Result<Arc<dyn Installer>, String> {
     // Not beside `profile`: Next's own folder can be a link that leads elsewhere.
     let target = dirs::config_dir()
@@ -1843,7 +1856,10 @@ fn successor_installer(profile: PathBuf) -> Result<Arc<dyn Installer>, String> {
 /// The native EVB Viewer that is installed beside EVB Viewer Next.
 pub fn successor_app() -> Option<PathBuf> {
     #[cfg(any(windows, target_os = "macos"))]
-    return evb_updater::successor::beside_next().ok()?.native().map(|native| native.app);
+    return evb_updater::successor::beside_next()
+        .ok()?
+        .native()
+        .map(|native| native.app);
     #[cfg(target_os = "linux")]
     {
         let app = linux::installed_app(Identity::Stable);
@@ -1854,8 +1870,10 @@ pub fn successor_app() -> Option<PathBuf> {
 }
 
 /// Whether the package manager put this running app where it is.
-#[cfg(target_os = "linux")]
 pub fn is_from_package() -> bool {
+    #[cfg(not(target_os = "linux"))]
+    return false;
+    #[cfg(target_os = "linux")]
     std::env::current_exe()
         .is_ok_and(|exe| linux::recorded(Identity::THIS_BUILD, &exe, Path::new("/")))
 }
