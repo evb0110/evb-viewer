@@ -407,8 +407,9 @@ impl Viewer {
             .filter(|_| !found.searching)
             .and_then(|coverage| incomplete_text(coverage, &strings));
         if !found.searching && !found.cancelled && found.results.is_empty() {
-            let wordless = found.coverage.is_some_and(|coverage| coverage.wordless)
-                && incomplete.is_none()
+            let wordless = found.coverage.is_some_and(|coverage| {
+                coverage.wordless && coverage.pages_scanned == coverage.page_count
+            }) && incomplete.is_none()
                 && Action::Reader(Command::Ocr)
                     .state(self.focus_state(window, cx))
                     .enabled;
@@ -1149,7 +1150,7 @@ mod tests {
     fn a_search_in_pages_without_text_offers_ocr(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-wordless", cx);
         panel(&view, cx);
-        let button = |cx: &mut VisualTestContext, wordless, incomplete_text, cancelled| {
+        let button = |cx: &mut VisualTestContext, scanned, wordless, incomplete_text, cancelled| {
             view.update(cx, |viewer, cx| {
                 let found = viewer.found_mut().unwrap();
                 found.results.clear();
@@ -1157,7 +1158,7 @@ mod tests {
                 found.cancelled = cancelled;
                 found.coverage = Some(crate::search::Coverage {
                     page_count: 4,
-                    pages_scanned: 4,
+                    pages_scanned: scanned,
                     truncated: false,
                     incomplete_text,
                     wordless,
@@ -1170,24 +1171,28 @@ mod tests {
             cx.debug_bounds("search-recognize-text")
         };
         assert!(
-            button(cx, false, false, false).is_none(),
+            button(cx, 4, false, false, false).is_none(),
             "the word is not there"
         );
         assert!(
-            button(cx, true, true, false).is_none(),
+            button(cx, 4, true, true, false).is_none(),
             "a page was not read"
         );
         assert!(
-            button(cx, true, false, true).is_none(),
+            button(cx, 4, true, false, true).is_none(),
             "the search was stopped"
+        );
+        assert!(
+            button(cx, 3, true, false, false).is_none(),
+            "a blank prefix does not establish that the whole document lacks text"
         );
         view.update(cx, |viewer, _| viewer.set_editor_busy_for_test(true));
         assert!(
-            button(cx, true, false, false).is_none(),
+            button(cx, 4, true, false, false).is_none(),
             "a disabled OCR command cannot open the dialog"
         );
         view.update(cx, |viewer, _| viewer.set_editor_busy_for_test(false));
-        let shown = button(cx, true, false, false).expect("the way to OCR");
+        let shown = button(cx, 4, true, false, false).expect("the way to OCR");
         assert!(shown.top() >= cx.debug_bounds("search-status").unwrap().bottom());
         cx.simulate_click(shown.center(), gpui::Modifiers::none());
         cx.run_until_parked();
