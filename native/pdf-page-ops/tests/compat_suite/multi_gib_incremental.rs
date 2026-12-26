@@ -1951,33 +1951,38 @@ fn free_text_with_indirect_default_appearance_stays_editable_after_structural_ap
 #[test]
 fn auto_print_appends_a_missing_appearance_to_a_book_above_the_layout_ceiling() {
     let source = temp_path("auto-print-book", "pdf");
+    let composed = temp_path("auto-print-book-composed", "pdf");
     let printed = temp_path("auto-print-book-printed", "pdf");
-    let _cleanup = TempFiles::disk_heavy(vec![source.clone(), printed.clone()]);
+    let _cleanup = TempFiles::disk_heavy(vec![source.clone(), composed.clone(), printed.clone()]);
     write_scanned_annotation_pdf(
         &source,
         769 * 1024 * 1024,
         &[b"<</Type/Annot/Subtype/Square/Rect[20 20 80 60]/C[1 0 0]/BS<</W 2>>/F 4/P 3 0 R>>"],
         &[5],
     );
-    let print = |view_mode: &str| {
+    let print = |view_mode: &str, out: &Path| {
         requests::run(
             Op::PrintLayoutFile,
             &[&source],
-            Some(&printed),
+            Some(out),
             0,
             &[],
             format!("{} auto", view_mode).as_bytes(),
         )
     };
 
-    // Sheet composition keeps its eager-load ceiling.
-    let refused = print("facing");
-    assert!(!refused.is_ok());
-    let envelope: Value = serde_json::from_slice(&refused.error).unwrap();
-    assert_eq!(envelope["code"], "too-large");
-    assert!(!printed.exists());
+    // Composed sheet layout streams files above 768 MiB without eager whole-file loading.
+    let facing = print("facing", &composed);
+    assert!(
+        facing.is_ok(),
+        "Composed facing print above 768 MiB failed: {}",
+        String::from_utf8_lossy(&facing.error)
+    );
+    assert_qpdf_check(&composed);
+    assert_qpdf_page_count(&composed, "1");
+    let _ = fs::remove_file(&composed);
 
-    let output = print("single");
+    let output = print("single", &printed);
     assert!(
         output.is_ok(),
         "Auto print failed: {}",

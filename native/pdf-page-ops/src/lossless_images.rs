@@ -237,6 +237,12 @@ fn bilevel_source(
     Some((width, height, inverts, source))
 }
 
+/// Whether `dict` describes an ordinary one-bit image that the lossless pass
+/// can inspect without materializing unrelated large image streams first.
+pub(crate) fn admits_bilevel(document: &Document, dict: &Dictionary) -> bool {
+    bilevel_source(document, dict).is_some()
+}
+
 /// Decodes a one-bit image's stored bytes into its painted pixels, honoring
 /// `/Decode` and `/BlackIs1`, or `None` when it is not an admitted image or
 /// its data does not decode to exactly its declared rows.

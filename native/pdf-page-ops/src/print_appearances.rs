@@ -30,8 +30,12 @@ const MAX_CHOICE_TOTAL_BYTES: usize = 1024 * 1024;
 const MAX_WIDGET_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PRINT_WIDGETS: usize = 16_384;
 
-fn is_valid_appearance_stream(document: &impl PdfObjectSource, stream: &Stream) -> bool {
-    if stream.content.is_empty() && !is_unread_base_stream(document, stream) {
+fn is_valid_appearance_stream_with_streams(
+    document: &impl PdfObjectSource,
+    stream: &Stream,
+    backed_nonempty: bool,
+) -> bool {
+    if stream.content.is_empty() && !backed_nonempty && !is_unread_base_stream(document, stream) {
         return true;
     }
     if read_appearance_bbox(document, stream).is_none() {
@@ -48,6 +52,20 @@ fn is_valid_appearance_stream(document: &impl PdfObjectSource, stream: &Stream) 
     true
 }
 
+fn is_valid_appearance_stream(document: &impl PdfObjectSource, stream: &Stream) -> bool {
+    is_valid_appearance_stream_with_streams(document, stream, false)
+}
+
+fn is_backed_nonempty_stream(
+    id: Option<ObjectId>,
+    source_streams: Option<&HashMap<ObjectId, (u64, u64)>>,
+) -> bool {
+    let (Some(id), Some(streams)) = (id, source_streams) else {
+        return false;
+    };
+    streams.get(&id).is_some_and(|&(_, len)| len > 0)
+}
+
 /// The stored normal appearance print draws. Structural sources keep stream
 /// dictionaries without reading their bytes.
 pub(super) fn annotation_normal_appearance<'a>(
@@ -60,6 +78,21 @@ pub(super) fn annotation_normal_appearance<'a>(
         return Some(stream);
     }
     is_valid_appearance_stream(document, stream).then_some(stream)
+}
+
+/// Like `annotation_normal_appearance`, while treating unread source-backed
+/// streams with `len > 0` as non-empty so sparse loads validate `/BBox` and
+/// `/Matrix` identically to eager loads.
+pub(super) fn annotation_normal_appearance_with_streams<'a>(
+    document: &'a Document,
+    annotation: &'a Dictionary,
+    source_streams: Option<&HashMap<ObjectId, (u64, u64)>>,
+) -> Option<&'a Stream> {
+    let object = normal_appearance_object(document, annotation)?;
+    let (id, resolved) = document.dereference(object).ok()?;
+    let stream = resolved.as_stream().ok()?;
+    let backed = is_backed_nonempty_stream(id, source_streams);
+    is_valid_appearance_stream_with_streams(document, stream, backed).then_some(stream)
 }
 
 /// Preserve the indirect reference when a sparse source only has a stream skeleton.
@@ -285,18 +318,49 @@ fn font_program_id(document: &Document, font: &Object) -> Option<ObjectId> {
 /// synthesis uses its fallbacks.
 #[derive(Default)]
 struct PrintStreams {
+    rich_text: std::collections::BTreeSet<ObjectId>,
     fonts: std::collections::BTreeSet<ObjectId>,
     values: std::collections::BTreeSet<ObjectId>,
     widgets: usize,
 }
 
 impl PrintStreams {
+    fn hydrate(
+        self,
+        font_budget: usize,
+        mut read_stream: impl FnMut(ObjectId, usize) -> Option<usize>,
+    ) {
+        for (ids, per_stream, mut left) in [
+            (self.fonts, FONT_PROGRAM_BYTES, font_budget),
+            (
+                self.rich_text,
+                crate::rich_text::MAX_RICH_TEXT_BYTES,
+                RICH_TEXT_STREAMS_BYTES,
+            ),
+            (
+                self.values,
+                MAX_STAMP_APPEARANCE_STREAM_BYTES,
+                WIDGET_VALUE_STREAMS_BYTES,
+            ),
+        ] {
+            for id in ids {
+                if left == 0 {
+                    break;
+                }
+                if let Some(read) = read_stream(id, per_stream.min(left)) {
+                    left = left.saturating_sub(read);
+                }
+            }
+        }
+    }
+
     fn collect(
         &mut self,
         document: &Document,
         page_id: ObjectId,
         protected: bool,
         regenerate: bool,
+        source_streams: Option<&HashMap<ObjectId, (u64, u64)>>,
     ) {
         let Ok(page) = document.get_dictionary(page_id) else {
             return;
@@ -311,17 +375,21 @@ impl PrintStreams {
             if !is_printed(document, annotation) {
                 continue;
             }
-            let stored = annotation_normal_appearance(document, annotation).is_some();
+            let stored = if source_streams.is_some() {
+                annotation_normal_appearance_with_streams(document, annotation, source_streams)
+                    .is_some()
+            } else {
+                annotation_normal_appearance(document, annotation).is_some()
+            };
             let resources = match resolved_subtype(document, annotation) {
                 Some(b"FreeText") if !stored => {
+                    self.rich_text
+                        .extend(crate::rich_text::free_text_rc_stream_id(
+                            document, annotation,
+                        ));
                     free_text_fonts(document, annotation, page_id).unwrap_or_default()
                 }
-                Some(b"Widget")
-                    if !protected
-                        && self.widgets < MAX_PRINT_WIDGETS
-                        && (!stored || regenerate) =>
-                {
-                    self.widgets += 1;
+                Some(b"Widget") if !protected && self.widgets < MAX_PRINT_WIDGETS => {
                     let field = collect_inherited_widget_field(
                         document,
                         annotation,
@@ -329,8 +397,13 @@ impl PrintStreams {
                         page_id,
                         None,
                         WidgetMode::Source,
-                        false,
+                        stored && !regenerate,
+                        source_streams,
                     );
+                    if stored && !regenerate && field.ff & FIELD_FLAG_PASSWORD == 0 {
+                        continue;
+                    }
+                    self.widgets += 1;
                     if field.invalid || !matches!(field.ft.as_deref(), Some(b"Tx" | b"Ch")) {
                         continue;
                     }
@@ -368,34 +441,26 @@ fn read_font_programs_within<S: ByteSource>(
     let protected = stored_only(document);
     let mut streams = PrintStreams::default();
     for &page in page_ids.values() {
-        streams.collect(document, page, protected, regenerate);
+        streams.collect(document, page, protected, regenerate, None);
     }
-    for (ids, per_stream, mut left) in [
-        (streams.fonts, FONT_PROGRAM_BYTES, budget),
-        (
-            streams.values,
-            MAX_STAMP_APPEARANCE_STREAM_BYTES,
-            WIDGET_VALUE_STREAMS_BYTES,
-        ),
-    ] {
-        for id in ids {
-            if left == 0 {
-                break;
-            }
-            if incremental.unavailable_base_streams.contains(&id)
-                && incremental
-                    .materialize_base_stream(source as StructuralSource, id, per_stream.min(left))
-                    .is_ok()
-            {
-                let read = incremental
-                    .previous_document
-                    .get_object(id)
-                    .and_then(Object::as_stream)
-                    .map_or(0, |stream| stream.content.len());
-                left = left.saturating_sub(read);
-            }
+    streams.hydrate(budget, |id, ceiling| {
+        if !incremental.unavailable_base_streams.contains(&id) {
+            return None;
         }
-    }
+        incremental
+            .materialize_base_stream(source as StructuralSource, id, ceiling)
+            .ok()?;
+        Some(
+            incremental
+                .previous_document
+                .get_object(id)
+                .ok()?
+                .as_stream()
+                .ok()?
+                .content
+                .len(),
+        )
+    });
     protected
 }
 
@@ -425,65 +490,47 @@ fn all_printed_widgets_have_normal_appearance(
     true
 }
 
-/// Hydrates unread indirect `/RC` streams on printable FreeText annotations
-/// lacking `/AP` and `/Contents`, each bounded by `MAX_RICH_TEXT_BYTES`.
-fn read_free_text_rc_streams<S: ByteSource>(
-    incremental: &mut IncrementalDocument,
-    source: &SourcePdf<S>,
-    page_ids: &BTreeMap<u32, ObjectId>,
+/// Hydrates only the small annotation streams (embedded TrueType font programs,
+/// FreeText `/RC` streams, and text-widget `/V` streams) that composed print
+/// appearance synthesis needs on `page_ids`, keeping image and content streams
+/// unread in `source`.
+pub(crate) fn hydrate_composed_print_streams<S: ByteSource>(
+    document: &mut Document,
+    source: &S,
+    source_streams: &HashMap<ObjectId, (u64, u64)>,
+    page_ids: &[ObjectId],
 ) {
-    let mut rc_streams = std::collections::BTreeSet::new();
-    for &page_id in page_ids.values() {
-        let Ok(page) = incremental.previous_document.get_dictionary(page_id) else {
-            continue;
-        };
-        let Ok(Some((_, annots))) = read_optional_page_annots(&incremental.previous_document, page)
-        else {
-            continue;
-        };
-        for item in annots {
-            let Ok(annotation) = incremental
-                .previous_document
-                .dereference(item)
-                .and_then(|(_, v)| v.as_dict())
-            else {
-                continue;
-            };
-            if resolved_subtype(&incremental.previous_document, annotation) == Some(b"FreeText")
-                && is_printed(&incremental.previous_document, annotation)
-                && annotation_normal_appearance(&incremental.previous_document, annotation)
-                    .is_none()
-            {
-                if let Some(id) = crate::rich_text::free_text_rc_stream_id(
-                    &incremental.previous_document,
-                    annotation,
-                ) {
-                    rc_streams.insert(id);
-                }
-            }
-        }
+    let mut streams = PrintStreams::default();
+    let protected = stored_only(document);
+    let regenerate = acroform_need_appearances(document);
+    for &page_id in page_ids {
+        streams.collect(
+            document,
+            page_id,
+            protected,
+            regenerate,
+            Some(source_streams),
+        );
     }
-    let mut left = RICH_TEXT_STREAMS_BYTES;
-    for id in rc_streams {
-        if !incremental.unavailable_base_streams.contains(&id) {
-            continue;
+
+    streams.hydrate(FONT_PROGRAMS_BYTES, |id, ceiling| {
+        let &(offset, byte_len) = source_streams.get(&id)?;
+        let byte_len = usize::try_from(byte_len).ok()?;
+        if byte_len == 0 || byte_len > ceiling {
+            return None;
         }
-        let ceiling = crate::rich_text::MAX_RICH_TEXT_BYTES.min(left);
-        if ceiling == 0 {
-            break;
+        let stream = document.objects.get_mut(&id)?.as_stream_mut().ok()?;
+        if !stream.content.is_empty() {
+            return None;
         }
-        if incremental
-            .materialize_base_stream(source as StructuralSource, id, ceiling)
-            .is_ok()
-        {
-            let read = incremental
-                .previous_document
-                .get_object(id)
-                .and_then(Object::as_stream)
-                .map_or(0, |stream| stream.content.len());
-            left = left.saturating_sub(read);
-        }
-    }
+        let mut raw = Vec::new();
+        raw.try_reserve_exact(byte_len).ok()?;
+        raw.resize(byte_len, 0);
+        source.read_at(offset, &mut raw).ok()?;
+        stream.content = raw;
+        stream.start_position = None;
+        Some(byte_len)
+    });
 }
 
 #[derive(Default)]
@@ -618,6 +665,7 @@ impl ButtonGroup {
         value: Option<&Object>,
         options: Option<&Object>,
         bytes: &mut usize,
+        source_streams: Option<&HashMap<ObjectId, (u64, u64)>>,
     ) -> Option<Self> {
         if kids.len() > MAX_CHOICE_OPTIONS {
             return None;
@@ -636,7 +684,7 @@ impl ButtonGroup {
             }
             if name
                 .as_ref()
-                .is_some_and(|n| sibling_has_usable_normal_state(document, id, n))
+                .is_some_and(|n| sibling_has_usable_normal_state(document, id, n, source_streams))
             {
                 group.direct_matches += 1;
             }
@@ -670,6 +718,7 @@ fn read_font_dict_from_resources(document: &Document, resources: &Object) -> Opt
         .cloned()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_inherited_widget_field(
     document: &Document,
     widget: &Dictionary,
@@ -678,6 +727,7 @@ fn collect_inherited_widget_field(
     mut job: Option<&mut WidgetJob>,
     mode: WidgetMode,
     keep_stored: bool,
+    source_streams: Option<&HashMap<ObjectId, (u64, u64)>>,
 ) -> InheritedWidgetField {
     let mut chain = vec![(widget_id, widget)];
     let mut invalid = false;
@@ -760,10 +810,19 @@ fn collect_inherited_widget_field(
         }
     }
     let value = inherited(b"V");
-    let v_stream_id = chain.iter().find_map(|(_, dict)| {
-        let (id, obj) = document.dereference(dict.get(b"V").ok()?).ok()?;
-        matches!(obj, Object::Stream(_)).then_some(id).flatten()
-    });
+    let v_stream_id = chain
+        .iter()
+        .find_map(|(_, dict)| {
+            let (id, obj) = document.dereference(dict.get(b"V").ok()?).ok()?;
+            (!obj.is_null()).then_some((id, obj))
+        })
+        .and_then(|(id, obj)| matches!(obj, Object::Stream(_)).then_some(id).flatten());
+    if job.is_some()
+        && is_backed_nonempty_stream(v_stream_id, source_streams)
+        && matches!(value, Some(Object::Stream(stream)) if stream.content.is_empty())
+    {
+        invalid = true;
+    }
     let choice = ft.as_deref() == Some(b"Ch");
     let mut kid_index = None;
     let mut multiple = false;
@@ -774,7 +833,14 @@ fn collect_inherited_widget_field(
         if let Some((Some(parent), dict)) = chain.iter().find(|(_, dict)| dict.has(b"Kids")) {
             let group = cache.groups.entry(*parent).or_insert_with(|| {
                 let kids = dict.get_deref(b"Kids", document).ok()?.as_array().ok()?;
-                ButtonGroup::read(document, kids, value, inherited(b"Opt"), &mut cache.bytes)
+                ButtonGroup::read(
+                    document,
+                    kids,
+                    value,
+                    inherited(b"Opt"),
+                    &mut cache.bytes,
+                    source_streams,
+                )
             });
             if let Some(group) = group {
                 kid_index = group.indices.get(&target).copied();
@@ -848,6 +914,7 @@ fn sibling_has_usable_normal_state(
     document: &Document,
     sibling_id: ObjectId,
     state: &[u8],
+    source_streams: Option<&HashMap<ObjectId, (u64, u64)>>,
 ) -> bool {
     let Ok(dict) = document.get_dictionary(sibling_id) else {
         return false;
@@ -869,8 +936,17 @@ fn sibling_has_usable_normal_state(
     normal
         .get(state)
         .ok()
-        .and_then(|v| document.dereference(v).ok()?.1.as_stream().ok())
-        .is_some_and(|stream| is_valid_appearance_stream(document, stream))
+        .and_then(|v| {
+            let (id, obj) = document.dereference(v).ok()?;
+            Some((id, obj.as_stream().ok()?))
+        })
+        .is_some_and(|(id, stream)| {
+            is_valid_appearance_stream_with_streams(
+                document,
+                stream,
+                is_backed_nonempty_stream(id, source_streams),
+            )
+        })
 }
 
 /// For a widget whose `AP/N` is a state dictionary and whose `/AS` is missing
@@ -881,6 +957,7 @@ fn resolve_widget_state_from_ap_dict(
     document: &Document,
     annotation: &Dictionary,
     field: &InheritedWidgetField,
+    source_streams: Option<&HashMap<ObjectId, (u64, u64)>>,
 ) -> std::result::Result<Option<Vec<u8>>, PrintAnnotationOmissionReason> {
     let Some(ap) = annotation
         .get(b"AP")
@@ -904,8 +981,17 @@ fn resolve_widget_state_from_ap_dict(
         normal
             .get(state)
             .ok()
-            .and_then(|v| document.dereference(v).ok()?.1.as_stream().ok())
-            .is_some_and(|stream| is_valid_appearance_stream(document, stream))
+            .and_then(|v| {
+                let (id, obj) = document.dereference(v).ok()?;
+                Some((id, obj.as_stream().ok()?))
+            })
+            .is_some_and(|(id, stream)| {
+                is_valid_appearance_stream_with_streams(
+                    document,
+                    stream,
+                    is_backed_nonempty_stream(id, source_streams),
+                )
+            })
     };
 
     let is_radio = (field.ff & FIELD_FLAG_RADIO) != 0;
@@ -1515,6 +1601,7 @@ fn materialize_widget_annotation(
     need_appearances: bool,
     widgets: WidgetMode,
     fonts: &mut PrintFonts,
+    source_streams: Option<&HashMap<ObjectId, (u64, u64)>>,
 ) -> Result<WidgetMaterializeResult> {
     let source = widgets == WidgetMode::Source;
     let protected = source && fonts.widgets.protected(document);
@@ -1530,6 +1617,7 @@ fn materialize_widget_annotation(
         paint.then_some(&mut fonts.widgets),
         widgets,
         has_usable_ap && !regenerate,
+        source_streams,
     );
     let password = field.ff & FIELD_FLAG_PASSWORD != 0 && field.ft.as_deref() == Some(b"Tx");
     if !password
@@ -1542,16 +1630,18 @@ fn materialize_widget_annotation(
     let result = if !paint || field.invalid {
         Err(PrintAnnotationOmissionReason::InvalidAppearance)
     } else {
-        resolve_widget_state_from_ap_dict(document, annotation, &field).and_then(|state| {
-            if let Some(name) = state {
-                annotation.set("AS", Object::Name(name));
-            } else {
-                let appearance =
-                    synthesize_widget_appearance(document, annotation, field, widgets, fonts)?;
-                return Ok(Some(appearance));
-            }
-            Ok(None)
-        })
+        resolve_widget_state_from_ap_dict(document, annotation, &field, source_streams).and_then(
+            |state| {
+                if let Some(name) = state {
+                    annotation.set("AS", Object::Name(name));
+                } else {
+                    let appearance =
+                        synthesize_widget_appearance(document, annotation, field, widgets, fonts)?;
+                    return Ok(Some(appearance));
+                }
+                Ok(None)
+            },
+        )
     };
     match result {
         Ok(appearance) => {
@@ -1684,6 +1774,7 @@ pub(crate) fn materialize_print_appearances_for_layout(
     omitted_in_pass1: &mut HashSet<(u32, u32)>,
     no_rotate_anchor_rects: &mut HashMap<(u32, u32), PdfRect>,
     widgets: WidgetMode,
+    source_streams: Option<&HashMap<ObjectId, (u64, u64)>>,
 ) -> Result<Vec<ObjectId>> {
     let (array_id, mut items) = {
         let page = document.get_dictionary(page_id)?;
@@ -1715,7 +1806,9 @@ pub(crate) fn materialize_print_appearances_for_layout(
         let is_widget = subtype_slice == Some(b"Widget");
         let needs_flag =
             !annotation.has(b"F") && read_managed_shape_stable_key(&annotation).is_some();
-        let has_usable_ap = annotation_normal_appearance(document, &annotation).is_some();
+        let has_usable_ap =
+            annotation_normal_appearance_with_streams(document, &annotation, source_streams)
+                .is_some();
         if !needs_flag && has_usable_ap && !is_widget {
             continue;
         }
@@ -1733,6 +1826,7 @@ pub(crate) fn materialize_print_appearances_for_layout(
                 need_appearances,
                 widgets,
                 fonts,
+                source_streams,
             )? {
                 WidgetMaterializeResult::Unchanged => {}
                 WidgetMaterializeResult::Modified => modified = true,
@@ -1900,6 +1994,7 @@ pub(crate) fn materialize_print_appearances(
                 need_appearances,
                 WidgetMode::Source,
                 fonts,
+                None,
             )?;
             if let WidgetMaterializeResult::Suppressed(reason)
             | WidgetMaterializeResult::Omitted(reason) = &result
@@ -1981,7 +2076,6 @@ fn materialize_auto_print_revision<S: ByteSource>(
     let base_max_id = incremental.previous_document.max_id;
     let need_appearances = acroform_need_appearances(&incremental.previous_document);
     let protected = read_font_programs_within(incremental, source, page_ids, FONT_PROGRAMS_BYTES);
-    read_free_text_rc_streams(incremental, source, page_ids);
 
     let mut changed = Vec::new();
     let mut fonts = PrintFonts::default();
@@ -2055,7 +2149,7 @@ pub(crate) fn write_print_appearances_path(input_path: &Path, output_path: &Path
 /// Host-file variant of `write_print_appearances_path`: opens `source` by
 /// range, synthesizes missing printed annotation appearances, and calls `write`
 /// with the incremental revision bytes only when at least one annotation
-/// changed. Returns `(page_count, changed)`.
+/// changed. Returns `(page_count, changed, report)`.
 pub(crate) fn write_print_appearances_to_source<S: ByteSource>(
     source: S,
     len: u64,
@@ -2133,6 +2227,66 @@ mod tests {
             changed.then(|| Document::load_mem(&output).unwrap()),
             report,
         )
+    }
+
+    #[test]
+    fn natural_and_legacy_print_report_omissions_without_a_revision() {
+        let (mut doc, widget, _, form) = form_fixture();
+        doc.get_dictionary_mut(form)
+            .unwrap()
+            .set("XFA", Object::string_literal("packet"));
+        doc.get_dictionary_mut(widget).unwrap().remove(b"AP");
+        let mut data = Vec::new();
+        doc.save_to(&mut data).unwrap();
+        for options in [
+            b"single auto".as_slice(),
+            br#"{"viewMode":"single","orientation":"portrait","target":{"kind":"natural"}}"#,
+        ] {
+            let (_, changed, report) = print_layout_to_source(
+                data.as_slice(),
+                data.len() as u64,
+                &[],
+                options,
+                |_| panic!("protected form must not be rewritten"),
+                std::io::sink(),
+            )
+            .unwrap();
+            assert!(!changed);
+            let report: PrintLayoutReport = serde_json::from_slice(&report).unwrap();
+            assert_eq!(report.omitted_annotation_count, 1);
+        }
+    }
+
+    #[test]
+    fn sparse_print_replaces_stored_art_with_the_current_stream_value() {
+        let (mut doc, widget, _, _) = form_fixture();
+        let value = doc.add_object(Stream::new(Dictionary::new(), b"Edit".to_vec()));
+        doc.get_dictionary_mut(widget).unwrap().set("V", value);
+        let mut data = Vec::new();
+        doc.save_to(&mut data).unwrap();
+        let mut sink = Vec::new();
+        let (_, _, report) = print_layout_to_source(
+            data.as_slice(),
+            data.len() as u64,
+            &[],
+            b"facing auto",
+            |_| panic!("composed pages must be written to the sink"),
+            &mut sink,
+        )
+        .unwrap();
+        let report: PrintLayoutReport = serde_json::from_slice(&report).unwrap();
+        assert_eq!(report.omitted_annotation_count, 0);
+        let doc = Document::load_mem(&sink).unwrap();
+        assert!(doc
+            .objects
+            .values()
+            .filter_map(|v| v.as_stream().ok())
+            .any(|stream| {
+                let bytes = stream
+                    .decompressed_content()
+                    .unwrap_or_else(|_| stream.content.clone());
+                String::from_utf8_lossy(&bytes).contains("0045006400690074")
+            }));
     }
 
     #[test]
@@ -2477,8 +2631,9 @@ mod tests {
                         Some(&mut WidgetJob::default()),
                         WidgetMode::Source,
                         false,
+                        None,
                     );
-                    resolve_widget_state_from_ap_dict(&document, ann, &field)
+                    resolve_widget_state_from_ap_dict(&document, ann, &field, None)
                 };
                 let res1 = {
                     let ann = document.get_dictionary(kid1_id).unwrap();
@@ -2490,8 +2645,9 @@ mod tests {
                         Some(&mut WidgetJob::default()),
                         WidgetMode::Source,
                         false,
+                        None,
                     );
-                    resolve_widget_state_from_ap_dict(&document, ann, &field)
+                    resolve_widget_state_from_ap_dict(&document, ann, &field, None)
                 };
                 (res0, res1)
             };

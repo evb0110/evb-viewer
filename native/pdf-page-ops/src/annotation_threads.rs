@@ -7,8 +7,7 @@ pub(crate) fn page_listed_annotation_ids(
 ) -> Result<HashSet<ObjectId>> {
     #[cfg(test)]
     THREAD_OWNER_ANNOTS_SCANS.with(|count| count.set(count.get().saturating_add(1)));
-    Ok(page_annotation_array(source, source.get_dictionary(page)?)
-        .unwrap_or_default()
+    Ok(page_annotation_array(source, source.get_dictionary(page)?)?
         .iter()
         .filter_map(|entry| entry.as_reference().ok())
         .collect())
@@ -527,9 +526,9 @@ mod tests {
             let pid = out.get_pages()[&page_num];
             let annots = page_annotation_array(&out, out.get_dictionary(pid).unwrap()).unwrap();
             annots
-                .into_iter()
+                .iter()
                 .map(|entry| {
-                    let dict = out.resolved(&entry).unwrap().as_dict().unwrap();
+                    let dict = out.resolved(entry).unwrap().as_dict().unwrap();
                     pdf_string_to_text(out.resolved(dict.get(b"Contents").unwrap()).unwrap())
                         .unwrap()
                 })

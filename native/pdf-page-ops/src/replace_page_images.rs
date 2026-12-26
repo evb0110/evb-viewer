@@ -330,9 +330,13 @@ pub(crate) fn replace_page_images_bytes(
         SourcePdf::open_page_content_append_base(data, u64::try_from(data.len())?, &page_numbers)
             .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
     let structural = Some(&source as StructuralSource);
-    let report = replace_page_images_in(&mut incremental, structural, &instructions, |&index| {
-        load_pdf_bytes(replacements[index])
-    })?;
+    let report = replace_page_images_in(
+        &mut incremental,
+        structural,
+        &instructions,
+        u64::MAX,
+        |&index| load_pdf_bytes(replacements[index]),
+    )?;
     Ok(ReportedBytes {
         page_count: page_count(&incremental.previous_document),
         data: if report.changed {
@@ -369,6 +373,7 @@ pub(crate) fn replace_page_images_to_source<S: ByteSource>(
         &mut incremental,
         Some(&pdf as StructuralSource),
         &instructions,
+        u64::MAX,
         |&index| load_pdf_bytes(&load_replacement_bytes(index)?),
     )?;
     let pages = page_count(&incremental.previous_document);
@@ -395,6 +400,7 @@ pub(crate) fn replace_page_images_in<R: Clone + PartialEq>(
     incremental: &mut IncrementalDocument,
     structural: Option<StructuralSource<'_>>,
     instructions: &ReplacePageImagesFile<R>,
+    mut replacement_bytes_left: u64,
     mut load_replacement: impl FnMut(&R) -> Result<Document>,
 ) -> Result<PassReport> {
     assert_plaintext_base(
@@ -434,6 +440,7 @@ pub(crate) fn replace_page_images_in<R: Clone + PartialEq>(
             loaded,
             replacement_page_id,
             instructions.max_byte_ratio,
+            &mut replacement_bytes_left,
         )?;
         if outcome == ReplacePageOutcome::Replaced {
             changed_pages.push(page.page_number);
@@ -947,9 +954,10 @@ fn replace_page_images(
     replacement: &mut LoadedReplacement<impl Sized>,
     replacement_page_id: ObjectId,
     max_byte_ratio: f64,
+    replacement_bytes_left: &mut u64,
 ) -> Result<(ReplacePageOutcome, u64, u64)> {
     let classification =
-        inspect_source_page_for_replacement(incremental, structural, page_id, true, false)?;
+        inspect_source_page_for_replacement(incremental, structural, page_id, true, true)?;
     let source_bytes = classification.source_bytes;
     if let Some(outcome) = classification.outcome {
         return Ok((outcome, source_bytes, 0));
@@ -1011,6 +1019,7 @@ fn replace_page_images(
         ));
     }
 
+    charge_replacement_bytes(replacement_bytes_left, replacement_bytes)?;
     let resources = clone_object_graph(
         &replacement.document,
         &mut incremental.new_document,

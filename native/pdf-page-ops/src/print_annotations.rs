@@ -8,8 +8,11 @@ mod appearances;
 #[cfg(test)]
 pub(super) use appearances::write_print_appearances_path;
 pub(crate) use appearances::write_print_appearances_to_source;
-use appearances::{annotation_normal_appearance, normal_appearance_object};
-pub(super) use appearances::{materialize_print_appearances_for_layout, PrintFonts, WidgetMode};
+use appearances::{annotation_normal_appearance_with_streams, normal_appearance_object};
+pub(super) use appearances::{
+    hydrate_composed_print_streams, materialize_print_appearances_for_layout, PrintFonts,
+    WidgetMode,
+};
 
 /// Standard ISO 32000-1 Table 169 subtypes plus ISO 32000-2 subtypes the
 /// viewer recognizes. `Invisible` (bit 1) applies only to unknown subtypes.
@@ -56,52 +59,6 @@ pub(super) fn resolved_subtype<'a>(
         .ok()?
         .as_name()
         .ok()
-}
-
-/// Shared optional `/Annots` reader for print materialization, flattening, and
-/// Auto font discovery. Missing key, explicit/resolved `null`, and missing
-/// indirect objects (`ObjectNotFound`) return `Ok(None)`; wrong types, cycles,
-/// depth limits, and real read/I/O errors propagate.
-pub(super) fn read_optional_page_annots<'a>(
-    document: &'a Document,
-    page: &'a Dictionary,
-) -> Result<Option<(Option<ObjectId>, &'a [Object])>> {
-    read_optional_page_annots_with(page, |id| document.get_object(id))
-}
-
-pub(super) fn read_optional_page_annots_with<'a, F>(
-    page: &'a Dictionary,
-    mut resolve_object: F,
-) -> Result<Option<(Option<ObjectId>, &'a [Object])>>
-where
-    F: FnMut(ObjectId) -> lopdf::Result<&'a Object>,
-{
-    let Ok(mut current) = page.get(b"Annots") else {
-        return Ok(None);
-    };
-    let mut array_id = None;
-    let mut seen = HashSet::new();
-    for _ in 0..=PDF_REFERENCE_LIMIT {
-        match current {
-            Object::Null => return Ok(None),
-            Object::Array(items) => return Ok(Some((array_id, items.as_slice()))),
-            Object::Reference(id) => {
-                if !seen.insert(*id) {
-                    return Err("PDF page /Annots reference contains a cycle".into());
-                }
-                match resolve_object(*id) {
-                    Ok(next) => {
-                        array_id = Some(*id);
-                        current = next;
-                    }
-                    Err(lopdf::Error::ObjectNotFound(_)) => return Ok(None),
-                    Err(error) => return Err(error.into()),
-                }
-            }
-            _ => return Err("PDF page /Annots must be an array or null".into()),
-        }
-    }
-    Err("PDF page /Annots reference chain exceeded the dereference limit".into())
 }
 
 /// Printable, visible and not a popup: the annotations print draws.
@@ -258,6 +215,13 @@ pub(super) fn flatten_printable_annotations_on_sheet(
             .dereference(item)
             .and_then(|(_, value)| value.as_dict())
         else {
+            if !matches!(item, Object::Null) {
+                report.record_omission(
+                    placed_page.page_number,
+                    annotation_index,
+                    PrintAnnotationOmissionReason::InvalidAppearance,
+                );
+            }
             continue;
         };
         let annotation = annotation.clone();
@@ -266,7 +230,12 @@ pub(super) fn flatten_printable_annotations_on_sheet(
         {
             continue;
         }
-        let Some(appearance) = annotation_normal_appearance(document, &annotation).cloned() else {
+        let Some(appearance) = annotation_normal_appearance_with_streams(
+            document,
+            &annotation,
+            placed_page.source_streams,
+        )
+        .cloned() else {
             report.record_omission(
                 placed_page.page_number,
                 annotation_index,
