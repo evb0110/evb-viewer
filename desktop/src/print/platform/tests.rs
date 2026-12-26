@@ -334,7 +334,18 @@ fn an_lp_that_hangs_ends_with_stop_or_its_limit() {
         let (done, result) = channel();
         let (path, cancel) = (file.clone(), stop.clone());
         std::thread::spawn(move || {
-            let _ = done.send(cups(lp, &path, "book.pdf", Some("office"), &cancel, limit));
+            let _ = done.send(cups(
+                lp,
+                Command::new("/bin/false"),
+                &path,
+                "book.pdf",
+                Some(&Destination {
+                    name: "office".into(),
+                    ..Default::default()
+                }),
+                &cancel,
+                limit,
+            ));
         });
         if by_hand {
             let since = Instant::now();
@@ -363,9 +374,13 @@ fn an_lp_that_answers_tells_the_job_or_the_reason() {
         let path = root.path().join("book.pdf");
         cups(
             fake_lp(script),
+            Command::new("/bin/false"),
             &path,
             "book.pdf",
-            Some("office"),
+            Some(&Destination {
+                name: "office".into(),
+                ..Default::default()
+            }),
             stop,
             LP_LIMIT,
         )
@@ -384,4 +399,37 @@ fn an_lp_that_answers_tells_the_job_or_the_reason() {
     let script = format!("touch '{}'", marker.display());
     assert_eq!(print(&script, &stop).unwrap_err().code, "cancelled");
     assert!(!marker.exists());
+}
+
+#[test]
+fn rejected_paper_and_binding_are_never_submitted() {
+    let root = tempfile::tempdir().unwrap();
+    let mut submit = fake_lp("touch submitted");
+    submit.current_dir(root.path());
+    let mut validate = fake_lp(r#"cp "$3" checked; exit 1"#);
+    validate.current_dir(root.path());
+    let ticket = Destination {
+        name: "office".into(),
+        ipp_uri: Some("ipp://localhost/printers/office".into()),
+        paper: Some("iso_dl_110x220mm".into()),
+        sides: Some("two-sided-long-edge".into()),
+        copies: Some(2),
+    };
+    let result = cups(
+        submit,
+        validate,
+        &root.path().join("file.pdf"),
+        "title",
+        Some(&ticket),
+        &Stop::default(),
+        LP_LIMIT,
+    );
+    assert_eq!(result.unwrap_err().code, "cups");
+    let check = fs::read_to_string(root.path().join("checked")).unwrap();
+    assert!(check.contains("OPERATION Validate-Job"));
+    assert!(check.contains("ipp-attribute-fidelity true"));
+    assert!(check.contains("media iso_dl_110x220mm"));
+    assert!(check.contains("sides two-sided-long-edge"));
+    assert!(check.contains("copies 2"));
+    assert!(!root.path().join("submitted").exists());
 }

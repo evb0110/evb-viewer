@@ -3679,6 +3679,7 @@ impl Viewer {
             Panel::PrintConfirm {
                 prepared,
                 queues,
+                options,
                 chosen,
                 footer_selected,
             } => {
@@ -3726,7 +3727,8 @@ impl Viewer {
                 }
                 if !queues.is_empty() {
                     let chosen = (*chosen).min(queues.len() - 1);
-                    let active = footer_selected.is_none().then_some(chosen);
+                    let active = (footer_selected.is_none() && dialog.focus.is_focused(window))
+                        .then_some(chosen);
                     let mut group = crate::ui::RadioGroup::new(
                         "print-queue-group",
                         text(cx, "print.printerLabel"),
@@ -3736,14 +3738,16 @@ impl Viewer {
                         let entity = entity.clone();
                         group = group.option(crate::ui::ChoiceRow::new(
                             ("print-queue", index),
-                            queue.clone(),
+                            queue.name.clone(),
                             index == chosen,
-                            move |_, cx| {
-                                entity.update(cx, |viewer, cx| viewer.select_print_queue(index, cx))
+                            move |window, cx| {
+                                entity.update(cx, |viewer, cx| {
+                                    viewer.select_print_queue(index, window, cx)
+                                })
                             },
                         ));
                     }
-                    modal = modal.child(group);
+                    modal = modal.child(group).child(options.rows(scale, cx));
                 }
                 modal = modal
                     .button(crate::ui::DialogButton::ghost(
@@ -6375,11 +6379,12 @@ mod tests {
         use gpui::Modifiers;
 
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("print-confirm-ui", cx);
-        let queues = vec![
-            "Office Laser".to_owned(),
-            "PDF Printer".to_owned(),
-            "Color Inkjet".to_owned(),
-        ];
+        let queues = ["Office Laser", "PDF Printer", "Color Inkjet"]
+            .map(|name| crate::print::Queue {
+                name: name.into(),
+                ..Default::default()
+            })
+            .to_vec();
 
         // Open PrintConfirm with a warning and 3 CUPS queues.
         cx.update(|window, cx| {
@@ -6439,8 +6444,12 @@ mod tests {
         cx.read(|cx| {
             assert!(view.read(cx).controls.dialog_kind().is_none());
             assert_eq!(
-                view.read(cx).controls.submitted_print_queue.as_ref(),
-                Some(&Some("Color Inkjet".to_owned()))
+                view.read(cx)
+                    .controls
+                    .submitted_print_queue
+                    .as_ref()
+                    .map(|q| q.name.as_str()),
+                Some("Color Inkjet")
             );
         });
 
@@ -6466,6 +6475,68 @@ mod tests {
                 .expect("cancelled print toast");
             assert_eq!(toast.title.as_ref(), text(cx, "print.cancelled"));
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn cups_choices_follow_the_selected_queue_and_do_not_leak_to_another(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("print-options", cx);
+        for switch in [false, true] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let queues = vec![
+                        crate::print::Queue::from_ipp(
+                            "First".into(), "ipp://localhost/printers/First".into(),
+                            "media-supported (1setOf keyword) = A4,Letter\nsides-supported (1setOf keyword) = one-sided,two-sided-short-edge\ncopies-supported (rangeOfInteger) = 1-2",
+                        ),
+                        crate::print::Queue::from_listing("Second".into(), ""),
+                    ];
+                    viewer.confirm_print(
+                        crate::output::Prepared::for_test(0, vec![]),
+                        queues,
+                        window,
+                        cx,
+                    );
+                });
+            });
+            for key in [
+                "tab", "enter", "end", "enter", "tab", "enter", "end", "enter", "tab", "up", "up",
+            ] {
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                cx.simulate_keystrokes(key);
+                cx.run_until_parked();
+            }
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            if switch {
+                let second = cx.debug_bounds("print-queue-1").expect("second queue");
+                cx.simulate_click(second.center(), gpui::Modifiers::none());
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            }
+            let print = cx.debug_bounds("dialog-button-1").expect("Print");
+            cx.simulate_click(print.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let sent = view
+                    .read(cx)
+                    .controls
+                    .submitted_print_queue
+                    .as_ref()
+                    .unwrap();
+                if switch {
+                    assert_eq!(sent.name, "Second");
+                    assert_eq!(sent.copies, None);
+                    assert!(sent.paper.is_none() && sent.sides.is_none());
+                } else {
+                    assert_eq!(sent.name, "First");
+                    assert_eq!(sent.copies, Some(2));
+                    assert_eq!(sent.paper.as_deref(), Some("Letter"));
+                    assert_eq!(sent.sides.as_deref(), Some("two-sided-short-edge"));
+                }
+            });
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

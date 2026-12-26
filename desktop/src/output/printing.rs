@@ -143,7 +143,7 @@ impl Prepared {
 
     pub fn deliver(
         self,
-        printer: Option<String>,
+        printer: Option<print::Destination>,
         #[cfg(any(target_os = "linux", windows))] stop: Stop,
         #[cfg(any(target_os = "linux", windows))] parent: print::DialogParent,
     ) -> Result<Value, Error> {
