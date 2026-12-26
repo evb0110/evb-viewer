@@ -2518,7 +2518,7 @@ fn a_chosen_file_changed_without_a_trace_before_the_export_is_kept() {
             testing::on("change-time", || Err(io::Error::other(drill::Forced)));
         }
         // A second write can fall in the very same step of the filesystem clock.
-        testing::stop_clock();
+        testing::slow_clock();
         let chosen = b.select("book.docx");
         change_unseen(&path, b"other's!").unwrap();
         let result = chosen.write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
