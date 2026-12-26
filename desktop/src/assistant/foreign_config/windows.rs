@@ -36,10 +36,13 @@ fn backup_path(target: &Path, stat: witness::Stat, nonce: &str) -> PathBuf {
 
 // Never restore by suffix alone. The name records both the intended target
 // and the original file ID. A competing create must win over restoration.
-fn restore(target: &Path, backup: &Path) -> Result<(), Error> {
+fn restore(target: &Path, backup: &Path, expected: witness::Stat) -> Result<(), Error> {
     let original = open(backup, false).map_err(|_| conflict(backup))?;
     fsio::retry_windows(|| {
-        if witness::stat(&original)?.nlink != 1 || !same_file(&original, backup)? {
+        if expected.nlink != 1
+            || witness::stat(&original)? != expected
+            || !same_file(&original, backup)?
+        {
             return Err(io::ErrorKind::InvalidData.into());
         }
         fsio::rename_to_missing(backup, target)
@@ -47,10 +50,43 @@ fn restore(target: &Path, backup: &Path) -> Result<(), Error> {
     .map_err(|_| conflict(backup))
 }
 
-pub(super) fn recover(target: &Path) -> Result<(), Error> {
-    if target.try_exists()? {
-        return Ok(());
+/// A leftover backup alone cannot distinguish a crash from a later deletion.
+/// Only the user can request restoration of the specific version shown.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Backup {
+    target: PathBuf,
+    path: PathBuf,
+    stat: witness::Stat,
+}
+
+impl Backup {
+    pub(super) fn name(&self) -> String {
+        self.path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
     }
+
+    pub fn restore(&self) -> Result<(), Error> {
+        let dir = witness::open_for_metadata(parent(&self.target))?;
+        let _lock = writer_lock(&dir)?;
+        if !same_file(&dir, parent(&self.target))? || pending(&self.target)?.as_ref() != Some(self)
+        {
+            return Err(Error::Changed);
+        }
+        restore(&self.target, &self.path, self.stat)
+    }
+}
+
+pub(super) fn check_backup(target: &Path) -> Result<(), Error> {
+    match pending(target)? {
+        Some(backup) => Err(Error::Recovery(Box::new(backup))),
+        None => Ok(()),
+    }
+}
+
+fn pending(target: &Path) -> Result<Option<Backup>, Error> {
     let prefix = prefix(target);
     let mut found = None;
     for entry in fs::read_dir(parent(target))? {
@@ -73,25 +109,27 @@ pub(super) fn recover(target: &Path) -> Result<(), Error> {
             || !entry.file_type()?.is_file()
             || backup_path(target, stat, nonce) != backup
             || found.is_some()
+            || target.try_exists()?
         {
             return Err(conflict(&backup));
         }
-        found = Some(backup);
+        found = Some(Backup {
+            target: target.to_owned(),
+            path: backup,
+            stat,
+        });
     }
-    if let Some(backup) = found {
-        restore(target, &backup)?;
-    }
-    Ok(())
+    Ok(found)
 }
 
 // With a backup name, 1175 and 1176 leave both inputs at their original
 // names. 1177 moves the old file to the backup and leaves the draft in place.
 // https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-replacefilew
-fn failed(code: u32, target: &Path, backup: &Path) -> Error {
+fn failed(code: u32, target: &Path, backup: &Path, expected: witness::Stat) -> Error {
     match code {
-        ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 => {
-            restore(target, backup).err().unwrap_or(Error::Manual)
-        }
+        ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 => restore(target, backup, expected)
+            .err()
+            .unwrap_or(Error::Manual),
         ERROR_UNABLE_TO_REMOVE_REPLACED | ERROR_UNABLE_TO_MOVE_REPLACEMENT => Error::Manual,
         _ => Error::Unsafe,
     }
@@ -142,6 +180,7 @@ pub(super) fn install(
                 e.raw_os_error().unwrap_or_default() as u32,
                 target,
                 &backup,
+                old.stat,
             ));
         }
         Ok(true) => {}
@@ -193,7 +232,11 @@ mod tests {
             panic!("{result:?}")
         };
         assert_eq!(fs::read(&target).unwrap(), b"draft");
-        update_file(&target, |_| Ok(Edit::Keep(()))).unwrap();
+        assert_eq!(
+            update_file(&target, |_| Ok(Edit::Keep(()))),
+            Err(Error::Conflict(name.clone()))
+        );
+        assert_eq!(read_file(&target), Err(Error::Conflict(name.clone())));
         assert_eq!(fs::read(dir.path().join(name)).unwrap(), b"second");
     }
 
@@ -234,20 +277,58 @@ mod tests {
     }
 
     #[test]
-    fn windows_restores_a_known_backup_before_reading_a_missing_target() {
+    fn windows_offers_a_known_backup_without_undoing_a_deletion() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("config.toml");
         fs::write(&target, "original").unwrap();
         let stat = witness::path_stat(&target).unwrap().unwrap();
         let backup = backup_path(&target, stat, "0123456789abcdef");
         fs::rename(&target, &backup).unwrap();
-        update_file(&target, |current| {
-            assert_eq!(current.unwrap(), b"original");
-            Ok(Edit::Keep(()))
-        })
-        .unwrap();
+        let Err(Error::Recovery(offer)) = read_file(&target) else {
+            panic!("missing recovery offer")
+        };
+        assert!(matches!(
+            update_file(&target, |_| Ok(Edit::Keep(()))),
+            Err(Error::Recovery(_))
+        ));
+        assert!(!target.exists());
+        assert_eq!(fs::read(&backup).unwrap(), b"original");
+        offer.restore().unwrap();
         assert_eq!(fs::read(target).unwrap(), b"original");
         assert!(!backup.exists());
+    }
+
+    #[test]
+    fn windows_rechecks_the_offered_backup_and_never_overwrites_a_new_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("config.toml");
+        fs::write(&target, "original").unwrap();
+        let stat = witness::path_stat(&target).unwrap().unwrap();
+        let backup = backup_path(&target, stat, "0123456789abcdef");
+        fs::rename(&target, &backup).unwrap();
+        let Err(Error::Recovery(offer)) = read_file(&target) else {
+            panic!("missing recovery offer")
+        };
+        fs::write(&target, "new").unwrap();
+        assert!(matches!(offer.restore(), Err(Error::Conflict(_))));
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        fs::remove_file(&target).unwrap();
+        let other = dir.path().join("other");
+        fs::write(&other, "another").unwrap();
+        let other_backup = backup_path(
+            &target,
+            witness::path_stat(&other).unwrap().unwrap(),
+            "0000000000000000",
+        );
+        fs::rename(&other, &other_backup).unwrap();
+        assert!(matches!(read_file(&target), Err(Error::Conflict(_))));
+        assert!(matches!(offer.restore(), Err(Error::Conflict(_))));
+        fs::rename(&other_backup, &other).unwrap();
+        fs::rename(&backup, dir.path().join("kept")).unwrap();
+        fs::write(&backup, "different").unwrap();
+        assert!(matches!(offer.restore(), Err(Error::Conflict(_))));
+        assert!(!target.exists());
+        assert_eq!(fs::read(&backup).unwrap(), b"different");
     }
 
     #[test]
@@ -274,23 +355,24 @@ mod tests {
         let target = dir.path().join("config.toml");
         let backup = dir.path().join("old.backup");
         fs::write(&target, "original").unwrap();
+        let stat = witness::path_stat(&target).unwrap().unwrap();
         for code in [
             ERROR_UNABLE_TO_REMOVE_REPLACED,
             ERROR_UNABLE_TO_MOVE_REPLACEMENT,
         ] {
-            assert_eq!(failed(code, &target, &backup), Error::Manual);
+            assert_eq!(failed(code, &target, &backup, stat), Error::Manual);
             assert_eq!(fs::read(&target).unwrap(), b"original");
         }
         fs::rename(&target, &backup).unwrap();
         assert_eq!(
-            failed(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2, &target, &backup),
+            failed(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2, &target, &backup, stat),
             Error::Manual
         );
         assert_eq!(fs::read(&target).unwrap(), b"original");
         fs::rename(&target, &backup).unwrap();
         fs::write(&target, "editor").unwrap();
         assert_eq!(
-            failed(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2, &target, &backup),
+            failed(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2, &target, &backup, stat),
             Error::Conflict("old.backup".into())
         );
         assert_eq!(fs::read(target).unwrap(), b"editor");

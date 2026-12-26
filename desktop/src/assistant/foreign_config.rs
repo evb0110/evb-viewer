@@ -9,6 +9,8 @@ use std::{
 
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub use windows::Backup;
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ATTEMPTS: usize = 8;
@@ -20,6 +22,8 @@ pub enum Error {
     Disabled,
     Manual,
     Conflict(String),
+    #[cfg(windows)]
+    Recovery(Box<Backup>),
     ReadOnly,
     Linked,
     Changed,
@@ -32,6 +36,12 @@ impl Error {
         let key = match self {
             Self::Disabled => "settings.agentMcpDisabled",
             Self::Manual => "settings.agentMcpManual",
+            #[cfg(windows)]
+            Self::Recovery(backup) => {
+                return strings
+                    .text("settings.agentMcpRecovery")
+                    .replace("{file}", &backup.name());
+            }
             Self::Conflict(name) => {
                 return strings
                     .text("settings.agentMcpConflict")
@@ -140,7 +150,21 @@ fn snapshot(target: &Path) -> Result<Option<Snapshot>, Error> {
 }
 
 pub fn read_file(path: &Path) -> Result<Option<Vec<u8>>, Error> {
-    Ok(snapshot(&resolve_target(path)?)?.map(|s| s.bytes))
+    let target = resolve_target(path)?;
+    #[cfg(windows)]
+    let _lock = {
+        if !parent(&target).try_exists()? {
+            return Ok(None);
+        }
+        let dir = witness::open_for_metadata(parent(&target))?;
+        let lock = writer_lock(&dir)?;
+        if resolve_target(path)? != target || !same_file(&dir, parent(&target))? {
+            return Err(Error::Changed);
+        }
+        windows::check_backup(&target)?;
+        lock
+    };
+    Ok(snapshot(&target)?.map(|s| s.bytes))
 }
 
 impl Snapshot {
@@ -462,7 +486,7 @@ pub fn update_file<R>(
             continue;
         }
         #[cfg(windows)]
-        windows::recover(&target)?;
+        windows::check_backup(&target)?;
         clear_interrupted(&target)?;
         let expected = match snapshot(&target) {
             Err(Error::Changed) => continue,

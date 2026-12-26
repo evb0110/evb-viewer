@@ -304,6 +304,16 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
             },
         );
 
+    #[cfg(windows)]
+    let automatic_setup = automatic_setup.when_some(g.recovery_query(), |d, query| {
+        d.child(button(
+            "mcp-guide-restore",
+            t("settings.agentMcpRestore"),
+            theme,
+            move |_, cx| runtime::restore_codex(query, cx),
+        ))
+    });
+
     let owned_fallback;
     let snippets: &[(&'static str, String)] = if g.snippets.is_empty() {
         owned_fallback = fallback_snippets(&server_name, &server_url);
@@ -535,6 +545,8 @@ mod tests {
             "settings.agentMcpHome",
             "settings.agentMcpInvalid",
             "settings.agentMcpConflict",
+            "settings.agentMcpRecovery",
+            "settings.agentMcpRestore",
             "settings.agentMcpManual",
             "settings.agentMcpDisabled",
             "settings.agentMcpReadOnly",

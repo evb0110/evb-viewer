@@ -11,6 +11,7 @@ use super::{
     bridge::{Bridge, Job},
     chat::{Chats, DocumentTab, Environment, Tagged},
     codex_registration::{self as codex, State as Registration},
+    foreign_config::Error as ConfigError,
     http::Cancel,
     models::{self, Choice, Model},
     process::Children,
@@ -316,14 +317,22 @@ pub struct Guide {
     /// The user switched External MCP off. What is still under way or failed is about Codex's entry.
     pub off: bool,
     pub error: Option<String>,
-    query_error: Option<String>,
+    query_error: Option<(ConfigError, String)>,
     query: u64,
     pub copied: Option<&'static str>,
 }
 
 impl Guide {
     pub fn error(&self) -> Option<&String> {
-        self.error.as_ref().or(self.query_error.as_ref())
+        self.query_error
+            .as_ref()
+            .map(|(_, message)| message)
+            .or(self.error.as_ref())
+    }
+
+    #[cfg(windows)]
+    pub fn recovery_query(&self) -> Option<u64> {
+        matches!(self.query_error, Some((ConfigError::Recovery(_), _))).then_some(self.query)
     }
 
     fn new_query(&mut self) -> u64 {
@@ -829,8 +838,10 @@ fn populate_guide(codex: Option<codex::Codex>, query: u64, cx: &mut App) {
             if cx.global::<Assistant>().guide.query != query {
                 return;
             }
-            let state =
-                state.map_err(|error| error.message(&cx.global::<Settings>().active.strings));
+            let state = state.map_err(|e| {
+                let message = e.message(&cx.global::<Settings>().active.strings);
+                (e, message)
+            });
             let guide = &mut cx.global_mut::<Assistant>().guide;
             match state {
                 Ok(state) => guide.registration = Some(state),
@@ -841,6 +852,42 @@ fn populate_guide(codex: Option<codex::Codex>, query: u64, cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// Only an explicit action on the offer that is still visible can restore a backup.
+#[cfg(windows)]
+pub fn restore_codex(query: u64, cx: &mut App) {
+    let guide = &mut cx.global_mut::<Assistant>().guide;
+    if guide.busy || guide.recovery_query() != Some(query) {
+        return;
+    }
+    let Some((ConfigError::Recovery(backup), _)) = guide.query_error.take() else {
+        return;
+    };
+    let query = guide.new_query();
+    guide.busy = true;
+    let task = cx
+        .background_executor()
+        .spawn(async move { backup.restore() });
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        cx.update(|cx| {
+            if cx.global::<Assistant>().guide.query != query {
+                return;
+            }
+            cx.global_mut::<Assistant>().guide.busy = false;
+            match result {
+                Ok(()) => refresh_guide(cx),
+                Err(error) => {
+                    let message = error.message(&cx.global::<Settings>().active.strings);
+                    cx.global_mut::<Assistant>().guide.query_error = Some((error, message));
+                    cx.refresh_windows();
+                }
+            }
+        });
+    })
+    .detach();
+    cx.refresh_windows();
 }
 
 /// The user's answer to the open question. Closing it in any way is a no, which changes nothing.
