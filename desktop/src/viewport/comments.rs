@@ -3112,4 +3112,127 @@ mod tests {
         assert_eq!(inventory.scanned_page_count, 1);
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[gpui::test]
+    fn inline_page_list_comment_shows_on_page_and_in_list_as_read_only(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let stream = concat!(
+            "{\"format\":\"evb-pdf-annotation-parse\",\"schemaVersion\":1}\n",
+            "{\"entries\":[{\"kind\":\"note\",\"inlineKey\":\"inline:0:0\",\"readOnly\":true,\"name\":\"inline-direct-note\",\"pageIndex\":0,\"contents\":\"Direct comment in page list\",\"position\":{\"x\":0.1,\"y\":0.2},\"color\":\"#ffeb3b\",\"open\":false,\"author\":\"Alice\"}]}\n",
+        );
+        let (entities, inventory) = crate::pilot_edit::kinds::parse_bounded_stream(
+            std::io::Cursor::new(stream.as_bytes()),
+            1,
+            crate::pilot_edit::MAX_ANNOTATION_RECORDS,
+            &crate::jobs::Stop::default(),
+        )
+        .expect("parsing inline /Text annotation must succeed");
+        assert!(inventory.complete);
+        assert_eq!(entities.len(), 1);
+        let inline = &entities[0];
+        assert_eq!(inline.kind, Kind::Note);
+        assert_eq!(inline.identity.id, "inline-direct-note");
+        assert_eq!(inline.identity.pdf_ref, None);
+        assert_eq!(
+            inline.fields.get("contents").and_then(Value::as_str),
+            Some("Direct comment in page list")
+        );
+        assert!(crate::pilot_edit::locked(inline));
+        assert!(!crate::pilot_edit::kinds::movable(inline));
+
+        let found_row = row(inline, &Strings::default());
+        assert_eq!(found_row.text, "Direct comment in page list");
+        assert!(!found_row.deletable);
+
+        let (_tab_dir, view, cx) = crate::viewport::tab::tests::editable_tab("inline-ui", cx);
+        cx.simulate_accessibility_activation();
+        let id = inline.identity.id.clone();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits.import(entities.clone(), "rev-inline").unwrap();
+                assert_eq!(edits.saved_count(), 1);
+                assert!(edits.note_icons().any(|note| note.identity.id == id));
+                assert_eq!(
+                    edits
+                        .update(
+                            &id,
+                            json!({"contents": "Changed"}).as_object().unwrap().clone(),
+                        )
+                        .unwrap_err()
+                        .code,
+                    "read-only"
+                );
+                assert_eq!(edits.remove(&id).unwrap_err().code, "read-only");
+                assert_eq!(edits.move_by(&id, 0.1, 0.1).unwrap_err().code, "read-only");
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(
+                tree.contains("Direct comment in page list"),
+                "inline comment must appear in Annotations list: {tree}"
+            );
+            view.update(cx, |viewer, cx| {
+                viewer.activate_note_row(id.clone(), true, window, cx);
+                let controls = viewer.style_controls(cx).expect("read-only popup opens");
+                assert!(controls.read_only);
+                assert!(!controls.has_color);
+            });
+        });
+        let _ = std::fs::remove_dir_all(_tab_dir);
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn inline_page_list_comment_reads_through_real_engine() {
+        let dir = crate::store::testing::scratch("inline-annot-engine");
+        let path = dir.join("inline-note.pdf");
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        let objects = [
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>\nendobj\n",
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /Annots [<< /Type /Annot /Subtype /Text /Rect [20 140 40 160] /NM (inline-direct-note) /Contents (Direct comment in page list) /T (Alice) >>] >>\nendobj\n",
+        ];
+        for obj in objects {
+            offsets.push(pdf.len());
+            pdf.push_str(obj);
+        }
+        let xref = pdf.len();
+        pdf.push_str(&format!(
+            "xref\n0 {}\n0000000000 65535 f \n",
+            objects.len() + 1
+        ));
+        for offset in offsets {
+            pdf.push_str(&format!("{offset:010} 00000 n \n"));
+        }
+        pdf.push_str(&format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        ));
+        std::fs::write(&path, pdf.as_bytes()).unwrap();
+
+        let (entities, inventory, _metadata) = crate::pilot_edit::kinds::read_inventory(
+            &path,
+            1,
+            1,
+            &crate::jobs::Stop::default(),
+            crate::pilot_edit::MAX_ANNOTATION_RECORDS,
+        )
+        .expect("reading inline /Text annotation must succeed");
+        assert!(inventory.complete);
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0].kind, Kind::Note);
+        assert_eq!(entities[0].identity.id, "inline-direct-note");
+        assert_eq!(entities[0].identity.pdf_ref, None);
+        assert!(crate::pilot_edit::locked(&entities[0]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
