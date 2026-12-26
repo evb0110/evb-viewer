@@ -3864,7 +3864,7 @@ fn a_save_that_outlives_the_release_changes_nothing_of_the_next_owner() {
             let first = doc.state().current.unwrap().id;
             let second = append(&mut doc, EDIT_B).id;
             doc.retain(&[first, second]).unwrap();
-            doc.restore(Some(second), first, DraftsAfter::Clear)
+            doc.restore(Some(second), first, DraftsAfter::Clear, None)
                 .unwrap();
             assert!(doc.state().history.iter().any(|kept| kept.id() == second));
         }
