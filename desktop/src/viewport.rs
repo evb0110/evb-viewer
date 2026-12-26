@@ -1321,13 +1321,13 @@ impl Viewer {
         if !keep_transition_stand_ins
             && (self.last_complete_frame.is_some()
                 || self.page_turn_hold.is_some()
-                || !self.stretched.is_empty())
+                || self.stretched.has_held_images())
         {
             return true;
         }
-        if !self.rail.stretched.is_empty()
-            || !self.scan.rail.stretched.is_empty()
-            || !self.quiet.shown.is_empty()
+        if self.rail.stretched.has_held_images()
+            || self.scan.rail.stretched.has_held_images()
+            || self.quiet.shown.has_held_images()
             || !self.retired_stand_ins.is_empty()
             || !self.closing.is_empty()
             || self.scan.has_releasable_caches(keeps_visible)
