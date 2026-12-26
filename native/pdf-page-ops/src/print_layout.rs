@@ -2305,6 +2305,7 @@ mod tests {
                 .iter()
                 .map(|o| {
                     o.as_float()
+                        .map(f64::from)
                         .or_else(|_| o.as_i64().map(|v| v as f64))
                         .unwrap()
                 })
@@ -2356,7 +2357,7 @@ mod tests {
         assert!((feed_crop[1] - 36.0).abs() < 0.05);
         assert!((feed_crop[2] - 583.2).abs() < 0.05);
         assert!((feed_crop[3] - 829.92).abs() < 0.05);
-        let feed_stream = String::from_utf8_lossy(&feed_doc.get_page_content(feed_id).unwrap()).into_owned();
+        let feed_stream = String::from_utf8_lossy(&feed_doc.get_page_content(feed_id)).into_owned();
         // Explicit landscape on portrait-fed paper rotates 90 degrees CCW (0 1 -1 0 ... cm).
         assert!(feed_stream.contains("0 1 -1 0 "), "{feed_stream}");
 
@@ -2393,7 +2394,8 @@ mod tests {
         let fixed_id = *fixed_doc.get_pages().get(&1).unwrap();
         let fixed_dict = fixed_doc.get_dictionary(fixed_id).unwrap();
         assert!(fixed_dict.get(b"CropBox").is_err());
-        let fixed_stream = String::from_utf8_lossy(&fixed_doc.get_page_content(fixed_id).unwrap()).into_owned();
+        let fixed_stream =
+            String::from_utf8_lossy(&fixed_doc.get_page_content(fixed_id)).into_owned();
         assert!(fixed_stream.contains(" re W n\n"), "{fixed_stream}");
     }
 
