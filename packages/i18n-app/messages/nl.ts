@@ -2771,6 +2771,22 @@ export default {
                 storageQuotaExceeded:
                     'De browseropslag is vol, waardoor de tekstherkenning niet kon doorgaan. Maak ruimte vrij voor deze site en probeer het opnieuw.',
             },
+            validation: {
+                hashFailed: 'Het OCR-uitvoerbestand kon niet worden gelezen om het te controleren.',
+                digestMismatch: 'Het OCR-uitvoerbestand heeft de controle niet doorstaan en is niet toegepast.',
+                sourcePageSizesFailed:
+                    'De paginaformaten van het oorspronkelijke document konden niet worden gelezen om de OCR-uitvoer te controleren.',
+                outputPageSizesFailed: 'De paginaformaten van de OCR-uitvoer konden niet worden gelezen om deze te controleren.',
+                pageCountMismatch:
+                    'Het aantal pagina’s van de OCR-uitvoer ({actual}) komt niet overeen met het oorspronkelijke document ({expected}).',
+                pageRotationChanged: 'De rotatie van pagina {page} is in de OCR-uitvoer gewijzigd van {expected}° naar {actual}°.',
+                pageSizeChanged:
+                    'Het formaat van pagina {page} is in de OCR-uitvoer gewijzigd van {expectedWidth} × {expectedHeight} {unit} naar {actualWidth} × {actualHeight} {unit}.',
+                pageOriginChanged:
+                    'De positie van pagina {page} is in de OCR-uitvoer gewijzigd van ({expectedX}; {expectedY}) naar ({actualX}; {actualY}).',
+                pageUserUnitChanged: 'De schaal van pagina {page} is in de OCR-uitvoer gewijzigd van {expected} naar {actual}.',
+                pageGeometryChanged: 'De indeling van pagina {page} is gewijzigd in de OCR-uitvoer.',
+            },
         },
         pageOps: {
             unchanged: 'Het document is ongewijzigd.',

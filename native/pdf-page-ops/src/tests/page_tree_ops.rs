@@ -3366,12 +3366,20 @@ fn ws09c_l32_damaged_outlines_null_short_cycle_succeed_and_preserve_siblings() {
             let first_id = root.get(b"First").unwrap().as_reference().unwrap();
             let first = out.get_dictionary(first_id).unwrap();
             assert_eq!(first.get(b"Title").unwrap().as_str().unwrap(), b"Damaged", "{name} {op}");
-            // Split needs coordinates to pick an output half; a copy only needs the page.
-            if name == "outline-short-dest" && op == "extract" {
-                assert_eq!(
-                    first.get(b"Dest").unwrap().as_array().unwrap(),
-                    &vec![Object::Reference(out_p1), "XYZ".into()]
-                );
+            // Short destinations treat missing coordinates as null on split and stay verbatim on extract.
+            if name == "outline-short-dest" {
+                let expected = if op == "extract" {
+                    vec![Object::Reference(out_p1), "XYZ".into()]
+                } else {
+                    vec![
+                        Object::Reference(out_p1),
+                        "XYZ".into(),
+                        Object::Null,
+                        Object::Null,
+                        Object::Null,
+                    ]
+                };
+                assert_eq!(first.get(b"Dest").unwrap().as_array().unwrap(), &expected);
             } else {
                 assert!(first.get(b"Dest").is_err(), "{name} {op} broken dest must be dropped");
             }
@@ -4494,5 +4502,193 @@ fn page_edits_keep_fields_whose_actions_are_objects_of_their_own() {
             let format = events.get_deref(b"F", &out).unwrap().as_dict().unwrap();
             assert_eq!(format.get(b"JS").unwrap().as_str().unwrap(), b"AFNumber_Format(2)");
         }
+    }
+}
+
+#[test]
+fn split_preserves_short_form_link_and_outline_destinations() {
+    let (mut doc, catalog_id, p1, _p2) = ws09_two_page_doc();
+    let cases: Vec<(&str, Vec<Object>, bool)> = vec![
+        ("page-only", vec![Object::Reference(p1)], false),
+        ("xyz-empty", vec![Object::Reference(p1), "XYZ".into()], false),
+        ("xyz-x-right", vec![Object::Reference(p1), "XYZ".into(), 150.into()], true),
+        ("xyz-xy-right", vec![Object::Reference(p1), "XYZ".into(), 150.into(), 60.into()], false),
+        ("fith-empty", vec![Object::Reference(p1), "FitH".into()], false),
+        ("fitv-empty", vec![Object::Reference(p1), "FitV".into()], false),
+        ("fitbh-empty", vec![Object::Reference(p1), "FitBH".into()], false),
+        ("fitbv-empty", vec![Object::Reference(p1), "FitBV".into()], false),
+        ("fit-extra", vec![Object::Reference(p1), "Fit".into(), 0.into()], true),
+        ("fitr-empty", vec![p1.into(), "FitR".into()], false),
+        ("fitr-short", vec![p1.into(), "FitR".into(), 10.into(), 20.into()], false),
+        ("fitr-partial-right", vec![p1.into(), "FitR".into(), 150.into(), 10.into(), 180.into()], false),
+        ("xyz-extra-num", vec![p1.into(), "XYZ".into(), 150.into(), 60.into(), 1.into(), 0.into()], false),
+        ("fitr-null-short", vec![p1.into(), "FitR".into(), Object::Null, 20.into()], false),
+        ("fitr-null-full", vec![p1.into(), "FitR".into(), Object::Null, 20.into(), 30.into(), 40.into()], false),
+        ("fit-bad", vec![p1.into(), "Fit".into(), Object::string_literal("bad")], false),
+        ("fitb-bad", vec![p1.into(), "FitB".into(), "Bad".into()], false),
+        ("xyz-bad", vec![p1.into(), "XYZ".into(), 10.into(), 20.into(), 1.into(), "Bad".into()], false),
+        ("fith-bad", vec![p1.into(), "FitH".into(), 50.into(), "Bad".into()], false),
+        ("fitr-bad", vec![p1.into(), "FitR".into(), 10.into(), 20.into(), 30.into(), 40.into(), "Bad".into()], false),
+        ("bad-mode", vec![Object::Reference(p1), "Bogus".into()], false),
+        ("bad-coord", vec![Object::Reference(p1), "XYZ".into(), Object::string_literal("bad")], false),
+    ];
+
+    let outlines_id = doc.new_object_id();
+    let item_ids: Vec<ObjectId> = cases.iter().map(|_| doc.new_object_id()).collect();
+    let mut annots = Vec::new();
+    for (idx, (name, dest, via_goto)) in cases.iter().enumerate() {
+        let mut annot = dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Link",
+            "NM" => Object::string_literal(*name),
+            "Rect" => vec![10.into(), 10.into(), 40.into(), 30.into()],
+        };
+        let mut item = dictionary! { "Title" => Object::string_literal(*name), "Parent" => outlines_id };
+        if idx > 0 {
+            item.set("Prev", item_ids[idx - 1]);
+        }
+        if let Some(next) = item_ids.get(idx + 1) {
+            item.set("Next", *next);
+        }
+        for entry in [&mut annot, &mut item] {
+            if *via_goto {
+                entry.set("A", dictionary! { "S" => "GoTo", "D" => dest.clone() });
+            } else {
+                entry.set("Dest", dest.clone());
+            }
+        }
+        doc.set_object(item_ids[idx], item);
+        annots.push(Object::Reference(doc.add_object(annot)));
+    }
+    doc.get_dictionary_mut(p1).unwrap().set("Annots", annots);
+    doc.set_object(
+        outlines_id,
+        dictionary! {
+            "Type" => "Outlines",
+            "First" => *item_ids.first().unwrap(),
+            "Last" => *item_ids.last().unwrap(),
+            "Count" => item_ids.len() as i64,
+        },
+    );
+    doc.get_dictionary_mut(catalog_id).unwrap().set("Outlines", outlines_id);
+    let bytes = ws09_save(&mut doc);
+
+    let split_two_halves = serde_json::to_vec(&serde_json::json!({
+        "pages": [{
+            "sourcePageIndex": 0,
+            "rotationQuarterTurns": 0,
+            "outputs": [
+                { "cropRect": { "x": 0.0, "y": 0.0, "width": 100.0, "height": 100.0 } },
+                { "cropRect": { "x": 100.0, "y": 0.0, "width": 100.0, "height": 100.0 } }
+            ]
+        }]
+    }))
+    .unwrap();
+
+    let out_bytes = crate::split_pages::split_pages_bytes(&bytes, &split_two_halves).unwrap().data;
+    let out = Document::load_mem(&out_bytes).unwrap();
+    ws09_assert_no_null_dest_arrays(&out);
+    let pages = out.get_pages();
+    let out_left = pages[&1];
+    let out_right = pages[&2];
+
+    let left_annots = out.get_dictionary(out_left).unwrap().get_deref(b"Annots", &out).unwrap().as_array().unwrap();
+    let destination = |dict: &Dictionary| {
+        dict.get(b"Dest")
+            .ok()
+            .or_else(|| dict.get_deref(b"A", &out).ok()?.as_dict().ok()?.get(b"D").ok())
+            .map(|value| value.as_array().unwrap().clone())
+    };
+    let mut by_name = HashMap::new();
+    for item in left_annots {
+        let dict = out.get_dictionary(item.as_reference().unwrap()).unwrap();
+        let name = String::from_utf8(dict.get(b"NM").unwrap().as_str().unwrap().to_vec()).unwrap();
+        by_name.insert(name, destination(dict));
+    }
+    assert_eq!(by_name.len(), cases.len());
+    let root = out.catalog().unwrap().get_deref(b"Outlines", &out).unwrap().as_dict().unwrap();
+    assert_eq!(root.get(b"Count").unwrap().as_i64().unwrap(), cases.len() as i64);
+    let mut cursor = root.get(b"First").ok();
+    for (name, _, _) in &cases {
+        let item = out.get_dictionary(cursor.unwrap().as_reference().unwrap()).unwrap();
+        assert_eq!(item.get(b"Title").unwrap().as_str().unwrap(), name.as_bytes());
+        assert_eq!(destination(item), by_name[*name], "outline and link for {name}");
+        cursor = item.get(b"Next").ok();
+    }
+    assert!(cursor.is_none());
+
+    assert_eq!(by_name["page-only"], Some(vec![Object::Reference(out_left), "Fit".into()]));
+    assert_eq!(
+        by_name["xyz-empty"],
+        Some(vec![Object::Reference(out_left), "XYZ".into(), Object::Null, Object::Null, Object::Null])
+    );
+    let xyz_x = by_name["xyz-x-right"].as_ref().expect("xyz-x-right kept");
+    assert_eq!(xyz_x.len(), 5);
+    assert_eq!(xyz_x[0], Object::Reference(out_right));
+    assert_eq!(xyz_x[1], "XYZ".into());
+    assert!((xyz_x[2].as_float().unwrap() - 150.0).abs() < 1e-4);
+    assert_eq!(xyz_x[3], Object::Null);
+    assert_eq!(xyz_x[4], Object::Null);
+
+    let xyz_xy = by_name["xyz-xy-right"].as_ref().expect("xyz-xy-right kept");
+    assert_eq!(xyz_xy.len(), 5);
+    assert_eq!(xyz_xy[0], Object::Reference(out_right));
+    assert_eq!(xyz_xy[1], "XYZ".into());
+    assert!((xyz_xy[2].as_float().unwrap() - 150.0).abs() < 1e-4);
+    assert!((xyz_xy[3].as_float().unwrap() - 60.0).abs() < 1e-4);
+    assert_eq!(xyz_xy[4], Object::Null);
+    assert_eq!(by_name["fith-empty"], Some(vec![Object::Reference(out_left), "FitH".into(), Object::Null]));
+    assert_eq!(by_name["fitv-empty"], Some(vec![Object::Reference(out_left), "FitV".into(), Object::Null]));
+    assert_eq!(by_name["fitbh-empty"], Some(vec![Object::Reference(out_left), "FitBH".into(), Object::Null]));
+    assert_eq!(by_name["fitbv-empty"], Some(vec![Object::Reference(out_left), "FitBV".into(), Object::Null]));
+    assert_eq!(by_name["fit-extra"], Some(vec![Object::Reference(out_left), "Fit".into()]));
+    assert_eq!(by_name["fitr-empty"], Some(vec![out_left.into(), "Fit".into()]));
+    let padded = by_name["xyz-extra-num"].as_ref().unwrap();
+    assert_eq!(padded[..4], xyz_xy[..4]);
+    assert_eq!(padded.len(), 5);
+    assert_eq!(padded[4].as_float().unwrap(), 1.0);
+    for (name, page, expected) in [
+        ("fitr-short", out_left, [10.0, 20.0, 200.0, 100.0]),
+        ("fitr-partial-right", out_right, [150.0, 10.0, 180.0, 100.0]),
+    ] {
+        let rect = by_name[name].as_ref().expect("partial rectangle preserved");
+        assert_eq!(rect[0], Object::Reference(page));
+        assert_eq!(rect[1], "FitR".into());
+        assert_eq!(rect[2..].iter().map(|v| v.as_float().unwrap()).collect::<Vec<_>>(), expected);
+    }
+    for name in [
+        "bad-mode",
+        "bad-coord",
+        "fitr-null-short",
+        "fitr-null-full",
+        "fit-bad",
+        "fitb-bad",
+        "xyz-bad",
+        "fith-bad",
+        "fitr-bad",
+    ] {
+        assert_eq!(by_name[name], None, "invalid destination {name}");
+    }
+}
+
+#[test]
+fn partial_rectangles_require_mapped_geometry() {
+    use crate::internal_destinations::{NamedDestinations, remap_resolved_destination, split_destination_in_view};
+    let (doc, _, p1, p2) = ws09_two_page_doc();
+    let names = NamedDestinations::new(&doc);
+    let instruction: crate::overlay_sources::TextLayerInstruction = serde_json::from_value(serde_json::json!({
+        "sourcePageIndex": 0, "outputPageIndex": 0, "matrix": [1, 0, 0, 1, 0, 0], "unmappedGeometry": true
+    }))
+    .unwrap();
+    let page = (p1, p2, &instruction, PdfRect { x1: 0., y1: 0., x2: 200., y2: 100. });
+    let mut target = vec![Object::Reference(p1), "FitR".into()];
+    for coordinate in [150, 10, 180, 80] {
+        target.push(coordinate.into());
+        let dest = names.resolve_local(&Object::Array(target.clone())).unwrap();
+        assert!(!split_destination_in_view(&dest, &page));
+        assert!(remap_resolved_destination(&dest, &page).is_none());
+        let mut invalid = target.clone();
+        *invalid.last_mut().unwrap() = Object::Null;
+        assert!(names.resolve_local(&Object::Array(invalid)).is_none());
     }
 }

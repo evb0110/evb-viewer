@@ -2762,6 +2762,21 @@ export default {
                 storageQuotaExceeded:
                     'Lo spazio di archiviazione del browser è esaurito, quindi il riconoscimento del testo non è potuto proseguire. Libera spazio per questo sito e riprova.',
             },
+            validation: {
+                hashFailed: 'Impossibile leggere il file di risultato OCR per verificarlo.',
+                digestMismatch: 'Il file di risultato OCR non ha superato la verifica e non è stato applicato.',
+                sourcePageSizesFailed:
+                    'Impossibile leggere le dimensioni delle pagine del documento originale per verificare il risultato OCR.',
+                outputPageSizesFailed: 'Impossibile leggere le dimensioni delle pagine del risultato OCR per verificarlo.',
+                pageCountMismatch: 'Il numero di pagine del risultato OCR ({actual}) non corrisponde al documento originale ({expected}).',
+                pageRotationChanged: 'La rotazione della pagina {page} è cambiata da {expected}° a {actual}° nel risultato OCR.',
+                pageSizeChanged:
+                    'Le dimensioni della pagina {page} sono cambiate da {expectedWidth} × {expectedHeight} {unit} a {actualWidth} × {actualHeight} {unit} nel risultato OCR.',
+                pageOriginChanged:
+                    'La posizione della pagina {page} è cambiata da ({expectedX}; {expectedY}) a ({actualX}; {actualY}) nel risultato OCR.',
+                pageUserUnitChanged: 'La scala della pagina {page} è cambiata da {expected} a {actual} nel risultato OCR.',
+                pageGeometryChanged: 'La geometria della pagina {page} è cambiata nel risultato OCR.',
+            },
         },
         pageOps: {
             unchanged: 'Il documento è rimasto invariato.',

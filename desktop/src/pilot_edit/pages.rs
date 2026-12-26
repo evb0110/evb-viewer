@@ -648,12 +648,6 @@ impl PageTicket {
             &pages,
             None,
         )?;
-        if page_count(&base)? != count {
-            return Err(Error::new(
-                "revision",
-                "The document changed. Nothing was changed.",
-            ));
-        }
         // Images and several files become one PDF first, on this worker (`prepareInsertionSourcePdf`).
         let insertion = match &op {
             PageOp::Insert { sources, .. } => {
@@ -957,5 +951,114 @@ mod tests {
             "deletePagesAndPruneBookmarks"
         );
         assert_eq!(steps[0]["options"]["pages"], json!([2]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn page_operation_does_not_start_an_engine_to_count_base_pages() {
+        use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
+
+        const CHILD: &str = "EVB_TEST_PAGE_OP_NO_PRE_COUNT";
+        if let Some(dir) = env::var_os(CHILD) {
+            let dir = PathBuf::from(dir);
+            let source = dir.join("doc.pdf");
+            fs::write(&source, b"%PDF-1.4\n%%EOF\n").unwrap();
+            let revision = engine::file_revision(&source).unwrap();
+            let store = crate::store::Store::open(&dir.join("store")).unwrap();
+            let mut edits = PilotEdit::new(source, Some(store));
+            edits.import(Vec::new(), &revision).unwrap();
+            let pages: Arc<[PageBox]> = Arc::from(
+                [PageBox {
+                    view_box: [0.0, 0.0, 100.0, 100.0],
+                    rotation: 0,
+                    user_unit: 1.0,
+                }; 2],
+            );
+            let done = edits
+                .begin_pages(
+                    PageOp::Rotate {
+                        pages: vec![0],
+                        angle: 90,
+                    },
+                    &revision,
+                    pages,
+                )
+                .unwrap()
+                .run();
+            assert!(matches!(
+                edits.finish_pages(done).unwrap(),
+                Paged::Done { .. }
+            ));
+
+            let logged = fs::read_to_string(dir.join("ops")).unwrap();
+            let ops: Vec<&str> = logged.lines().collect();
+            assert_eq!(
+                ops,
+                [
+                    "saveMutationsReported",
+                    "readPageSizes",
+                    "parseAnnotationsToSink",
+                    "readCatalog",
+                ],
+                "page edit should not run readPageSizes before mutating the base PDF: {ops:?}"
+            );
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let runner = dir.path().join("page-op-no-pre-count-test");
+        let me = env::current_exe().unwrap();
+        if fs::hard_link(&me, &runner).is_err() {
+            fs::copy(me, &runner).unwrap();
+        }
+        let helper = dir.path().join("evb-engine");
+        fs::write(
+            &helper,
+            r#"#!/usr/bin/env python3
+import json, shutil, sys
+from pathlib import Path
+req = json.load(sys.stdin)
+d = Path(__file__).parent
+op = req["job"]["options"]["operation"]
+with (d / "ops").open("a") as f:
+    f.write(op + "\n")
+scratch = Path(req["scratch"])
+if op == "saveMutationsReported":
+    out = scratch / "edited.pdf"
+    shutil.copyfile(req["inputs"][0], out)
+    print(json.dumps({"type": "result", "result": {"output": "edited.pdf", "report": {"pageCount": 2}}}))
+elif op == "readPageSizes":
+    pages = [
+        {"pageNumber": 1, "xPoints": 0, "yPoints": 0, "widthPoints": 100, "heightPoints": 100, "rotation": 90, "userUnit": 1},
+        {"pageNumber": 2, "xPoints": 0, "yPoints": 0, "widthPoints": 100, "heightPoints": 100, "rotation": 0, "userUnit": 1},
+    ]
+    print(json.dumps({"type": "result", "result": {"report": {"data": {"pageCount": 2, "pages": pages}}}}))
+elif op == "parseAnnotationsToSink":
+    out = scratch / "annots.ndjson"
+    out.write_text('{"format":"evb-pdf-annotation-parse","schemaVersion":1}\n')
+    print(json.dumps({"type": "result", "result": {"output": "annots.ndjson", "report": {}}}))
+elif op == "readCatalog":
+    print(json.dumps({"type": "result", "result": {"report": {"data": {"pageLabels": [], "bookmarks": []}}}}))
+else:
+    print(json.dumps({"type": "error", "code": "unexpected", "message": f"unexpected op {op}"}))
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+        let out = Command::new(runner)
+            .args([
+                "--exact",
+                "pilot_edit::pages::tests::page_operation_does_not_start_an_engine_to_count_base_pages",
+                "--include-ignored",
+                "--nocapture",
+            ])
+            .env(CHILD, dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }

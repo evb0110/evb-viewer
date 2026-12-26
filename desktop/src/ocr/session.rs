@@ -4,7 +4,7 @@ use super::{
     chooser::{Pages, Settings},
     models::{Models, State},
     registry,
-    run::{Handle, Outline, Phase},
+    run::{Handle, Outline, Phase, ValidationFailure},
 };
 use crate::{jobs::eta::Estimate, pilot_edit::Commit, shell::catalog::Strings};
 use gpui::{App, Global};
@@ -254,6 +254,94 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
     }
 }
 
+fn validation_message(failure: &ValidationFailure, strings: &Strings) -> String {
+    match failure {
+        ValidationFailure::HashReadFailed { .. } => {
+            strings.text("errors.ocr.validation.hashFailed").to_owned()
+        }
+        ValidationFailure::DigestMismatch => strings
+            .text("errors.ocr.validation.digestMismatch")
+            .to_owned(),
+        ValidationFailure::SourcePageSizesFailed { .. } => strings
+            .text("errors.ocr.validation.sourcePageSizesFailed")
+            .to_owned(),
+        ValidationFailure::OutputPageSizesFailed { .. } => strings
+            .text("errors.ocr.validation.outputPageSizesFailed")
+            .to_owned(),
+        ValidationFailure::PageCountMismatch { expected, actual } => fill(
+            strings.text("errors.ocr.validation.pageCountMismatch"),
+            &[
+                ("actual", strings.format_uint(u64::from(*actual))),
+                ("expected", strings.format_uint(u64::from(*expected))),
+            ],
+        ),
+        ValidationFailure::PageRotationChanged {
+            page,
+            expected,
+            actual,
+        } => fill(
+            strings.text("errors.ocr.validation.pageRotationChanged"),
+            &[
+                ("page", strings.format_uint(u64::from(*page))),
+                ("expected", strings.format_int(*expected)),
+                ("actual", strings.format_int(*actual)),
+            ],
+        ),
+        ValidationFailure::PageSizeChanged {
+            page,
+            expected_width,
+            expected_height,
+            actual_width,
+            actual_height,
+        } => fill(
+            strings.text("errors.ocr.validation.pageSizeChanged"),
+            &[
+                ("page", strings.format_uint(u64::from(*page))),
+                ("expectedWidth", strings.format_decimal(*expected_width, 1)),
+                (
+                    "expectedHeight",
+                    strings.format_decimal(*expected_height, 1),
+                ),
+                ("actualWidth", strings.format_decimal(*actual_width, 1)),
+                ("actualHeight", strings.format_decimal(*actual_height, 1)),
+                ("unit", strings.text("equalizeSizes.unitPt").to_owned()),
+            ],
+        ),
+        ValidationFailure::PageOriginChanged {
+            page,
+            expected_x,
+            expected_y,
+            actual_x,
+            actual_y,
+        } => fill(
+            strings.text("errors.ocr.validation.pageOriginChanged"),
+            &[
+                ("page", strings.format_uint(u64::from(*page))),
+                ("expectedX", strings.format_decimal(*expected_x, 1)),
+                ("expectedY", strings.format_decimal(*expected_y, 1)),
+                ("actualX", strings.format_decimal(*actual_x, 1)),
+                ("actualY", strings.format_decimal(*actual_y, 1)),
+            ],
+        ),
+        ValidationFailure::PageUserUnitChanged {
+            page,
+            expected,
+            actual,
+        } => fill(
+            strings.text("errors.ocr.validation.pageUserUnitChanged"),
+            &[
+                ("page", strings.format_uint(u64::from(*page))),
+                ("expected", strings.format_decimal(*expected, 2)),
+                ("actual", strings.format_decimal(*actual, 2)),
+            ],
+        ),
+        ValidationFailure::PageGeometryChanged { page } => fill(
+            strings.text("errors.ocr.validation.pageGeometryChanged"),
+            &[("page", strings.format_uint(u64::from(*page)))],
+        ),
+    }
+}
+
 /// The outcome as the reader reads it: a title, whether it warns, and its detail lines.
 pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<String>) {
     let diagnostic = |d: &super::run::Diagnostic| {
@@ -339,6 +427,9 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
         ),
         Outcome::Failed { code, outline } => {
             let mut lines: Vec<String> = outline.errors.clone();
+            if let Some(failure) = &outline.validation_failure {
+                lines.push(validation_message(failure, strings));
+            }
             lines.extend(outline.warnings(false).filter_map(diagnostic));
             let title = if code.starts_with("model:") {
                 lines.push(strings.text("ocr.languagePicker.retryDownload").to_owned());

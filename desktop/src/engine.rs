@@ -244,7 +244,17 @@ pub struct Outcome {
 
 /// Runs one durable job through `evb-engine run` and waits for it.
 pub fn run(inputs: &[&Path], scratch: &Scratch, job: Value) -> Result<Outcome, Error> {
-    let outcome = run_typed::<Value>(inputs, scratch, job)?;
+    run_with_budget(inputs, scratch, job, run_budget(1))
+}
+
+/// Runs one durable job through `evb-engine run` with an explicit resource budget.
+pub(crate) fn run_with_budget(
+    inputs: &[&Path],
+    scratch: &Scratch,
+    job: Value,
+    budget: JobBudget,
+) -> Result<Outcome, Error> {
+    let outcome = run_typed_with_budget::<Value>(inputs, scratch, job, budget)?;
     Ok(Outcome {
         output: outcome.output,
         report: outcome.report,
@@ -370,7 +380,16 @@ fn run_typed<R: DeserializeOwned + Send>(
     scratch: &Scratch,
     job: Value,
 ) -> Result<TypedOutcome<R>, Error> {
-    let request = build_run_request(inputs, &scratch.0, &job, run_budget(1))?;
+    run_typed_with_budget(inputs, scratch, job, run_budget(1))
+}
+
+fn run_typed_with_budget<R: DeserializeOwned + Send>(
+    inputs: &[&Path],
+    scratch: &Scratch,
+    job: Value,
+    budget: JobBudget,
+) -> Result<TypedOutcome<R>, Error> {
+    let request = build_run_request(inputs, &scratch.0, &job, budget)?;
     let mut line = serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
     line.push(b'\n');
     let mut engine = Engine::spawn(&engine_path()?, "run")?;

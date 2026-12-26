@@ -988,6 +988,96 @@ fn carrying_an_annotation_at_the_edge_scrolls_only_its_page_until_release(
 }
 
 #[gpui::test]
+fn resizing_an_annotation_at_the_edge_scrolls_its_page_until_release(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::time::Duration;
+    let (dir, view, cx) = editable_tab("annotation-resize-edge-scroll", cx);
+    let start = saved_square(&view, cx);
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.zoom_to(
+                crate::viewport::Zoom::Manual(4.),
+                (
+                    f64::from(f32::from(start.x) - viewer.origin.0),
+                    f64::from(f32::from(start.y) - viewer.origin.1),
+                ),
+            );
+            viewer.editor.select(Some(ID.into()));
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    // South resize handle of rect { left: 0.1, top: 0.1, width: 0.2, height: 0.2 }.
+    let handle = at(&view, cx, 0.2, 0.3);
+    let (edge, before, no_scroll_height) = cx.read(|cx| {
+        let viewer = view.read(cx);
+        let doc = viewer.document.as_ref().unwrap();
+        let bounds = doc.text.placement(1).unwrap().bounds;
+        let edge = point(
+            handle.x,
+            px(viewer.origin.1 + viewer.viewport.1 as f32 - 6.),
+        );
+        assert!(bounds.bottom_right().y > edge.y + px(64.));
+        let marker = |p| {
+            crate::pilot_edit::geometry::marker_point(
+                doc.pages[0],
+                doc.text.pdf_point_on(1, p).unwrap(),
+            )
+        };
+        (edge, viewer.scroll.top, marker(edge)[1] - 0.1)
+    });
+    cx.simulate_mouse_down(handle, Left, Modifiers::none());
+    cx.simulate_mouse_move(edge, Left, Modifiers::none());
+    cx.run_until_parked();
+    // Hold steady near the bottom edge; the timer drives scrolling while resizing.
+    for _ in 0..8 {
+        cx.background_executor
+            .advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+    }
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert!(
+            viewer.scroll.top > before + 24.,
+            "stationary resize drag at the edge did not scroll"
+        );
+        assert_eq!(viewer.page, 1);
+    });
+    cx.simulate_mouse_up(edge, Left, Modifiers::none());
+    cx.run_until_parked();
+    let settled = cx.read(|cx| {
+        let viewer = view.read(cx);
+        let (_, edits) = viewer.edit_snapshot().unwrap();
+        let resized = edits.get(ID).unwrap();
+        let top = resized.fields["rect"]["top"].as_f64().unwrap();
+        let height = resized.fields["rect"]["height"].as_f64().unwrap();
+        assert!(
+            (top - 0.1).abs() < 1e-6,
+            "top edge should stay anchored: {top}"
+        );
+        assert!(
+            height > no_scroll_height,
+            "resized height ({height}) must extend into scrolled page space (> {no_scroll_height})"
+        );
+        viewer.scroll.top
+    });
+    for _ in 0..4 {
+        cx.background_executor
+            .advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+    }
+    cx.read(|cx| {
+        assert_eq!(
+            view.read(cx).scroll.top,
+            settled,
+            "release stops resize autoscroll"
+        )
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn tablet_tip_keeps_coalesced_samples_over_a_shape_despite_palm_contact(
     cx: &mut gpui::TestAppContext,
 ) {

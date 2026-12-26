@@ -43,6 +43,13 @@ describe('locale parity checker', () => {
         expect(wrong).toEqual([]);
     });
 
+    it('uses sentence case in Brazilian Portuguese combine and recovery messages', () => {
+        expect(ptBr.combinePdf.chooseFiles).toBe('Escolher arquivos');
+        expect(ptBr.combinePdf.addMore).toBe('Adicionar mais');
+        expect(ptBr.errors.workspace.documentNotReopenedDescription).toContain('em Arquivos recentes.');
+        expect(ptBr.errors.workspace.documentNotReopenedDescription).not.toContain('Arquivos Recentes');
+    });
+
     it('reports every missing key with its locale', () => {
         expect(checkLocaleParity('desktop', schema, { de: { actions: { cancel: 'Abbrechen' } } })).toEqual([
             'desktop locale "de" missing key "actions.save"',

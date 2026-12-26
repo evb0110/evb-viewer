@@ -249,8 +249,12 @@ struct Document {
     /// `preview_cache` so Frame 1 of fast scrubbing decodes in ~0.1 ms with zero disk I/O.
     preview_cached_jpegs: std::collections::HashMap<u32, Arc<[u8]>>,
     preview_cached_jpeg_bytes: usize,
-    /// 1-based pages currently being read/decoded from `preview_cache`.
-    preview_loading_pages: std::collections::HashSet<u32>,
+    /// 1-based pages currently being read/decoded from `preview_cache`, mapped to
+    /// their reserved/estimated decoded tile byte size.
+    preview_loading_pages: std::collections::HashMap<u32, u64>,
+    /// Exact decoded tile byte size of on-disk previews that did not fit in the
+    /// ledger on a prior load, avoiding repeated disk reads until room opens up.
+    preview_disk_bytes: std::collections::HashMap<u32, u64>,
     /// 1-based pages whose background `preview_cache` write is in flight.
     preview_writing_pages: std::collections::HashSet<u32>,
     /// 1-based pages whose `preview_cache` write failed or was refused in this open pass.
@@ -1179,6 +1183,7 @@ impl Viewer {
             {
                 *cache = Arc::new(crate::preview_cache::DocCache::in_memory());
                 document.preview_cached_pages.clear();
+                document.preview_disk_bytes.clear();
             }
             self.planned.clear();
             self.rested = false;
@@ -1430,6 +1435,7 @@ impl Viewer {
                     };
                     doc.preview_cache = Some(Arc::new(opened.cache));
                     doc.preview_cached_pages = opened.pages;
+                    doc.preview_disk_bytes.clear();
                     doc.preview_cached_jpegs = opened.jpegs;
                     doc.preview_cached_jpeg_bytes = opened.jpeg_bytes;
                     if viewer.rested {
@@ -1470,7 +1476,8 @@ impl Viewer {
             preview_cached_pages: std::collections::HashSet::new(),
             preview_cached_jpegs: std::collections::HashMap::new(),
             preview_cached_jpeg_bytes: 0,
-            preview_loading_pages: std::collections::HashSet::new(),
+            preview_loading_pages: std::collections::HashMap::new(),
+            preview_disk_bytes: std::collections::HashMap::new(),
             preview_writing_pages: std::collections::HashSet::new(),
             preview_warm_failed_pages: std::collections::HashSet::new(),
             idle_preview_in_flight: None,
@@ -1609,6 +1616,7 @@ impl Viewer {
                             match written {
                                 Ok(jpeg) => {
                                     doc.preview_cached_pages.insert(page);
+                                    doc.preview_disk_bytes.remove(&page);
                                     if !doc.preview_cached_jpegs.contains_key(&page)
                                         && doc.preview_cached_jpeg_bytes.saturating_add(jpeg.len())
                                             <= crate::preview_cache::MAX_IN_MEMORY_BYTES
@@ -4141,15 +4149,17 @@ impl Viewer {
         doc_id: u64,
         page_num: u32,
         disk_key: TileKey,
+        needed_bytes: u64,
         cache: Arc<crate::preview_cache::DocCache>,
         cx: &mut Context<Self>,
     ) {
         let Some(doc) = self.document.as_mut().filter(|d| d.id == doc_id) else {
             return;
         };
-        if !doc.preview_loading_pages.insert(page_num) {
+        if doc.preview_loading_pages.contains_key(&page_num) {
             return;
         }
+        doc.preview_loading_pages.insert(page_num, needed_bytes);
         cx.spawn(async move |this, cx| {
             let decoded = cx
                 .background_executor()
@@ -4162,6 +4172,7 @@ impl Viewer {
                 doc.preview_loading_pages.remove(&page_num);
                 let Ok((w, h, bgra)) = decoded else {
                     doc.preview_cached_pages.remove(&page_num);
+                    doc.preview_disk_bytes.remove(&page_num);
                     return;
                 };
                 let Some(buffer) = image::RgbaImage::from_raw(w, h, bgra) else {
@@ -4175,11 +4186,15 @@ impl Viewer {
                 let Some(image) = page_picture(buffer) else {
                     return;
                 };
+                let key_bytes = key.bytes();
                 if doc
                     .tiles
-                    .insert_cached_thumbnail(key, image, &mut viewer.ledger)
+                    .insert_cached_thumbnail(key.clone(), image, &mut viewer.ledger)
                 {
+                    doc.preview_disk_bytes.remove(&page_num);
                     cx.notify();
+                } else if !doc.tiles.has_exact_or_larger_thumbnail(&key) {
+                    doc.preview_disk_bytes.insert(page_num, key_bytes);
                 }
             });
         })
@@ -8795,7 +8810,7 @@ mod tests {
                 viewer.prepare_rail(rail_bounds, 1.0, cx);
                 let doc = viewer.document.as_ref().unwrap();
                 assert!(
-                    !doc.preview_loading_pages.contains(&1),
+                    !doc.preview_loading_pages.contains_key(&1),
                     "uncommitted page must never be offered to a disk reader"
                 );
                 id
@@ -8814,7 +8829,7 @@ mod tests {
                         .as_ref()
                         .unwrap()
                         .preview_loading_pages
-                        .contains(&1)
+                        .contains_key(&1)
                 );
                 // Trying to warm again must not retry the refused page in this open pass.
                 let before_queued = opened.reader.queued_tiles().len();

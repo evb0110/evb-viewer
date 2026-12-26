@@ -4121,3 +4121,31 @@ fn a_removal_whose_name_another_annotation_shares_is_found_by_its_object() {
     let single = serde_json::json!([entry("shared", 1, 7), entry("shared", 2, 8)]);
     assert_eq!(find(single, Some("7 0 R")), Ok(vec![8]));
 }
+
+#[test]
+fn an_apng_file_is_accepted_by_picker_and_read_as_png() {
+    assert!(IMAGE_EXTENSIONS.contains(&"apng"));
+
+    let mut animated = Vec::new();
+    let mut encoder = png::Encoder::new(&mut animated, 16, 12);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_animated(2, 0).unwrap();
+    let mut writer = encoder.write_header().unwrap();
+    for colour in [[255_u8, 0, 0], [0, 0, 255]] {
+        writer.write_image_data(&colour.repeat(16 * 12)).unwrap();
+    }
+    writer.finish().unwrap();
+    assert!(animated.windows(4).any(|chunk| chunk == b"fdAT"));
+
+    let dir = store::testing::scratch("place-apng");
+    let path = dir.join("clip.apng");
+    std::fs::write(&path, &animated).unwrap();
+    let prepared = read_image(&path).unwrap();
+    assert_eq!(prepared.raster["mimeType"], "image/png");
+    assert_eq!(prepared.raster["width"], 16);
+    assert_eq!(prepared.raster["height"], 12);
+    assert_eq!(prepared.size, [16.0, 12.0]);
+    assert_eq!(prepared.rotation, 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}

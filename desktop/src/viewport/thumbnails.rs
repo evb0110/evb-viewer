@@ -1023,7 +1023,7 @@ impl Viewer {
 
         // Hydrate visible thumbnails from the #2926 preview cache on Frame 1 so a
         // sidebar opened at rest paints the pre-warmed first screen immediately.
-        let mut ram_decodes: Vec<(TileKey, Arc<[u8]>)> = Vec::new();
+        let mut ram_decodes: Vec<(u32, TileKey, Arc<[u8]>)> = Vec::new();
         let mut disk_loads: Vec<(u64, u32, TileKey, Arc<crate::preview_cache::DocCache>)> =
             Vec::new();
         if let Some(document) = self.document.as_ref()
@@ -1049,7 +1049,7 @@ impl Viewer {
                     continue;
                 };
                 if let Some(jpeg) = document.preview_cached_jpegs.get(&page_num) {
-                    ram_decodes.push((disk_key, Arc::clone(jpeg)));
+                    ram_decodes.push((page_num, disk_key, Arc::clone(jpeg)));
                 } else if let Some(cache) = document.preview_cache.as_ref()
                     && document.preview_cached_pages.contains(&page_num)
                 {
@@ -1061,29 +1061,80 @@ impl Viewer {
         if !ram_decodes.is_empty()
             && let Some(document) = self.document.as_mut()
         {
-            for (disk_key, jpeg) in ram_decodes {
-                if let Some((w, h, bgra)) = crate::preview_cache::decode_jpeg_to_bgra(&jpeg)
-                    && let Some(buffer) = image::RgbaImage::from_raw(w, h, bgra)
+            let mut corrupt_ram_pages: Vec<u32> = Vec::new();
+            for (page_num, disk_key, jpeg) in ram_decodes {
+                let Some((w, h)) = crate::preview_cache::jpeg_dimensions(&jpeg) else {
+                    corrupt_ram_pages.push(page_num);
+                    continue;
+                };
+                let key = TileKey {
+                    raster: (w, h),
+                    rect: [0, 0, w, h],
+                    ..disk_key
+                };
+                if document.tiles.has_exact_or_larger_thumbnail(&key)
+                    || !self.ledger.can_reserve(key.bytes())
                 {
-                    let key = TileKey {
-                        raster: (w, h),
-                        rect: [0, 0, w, h],
-                        ..disk_key
-                    };
-                    let Some(img) = super::page_picture(buffer) else {
-                        continue;
-                    };
-                    if document
-                        .tiles
-                        .insert_cached_thumbnail(key, img, &mut self.ledger)
-                    {
-                        hydrated = true;
-                    }
+                    continue;
+                }
+                let Some((w, h, bgra)) = crate::preview_cache::decode_jpeg_to_bgra(&jpeg) else {
+                    corrupt_ram_pages.push(page_num);
+                    continue;
+                };
+                let Some(buffer) = image::RgbaImage::from_raw(w, h, bgra) else {
+                    corrupt_ram_pages.push(page_num);
+                    continue;
+                };
+                let key = TileKey {
+                    raster: (w, h),
+                    rect: [0, 0, w, h],
+                    ..key
+                };
+                let Some(img) = super::page_picture(buffer) else {
+                    continue;
+                };
+                if document
+                    .tiles
+                    .insert_cached_thumbnail(key, img, &mut self.ledger)
+                {
+                    hydrated = true;
                 }
             }
+            for page_num in corrupt_ram_pages {
+                if let Some(removed) = document.preview_cached_jpegs.remove(&page_num) {
+                    document.preview_cached_jpeg_bytes = document
+                        .preview_cached_jpeg_bytes
+                        .saturating_sub(removed.len());
+                }
+                document.preview_cached_pages.remove(&page_num);
+                document.preview_disk_bytes.remove(&page_num);
+            }
         }
+        let mut in_flight_disk_bytes: u64 = self
+            .document
+            .as_ref()
+            .map_or(0, |doc| doc.preview_loading_pages.values().copied().sum());
         for (doc_id, page_num, disk_key, cache) in disk_loads {
-            self.load_cached_disk_preview(doc_id, page_num, disk_key, cache, cx);
+            let needed_bytes = {
+                let Some(doc) = self.document.as_ref().filter(|d| d.id == doc_id) else {
+                    continue;
+                };
+                if doc.preview_loading_pages.contains_key(&page_num) {
+                    continue;
+                }
+                doc.preview_disk_bytes
+                    .get(&page_num)
+                    .copied()
+                    .unwrap_or_else(|| disk_key.bytes())
+            };
+            if !self
+                .ledger
+                .can_reserve(in_flight_disk_bytes.saturating_add(needed_bytes))
+            {
+                continue;
+            }
+            in_flight_disk_bytes = in_flight_disk_bytes.saturating_add(needed_bytes);
+            self.load_cached_disk_preview(doc_id, page_num, disk_key, needed_bytes, cache, cx);
         }
 
         let changed = hydrated
@@ -3445,6 +3496,134 @@ mod tests {
                     tiles.has_exact_or_larger_thumbnail(&key),
                     cached,
                     "page {page}"
+                );
+            }
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn rail_preview_cache_does_not_redecode_when_ledger_is_full(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("rail-full-ledger", cx);
+        let hash = format!("{:064x}", 7);
+        let cache = Arc::new(
+            crate::preview_cache::open_document_with_hash(&dir, &hash, 4, 1_000_000)
+                .unwrap()
+                .cache,
+        );
+        let bgra = vec![220; 128 * 166 * 4];
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(272.), px(900.)));
+
+        let (full_lease, tile_bytes) = cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.preview_cache = Some(cache.clone());
+                for page in 1..=4 {
+                    let jpeg = cache.write_page_bgra(page, 128, 166, &bgra).unwrap();
+                    doc.preview_cached_pages.insert(page);
+                    if page <= 2 {
+                        doc.preview_cached_jpeg_bytes += jpeg.len();
+                        doc.preview_cached_jpegs.insert(page, jpeg);
+                    }
+                }
+                let sample_key = viewer.thumbnail_key_for(0, 128).unwrap();
+                let key = TileKey {
+                    raster: (128, 166),
+                    rect: [0, 0, 128, 166],
+                    ..sample_key
+                };
+                let fill = viewer.ledger.share().saturating_sub(viewer.ledger.used());
+                (viewer.ledger.reserve_required(fill), key.bytes())
+            })
+        });
+
+        // Phase A: with the ledger full, repeated frames decode neither RAM nor disk previews.
+        let _ = crate::preview_cache::take_jpeg_decode_count_for_test();
+        for _ in 0..3 {
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.prepare_rail(bounds, 1.0, cx);
+                });
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            crate::preview_cache::take_jpeg_decode_count_for_test(),
+            0,
+            "full ledger must not decode RAM preview JPEGs on every frame"
+        );
+        assert_eq!(
+            cache.disk_reads_for_test(),
+            0,
+            "full ledger must not spawn disk preview reads on every frame"
+        );
+
+        // Phase B: with room for exactly one preview, only page 1 hydrates; subsequent frames do 0 decodes.
+        let one_slot_lease = cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                viewer.ledger.release(full_lease);
+                let room_for_one = viewer
+                    .ledger
+                    .share()
+                    .saturating_sub(viewer.ledger.used())
+                    .saturating_sub(tile_bytes);
+                viewer.ledger.reserve_required(room_for_one)
+            })
+        });
+        for _ in 0..3 {
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.prepare_rail(bounds, 1.0, cx);
+                });
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            crate::preview_cache::take_jpeg_decode_count_for_test(),
+            1,
+            "only the single preview that fits should decode across repeated frames"
+        );
+        assert_eq!(cache.disk_reads_for_test(), 0);
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            let tiles = &viewer.document.as_ref().unwrap().tiles;
+            assert!(
+                tiles.has_exact_or_larger_thumbnail(&viewer.thumbnail_key_for(0, 128).unwrap())
+            );
+            for page in 2..=4 {
+                assert!(
+                    !tiles.has_exact_or_larger_thumbnail(
+                        &viewer.thumbnail_key_for(page - 1, 128).unwrap()
+                    ),
+                    "page {page} should wait until ledger space is available"
+                );
+            }
+        });
+
+        // Phase C: once space opens up, remaining RAM and disk previews hydrate once and settle.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.ledger.release(one_slot_lease);
+                viewer.prepare_rail(bounds, 1.0, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.prepare_rail(bounds, 1.0, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(cache.disk_reads_for_test(), 2);
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            let tiles = &viewer.document.as_ref().unwrap().tiles;
+            for page in 1..=4 {
+                assert!(
+                    tiles.has_exact_or_larger_thumbnail(
+                        &viewer.thumbnail_key_for(page - 1, 128).unwrap()
+                    ),
+                    "page {page} must hydrate once ledger space frees up"
                 );
             }
         });

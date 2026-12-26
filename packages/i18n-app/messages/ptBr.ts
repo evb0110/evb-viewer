@@ -1875,8 +1875,8 @@ export default {
         pageEyebrow: 'Ferramentas PDF',
         dropTitle: 'Solte os arquivos para combinar',
         dropDescription: 'Use PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF ou BMP. Cada arquivo se torna parte do PDF de saída na ordem mostrada.',
-        chooseFiles: 'Escolher Arquivos',
-        addMore: 'Adicionar Mais',
+        chooseFiles: 'Escolher arquivos',
+        addMore: 'Adicionar mais',
         listTitle: 'Ordem no PDF',
         fileCount: plural({
             one: '{count} arquivo',
@@ -2756,6 +2756,20 @@ export default {
                 storageQuotaExceeded:
                     'O armazenamento do navegador está cheio e o reconhecimento de texto não pôde continuar. Libere espaço para este site e tente novamente.',
             },
+            validation: {
+                hashFailed: 'Não foi possível ler o arquivo de saída de OCR para verificá-lo.',
+                digestMismatch: 'O arquivo de saída de OCR não passou na verificação e não foi aplicado.',
+                sourcePageSizesFailed: 'Não foi possível ler os tamanhos das páginas do documento original para verificar a saída de OCR.',
+                outputPageSizesFailed: 'Não foi possível ler os tamanhos das páginas da saída de OCR para verificá-la.',
+                pageCountMismatch: 'O número de páginas da saída de OCR ({actual}) não corresponde ao documento original ({expected}).',
+                pageRotationChanged: 'A rotação da página {page} mudou de {expected}° para {actual}° na saída de OCR.',
+                pageSizeChanged:
+                    'O tamanho da página {page} mudou de {expectedWidth} × {expectedHeight} {unit} para {actualWidth} × {actualHeight} {unit} na saída de OCR.',
+                pageOriginChanged:
+                    'A posição da página {page} mudou de ({expectedX}; {expectedY}) para ({actualX}; {actualY}) na saída de OCR.',
+                pageUserUnitChanged: 'A escala da página {page} mudou de {expected} para {actual} na saída de OCR.',
+                pageGeometryChanged: 'O layout da página {page} mudou na saída de OCR.',
+            },
         },
         pageOps: {
             unchanged: 'O documento não foi alterado.',
@@ -2867,7 +2881,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} está danificado ou incompleto. Uma cópia reparada está aberta e podem faltar páginas nela. Salve-a com um novo nome. O arquivo original não será alterado.',
             documentNotReopenedDescription:
-                'O visualizador parou durante a abertura de {fileName}, por isso o arquivo não foi reaberto. Você pode abri-lo novamente em Arquivos Recentes.',
+                'O visualizador parou durante a abertura de {fileName}, por isso o arquivo não foi reaberto. Você pode abri-lo novamente em Arquivos recentes.',
             unsavedWorkKeptDescription:
                 'Não foi possível abrir as alterações não salvas em {fileName}. Elas não foram excluídas. Estão em {path}, e o aplicativo tentará novamente na próxima inicialização.',
             openedAsLastSaved: 'O documento foi aberto como foi salvo pela última vez.',

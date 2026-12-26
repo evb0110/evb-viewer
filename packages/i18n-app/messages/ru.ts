@@ -2823,6 +2823,20 @@ export default {
                 storageQuotaExceeded:
                     'Хранилище браузера заполнено, поэтому распознавание текста не удалось продолжить. Освободите место для этого сайта и повторите попытку.',
             },
+            validation: {
+                hashFailed: 'Не удалось прочитать файл результата OCR для проверки.',
+                digestMismatch: 'Файл результата OCR не прошёл проверку и не был применён.',
+                sourcePageSizesFailed: 'Не удалось прочитать размеры страниц исходного документа для проверки результата OCR.',
+                outputPageSizesFailed: 'Не удалось прочитать размеры страниц результата OCR для проверки.',
+                pageCountMismatch: 'Количество страниц результата OCR ({actual}) не совпадает с исходным документом ({expected}).',
+                pageRotationChanged: 'Поворот страницы {page} в результате OCR изменился с {expected}° на {actual}°.',
+                pageSizeChanged:
+                    'Размер страницы {page} в результате OCR изменился с {expectedWidth} × {expectedHeight} {unit} на {actualWidth} × {actualHeight} {unit}.',
+                pageOriginChanged:
+                    'Положение страницы {page} в результате OCR изменилось с ({expectedX}; {expectedY}) на ({actualX}; {actualY}).',
+                pageUserUnitChanged: 'Масштаб страницы {page} в результате OCR изменился с {expected} на {actual}.',
+                pageGeometryChanged: 'Геометрия страницы {page} изменилась в результате OCR.',
+            },
         },
         pageOps: {
             unchanged: 'Документ не изменён.',

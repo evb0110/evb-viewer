@@ -367,21 +367,34 @@ pub fn render_pair(
     let (matrix, width, height) =
         crate::layout::page_transform(view_box, info.user_unit, scale, rotation);
     let (width, height) = (width.round().max(1.) as u32, height.round().max(1.) as u32);
-    let render = |path: &Path| -> Result<image::RgbaImage, Error> {
+    let render = |path: &Path, budget: engine::JobBudget| -> Result<image::RgbaImage, Error> {
         let scratch = Scratch::create()?;
         let job = json!({"kind": "pdf-operation", "options": {
             "operation": "renderPageTile", "pages": [page],
             "payload": {"width": width, "height": height, "matrix": matrix, "opaque": true,
                 "slice": {"intent": "none"}}
         }});
-        let output = engine::run(&[path], &scratch, job)?
+        let output = engine::run_with_budget(&[path], &scratch, job, budget)?
             .output
             .ok_or_else(|| Error::new("protocol", "No preview raster"))?;
         let bytes = fs::read(output)?;
         image::RgbaImage::from_raw(width, height, bytes)
             .ok_or_else(|| Error::new("protocol", "A preview raster of the wrong size"))
     };
-    Ok((render(source)?, render(candidate)?))
+    let single = engine::run_budget(1);
+    if single.cores >= 2 {
+        let split = engine::run_budget(2);
+        std::thread::scope(|scope| {
+            let candidate_render = scope.spawn(|| render(candidate, split));
+            let before = render(source, split);
+            let after = candidate_render
+                .join()
+                .expect("optimize preview render thread panicked");
+            Ok((before?, after?))
+        })
+    } else {
+        Ok((render(source, single)?, render(candidate, single)?))
+    }
 }
 
 /// The mean absolute difference of two rasters' colour channels, 0 to 255: 0 when every decoded pixel
@@ -893,5 +906,132 @@ mod tests {
         assert_eq!(reduction_localized(&de, 1000, 995), "<1\u{a0}%");
         assert_eq!(reduction_localized(&de, 1000, 1000), "0\u{a0}%");
         assert!(!Diagnostics::default().lossy_work());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn render_pair_draws_source_and_candidate_concurrently_with_split_budget() {
+        use std::{env, os::unix::fs::PermissionsExt, process::Command};
+
+        const CHILD: &str = "EVB_TEST_OPTIMIZE_RENDER_PAIR_CONCURRENT";
+        if let Some(dir) = env::var_os(CHILD) {
+            let dir = PathBuf::from(dir);
+            let source = dir.join("source.pdf");
+            let candidate = dir.join("candidate.pdf");
+            fs::write(&source, b"%PDF-1.4\n%%EOF\n").unwrap();
+            fs::write(&candidate, b"%PDF-1.4\n%opt\n%%EOF\n").unwrap();
+
+            let parallel = engine::run_budget(1).cores >= 2;
+            fs::write(
+                dir.join("mode"),
+                if parallel { "parallel" } else { "single" },
+            )
+            .unwrap();
+
+            let (before, after) = render_pair(&source, &candidate, 1).unwrap();
+            assert_eq!(before.dimensions(), after.dimensions());
+            assert_eq!(before.get_pixel(0, 0).0, [255, 0, 0, 255]);
+            assert_eq!(after.get_pixel(0, 0).0, [0, 0, 255, 255]);
+
+            let single = engine::run_budget(1);
+            let expected = if parallel {
+                engine::run_budget(2)
+            } else {
+                single
+            };
+            let logged = fs::read_to_string(dir.join("budgets")).unwrap();
+            let rows: Vec<Value> = logged
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(rows.len(), 2, "expected two tile render budgets: {rows:?}");
+            let mut inputs: Vec<&str> = rows
+                .iter()
+                .map(|row| row["input"].as_str().unwrap())
+                .collect();
+            inputs.sort_unstable();
+            assert_eq!(inputs, ["candidate.pdf", "source.pdf"]);
+            if parallel {
+                assert!(
+                    expected.memory_mb < single.memory_mb,
+                    "split memory must be strictly less than single budget: {expected:?} vs {single:?}"
+                );
+            }
+            for row in rows {
+                assert_eq!(row["cores"].as_u64(), Some(expected.cores as u64));
+                assert_eq!(
+                    row["memoryMb"].as_u64(),
+                    Some(expected.memory_mb),
+                    "expected split memory budget {expected:?}, got {row:?}"
+                );
+            }
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let runner = dir.path().join("optimize-render-pair-test");
+        let me = env::current_exe().unwrap();
+        if fs::hard_link(&me, &runner).is_err() {
+            fs::copy(me, &runner).unwrap();
+        }
+        let fifo = dir.path().join("sync.fifo");
+        let status = Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(status.success(), "mkfifo failed");
+
+        let helper = dir.path().join("evb-engine");
+        fs::write(
+            &helper,
+            r#"#!/usr/bin/env python3
+import json, os, signal, sys
+from pathlib import Path
+req = json.load(sys.stdin)
+d = Path(__file__).parent
+op = req["job"]["options"]["operation"]
+if op == "renderPageTile":
+    inp = Path(req["inputs"][0]).name
+    payload = req["job"]["options"]["payload"]
+    w, h = payload["width"], payload["height"]
+    mode = (d / "mode").read_text().strip()
+    if mode == "parallel":
+        # Rendezvous via FIFO: blocks without sleeping and times out if sequential.
+        signal.alarm(3)
+        fifo = str(d / "sync.fifo")
+        if inp == "source.pdf":
+            fd = os.open(fifo, os.O_WRONLY)
+            os.write(fd, b"1")
+            os.close(fd)
+        else:
+            fd = os.open(fifo, os.O_RDONLY)
+            assert os.read(fd, 1) == b"1"
+            os.close(fd)
+        signal.alarm(0)
+    with (d / "budgets").open("a") as f:
+        f.write(json.dumps({"input": inp, "cores": req["cores"], "memoryMb": req["memoryMb"]}) + "\n")
+    px = bytes([255, 0, 0, 255]) if inp == "source.pdf" else bytes([0, 0, 255, 255])
+    out = Path(req["scratch"]) / "tile.rgba"
+    out.write_bytes(px * (w * h))
+    print(json.dumps({"type": "result", "result": {"output": "tile.rgba", "report": {}}}))
+else:
+    print(json.dumps({"type": "result", "result": {"report": {"data": {"pageCount": 1, "pages": [{"pageNumber": 1, "xPoints": 0, "yPoints": 0, "widthPoints": 100, "heightPoints": 100, "rotation": 0, "userUnit": 1}]}}}}))
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+        let out = Command::new(runner)
+            .args([
+                "--exact",
+                "pilot_edit::optimize::tests::render_pair_draws_source_and_candidate_concurrently_with_split_budget",
+                "--include-ignored",
+                "--nocapture",
+            ])
+            .env(CHILD, dir.path())
+            .env("EVB_MEMORY_MIB", "1024")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }

@@ -652,6 +652,7 @@ impl Viewer {
                     doc._preview_init_task = None;
                 }
                 doc.preview_cached_pages = seed.pages;
+                doc.preview_disk_bytes.clear();
                 doc.preview_cached_jpegs = seed.jpegs;
                 doc.preview_cached_jpeg_bytes = seed.jpeg_bytes;
             }
@@ -2692,7 +2693,8 @@ pub(super) mod tests {
             preview_cached_pages: std::collections::HashSet::new(),
             preview_cached_jpegs: std::collections::HashMap::new(),
             preview_cached_jpeg_bytes: 0,
-            preview_loading_pages: std::collections::HashSet::new(),
+            preview_loading_pages: std::collections::HashMap::new(),
+            preview_disk_bytes: std::collections::HashMap::new(),
             preview_writing_pages: std::collections::HashSet::new(),
             preview_warm_failed_pages: std::collections::HashSet::new(),
             idle_preview_in_flight: None,
@@ -3556,7 +3558,8 @@ pub(super) mod tests {
                     preview_cached_pages: std::collections::HashSet::new(),
                     preview_cached_jpegs: std::collections::HashMap::new(),
                     preview_cached_jpeg_bytes: 0,
-                    preview_loading_pages: std::collections::HashSet::new(),
+                    preview_loading_pages: std::collections::HashMap::new(),
+                    preview_disk_bytes: std::collections::HashMap::new(),
                     preview_writing_pages: std::collections::HashSet::new(),
                     preview_warm_failed_pages: std::collections::HashSet::new(),
                     idle_preview_in_flight: None,

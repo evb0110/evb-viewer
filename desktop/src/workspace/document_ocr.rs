@@ -309,10 +309,11 @@ impl SharedDocument {
             Outcome::NothingToDo { .. } => "nothing-to-do".to_owned(),
             Outcome::Changed => "changed".to_owned(),
             Outcome::Failed { code, outline } => {
-                let detail = if outline.errors.is_empty() {
+                let details = outline.diagnostic_details();
+                let detail = if details.is_empty() {
                     code.clone()
                 } else {
-                    format!("{code}: {}", outline.errors.join("; "))
+                    format!("{code}: {}", details.join("; "))
                 };
                 crate::app_log::error(&format!("OCR failed: {detail}"));
                 format!("failed:{code}")

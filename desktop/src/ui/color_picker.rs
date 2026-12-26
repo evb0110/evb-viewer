@@ -499,7 +499,34 @@ fn hsl_slider_row(
                 .child(slider_track(stops, border))
                 .child(slider_over_track(slider, label, thumb, cx)),
         )
-        .child(div().w(px(34.0)).text_xs().text_color(muted).child(readout))
+        .child(
+            div()
+                .debug_selector({
+                    let readout = readout.clone();
+                    move || format!("color-picker-readout-{tag}:{readout}")
+                })
+                .w(px(42.0))
+                .text_xs()
+                .text_color(muted)
+                .child(readout),
+        )
+}
+
+fn format_percent_readout(fraction: f32, cx: &App) -> String {
+    let percent = (fraction * 100.0).round() as i64;
+    if let Some(settings) = cx.try_global::<crate::shell::settings::Settings>() {
+        settings.active.strings.format_percent(percent)
+    } else {
+        crate::shell::catalog::Strings::default().format_percent(percent)
+    }
+}
+
+fn hsl_readouts(color: Hsla, cx: &App) -> (String, String, String) {
+    (
+        format!("{:.0}°", color.h * 360.0),
+        format_percent_readout(color.s, cx),
+        format_percent_readout(color.l, cx),
+    )
 }
 
 /// Renders the `#rrggbb` colour picker panel with live preview, Next's hex field,
@@ -603,6 +630,8 @@ pub fn color_picker(
         }
         grid = grid.child(line);
     }
+
+    let (hue_readout, sat_readout, lit_readout) = hsl_readouts(preview_hsla, cx);
 
     let picker_move = picker.clone();
     div()
@@ -717,7 +746,7 @@ pub fn color_picker(
                     "H",
                     &hue,
                     hue_stops,
-                    format!("{:.0}°", preview_hsla.h * 360.0),
+                    hue_readout,
                     SharedString::from(format!("{} H", labels.label)),
                     cx,
                 ))
@@ -725,7 +754,7 @@ pub fn color_picker(
                     "S",
                     &saturation,
                     sat_stops,
-                    format!("{:.0}%", preview_hsla.s * 100.0),
+                    sat_readout,
                     SharedString::from(format!("{} S", labels.label)),
                     cx,
                 ))
@@ -733,7 +762,7 @@ pub fn color_picker(
                     "L",
                     &lightness,
                     lit_stops,
-                    format!("{:.0}%", preview_hsla.l * 100.0),
+                    lit_readout,
                     SharedString::from(format!("{} L", labels.label)),
                     cx,
                 )),
@@ -1195,5 +1224,64 @@ mod tests {
             "expected swatch hover preview after real pointer move when not editing hex: {:?}",
             *seen.borrow()
         );
+    }
+
+    #[gpui::test]
+    fn saturation_and_lightness_readouts_follow_the_active_locale(cx: &mut TestAppContext) {
+        use crate::shell::catalog::{Strings, language};
+
+        let mid = hsla(0.5, 0.5, 0.5, 1.0);
+        let full = hsla(0.0, 1.0, 1.0, 1.0);
+
+        for (code, expected_mid, expected_full) in [
+            ("de", "50\u{a0}%", "100\u{a0}%"),
+            ("es", "50\u{a0}%", "100\u{a0}%"),
+            ("fr", "50\u{a0}%", "100\u{a0}%"),
+            ("ru", "50\u{a0}%", "100\u{a0}%"),
+            ("en", "50%", "100%"),
+            ("it", "50%", "100%"),
+            ("nl", "50%", "100%"),
+            ("pt", "50%", "100%"),
+            ("pt-BR", "50%", "100%"),
+        ] {
+            cx.update(|cx| {
+                let mut settings = Settings::load(None);
+                settings.active.strings = Strings::new(language(code));
+                cx.set_global(settings);
+                let (h, s, l) = hsl_readouts(mid, cx);
+                assert_eq!(h, "180°", "locale {code}");
+                assert_eq!(s, expected_mid, "locale {code} saturation");
+                assert_eq!(l, expected_mid, "locale {code} lightness");
+                let (_, s_full, l_full) = hsl_readouts(full, cx);
+                assert_eq!(s_full, expected_full, "locale {code} full saturation");
+                assert_eq!(l_full, expected_full, "locale {code} full lightness");
+            });
+        }
+
+        // Render the picker under German settings and assert the rendered readout elements.
+        cx.update(|cx| {
+            let mut settings = Settings::load(None);
+            settings.active.strings = Strings::new(language("de"));
+            cx.set_global(settings);
+            crate::field::install(cx);
+            crate::ui::install(cx);
+        });
+        let (_host, cx) = cx.add_window_view(|window, cx| Host {
+            picker: ColorPicker::new(Some("#40bfbf"), window, cx),
+            other_focus: cx.focus_handle(),
+            show: true,
+        });
+        redraw(cx);
+        assert!(cx.debug_bounds("color-picker-readout-H:180°").is_some());
+        assert!(
+            cx.debug_bounds("color-picker-readout-S:50\u{a0}%")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("color-picker-readout-L:50\u{a0}%")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("color-picker-readout-S:50%").is_none());
+        assert!(cx.debug_bounds("color-picker-readout-L:50%").is_none());
     }
 }

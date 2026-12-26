@@ -4400,8 +4400,8 @@ fn raster_record(bytes: &[u8], mime: &str, width: u32, height: u32) -> Value {
 }
 
 /// File name endings of the formats `places_image` and `svg` take, for the picker.
-pub(crate) const IMAGE_EXTENSIONS: [&str; 11] = [
-    "png", "jpg", "jpeg", "webp", "tif", "tiff", "gif", "bmp", "ico", "svg", "svgz",
+pub(crate) const IMAGE_EXTENSIONS: [&str; 12] = [
+    "png", "apng", "jpg", "jpeg", "webp", "tif", "tiff", "gif", "bmp", "ico", "svg", "svgz",
 ];
 
 pub(crate) fn places_image(format: image::ImageFormat) -> bool {
