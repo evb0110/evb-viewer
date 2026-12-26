@@ -402,7 +402,8 @@ fn damaged_scan_export_names_the_source_page_in_a_selection() {
     ];
     let tiff = save(&dir.0, "source.tif", &book(&cases));
     let mut pdf = combine(&dir.0, "two-pages", &[tiff], 2);
-    // Break the second image's zlib header without moving any PDF offsets.
+    // Damage the compressed data itself. A reader can recover a bad zlib header
+    // when the following Deflate stream is intact. Keep all PDF offsets fixed.
     let image = b"/Subtype /Image";
     let start = pdf.windows(image.len()).rposition(|b| b == image).unwrap();
     let stream = b"\nstream\n";
@@ -412,7 +413,8 @@ fn damaged_scan_export_names_the_source_page_in_a_selection() {
             .position(|b| b == stream)
             .unwrap()
         + stream.len();
-    pdf[at..at + 2].fill(0);
+    assert!(pdf[start..at].windows(12).any(|w| w == b"/FlateDecode"));
+    pdf[at + 2] |= 0b110; // Reserved block type in the first Deflate block.
     let input = save(&dir.0, "damaged.pdf", &pdf);
     let result = event(
         &dir.0,
