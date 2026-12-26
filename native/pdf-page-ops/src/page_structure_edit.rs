@@ -936,6 +936,10 @@ pub(crate) fn preserve_single_source_document_metadata(
     let source_document = clone_context.source(source_index)?;
     let source_catalog = source_document.catalog()?.clone();
     for (key, value) in source_catalog.iter() {
+        // For several documents merge_attachments owns the combined associations.
+        if key.as_slice() == b"AF" && clone_context.sources.len() > 1 {
+            continue;
+        }
         if matches!(
             key.as_slice(),
             b"Type"

@@ -276,6 +276,11 @@ fn a_damaged_list_of_attached_files_is_reported_and_its_readable_files_are_kept(
     assert_eq!(damaged, [1]);
     assert_eq!(attachments(&output), files(&[("one", "one", "1"), ("two", "two", "2")]));
 
+    // A broken reference in the primary file must not stop the merge either.
+    let (output, damaged, _) = merged_with_damage(&[&second, &first]);
+    assert_eq!(damaged, [0]);
+    assert_eq!(attachments(&output), files(&[("one", "one", "1"), ("two", "two", "2")]));
+
     // A list that cannot be read at all, and one that is not there.
     for (list, expected) in [
         (Object::Reference((900, 0)), vec![1]),
@@ -302,4 +307,33 @@ fn catalog_names_of_kids(document: &Document) -> Vec<String> {
     let leaf = document.dereference(&kids[0]).unwrap().1.as_dict().unwrap();
     let names = leaf.get(b"Names").unwrap().as_array().unwrap();
     names.chunks_exact(2).map(|pair| lopdf::decode_text_string(&pair[0]).unwrap()).collect()
+}
+
+#[test]
+fn a_combined_invoice_keeps_its_associated_file_and_its_attachment_as_one_file() {
+    let mut inputs = Vec::new();
+    for value in ["one", "two"] {
+        let mut pdf = with_attachments(&[("invoice.xml", "invoice.xml", value)]);
+        let spec = pdf.objects.iter().find_map(|(&id, obj)| {
+            obj.as_dict().is_ok_and(|dict| dict.has(b"EF")).then_some(id)
+        }).unwrap();
+        pdf.get_dictionary_mut(spec).unwrap().set("AFRelationship", "Data");
+        pdf.catalog_mut().unwrap().set("AF", vec![Object::Reference(spec)]);
+        inputs.push(saved(pdf));
+    }
+    let (output, damaged, bytes) = merged_with_damage(&[&inputs[0], &inputs[1]]);
+    keep("associated.pdf", &bytes);
+    assert!(damaged.is_empty());
+    let catalog = output.catalog().unwrap();
+    let associated = catalog.get(b"AF").unwrap().as_array().unwrap();
+    assert_eq!(associated.len(), 2);
+    let names = catalog.get(b"Names").unwrap().as_dict().unwrap();
+    let tree = names.get(b"EmbeddedFiles").unwrap().as_dict().unwrap();
+    let pairs = tree.get(b"Names").unwrap().as_array().unwrap();
+    // The numbered name sorts before the original.
+    assert_eq!(associated, &[pairs[3].clone(), pairs[1].clone()]);
+    assert_eq!(attachments(&output), files(&[
+        ("invoice (2).xml", "invoice (2).xml", "two"),
+        ("invoice.xml", "invoice.xml", "one"),
+    ]));
 }

@@ -13,29 +13,19 @@ pub(super) fn merge_attachments(
     catalog: &mut Dictionary,
 ) -> Result<Vec<usize>> {
     let mut damaged = Vec::new();
-    let mut lists = Vec::new();
-    for &source_index in contributing {
-        let (entries, whole) = attached_files(clone_context.sources[source_index])?;
-        if !whole {
-            damaged.push(source_index);
-        }
-        lists.push((source_index, entries));
-    }
-    // Without files to add, the first input's list stays as it is.
-    if lists
-        .iter()
-        .all(|(source_index, entries)| *source_index == 0 || entries.is_empty())
-    {
-        return Ok(damaged);
-    }
-
+    let mut associated = Vec::new();
+    let mut added_names = false;
     let mut merged: Vec<(Object, Object)> = Vec::new();
     let mut keys = HashMap::new();
     let mut shown = HashMap::new();
-    for (source_index, entries) in lists {
-        for (key, file) in entries {
+    for &source_index in contributing {
+        let source = clone_context.sources[source_index];
+        let (entries, mut whole) = attached_files(source)?;
+        added_names |= source_index != 0 && !entries.is_empty();
+        let mut listed = HashMap::new();
+        for (key, original) in entries {
             let mut key = key.clone();
-            let mut file = clone_context.clone_object_references(source_index, file.clone())?;
+            let mut file = clone_context.clone_object_references(source_index, original.clone())?;
             let unique_key = unique_file_name(&mut keys, &text(&key));
             let specification = deref_local(&clone_context.target, &file)
                 .and_then(|file| file.as_dict().ok())
@@ -59,8 +49,44 @@ pub(super) fn merge_attachments(
                     file = Object::Reference(clone_context.target.add_object(renamed));
                 }
             }
+            if let Ok(id) = original.as_reference() {
+                listed.entry(id).or_insert_with(|| file.clone());
+            }
             merged.push((key, file));
         }
+        // A catalog can associate a file with the whole document (e.g. invoice XML).
+        // Use the same specification as the name tree, even after a rename.
+        if let Ok(files) = source.catalog()?.get(b"AF") {
+            match deref_local(source, files) {
+                Some(Object::Array(files)) => {
+                    for file in files {
+                        if let Some(copy) = file.as_reference().ok().and_then(|id| listed.get(&id))
+                        {
+                            associated.push(copy.clone());
+                        } else if is_file(source, file) {
+                            associated.push(
+                                clone_context
+                                    .clone_object_references(source_index, file.clone())?,
+                            );
+                        } else {
+                            whole = false;
+                        }
+                    }
+                }
+                Some(Object::Null) => {}
+                _ => whole = false,
+            }
+        }
+        if !whole {
+            damaged.push(source_index);
+        }
+    }
+    if !associated.is_empty() {
+        catalog.set("AF", associated);
+    }
+    // Without named files to add, the first input's tree stays as it is.
+    if !added_names {
+        return Ok(damaged);
     }
     merged.sort_by(|(left, _), (right, _)| left.as_str().ok().cmp(&right.as_str().ok()));
     let merged: Vec<Object> = merged
