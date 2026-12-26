@@ -1129,3 +1129,52 @@ fn a_replaced_pdf_fails_before_the_first_extraction() {
     let (first, _) = recv_within(events, Duration::from_secs(30));
     assert!(matches!(first, Some(Event::Failed {message, ..}) if message.code == "revision"));
 }
+
+#[test]
+fn cached_djvu_rejects_replaced_book_or_component() {
+    use super::*;
+    for replace_component in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let book = dir.path().join("book.djvu");
+        let part = dir.path().join("part.djvu");
+        fs::write(&book, b"index").unwrap();
+        fs::write(&part, b"page").unwrap();
+        let revision = engine::file_revision(&book).unwrap();
+        let index = Index {
+            source: Source::Djvu {
+                grant: Grant::acquire(book.clone()).unwrap(),
+                revision: revision.clone(),
+                components: vec![(
+                    engine::ComponentGrant {
+                        name: "part.djvu".into(),
+                        path: part.clone(),
+                    },
+                    crate::store::witness::path_fact(&part).unwrap().unwrap(),
+                )]
+                .into(),
+            },
+            revision,
+            scratch: Scratch::create().unwrap(),
+            engine: PathBuf::new(),
+            next_output: AtomicU64::new(0),
+        };
+        index.check_source().unwrap();
+        let replaced = if replace_component { part } else { book };
+        fs::remove_file(&replaced).unwrap();
+        fs::write(&replaced, b"replacement").unwrap();
+        assert!(index.check_source().is_err());
+    }
+}
+
+#[test]
+fn cancelling_during_a_silent_djvu_page_interrupts_the_wait() {
+    use super::*;
+    let stop = AtomicBool::new(false);
+    let (_tx, rx) = mpsc::channel::<()>();
+    let answer = wait_djvu_page(&stop, |timeout| {
+        assert!(timeout <= Duration::from_millis(50));
+        stop.store(true, Ordering::Relaxed);
+        rx.recv_timeout(timeout).ok()
+    });
+    assert!(matches!(answer, Err(error) if error.code == "cancelled"));
+}

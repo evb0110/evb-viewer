@@ -536,10 +536,12 @@ impl Index {
     // A cold tab can outlive the file at its path. Check the original
     // reader's handle and the path, even for a cached index.
     fn check_source(&self) -> Result<(), Error> {
-        if let Source::Pdf { grant, .. } = &self.source {
-            grant.recheck()?;
+        match &self.source {
+            Source::Pdf { grant, .. } => grant.recheck(),
+            Source::Djvu {
+                grant, components, ..
+            } => djvu::recheck(grant, components),
         }
-        Ok(())
     }
 
     fn run(self, inbox: mpsc::Receiver<Work>) {
@@ -1074,9 +1076,8 @@ impl Worker<'_> {
                     u64::from(page),
                     json!({"op": "page-text", "pageNumber": page, "includeZones": true}),
                 )?;
-                djvu_reply(page, session.next(DJVU_TIMEOUT), || {
-                    djvu::recheck(grant, components)
-                })?
+                let reply = wait_djvu_page(&self.work.stop, |timeout| session.next(timeout))?;
+                djvu_reply(page, reply, || djvu::recheck(grant, components))?
             };
             let text = budgeted(text, &mut total_bytes);
             file.write(page, &text)?;
@@ -1164,6 +1165,26 @@ pub(crate) fn pdf_line(line: &[u8]) -> Result<(u32, PageText), Error> {
         geometry.page_number,
         text::page_text(text.content.as_ref(), ViewBox::from_view(geometry.view)),
     ))
+}
+
+/// Dropping the independent reader on cancellation kills its in-flight page.
+fn wait_djvu_page<T>(
+    stop: &AtomicBool,
+    mut next: impl FnMut(Duration) -> Option<T>,
+) -> Result<Option<T>, Error> {
+    let deadline = Instant::now() + DJVU_TIMEOUT;
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return Err(Error::new("cancelled", "search cancelled"));
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(None);
+        }
+        if let Some(reply) = next(left.min(Duration::from_millis(50))) {
+            return Ok(Some(reply));
+        }
+    }
 }
 
 /// The answer to one DjVu page's text request. A page the engine refuses is
