@@ -233,6 +233,16 @@ pub(super) fn time_label(ms: Option<i64>, strings: &Strings) -> Option<String> {
         .map(|time| crate::local_time::format(time, strings.language))
 }
 
+/// Announces non-zero filtered annotation counts politely while keeping unfiltered
+/// and zero-match counters quiet (zero matches already have a status empty state).
+fn notes_count_voice(filtered: bool, count: usize) -> Voice {
+    if filtered && count > 0 {
+        Voice::Status
+    } else {
+        Voice::Quiet
+    }
+}
+
 /// Case-insensitive byte ranges in `text` matching `query` (for `StyledText` highlights).
 pub(crate) fn match_byte_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
     let needle = query.trim().to_lowercase();
@@ -696,8 +706,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let strings = active.strings.clone();
         let keep_active_checked = active.annotation_keep_active || keeps_every_tool;
-        let keep_active_disabled =
-            self.editor.tool == Some(super::editor::Tool::Note) || keeps_every_tool;
+        let keep_active_disabled = !self.can_toggle_keep_tool_active(cx);
         let pen_tablet_checked = active.pen_tablet_mode;
         let copy = if filtered {
             strings.count("annotations.copyShown", taken_count)
@@ -857,33 +866,6 @@ impl Viewer {
     }
 
     fn delete_note(&mut self, id: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        let before_generation = self
-            .document
-            .as_ref()
-            .and_then(|doc| doc.edits.as_ref())
-            .map(crate::pilot_edit::PilotEdit::generation);
-        if self
-            .editor
-            .sticky_draft()
-            .is_some_and(|draft| draft.id() == id)
-        {
-            self.delete_open_note(window, cx);
-            if let Some(after) = self
-                .document
-                .as_ref()
-                .and_then(|doc| doc.edits.as_ref())
-                .filter(|edits| {
-                    before_generation != Some(edits.generation())
-                        && edits.get(id).is_none()
-                        && edits.can_undo()
-                })
-                .map(crate::pilot_edit::PilotEdit::generation)
-            {
-                self.record_annotation_removed(after);
-                cx.notify();
-            }
-            return;
-        }
         let neighbor_id = self
             .tab
             .sidebar
@@ -905,25 +887,27 @@ impl Viewer {
             .is_some_and(|(row_focus, delete_focus)| {
                 row_focus.contains_focused(window, cx) || delete_focus.is_focused(window)
             });
-        self.editor.select(Some(id.to_owned()));
-        self.delete_annotation(cx);
         if self
-            .document
-            .as_ref()
-            .and_then(|doc| doc.edits.as_ref())
-            .is_some_and(|edits| edits.get(id).is_some())
+            .editor
+            .sticky_draft()
+            .is_some_and(|draft| draft.id() == id)
         {
-            return;
+            self.delete_open_note(window, cx);
+        } else {
+            self.editor.select(Some(id.to_owned()));
+            self.delete_annotation(cx);
         }
-        if let Some(after) = self
-            .document
-            .as_ref()
-            .and_then(|doc| doc.edits.as_ref())
-            .filter(|edits| before_generation != Some(edits.generation()) && edits.can_undo())
-            .map(crate::pilot_edit::PilotEdit::generation)
-        {
-            self.record_annotation_removed(after);
-            cx.notify();
+        let still_present = self
+            .editor
+            .sticky_draft()
+            .is_some_and(|draft| draft.id() == id)
+            || self
+                .document
+                .as_ref()
+                .and_then(|doc| doc.edits.as_ref())
+                .is_some_and(|edits| edits.get(id).is_some());
+        if still_present {
+            return;
         }
         if row_had_focus {
             if let Some(next_id) = neighbor_id {
@@ -984,10 +968,16 @@ impl Viewer {
         let count_text = if filtered {
             strings
                 .text("annotations.filteredCount")
-                .replace("{shown}", &count.to_string())
-                .replace("{total}", &total.to_string())
+                .replace("{shown}", &strings.format_uint(count as u64))
+                .replace("{total}", &strings.format_uint(total as u64))
         } else {
-            format!("({count})")
+            format!("({})", strings.format_uint(count as u64))
+        };
+        let count_voice = notes_count_voice(filtered, count);
+        let count_id = if count_voice == Voice::Status {
+            "notes-count-filtered"
+        } else {
+            "notes-count"
         };
         let header = div()
             .flex()
@@ -1015,11 +1005,11 @@ impl Viewer {
                         .icon(None),
                     ),
             )
-            .when(count > 0 || filtered, |h| {
+            .when(total > 0 && (count > 0 || filtered), |h| {
                 h.child(
                     div()
-                        .id("notes-count")
-                        .message(Voice::Quiet, count_text.clone())
+                        .id(count_id)
+                        .message(count_voice, count_text.clone())
                         .flex_none()
                         .whitespace_nowrap()
                         .text_size(px(tokens::TEXT_SIZE_META * scale))
@@ -1674,6 +1664,11 @@ impl Viewer {
             let measured = more_bounds.clone();
             let trigger_bounds = more_bounds.clone();
             let more_open = self.menu_opened_by("annotations-more", cx);
+            let more_focus = self
+                .tab
+                .sidebar
+                .as_ref()
+                .map(|s| s.annotations_more.clone());
             let viewer_open = cx.entity().downgrade();
             ui::menu::switch_on_press(
                 div()
@@ -1687,6 +1682,7 @@ impl Viewer {
                         )
                         .size(px(tokens::CONTROL_HEIGHT_SM * scale))
                         .open(more_open)
+                        .when_some(more_focus, |btn, handle| btn.focus_handle(handle))
                         .on_click(cx.listener(
                             move |viewer, _, window, cx| {
                                 viewer.open_annotations_more_menu(more_bounds.get(), window, cx);
@@ -2508,7 +2504,7 @@ mod tests {
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             let tree = window.debug_a11y_tree_json().unwrap();
-            assert!(tree.contains("1 of 1") && tree.contains("Page 1 · Rectangle · Stroke 0 pt"));
+            assert!(tree.contains("1 of 2") && tree.contains("Page 1 · Rectangle · Stroke 0 pt"));
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -3189,6 +3185,449 @@ mod tests {
             assert!(tree.contains("3 of 40"), "expected '3 of 40' in {tree}");
             assert!(!tree.contains("(3)"), "must not show '(3)' while filtering");
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn delete_key_after_clicking_list_row_offers_undo_toast_and_restores_annotation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("delete-key-undo-toast", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits
+                    .import(
+                        vec![
+                            entity(
+                                "alpha",
+                                0,
+                                Kind::Note,
+                                json!({"contents": "Alpha", "rect": [80.0, 600.0, 100.0, 620.0]}),
+                            ),
+                            entity(
+                                "beta",
+                                0,
+                                Kind::Note,
+                                json!({"contents": "Beta", "rect": [120.0, 600.0, 140.0, 620.0]}),
+                            ),
+                        ],
+                        "rev-1",
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let removed_toast = |cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| {
+                view.read(cx)
+                    .collect_toasts("tab-1", &view, cx)
+                    .into_iter()
+                    .find(|t| t.id.as_ref() == "viewer-annotation-removed-tab-1")
+            })
+        };
+
+        // Clicking a list row selects it and focuses the document; pressing Delete or Backspace
+        // must still emit "Annotation removed · Undo" and restore the annotation when Undo runs.
+        for (id, key) in [("alpha", "delete"), ("beta", "backspace")] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.activate_note_row(id.to_owned(), false, window, cx);
+                });
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+
+            cx.read(|cx| {
+                let edits = view
+                    .read(cx)
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .edits
+                    .as_ref()
+                    .unwrap();
+                assert!(edits.get(id).is_none(), "{id} must be deleted by {key}");
+            });
+            let toast = removed_toast(cx).unwrap_or_else(|| {
+                panic!("{key} after clicking list row {id} must emit Undo toast")
+            });
+            assert_eq!(toast.title.as_ref(), "Annotation removed");
+            assert_eq!(toast.actions.len(), 1);
+            assert_eq!(toast.actions[0].label.as_ref(), "Undo");
+
+            let undo = toast.actions[0].on_click.clone();
+            cx.update(|window, cx| undo(window, cx));
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let edits = view
+                    .read(cx)
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .edits
+                    .as_ref()
+                    .unwrap();
+                assert!(
+                    edits.get(id).is_some(),
+                    "Undo toast must restore {id} after {key}"
+                );
+            });
+            assert!(removed_toast(cx).is_none());
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn undo_toast_handles_open_note_and_stays_when_busy_picture_blocks_undo(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::pilot_edit::NoteDraft;
+
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("undo-toast-open-note-picture", cx);
+        let (id_a, id_b) = cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let page = viewer.document.as_ref().unwrap().pages[0];
+                let mut a = NoteDraft::sticky(0, page, [100., 680.], "#f59e0b").unwrap();
+                a.text = "Alpha".into();
+                let mut b = NoteDraft::sticky(0, page, [320., 680.], "#3b82f6").unwrap();
+                b.text = "Beta".into();
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits.accept_sticky(a).unwrap();
+                edits.accept_sticky(b).unwrap();
+                let notes: Vec<String> = edits
+                    .live()
+                    .filter(|e| e.kind == Kind::Note)
+                    .map(|e| e.identity.id.clone())
+                    .collect();
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                (notes[0].clone(), notes[1].clone())
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let removed_toast = |cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| {
+                view.read(cx)
+                    .collect_toasts("tab-1", &view, cx)
+                    .into_iter()
+                    .find(|t| t.id.as_ref() == "viewer-annotation-removed-tab-1")
+            })
+        };
+
+        // 1. Delete alpha, open beta and type unsaved text, then click Undo on the toast.
+        // Because deleting an annotation is an in-memory annotation step, Undo restores alpha,
+        // clears the toast, and preserves beta's open unsaved sticky note.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.delete_note(&id_a, window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.activate_note_row(id_b.clone(), true, window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_input(" unsaved");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(
+                view.read(cx).shared().unwrap().read(cx).has_open_note(),
+                "beta draft must have unsaved local changes"
+            );
+        });
+
+        let toast = removed_toast(cx).expect("Undo toast before open-note click");
+        let undo = toast.actions[0].on_click.clone();
+        cx.update(|window, cx| undo(window, cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+            assert!(
+                edits.get(&id_a).is_some(),
+                "alpha must be restored by Undo toast while beta has unsaved edits"
+            );
+            assert_eq!(
+                viewer.editor.note_draft(cx).map(|draft| draft.text),
+                Some("Beta unsaved".to_owned()),
+                "beta's open unsaved sticky note must stay intact after Undo"
+            );
+        });
+        assert!(removed_toast(cx).is_none());
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.cancel_note(window, cx));
+        });
+        cx.run_until_parked();
+
+        // 2. Delete alpha again, start placing a picture (picker pending => editor busy),
+        // and click Undo on the toast: Undo cannot run yet, so the toast must stay visible
+        // until the picture placement is cancelled and the user clicks Undo again.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.delete_note(&id_a, window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| viewer.pick_image(cx));
+        });
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_paths(), "picture picker must be active");
+
+        let toast = removed_toast(cx).expect("Undo toast before picture-blocked click");
+        let undo = toast.actions[0].on_click.clone();
+        cx.update(|window, cx| undo(window, cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let edits = view
+                .read(cx)
+                .document
+                .as_ref()
+                .unwrap()
+                .edits
+                .as_ref()
+                .unwrap();
+            assert!(
+                edits.get(&id_a).is_none(),
+                "alpha stays deleted while pending picture picker blocks Undo"
+            );
+        });
+        let still_there = removed_toast(cx)
+            .expect("Undo toast must not disappear when a pending picture blocks Undo");
+
+        cx.simulate_path_prompt_response(|_| None);
+        cx.run_until_parked();
+        let retry_undo = still_there.actions[0].on_click.clone();
+        cx.update(|window, cx| retry_undo(window, cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let edits = view
+                .read(cx)
+                .document
+                .as_ref()
+                .unwrap()
+                .edits
+                .as_ref()
+                .unwrap();
+            assert!(
+                edits.get(&id_a).is_some(),
+                "alpha must be restored once the picture picker is cancelled"
+            );
+        });
+        assert!(removed_toast(cx).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn deleting_open_sticky_note_from_list_keeps_focus_on_neighbor_row(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("delete-open-sticky-focus", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits
+                    .import(
+                        vec![
+                            entity("r1", 0, Kind::Note, json!({"contents": "First open note"})),
+                            entity("r2", 0, Kind::Note, json!({"contents": "Second note"})),
+                        ],
+                        "rev-1",
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.activate_note_row("r1".to_owned(), true, window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+
+        // Focus list row r1 while its sticky note draft is open, then press Delete.
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let viewer = view.read(cx);
+            assert!(
+                viewer
+                    .editor
+                    .sticky_draft()
+                    .is_some_and(|draft| draft.id() == "r1"),
+                "r1 sticky note must be open"
+            );
+            let r1_focus = viewer
+                .tab
+                .sidebar
+                .as_ref()
+                .unwrap()
+                .notes
+                .as_ref()
+                .unwrap()
+                .focuses
+                .borrow()
+                .get("r1")
+                .expect("r1 row focus handle")
+                .0
+                .clone();
+            window.focus(&r1_focus, cx);
+        });
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let viewer = view.read(cx);
+            let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+            assert!(edits.get("r1").is_none(), "r1 must be deleted");
+            assert!(viewer.editor.sticky_draft().is_none(), "r1 draft closed");
+            let r2 = viewer
+                .tab
+                .sidebar
+                .as_ref()
+                .unwrap()
+                .notes
+                .as_ref()
+                .unwrap()
+                .focuses
+                .borrow()
+                .get("r2")
+                .expect("r2 row focus handle")
+                .0
+                .clone();
+            assert!(
+                r2.contains_focused(window, cx),
+                "deleting a focused list row whose sticky note is open must move focus to neighbour r2"
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn filtered_count_formats_large_numbers_speaks_politely_and_hides_zero_of_zero(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("filter-count-large-and-empty", cx);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                let field = viewer
+                    .tab
+                    .sidebar
+                    .as_mut()
+                    .unwrap()
+                    .notes_filter(cx)
+                    .read(cx)
+                    .field()
+                    .clone();
+                window.focus(&field.focus_handle(cx), cx);
+            });
+        });
+
+        // Empty document with text in the filter box must never display "0 of 0".
+        cx.simulate_input("missing");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(
+                !tree.contains("0 of 0"),
+                "empty document filter must not render '0 of 0': {tree}"
+            );
+        });
+
+        // Large document: thousands separators for both unfiltered "(1,005)" and filtered
+        // "3 of 1,005", with a distinct filtered live-status element id.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let notes: Vec<Entity> = (0..1005)
+                    .map(|i| {
+                        let contents = if i < 3 {
+                            format!("Needle item {i}")
+                        } else {
+                            format!("Other item {i}")
+                        };
+                        entity(
+                            &format!("n-{i}"),
+                            0,
+                            Kind::Note,
+                            json!({"contents": contents}),
+                        )
+                    })
+                    .collect();
+                edits.import(notes, "rev-1").unwrap();
+                viewer.commit_edits(edits, cx);
+                let field = viewer.tab.sidebar.as_mut().unwrap().notes_filter(cx);
+                field.update(cx, |f, cx| f.clear(window, cx));
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let nodes = crate::ui::a11y_nodes(window);
+            assert!(
+                nodes.values().any(|node| {
+                    node["element_id"] == "Name(\"notes-count\")"
+                        && node["aria"]["label"] == "(1,005)"
+                        && node["aria"]["role"] == "Status"
+                }),
+                "expected formatted unfiltered count '(1,005)' on notes-count"
+            );
+            view.update(cx, |viewer, cx| {
+                let field = viewer
+                    .tab
+                    .sidebar
+                    .as_mut()
+                    .unwrap()
+                    .notes_filter(cx)
+                    .read(cx)
+                    .field()
+                    .clone();
+                window.focus(&field.focus_handle(cx), cx);
+            });
+        });
+
+        cx.simulate_input("Needle");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let nodes = crate::ui::a11y_nodes(window);
+            assert!(
+                nodes.values().any(|node| {
+                    node["element_id"] == "Name(\"notes-count-filtered\")"
+                        && node["aria"]["label"] == "3 of 1,005"
+                        && node["aria"]["value"] == "3 of 1,005"
+                        && node["aria"]["role"] == "Status"
+                }),
+                "expected formatted polite filtered count '3 of 1,005' on notes-count-filtered"
+            );
+        });
+        assert_eq!(notes_count_voice(true, 3), Voice::Status);
+        assert_eq!(notes_count_voice(true, 0), Voice::Quiet);
+        assert_eq!(notes_count_voice(false, 3), Voice::Quiet);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

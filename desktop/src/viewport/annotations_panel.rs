@@ -17,7 +17,8 @@ use crate::ui::ControlStates as _;
 use crate::ui::swatch;
 use crate::{
     shell::{
-        settings::{PreferenceEdit, Settings},
+        commands::{Action, Origin},
+        settings::Settings,
         theme::{KeyboardControl, Theme},
     },
     ui::{self, TooltipExt as _, tokens},
@@ -331,9 +332,11 @@ impl Viewer {
             .gap(px(grid_gap))
             .children(rows);
 
-        let keeps_every_tool = self.keep_every_tool(cx);
-        let show_keep_active = active.annotation_keep_active && !keeps_every_tool;
+        let show_keep_active =
+            self.can_toggle_keep_tool_active(cx) && active.annotation_keep_active;
         let show_pen_tablet = active.pen_tablet_mode;
+        let keep_chip_focus = self.tab.sidebar.as_ref().map(|s| s.keep_tool_chip.clone());
+        let pen_chip_focus = self.tab.sidebar.as_ref().map(|s| s.pen_tablet_chip.clone());
         let active_modes = (show_keep_active || show_pen_tablet).then(|| {
             let mut chips = div()
                 .debug_selector(|| "annotations-active-modes".into())
@@ -350,15 +353,25 @@ impl Viewer {
                     "annotation-active-keep-tool",
                     mode_label,
                     turn_off,
+                    keep_chip_focus,
                     scale,
                     theme,
-                    cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                        Settings::set_preference(PreferenceEdit::AnnotationKeepActive(false), cx);
-                        viewer.record(json!({
-                            "event": "annotation-keep-active",
-                            "enabled": false,
-                        }));
-                        cx.notify();
+                    cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                        let chip_had_focus = viewer
+                            .tab
+                            .sidebar
+                            .as_ref()
+                            .is_some_and(|s| s.keep_tool_chip.is_focused(window));
+                        if viewer.set_keep_tool_active(false, cx)
+                            && chip_had_focus
+                            && let Some(more) = viewer
+                                .tab
+                                .sidebar
+                                .as_ref()
+                                .map(|s| s.annotations_more.clone())
+                        {
+                            window.focus(&more, cx);
+                        }
                     }),
                 ));
             }
@@ -371,15 +384,31 @@ impl Viewer {
                     "annotation-active-pen-tablet",
                     mode_label,
                     turn_off,
+                    pen_chip_focus,
                     scale,
                     theme,
-                    cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                        Settings::set_preference(PreferenceEdit::PenTabletMode(false), cx);
-                        viewer.record(json!({
-                            "event": "pen-tablet-mode",
-                            "enabled": false,
-                        }));
-                        cx.notify();
+                    cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                        let chip_had_focus = viewer
+                            .tab
+                            .sidebar
+                            .as_ref()
+                            .is_some_and(|s| s.pen_tablet_chip.is_focused(window));
+                        if cx.global::<Settings>().active.pen_tablet_mode {
+                            viewer.run_action(Action::PenTabletMode, Origin::Toolbar, window, cx);
+                        }
+                        if chip_had_focus
+                            && !cx.global::<Settings>().active.pen_tablet_mode
+                            && let Some(sidebar) = viewer.tab.sidebar.as_ref()
+                        {
+                            let next = if viewer.can_toggle_keep_tool_active(cx)
+                                && cx.global::<Settings>().active.annotation_keep_active
+                            {
+                                sidebar.keep_tool_chip.clone()
+                            } else {
+                                sidebar.annotations_more.clone()
+                            };
+                            window.focus(&next, cx);
+                        }
                     }),
                 ));
             }
@@ -398,11 +427,13 @@ impl Viewer {
             .into_any_element()
     }
 
+    #[expect(clippy::too_many_arguments)]
     fn active_mode_chip(
         &self,
         id: &'static str,
         label: String,
         turn_off_label: String,
+        focus: Option<gpui::FocusHandle>,
         scale: f32,
         theme: Theme,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
@@ -410,6 +441,7 @@ impl Viewer {
         div()
             .id(id)
             .debug_selector(move || id.into())
+            .when_some(focus, |el, handle| el.track_focus(&handle))
             .role(Role::Button)
             .keyboard_control(theme)
             .aria_label(turn_off_label.clone())
@@ -596,16 +628,25 @@ impl Viewer {
         if controls.has_color {
             let current = self.current_color(cx).map(str::to_owned);
             let color_prefix = labels.text("annotationProperties.color").to_owned();
-            // Swatches stay at least 24×24 (scaled); narrow panels show two balanced rows of 5.
+            // Swatches stay at least 24×24; narrow panels show two balanced rows of 5
+            // sized against the actual interior width inside `tab.rs`'s `.px_2()` + overlay border.
             let inspector_inner =
-                (sidebar_width - 2.0 * tokens::SIDEBAR_CONTENT_PADDING * scale).max(0.0);
-            let swatch_size = tokens::ANNOTATION_COLOR_CONTROL_SIZE * scale;
+                (sidebar_width - 2.0 * tokens::SIDEBAR_CONTENT_PADDING - 1.0).max(0.0);
+            let desired_size = tokens::ANNOTATION_COLOR_CONTROL_SIZE * scale;
             let single_row_gap = tokens::SPACE_XS * scale;
-            let two_rows = inspector_inner < 10.0 * swatch_size + 9.0 * single_row_gap;
+            let two_rows = inspector_inner < 10.0 * desired_size + 9.0 * single_row_gap;
             let swatch_gap = if two_rows {
                 tokens::SPACE_SM * scale
             } else {
                 single_row_gap
+            };
+            let swatch_size = if two_rows {
+                let max_five = ((inspector_inner - 4.0 * swatch_gap) / 5.0).floor();
+                desired_size
+                    .min(max_five)
+                    .max(tokens::ANNOTATION_COLOR_CONTROL_SIZE)
+            } else {
+                desired_size
             };
             let swatch_radius = tokens::CONTROL_RADIUS * scale;
             let mut swatch_cells: Vec<AnyElement> = Vec::with_capacity(SWATCHES.len() + 1);
@@ -716,6 +757,7 @@ impl Viewer {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap(px(swatch_gap))
                             .children(swatch_cells),
@@ -723,6 +765,7 @@ impl Viewer {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap(px(swatch_gap))
                             .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, cx| {
@@ -2642,7 +2685,7 @@ mod tests {
         type_color("#22c55e", cx);
         // Beside the open picker: a press on the picker itself chooses nothing yet.
         let picker = cx.debug_bounds("style-color-popover-content").unwrap();
-        let beside = gpui::point(px(8.), px(700.));
+        let beside = cx.debug_bounds("sidebar-header-title").unwrap().center();
         assert!(!picker.contains(&beside));
         press(beside, cx);
         assert_eq!(field("strokeColor", cx), "#22c55e");
@@ -2967,5 +3010,227 @@ mod tests {
                 "{code} turnOffMode must contain {{mode}}"
             );
         }
+    }
+
+    #[gpui::test]
+    fn keep_tool_on_follows_one_rule_when_note_tool_is_selected(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("keep-tool-note-rule", cx);
+        cx.simulate_resize(size(px(1200.0), px(760.0)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            Settings::set_preference(PreferenceEdit::AnnotationKeepActive(true), cx);
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                viewer.arm(Tool::Highlight, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let keep_menu_disabled = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer
+                        .annotations_more_entries(cx)
+                        .into_iter()
+                        .find_map(|entry| match entry {
+                            crate::ui::MenuEntry::Item(item)
+                                if item.label.as_ref() == "Keep tool on" =>
+                            {
+                                Some(item.disabled)
+                            }
+                            _ => None,
+                        })
+                        .expect("Keep tool on menu item")
+                })
+            })
+        };
+
+        assert!(!keep_menu_disabled(cx), "Highlight allows Keep tool on");
+        assert!(
+            cx.debug_bounds("annotation-active-keep-tool").is_some(),
+            "Keep tool on chip must appear for Highlight"
+        );
+
+        // Switching to Sticky Note disables Keep tool on in "…" and hides the chip too:
+        // one rule everywhere instead of letting the chip bypass the Note guard.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| viewer.arm(Tool::Note, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(keep_menu_disabled(cx), "Note disables Keep tool on in menu");
+        assert!(
+            cx.debug_bounds("annotation-active-keep-tool").is_none(),
+            "Keep tool on chip must not appear while Note tool is active"
+        );
+        cx.read(|cx| {
+            assert!(
+                cx.global::<Settings>().active.annotation_keep_active,
+                "switching to Note must preserve the stored Keep tool on preference"
+            );
+        });
+
+        // Switching back to Highlight brings the chip back; clicking it turns the mode off.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| viewer.arm(Tool::Highlight, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let chip = cx
+            .debug_bounds("annotation-active-keep-tool")
+            .expect("Keep tool on chip returns on Highlight");
+        cx.simulate_click(chip.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.read(|cx| assert!(!cx.global::<Settings>().active.annotation_keep_active));
+        assert!(cx.debug_bounds("annotation-active-keep-tool").is_none());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn keyboard_focus_is_kept_when_dismissing_mode_chips_and_using_more_menu(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("annotations-chip-focus", cx);
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(1200.0), px(760.0)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            Settings::set_preference(PreferenceEdit::AnnotationKeepActive(true), cx);
+            Settings::set_preference(PreferenceEdit::PenTabletMode(true), cx);
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                viewer.arm(Tool::Highlight, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let focused_label = |cx: &mut gpui::VisualTestContext| -> Option<String> {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let tree = window.debug_a11y_tree_json()?;
+                let tree: serde_json::Value = serde_json::from_str(&tree).ok()?;
+                let focus = tree["gpui_focus"].as_str()?;
+                Some(tree["nodes"][focus]["aria"]["label"].as_str()?.to_owned())
+            })
+        };
+        let tab_to = |label: &str, cx: &mut gpui::VisualTestContext| {
+            let mut reached = std::collections::BTreeSet::new();
+            for _ in 0..200 {
+                cx.update(|window, cx| window.focus_next(cx));
+                cx.run_until_parked();
+                let current = focused_label(cx);
+                if current.as_deref() == Some(label) {
+                    return;
+                }
+                reached.extend(current);
+            }
+            panic!("Tab did not reach {label:?}; saw {reached:?}");
+        };
+
+        let press_enter = |cx: &mut gpui::VisualTestContext| {
+            cx.simulate_keystrokes("enter");
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            });
+            cx.run_until_parked();
+        };
+
+        // Dismiss Pen tablet mode via keyboard: Keep tool on chip appears and receives focus.
+        tab_to("Turn off Pen tablet mode", cx);
+        press_enter(cx);
+        cx.read(|cx| assert!(!cx.global::<Settings>().active.pen_tablet_mode));
+        assert_eq!(
+            focused_label(cx).as_deref(),
+            Some("Turn off Keep tool on"),
+            "dismissing Pen tablet mode chip must move focus to the revealed Keep tool on chip"
+        );
+
+        // Dismiss Keep tool on via keyboard: no chip remains, so focus moves to "More options".
+        press_enter(cx);
+        cx.read(|cx| assert!(!cx.global::<Settings>().active.annotation_keep_active));
+        assert_eq!(
+            focused_label(cx).as_deref(),
+            Some("More options"),
+            "dismissing the last active-mode chip must move focus to More options"
+        );
+
+        // Open "…" from keyboard and close with Escape: focus returns to "More options".
+        press_enter(cx);
+        cx.read(|cx| assert!(view.read(cx).menu_opened_by("annotations-more", cx)));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.read(|cx| assert!(!view.read(cx).menu_open(cx)));
+        assert_eq!(
+            focused_label(cx).as_deref(),
+            Some("More options"),
+            "closing the More options menu with Escape must return focus to More options"
+        );
+        cx.update(|window, cx| {
+            let more = view
+                .read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .unwrap()
+                .annotations_more
+                .clone();
+            assert!(
+                more.is_focused(window),
+                "annotations-more must use its persisted FocusHandle"
+            );
+        });
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn color_swatches_do_not_clip_at_150_percent_scale_in_narrow_overlay(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("annotations-swatch-narrow-150", cx);
+        cx.simulate_resize(size(px(230.0), px(760.0)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            cx.global_mut::<Settings>()
+                .active
+                .set_scale_override_for_test(Some(1.5));
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                viewer.arm(Tool::Highlight, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let inspector = cx
+            .debug_bounds("annotation-inspector")
+            .expect("inspector bounds");
+        let custom = cx.read(|cx| {
+            view.read(cx)
+                .style_buttons
+                .iter()
+                .find(|(id, _)| *id == "style-color-custom")
+                .map(|(_, b)| *b)
+                .expect("custom swatch bounds")
+        });
+        cx.update(|_, cx| {
+            cx.global_mut::<Settings>()
+                .active
+                .set_scale_override_for_test(None);
+        });
+        assert!(
+            f32::from(custom.size.width) >= 24.0 && f32::from(custom.size.height) >= 24.0,
+            "swatch must stay >= 24x24, got {:?}",
+            custom.size
+        );
+        assert!(
+            custom.right() <= inspector.right() + px(1.0),
+            "5th/custom swatch clipped past narrow overlay inspector: custom={custom:?}, inspector={inspector:?}"
+        );
+        let _ = fs::remove_dir_all(dir);
     }
 }

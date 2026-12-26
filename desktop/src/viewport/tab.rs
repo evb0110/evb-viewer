@@ -399,6 +399,10 @@ pub(super) struct Sidebar {
     pub marked_words: super::marked_words::MarkedWords,
     /// Scroll state for the outer Annotations panel container when short windows overflow.
     pub annotations_scroll: gpui::ScrollHandle,
+    /// Persisted focus targets for the Annotations header `"…"` menu trigger and mode chips.
+    pub annotations_more: gpui::FocusHandle,
+    pub keep_tool_chip: gpui::FocusHandle,
+    pub pen_tablet_chip: gpui::FocusHandle,
     pub query: Option<Entity<Field>>,
     pub text: String,
     pub selected: usize,
@@ -424,6 +428,9 @@ impl Sidebar {
             notes: None,
             marked_words: Default::default(),
             annotations_scroll: gpui::ScrollHandle::new(),
+            annotations_more: cx.focus_handle().tab_stop(true),
+            keep_tool_chip: cx.focus_handle().tab_stop(true),
+            pen_tablet_chip: cx.focus_handle().tab_stop(true),
             query: None,
             text,
             selected,

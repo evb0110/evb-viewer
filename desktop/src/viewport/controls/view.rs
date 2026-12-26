@@ -2250,13 +2250,19 @@ impl Viewer {
                 .action(
                     ToastAction::new("undo", text(cx, "menu.undo"), move |_, cx| {
                         let _ = undo_viewer.update(cx, |viewer, cx| {
-                            if viewer
-                                .controls
-                                .annotation_removed
-                                .is_some_and(|n| n.seq == seq)
+                            if let Some(notice) = viewer.controls.annotation_removed
+                                && notice.seq == seq
                             {
-                                viewer.controls.annotation_removed = None;
                                 viewer.history(false, cx);
+                                let unchanged = viewer
+                                    .document
+                                    .as_ref()
+                                    .and_then(|doc| doc.edits.as_ref())
+                                    .is_some_and(|edits| edits.generation() == notice.generation);
+                                if !unchanged {
+                                    viewer.controls.annotation_removed = None;
+                                    cx.notify();
+                                }
                             }
                         });
                     })

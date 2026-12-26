@@ -1628,19 +1628,8 @@ impl Viewer {
                 if let Some(previous) = previous {
                     window.focus(&previous, cx);
                 }
-                if self.editor.tool != Some(super::editor::Tool::Note) && !self.keep_every_tool(cx)
-                {
-                    let next = !cx.global::<Settings>().active.annotation_keep_active;
-                    Settings::set_preference(
-                        crate::shell::settings::PreferenceEdit::AnnotationKeepActive(next),
-                        cx,
-                    );
-                    self.record(json!({
-                        "event": "annotation-keep-active",
-                        "enabled": next,
-                    }));
-                    cx.notify();
-                }
+                let next = !cx.global::<Settings>().active.annotation_keep_active;
+                self.set_keep_tool_active(next, cx);
             }
             Choice::TakeOut(form) => {
                 if let Some(previous) = previous {
@@ -2619,6 +2608,10 @@ impl Viewer {
                     crate::shell::settings::PreferenceEdit::PenTabletMode(next),
                     cx,
                 );
+                self.record(json!({
+                    "event": "pen-tablet-mode",
+                    "enabled": next,
+                }));
                 cx.notify();
             }
             Reader(DragMode | TextSelect) => {

@@ -853,6 +853,23 @@ impl Viewer {
             || (cx.global::<Settings>().active.annotation_keep_active && tool != Tool::Note)
     }
 
+    pub(super) fn can_toggle_keep_tool_active(&self, cx: &gpui::App) -> bool {
+        !self.keep_every_tool(cx) && self.editor.tool != Some(Tool::Note)
+    }
+
+    pub(super) fn set_keep_tool_active(&mut self, enabled: bool, cx: &mut Context<Self>) -> bool {
+        if !self.can_toggle_keep_tool_active(cx) {
+            return false;
+        }
+        Settings::set_preference(PreferenceEdit::AnnotationKeepActive(enabled), cx);
+        self.record(json!({
+            "event": "annotation-keep-active",
+            "enabled": enabled,
+        }));
+        cx.notify();
+        true
+    }
+
     /// Arms `tool` for the next press on a page, or disarms it when it is armed.
     pub(super) fn arm(&mut self, tool: Tool, cx: &mut Context<Self>) {
         if self.editor.busy() || !self.can_annotate() {
