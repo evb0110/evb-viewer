@@ -1,7 +1,8 @@
 use super::*;
 use lopdf::dictionary;
 
-fn validate_split_pages(instructions: SplitPagesFile) -> Result<SplitPagesFile> {
+pub(crate) fn parse_split_pages(bytes: &[u8]) -> Result<SplitPagesFile> {
+    let instructions: SplitPagesFile = parse_json_sidecar_bytes(bytes, "split-pages instructions")?;
     if instructions.pages.is_empty() {
         return Err("split-pages requires at least one source-page instruction".into());
     }
@@ -284,10 +285,7 @@ pub(crate) fn page_annotation_array(document: &Document, page: &Dictionary) -> O
 /// on stdout; the browser reads the same fact from the report.
 #[cfg(test)]
 pub(crate) fn split_pages_bytes(data: &[u8], instructions: &[u8]) -> Result<ReportedBytes> {
-    let instructions = validate_split_pages(parse_json_sidecar_bytes(
-        instructions,
-        "split-pages instructions",
-    )?)?;
+    let instructions = parse_split_pages(instructions)?;
     if data.len() > MAX_ENCODED_PDF_BYTES {
         return Err(domain_error(
             NativeErrorCode::TooLarge,
@@ -314,19 +312,15 @@ pub(crate) fn split_pages_bytes(data: &[u8], instructions: &[u8]) -> Result<Repo
 pub(crate) fn split_pages_to_sink<S: ByteSource, W: Write>(
     source: S,
     len: u64,
-    instructions: &[u8],
+    instructions: &SplitPagesFile,
     sink: &mut W,
     append: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
 ) -> Result<(u32, Vec<u8>)> {
-    let instructions = validate_split_pages(parse_json_sidecar_bytes(
-        instructions,
-        "split-pages instructions",
-    )?)?;
     let parse_err = |error| classify_pdf_load_error(error, "Failed to parse PDF structure");
     if len <= MAX_ENCODED_PDF_BYTES as u64 {
         let pdf = SourcePdf::open_plaintext(source, len).map_err(parse_err)?;
         let (pages, accessibility_tags_removed, sink) =
-            crate::split_output::write_split_pages_full(pdf, &instructions, sink)?;
+            crate::split_output::write_split_pages_full(pdf, instructions, sink)?;
         sink.flush().map_err(io_domain_error)?;
         return Ok((
             pages,
@@ -339,7 +333,7 @@ pub(crate) fn split_pages_to_sink<S: ByteSource, W: Write>(
     split_pages_incremental(
         &mut incremental,
         Some(&pdf as StructuralSource),
-        &instructions,
+        instructions,
     )?;
     let revision = build_incremental_revision(&mut incremental)?;
     let expected_object_ids = collect_incremental_append_object_ids(&incremental);

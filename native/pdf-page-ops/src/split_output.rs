@@ -162,7 +162,22 @@ pub(crate) fn build_split_output(
             })
             .collect::<Result<Vec<_>>>()?;
         for (index, output_instruction) in instruction.outputs.iter().enumerate() {
-            let crop = validate_crop_rect(output_instruction.crop_rect)?;
+            let mut crop = validate_crop_rect(output_instruction.crop_rect)?;
+            // An untouched scan leaf repeats the inspection's f32 page box.
+            // Only an exact match of all four edges is the original view.
+            if instructions.from_scan_inspection
+                && instruction.whole_page
+                && instruction.outputs.len() == 1
+                && output_instruction.content_transform.is_none()
+                && clips[index].is_none()
+            {
+                let inspected = resolve_page_view(source, source_page_id)?;
+                if [crop.x1, crop.y1, crop.x2, crop.y2]
+                    == [inspected.x1, inspected.y1, inspected.x2, inspected.y2]
+                {
+                    crop = resolve_page_view(&source_view, source_page_id)?;
+                }
+            }
             let mut page = materialized_page_dictionary(&source_view, source_page_id)?;
             let page_id = target.new_object_id();
             page_origins.insert(page_id, source_page_id);

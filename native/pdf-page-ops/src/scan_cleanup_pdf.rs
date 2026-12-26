@@ -6126,6 +6126,37 @@ mod tests {
     }
 
     #[test]
+    fn lossless_scan_keeps_the_original_view_unless_the_crop_changed() {
+        let input = include_bytes!("../tests/fixtures/scan-raster-written-real/input.pdf");
+        let scan = ScanSource::open(input).unwrap();
+        let outline = scan.outline().unwrap();
+        let height = outline[0]["heightPoints"].as_f64().unwrap();
+        let plan = |height: f64| {
+            serde_json::to_vec(&serde_json::json!({"pages": [{
+                "sourcePageIndex": 0, "rotationQuarterTurns": 0, "wholePage": true,
+                "outputs": [{"cropRect": {"x": 0, "y": 0, "width": 576, "height": height}}],
+            }]}))
+            .unwrap()
+        };
+        let saved_height = |bytes: &[u8]| {
+            let pdf = crate::SourcePdf::open_plaintext(bytes, bytes.len() as u64).unwrap();
+            let page = pdf.document.get_pages()[&1];
+            resolve_page_view(&pdf, page).unwrap().height()
+        };
+
+        // The inspection stores f32 boxes. At 150 dpi, rounding this page's
+        // height to that value moves five rows of pixels in Poppler.
+        let (saved, _) = scan.split(&plan(height)).unwrap();
+        assert_eq!(saved_height(&saved), 418.08);
+        let (cropped, _) = scan.split(&plan(418.0)).unwrap();
+        assert_eq!(saved_height(&cropped), 418.0);
+
+        // Outside scan cleanup, even an explicit crop at the rounded value wins.
+        let direct = crate::split_pages::split_pages_bytes(input, &plan(height)).unwrap();
+        assert_eq!(saved_height(&direct.data), height);
+    }
+
+    #[test]
     fn places_an_image_by_the_reals_its_producer_wrote() {
         // A 576 x 418.08 pt page scales its 8 x 6 image to 1201 x 872 at
         // 150 DPI only when 418.08 is read as the double Poppler parses; its
@@ -9880,10 +9911,12 @@ impl<'a> ScanSource<'a> {
     pub fn split(&self, plan: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
         let mut full = vec![];
         let mut append = vec![];
+        let mut instructions = crate::split_pages::parse_split_pages(plan)?;
+        instructions.from_scan_inspection = true;
         let (_, report) = crate::split_pages::split_pages_to_sink(
             self.data,
             self.len,
-            plan,
+            &instructions,
             &mut full,
             |revision| {
                 self.data.copy_range(0, self.len, &mut append)?;
