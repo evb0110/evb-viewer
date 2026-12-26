@@ -1184,7 +1184,7 @@ fn rejects_malformed_plans_stale_ids_wrong_subtype_and_size_or_count_limits() {
         Some(NativeErrorCode::TooLarge)
     );
 
-    // 10. With edits, tail > 4 MiB (<= 52 MiB) is accepted; > 52 MiB rejected with TooLarge.
+    // 10. With edits, tail > 4 MiB (<= 96 MiB) is accepted; > 96 MiB rejected with TooLarge.
     let mut padded_with_edits =
         br#"{"intent":"display","edits":{"documents":[],"entries":[]}}"#.to_vec();
     padded_with_edits.resize(edits::MAX_ORDINARY_TAIL_BYTES + 1024, b' ');
@@ -1206,8 +1206,8 @@ fn rejects_malformed_plans_stale_ids_wrong_subtype_and_size_or_count_limits() {
         Some(NativeErrorCode::TooLarge)
     );
 
-    // 11. Too many documents (> 256) -> TooLarge.
-    let too_many_docs: Vec<&str> = vec![writer_b64.as_str(); edits::MAX_EDIT_DOCUMENTS + 1];
+    // 11. Too many documents (> MAX_EDIT_DOCUMENTS) -> TooLarge.
+    let too_many_docs: Vec<&str> = vec![""; edits::MAX_EDIT_DOCUMENTS + 1];
     assert_eq!(
         err_code(
             run(json!({
@@ -1247,13 +1247,22 @@ fn rejects_malformed_plans_stale_ids_wrong_subtype_and_size_or_count_limits() {
         Some(NativeErrorCode::TooLarge)
     );
 
-    // 14. Aggregate decoded documents > 32 MiB (3 x 11 MiB = 33 MiB, tail ~44 MiB <= 52 MiB) -> TooLarge.
-    let chunk_11mib = b64(&vec![0u8; 11 * 1024 * 1024]);
+    // 14. Aggregate decoded documents > 64 MiB (5 x 13 MiB = 65 MiB, tail ~87 MiB <= 96 MiB) -> TooLarge.
+    let chunk_13mib = b64(&vec![0u8; 13 * 1024 * 1024]);
     assert_eq!(
         err_code(
             run(json!({
                 "intent": "display",
-                "edits": { "documents": [chunk_11mib.clone(), chunk_11mib.clone(), chunk_11mib], "entries": [] }
+                "edits": {
+                    "documents": [
+                        chunk_13mib.clone(),
+                        chunk_13mib.clone(),
+                        chunk_13mib.clone(),
+                        chunk_13mib.clone(),
+                        chunk_13mib
+                    ],
+                    "entries": []
+                }
             }))
             .unwrap_err()
         ),
@@ -1422,4 +1431,106 @@ fn handles_inline_freetext_annotation_id_replace_delete_and_malformed_writer_ann
             Some(expected_code)
         );
     }
+}
+
+#[test]
+fn allows_more_than_256_distinct_edit_appearance_documents_on_one_page() {
+    let mut base = Document::with_version("1.7");
+    let pages_id = base.new_object_id();
+    let page_id = base.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+    });
+    base.set_object(
+        pages_id,
+        dictionary! { "Type" => "Pages", "Kids" => vec![Object::Reference(page_id)], "Count" => 1 },
+    );
+    let catalog_id = base.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    base.trailer.set("Root", catalog_id);
+    let pdf_bytes = save_pdf(&mut base);
+
+    let count = 300usize;
+    let mut documents = Vec::with_capacity(count);
+    let mut entries = Vec::with_capacity(count);
+    for i in 0..count {
+        let y = 10.0 + (i % 50) as f64 * 14.0;
+        let x = 10.0 + (i / 50) as f64 * 90.0;
+        let writer = build_writer_pdf(&[(
+            &format!("box-{i}"),
+            &format!("Item {i}"),
+            [x, y, x + 80.0, y + 12.0],
+        )]);
+        documents.push(b64(&writer));
+        entries.push(json!({
+            "action": "append",
+            "id": format!("new-{i}"),
+            "appearanceDocument": i,
+            "appearanceIndex": 0,
+        }));
+    }
+    let tail = serde_json::to_vec(&json!({
+        "intent": "display",
+        "edits": { "documents": documents, "entries": entries }
+    }))
+    .unwrap();
+    let slice = read_viewer_slice(pdf_bytes.as_slice(), pdf_bytes.len() as u64, 1, &tail).unwrap();
+    let out = Document::load_mem(&slice).unwrap();
+    assert_eq!(flattened_xobject_draw_order(&out).len(), count);
+}
+
+#[test]
+fn allows_aggregate_edit_appearances_above_32_mib_up_to_64_mib() {
+    let mut base = Document::with_version("1.7");
+    let pages_id = base.new_object_id();
+    let page_id = base.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+    });
+    base.set_object(
+        pages_id,
+        dictionary! { "Type" => "Pages", "Kids" => vec![Object::Reference(page_id)], "Count" => 1 },
+    );
+    let catalog_id = base.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    base.trailer.set("Root", catalog_id);
+    let pdf_bytes = save_pdf(&mut base);
+
+    // Pad one valid writer PDF to 12 MiB with whitespace before `xref`; 3 copies
+    // total 36 MiB (> old 32 MiB ceiling, <= new 64 MiB ceiling).
+    let raw_writer = build_writer_pdf(&[("pad-box", "Large Edit", [20.0, 20.0, 180.0, 50.0])]);
+    let xref_pos = raw_writer
+        .windows(5)
+        .rposition(|window| window == b"xref\n")
+        .unwrap();
+    let startxref_pos = raw_writer
+        .windows(10)
+        .rposition(|window| window == b"startxref\n")
+        .unwrap();
+    let pad_len = 12 * 1024 * 1024usize;
+    let new_xref_offset = xref_pos + pad_len;
+    let mut padded_writer = Vec::with_capacity(raw_writer.len() + pad_len + 32);
+    padded_writer.extend_from_slice(&raw_writer[..xref_pos]);
+    padded_writer.resize(xref_pos + pad_len, b' ');
+    padded_writer.extend_from_slice(&raw_writer[xref_pos..startxref_pos]);
+    padded_writer.extend_from_slice(format!("startxref\n{new_xref_offset}\n%%EOF\n").as_bytes());
+    assert!(padded_writer.len() > 12 * 1024 * 1024);
+    assert!(padded_writer.len() < edits::MAX_EDIT_DOCUMENT_BYTES);
+
+    let doc_b64 = b64(&padded_writer);
+    let tail = serde_json::to_vec(&json!({
+        "intent": "display",
+        "edits": {
+            "documents": [doc_b64.clone(), doc_b64.clone(), doc_b64],
+            "entries": [
+                { "action": "append", "id": "big-0", "appearanceDocument": 0, "appearanceIndex": 0 },
+                { "action": "append", "id": "big-1", "appearanceDocument": 1, "appearanceIndex": 0 },
+                { "action": "append", "id": "big-2", "appearanceDocument": 2, "appearanceIndex": 0 }
+            ]
+        }
+    }))
+    .unwrap();
+    let slice = read_viewer_slice(pdf_bytes.as_slice(), pdf_bytes.len() as u64, 1, &tail).unwrap();
+    let out = Document::load_mem(&slice).unwrap();
+    assert_eq!(flattened_xobject_draw_order(&out).len(), 3);
 }

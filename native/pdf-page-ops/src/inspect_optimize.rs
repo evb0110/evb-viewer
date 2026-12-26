@@ -432,7 +432,13 @@ fn inspect_pdf_optimize_in<S: ByteSource>(
         }
         #[cfg(not(target_family = "wasm"))]
         {
-            (!has_oversize_stream).then_some(OptimizePreset::Lossless)
+            (!has_oversize_stream).then(|| {
+                breakdown.recommend(
+                    page_count,
+                    summary.image_count,
+                    pages.scanned_eligible_pages,
+                )
+            })
         }
     } else {
         Some(breakdown.recommend(
@@ -709,5 +715,110 @@ mod tests {
             assert!(MAX_INSPECT_PAGES >= 20_000);
             assert!(MAX_INSPECT_STREAMS >= 1_000_000);
         }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn large_scanned_pdf_above_512_mib_recommends_scanned_preset_on_desktop() {
+        let mut document = Document::with_version("1.7");
+        let pages = document.new_object_id();
+        let img = document.add_object(jpeg_image(400, 500));
+        let contents = document.add_object(raw_stream(
+            dictionary! {},
+            b"q 96 0 0 120 0 0 cm /A Do Q".to_vec(),
+        ));
+        let page = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages,
+            "MediaBox" => vec![0.into(), 0.into(), 96.into(), 120.into()],
+            "Resources" => dictionary! { "XObject" => dictionary! { "A" => img } },
+            "Contents" => contents,
+        });
+        document.set_object(
+            pages,
+            dictionary! { "Type" => "Pages", "Count" => 1, "Kids" => vec![Object::Reference(page)] },
+        );
+        let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        document.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        document.save_to(&mut bytes).unwrap();
+
+        let xref_pos = bytes
+            .windows(5)
+            .rposition(|window| window == b"xref\n")
+            .unwrap();
+        let startxref_pos = bytes
+            .windows(10)
+            .rposition(|window| window == b"startxref\n")
+            .unwrap();
+        let pad_len = MAX_ENCODED_PDF_BYTES as u64 + 1024 * 1024;
+        let new_xref_offset = xref_pos as u64 + pad_len;
+        let prefix = bytes[..xref_pos].to_vec();
+        let mut suffix = bytes[xref_pos..startxref_pos].to_vec();
+        suffix.extend_from_slice(format!("startxref\n{new_xref_offset}\n%%EOF\n").as_bytes());
+
+        struct VirtualPaddedPdf {
+            prefix: Vec<u8>,
+            pad_len: u64,
+            suffix: Vec<u8>,
+        }
+        impl ByteSource for VirtualPaddedPdf {
+            fn read_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+                let prefix_len = self.prefix.len() as u64;
+                let suffix_start = prefix_len + self.pad_len;
+                let total = suffix_start + self.suffix.len() as u64;
+                if offset
+                    .checked_add(buffer.len() as u64)
+                    .is_none_or(|end| end > total)
+                {
+                    return Err(std::io::ErrorKind::UnexpectedEof.into());
+                }
+                for (i, slot) in buffer.iter_mut().enumerate() {
+                    let pos = offset + i as u64;
+                    *slot = if pos < prefix_len {
+                        self.prefix[pos as usize]
+                    } else if pos < suffix_start {
+                        b' '
+                    } else {
+                        self.suffix[(pos - suffix_start) as usize]
+                    };
+                }
+                Ok(())
+            }
+
+            fn copy_range(
+                &self,
+                mut offset: u64,
+                mut len: u64,
+                output: &mut impl std::io::Write,
+            ) -> std::io::Result<()> {
+                let mut buf = [0u8; 64 * 1024];
+                while len > 0 {
+                    let take = len.min(buf.len() as u64) as usize;
+                    self.read_at(offset, &mut buf[..take])?;
+                    output.write_all(&buf[..take])?;
+                    offset += take as u64;
+                    len -= take as u64;
+                }
+                Ok(())
+            }
+        }
+
+        let virtual_pdf = VirtualPaddedPdf {
+            prefix,
+            pad_len,
+            suffix,
+        };
+        let virtual_len =
+            virtual_pdf.prefix.len() as u64 + virtual_pdf.pad_len + virtual_pdf.suffix.len() as u64;
+        assert!(virtual_len > MAX_ENCODED_PDF_BYTES as u64);
+
+        let report: serde_json::Value = serde_json::from_slice(
+            &inspect_pdf_optimize_from_source(virtual_pdf, virtual_len).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(report["pageCount"], 1);
+        assert_eq!(report["pageSummary"]["scannedEligiblePages"], 1);
+        assert_eq!(report["recommendedPreset"], "balancedScanned");
     }
 }

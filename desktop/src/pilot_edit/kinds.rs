@@ -48,7 +48,9 @@ fn rect_of(value: Option<&Value>) -> Option<Rect> {
 }
 
 /// Maximum annotation entities imported during background annotation import on open (ED-36).
-pub const MAX_ANNOTATION_RECORDS: usize = 10_000;
+/// Bounds desktop annotation store RAM (~200-300 MiB at 100k records) while matching
+/// `MAX_PAGE_ANNOTATIONS` and `collectionItems`.
+pub const MAX_ANNOTATION_RECORDS: usize = 100_000;
 
 /// Why a background annotation import stopped short of the whole document (`TAnnotationInventoryOmission`, ED-36).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1747,5 +1749,39 @@ mod tests {
             "cancelled"
         );
         assert_eq!(rec_inv.omissions, vec![InventoryOmission::RecordCap]);
+    }
+
+    #[test]
+    fn annotation_inventory_imports_more_than_10_000_records_completely() {
+        let header = json!({"format": "evb-pdf-annotation-parse", "schemaVersion": 1});
+        let count = 10_001usize;
+        let mut stream = String::with_capacity(count * 160);
+        stream.push_str(&header.to_string());
+        stream.push('\n');
+        let entries: Vec<Value> = (1..=count)
+            .map(|i| {
+                json!({
+                    "kind": "note",
+                    "name": format!("note-{i}"),
+                    "pageIndex": (i - 1) % 500,
+                    "objectNumber": i as u64,
+                    "generationNumber": 0,
+                    "contents": "ok",
+                    "position": {"left": 0.1, "top": 0.2, "width": 0.1, "height": 0.1},
+                    "color": "#ffdd00",
+                    "open": false
+                })
+            })
+            .collect();
+        stream.push_str(&json!({"entries": entries}).to_string());
+        stream.push('\n');
+
+        let stop = Stop::default();
+        let (entities, inventory) =
+            parse_bounded_stream(stream.as_bytes(), 500, MAX_ANNOTATION_RECORDS, &stop).unwrap();
+        assert_eq!(entities.len(), count);
+        assert!(inventory.complete);
+        assert_eq!(inventory.total_records, count);
+        assert!(inventory.omissions.is_empty());
     }
 }

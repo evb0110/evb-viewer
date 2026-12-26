@@ -600,8 +600,9 @@ impl Viewer {
                 let stop = crate::jobs::Stop::default();
                 let result = plan
                     .render(&source, tile, &stop)
+                    .and_then(crate::output::capture::Captured::into_png)
                     .map_err(|e| e.message)
-                    .map(|crate::output::capture::Captured { png, .. }| {
+                    .map(|png| {
                         use base64::Engine as _;
                         json!({"pageNumber": number,
                             "crop": {"x": left, "y": top, "width": width, "height": height},

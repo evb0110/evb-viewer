@@ -846,15 +846,20 @@ fn exact_array_and_spellings(
     Ok((Object::Array(items), spellings))
 }
 
-fn write_composed_print_document<W: Write>(
+fn write_composed_print_document<S: ByteSource, W: Write>(
     document: &Document,
     source_reals: Option<&HashMap<ObjectId, RealSpellings>>,
     output_reals: &HashMap<ObjectId, RealSpellings>,
+    source_streams: Option<(&S, &HashMap<ObjectId, (u64, u64)>)>,
     writer: W,
 ) -> Result<W> {
     write_document(
         document,
-        |_| None::<(&&[u8], u64, u64)>,
+        |id| {
+            source_streams.and_then(|(source, streams)| {
+                streams.get(&id).map(|&(offset, len)| (source, offset, len))
+            })
+        },
         |id, path, value| {
             lookup_real_spelling(output_reals, id, path, value).or_else(|| {
                 source_reals.and_then(|reals| lookup_real_spelling(reals, id, path, value))
@@ -884,6 +889,7 @@ pub(crate) fn write_print_layout_path(
         &mut document,
         source_reals,
         &mut output_reals,
+        None::<(&&[u8], &HashMap<ObjectId, (u64, u64)>)>,
         None,
         view_mode,
         orientation,
@@ -893,6 +899,7 @@ pub(crate) fn write_print_layout_path(
         &document,
         source_reals,
         &output_reals,
+        None::<(&&[u8], &HashMap<ObjectId, (u64, u64)>)>,
         std::io::BufWriter::with_capacity(1 << 20, output.file_mut()?),
     )?;
     writer.flush().map_err(io_domain_error)?;
@@ -909,51 +916,134 @@ fn write_composed_print_layout_to_source<S: ByteSource, W: Write>(
     parsed_orientation: PrintOrientation,
     sink: W,
 ) -> Result<(u32, Vec<u8>)> {
-    if len > PRINT_LAYOUT_LOAD_POLICY.max_encoded_bytes() as u64 {
-        return Err(domain_error(
-            NativeErrorCode::TooLarge,
-            "PDF input exceeds the print-layout byte ceiling",
-        ));
-    }
-    let len_usize = usize::try_from(len)?;
-    let mut data = Vec::new();
-    data.try_reserve_exact(len_usize).map_err(|_| {
-        domain_error(
-            NativeErrorCode::TooLarge,
-            "PDF input exceeds available memory",
-        )
-    })?;
-    data.resize(len_usize, 0);
-    source.read_at(0, &mut data).map_err(io_domain_error)?;
-    let mut document = load_pdf_bytes_with_policy(&data, PRINT_LAYOUT_LOAD_POLICY)
-        .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-    let source_pdf = SourcePdf::open_plaintext(data.as_slice(), len).ok();
-    let source_reals = source_pdf.as_ref().map(SourcePdf::reals);
+    use evb_pdf_reader::pdf_source::RangeCacheSource;
+
     let selected = if pages.is_empty() { None } else { Some(pages) };
-    let mut output_reals = HashMap::new();
-    let report = build_print_layout_with_spellings(
-        &mut document,
-        source_reals,
-        &mut output_reals,
-        selected,
-        parsed_view,
-        parsed_orientation,
-    )?;
-    let pages_out = page_count(&document);
-    let writer = write_composed_print_document(
-        &document,
-        source_reals,
-        &output_reals,
-        std::io::BufWriter::with_capacity(1 << 20, sink),
-    )
-    .map_err(|error| match error.downcast::<std::io::Error>() {
-        Ok(io_error) => io_domain_error(*io_error),
-        Err(other) => other,
-    })?;
-    writer
-        .into_inner()
-        .map_err(|error| io_domain_error(error.into_error()))?;
-    Ok((pages_out, serde_json::to_vec(&report)?))
+    match SourcePdf::open_plaintext(RangeCacheSource::new(&source), len) {
+        Ok(source_pdf) => {
+            assert_plaintext_base(
+                &source_pdf.document,
+                "Encrypted PDFs cannot be laid out for printing",
+            )?;
+            let stream_ranges: HashMap<ObjectId, (u64, u64)> = source_pdf
+                .stream_ids()
+                .into_iter()
+                .filter_map(|id| {
+                    source_pdf
+                        .stream_range(id)
+                        .map(|(_, offset, stream_len)| (id, (offset, stream_len)))
+                })
+                .collect();
+            let page_ids = source_pdf.document.get_pages();
+            let page_numbers = normalize_print_page_numbers(selected, page_ids.len());
+            let selected_page_ids: Vec<ObjectId> = page_numbers
+                .iter()
+                .filter_map(|number| page_ids.get(number).copied())
+                .collect();
+            let source_reals = source_pdf.reals().clone();
+            let mut document = source_pdf.document;
+            hydrate_composed_print_streams(
+                &mut document,
+                &source,
+                &stream_ranges,
+                &selected_page_ids,
+            );
+            let mut output_reals = HashMap::new();
+            let report = build_print_layout_with_spellings(
+                &mut document,
+                Some(&source_reals),
+                &mut output_reals,
+                Some((&source, &stream_ranges)),
+                selected,
+                parsed_view,
+                parsed_orientation,
+            )?;
+            let pages_out = page_count(&document);
+            let writer = write_composed_print_document(
+                &document,
+                Some(&source_reals),
+                &output_reals,
+                Some((&source, &stream_ranges)),
+                std::io::BufWriter::with_capacity(1 << 20, sink),
+            )
+            .map_err(|error| match error.downcast::<std::io::Error>() {
+                Ok(io_error) => io_domain_error(*io_error),
+                Err(other) => other,
+            })?;
+            writer
+                .into_inner()
+                .map_err(|error| io_domain_error(error.into_error()))?;
+            Ok((pages_out, serde_json::to_vec(&report)?))
+        }
+        Err(error) => {
+            if error.downcast_ref::<NativeError>().is_some_and(|e| {
+                matches!(
+                    e.code,
+                    NativeErrorCode::Encrypted | NativeErrorCode::NeedsPassword
+                )
+            }) || SourcePdf::trailer_encrypt_entry(&RangeCacheSource::new(&source), len)
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                return Err(domain_error(
+                    NativeErrorCode::Encrypted,
+                    "Encrypted PDFs cannot be laid out for printing",
+                ));
+            }
+            if error
+                .downcast_ref::<NativeError>()
+                .is_some_and(|e| e.code == NativeErrorCode::TooLarge)
+                || len > PRINT_LAYOUT_LOAD_POLICY.max_encoded_bytes() as u64
+            {
+                return Err(classify_pdf_load_error(
+                    error,
+                    "Failed to parse PDF structure",
+                ));
+            }
+            // Damaged-xref fallback for files within the eager recovery budget.
+            let len_usize = usize::try_from(len)?;
+            let mut data = Vec::new();
+            data.try_reserve_exact(len_usize).map_err(|_| {
+                domain_error(
+                    NativeErrorCode::TooLarge,
+                    "PDF input exceeds available memory",
+                )
+            })?;
+            data.resize(len_usize, 0);
+            source.read_at(0, &mut data).map_err(io_domain_error)?;
+            let mut document = load_pdf_bytes_with_policy(&data, PRINT_LAYOUT_LOAD_POLICY)
+                .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
+            let source_pdf = SourcePdf::open_plaintext(data.as_slice(), len).ok();
+            let source_reals = source_pdf.as_ref().map(SourcePdf::reals);
+            let mut output_reals = HashMap::new();
+            let report = build_print_layout_with_spellings(
+                &mut document,
+                source_reals,
+                &mut output_reals,
+                None::<(&&[u8], &HashMap<ObjectId, (u64, u64)>)>,
+                selected,
+                parsed_view,
+                parsed_orientation,
+            )?;
+            let pages_out = page_count(&document);
+            let writer = write_composed_print_document(
+                &document,
+                source_reals,
+                &output_reals,
+                None::<(&&[u8], &HashMap<ObjectId, (u64, u64)>)>,
+                std::io::BufWriter::with_capacity(1 << 20, sink),
+            )
+            .map_err(|error| match error.downcast::<std::io::Error>() {
+                Ok(io_error) => io_domain_error(*io_error),
+                Err(other) => other,
+            })?;
+            writer
+                .into_inner()
+                .map_err(|error| io_domain_error(error.into_error()))?;
+            Ok((pages_out, serde_json::to_vec(&report)?))
+        }
+    }
 }
 
 pub(crate) fn print_layout_to_source<S: ByteSource, W: Write>(
@@ -1007,14 +1097,20 @@ pub(crate) fn print_layout_bytes(
         &mut document,
         source_reals,
         &mut output_reals,
+        None::<(&&[u8], &HashMap<ObjectId, (u64, u64)>)>,
         pages,
         view_mode,
         orientation,
     )?;
     let page_count = page_count(&document);
     let ((), bytes) = write_bounded_pdf_bytes(|writer| {
-        let mut writer =
-            write_composed_print_document(&document, source_reals, &output_reals, writer)?;
+        let mut writer = write_composed_print_document(
+            &document,
+            source_reals,
+            &output_reals,
+            None::<(&&[u8], &HashMap<ObjectId, (u64, u64)>)>,
+            writer,
+        )?;
         writer.flush().map_err(io_domain_error)?;
         Ok(((), writer))
     })?;
@@ -1037,16 +1133,18 @@ pub(crate) fn build_print_layout(
         document,
         None,
         &mut output_reals,
+        None::<(&&[u8], &HashMap<ObjectId, (u64, u64)>)>,
         pages,
         view_mode,
         orientation,
     )
 }
 
-fn build_print_layout_with_spellings(
+fn build_print_layout_with_spellings<S: ByteSource>(
     document: &mut Document,
     source_reals: Option<&HashMap<ObjectId, RealSpellings>>,
     output_reals: &mut HashMap<ObjectId, RealSpellings>,
+    source_streams: Option<(&S, &HashMap<ObjectId, (u64, u64)>)>,
     pages: Option<&[u32]>,
     view_mode: PrintViewMode,
     orientation: PrintOrientation,
@@ -1059,6 +1157,7 @@ fn build_print_layout_with_spellings(
     if page_numbers.is_empty() {
         return Err("PDF print layout produced no pages".into());
     }
+    let stream_map = source_streams.map(|(_, map)| map);
     let mut placed = Vec::with_capacity(page_numbers.len());
     let mut fonts = PrintFonts::default();
     let mut report = PrintLayoutReport::default();
@@ -1076,11 +1175,13 @@ fn build_print_layout_with_spellings(
             &mut omitted_in_pass1,
             &mut no_rotate_anchor_rects,
             WidgetMode::Source,
+            stream_map,
         )?;
         placed.push(embed_page_as_form(
             document,
             source_reals,
             output_reals,
+            source_streams,
             page_id,
             page_number,
         )?);
@@ -1104,6 +1205,7 @@ fn build_print_layout_with_spellings(
             &mut report,
             &omitted_in_pass1,
             &no_rotate_anchor_rects,
+            stream_map,
         )?);
     }
     oc_context.finalize_composed_document(document, &sheet_ids)?;
@@ -1259,6 +1361,7 @@ fn add_sheet(
     report: &mut PrintLayoutReport,
     omitted_in_pass1: &HashSet<(u32, u32)>,
     no_rotate_anchor_rects: &HashMap<(u32, u32), PdfRect>,
+    source_streams: Option<&HashMap<ObjectId, (u64, u64)>>,
 ) -> Result<ObjectId> {
     let mut content = Vec::new();
     let mut xobjects = Dictionary::new();
@@ -1277,7 +1380,7 @@ fn add_sheet(
                 page_number: placed_page.page_number,
                 visible_box: placed_page.visible_box,
                 rotation: placed_page.rotation,
-                source_streams: None,
+                source_streams,
             },
             page_to_sheet,
             oc_context,
@@ -1378,10 +1481,101 @@ fn resolved_optional_group(document: &Document, page: &Dictionary) -> Result<Opt
     Ok(Some(resolved.as_dict()?.clone()))
 }
 
-fn embed_page_as_form(
+fn collect_page_content_stream_ids(document: &Document, page: &Dictionary) -> Vec<ObjectId> {
+    let Ok(contents_obj) = page.get(b"Contents") else {
+        return Vec::new();
+    };
+    let mut stream_ids = Vec::new();
+    let mut queue = vec![contents_obj.clone()];
+    let mut seen = HashSet::new();
+    while let Some(obj) = queue.pop() {
+        match obj {
+            Object::Reference(id) => {
+                if !seen.insert(id) {
+                    continue;
+                }
+                if let Ok(resolved) = document.get_object(id) {
+                    match resolved {
+                        Object::Stream(_) => stream_ids.push(id),
+                        Object::Array(items) => queue.extend(items.iter().cloned()),
+                        Object::Reference(next) => queue.push(Object::Reference(*next)),
+                        _ => {}
+                    }
+                }
+            }
+            Object::Array(items) => queue.extend(items),
+            _ => {}
+        }
+    }
+    stream_ids
+}
+
+fn append_page_content_with_sparse_hydration<S: ByteSource>(
+    document: &mut Document,
+    page: &Dictionary,
+    page_number: u32,
+    source_streams: Option<(&S, &HashMap<ObjectId, (u64, u64)>)>,
+    content: &mut Vec<u8>,
+) -> Result<()> {
+    let Some((source, stream_ranges)) = source_streams else {
+        return append_isolated_page_content_for_print(document, page, page_number, content);
+    };
+    let stream_ids = collect_page_content_stream_ids(document, page);
+    let mut hydrated = Vec::new();
+    let mut total_bytes = 0u64;
+    let hydrate_result: Result<()> = (|| {
+        for id in stream_ids {
+            let Some(&(offset, byte_len)) = stream_ranges.get(&id) else {
+                continue;
+            };
+            let is_unread = document
+                .objects
+                .get(&id)
+                .and_then(|obj| obj.as_stream().ok())
+                .is_some_and(|stream| stream.content.is_empty());
+            if !is_unread || byte_len == 0 {
+                continue;
+            }
+            total_bytes = total_bytes.saturating_add(byte_len);
+            if total_bytes > MAX_DECOMPRESSED_PDF_STREAM_BYTES as u64 {
+                return Err(domain_error(
+                    NativeErrorCode::TooLarge,
+                    format!(
+                        "PDF page {page_number} content exceeds the {MAX_DECOMPRESSED_PDF_STREAM_BYTES}-byte print layout ceiling"
+                    ),
+                ));
+            }
+            let len_usize = usize::try_from(byte_len)?;
+            let mut raw = Vec::new();
+            raw.try_reserve_exact(len_usize).map_err(|_| {
+                domain_error(
+                    NativeErrorCode::TooLarge,
+                    "PDF page content exceeds available memory",
+                )
+            })?;
+            raw.resize(len_usize, 0);
+            source.read_at(offset, &mut raw).map_err(io_domain_error)?;
+            if let Some(Object::Stream(stream)) = document.objects.get_mut(&id) {
+                stream.content = raw;
+                stream.start_position = None;
+                hydrated.push(id);
+            }
+        }
+        append_isolated_page_content_for_print(document, page, page_number, content)
+    })();
+    for id in hydrated {
+        if let Some(Object::Stream(stream)) = document.objects.get_mut(&id) {
+            stream.content = Vec::new();
+        }
+    }
+    hydrate_result
+}
+
+fn embed_page_as_form<S: ByteSource>(
     document: &mut Document,
     source_reals: Option<&HashMap<ObjectId, RealSpellings>>,
     output_reals: &mut HashMap<ObjectId, RealSpellings>,
+    source_streams: Option<(&S, &HashMap<ObjectId, (u64, u64)>)>,
     page_id: ObjectId,
     page_number: u32,
 ) -> Result<PlacedPage> {
@@ -1396,7 +1590,13 @@ fn embed_page_as_form(
     let resources = resolved_dictionary(document, page.get(b"Resources").ok())?;
     let group = resolved_optional_group(document, &page)?;
     let mut content = b"q\n".to_vec();
-    append_isolated_page_content_for_print(document, &page, page_number, &mut content)?;
+    append_page_content_with_sparse_hydration(
+        document,
+        &page,
+        page_number,
+        source_streams,
+        &mut content,
+    )?;
     content.extend_from_slice(b"Q\n");
     let (bbox_object, bbox_spellings) = exact_box_object_and_spellings(b"BBox", bounds)?;
     let (matrix_object, matrix_spellings) = exact_array_and_spellings(
@@ -2203,5 +2403,414 @@ mod tests {
         .unwrap();
         assert_eq!(pdf20.effective_pdf_version(), Some((2, 0)));
         assert_eq!(pdf20.version, "2.0");
+    }
+
+    #[test]
+    fn composed_print_layout_streams_pdfs_larger_than_768_mib_without_full_read() {
+        let mut document = page_document(&[(letter(), 0), (letter(), 0)]);
+        let page1_id = *document.get_pages().get(&1).unwrap();
+        let img_payload = vec![0xA5u8; 4096];
+        let mut img_stream = Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 64,
+                "Height" => 64,
+                "BitsPerComponent" => 8,
+                "ColorSpace" => "DeviceGray",
+            },
+            img_payload.clone(),
+        );
+        img_stream.allows_compression = false;
+        let img_id = document.add_object(img_stream);
+        // Include a printable FreeText whose unread /AP /N stream lacks /BBox so
+        // sparse validation must still reject it and synthesize a fallback.
+        let bad_ap = document.add_object(Stream::new(
+            dictionary! {},
+            b"1 0 0 rg 0 0 10 10 re f".to_vec(),
+        ));
+        let annot_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "FreeText",
+            "F" => 4,
+            "Rect" => vec![50.into(), 50.into(), 220.into(), 110.into()],
+            "Contents" => Object::string_literal("Fallback synthesized on sparse load"),
+            "DA" => Object::string_literal("/Helvetica 12 Tf 0 0 0 rg"),
+            "AP" => dictionary! { "N" => bad_ap },
+        });
+        let page1 = document.get_dictionary_mut(page1_id).unwrap();
+        page1.set(
+            "Resources",
+            dictionary! { "XObject" => dictionary! { "Im0" => img_id } },
+        );
+        page1.set("Annots", vec![Object::Reference(annot_id)]);
+
+        let mut raw = Vec::new();
+        document.save_to(&mut raw).unwrap();
+        let xref_pos = raw
+            .windows(5)
+            .rposition(|window| window == b"xref\n")
+            .unwrap();
+        let startxref_pos = raw
+            .windows(10)
+            .rposition(|window| window == b"startxref\n")
+            .unwrap();
+        let pad_len = PRINT_LAYOUT_LOAD_POLICY.max_encoded_bytes() as u64 + 1024 * 1024;
+        let new_xref_offset = xref_pos as u64 + pad_len;
+        let prefix = raw[..xref_pos].to_vec();
+        let mut suffix = raw[xref_pos..startxref_pos].to_vec();
+        suffix.extend_from_slice(format!("startxref\n{new_xref_offset}\n%%EOF\n").as_bytes());
+
+        struct VirtualOversizePdf {
+            prefix: Vec<u8>,
+            pad_len: u64,
+            suffix: Vec<u8>,
+            bytes_read: std::cell::Cell<u64>,
+        }
+        impl VirtualOversizePdf {
+            fn total_len(&self) -> u64 {
+                self.prefix.len() as u64 + self.pad_len + self.suffix.len() as u64
+            }
+        }
+        impl ByteSource for VirtualOversizePdf {
+            fn read_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+                let prefix_len = self.prefix.len() as u64;
+                let suffix_start = prefix_len + self.pad_len;
+                let total = self.total_len();
+                if offset
+                    .checked_add(buffer.len() as u64)
+                    .is_none_or(|end| end > total)
+                {
+                    return Err(std::io::ErrorKind::UnexpectedEof.into());
+                }
+                self.bytes_read
+                    .set(self.bytes_read.get().saturating_add(buffer.len() as u64));
+                let mut pos = offset;
+                let mut out = buffer;
+                if pos < prefix_len && !out.is_empty() {
+                    let take = (prefix_len - pos).min(out.len() as u64) as usize;
+                    let start = pos as usize;
+                    out[..take].copy_from_slice(&self.prefix[start..start + take]);
+                    pos += take as u64;
+                    out = &mut out[take..];
+                }
+                if pos >= prefix_len && pos < suffix_start && !out.is_empty() {
+                    let take = (suffix_start - pos).min(out.len() as u64) as usize;
+                    out[..take].fill(b' ');
+                    pos += take as u64;
+                    out = &mut out[take..];
+                }
+                if !out.is_empty() {
+                    let start = (pos - suffix_start) as usize;
+                    out.copy_from_slice(&self.suffix[start..start + out.len()]);
+                }
+                Ok(())
+            }
+
+            fn copy_range(
+                &self,
+                mut offset: u64,
+                mut len: u64,
+                output: &mut impl Write,
+            ) -> std::io::Result<()> {
+                let mut buf = [0u8; 64 * 1024];
+                while len > 0 {
+                    let take = len.min(buf.len() as u64) as usize;
+                    self.read_at(offset, &mut buf[..take])?;
+                    output.write_all(&buf[..take])?;
+                    offset += take as u64;
+                    len -= take as u64;
+                }
+                Ok(())
+            }
+        }
+
+        let virtual_pdf = VirtualOversizePdf {
+            prefix,
+            pad_len,
+            suffix,
+            bytes_read: std::cell::Cell::new(0),
+        };
+        let total_len = virtual_pdf.total_len();
+        assert!(total_len > PRINT_LAYOUT_LOAD_POLICY.max_encoded_bytes() as u64);
+
+        let mut sink = Vec::new();
+        let (pages_out, report_bytes) = write_composed_print_layout_to_source(
+            &virtual_pdf,
+            total_len,
+            &[],
+            PrintViewMode::Facing,
+            PrintOrientation::Landscape,
+            &mut sink,
+        )
+        .unwrap();
+        let report: PrintLayoutReport = serde_json::from_slice(&report_bytes).unwrap();
+        assert_eq!(pages_out, 1);
+        assert_eq!(
+            report,
+            PrintLayoutReport::default(),
+            "sparse invalid /AP /N should synthesize instead of omitting"
+        );
+        assert!(
+            virtual_pdf.bytes_read.get() < 4 * 1024 * 1024,
+            "composed print layout should stream without reading >768 MiB input (read {} bytes)",
+            virtual_pdf.bytes_read.get()
+        );
+
+        let out_doc = Document::load_mem(&sink).unwrap();
+        assert_eq!(sheet_sizes(&out_doc), vec![A4_LANDSCAPE]);
+        let sheet_id = *out_doc.get_pages().get(&1).unwrap();
+        let sheet_xobjs = out_doc
+            .get_dictionary(sheet_id)
+            .unwrap()
+            .get(b"Resources")
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get(b"XObject")
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        assert!(sheet_xobjs.has(b"P0"));
+        assert!(sheet_xobjs.has(b"P1"));
+        assert!(
+            sheet_xobjs.has(b"PrintAnnot0"),
+            "synthesized fallback appearance must be flattened onto sheet"
+        );
+        // Verify the untouched image stream bytes were streamed cleanly from source.
+        let p0_id = sheet_xobjs.get(b"P0").unwrap().as_reference().unwrap();
+        let p0 = out_doc.get_object(p0_id).unwrap().as_stream().unwrap();
+        let im0_id = p0
+            .dict
+            .get(b"Resources")
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get(b"XObject")
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get(b"Im0")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let im0 = out_doc.get_object(im0_id).unwrap().as_stream().unwrap();
+        assert_eq!(im0.content, img_payload);
+    }
+
+    #[test]
+    fn composed_print_layout_streams_over_768_mib_image_payload_with_bounded_memory() {
+        enum Seg {
+            Bytes(Vec<u8>),
+            Fill { byte: u8, len: u64 },
+        }
+
+        struct SegmentedPdf {
+            segs: Vec<Seg>,
+            total_len: u64,
+        }
+
+        impl SegmentedPdf {
+            fn new() -> Self {
+                Self {
+                    segs: Vec::new(),
+                    total_len: 0,
+                }
+            }
+
+            fn push_bytes(&mut self, data: &[u8]) {
+                self.total_len += data.len() as u64;
+                self.segs.push(Seg::Bytes(data.to_vec()));
+            }
+
+            fn push_fill(&mut self, byte: u8, len: u64) {
+                self.total_len += len;
+                self.segs.push(Seg::Fill { byte, len });
+            }
+        }
+
+        impl ByteSource for SegmentedPdf {
+            fn read_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+                if offset
+                    .checked_add(buffer.len() as u64)
+                    .is_none_or(|end| end > self.total_len)
+                {
+                    return Err(std::io::ErrorKind::UnexpectedEof.into());
+                }
+                let mut pos = offset;
+                let mut out = buffer;
+                let mut cursor = 0u64;
+                for seg in &self.segs {
+                    if out.is_empty() {
+                        break;
+                    }
+                    let seg_len = match seg {
+                        Seg::Bytes(b) => b.len() as u64,
+                        Seg::Fill { len, .. } => *len,
+                    };
+                    let seg_end = cursor + seg_len;
+                    if pos < seg_end {
+                        let take = (seg_end - pos).min(out.len() as u64) as usize;
+                        match seg {
+                            Seg::Bytes(b) => {
+                                let start = (pos - cursor) as usize;
+                                out[..take].copy_from_slice(&b[start..start + take]);
+                            }
+                            Seg::Fill { byte, .. } => out[..take].fill(*byte),
+                        }
+                        pos += take as u64;
+                        out = &mut out[take..];
+                    }
+                    cursor = seg_end;
+                }
+                Ok(())
+            }
+
+            fn copy_range(
+                &self,
+                mut offset: u64,
+                mut len: u64,
+                output: &mut impl Write,
+            ) -> std::io::Result<()> {
+                let mut buf = vec![0u8; 64 * 1024];
+                while len > 0 {
+                    let take = len.min(buf.len() as u64) as usize;
+                    self.read_at(offset, &mut buf[..take])?;
+                    output.write_all(&buf[..take])?;
+                    offset += take as u64;
+                    len -= take as u64;
+                }
+                Ok(())
+            }
+        }
+
+        struct CountingSink {
+            written: u64,
+            head: Vec<u8>,
+            tail: Vec<u8>,
+        }
+
+        impl Write for CountingSink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                if self.head.len() < 16 {
+                    let need = (16 - self.head.len()).min(buf.len());
+                    self.head.extend_from_slice(&buf[..need]);
+                }
+                if buf.len() >= 64 {
+                    self.tail.clear();
+                    self.tail.extend_from_slice(&buf[buf.len() - 64..]);
+                } else {
+                    self.tail.extend_from_slice(buf);
+                    if self.tail.len() > 64 {
+                        let drop_n = self.tail.len() - 64;
+                        self.tail.drain(..drop_n);
+                    }
+                }
+                self.written += buf.len() as u64;
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let stream_bytes: u64 = 400 * 1024 * 1024;
+        let mut pdf = SegmentedPdf::new();
+        pdf.push_bytes(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
+        let mut offsets = Vec::new();
+        let push_obj = |pdf: &mut SegmentedPdf, offsets: &mut Vec<u64>, body: &[u8]| {
+            offsets.push(pdf.total_len);
+            pdf.push_bytes(body);
+        };
+        push_obj(
+            &mut pdf,
+            &mut offsets,
+            b"1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n",
+        );
+        push_obj(
+            &mut pdf,
+            &mut offsets,
+            b"2 0 obj\n<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>\nendobj\n",
+        );
+        push_obj(
+            &mut pdf,
+            &mut offsets,
+            b"3 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</XObject<</Im0 7 0 R>>>>/Contents 5 0 R>>\nendobj\n",
+        );
+        push_obj(
+            &mut pdf,
+            &mut offsets,
+            b"4 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</XObject<</Im1 8 0 R>>>>/Contents 6 0 R>>\nendobj\n",
+        );
+        let p1_content = b"q 612 0 0 792 0 0 cm /Im0 Do Q\n";
+        let p2_content = b"q 612 0 0 792 0 0 cm /Im1 Do Q\n";
+        push_obj(
+            &mut pdf,
+            &mut offsets,
+            format!(
+                "5 0 obj\n<</Length {}>>\nstream\n{}endstream\nendobj\n",
+                p1_content.len(),
+                std::str::from_utf8(p1_content).unwrap()
+            )
+            .as_bytes(),
+        );
+        push_obj(
+            &mut pdf,
+            &mut offsets,
+            format!(
+                "6 0 obj\n<</Length {}>>\nstream\n{}endstream\nendobj\n",
+                p2_content.len(),
+                std::str::from_utf8(p2_content).unwrap()
+            )
+            .as_bytes(),
+        );
+        for (obj_num, fill_byte) in [(7u32, 0xA5u8), (8u32, 0x5Au8)] {
+            offsets.push(pdf.total_len);
+            pdf.push_bytes(
+                format!(
+                    "{obj_num} 0 obj\n<</Type/XObject/Subtype/Image/Width 64/Height 64/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/JPXDecode/Length {stream_bytes}>>\nstream\n"
+                )
+                .as_bytes(),
+            );
+            pdf.push_fill(fill_byte, stream_bytes);
+            pdf.push_bytes(b"\nendstream\nendobj\n");
+        }
+        let xref_offset = pdf.total_len;
+        let mut trailer = format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1);
+        for off in &offsets {
+            trailer.push_str(&format!("{off:010} 00000 n \n"));
+        }
+        trailer.push_str(&format!(
+            "trailer\n<</Size {}/Root 1 0 R>>\nstartxref\n{xref_offset}\n%%EOF\n",
+            offsets.len() + 1
+        ));
+        pdf.push_bytes(trailer.as_bytes());
+        assert!(pdf.total_len > 800 * 1024 * 1024);
+
+        let mut sink = CountingSink {
+            written: 0,
+            head: Vec::new(),
+            tail: Vec::new(),
+        };
+        let (pages_out, report_bytes) = write_composed_print_layout_to_source(
+            &pdf,
+            pdf.total_len,
+            &[],
+            PrintViewMode::Facing,
+            PrintOrientation::Landscape,
+            &mut sink,
+        )
+        .unwrap();
+        let report: PrintLayoutReport = serde_json::from_slice(&report_bytes).unwrap();
+        assert_eq!(pages_out, 1);
+        assert_eq!(report, PrintLayoutReport::default());
+        assert!(
+            sink.written > 800 * 1024 * 1024,
+            "composed print layout must stream both 400 MiB image payloads to output (wrote {} bytes)",
+            sink.written
+        );
+        assert!(sink.head.starts_with(b"%PDF-"));
+        assert!(sink.tail.windows(5).any(|w| w == b"%%EOF"));
     }
 }

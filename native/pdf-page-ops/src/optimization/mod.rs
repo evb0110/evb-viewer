@@ -62,6 +62,7 @@ pub struct Report {
     pub warnings: Vec<String>,
 }
 
+#[cfg(target_family = "wasm")]
 fn rewrite(input: &[u8]) -> Result<Vec<u8>> {
     use crate::structure::{execute, Operation};
     let mut output = Vec::new();
@@ -73,6 +74,7 @@ fn rewrite(input: &[u8]) -> Result<Vec<u8>> {
     Ok(output)
 }
 
+#[cfg(target_family = "wasm")]
 fn validate(data: &[u8], expected_pages: u32) -> Result<Vec<String>> {
     use crate::structure::{execute, Operation};
     let checked = execute(&Operation::Check, &[data], &mut std::io::sink())?;
@@ -82,6 +84,7 @@ fn validate(data: &[u8], expected_pages: u32) -> Result<Vec<String>> {
     Ok(checked.warnings)
 }
 
+#[cfg(target_family = "wasm")]
 fn recompress(
     input: &mut Vec<u8>,
     instructions: RecompressImagesFile,
@@ -116,24 +119,30 @@ pub fn optimize(host: &impl Host, options: &OptimizeOptions) -> Result<Report> {
         ));
     }
     let original_bytes = host.input_len(0)?;
+    #[cfg(not(target_family = "wasm"))]
+    {
+        optimize_file_backed(host, options, &settings, original_bytes)
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        optimize_wasm(host, options, &settings, original_bytes)
+    }
+}
+
+#[cfg(target_family = "wasm")]
+fn optimize_wasm(
+    host: &impl Host,
+    options: &OptimizeOptions,
+    settings: &Settings,
+    original_bytes: u64,
+) -> Result<Report> {
     if original_bytes > MAX_ENCODED_PDF_BYTES as u64 {
-        if settings.raster() {
-            return Err(domain_error(
-                NativeErrorCode::TooLarge,
-                format!(
-                    "Encoded PDF input ({original_bytes} bytes) exceeds the {MAX_ENCODED_PDF_BYTES}-byte admission ceiling"
-                ),
-            ));
-        }
-        #[cfg(target_family = "wasm")]
         return Err(domain_error(
             NativeErrorCode::TooLarge,
             format!(
                 "Encoded PDF input ({original_bytes} bytes) exceeds the {MAX_ENCODED_PDF_BYTES}-byte admission ceiling"
             ),
         ));
-        #[cfg(not(target_family = "wasm"))]
-        return optimize_file_backed(host, options, &settings, original_bytes);
     }
     let mut input = host.input(0)?;
     let facts = pdf_conformance_facts_from_source(&input.as_slice(), original_bytes, false)?;
@@ -157,7 +166,13 @@ pub fn optimize(host: &impl Host, options: &OptimizeOptions) -> Result<Report> {
     };
     let total = page_count * 2 + 4;
     let replaced = if settings.raster() {
-        let (tail, replaced) = raster::replace(host, &input, &settings, page_count)?;
+        let (tail, replaced) = raster::replace(
+            host,
+            &input.as_slice(),
+            original_bytes,
+            settings,
+            page_count,
+        )?;
         input.extend_from_slice(&tail);
         replaced
     } else {
@@ -343,14 +358,18 @@ fn run_file_backed_recompress_and_rewrite<S: ByteSource>(
     settings: &Settings,
     page_count: u32,
     strip_pdfa: bool,
+    replaced: &[u32],
 ) -> Result<(u64, OptimizeDiagnostics, BTreeSet<u32>)> {
     use crate::job_source::{scratch_source, ChainedSource};
     use evb_pdf_reader::pdf_source::RangeCacheSource;
 
     let total = page_count * 2 + 4;
     let lossy = settings.mode == OptimizeMode::Lossy;
-    let mut diagnostics = OptimizeDiagnostics::default();
-    let mut changed = BTreeSet::new();
+    let mut diagnostics = OptimizeDiagnostics {
+        replaced_pages: replaced.len() as u32,
+        ..Default::default()
+    };
+    let mut changed = BTreeSet::from_iter(replaced.iter().copied());
     let make_instructions = |lossless: bool, metadata: bool| RecompressImagesFile {
         lossless_only: lossless,
         target_dpi: if lossless {
@@ -363,7 +382,7 @@ fn run_file_backed_recompress_and_rewrite<S: ByteSource>(
         skip_pages: if lossless && !settings.lossless_image_optimization {
             (1..=page_count).collect()
         } else {
-            Vec::new()
+            replaced.to_vec()
         },
         color_mode: if settings.color_mode == OptimizeColor::Original {
             RecompressColorMode::Original
@@ -411,31 +430,35 @@ fn run_file_backed_recompress_and_rewrite<S: ByteSource>(
     if let Some(tail_len) = pass0_tail_len {
         drop(base);
         drop(pdf);
-        let chained = ChainedSource {
-            base: source,
-            base_len: source_len,
-            tail: scratch_source(host, "opt-pass0-tail"),
-            tail_len,
+        let mut run = || -> Result<u64> {
+            let chained = ChainedSource {
+                base: source,
+                base_len: source_len,
+                tail: scratch_source(host, "opt-pass0-tail"),
+                tail_len,
+            };
+            let chained_len = source_len
+                .checked_add(tail_len)
+                .ok_or("Optimized PDF size overflow")?;
+            let mut pdf2 =
+                SourcePdf::open_append_base(RangeCacheSource::new(&chained), chained_len)?;
+            let mut base2 = pdf2.take_append_base()?;
+            let instructions = make_instructions(true, false);
+            let report = recompress_images_with_pin_budget(
+                &mut base2,
+                Some(&pdf2 as StructuralSource),
+                &instructions,
+                MAX_PIN_TRAVERSAL_NODES,
+                host.workers(),
+                || Ok(host.progress(total - 3, total)?),
+            )?;
+            diagnostics.record_pass(&mut changed, &report);
+            host.progress(total - 2, total)?;
+            write_optimized_from_incremental(host, &chained, pdf2, base2)
         };
-        let chained_len = source_len
-            .checked_add(tail_len)
-            .ok_or("Optimized PDF size overflow")?;
-        let mut pdf2 = SourcePdf::open_append_base(RangeCacheSource::new(&chained), chained_len)?;
-        let mut base2 = pdf2.take_append_base()?;
-        let instructions = make_instructions(true, false);
-        let report = recompress_images_with_pin_budget(
-            &mut base2,
-            Some(&pdf2 as StructuralSource),
-            &instructions,
-            MAX_PIN_TRAVERSAL_NODES,
-            host.workers(),
-            || Ok(host.progress(total - 3, total)?),
-        )?;
-        diagnostics.record_pass(&mut changed, &report);
-        host.progress(total - 2, total)?;
-        let written = write_optimized_from_incremental(host, &chained, pdf2, base2);
+        let result = run();
         let _ = host.remove("opt-pass0-tail");
-        return Ok((written?, diagnostics, changed));
+        return Ok((result?, diagnostics, changed));
     }
 
     if need_lossless_pass {
@@ -462,7 +485,7 @@ fn optimize_file_backed(
     settings: &Settings,
     original_bytes: u64,
 ) -> Result<Report> {
-    use crate::job_source::scratch_source;
+    use crate::job_source::{scratch_source, ChainedSource};
     use crate::structure::{execute_sources, Operation};
     use evb_pdf_reader::pdf_source::RangeCacheSource;
 
@@ -484,20 +507,71 @@ fn optimize_file_backed(
     }
     let strip_pdfa = remove && facts.pdfa_level.is_some();
     let page_count = {
-        let pdf = SourcePdf::open_append_base(RangeCacheSource::new(&source), original_bytes)?;
-        PageTreeResolver::new(&pdf.document)?.page_count()
+        let mut pdf = SourcePdf::open_append_base(RangeCacheSource::new(&source), original_bytes)?;
+        let page_count = PageTreeResolver::new(&pdf.document)?.page_count();
+        pdf.document.prune_objects();
+        for (&id, obj) in &pdf.document.objects {
+            if let Object::Stream(stream) = obj {
+                let raw_len = pdf
+                    .stream_range(id)
+                    .map_or(stream.content.len() as u64, |(_, _, stream_len)| stream_len);
+                if raw_len > MAX_ENCODED_PDF_BYTES as u64 {
+                    return Err(domain_error(
+                        NativeErrorCode::TooLarge,
+                        format!(
+                            "Encoded PDF stream ({raw_len} bytes) exceeds the {MAX_ENCODED_PDF_BYTES}-byte admission ceiling"
+                        ),
+                    ));
+                }
+            }
+        }
+        page_count
     };
     let total = page_count * 2 + 4;
+    let (raster_tail, replaced) = if settings.raster() {
+        raster::replace(host, &source, original_bytes, settings, page_count)?
+    } else {
+        (Vec::new(), Vec::new())
+    };
     host.progress(total - 3, total)?;
 
-    let (optimized_bytes, mut diagnostics, changed) = run_file_backed_recompress_and_rewrite(
-        host,
-        &source,
-        original_bytes,
-        settings,
-        page_count,
-        strip_pdfa,
-    )?;
+    let (optimized_bytes, mut diagnostics, changed) = if !raster_tail.is_empty() {
+        let tail_len = write_scratch_file(host, "opt-raster-tail", &raster_tail)?;
+        drop(raster_tail);
+        let run = || -> Result<(u64, OptimizeDiagnostics, BTreeSet<u32>)> {
+            let chained = ChainedSource {
+                base: &source,
+                base_len: original_bytes,
+                tail: scratch_source(host, "opt-raster-tail"),
+                tail_len,
+            };
+            let chained_len = original_bytes
+                .checked_add(tail_len)
+                .ok_or("Optimized PDF size overflow")?;
+            run_file_backed_recompress_and_rewrite(
+                host,
+                &chained,
+                chained_len,
+                settings,
+                page_count,
+                strip_pdfa,
+                &replaced,
+            )
+        };
+        let result = run();
+        let _ = host.remove("opt-raster-tail");
+        result?
+    } else {
+        run_file_backed_recompress_and_rewrite(
+            host,
+            &source,
+            original_bytes,
+            settings,
+            page_count,
+            strip_pdfa,
+            &replaced,
+        )?
+    };
 
     let optimized_pages = changed.len() as u32;
     diagnostics.changed_page_numbers = changed.into_iter().take(50).collect();

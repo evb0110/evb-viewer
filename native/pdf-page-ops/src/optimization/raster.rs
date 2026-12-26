@@ -5,8 +5,9 @@ use evb_pdf_image_combine::{
     write_pdf, FramePolicy, ImageCompression, ImageProcessing, ImageSpec, InputSource, PageSpec,
     PdfBuildOptions, PdfPageSize,
 };
-use evb_pdf_reader::pdf_source::viewer::{
-    appearances::ReaderSliceOptions, slice::read_selected_page_slice,
+use evb_pdf_reader::pdf_source::{
+    viewer::{appearances::ReaderSliceOptions, slice::read_selected_page_slice},
+    RangeCacheSource,
 };
 use evb_pdf_tile::{ImageBudget, SinglePageSlice, TileBackground, MAX_PDF_BYTES};
 
@@ -138,9 +139,10 @@ fn encode(image: &[u8], size: PdfPageSize, settings: &Settings, workers: usize) 
     )
 }
 
-pub(super) fn replace(
+pub(super) fn replace<S: ByteSource>(
     host: &impl Host,
-    input: &[u8],
+    source: &S,
+    len: u64,
     settings: &Settings,
     count: u32,
 ) -> Result<(Vec<u8>, Vec<u32>)> {
@@ -149,8 +151,7 @@ pub(super) fn replace(
     };
     use std::cell::Cell;
 
-    let len = input.len() as u64;
-    let mut pdf = SourcePdf::open_append_base(input, len)?;
+    let mut pdf = SourcePdf::open_append_base(RangeCacheSource::new(source), len)?;
     let mut base = pdf.take_append_base()?;
     let resolver = PageTreeResolver::new(&base.previous_document)?;
     let structural = Some(&pdf as StructuralSource);
@@ -205,7 +206,10 @@ pub(super) fn replace(
                 if let Some(plan) = plan_render(geometry, dpi) {
                     let viewer = match &mut session {
                         Some(viewer) => viewer,
-                        None => session.insert(ViewerSourceSession::request(input, len)?),
+                        None => session.insert(ViewerSourceSession::request(
+                            RangeCacheSource::new(source),
+                            len,
+                        )?),
                     };
                     read_selected_page_slice(
                         &viewer.source,

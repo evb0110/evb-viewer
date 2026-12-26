@@ -121,7 +121,7 @@ pub(crate) fn read_selected_slice<S: ByteSource>(
             "Oversized viewer appearance options",
         ));
     }
-    let options: EvbSliceOptions =
+    let mut options: EvbSliceOptions =
         crate::parse_json_sidecar_bytes(tail, "viewer appearance options")?;
     if options.edits.is_none() && tail.len() > edits::MAX_ORDINARY_TAIL_BYTES {
         return Err(domain_error(
@@ -162,7 +162,7 @@ pub(crate) fn read_selected_slice<S: ByteSource>(
             "Invalid viewer appearance selection",
         ));
     }
-    if let Some(ref slice_edits) = options.edits {
+    if let Some(slice_edits) = options.edits.take() {
         let prepared = edits::prepare_slice_edits(slice_edits)?;
         *options.prepared_edits.borrow_mut() = Some(prepared);
     }
@@ -252,7 +252,7 @@ impl EvbSliceOptions {
     }
 
     fn has_edits(&self) -> bool {
-        self.edits.is_some()
+        self.edits.is_some() || self.prepared_edits.borrow().is_some()
     }
 
     fn layer_config(&self) -> layers::LayerConfig {

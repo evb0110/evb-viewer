@@ -724,8 +724,8 @@ mod tests {
             UserReason::AppDiskFull("/app/data".into()),
             UserReason::TemporaryDiskFull("/tmp".into()),
             UserReason::ChangeUncertain,
-            UserReason::CapturePixels(4096),
-            UserReason::CaptureMiB(16),
+            UserReason::CapturePixels(8192),
+            UserReason::CaptureMiB(128),
         ];
         let notices = reasons
             .iter()

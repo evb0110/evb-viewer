@@ -13,8 +13,8 @@
 
 use super::*;
 use crate::lossless_images::{
-    canonical_bilevel, decode_parms_of_single_filter, encode_smallest_bilevel, single_filter_name,
-    strip_jpeg_metadata, BilevelCodec,
+    admits_bilevel, canonical_bilevel, decode_parms_of_single_filter, encode_smallest_bilevel,
+    single_filter_name, strip_jpeg_metadata, BilevelCodec,
 };
 use crate::page_geometry::resolve_page_user_unit;
 use crate::split_pages::PdfMatrix;
@@ -1382,6 +1382,9 @@ fn prepare_lossless_image_job(
     let is_dct = single_filter_name(document, &dict)
         .flatten()
         .is_some_and(|filter| filter == b"DCTDecode");
+    if !is_dct && !admits_bilevel(document, &dict) {
+        return Ok(PreparedImageJob::UnsupportedZero);
+    }
     let Some(bytes) = stored_image_bytes(incremental, structural, id)? else {
         return Ok(PreparedImageJob::UnsupportedZero);
     };

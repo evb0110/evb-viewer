@@ -10,9 +10,11 @@ use crate::{
 use image::{ImageEncoder, RgbaImage, codecs::png::PngEncoder};
 use std::time::{Duration, Instant};
 
-// packages/contracts/imageExportPlatformFeature.ts
-const MAX_EDGE: i64 = 4096;
-const MAX_PNG: usize = 16 << 20;
+// Bounds the offscreen RGBA capture buffer to at most 8192x8192x4 = 256 MiB,
+// covering 5K, 6K, and 8K HiDPI viewports without risking runaway allocation.
+const MAX_EDGE: i64 = 8192;
+// Caps the encoded PNG payload handed to the macOS pasteboard or agent API (128 MiB).
+const MAX_PNG: usize = 128 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Page {
@@ -54,7 +56,7 @@ impl Plan {
         }
         if bounds[2] - bounds[0] > MAX_EDGE || bounds[3] - bounds[1] > MAX_EDGE {
             return Err(
-                Error::new("size", "Select a smaller region (4096 px per side)")
+                Error::new("size", "Select a smaller region (8192 px per side)")
                     .with_reason(crate::engine::UserReason::CapturePixels(MAX_EDGE as usize)),
             );
         }
@@ -123,7 +125,7 @@ impl Plan {
         }
         session.close()?;
         snapshot::check(stop)?;
-        Captured::encode(image)
+        Ok(Captured { image })
     }
 }
 
@@ -143,34 +145,58 @@ fn receive(session: &mut Session, stop: &Stop, deadline: Instant) -> Result<Repl
     ))
 }
 
+struct BoundedVec {
+    bytes: Vec<u8>,
+    max_len: usize,
+    exceeded: bool,
+}
+
+impl std::io::Write for BoundedVec {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.bytes.len().saturating_add(buf.len()) > self.max_len {
+            self.exceeded = true;
+            return Err(std::io::Error::other("png size limit exceeded"));
+        }
+        self.bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 pub struct Captured {
-    pub png: Vec<u8>,
-    #[cfg(not(target_os = "macos"))]
     pub image: RgbaImage,
 }
 
 impl Captured {
-    fn encode(image: RgbaImage) -> Result<Self, Error> {
-        let mut png = Vec::new();
-        PngEncoder::new(&mut png)
-            .write_image(
-                &image,
-                image.width(),
-                image.height(),
-                image::ExtendedColorType::Rgba8,
+    pub fn into_png(self) -> Result<Vec<u8>, Error> {
+        self.into_png_with_limit(MAX_PNG)
+    }
+
+    fn into_png_with_limit(self, max_png: usize) -> Result<Vec<u8>, Error> {
+        let mut writer = BoundedVec {
+            bytes: Vec::new(),
+            max_len: max_png,
+            exceeded: false,
+        };
+        let encode = PngEncoder::new(&mut writer).write_image(
+            &self.image,
+            self.image.width(),
+            self.image.height(),
+            image::ExtendedColorType::Rgba8,
+        );
+        if writer.exceeded {
+            let limit_mib = (max_png >> 20).max(1);
+            return Err(Error::new(
+                "size",
+                format!("Select a smaller region ({limit_mib} MiB PNG limit)"),
             )
-            .map_err(|error| Error::new("png", error))?;
-        if png.len() > MAX_PNG {
-            return Err(
-                Error::new("size", "Select a smaller region (16 MiB PNG limit)")
-                    .with_reason(crate::engine::UserReason::CaptureMiB(MAX_PNG >> 20)),
-            );
+            .with_reason(crate::engine::UserReason::CaptureMiB(limit_mib)));
         }
-        Ok(Self {
-            png,
-            #[cfg(not(target_os = "macos"))]
-            image,
-        })
+        encode.map_err(|error| Error::new("png", error))?;
+        Ok(writer.bytes)
     }
 }
 
@@ -199,12 +225,55 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        // 5K/6K HiDPI full-pane selections (>4096 px, <=8192 px) are accepted.
+        let hidpi = Plan::freeze(
+            [0, 0, 6016, 3384],
+            [page(1, 0, 0), page(2, 5396, 2584)].into_iter(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(hidpi.bounds, [0, 0, 6016, 3384]);
+
+        // Above 8192 px is still refused with CapturePixels(8192).
+        let oversize = Plan::freeze(
+            [0, 0, 8193, 100],
+            [page(1, 0, 0), page(2, 8000, 0)].into_iter(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            oversize.user_reason,
+            Some(crate::engine::UserReason::CapturePixels(8192))
+        );
+    }
+
+    #[test]
+    fn high_entropy_png_above_16_mib_is_accepted_and_over_limit_is_refused() {
+        // 2400 x 2400 pseudo-random RGBA produces a ~23 MiB PNG (>16 MiB, <=128 MiB).
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut raw = vec![0u8; 2400 * 2400 * 4];
+        for chunk in raw.chunks_exact_mut(8) {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            chunk.copy_from_slice(&state.to_le_bytes());
+        }
+        let image = RgbaImage::from_raw(2400, 2400, raw).unwrap();
+        let png = Captured {
+            image: image.clone(),
+        }
+        .into_png()
+        .unwrap();
         assert!(
-            Plan::freeze(
-                [0, 0, 5000, 100],
-                [page(1, 0, 0), page(2, 4000, 0)].into_iter()
-            )
-            .is_err()
+            png.len() > (16 << 20),
+            "synthetic capture should exceed old 16 MiB PNG limit (got {} bytes)",
+            png.len()
+        );
+        let refused = Captured { image }
+            .into_png_with_limit(16 << 20)
+            .unwrap_err();
+        assert_eq!(
+            refused.user_reason,
+            Some(crate::engine::UserReason::CaptureMiB(16))
         );
     }
 
@@ -221,7 +290,8 @@ mod tests {
                 .unwrap()
                 .unwrap();
             let capture = plan.render(&source, 512, &Stop::default()).unwrap();
-            image::load_from_memory(&capture.png).unwrap().into_rgba8()
+            let png = capture.into_png().unwrap();
+            image::load_from_memory(&png).unwrap().into_rgba8()
         };
         let pieces = [page(1, 0, 0), page(2, 641, 70)];
         let full = render([0, 0, 1261, 870], &pieces);
