@@ -215,7 +215,7 @@
               keypath="docs.unsigned.linuxLi2"
               tag="li"
             >
-              <template #command><code>sudo apt install ./EVB-Viewer-*.deb</code></template>
+              <template #command><code>sudo apt install ./EVB-Viewer-&lt;version&gt;-&lt;arch&gt;.deb</code></template>
             </LandingTranslation>
             <li>{{ t('docs.unsigned.linuxLi3') }}</li>
           </ul>

@@ -387,7 +387,7 @@ export default {
             android: 'Android',
             androidArch: 'Android 10 or later, ARM64',
             androidInstallers: 'Signed APK, in-app updates',
-            linuxInstallers: 'DEB, in-app updates',
+            linuxInstallers: 'DEB, in-app updates on supported installations',
         },
     },
     docs: {
@@ -457,7 +457,7 @@ export default {
             macosHeading: 'macOS (DMG):',
             macosLi1: 'Open the DMG and drag EVB Viewer into Applications.',
             macosLi2:
-                'macOS builds are Developer ID signed and notarized by Apple. Launch EVB Viewer from Applications; future updates install in the app.',
+                'macOS builds are Developer ID signed and notarized by Apple. Launch EVB Viewer from Applications. If you cannot update that copy, ask an administrator or install a copy in the Applications folder inside your home folder.',
             windowsHeading: 'Windows (EXE):',
             windowsLi1: 'Run the installer EXE from Downloads.',
             windowsLi2: 'If SmartScreen appears, click {moreInfo}, then {runAnyway}.',
@@ -470,8 +470,9 @@ export default {
             androidUpdates: 'You’ll receive future updates in the app.',
             androidOcr: 'OCR language models download when you first use each language.',
             linuxHeading: 'Linux (DEB):',
-            linuxLi1: 'Install with your package manager or double-click the DEB in your software center.',
-            linuxLi2: 'CLI option: {command}.',
+            linuxLi1:
+                'Save your work and close EVB Viewer and any assistant using it before installing. Install with your package manager or double-click the DEB in your software center.',
+            linuxLi2: 'In the download folder, run {command} with the name of the downloaded .deb.',
             linuxLi3:
                 'After install, launch EVB Viewer from your desktop app launcher. Supported DEB installations with polkit and systemd receive in-app updates; otherwise the app offers a manual download.',
         },
@@ -489,7 +490,7 @@ export default {
             intro: 'Choose {menuPath} and select one or more files.',
             li1: 'Supported file types include PDF, DjVu, PNG, JPG/JPEG, TIFF, BMP, WEBP, and GIF.',
             li2: 'You can select multiple PDFs, DjVu files, or images at once. Browser merge is memory-capped; use desktop for larger batches.',
-            li3: 'A single file keeps its own name with a .pdf extension; combining multiple files opens an unsaved PDF named {example} beside the first file, ready for Save As.',
+            li3: 'On desktop, a single file keeps its name with .pdf, and a combined PDF opens unsaved; Save As proposes a name such as {example} beside the first selected file.',
             li4: 'If a document is already open, combined output opens in a new tab so current work stays intact.',
             li5: '{openRecent} keeps history and includes a command to clear recent files.',
             convertIntro: 'Open a DjVu file. Click {menuPath} above the first page and choose your conversion settings.',

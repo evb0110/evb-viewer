@@ -396,7 +396,7 @@ export default {
             android: 'Android',
             androidArch: 'Android 10 ou posterior, ARM64',
             androidInstallers: 'APK assinado, atualizações no aplicativo',
-            linuxInstallers: 'DEB, atualizações no aplicativo',
+            linuxInstallers: 'DEB, atualizações no aplicativo em instalações compatíveis',
         },
     },
     docs: {
@@ -467,7 +467,7 @@ export default {
             macosHeading: 'macOS (DMG):',
             macosLi1: 'Abra o DMG e arraste o EVB Viewer para a pasta Applications.',
             macosLi2:
-                'As compilações para macOS são assinadas com Developer ID e autenticadas pela Apple. Inicie o EVB Viewer pela pasta Applications; futuras atualizações são instaladas no aplicativo.',
+                'As compilações para macOS são assinadas com Developer ID e autenticadas pela Apple. Inicie o EVB Viewer pela pasta Applications. Se não puder atualizar essa cópia, peça a um administrador ou instale uma cópia na pasta Applications dentro da sua pasta pessoal.',
             windowsHeading: 'Windows (EXE):',
             windowsLi1: 'Execute o instalador EXE da pasta Downloads.',
             windowsLi2: 'Se o SmartScreen aparecer, clique em {moreInfo}, depois em {runAnyway}.',
@@ -482,8 +482,9 @@ export default {
             androidUpdates: 'Você receberá as próximas atualizações no aplicativo.',
             androidOcr: 'Os modelos de OCR são baixados na primeira vez que você usa cada idioma.',
             linuxHeading: 'Linux (DEB):',
-            linuxLi1: 'Instale com seu gerenciador de pacotes ou clique duas vezes no DEB na central de software.',
-            linuxLi2: 'Opção de linha de comando: {command}.',
+            linuxLi1:
+                'Salve seu trabalho e feche o EVB Viewer e qualquer assistente que o esteja usando antes de instalar. Instale o DEB com seu gerenciador de pacotes ou clicando duas vezes nele na central de software.',
+            linuxLi2: 'Na pasta de downloads, execute {command} com o nome do arquivo .deb baixado.',
             linuxLi3:
                 'Após a instalação, inicie o EVB Viewer pelo lançador de aplicativos do desktop. Instalações DEB compatíveis com polkit e systemd recebem atualizações no aplicativo; caso contrário, o aplicativo oferece o download manual.',
         },
@@ -501,7 +502,7 @@ export default {
             intro: 'Use {menuPath} para abrir arquivos suportados. Fluxos de trabalho do navegador cobrem PDFs, arquivos DjVu e imagens comuns; desktop é melhor para limpeza de digitalizações e trabalhos de mesclagem maiores.',
             li1: 'Tipos de arquivo suportados incluem PDF, DjVu, PNG, JPG/JPEG, TIFF, BMP, WEBP e GIF.',
             li2: 'Você pode selecionar múltiplos PDFs, arquivos DjVu ou imagens de uma vez. A mesclagem no navegador tem limite de memória; use desktop para lotes maiores.',
-            li3: 'Um único arquivo mantém o próprio nome com a extensão .pdf; combinar vários arquivos abre um PDF não salvo chamado {example} ao lado do primeiro arquivo, pronto para Salvar Como.',
+            li3: 'No desktop, um único arquivo mantém seu nome com .pdf e um PDF combinado abre sem ser salvo; Salvar como propõe um nome como {example} ao lado do primeiro arquivo selecionado.',
             li4: 'Se um documento já estiver aberto, a saída combinada abre em uma nova aba para que o trabalho atual permaneça intacto.',
             li5: '{openRecent} mantém histórico e inclui um comando para limpar arquivos recentes.',
             convertIntro: 'Abra um arquivo DjVu. Clique em {menuPath} acima da primeira página e escolha as opções de conversão.',

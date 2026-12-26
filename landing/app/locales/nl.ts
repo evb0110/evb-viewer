@@ -391,7 +391,7 @@ export default {
             android: 'Android',
             androidArch: 'Android 10 of nieuwer, ARM64',
             androidInstallers: 'Ondertekende APK, updates in de app',
-            linuxInstallers: 'DEB, updates in de app',
+            linuxInstallers: 'DEB, updates in de app op ondersteunde installaties',
         },
     },
     docs: {
@@ -461,7 +461,7 @@ export default {
             macosHeading: 'macOS (DMG):',
             macosLi1: 'Open de DMG en sleep EVB Viewer naar Programma’s.',
             macosLi2:
-                'macOS-builds zijn ondertekend met een Developer ID en door Apple genotariseerd. Start EVB Viewer vanuit Programma’s; toekomstige updates worden in de app geïnstalleerd.',
+                'macOS-builds zijn ondertekend met een Developer ID en door Apple genotariseerd. Start EVB Viewer vanuit Programma’s. Kun je die kopie niet bijwerken, vraag dan een beheerder of installeer een kopie in de map Programma’s in je thuismap.',
             windowsHeading: 'Windows (EXE):',
             windowsLi1: 'Voer de EXE-installer uit vanuit Downloads.',
             windowsLi2: 'Als SmartScreen verschijnt, klik op {moreInfo} en daarna op {runAnyway}.',
@@ -476,8 +476,9 @@ export default {
             androidUpdates: 'Je ontvangt toekomstige updates in de app.',
             androidOcr: 'OCR-modellen worden gedownload wanneer je een taal voor het eerst gebruikt.',
             linuxHeading: 'Linux (DEB):',
-            linuxLi1: 'Installeer met je pakketbeheerder of dubbelklik op de DEB in je softwarecentrum.',
-            linuxLi2: 'CLI-optie: {command}.',
+            linuxLi1:
+                'Sla je werk op en sluit EVB Viewer en elke assistent die de app gebruikt vóór de installatie. Installeer de DEB met je pakketbeheerder of dubbelklik erop in het softwarecentrum.',
+            linuxLi2: 'Voer in de downloadmap {command} uit met de naam van het gedownloade .deb-bestand.',
             linuxLi3:
                 'Start EVB Viewer na installatie vanuit de app-launcher van je desktop. Ondersteunde DEB-installaties met polkit en systemd ontvangen updates in de app; anders biedt de app een handmatige download aan.',
         },
@@ -495,7 +496,7 @@ export default {
             intro: 'Gebruik {menuPath} om ondersteunde bestanden te openen. Browserworkflows dekken PDF’s, DjVu-bestanden en gangbare afbeeldingen; desktop is beter voor scanopschoning en grotere samenvoegklussen.',
             li1: 'Ondersteunde bestandstypen zijn PDF, DjVu, PNG, JPG/JPEG, TIFF, BMP, WEBP en GIF.',
             li2: 'Je kunt meerdere PDF’s, DjVu-bestanden of afbeeldingen tegelijk selecteren. Browser-samenvoegen is geheugenbeperkt; gebruik desktop voor grotere batches.',
-            li3: 'Eén bestand behoudt zijn eigen naam met de extensie .pdf; het combineren van meerdere bestanden opent een niet-opgeslagen PDF met de naam {example} naast het eerste bestand, klaar voor Opslaan als.',
+            li3: 'Op de desktop behoudt één bestand zijn naam met .pdf en opent een gecombineerd PDF-bestand niet-opgeslagen; Opslaan als stelt een naam zoals {example} voor naast het eerst gekozen bestand.',
             li4: 'Als er al een document open is, opent gecombineerde uitvoer in een nieuw tabblad zodat huidig werk intact blijft.',
             li5: '{openRecent} bewaart geschiedenis en bevat een opdracht om recente bestanden te wissen.',
             convertIntro: 'Open een DjVu-bestand. Klik boven de eerste pagina op {menuPath} en kies de conversieopties.',

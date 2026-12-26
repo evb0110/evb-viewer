@@ -394,7 +394,7 @@ export default {
             android: 'Android',
             androidArch: 'Android 10 o successivo, ARM64',
             androidInstallers: 'APK firmato, aggiornamenti nell’app',
-            linuxInstallers: 'DEB, aggiornamenti nell’app',
+            linuxInstallers: 'DEB, aggiornamenti nell’app sulle installazioni supportate',
         },
     },
     docs: {
@@ -464,7 +464,7 @@ export default {
             macosHeading: 'macOS (DMG):',
             macosLi1: 'Apri il DMG e trascina EVB Viewer in Applicazioni.',
             macosLi2:
-                'Le build macOS sono firmate con Developer ID e notarizzate da Apple. Avvia EVB Viewer da Applicazioni; i futuri aggiornamenti si installano nell’app.',
+                'Le build macOS sono firmate con Developer ID e notarizzate da Apple. Avvia EVB Viewer da Applicazioni. Se non puoi aggiornare quella copia, chiedi a un amministratore o installa una copia nella cartella Applicazioni dentro la tua cartella utente.',
             windowsHeading: 'Windows (EXE):',
             windowsLi1: 'Esegui l’installer EXE da Download.',
             windowsLi2: 'Se appare SmartScreen, fai clic su {moreInfo}, poi su {runAnyway}.',
@@ -480,8 +480,9 @@ export default {
             androidUpdates: 'Riceverai i prossimi aggiornamenti nell’app.',
             androidOcr: 'I modelli OCR vengono scaricati al primo utilizzo di ogni lingua.',
             linuxHeading: 'Linux (DEB):',
-            linuxLi1: 'Installa con il gestore pacchetti o fai doppio clic sul DEB nel tuo centro software.',
-            linuxLi2: 'Opzione CLI: {command}.',
+            linuxLi1:
+                'Salva il lavoro e chiudi EVB Viewer e qualsiasi assistente che lo sta usando prima di installare. Installa il DEB con il gestore pacchetti o con un doppio clic nel centro software.',
+            linuxLi2: 'Nella cartella dei download, esegui {command} con il nome del file .deb scaricato.',
             linuxLi3:
                 'Dopo l’installazione, avvia EVB Viewer dal launcher delle applicazioni del desktop. Le installazioni DEB supportate con polkit e systemd ricevono gli aggiornamenti nell’app; altrimenti l’app offre un download manuale.',
         },
@@ -499,7 +500,7 @@ export default {
             intro: 'Usa {menuPath} per aprire file supportati. I flussi browser coprono PDF, file DjVu e immagini comuni; il desktop è migliore per la pulizia delle scansioni e lavori di unione più grandi.',
             li1: 'I tipi di file supportati includono PDF, DjVu, PNG, JPG/JPEG, TIFF, BMP, WEBP e GIF.',
             li2: 'Puoi selezionare più PDF, file DjVu o immagini insieme. L’unione nel browser è limitata dalla memoria; usa il desktop per lotti più grandi.',
-            li3: 'Un singolo file mantiene il proprio nome con estensione .pdf; combinando più file si apre un PDF non salvato chiamato {example} accanto al primo file, pronto per Salva con nome.',
+            li3: 'Su desktop, un singolo file mantiene il proprio nome con .pdf e un PDF combinato si apre non salvato; Salva con nome propone un nome come {example} accanto al primo file selezionato.',
             li4: 'Se un documento è già aperto, l’output combinato si apre in una nuova scheda così il lavoro corrente resta intatto.',
             li5: '{openRecent} conserva la cronologia e include un comando per cancellare i file recenti.',
             convertIntro: 'Apri un file DjVu. Fai clic su {menuPath} sopra la prima pagina e scegli le opzioni di conversione.',

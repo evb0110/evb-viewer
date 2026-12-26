@@ -86,7 +86,7 @@ export function buildLandingLlmsTxt(options: ILandingLlmsTxtOptions): string {
         '- Available in the desktop app only; off by default and enabled in Settings under external MCP.',
         '- Binds to loopback only: `http://127.0.0.1:38671` for packaged builds (`evb_viewer`) and `http://127.0.0.1:38672` for development builds (`evb_viewer_dev`), or set `EVB_MCP_PORT`.',
         '- Requires `Authorization: Bearer <token>`; the token is stored in `agent-mcp/bearer-token` inside the app user data directory or overridden via `EVB_MCP_TOKEN`.',
-        '- For stdio-only MCP clients, run the EVB Viewer executable with `--mcp-proxy` and set `EVB_MCP_URL` and `EVB_MCP_TOKEN` (legacy pre-0.2.0 `ELECTRON_RUN_AS_NODE=1` proxy configs remain supported).',
+        '- For stdio-only MCP clients, run the EVB Viewer executable with `--mcp-proxy` and set `EVB_MCP_URL` and `EVB_MCP_TOKEN` (older Electron proxy configs are recognized if they still point to the installed executable; otherwise reconnect with the setup guide).',
         '',
         '## Optional',
         '',
