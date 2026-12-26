@@ -126,7 +126,7 @@ mod tests {
             (far("/b/Other.pdf", None), false),
             (far("/a/Report.pdf", None), true),
             // A disk of this computer is the way out.
-            (near("/home/Report.pdf", Some((1, 7))), false),
+            (near("/disk/Report.pdf", Some((1, 7))), false),
         ] {
             assert_eq!(report.may_be(&other), may_be, "{other:?}");
             assert_eq!(other.may_be(&report), may_be, "{other:?}");
