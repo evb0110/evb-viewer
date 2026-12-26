@@ -294,7 +294,7 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
                     "mcp-guide-repair",
                     t("settings.agentMcpRepair"),
                     theme,
-                    |window, cx| runtime::repair(window, cx),
+                    runtime::repair,
                 )))
             },
         );
