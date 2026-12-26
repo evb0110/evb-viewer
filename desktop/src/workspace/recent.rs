@@ -513,15 +513,6 @@ impl Recent {
         Ok(self.entries.len() != before)
     }
 
-    pub(super) fn mark(&mut self, path: &str, availability: Availability) -> bool {
-        let keep_verified = self
-            .entries
-            .iter()
-            .find(|entry| entry.original_path == path)
-            .is_some_and(|entry| entry.view_verified);
-        self.mark_probe(path, availability, keep_verified)
-    }
-
     pub(super) fn mark_probe(
         &mut self,
         path: &str,
@@ -800,7 +791,8 @@ impl Recent {
         })
     }
 
-    /// The view a reader left `path` at, when its bytes are the ones it was left on.
+    /// Tests probe the fixture on disk. The app uses the fact from its open grant.
+    #[cfg(test)]
     pub fn view(entries: &[Entry], path: &Path) -> Option<ReadingView> {
         let fact = witness::path_fact(path).ok().flatten()?;
         Self::view_for(entries, path, &fact)
@@ -1151,7 +1143,7 @@ pub(super) mod tests {
         assert!(recent.remember(&second, &left(&second), view(7)).unwrap());
         assert!(!is_missing(&first));
         fs::remove_file(&first).unwrap();
-        assert!(recent.mark(&first.to_string_lossy(), Availability::Unreachable));
+        assert!(recent.mark_probe(&first.to_string_lossy(), Availability::Unreachable, false));
         assert!(!recent.entries()[0].unavailable());
         assert!(recent.entries()[1].unavailable());
         assert!(is_missing(&first));
@@ -1235,7 +1227,7 @@ pub(super) mod tests {
         };
         let saved = || names(&Recent::load(Some(dir.path()), false).unwrap());
         for name in ["a", "b", "c"] {
-            assert!(recent.mark(&path(name), Availability::Gone));
+            assert!(recent.mark_probe(&path(name), Availability::Gone, false));
         }
         // "c" did not answer the new check, and "d" was never known as gone.
         let checked = HashMap::from([
@@ -2144,7 +2136,7 @@ pub(super) mod tests {
                 .remember(&unavailable, &witness_of(&unavailable), view(12, 80))
                 .unwrap()
         );
-        recent.mark(&unavailable.to_string_lossy(), Availability::Gone);
+        recent.mark_probe(&unavailable.to_string_lossy(), Availability::Gone, false);
 
         let progress_of = |path: &Path| {
             recent
