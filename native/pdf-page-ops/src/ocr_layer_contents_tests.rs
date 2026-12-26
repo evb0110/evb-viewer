@@ -419,3 +419,196 @@ fn streaming_content_scan_matches_buffered_parse_across_edge_cases() {
         assert_eq!(streamed_scan.unsupported, buffered_scan.unsupported);
     }
 }
+
+#[test]
+fn stream_content_operations_does_not_mutate_callbacks_on_deep_parse_failure() {
+    let mut deep = b"BT /F1 12 Tf (visible) Tj ET /Im1 Do ".to_vec();
+    deep.extend(std::iter::repeat_n(b'[', 55));
+    // Literal string full of closing brackets must not reset nesting depth.
+    deep.extend_from_slice(b"(]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]) ");
+    deep.extend(std::iter::repeat_n(b'[', 55));
+    deep.extend(std::iter::repeat_n(b']', 110));
+    deep.extend_from_slice(b" TJ");
+
+    let mut scan = PageTextScan::with_cover(true);
+    let mut seed = b"BT /F1 12 Tf 3 Tr (seed) Tj ET".to_vec();
+    let (seed_hidden, seed_complete) = scan
+        .scan_bytes(&mut seed, |_| {}, |_, _, _, _, _| false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(seed_hidden, vec![3]);
+    assert!(seed_complete);
+    assert!(scan.hidden);
+    assert!(!scan.painted);
+
+    let mut bytes = deep.clone();
+    let mut ops = 0usize;
+    let mut draws = 0usize;
+    let result = scan
+        .scan_bytes(
+            &mut bytes,
+            |_| ops += 1,
+            |_, _, _, _, _| {
+                draws += 1;
+                false
+            },
+        )
+        .unwrap();
+    assert!(result.is_none(), "expected hard nesting parse failure");
+    assert_eq!(bytes, deep, "input buffer must be restored");
+    assert_eq!(ops, 0, "failing stream must not emit ops before failure");
+    assert_eq!(draws, 0, "failing stream must not emit Do before failure");
+    assert!(scan.hidden);
+    assert!(!scan.painted);
+    assert_eq!(scan.mode, 3);
+}
+
+#[test]
+fn stream_content_operations_reserves_exact_sentinel_space() {
+    let mut bytes = vec![b' '; 65_536];
+    bytes.shrink_to_fit();
+    let original_len = bytes.len();
+    assert_eq!(bytes.capacity(), original_len);
+
+    let result = stream_content_operations(&mut bytes, |_| true).unwrap();
+    assert_eq!(result, Some(true));
+    assert_eq!(bytes.len(), original_len);
+    assert!(
+        bytes.capacity() < original_len + 4096,
+        "expected reserve_exact without doubling buffer, got capacity {} for len {}",
+        bytes.capacity(),
+        original_len
+    );
+}
+
+#[test]
+fn repeated_small_streams_with_xobject_and_incomplete_sibling_refuses_page() {
+    let mut small_stream = Vec::with_capacity(128 * 14 + 32);
+    small_stream.extend_from_slice(b"BT /F1 12 Tf ");
+    for _ in 0..128 {
+        small_stream.extend_from_slice(b"(a) Tj ");
+    }
+    small_stream.extend_from_slice(b"ET");
+
+    let mut deep_fail = b"BT /F1 12 Tf (x) Tj ET ".to_vec();
+    deep_fail.extend(std::iter::repeat_n(b'[', 105));
+    deep_fail.extend(std::iter::repeat_n(b']', 105));
+    deep_fail.extend_from_slice(b" TJ");
+
+    let build_page = |streams: Vec<Vec<u8>>, repeats_of_first: usize| -> Vec<u8> {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+        let img_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 1,
+                "Height" => 1,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            vec![0xff],
+        ));
+        let mut content_refs = Vec::new();
+        for (idx, payload) in streams.into_iter().enumerate() {
+            let sid = doc.add_object(Stream::new(dictionary! {}, payload));
+            let count = if idx == 0 { repeats_of_first } else { 1 };
+            for _ in 0..count {
+                content_refs.push(Object::Reference(sid));
+            }
+        }
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Resources" => dictionary! {
+                "Font" => dictionary! { "F1" => font_id },
+                "XObject" => dictionary! { "Im1" => img_id },
+            },
+            "Contents" => content_refs,
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        bytes
+    };
+
+    // Case 1: repeated small stream with XObject resource (85-4 shape) stays
+    // linear with one live state and preserves visible text.
+    let repeated_pdf = build_page(vec![small_stream.clone()], 512);
+    let mut source =
+        SourcePdf::open_append_base(&repeated_pdf[..], repeated_pdf.len() as u64).unwrap();
+    let mut incremental = source.take_append_base().unwrap();
+    let page_id = *incremental
+        .previous_document
+        .get_pages()
+        .values()
+        .next()
+        .unwrap();
+    incremental
+        .opt_clone_object_to_new_document(page_id)
+        .unwrap();
+    let stripped = strip_previous_ocr_text(
+        &mut incremental,
+        Some(&source as StructuralSource),
+        page_id,
+        StripHiddenText::All,
+    )
+    .unwrap();
+    assert!(stripped.removed_layer_fonts.is_empty());
+    assert!(stripped
+        .kept_fonts
+        .as_ref()
+        .unwrap()
+        .contains(b"F1".as_slice()));
+
+    // Case 2: hidden text in one stream + deep-failing sibling refuses the whole page
+    // in either order without copying scan state.
+    for streams in [
+        vec![
+            b"BT /F1 12 Tf 3 Tr (hidden) Tj ET".to_vec(),
+            deep_fail.clone(),
+        ],
+        vec![deep_fail, b"BT /F1 12 Tf 3 Tr (hidden) Tj ET".to_vec()],
+    ] {
+        let broken_pdf = build_page(streams, 1);
+        let mut source =
+            SourcePdf::open_append_base(&broken_pdf[..], broken_pdf.len() as u64).unwrap();
+        let mut incremental = source.take_append_base().unwrap();
+        let page_id = *incremental
+            .previous_document
+            .get_pages()
+            .values()
+            .next()
+            .unwrap();
+        incremental
+            .opt_clone_object_to_new_document(page_id)
+            .unwrap();
+        let Err(err) = strip_previous_ocr_text(
+            &mut incremental,
+            Some(&source as StructuralSource),
+            page_id,
+            StripHiddenText::All,
+        ) else {
+            panic!("expected whole-page refusal on incomplete sibling");
+        };
+        assert!(
+            err.to_string().contains("completely decoded"),
+            "expected whole-page refusal on incomplete sibling, got: {err}"
+        );
+    }
+}

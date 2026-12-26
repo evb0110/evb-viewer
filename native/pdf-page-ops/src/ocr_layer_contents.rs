@@ -53,6 +53,10 @@ fn rendering_mode(operation: &ContentOperation) -> Option<i64> {
 }
 
 const END_OF_CONTENT: &str = "EvbEndOfContent";
+/// Conservative threshold below `lopdf::reader::MAX_NESTING_DEPTH` (100) so
+/// deeply nested `[` / `<<` constructs fall back to buffered parsing before
+/// mutating live page scan state.
+const NESTING_FALLBACK_DEPTH: usize = 64;
 
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     haystack
@@ -60,17 +64,94 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
         .any(|window| window == needle)
 }
 
+/// Returns `true` when `bytes` must use buffered `parse_content_with_completeness`
+/// rather than `Content::decode_iter`:
+/// - `b"BI"` may trigger `inline_image`'s hard failure or preflight bounds;
+/// - `END_OF_CONTENT` could collide with the appended completeness sentinel;
+/// - deeply nested `[` / `<<` delimiters (`>= 64`) could trigger `lopdf`'s
+///   `MAX_NESTING_DEPTH` (100) hard failure mid-stream.
+fn stream_needs_buffered_parse(bytes: &[u8]) -> bool {
+    if contains_bytes(bytes, b"BI") || contains_bytes(bytes, END_OF_CONTENT.as_bytes()) {
+        return true;
+    }
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' => {
+                i += 1;
+                while i < bytes.len() && !matches!(bytes[i], b'\n' | b'\r') {
+                    i += 1;
+                }
+            }
+            b'(' => {
+                i += 1;
+                let mut parens = 1usize;
+                while i < bytes.len() && parens > 0 {
+                    match bytes[i] {
+                        b'\\' => i = i.saturating_add(2),
+                        b'(' => {
+                            parens += 1;
+                            i += 1;
+                        }
+                        b')' => {
+                            parens -= 1;
+                            i += 1;
+                        }
+                        _ => i += 1,
+                    }
+                }
+            }
+            b'[' => {
+                depth += 1;
+                if depth >= NESTING_FALLBACK_DEPTH {
+                    return true;
+                }
+                i += 1;
+            }
+            b']' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            b'<' if bytes.get(i + 1) == Some(&b'<') => {
+                depth += 1;
+                if depth >= NESTING_FALLBACK_DEPTH {
+                    return true;
+                }
+                i += 2;
+            }
+            b'<' => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'>' {
+                    i += 1;
+                }
+                if i < bytes.len() {
+                    i += 1;
+                }
+            }
+            b'>' if bytes.get(i + 1) == Some(&b'>') => {
+                depth = depth.saturating_sub(1);
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
 /// Streams a PDF content stream's operations without allocating a `Vec<Operation>`.
 ///
 /// Mirrors `parse_content_with_completeness`: returns `Err(_)` on inline-image
 /// preflight refusal, `Ok(None)` on a lopdf decode error, or `Ok(Some(complete))`
-/// when decoded. Stopping early by returning `false` from `on_op` terminates
-/// iteration immediately.
+/// when decoded. Any stream that can fail with a hard `lopdf` decode error is
+/// routed through `parse_content_with_completeness` before invoking `on_op`, so
+/// returning `Ok(None)` never leaves caller state partially mutated. Stopping
+/// early by returning `false` from `on_op` terminates iteration immediately.
 pub(crate) fn stream_content_operations(
     bytes: &mut Vec<u8>,
     mut on_op: impl FnMut(&ContentOperation) -> bool,
 ) -> Result<Option<bool>> {
-    if contains_bytes(bytes, b"BI") || contains_bytes(bytes, END_OF_CONTENT.as_bytes()) {
+    if stream_needs_buffered_parse(bytes) {
         let Ok((content, complete)) = parse_content_with_completeness(bytes)? else {
             return Ok(None);
         };
@@ -84,13 +165,15 @@ pub(crate) fn stream_content_operations(
     // SAFETY(bounds): `bytes` has no `BI` sequence, so `walk_inline_images`
     // is a no-op; appending a space + sentinel operator detects whether
     // `decode_iter` consumed the entire stream (a space never closes an
-    // unterminated `%` comment) without materializing every operation.
+    // unterminated `%` comment, matching `Content::decode_strict`) without
+    // materializing every operation.
     let original_len = bytes.len();
-    bytes.reserve(END_OF_CONTENT.len() + 1);
+    bytes.reserve_exact(END_OF_CONTENT.len() + 1);
     bytes.push(b' ');
     bytes.extend_from_slice(END_OF_CONTENT.as_bytes());
     let mut saw_complete_sentinel = false;
     let mut parse_failed = false;
+    let mut emitted_any = false;
     {
         let mut iter = Content::decode_iter(bytes);
         while let Some(step) = iter.next() {
@@ -100,6 +183,7 @@ pub(crate) fn stream_content_operations(
                     break;
                 }
                 Ok(operation) => {
+                    emitted_any = true;
                     if !on_op(&operation) {
                         break;
                     }
@@ -113,13 +197,16 @@ pub(crate) fn stream_content_operations(
     }
     bytes.truncate(original_len);
     if parse_failed {
+        debug_assert!(
+            !emitted_any,
+            "stream_needs_buffered_parse must pre-route every fallible stream"
+        );
         return Ok(None);
     }
     Ok(Some(saw_complete_sentinel))
 }
 
 /// The graphics state `q` saves and `Q` restores that decides what text shows.
-#[derive(Clone)]
 pub(crate) struct TextPaintState {
     pub(crate) mode: i64,
     /// The current transformation matrix, `None` once a `cm` could not be read.
@@ -139,7 +226,6 @@ use clip::ClipPath;
 /// content streams as a consumer concatenates them. The writer removes text
 /// through this scan and the OCR eligibility inspection reports through it,
 /// so a page the inspection offers for replacement is one the writer accepts.
-#[derive(Clone)]
 pub(crate) struct PageTextScan {
     pub(crate) mode: i64,
     ctm: Option<PdfMatrix>,
@@ -246,15 +332,15 @@ impl PageTextScan {
     }
 
     /// Streams and scans a page content stream directly from `bytes` without
-    /// buffering all decoded operations in memory. Restores `self` if decoding
-    /// fails with a hard parser error (`Ok(None)`).
+    /// buffering all decoded operations or copying page scan state. Fallible
+    /// streams are pre-routed through `parse_content_with_completeness` before
+    /// advancing `self`, so `Ok(None)` leaves `self` untouched.
     pub(crate) fn scan_bytes(
         &mut self,
         bytes: &mut Vec<u8>,
         mut on_op: impl FnMut(&ContentOperation),
         mut on_draw: impl FnMut(Option<&[u8]>, i64, Option<PdfMatrix>, Clip, bool) -> bool,
     ) -> Result<Option<(Vec<usize>, bool)>> {
-        let snapshot = self.clone();
         let mut hidden = Vec::new();
         let parsed = self.scan_with_ops(&mut hidden, &mut on_draw, |visit| {
             stream_content_operations(bytes, |operation| {
@@ -263,13 +349,7 @@ impl PageTextScan {
                 true
             })
         })?;
-        match parsed {
-            Some(complete) => Ok(Some((hidden, complete))),
-            None => {
-                *self = snapshot;
-                Ok(None)
-            }
-        }
+        Ok(parsed.map(|complete| (hidden, complete)))
     }
 
     fn scan_with_ops(
@@ -279,7 +359,6 @@ impl PageTextScan {
         drive: impl FnOnce(&mut dyn FnMut(&ContentOperation)) -> Result<Option<bool>>,
     ) -> Result<Option<bool>> {
         let stream = self.streams;
-        self.streams += 1;
         let mut saw_unencoded_bi = false;
         let mut index = 0usize;
         let Some(complete) = drive(&mut |operation| {
@@ -400,6 +479,7 @@ impl PageTextScan {
         else {
             return Ok(None);
         };
+        self.streams += 1;
         // Uncovered text stays the page's own unless a later stream's scan covers it.
         self.painted = self.painted_uncoverable || !self.uncovered.is_empty();
         hidden.sort_unstable();
@@ -538,10 +618,12 @@ pub(crate) fn strip_previous_ocr_text(
             continue;
         };
         if is_evb_ocr_layer_stream(&bytes) {
-            let mut removed_fonts = Vec::new();
+            let mut removed_fonts: HashSet<Vec<u8>> = HashSet::new();
             if let Ok(Some(_)) = stream_content_operations(&mut bytes, |operation| {
                 if let Some(font) = selected_font_name(operation) {
-                    removed_fonts.push(font.to_vec());
+                    if !removed_fonts.contains(font) {
+                        removed_fonts.insert(font.to_vec());
+                    }
                 }
                 true
             }) {
@@ -550,12 +632,12 @@ pub(crate) fn strip_previous_ocr_text(
             changed = true;
             continue;
         }
-        let mut stream_fonts = Vec::new();
-        let collect_fonts = stripped.kept_fonts.is_some();
         let mut on_op = |operation: &ContentOperation| {
-            if collect_fonts {
+            if let Some(fonts) = stripped.kept_fonts.as_mut() {
                 if let Some(font) = selected_font_name(operation) {
-                    stream_fonts.push(font.to_vec());
+                    if !fonts.contains(font) {
+                        fonts.insert(font.to_vec());
+                    }
                 }
             }
         };
@@ -583,9 +665,6 @@ pub(crate) fn strip_previous_ocr_text(
         };
         if !complete {
             saw_incomplete_stream = true;
-        }
-        if let Some(fonts) = stripped.kept_fonts.as_mut() {
-            fonts.extend(stream_fonts);
         }
         if preserve_foreign {
             kept.push(content_id);
