@@ -199,11 +199,13 @@ impl LayoutParams {
     }
 
     /// Main language's parameters + sub-languages' split strategies (largest)
+    /// and explicit `textord_noise_rowratio` overrides (largest).
     pub fn from_langs<'a>(
         main: &Params,
         subs: impl IntoIterator<Item = &'a Params>,
     ) -> LayoutParams {
         let mut lp = LayoutParams::from_params(main);
+        let default_rowratio = Self::default().textord_noise_rowratio;
         for p in subs {
             lp.pageseg_devanagari_split_strategy = lp
                 .pageseg_devanagari_split_strategy
@@ -211,9 +213,10 @@ impl LayoutParams {
             lp.ocr_devanagari_split_strategy = lp
                 .ocr_devanagari_split_strategy
                 .max(p.int("ocr_devanagari_split_strategy"));
-            lp.textord_noise_rowratio = lp
-                .textord_noise_rowratio
-                .max(p.double("textord_noise_rowratio"));
+            let sub_rowratio = p.double("textord_noise_rowratio");
+            if (sub_rowratio - default_rowratio).abs() > f64::EPSILON {
+                lp.textord_noise_rowratio = lp.textord_noise_rowratio.max(sub_rowratio);
+            }
         }
         lp
     }

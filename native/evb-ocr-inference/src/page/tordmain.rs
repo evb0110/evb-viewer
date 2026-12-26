@@ -411,12 +411,30 @@ fn word_noise_counts(
         } else if bb.height() as f64 >= sizelimit * xh as f64
             && (bb.height() as f32) < xh * 2.0
             && (bb.width() as f64) < xh as f64 * TEXTORD_WIDTH_LIMIT
+            && (h.cblob_area(cb) as f64)
+                < (bb.width() as f64 * bb.height() as f64) * TEXTORD_NOISE_AREA_RATIO
         {
-            // Cursive joined words (e.g. Arabic) can be wider than 2 * xh while
-            // staying within normal letter height and stroke complexity.
+            // Cursive joined words (e.g. Arabic/Syriac) can be wider than 2 * xh while
+            // staying within normal letter height, non-solid fill, and stroke complexity.
+            // Check per-wide-outline fill (for letter-height wide outlines) and vertical
+            // transitions too, because merging a dot into a solid bar dilutes the cblob
+            // fill ratio and `size / 10` scales by width and misses dense vertical teeth
+            // on wide smudges.
             let thr = size / TEXTORD_NOISE_SIZEFRACTION;
             let tc = h.ols.blob_count_transitions(&h.cblobs[cb as usize], thr);
-            if tc < TEXTORD_NOISE_TRANSLIMIT {
+            let wide_outlines_ok = h.cblob_outlines(cb).into_iter().all(|o| {
+                let ol = h.ols.get(o);
+                let ob = ol.bx;
+                if (ob.width() as f32) < xh * 2.0 {
+                    return true;
+                }
+                let non_solid = (ob.height() as f64) < sizelimit * xh as f64
+                    || (h.ols.area(o) as f64)
+                        < (ob.width() as f64 * ob.height() as f64) * TEXTORD_NOISE_AREA_RATIO;
+                let vert_thr = (ob.height() / TEXTORD_NOISE_SIZEFRACTION).max(1);
+                non_solid && ol.count_transitions(vert_thr) < TEXTORD_NOISE_TRANSLIMIT
+            });
+            if tc < TEXTORD_NOISE_TRANSLIMIT && wide_outlines_ok {
                 norm += 1;
             }
         }
@@ -668,17 +686,26 @@ mod tests {
         (h, row)
     }
 
+    fn draw_cursive_stroke(bin: &mut Bitmap, x: i32, y_top: i32) {
+        // Cursive baseline stroke (72x4) with three upright letter teeth/stems
+        // (total 72x26, fill ratio ~0.30, low transition count).
+        fill_rect(bin, x, y_top + 22, x + 72, y_top + 26);
+        fill_rect(bin, x + 6, y_top + 6, x + 10, y_top + 22);
+        fill_rect(bin, x + 32, y_top + 10, x + 36, y_top + 22);
+        fill_rect(bin, x + 60, y_top, x + 64, y_top + 22);
+    }
+
     #[test]
     fn clean_noise_from_row_keeps_cursive_words_with_diacritic_dots() {
-        // Wide cursive strokes (width > 2 * xh, normal height 28px < 2 * 18px)
+        // Wide cursive strokes (width > 2 * xh, normal height 26px < 2 * 18px)
         // accompanied by 3 small 5x5 nuqta dots each (dot:norm = 3:1).
         let mut bin = Bitmap::new(600, 100);
         for i in 0..5 {
             let x = 20 + i * 110;
-            fill_rect(&mut bin, x, 40, x + 72, 68);
-            fill_rect(&mut bin, x + 10, 28, x + 15, 33);
-            fill_rect(&mut bin, x + 30, 28, x + 35, 33);
-            fill_rect(&mut bin, x + 50, 74, x + 55, 79);
+            draw_cursive_stroke(&mut bin, x, 40);
+            fill_rect(&mut bin, x + 14, 28, x + 19, 33);
+            fill_rect(&mut bin, x + 38, 28, x + 43, 33);
+            fill_rect(&mut bin, x + 50, 72, x + 55, 77);
         }
         let lp = LayoutParams::default();
         let (h, row) = row_from_bitmap(&bin, &lp, 18.0);
@@ -688,6 +715,60 @@ mod tests {
         assert!(
             !clean_noise_from_row(&h, row),
             "cursive row with wide letter-height strokes and diacritic dots must not be dropped"
+        );
+    }
+
+    #[test]
+    fn clean_noise_from_row_drops_solid_horizontal_bars_with_dots() {
+        // Solid filled horizontal bars (72x14, 100% fill) plus stray speckles
+        // must not count toward `norm`, even when they fit letter height.
+        let mut bin = Bitmap::new(600, 100);
+        for i in 0..5 {
+            let x = 20 + i * 110;
+            fill_rect(&mut bin, x, 46, x + 72, 60);
+            fill_rect(&mut bin, x + 10, 28, x + 15, 33);
+            fill_rect(&mut bin, x + 30, 28, x + 35, 33);
+            fill_rect(&mut bin, x + 50, 70, x + 55, 75);
+        }
+        let lp = LayoutParams::default();
+        let (h, row) = row_from_bitmap(&bin, &lp, 18.0);
+        let w0 = h.ocr.werdl.ids(h.ocr.rows[row as usize].words)[0];
+        let (dots, norm, _) = word_noise_counts(&h, w0, 18.0, true, false);
+        assert_eq!((dots, norm), (15, 0));
+        assert!(
+            clean_noise_from_row(&h, row),
+            "solid horizontal bars with stray dots must still be dropped as noise"
+        );
+    }
+
+    #[test]
+    fn clean_noise_from_row_drops_wide_jagged_smudges_with_dots() {
+        // Wide serrated smudges (120x20) have low horizontal transitions at
+        // `size / 10 = 12` (larger than tooth height), but dense vertical
+        // transitions at `height / 10 = 2` (>= TEXTORD_NOISE_TRANSLIMIT).
+        let mut bin = Bitmap::new(640, 100);
+        for i in 0..4 {
+            let x0 = 20 + i * 150;
+            fill_rect(&mut bin, x0, 48, x0 + 120, 52);
+            let mut tx = x0;
+            while tx + 4 <= x0 + 120 {
+                fill_rect(&mut bin, tx, 40, tx + 3, 48);
+                fill_rect(&mut bin, tx + 2, 52, tx + 5, 60);
+                tx += 8;
+            }
+            for d in 0..5 {
+                let dx = x0 + 8 + d * 24;
+                fill_rect(&mut bin, dx, 28, dx + 5, 33);
+            }
+        }
+        let lp = LayoutParams::default();
+        let (h, row) = row_from_bitmap(&bin, &lp, 18.0);
+        let w0 = h.ocr.werdl.ids(h.ocr.rows[row as usize].words)[0];
+        let (dots, norm, _) = word_noise_counts(&h, w0, 18.0, true, false);
+        assert_eq!((dots, norm), (20, 0));
+        assert!(
+            clean_noise_from_row(&h, row),
+            "wide jagged smudges with dots must be dropped as noise"
         );
     }
 
@@ -720,5 +801,14 @@ mod tests {
         assert!(sub.set("textord_noise_rowratio", "20.0"));
         let lp = LayoutParams::from_langs(&main, [&sub]);
         assert_eq!(lp.textord_noise_rowratio, 20.0);
+    }
+
+    #[test]
+    fn layout_params_keeps_stricter_main_rowratio_against_default_sublang() {
+        let mut main = Params::default();
+        assert!(main.set("textord_noise_rowratio", "2.0"));
+        let sub = Params::default();
+        let lp = LayoutParams::from_langs(&main, [&sub]);
+        assert_eq!(lp.textord_noise_rowratio, 2.0);
     }
 }
