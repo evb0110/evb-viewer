@@ -49,6 +49,8 @@ function createFixtureRepo() {
         ].join('\n'),
     );
     write('desktop/Cargo.toml', '[package]\nname = "evb-desktop"\n');
+    write('desktop/crates/evb-mcp-input/Cargo.toml', '[package]\nname = "evb-mcp-input"\n');
+    write('desktop/crates/evb-mcp-input/src/lib.rs', 'pub mod input;\n');
     write('desktop/updater/Cargo.toml', '[package]\nname = "evb-updater"\n');
     write('desktop/updater/src/lib.rs', 'pub fn updater() {}\n');
     write('desktop/vendor/evb_pointer/Cargo.toml', '[package]\nname = "evb-pointer"\n');
@@ -95,6 +97,21 @@ describe('desktop-cargo-cache', () => {
         expect(afterVendorEdit.key).not.toBe(base.key);
         expect(afterVendorEdit.registryKey).toBe(base.registryKey);
         expect(base.registryKey).toMatch(/^desktop-cargo-registry-v1-[0-9a-f]{8}$/u);
+
+        // Editing a workspace member crate under desktop/crates/ also moves exact key while keeping restoreKey warm.
+        write('desktop/crates/evb-mcp-input/src/lib.rs', 'pub mod input;\n// v2\n');
+        const afterWorkspaceCrateEdit = computeDesktopCargoCacheKeys({
+            repoRoot: dir,
+            cacheName: 'desktop-debug',
+            target: 'x86_64-unknown-linux-gnu',
+            platform: 'Linux',
+            arch: 'X64',
+            rustcVersion: 'rustc 1.100.0 (abc)',
+            env: { CARGO_PROFILE_DEV_DEBUG: '0' },
+        });
+        expect(afterWorkspaceCrateEdit.restoreKey).toBe(base.restoreKey);
+        expect(afterWorkspaceCrateEdit.key).not.toBe(afterVendorEdit.key);
+        expect(afterWorkspaceCrateEdit.registryKey).toBe(base.registryKey);
 
         // Changing RUSTFLAGS or active rustc version moves restoreKey cleanly while keeping the shared registry key stable.
         const afterLinkerChange = computeDesktopCargoCacheKeys({
@@ -145,6 +162,7 @@ describe('desktop-cargo-cache', () => {
         write(`desktop/target/${target}/debug/build/evb-desktop/leaf.bin`, 'leaf');
         write(`desktop/target/${target}/debug/build/dropped-crate/stale.rlib`, 'stale');
         write(`desktop/target/${target}/debug/build/gpui_platform_windows/keep.rlib`, 'keep-gpui');
+        write(`desktop/target/${target}/debug/build/evb-mcp-input/keep.rlib`, 'keep-mcp-input');
         write(`desktop/target/${target}/debug/build/evb-updater/keep.rlib`, 'keep-updater');
         write(`desktop/target/${target}/debug/evb-viewer-next.exe`, 'exe');
         write(`desktop/target/${target}/debug/incremental/session`, 'inc');
@@ -166,6 +184,7 @@ describe('desktop-cargo-cache', () => {
         expect(existsSync(path.join(cargoHome, 'git'))).toBe(false);
         expect(existsSync(path.join(cargoHome, 'registry/cache/index.crates.io/orphan-0.1.0.crate'))).toBe(false);
         expect(existsSync(path.join(targetDir, target, 'debug/build/gpui_platform_windows/keep.rlib'))).toBe(true);
+        expect(existsSync(path.join(targetDir, target, 'debug/build/evb-mcp-input/keep.rlib'))).toBe(true);
         expect(existsSync(path.join(targetDir, target, 'debug/build/evb-updater/keep.rlib'))).toBe(true);
         expect(existsSync(path.join(cargoHome, 'registry/cache/index.crates.io/dep-1.0.0.crate'))).toBe(true);
 

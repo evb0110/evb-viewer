@@ -5,17 +5,14 @@
 //! or reported unavailable with a reason, so a client can tell what this
 //! build does without trying it.
 pub mod bookmarks;
-mod input;
 mod markup;
-pub(crate) use input::page_number;
-mod pages;
-mod schema;
 
 use super::{
     http::Cancel,
     scope::{Binding, Scopes, Turn},
     workspace::{Command, Kind, TabView, Workspace, WorkspaceView},
 };
+use evb_mcp_input::{input, pages, schema};
 use serde_json::{Map, Value, json};
 use std::sync::OnceLock;
 

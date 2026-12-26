@@ -1652,6 +1652,7 @@ dependencies = [
  "base64",
  "block2 0.6.2",
  "dirs",
+ "evb-mcp-input",
  "evb-pointer",
  "evb-updater",
  "flate2",
@@ -1700,6 +1701,13 @@ dependencies = [
  "url",
  "windows-sys 0.61.2",
  "zbus 6.7.0",
+]
+
+[[package]]
+name = "evb-mcp-input"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

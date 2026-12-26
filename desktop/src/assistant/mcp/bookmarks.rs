@@ -2,7 +2,7 @@
 //! document's metadata holds: the catalog's own entries (`IPdfBookmarkEntry`), so an entry the plan
 //! does not touch keeps its destination, action and name. Pure: the caller reads the outline and
 //! commits the result as one undoable metadata edit on the UI thread, in the step that checked it.
-use super::input::{
+use evb_mcp_input::input::{
     boolean, has, js_number, nullable_string, number, number_array, page_number, raw_string,
     require_pages,
 };

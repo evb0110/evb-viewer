@@ -42,7 +42,7 @@ fn pages_input(input: &Map<String, Value>, id: &str, total: u32) -> Result<Vec<u
     })?;
     let mut out = Vec::new();
     for page in pages {
-        let page = crate::assistant::mcp::page_number(Some(page), u64::from(total), id)? as u32;
+        let page = evb_mcp_input::input::page_number(Some(page), u64::from(total), id)? as u32;
         if !out.contains(&page) {
             out.push(page);
         }
@@ -200,7 +200,7 @@ pub(super) fn parse(id: &str, input: &Map<String, Value>, total: u32) -> Result<
     match id {
         "document.capture_page_image" => {
             if let Some(page) = number(input, "page").or_else(|| number(input, "pageNumber")) {
-                crate::assistant::mcp::page_number(Some(page), u64::from(total), id)?;
+                evb_mcp_input::input::page_number(Some(page), u64::from(total), id)?;
             }
             crop_input(input)?;
         }

@@ -3,10 +3,10 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
 pub const MAX_PAGES: usize = 50;
-pub const MAX_SEARCH_PAGES: usize = 50_000;
+const MAX_SEARCH_PAGES: usize = 50_000;
 const MAX_PAGE: f64 = 2_147_483_647.0;
 
-pub fn normalize(value: &Value, count: Option<u64>) -> Option<u64> {
+fn normalize(value: &Value, count: Option<u64>) -> Option<u64> {
     let number = value.as_f64().filter(|n| n.is_finite())?;
     let page = number.trunc().clamp(1.0, MAX_PAGE) as u64;
     Some(count.map_or(page, |count| page.min(count)))

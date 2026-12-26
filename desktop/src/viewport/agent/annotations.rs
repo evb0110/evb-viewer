@@ -730,7 +730,7 @@ impl Viewer {
         let page = number(input, "page")
             .or_else(|| number(input, "pageNumber"))
             .unwrap_or(self.page as f64);
-        crate::assistant::mcp::page_number(Some(page), self.pages().len() as u64, id)
+        evb_mcp_input::input::page_number(Some(page), self.pages().len() as u64, id)
             .map(|p| p as usize)
     }
 

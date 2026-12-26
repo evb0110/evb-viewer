@@ -1,0 +1,16 @@
+[package]
+name = "evb-mcp-input"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+serde_json = "1.0"
+
+[lints.rust]
+warnings = "deny"
+
+[lints.clippy]
+print_stderr = "deny"

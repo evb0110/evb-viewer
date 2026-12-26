@@ -33,7 +33,7 @@ fn main() {
 /// The names `src/crash_report.rs` may send: our source files, and `NAME-` for each package.
 fn known_sources() {
     let mut names = Vec::new();
-    for folder in ["src", "updater/src", "vendor"] {
+    for folder in ["src", "crates", "updater/src", "vendor"] {
         println!("cargo:rerun-if-changed={folder}");
         rust_files(Path::new(folder), &mut names);
     }
