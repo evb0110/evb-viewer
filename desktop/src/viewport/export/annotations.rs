@@ -102,9 +102,15 @@ fn page_line(item: &TakenOut, strings: &Strings) -> String {
 }
 
 /// The list as text, an empty line between two annotations.
-fn compose(list: &mut [TakenOut], words: &Marked, strings: &Strings) -> String {
+fn compose(
+    list: &mut [TakenOut],
+    words: &Marked,
+    strings: &Strings,
+    notice: Option<String>,
+) -> String {
     place_in_order(list, words);
     let mut blocks = Vec::with_capacity(list.len());
+    blocks.extend(notice);
     for item in list.iter() {
         let mut lines = Vec::new();
         if item.marks_text {
@@ -181,6 +187,23 @@ impl Viewer {
         let (grant, revision) = (document.grant.clone(), document.revision.to_string());
         let owner = shared.read(cx).key;
         let strings = cx.global::<Settings>().active.strings.clone();
+        let notice = shared
+            .read(cx)
+            .inventory()
+            .filter(|read| !read.complete)
+            .map(|read| {
+                if read.unreadable_pages.is_empty() {
+                    strings
+                        .text("annotations.inventoryIncompleteTitle")
+                        .to_owned()
+                } else {
+                    crate::viewport::comments::unreadable_pages_detail(
+                        &read.unreadable_pages,
+                        &strings,
+                        false,
+                    )
+                }
+            });
         let pages = words.pages_to_read();
         let mut target = None;
         if let Some(form) = how.form() {
@@ -198,7 +221,7 @@ impl Viewer {
         cx.notify();
         if target.is_none() && pages == 0 {
             let done = Done {
-                text: compose(&mut list, &words.found, &strings),
+                text: compose(&mut list, &words.found, &strings, notice),
                 count: list.len(),
                 unread: 0,
                 partial: partial(&words.found),
@@ -275,7 +298,7 @@ impl Viewer {
                 if stop.stopped() {
                     return Ok(None);
                 }
-                let text = compose(&mut list, &words.found, &strings);
+                let text = compose(&mut list, &words.found, &strings, notice);
                 if let Some(target) = target
                     && !target.save(&text, &stop, &strings)?
                 {

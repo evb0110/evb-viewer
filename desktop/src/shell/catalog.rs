@@ -167,6 +167,7 @@ impl NoticeText {
         match reason {
             UserReason::AnnotationGone => Self::Key("errors.annotation.gone"),
             UserReason::ReadOnlyLabel => Self::Key("errors.annotation.readOnlyLabel"),
+            UserReason::IncompleteThread => Self::Key("annotations.incompleteThread"),
             UserReason::LockedNote => Self::Key("errors.annotation.lockedNote"),
             UserReason::FreeTextEmpty => Self::Key("errors.annotation.enterText"),
             UserReason::TextBoxMoved => Self::Key("errors.annotation.textBoxMoved"),
@@ -711,6 +712,7 @@ mod tests {
             UserReason::AnnotationGone,
             UserReason::ReadOnlyLabel,
             UserReason::LockedNote,
+            UserReason::IncompleteThread,
             UserReason::FreeTextEmpty,
             UserReason::TextBoxMoved,
             UserReason::FreeTextDraftKept,

@@ -1164,6 +1164,9 @@ export default {
         inventoryIncompleteTitle: 'Unvollständige Anmerkungsliste',
         inventoryIncompleteDocumentParseFailure: 'Vorhandene Anmerkungen konnten nicht aus dieser PDF-Datei gelesen werden.',
         inventoryIncompleteUnreadablePages: 'Einige Seiten konnten nicht gelesen werden, daher fehlen ihre Anmerkungen in dieser Liste.',
+        incompleteThread: 'Dieser Kommentar kann nicht gelöscht werden, da möglicherweise Antworten fehlen.',
+        inventoryIncompleteUnreadablePageAt: 'Einige Anmerkungen auf Seite {pages} konnten nicht gelesen werden.',
+        inventoryIncompleteUnreadablePagesAt: 'Einige Anmerkungen auf den Seiten {pages} konnten nicht gelesen werden.',
         inventoryIncompleteScanLimit:
             'Dieses Dokument ist zu groß, um vollständig analysiert zu werden, daher fehlen einige Anmerkungen in dieser Liste.',
         noAnnotationsFound: 'Keine Anmerkungen gefunden.',
@@ -2293,6 +2296,16 @@ export default {
         canceled: 'Seitenvorgang abgebrochen. Das Dokument ist unverändert.',
         elapsed: '{time} vergangen',
         exportPages: 'Seiten exportieren',
+        extractUnknown: 'Anhänge und Metadaten konnten nicht geprüft werden. Wählen Sie, was entfallen soll.',
+        extractPageItems: 'Nur einzelnen Seiten zugeordnete Daten bleiben erhalten.',
+        extractShared: 'Die ausgewählten Daten werden noch verwendet. Es wurde keine PDF erstellt.',
+        extractIncludesBoth: 'Dokumentweite Anhänge und Dokument-Metadaten bleiben in der neuen PDF-Datei, wenn Sie sie nicht weglassen.',
+        extractIncludesAttachments: 'Dokumentweite Anhänge bleiben in der neuen PDF-Datei, wenn Sie sie nicht weglassen.',
+        extractIncludesMetadata:
+            'Dokument-Metadaten (wie Titel, Autor und Datumsangaben) bleiben in der neuen PDF-Datei, wenn Sie sie nicht weglassen.',
+        extractOmitAttachments: 'Dokumentweite Anhänge weglassen',
+        extractOmitMetadata: 'Dokument-Metadaten weglassen',
+        extractAction: 'Extrahieren…',
     },
     activity: {
         regionLabel: 'Laufende Aufgaben',
@@ -2325,6 +2338,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Hinweise zu Drittanbieterkomponenten',
         privacyPolicyLinkLabel: 'Datenschutzrichtlinie',
         backToViewer: 'Zurück zum Viewer',
+        backTo: 'Zurück zu „{name}“',
     },
     settings: {
         search: 'Einstellungen durchsuchen',
@@ -2690,8 +2704,8 @@ export default {
             djvuComponentsRequired:
                 'Dieser DjVu-Index speichert seine Seiten in separaten Dateien. Öffnen Sie ihn erneut und wählen Sie den Index zusammen mit den Dateien daneben aus.',
             changedWhileOpening: 'Die Datei wurde während des Öffnens geändert. Öffnen Sie sie erneut.',
-            replacedAfterExtract: 'Eine andere Datei trägt inzwischen den Namen der extrahierten PDF. Sie wurde nicht geöffnet.',
-            extractedUnchecked: 'Die extrahierte PDF wurde geschrieben, konnte aber nicht überprüft werden. Sie wurde nicht geöffnet.',
+            replacedAfterExtract: 'Eine andere Datei trägt inzwischen den Namen des extrahierten PDFs. Es wurde nicht geöffnet.',
+            extractedUnchecked: 'Das extrahierte PDF wurde geschrieben, konnte aber nicht überprüft werden. Es wurde nicht geöffnet.',
             invalid: 'Die Datei ist beschädigt oder kein unterstütztes Dokument.',
             emptyPdf: 'Die PDF-Datei ist leer (0 Byte)',
             noPages: 'Diese PDF-Datei enthält keine Seiten.',
@@ -2971,6 +2985,7 @@ export default {
                 'Ein Dokument aus einer früheren Sitzung konnte nicht übernommen werden. Seine Dateien liegen weiterhin in {path}.',
             documentExposed:
                 'Ein Dokument aus einer früheren Sitzung konnte nicht übernommen werden. Seine Dateien liegen in {path}. Starten Sie keine ältere Version von EVB Viewer, bis diese Dateien in einen anderen Ordner verschoben sind, denn sie würde sie löschen.',
+            earlierDraftMissing: 'Der frühere Entwurf fehlt unter {path}. Nur lesbare Änderungen konnten wiederhergestellt werden.',
             changesLeftOut:
                 'Einige nicht gespeicherte Änderungen konnten nicht gelesen werden. Die übrigen sind geöffnet, eine vollständige Kopie liegt in {path}.',
             windowLeftOut: 'Die Tabs eines früheren Fensters konnten nicht erneut geöffnet werden. Die Angaben dazu liegen in {path}.',

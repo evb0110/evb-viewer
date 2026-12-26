@@ -841,7 +841,11 @@ fn save_as_does_not_ask_for_ever_without_a_usable_change_time(cx: &mut gpui::Tes
                         shared.failed_save.map(|failure| failure.kind),
                         Some(SaveKind::SaveAs)
                     );
-                    assert_eq!(shared.destination(), source);
+                    // Windows may name the same temporary folder by its short name.
+                    assert_eq!(
+                        fs::canonicalize(shared.destination()).unwrap(),
+                        fs::canonicalize(&source).unwrap()
+                    );
                     assert!(viewer.editor.notice.is_none());
                 });
                 assert_eq!(fs::read(&source).unwrap(), original);

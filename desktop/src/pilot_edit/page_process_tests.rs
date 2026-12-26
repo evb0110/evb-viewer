@@ -1030,7 +1030,13 @@ fn page_one_is_index_zero_and_page_three_index_two() {
         let source = output_source(&check);
         let strings = Default::default();
         let copy = source.choose_copy(std::time::SystemTime::now(), path, &strings)?;
-        let written = source.extract(pages, copy, &strings, &stop);
+        let written = source.extract(
+            pages,
+            crate::output::ExtractOptions::default(),
+            copy,
+            &strings,
+            &stop,
+        );
         written.map(|written| written.path)
     };
     fs::write(root.join("occupied.pdf"), b"not approved").unwrap();
@@ -5366,8 +5372,8 @@ fn a_save_keeps_the_earlier_text_of_a_note_too_long_for_a_draft() {
             let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
             testing::clear();
             assert_eq!(done.is_err(), is_cut, "{case}");
-            let named = done.ok().and_then(|mut done| {
-                let named = done.left_out.take();
+            let named = done.ok().map(|mut done| {
+                let named = std::mem::take(&mut done.left_out);
                 check.edits.finish_save(done).unwrap();
                 named
             });
@@ -5389,7 +5395,7 @@ fn a_save_keeps_the_earlier_text_of_a_note_too_long_for_a_draft() {
             if kept.len() != wanted || is_told() != (wanted == 1) {
                 lost.push(format!("{case}: {kept:?}, told: {}", is_told()));
             }
-            if !is_cut && named.as_ref() != kept.first() {
+            if !is_cut && named.as_ref() != Some(&kept) {
                 lost.push(format!("{case}: the Save names {named:?}"));
             }
         }
@@ -5918,7 +5924,13 @@ fn an_extraction_waits_its_turn_and_a_stop_leaves_no_file() {
             chosen.clone(),
             &Default::default(),
         )?;
-        source.extract(vec![0], copy, &Default::default(), &Stop::default())
+        source.extract(
+            vec![0],
+            crate::output::ExtractOptions::default(),
+            copy,
+            &Default::default(),
+            &Stop::default(),
+        )
     };
     assert_eq!(extract().unwrap_err().code, "shutting-down");
     assert!(!chosen.exists());
@@ -5944,7 +5956,13 @@ fn an_extraction_that_left_another_file_behind_is_uncertain() {
             .unwrap();
         crate::output::pdf_copy::disturb_next_write(&folder, is_kept);
         let error = source
-            .extract(vec![0], copy, &Default::default(), &Default::default())
+            .extract(
+                vec![0],
+                crate::output::ExtractOptions::default(),
+                copy,
+                &Default::default(),
+                &Default::default(),
+            )
             .unwrap_err();
         crate::store::drill::testing::clear();
         let uncertain = engine::UserReason::PublicationUncertain;

@@ -11,6 +11,22 @@ use crate::{
 use serde_json::json;
 use std::{path::PathBuf, time::SystemTime};
 
+/// What document-wide extras stay in an extracted PDF (#3578).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExtractOptions {
+    pub include_attachments: bool,
+    pub include_metadata: bool,
+}
+
+impl Default for ExtractOptions {
+    fn default() -> Self {
+        Self {
+            include_attachments: true,
+            include_metadata: true,
+        }
+    }
+}
+
 fn failed(error: Error) -> Error {
     Error {
         code: "extract".into(),
@@ -34,6 +50,7 @@ impl Source {
     pub fn extract(
         &self,
         mut pages: Vec<u32>,
+        options: ExtractOptions,
         copy: PdfCopy,
         strings: &Strings,
         stop: &Stop,
@@ -47,7 +64,7 @@ impl Source {
             return Err(Error::new("extract", "Invalid pages"));
         }
         // Whatever step of the preparation the stop reached, it is the same end.
-        let output = self.selected(pages, stop).map_err(|error| {
+        let output = self.selected(pages, options, stop).map_err(|error| {
             if stop.stopped() {
                 Error::new("cancelled", "Job stopped")
             } else {
@@ -66,7 +83,12 @@ impl Source {
     }
 
     /// A PDF of `pages`, in order and without repeats, in the engine's scratch folder.
-    fn selected(&self, pages: Vec<u32>, stop: &Stop) -> Result<Output, Error> {
+    fn selected(
+        &self,
+        pages: Vec<u32>,
+        options: ExtractOptions,
+        stop: &Stop,
+    ) -> Result<Output, Error> {
         let stopped = || stop.stopped();
         let snapshot = self.snapshot(stop)?;
         let input = &snapshot.inputs[0];
@@ -78,8 +100,14 @@ impl Source {
         }
         let count = pages.len() as u32;
         let pages: Vec<_> = pages.into_iter().map(|i| i + 1).collect();
-        let job = json!({"kind": "pdf-operation",
-            "options": {"operation": "extractPages", "pages": pages}});
+        let mut job_options = json!({"operation": "extractPages", "pages": pages});
+        if !options.include_attachments || !options.include_metadata {
+            job_options["payload"] = json!({
+                "includeAttachments": options.include_attachments,
+                "includeMetadata": options.include_metadata,
+            });
+        }
+        let job = json!({"kind": "pdf-operation", "options": job_options});
         let (output, _) =
             super::run_job(self.owner, vec![input.clone()], job, stop, &mut |_, _| {})?;
         if engine::read_page_sizes_cancellable(&output.path, &stopped)?.page_count != count {
