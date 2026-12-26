@@ -264,34 +264,14 @@ pub(crate) fn match_byte_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
 }
 
 fn highlighted_text(text: String, query: &str, highlight_bg: u32) -> AnyElement {
-    highlighted_wrapped_text(text, query, highlight_bg, None, false)
-}
-
-fn highlighted_wrapped_text(
-    text: String,
-    query: &str,
-    highlight_bg: u32,
-    max_lines: Option<usize>,
-    wrap_rtl: bool,
-) -> AnyElement {
     let ranges = match_byte_ranges(&text, query);
+    if ranges.is_empty() {
+        return text.into_any_element();
+    }
     let style = HighlightStyle {
         background_color: Some(rgba(highlight_bg).into()),
         ..Default::default()
     };
-    if wrap_rtl && crate::ui::bidi_text::has_rtl(&text) {
-        let mut bidi = crate::ui::bidi_text::BidiText::new(text);
-        if !ranges.is_empty() {
-            bidi = bidi.with_highlights(ranges.into_iter().map(|r| (r, style)));
-        }
-        if let Some(lines) = max_lines {
-            bidi = bidi.max_lines(lines);
-        }
-        return bidi.into_any_element();
-    }
-    if ranges.is_empty() {
-        return text.into_any_element();
-    }
     let runs: Vec<(Range<usize>, HighlightStyle)> =
         ranges.into_iter().map(|r| (r, style)).collect();
     StyledText::new(text)
@@ -1392,12 +1372,10 @@ impl Viewer {
                 if marked {
                     row.decorate_preview(preview.text_style(), theme.text);
                 }
-                body = body.child(preview.child(highlighted_wrapped_text(
+                body = body.child(preview.child(highlighted_text(
                     text.clone(),
                     &query_for_rows,
                     highlight_bg,
-                    Some(lines),
-                    true,
                 )));
             }
             let time_label = time_label(row.display_ms, &strings).unwrap_or_default();
@@ -1449,12 +1427,10 @@ impl Viewer {
                                 )),
                         )
                         // An answer opens nowhere else, so all of it is here.
-                        .child(highlighted_wrapped_text(
+                        .child(highlighted_text(
                             text.clone(),
                             &query_for_rows,
                             highlight_bg,
-                            None,
-                            true,
                         )),
                 );
             }
