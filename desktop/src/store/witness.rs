@@ -567,7 +567,7 @@ pub fn proves_unchanged(left: &str, right: &str) -> bool {
     left == right && tells_last_change(left)
 }
 
-fn tells_last_change(approval: &str) -> bool {
+pub(crate) fn tells_last_change(approval: &str) -> bool {
     approval
         .split_once(CHANGED)
         .is_some_and(|(_, changed)| changed != UNKNOWN)

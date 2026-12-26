@@ -832,7 +832,10 @@ print(json.dumps({"type":"result","result":{"kind":"ocr","report":report}}))
         inactivity_timeout: Duration::from_secs(30),
     });
     let request = Request {
-        input,
+        basis: crate::pilot_edit::PilotEdit::new(input, None)
+            .ocr_basis()
+            .unwrap()
+            .into(),
         pages: Pages::All { count: 2 },
         settings: Settings::default(),
         owner: 7,
@@ -938,7 +941,10 @@ print(json.dumps({{"type":"result","result":{{"kind":"ocr","report":report}}}}))
         inactivity_timeout: Duration::from_secs(30),
     });
     let request = Request {
-        input,
+        basis: crate::pilot_edit::PilotEdit::new(input, None)
+            .ocr_basis()
+            .unwrap()
+            .into(),
         pages: Pages::All { count: 1 },
         settings: Settings::default(),
         owner: 7,

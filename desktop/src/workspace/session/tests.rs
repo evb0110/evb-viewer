@@ -7890,6 +7890,27 @@ fn extracts_from_closed(cx: &mut App) -> (close::Job, crate::jobs::Stop) {
     (job, stop)
 }
 
+#[gpui::test]
+fn task_manager_stops_only_the_sampled_extraction_after_its_tab_closes(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (root, _handle, mut view) = window_of("task-manager-extraction", &["other.pdf"], cx);
+    view.update(|_, cx| {
+        let (first, first_stop) = extracts_from_closed(cx);
+        let (second, second_stop) = extracts_from_closed(cx);
+        assert_eq!(first.document, second.document);
+        assert!(stop_extraction(first.run, cx));
+        assert!(first_stop.stopped());
+        assert!(!second_stop.stopped());
+        extraction_ended(first, cx);
+        assert!(!stop_extraction(first.run, cx));
+        assert!(!second_stop.stopped());
+        extraction_ended(second, cx);
+    });
+    view.run_until_parked();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// The tab the pages came from is closed: any other view asks, once, and names their document.
 #[gpui::test]
 fn quitting_asks_about_pages_still_being_extracted(cx: &mut gpui::TestAppContext) {

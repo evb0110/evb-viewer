@@ -304,10 +304,12 @@ fn run_job(
     stop: &Stop,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<(Output, Value), Error> {
-    run_job_named(owner, inputs, job, None, stop, progress)
+    let (output, report) = process(owner, inputs, job, stop, progress)?;
+    let output = output.ok_or_else(|| Error::new("output", "Missing engine output"))?;
+    Ok((output, report))
 }
 
-fn run_job_named(
+fn run_user_export_job(
     owner: u64,
     inputs: Vec<PathBuf>,
     job: Value,
@@ -315,7 +317,21 @@ fn run_job_named(
     stop: &Stop,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<(Output, Value), Error> {
-    let (output, report) = process_named(owner, inputs, job, display_name, stop, progress)?;
+    snapshot::check(stop)?;
+    let (output, report) = jobs::app()?
+        .run_user_named(
+            Spec {
+                owner,
+                inputs,
+                job,
+                resumable: false,
+            },
+            jobs::UserJobKind::Export(stop.run()),
+            display_name,
+            stop,
+            progress,
+        )
+        .map_err(|error| error.unwrap_or_else(|| Error::new("cancelled", "Job stopped")))?;
     let output = output.ok_or_else(|| Error::new("output", "Missing engine output"))?;
     Ok((output, report))
 }
@@ -327,27 +343,15 @@ fn process(
     stop: &Stop,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<(Option<Output>, Value), Error> {
-    process_named(owner, inputs, job, None, stop, progress)
-}
-
-fn process_named(
-    owner: u64,
-    inputs: Vec<PathBuf>,
-    job: Value,
-    display_name: Option<String>,
-    stop: &Stop,
-    progress: &mut dyn FnMut(u32, u32),
-) -> Result<(Option<Output>, Value), Error> {
     snapshot::check(stop)?;
     jobs::app()?
-        .run_named(
+        .run(
             Spec {
                 owner,
                 inputs,
                 job,
                 resumable: false,
             },
-            display_name,
             stop,
             progress,
         )
@@ -452,15 +456,11 @@ impl Export {
             }
             let snapshot = source.snapshot(stop)?;
             let job = self.job(format, djvu, &snapshot.components);
-            let display_name = if format == Format::Pdf {
-                None
-            } else {
-                source
-                    .destination
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-            };
-            let (mut output, report) = run_job_named(
+            let display_name = source
+                .destination
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned());
+            let (mut output, report) = run_user_export_job(
                 source.owner,
                 snapshot.inputs,
                 job,

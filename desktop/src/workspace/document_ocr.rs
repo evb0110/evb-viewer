@@ -41,8 +41,9 @@ impl SharedDocument {
             "errors.ocr.start"
         })?;
         let models = ocr_session::models(cx);
+        let basis = Arc::new(basis);
         let request = Request {
-            input: basis.input.clone(),
+            basis: basis.clone(),
             pages: pages.clone(),
             settings: self.ocr.settings.clone(),
             owner: self.key,
@@ -65,7 +66,6 @@ impl SharedDocument {
             cx,
         );
         let read = basis.revision();
-        let basis = Arc::new(basis);
         cx.spawn(async move |this, cx| {
             while let Some(event) = rx.next().await {
                 let finish = match event {
@@ -291,6 +291,7 @@ impl SharedDocument {
         }
         let outcome = match finish {
             Finish::Cancelled => Outcome::Cancelled,
+            Finish::Changed => Outcome::Changed,
             Finish::NothingToDo(outline) => Outcome::NothingToDo { outline },
             Finish::Failed { code, outline } => Outcome::Failed { code, outline },
             Finish::Written(..) => unreachable!("a written result is adopted"),

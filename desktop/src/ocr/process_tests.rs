@@ -7,7 +7,11 @@ use super::{
     models::Models,
     run::{self, Event, Finish, Phase, Request},
 };
-use crate::{jobs, pilot_edit::PilotEdit, store::Store};
+use crate::{
+    jobs,
+    pilot_edit::{OcrBasis, PilotEdit},
+    store::Store,
+};
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -58,7 +62,7 @@ fn recognize(
     check: &Check,
     edits: &PilotEdit,
     on: impl Fn(&Phase, &run::Handle) + Send + 'static,
-) -> (Finish, run::Handle) {
+) -> (Finish, run::Handle, Arc<OcrBasis>) {
     recognize_with(check, edits, Settings::default(), 1, on)
 }
 
@@ -68,15 +72,15 @@ fn recognize_with(
     settings: Settings,
     pages: u32,
     on: impl Fn(&Phase, &run::Handle) + Send + 'static,
-) -> (Finish, run::Handle) {
-    let basis = edits.ocr_basis().unwrap();
+) -> (Finish, run::Handle, Arc<OcrBasis>) {
+    let basis = Arc::new(edits.ocr_basis().unwrap());
     let handle: Arc<OnceLock<run::Handle>> = Arc::default();
     let seen = handle.clone();
     let (tx, rx) = mpsc::channel();
     let tx = Mutex::new(tx);
     let started = run::start(
         Request {
-            input: basis.input.clone(),
+            basis: basis.clone(),
             pages: Pages::All { count: pages },
             settings,
             owner: 7,
@@ -96,7 +100,11 @@ fn recognize_with(
     )
     .unwrap();
     let _ = handle.set(started.clone());
-    (rx.recv_timeout(Duration::from_secs(300)).unwrap(), started)
+    (
+        rx.recv_timeout(Duration::from_secs(300)).unwrap(),
+        started,
+        basis,
+    )
 }
 
 fn unchanged(check: &Check, edits: &PilotEdit) {
@@ -114,12 +122,84 @@ fn unchanged(check: &Check, edits: &PilotEdit) {
 
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_OCR_CHECK_DIR"]
+fn a_first_note_during_model_loading_keeps_ocr_but_a_rotation_stops_it() {
+    use crate::pilot_edit::{NoteDraft, PageOp};
+
+    for rotate in [false, true] {
+        let check = check(if rotate {
+            "rotate-at-models"
+        } else {
+            "note-at-models"
+        });
+        let revision = crate::engine::file_revision(&check.source).unwrap();
+        let mut edits = PilotEdit::new(check.source.clone(), Some(check.store.clone()));
+        edits.import(vec![], &revision).unwrap();
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 600., 250.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let before = edits.clone();
+        let rev = revision.clone();
+        let (tx, rx) = mpsc::channel();
+        let (finish, _, basis) = recognize(&check, &edits, move |phase, _| {
+            if !matches!(phase, Phase::Models(None)) {
+                return;
+            }
+            let mut live = before.clone();
+            let mut note = NoteDraft::sticky(0, page, [80., 150.], "#ffd400").unwrap();
+            note.text = "Mine".into();
+            let id = note.id().to_owned();
+            live.accept_sticky(note).unwrap();
+            let permit = Arc::new(());
+            live.clone()
+                .store_drafts(&rev, &Default::default(), &Arc::downgrade(&permit))
+                .unwrap();
+            live.clone().keep_copy();
+            assert!(live.ocr_basis().unwrap().lease.is_some());
+            if rotate {
+                let op = PageOp::Rotate {
+                    pages: vec![0],
+                    angle: 90,
+                };
+                let rotation = live.begin_pages(op, &rev, Arc::from([page])).unwrap().run();
+                live.finish_pages(rotation).unwrap();
+            }
+            tx.send((live, id)).unwrap();
+        });
+        let (mut live, id) = rx.try_recv().expect("model phase did not finish");
+        if rotate {
+            assert!(live.file_revision() > 1);
+            assert!(matches!(finish, Finish::Changed), "{}", describe(&finish));
+            continue;
+        }
+        let Finish::Written(candidate, _) = finish else {
+            panic!("{}", describe(&finish));
+        };
+        let adopted = live
+            .adopt_ocr(
+                &basis,
+                &revision,
+                candidate.path(),
+                &Default::default(),
+                &|| false,
+            )
+            .unwrap();
+        live.ocr_adopted(adopted);
+        assert_eq!(live.get(&id).unwrap().fields["contents"], "Mine");
+        assert!(live.undo());
+        assert_eq!(live.file_revision(), 1);
+        assert_eq!(live.get(&id).unwrap().fields["contents"], "Mine");
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_OCR_CHECK_DIR"]
 fn a_validated_result_becomes_the_working_revision_and_saves() {
     let check = check("adopt");
     let revision = crate::engine::file_revision(&check.source).unwrap();
     let mut edits = PilotEdit::new(check.source.clone(), Some(check.store.clone()));
-    let basis = edits.ocr_basis().unwrap();
-    let (finish, _) = recognize(&check, &edits, |_, _| {});
+    let (finish, _, basis) = recognize(&check, &edits, |_, _| {});
     let Finish::Written(candidate, outline) = finish else {
         panic!("OCR wrote nothing");
     };
@@ -180,7 +260,7 @@ fn a_stop_at_each_point_publishes_nothing() {
         models_check.source.clone(),
         Some(models_check.store.clone()),
     );
-    let (finish, _) = recognize(&models_check, &edits, |phase, handle| {
+    let (finish, _, _) = recognize(&models_check, &edits, |phase, handle| {
         if matches!(phase, Phase::Models(_)) {
             handle.cancel();
         }
@@ -191,7 +271,7 @@ fn a_stop_at_each_point_publishes_nothing() {
     // Page processing: the engine is stopped while it recognizes.
     let pages = check("stop-pages");
     let edits = PilotEdit::new(pages.source.clone(), Some(pages.store.clone()));
-    let (finish, _) = recognize(&pages, &edits, |phase, handle| {
+    let (finish, _, _) = recognize(&pages, &edits, |phase, handle| {
         if matches!(phase, Phase::Processing { .. }) {
             handle.cancel();
         }
@@ -203,7 +283,7 @@ fn a_stop_at_each_point_publishes_nothing() {
     // Candidate validation: the copy was written but is never offered.
     let validation = check("stop-validation");
     let edits = PilotEdit::new(validation.source.clone(), Some(validation.store.clone()));
-    let (finish, _) = recognize(&validation, &edits, |phase, handle| {
+    let (finish, _, _) = recognize(&validation, &edits, |phase, handle| {
         if *phase == Phase::Validating {
             handle.cancel();
         }
@@ -215,8 +295,7 @@ fn a_stop_at_each_point_publishes_nothing() {
     let adoption = check("stop-adoption");
     let revision = crate::engine::file_revision(&adoption.source).unwrap();
     let edits = PilotEdit::new(adoption.source.clone(), Some(adoption.store.clone()));
-    let basis = edits.ocr_basis().unwrap();
-    let (finish, _) = recognize(&adoption, &edits, |_, _| {});
+    let (finish, _, basis) = recognize(&adoption, &edits, |_, _| {});
     let Finish::Written(candidate, _) = finish else {
         panic!("OCR wrote nothing");
     };
@@ -239,8 +318,7 @@ fn a_result_for_bytes_that_changed_is_refused() {
     let check = check("stale");
     let revision = crate::engine::file_revision(&check.source).unwrap();
     let mut edits = PilotEdit::new(check.source.clone(), Some(check.store.clone()));
-    let basis = edits.ocr_basis().unwrap();
-    let (finish, _) = recognize(&check, &edits, |_, _| {});
+    let (finish, _, basis) = recognize(&check, &edits, |_, _| {});
     let Finish::Written(candidate, _) = finish else {
         panic!("OCR wrote nothing");
     };
@@ -280,8 +358,7 @@ fn check_external() -> String {
     let check = check("external");
     let revision = crate::engine::file_revision(&check.source).unwrap();
     let edits = PilotEdit::new(check.source.clone(), Some(check.store.clone()));
-    let basis = edits.ocr_basis().unwrap();
-    let (finish, _) = recognize(&check, &edits, |_, _| {});
+    let (finish, _, basis) = recognize(&check, &edits, |_, _| {});
     let Finish::Written(candidate, _) = finish else {
         panic!("OCR wrote nothing");
     };
@@ -312,6 +389,7 @@ fn describe(finish: &Finish) -> String {
         Finish::Written(..) => "written".into(),
         Finish::NothingToDo(outline) => format!("nothing to do {outline:?}"),
         Finish::Failed { code, outline } => format!("failed {code} {outline:?}"),
+        Finish::Changed => "changed".into(),
         Finish::Cancelled => "cancelled".into(),
     }
 }
@@ -335,8 +413,7 @@ fn policies_follow_the_existing_text() {
     let check = check_of("policy", "chapter.pdf");
     let revision = crate::engine::file_revision(&check.source).unwrap();
     let mut edits = PilotEdit::new(check.source.clone(), Some(check.store.clone()));
-    let basis = edits.ocr_basis().unwrap();
-    let Finish::Written(candidate, _) = recognize(&check, &edits, |_, _| {}).0 else {
+    let (Finish::Written(candidate, _), _, basis) = recognize(&check, &edits, |_, _| {}) else {
         panic!("OCR wrote nothing");
     };
     let adopted = edits
@@ -360,13 +437,13 @@ fn policies_follow_the_existing_text() {
         ..Settings::default()
     };
     // Missing-only keeps a usable layer: nothing to do.
-    let (finish, _) = recognize_with(&check, &edits, with(Policy::MissingOnly), 1, |_, _| {});
+    let (finish, _, _) = recognize_with(&check, &edits, with(Policy::MissingOnly), 1, |_, _| {});
     let Finish::NothingToDo(outline) = finish else {
         panic!("missing-only processed a page with a usable EVB layer");
     };
     assert_eq!(outline.kept_pages(), 1);
     // Replace-EVB reads the page again.
-    let (finish, _) = recognize_with(&check, &edits, with(Policy::ReplaceEvb), 1, |_, _| {});
+    let (finish, _, _) = recognize_with(&check, &edits, with(Policy::ReplaceEvb), 1, |_, _| {});
     let Finish::Written(candidate, _) = finish else {
         panic!("replace-evb skipped the EVB layer: {}", describe(&finish));
     };
@@ -395,7 +472,7 @@ fn policies_follow_the_existing_text() {
     // A mixed book: the scan gains text, the born-digital page keeps its own.
     let mixed = check_of("mixed", "mixed.pdf");
     let edits = PilotEdit::new(mixed.source.clone(), Some(mixed.store.clone()));
-    let (finish, _) = recognize_with(&mixed, &edits, Settings::default(), 2, |_, _| {});
+    let (finish, _, _) = recognize_with(&mixed, &edits, Settings::default(), 2, |_, _| {});
     let Finish::Written(candidate, outline) = finish else {
         panic!("OCR wrote nothing: {}", describe(&finish));
     };
@@ -415,8 +492,7 @@ fn review_corrections_apply_to_the_layer_and_undo() {
     let check = check("review");
     let revision = crate::engine::file_revision(&check.source).unwrap();
     let mut edits = PilotEdit::new(check.source.clone(), Some(check.store.clone()));
-    let basis = edits.ocr_basis().unwrap();
-    let Finish::Written(candidate, _) = recognize(&check, &edits, |_, _| {}).0 else {
+    let (Finish::Written(candidate, _), _, basis) = recognize(&check, &edits, |_, _| {}) else {
         panic!("OCR wrote nothing");
     };
     let adopted = edits

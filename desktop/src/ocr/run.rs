@@ -21,13 +21,11 @@ use super::{
 use crate::{
     engine,
     jobs::{self, Spec, Supervisor},
+    pilot_edit::OcrBasis,
     store::drill,
 };
 use serde_json::{Value, json};
-use std::{
-    path::{Path, PathBuf},
-    thread,
-};
+use std::{path::Path, sync::Arc, thread};
 
 /// `OCR_PAGE_SELECTION_EXPANSION_LIMIT`: larger selections stay ranges.
 const PAGE_LIST_LIMIT: u32 = 5_000;
@@ -148,6 +146,8 @@ pub enum Finish {
         code: String,
         outline: Outline,
     },
+    /// The file no longer holds the version the document shows: nothing was read.
+    Changed,
     Cancelled,
 }
 
@@ -158,7 +158,7 @@ pub enum Event {
 
 pub struct Request {
     /// The bytes to read: the working revision, or the file as opened.
-    pub input: PathBuf,
+    pub basis: Arc<OcrBasis>,
     pub pages: Pages,
     pub settings: Settings,
     pub owner: jobs::OwnerId,
@@ -305,9 +305,13 @@ fn engine_run(
     supervisor: &Supervisor,
     handle: &Handle,
     spec: Spec,
+    user_job: Option<jobs::UserJobKind>,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<(Option<jobs::Output>, Value), Option<engine::Error>> {
-    supervisor.run(spec, &handle.job, progress)
+    match user_job {
+        Some(kind) => supervisor.run_user(spec, kind, &handle.job, progress),
+        None => supervisor.run(spec, &handle.job, progress),
+    }
 }
 
 fn recognize(
@@ -318,23 +322,36 @@ fn recognize(
     events: &dyn Fn(Event),
 ) -> Finish {
     let Request {
-        input,
+        basis,
         pages,
         settings,
         owner,
     } = request;
     events(Event::Phase(Phase::Preparing));
-    let preflight = engine_run(
-        supervisor,
-        handle,
-        Spec {
-            owner: *owner,
-            job: engine_options(pages, settings, &[], true),
-            inputs: vec![input.clone()],
-            resumable: false,
-        },
-        &mut |_, _| {},
-    );
+    let stopped = || handle.cancelled();
+    let preparation_error = |error: engine::Error| match error.code.as_str() {
+        _ if stopped() => Finish::Cancelled,
+        "revision" => Finish::Changed,
+        "temporary-disk-full" => failed(&error.code, Outline::default()),
+        _ => failed("start", engine_outline(Some(error))),
+    };
+    let preflight = match basis.preflight(&stopped, |input| {
+        engine_run(
+            supervisor,
+            handle,
+            Spec {
+                owner: *owner,
+                job: engine_options(pages, settings, &[], true),
+                inputs: vec![input.to_owned()],
+                resumable: false,
+            },
+            None,
+            &mut |_, _| {},
+        )
+    }) {
+        Ok(result) => result,
+        Err(error) => return preparation_error(error),
+    };
     let report = match preflight {
         Ok((_, report)) => report,
         Err(_) if handle.cancelled() => return Finish::Cancelled,
@@ -409,6 +426,10 @@ fn recognize(
     if handle.cancelled() {
         return Finish::Cancelled;
     }
+    let input = &match basis.settle(&stopped) {
+        Ok(input) => input,
+        Err(error) => return preparation_error(error),
+    };
     let all: Vec<&str> = required.iter().chain(&ready).copied().collect();
     let mut inputs = vec![input.clone()];
     inputs.extend(all.iter().map(|code| models.path(code)));
@@ -425,6 +446,7 @@ fn recognize(
             inputs,
             resumable: true,
         },
+        Some(jobs::UserJobKind::Ocr),
         &mut |completed, total| {
             let total = if total > 0 { total } else { requested };
             events(Event::Phase(Phase::Processing {
@@ -482,6 +504,59 @@ fn validate(source: &Path, candidate: &Path, report: &Value, handle: &Handle) ->
 mod tests {
     use super::*;
     use crate::ocr::chooser::{PageRange, Quality, Segmentation};
+
+    #[cfg(unix)]
+    #[test]
+    fn ocr_only_names_the_temporary_disk_for_a_known_scratch_failure() {
+        use crate::store::{drill::testing as hooks, fsio::NO_CLONE};
+        let dir = tempfile::tempdir().unwrap();
+        let engine = dir.path().join("engine");
+        crate::test_exec::write_script(
+            &engine,
+            r#"#!/usr/bin/env python3
+import errno, json, sys
+options = json.load(sys.stdin)["job"]["options"]
+if options.get("selectOnly") and options["pages"]["pageCount"] == 2:
+    print(json.dumps({"type":"result","result":{"kind":"ocr","report":{"outcome":"selected"}}}))
+else:
+    print(json.dumps({"type":"error","code":"io","message":f"No space left (os error {errno.ENOSPC})"}))
+"#,
+        );
+        let supervisor = Supervisor::new(jobs::Config {
+            engine,
+            root: dir.path().join("jobs"),
+            max_running: 1,
+            inactivity_timeout: std::time::Duration::from_secs(20),
+        });
+        let input = dir.path().join("scan.pdf");
+        std::fs::write(&input, b"%PDF-1.7\n%%EOF\n").unwrap();
+        let edits = crate::pilot_edit::PilotEdit::new(input, None);
+        let models = Models::new(dir.path().join("models"));
+        // A refusal from the engine at selection or recognition names no volume.
+        for (count, quota, expected) in [
+            (1, false, "disk-full"),
+            (2, false, "disk-full"),
+            (2, true, "temporary-disk-full"),
+        ] {
+            let request = Request {
+                basis: edits.ocr_basis().unwrap().into(),
+                pages: Pages::All { count },
+                settings: Settings::default(),
+                owner: 7,
+            };
+            if quota {
+                NO_CLONE.set(true);
+                hooks::on("ocr-copy", || Err(std::io::ErrorKind::QuotaExceeded.into()));
+            }
+            let finish = recognize(&request, &models, &supervisor, &Handle::default(), &|_| {});
+            hooks::clear();
+            NO_CLONE.set(false);
+            let Finish::Failed { code, .. } = finish else {
+                panic!("expected a disk refusal");
+            };
+            assert_eq!(code, expected, "page count {count}, quota {quota}");
+        }
+    }
 
     /// The options Electron's `buildEngineOcrOptions` and `buildSearchablePdfOptions` send for the
     /// same dialog state, field for field.
@@ -549,6 +624,41 @@ mod tests {
         assert_eq!(listed, [2, 3, 7]);
     }
 
+    /// The document still shows the version it opened. A verdict on the file that replaced it, such as
+    /// "nothing to do", would be about another document.
+    #[test]
+    fn a_file_replaced_before_the_run_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.pdf");
+        std::fs::write(&path, b"%PDF-1.7\n% as opened\n%%EOF\n").unwrap();
+        let edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
+        let replacement = dir.path().join("new.pdf");
+        std::fs::write(&replacement, b"%PDF-1.7\n% another edition\n%%EOF\n").unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        let request = Request {
+            basis: Arc::new(edits.ocr_basis().unwrap()),
+            pages: Pages::All { count: 1 },
+            settings: Settings::default(),
+            owner: 1,
+        };
+        let supervisor = Supervisor::new(jobs::Config {
+            engine: dir.path().join("no-engine"),
+            root: dir.path().join("jobs"),
+            max_running: 1,
+            inactivity_timeout: std::time::Duration::from_secs(10),
+        });
+        let models = Models::new(dir.path().join("models"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _handle = start(request, models, supervisor, move |event| {
+            if let Event::Finished(finish) = event {
+                tx.send(finish).unwrap();
+            }
+        })
+        .unwrap();
+        let finish = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert!(matches!(finish, Finish::Changed));
+    }
+
     #[test]
     fn outlines_read_the_engine_report() {
         let outline = Outline::from_report(&json!({
@@ -573,6 +683,7 @@ mod tests {
     fn ocr_p10_stopping_during_geometry_does_not_read_the_candidate() {
         use std::{
             env, fs,
+            path::PathBuf,
             process::Command,
             time::{Duration, Instant},
         };

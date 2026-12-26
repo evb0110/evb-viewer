@@ -7,17 +7,24 @@
 //! writes them onto the searchable copy. Saved ones are in those bytes, which the engine carries over,
 //! and a Save finds them again by their `/NM` name. The drafts a crash keeps are rebound to the new
 //! revision in the same commit.
-use super::{Error, NoteDrafts, PilotEdit, ensure_directory, recovery, store_error};
+use super::{
+    Error, NoteDrafts, PilotEdit, Slot, changed, ensure_directory, holds_content, recovery,
+    scratch_error, store_error,
+};
 use crate::{
     engine,
     store::{
         directory::{Change, DraftsAfter, Mutation, MutationResult, Source},
+        fsio,
         lease::ReadLease,
+        witness,
     },
 };
 use std::{
+    fs::File,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 /// A committed OCR result: its store revision.
@@ -36,12 +43,204 @@ pub struct OcrBasis {
     /// Keeps the working revision's file while the run reads it.
     #[allow(dead_code, reason = "held, never read")]
     pub lease: Option<ReadLease>,
+    document: Arc<Slot>,
+    /// The original that passed selection, even if no page needed OCR.
+    selected: OnceLock<String>,
+    /// The private input for recognition and validation, only after selection.
+    snapshot: OnceLock<(engine::Scratch, String)>,
 }
 
 impl OcrBasis {
     /// The store revision read. The file as opened becomes revision 1.
     pub fn revision(&self) -> u64 {
         self.expected.unwrap_or(1)
+    }
+
+    /// Selection is read-only and needs no private copy. Keep the file open
+    /// and check both it and its name around the engine call.
+    pub fn preflight<T>(
+        &self,
+        stopped: &dyn Fn() -> bool,
+        select: impl FnOnce(&Path) -> T,
+    ) -> Result<T, Error> {
+        check_stop(stopped)?;
+        if self.file_revision.is_none() {
+            return Ok(select(&self.input));
+        }
+        let (mut file, approval, opened) = self.original()?;
+        let check = |file: &mut File| -> Result<(), Error> {
+            if let Some(known) = &opened
+                && transfer(file, io::sink(), stopped)? != *known
+            {
+                return Err(changed());
+            }
+            self.check_file(file, &approval)
+        };
+        check(&mut file)?;
+        let result = select(&self.input);
+        check_stop(stopped)?;
+        if witness::tells_last_change(&approval) {
+            self.check_file(&file, &approval)?;
+        } else {
+            check(&mut file)?;
+        }
+        let _ = self.selected.set(opened.unwrap_or(approval));
+        Ok(result)
+    }
+
+    fn original(&self) -> Result<(File, String, Option<String>), Error> {
+        let opened = match self.document.directory.lock().unwrap().as_mut() {
+            Some(directory) => {
+                let (path, _) = self.document.destination(directory)?.ok_or_else(changed)?;
+                // The first stored note can create revision 1 while models
+                // load. It preserves the opened bytes, unlike a page edit.
+                let manifest = directory.snapshot();
+                if (path != self.input && path != fsio::resolve_destination(&self.input)?)
+                    || manifest
+                        .current
+                        .as_ref()
+                        .is_some_and(|revision| !manifest.is_unchanged_baseline_copy(revision))
+                {
+                    return Err(changed());
+                }
+                self.document.opened_content(directory)
+            }
+            None => self.document.content.get().cloned(),
+        };
+        let file = File::open(&self.input).map_err(|_| changed())?;
+        let approval = witness::approval_of_file(&file)?;
+        // A large file may have only a sample. A rewrite between the
+        // sampled blocks can keep both the length and modification date.
+        if opened.is_none()
+            && (self.document.fact.is_none()
+                || !self
+                    .document
+                    .opened_approval
+                    .as_ref()
+                    .is_some_and(|a| witness::proves_unchanged(a, &approval))
+                || self
+                    .document
+                    .sample
+                    .get()
+                    .is_some_and(|sample| super::sample(&self.input).as_ref().ok() != Some(sample)))
+        {
+            return Err(changed());
+        }
+        Ok((file, approval, opened))
+    }
+
+    fn check_file(&self, file: &File, approval: &str) -> Result<(), Error> {
+        if witness::approval_of_file(file)? != approval
+            || witness::approval(&self.input)?.as_deref() != Some(approval)
+        {
+            return Err(changed());
+        }
+        Ok(())
+    }
+
+    /// After selection and model loading, give recognition and validation
+    /// one immutable input. A working revision already has its own lease.
+    pub fn settle(&self, stopped: &dyn Fn() -> bool) -> Result<PathBuf, Error> {
+        check_stop(stopped)?;
+        if self.file_revision.is_none() {
+            return Ok(self.input.clone());
+        }
+        if let Some((scratch, _)) = self.snapshot.get() {
+            return Ok(scratch.path().join(SNAPSHOT));
+        }
+        let (mut file, approval, opened) = self.original()?;
+        let scratch = engine::Scratch::create().map_err(scratch_error)?;
+        let copy = scratch.path().join(SNAPSHOT);
+        let bytes = match fsio::clone_new_working(&self.input, &copy) {
+            Ok(()) => {
+                let bytes = transfer(&mut File::open(&copy)?, io::sink(), stopped)?;
+                // Cloning takes a path. If we only had a sample, check the
+                // clone against the handle we checked before the clone.
+                if opened.is_none() && transfer(&mut file, io::sink(), stopped)? != bytes {
+                    return Err(changed());
+                }
+                bytes
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+                ) =>
+            {
+                return Err(scratch_error(error));
+            }
+            Err(_) => {
+                let _ = std::fs::remove_file(&copy);
+                let needed = file.metadata()?.len();
+                if crate::store::installed::available_space(scratch.path())
+                    .is_ok_and(|free| free < needed)
+                {
+                    return Err(scratch_error(io::ErrorKind::StorageFull.into()));
+                }
+                #[cfg(test)]
+                crate::store::drill::point("ocr-copy").map_err(scratch_error)?;
+                let target = File::create_new(&copy).map_err(scratch_error)?;
+                transfer(&mut file, target, stopped)?
+            }
+        };
+        self.check_file(&file, &approval)?;
+        if opened.is_some_and(|known| known != bytes)
+            || (self.document.opened_approval.as_ref() == Some(&approval)
+                && self.document.content.get_or_init(|| bytes.clone()) != &bytes)
+        {
+            return Err(changed());
+        }
+        let (scratch, _) = self.snapshot.get_or_init(|| (scratch, bytes));
+        Ok(scratch.path().join(SNAPSHOT))
+    }
+
+    fn read_from(&self, file: &Path, revision: &str) -> Result<bool, Error> {
+        if let Some((_, bytes)) = self.snapshot.get() {
+            return Ok(holds_content(file, bytes).is_some());
+        }
+        if let Some(selected) = self.selected.get() {
+            if let Some(bytes) = witness::content_fact(selected) {
+                return Ok(holds_content(file, bytes).is_some());
+            }
+            return witness::is_approved(file, Some(selected)).map_err(Into::into);
+        }
+        // An unsettled correction read a mutable path.
+        Ok(engine::file_revision(file)? == revision)
+    }
+}
+
+const SNAPSHOT: &str = "opened.pdf";
+
+fn check_stop(stopped: &dyn Fn() -> bool) -> Result<(), Error> {
+    if stopped() {
+        return Err(Error::new("cancelled", "OCR was stopped."));
+    }
+    Ok(())
+}
+
+/// Witness the bytes in the same pass that copies them on non-cloning disks.
+fn transfer(
+    source: &mut File,
+    mut target: impl Write,
+    stopped: &dyn Fn() -> bool,
+) -> Result<String, Error> {
+    use std::io::Seek;
+    source.rewind()?;
+    let length = source.metadata()?.len();
+    let mut input = source.take(length);
+    let mut hash = witness::ContentHasher::default();
+    let mut buffer = vec![0; 1 << 20];
+    loop {
+        check_stop(stopped)?;
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            if input.limit() != 0 {
+                return Err(changed());
+            }
+            return Ok(hash.finish());
+        }
+        target.write_all(&buffer[..count]).map_err(scratch_error)?;
+        hash.update(&buffer[..count]);
     }
 }
 
@@ -59,6 +258,9 @@ impl PilotEdit {
                 expected: Some(current.id),
                 file_revision: None,
                 lease: Some(lease),
+                document: self.document.clone(),
+                selected: OnceLock::new(),
+                snapshot: OnceLock::new(),
             });
         }
         let input = document
@@ -69,21 +271,29 @@ impl PilotEdit {
             input,
             expected: None,
             lease: None,
+            document: self.document.clone(),
+            selected: OnceLock::new(),
+            snapshot: OnceLock::new(),
         })
     }
 
     /// Whether the document is still the one the run read, for a result that commits nothing.
     /// `adopt_ocr` asks the same of a copy, under the directory lock. Call it on a worker.
     pub fn ocr_holds(&self, basis: &OcrBasis) -> bool {
+        if !Arc::ptr_eq(&self.document, &basis.document)
+            || basis
+                .file_revision
+                .as_ref()
+                .is_some_and(|read| !basis.read_from(&basis.input, read).unwrap_or(false))
+        {
+            return false;
+        }
         let slot = self.document.directory.lock().unwrap();
         let current = slot
             .as_ref()
             .and_then(|document| document.state().current)
             .map_or(1, |current| current.id);
-        current == basis.expected.unwrap_or(1)
-            && basis.file_revision.as_ref().is_none_or(|read| {
-                engine::file_revision(&basis.input).is_ok_and(|now| now == *read)
-            })
+        current == basis.revision()
     }
 
     /// Commits `candidate` as the working revision. `revision` is the file revision the document's
@@ -96,6 +306,9 @@ impl PilotEdit {
         notes: &NoteDrafts,
         stopped: &dyn Fn() -> bool,
     ) -> Result<Adopted, Error> {
+        if !Arc::ptr_eq(&self.document, &basis.document) {
+            return Err(changed());
+        }
         let changed = || Error::new("revision", "The document changed while OCR ran.");
         let mut slot = self.document.directory.lock().unwrap();
         let document = ensure_directory(&mut slot, &self.document, &self.source, revision)?;
@@ -109,9 +322,7 @@ impl PilotEdit {
             let destination = state
                 .destination
                 .map_or_else(|| self.source.clone(), PathBuf::from);
-            // OCR can reopen this mutable path between preflight, recognition and writing.
-            // Equal destination bytes at adoption do not establish what the engine read.
-            if engine::file_revision(&destination)? != *read
+            if !basis.read_from(&destination, read)?
                 || self.document.destination(document)?.is_none()
             {
                 return Err(changed());
