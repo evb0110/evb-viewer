@@ -68,12 +68,113 @@ impl Diagnostic {
     }
 }
 
+/// Typed reason why a completed OCR output was refused before adoption.
+/// Visible notices render through the locale catalogue (`session::outcome`);
+/// technical details stay in the diagnostic log (`log_detail`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ValidationFailure {
+    HashReadFailed {
+        kind: std::io::ErrorKind,
+    },
+    DigestMismatch,
+    SourcePageSizesFailed {
+        code: String,
+        message: String,
+    },
+    OutputPageSizesFailed {
+        code: String,
+        message: String,
+    },
+    PageCountMismatch {
+        expected: u32,
+        actual: u32,
+    },
+    PageRotationChanged {
+        page: u32,
+        expected: i64,
+        actual: i64,
+    },
+    PageSizeChanged {
+        page: u32,
+        expected_width: f64,
+        expected_height: f64,
+        actual_width: f64,
+        actual_height: f64,
+    },
+    PageOriginChanged {
+        page: u32,
+        expected_x: f64,
+        expected_y: f64,
+        actual_x: f64,
+        actual_y: f64,
+    },
+    PageUserUnitChanged {
+        page: u32,
+        expected: f64,
+        actual: f64,
+    },
+    PageGeometryChanged {
+        page: u32,
+    },
+}
+
+impl ValidationFailure {
+    /// Technical diagnostic detail for the diagnostic log (`app_log`).
+    pub fn log_detail(&self) -> String {
+        match self {
+            Self::HashReadFailed { kind } => format!("could not hash OCR output ({kind})"),
+            Self::DigestMismatch => "OCR output digest did not match the engine report".to_owned(),
+            Self::SourcePageSizesFailed { code, message } => {
+                format!("could not read source page sizes: {code}: {message}")
+            }
+            Self::OutputPageSizesFailed { code, message } => {
+                format!("could not read OCR output page sizes: {code}: {message}")
+            }
+            Self::PageCountMismatch { expected, actual } => {
+                format!("OCR output page count ({actual}) did not match source ({expected})")
+            }
+            Self::PageRotationChanged {
+                page,
+                expected,
+                actual,
+            } => format!("page {page} rotation changed from {expected} to {actual} in OCR output"),
+            Self::PageSizeChanged {
+                page,
+                expected_width,
+                expected_height,
+                actual_width,
+                actual_height,
+            } => format!(
+                "page {page} size changed from {expected_width:.1}x{expected_height:.1} to {actual_width:.1}x{actual_height:.1} in OCR output"
+            ),
+            Self::PageOriginChanged {
+                page,
+                expected_x,
+                expected_y,
+                actual_x,
+                actual_y,
+            } => format!(
+                "page {page} origin changed from ({expected_x:.1}, {expected_y:.1}) to ({actual_x:.1}, {actual_y:.1}) in OCR output"
+            ),
+            Self::PageUserUnitChanged {
+                page,
+                expected,
+                actual,
+            } => format!("page {page} user unit changed from {expected} to {actual} in OCR output"),
+            Self::PageGeometryChanged { page } => {
+                format!("page {page} geometry changed in OCR output")
+            }
+        }
+    }
+}
+
 /// What the engine reported beside its outcome.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Outline {
     pub errors: Vec<String>,
     pub diagnostics: Vec<Diagnostic>,
     pub omitted: u32,
+    pub validation_failure: Option<ValidationFailure>,
 }
 
 impl Outline {
@@ -101,7 +202,17 @@ impl Outline {
                 })
                 .collect(),
             omitted: report["omittedCount"].as_u64().unwrap_or(0) as u32,
+            validation_failure: None,
         }
+    }
+
+    /// Technical diagnostic lines for logs and failure detail panes.
+    pub fn diagnostic_details(&self) -> Vec<String> {
+        let mut details = self.errors.clone();
+        if let Some(failure) = &self.validation_failure {
+            details.push(failure.log_detail());
+        }
+        details
     }
 
     /// `countKeptExistingTextPages`.
@@ -432,60 +543,74 @@ fn recognize(
     events(Event::Phase(Phase::Validating));
     drill::delay_at("ocr-validation");
     match validate(input, &output.path, &report, handle) {
+        Validation::Cancelled => Finish::Cancelled,
         _ if handle.cancelled() => Finish::Cancelled,
-        Ok(()) => Finish::Written(Candidate { output }, outline),
-        Err(reason) => validation_failed(outline, reason),
+        Validation::Valid => Finish::Written(Candidate { output }, outline),
+        Validation::Failed(failure) => validation_failed(outline, failure),
     }
 }
 
-fn validation_failed(mut outline: Outline, reason: String) -> Finish {
-    outline.errors.push(reason);
+fn validation_failed(mut outline: Outline, failure: ValidationFailure) -> Finish {
+    outline.validation_failure = Some(failure);
     failed("invalid-result", outline)
+}
+
+#[derive(Debug, PartialEq)]
+enum Validation {
+    Valid,
+    Cancelled,
+    Failed(ValidationFailure),
 }
 
 /// The candidate is the engine's whole report: the digest it names, and the source's pages, each
 /// with its own size and rotation, read back by a separate engine call.
-fn validate(
-    source: &Path,
-    candidate: &Path,
-    report: &Value,
-    handle: &Handle,
-) -> Result<(), String> {
+fn validate(source: &Path, candidate: &Path, report: &Value, handle: &Handle) -> Validation {
     let digest = match super::models::hash_file(candidate, &|| handle.cancelled()) {
         Ok(Some(digest)) => digest,
-        Ok(None) => return Err("cancelled".into()),
+        Ok(None) => return Validation::Cancelled,
         Err(error) => {
-            return Err(format!("could not hash OCR output ({})", error.kind()));
+            return Validation::Failed(ValidationFailure::HashReadFailed { kind: error.kind() });
         }
     };
     if let Some(named) = report["resultSha256"].as_str()
         && named != digest
     {
-        return Err("OCR output digest did not match the engine report".into());
+        return Validation::Failed(ValidationFailure::DigestMismatch);
     }
-    let before =
-        engine::read_page_sizes_cancellable(source, &|| handle.cancelled()).map_err(|error| {
-            format!(
-                "could not read source page sizes: {}: {}",
-                error.code, error.message
-            )
-        })?;
+    let before = match engine::read_page_sizes_cancellable(source, &|| handle.cancelled()) {
+        Ok(sizes) => sizes,
+        Err(_) if handle.cancelled() => return Validation::Cancelled,
+        Err(error) => {
+            return Validation::Failed(ValidationFailure::SourcePageSizesFailed {
+                code: error.code,
+                message: error.message,
+            });
+        }
+    };
     if handle.cancelled() {
-        return Err("cancelled".into());
+        return Validation::Cancelled;
     }
-    let after = engine::read_page_sizes_cancellable(candidate, &|| handle.cancelled()).map_err(
-        |error| {
-            format!(
-                "could not read OCR output page sizes: {}: {}",
-                error.code, error.message
-            )
-        },
-    )?;
+    let after = match engine::read_page_sizes_cancellable(candidate, &|| handle.cancelled()) {
+        Ok(sizes) => sizes,
+        Err(_) if handle.cancelled() => return Validation::Cancelled,
+        Err(error) => {
+            return Validation::Failed(ValidationFailure::OutputPageSizesFailed {
+                code: error.code,
+                message: error.message,
+            });
+        }
+    };
     if before.page_count != after.page_count {
-        return Err(format!(
-            "OCR output page count ({}) did not match source ({})",
-            after.page_count, before.page_count
-        ));
+        return Validation::Failed(ValidationFailure::PageCountMismatch {
+            expected: before.page_count,
+            actual: after.page_count,
+        });
+    }
+    if before.pages.len() != after.pages.len() {
+        return Validation::Failed(ValidationFailure::PageCountMismatch {
+            expected: before.pages.len() as u32,
+            actual: after.pages.len() as u32,
+        });
     }
     if let Some((index, (expected, actual))) = before
         .pages
@@ -495,37 +620,42 @@ fn validate(
         .find(|(_, (expected, actual))| expected != actual)
     {
         let page = expected.page_number.max((index + 1) as u32);
-        let detail = if expected.rotation != actual.rotation {
-            format!(
-                "rotation changed from {} to {}",
-                expected.rotation, actual.rotation
-            )
+        let failure = if expected.rotation != actual.rotation {
+            ValidationFailure::PageRotationChanged {
+                page,
+                expected: expected.rotation,
+                actual: actual.rotation,
+            }
         } else if expected.width_points != actual.width_points
             || expected.height_points != actual.height_points
         {
-            format!(
-                "size changed from {:.1}x{:.1} to {:.1}x{:.1}",
-                expected.width_points,
-                expected.height_points,
-                actual.width_points,
-                actual.height_points
-            )
+            ValidationFailure::PageSizeChanged {
+                page,
+                expected_width: expected.width_points,
+                expected_height: expected.height_points,
+                actual_width: actual.width_points,
+                actual_height: actual.height_points,
+            }
         } else if expected.x_points != actual.x_points || expected.y_points != actual.y_points {
-            format!(
-                "origin changed from ({:.1}, {:.1}) to ({:.1}, {:.1})",
-                expected.x_points, expected.y_points, actual.x_points, actual.y_points
-            )
+            ValidationFailure::PageOriginChanged {
+                page,
+                expected_x: expected.x_points,
+                expected_y: expected.y_points,
+                actual_x: actual.x_points,
+                actual_y: actual.y_points,
+            }
         } else if expected.user_unit != actual.user_unit {
-            format!(
-                "user unit changed from {} to {}",
-                expected.user_unit, actual.user_unit
-            )
+            ValidationFailure::PageUserUnitChanged {
+                page,
+                expected: expected.user_unit,
+                actual: actual.user_unit,
+            }
         } else {
-            "geometry changed".into()
+            ValidationFailure::PageGeometryChanged { page }
         };
-        return Err(format!("page {page} {detail} in OCR output"));
+        return Validation::Failed(failure);
     }
-    Ok(())
+    Validation::Valid
 }
 
 #[cfg(test)]
@@ -665,7 +795,10 @@ mod tests {
                 cancel: Cancel::default(),
                 job: jobs::Stop::default(),
             };
-            assert!(validate(&input, &input, &json!({}), &uninterrupted).is_ok());
+            assert_eq!(
+                validate(&input, &input, &json!({}), &uninterrupted),
+                Validation::Valid
+            );
             assert_eq!(
                 fs::read_to_string(dir.join("calls"))
                     .unwrap()
@@ -713,15 +846,141 @@ print(json.dumps({"type":"result","result":{"report":{"data":{"pageCount":1,"pag
         );
     }
 
+    #[test]
+    fn validation_failure_renders_localized_notice_in_every_language() {
+        use crate::{
+            ocr::session,
+            shell::catalog::{LANGUAGES, Strings, language},
+        };
+        let secret_path = "/private/path/secret-doc.pdf";
+        let failures = [
+            ValidationFailure::HashReadFailed {
+                kind: std::io::ErrorKind::NotFound,
+            },
+            ValidationFailure::DigestMismatch,
+            ValidationFailure::SourcePageSizesFailed {
+                code: "damaged".into(),
+                message: format!("corrupt source xref at {secret_path}"),
+            },
+            ValidationFailure::OutputPageSizesFailed {
+                code: "damaged".into(),
+                message: format!("corrupt candidate xref at {secret_path}"),
+            },
+            ValidationFailure::PageCountMismatch {
+                expected: 1_234,
+                actual: 12,
+            },
+            ValidationFailure::PageRotationChanged {
+                page: 3,
+                expected: 0,
+                actual: 90,
+            },
+            ValidationFailure::PageSizeChanged {
+                page: 2,
+                expected_width: 595.5,
+                expected_height: 842.0,
+                actual_width: 600.0,
+                actual_height: 800.5,
+            },
+            ValidationFailure::PageOriginChanged {
+                page: 4,
+                expected_x: 0.0,
+                expected_y: 12.5,
+                actual_x: 5.5,
+                actual_y: 12.5,
+            },
+            ValidationFailure::PageUserUnitChanged {
+                page: 5,
+                expected: 1.0,
+                actual: 1.5,
+            },
+            ValidationFailure::PageGeometryChanged { page: 6 },
+        ];
+        let en = Strings::new(language("en"));
+        for failure in &failures {
+            let Finish::Failed { code, outline } =
+                validation_failed(Outline::default(), failure.clone())
+            else {
+                panic!("expected Finish::Failed");
+            };
+            assert_eq!(code, "invalid-result");
+            assert!(
+                outline.errors.is_empty(),
+                "typed validation failures must not push raw prose into outline.errors"
+            );
+            let outcome = session::Outcome::Failed { code, outline };
+            let (_, en_warn, en_lines) = session::outcome(&outcome, &en);
+            assert!(en_warn);
+            assert_eq!(en_lines.len(), 1);
+            for (index, (locale, _)) in LANGUAGES.iter().enumerate() {
+                let strings = Strings::new(index);
+                let (title, warn, lines) = session::outcome(&outcome, &strings);
+                assert!(warn, "{locale}");
+                assert_eq!(lines.len(), 1, "{locale}: {lines:?}");
+                let visible = &lines[0];
+                assert!(
+                    !visible.trim().is_empty() && !visible.starts_with("errors.ocr."),
+                    "{locale}: missing catalogue entry: {visible:?}"
+                );
+                assert!(
+                    !visible.contains('{') && !visible.contains('}'),
+                    "{locale}: unexpanded placeholder in {visible:?}"
+                );
+                assert!(
+                    !visible.contains(secret_path)
+                        && !visible.contains("corrupt source xref")
+                        && !visible.contains("corrupt candidate xref")
+                        && !visible.contains("damaged"),
+                    "{locale}: technical detail leaked into visible notice: {visible:?}"
+                );
+                assert!(!title.trim().is_empty(), "{locale}");
+                if *locale != "en" {
+                    assert_ne!(
+                        visible, &en_lines[0],
+                        "{locale}: visible validation notice stayed in English: {visible:?}"
+                    );
+                }
+            }
+        }
+        // Check German number and unit formatting explicitly.
+        let de = Strings::new(language("de"));
+        let Finish::Failed { code, outline } = validation_failed(
+            Outline::default(),
+            ValidationFailure::PageSizeChanged {
+                page: 2,
+                expected_width: 595.5,
+                expected_height: 842.0,
+                actual_width: 600.0,
+                actual_height: 800.5,
+            },
+        ) else {
+            panic!("expected Finish::Failed");
+        };
+        let (title, warn, lines) =
+            session::outcome(&session::Outcome::Failed { code, outline }, &de);
+        assert!(warn);
+        assert_eq!(title, "Durchsuchbares PDF konnte nicht erstellt werden");
+        assert_eq!(
+            lines,
+            vec![
+                "Die Größe von Seite 2 hat sich in der OCR-Ausgabe von 595,5 × 842 pt auf 600 × 800,5 pt geändert."
+            ]
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn validation_failure_names_reason_in_outline_and_outcome() {
-        use crate::{ocr::session, shell::catalog::Strings};
+        use crate::{
+            ocr::session,
+            shell::catalog::{Strings, language},
+        };
         use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
 
         const CHILD: &str = "EVB_TEST_OCR_VALIDATE_REASON";
         if let Some(dir) = env::var_os(CHILD) {
             let dir = PathBuf::from(dir);
+            let dir_str = dir.to_string_lossy().into_owned();
             let handle = Handle {
                 cancel: Cancel::default(),
                 job: jobs::Stop::default(),
@@ -730,77 +989,118 @@ print(json.dumps({"type":"result","result":{"report":{"data":{"pageCount":1,"pag
             let candidate = dir.join("candidate.pdf");
             fs::write(&source, b"%PDF-1.4\n%%EOF\n").unwrap();
             fs::write(&candidate, b"%PDF-1.4\n%ocr\n%%EOF\n").unwrap();
+            let en = Strings::new(language("en"));
+            let de = Strings::new(language("de"));
 
-            let check_reason = |reason: String, expected: &str| {
-                assert!(
-                    reason.contains(expected),
-                    "expected reason containing {expected:?}, got {reason:?}"
-                );
-                assert!(
-                    !reason.contains(&dir.to_string_lossy().into_owned()),
-                    "validation error must not leak file paths: {reason:?}"
-                );
-                let Finish::Failed { code, outline } =
-                    validation_failed(Outline::default(), reason.clone())
-                else {
-                    panic!("expected Finish::Failed");
+            let check_failure =
+                |result: Validation, expected_en: &str, expected_de: &str, expected_log: &str| {
+                    let Validation::Failed(failure) = result else {
+                        panic!("expected Validation::Failed, got {result:?}");
+                    };
+                    let Finish::Failed { code, outline } =
+                        validation_failed(Outline::default(), failure.clone())
+                    else {
+                        panic!("expected Finish::Failed");
+                    };
+                    assert_eq!(code, "invalid-result");
+                    assert!(outline.errors.is_empty());
+                    assert_eq!(outline.validation_failure.as_ref(), Some(&failure));
+                    let details = outline.diagnostic_details();
+                    assert!(
+                        details.iter().any(|line| line.contains(expected_log)),
+                        "log details missing {expected_log:?}: {details:?}"
+                    );
+                    let outcome = session::Outcome::Failed { code, outline };
+                    let (_, en_warn, en_lines) = session::outcome(&outcome, &en);
+                    let (_, de_warn, de_lines) = session::outcome(&outcome, &de);
+                    assert!(en_warn && de_warn);
+                    assert!(
+                        en_lines.iter().any(|line| line.contains(expected_en)),
+                        "English lines missing {expected_en:?}: {en_lines:?}"
+                    );
+                    assert!(
+                        de_lines.iter().any(|line| line.contains(expected_de)),
+                        "German lines missing {expected_de:?}: {de_lines:?}"
+                    );
+                    assert_ne!(en_lines, de_lines, "visible notice must localize");
+                    for line in en_lines.iter().chain(&de_lines) {
+                        assert!(
+                            !line.contains(&dir_str),
+                            "visible notice leaked file path: {line:?}"
+                        );
+                        assert!(
+                            !line.contains("corrupt source xref")
+                                && !line.contains("corrupt candidate xref"),
+                            "visible notice leaked raw engine error text: {line:?}"
+                        );
+                    }
                 };
-                assert_eq!(code, "invalid-result");
-                assert_eq!(outline.errors, vec![reason.clone()]);
-                let outcome = session::Outcome::Failed { code, outline };
-                let (_, warn, lines) = session::outcome(&outcome, &Strings::default());
-                assert!(warn);
-                assert!(
-                    lines.contains(&reason),
-                    "user lines missing reason: {lines:?}"
-                );
-            };
 
-            // 1. Missing candidate file fails hash check with I/O kind, never a path.
+            // 1. Missing candidate file fails hash check; I/O kind goes to log only.
             let missing = dir.join("missing.pdf");
-            check_reason(
-                validate(&source, &missing, &json!({}), &handle).unwrap_err(),
+            check_failure(
+                validate(&source, &missing, &json!({}), &handle),
+                "Could not read the OCR output file",
+                "OCR-Ausgabedatei konnte zur Überprüfung nicht gelesen werden",
                 "could not hash OCR output",
             );
 
             // 2. Digest mismatch.
-            check_reason(
+            check_failure(
                 validate(
                     &source,
                     &candidate,
                     &json!({"resultSha256": "0000000000000000"}),
                     &handle,
-                )
-                .unwrap_err(),
+                ),
+                "did not pass verification",
+                "Überprüfung nicht bestanden",
                 "digest did not match",
             );
 
-            // 3. Source page-size read failure.
+            // 3. Source page-size read failure: path-bearing engine message stays in log only.
             fs::write(dir.join("mode"), "source-fail").unwrap();
-            check_reason(
-                validate(&source, &candidate, &json!({}), &handle).unwrap_err(),
-                "could not read source page sizes",
+            check_failure(
+                validate(&source, &candidate, &json!({}), &handle),
+                "original document",
+                "Originaldokuments",
+                "could not read source page sizes: damaged: corrupt source xref",
             );
 
-            // 4. Candidate page-size read failure.
+            // 4. Candidate page-size read failure: path-bearing engine message stays in log only.
             fs::write(dir.join("mode"), "candidate-fail").unwrap();
-            check_reason(
-                validate(&source, &candidate, &json!({}), &handle).unwrap_err(),
-                "could not read OCR output page sizes",
+            check_failure(
+                validate(&source, &candidate, &json!({}), &handle),
+                "from the OCR output",
+                "Seitengrößen der OCR-Ausgabe",
+                "could not read OCR output page sizes: damaged: corrupt candidate xref",
             );
 
             // 5. Page count mismatch.
             fs::write(dir.join("mode"), "count-mismatch").unwrap();
-            check_reason(
-                validate(&source, &candidate, &json!({}), &handle).unwrap_err(),
+            check_failure(
+                validate(&source, &candidate, &json!({}), &handle),
+                "page count (1) did not match the original document (2)",
+                "Seitenanzahl der OCR-Ausgabe (1) stimmt nicht mit dem Originaldokument (2)",
                 "page count (1) did not match source (2)",
             );
 
             // 6. Rotation mismatch on page 1.
             fs::write(dir.join("mode"), "rotation-mismatch").unwrap();
-            check_reason(
-                validate(&source, &candidate, &json!({}), &handle).unwrap_err(),
+            check_failure(
+                validate(&source, &candidate, &json!({}), &handle),
+                "Page 1 rotation changed from 0° to 90°",
+                "Drehung von Seite 1 hat sich in der OCR-Ausgabe von 0° auf 90° geändert",
                 "page 1 rotation changed from 0 to 90",
+            );
+
+            // 7. Page size mismatch with fractional dimensions (locale decimal separator).
+            fs::write(dir.join("mode"), "size-mismatch").unwrap();
+            check_failure(
+                validate(&source, &candidate, &json!({}), &handle),
+                "Page 1 size changed from 500.5 × 700 pt to 600 × 700.5 pt",
+                "Größe von Seite 1 hat sich in der OCR-Ausgabe von 500,5 × 700 pt auf 600 × 700,5 pt geändert",
+                "page 1 size changed from 500.5x700.0 to 600.0x700.5",
             );
             return;
         }
@@ -820,19 +1120,23 @@ from pathlib import Path
 req = json.load(sys.stdin)
 d = Path(__file__).parent
 mode = (d / "mode").read_text().strip()
-inp = Path(req["inputs"][0]).name
-def page(n, rot=0):
-    return {"pageNumber": n, "xPoints": 0, "yPoints": 0, "widthPoints": 500, "heightPoints": 700, "rotation": rot, "userUnit": 1}
+raw_path = req["inputs"][0]
+inp = Path(raw_path).name
+def page(n, rot=0, w=500, h=700):
+    return {"pageNumber": n, "xPoints": 0, "yPoints": 0, "widthPoints": w, "heightPoints": h, "rotation": rot, "userUnit": 1}
 if mode == "source-fail" and inp == "source.pdf":
-    print(json.dumps({"type": "error", "error": {"code": "damaged", "message": "corrupt source xref"}}))
+    print(json.dumps({"type": "error", "code": "damaged", "message": f"corrupt source xref at {raw_path}"}))
 elif mode == "candidate-fail" and inp == "candidate.pdf":
-    print(json.dumps({"type": "error", "error": {"code": "damaged", "message": "corrupt candidate xref"}}))
+    print(json.dumps({"type": "error", "code": "damaged", "message": f"corrupt candidate xref at {raw_path}"}))
 elif mode == "count-mismatch":
     pages = [page(1), page(2)] if inp == "source.pdf" else [page(1)]
     print(json.dumps({"type": "result", "result": {"report": {"data": {"pageCount": len(pages), "pages": pages}}}}))
 elif mode == "rotation-mismatch":
     rot = 0 if inp == "source.pdf" else 90
     print(json.dumps({"type": "result", "result": {"report": {"data": {"pageCount": 1, "pages": [page(1, rot)]}}}}))
+elif mode == "size-mismatch":
+    p = page(1, w=500.5, h=700.0) if inp == "source.pdf" else page(1, w=600.0, h=700.5)
+    print(json.dumps({"type": "result", "result": {"report": {"data": {"pageCount": 1, "pages": [p]}}}}))
 else:
     print(json.dumps({"type": "result", "result": {"report": {"data": {"pageCount": 1, "pages": [page(1)]}}}}))
 "#,
@@ -851,8 +1155,10 @@ else:
             .unwrap();
         assert!(
             out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
+            "status={:?}\nstdout:\n{}\nstderr:\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
         );
     }
 }

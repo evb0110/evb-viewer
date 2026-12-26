@@ -2719,6 +2719,20 @@ export default {
                 storageQuotaExceeded:
                     'Browser storage is full, so text recognition could not continue. Free space for this site and try again.',
             },
+            validation: {
+                hashFailed: 'Could not read the OCR output file to verify it.',
+                digestMismatch: 'The OCR output file did not pass verification and was not applied.',
+                sourcePageSizesFailed: 'Could not read page sizes from the original document to verify the OCR output.',
+                outputPageSizesFailed: 'Could not read page sizes from the OCR output to verify it.',
+                pageCountMismatch: 'The OCR output page count ({actual}) did not match the original document ({expected}).',
+                pageRotationChanged: 'Page {page} rotation changed from {expected}° to {actual}° in the OCR output.',
+                pageSizeChanged:
+                    'Page {page} size changed from {expectedWidth} × {expectedHeight} {unit} to {actualWidth} × {actualHeight} {unit} in the OCR output.',
+                pageOriginChanged:
+                    'Page {page} position changed from ({expectedX}, {expectedY}) to ({actualX}, {actualY}) in the OCR output.',
+                pageUserUnitChanged: 'Page {page} scale changed from {expected} to {actual} in the OCR output.',
+                pageGeometryChanged: 'Page {page} layout changed in the OCR output.',
+            },
         },
         pageOps: {
             unchanged: 'The document is unchanged.',

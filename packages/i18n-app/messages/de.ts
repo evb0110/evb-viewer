@@ -2805,6 +2805,22 @@ export default {
                 storageQuotaExceeded:
                     'Der Browserspeicher ist voll, daher konnte die Texterkennung nicht fortgesetzt werden. Geben Sie Speicher für diese Website frei und versuchen Sie es erneut.',
             },
+            validation: {
+                hashFailed: 'Die OCR-Ausgabedatei konnte zur Überprüfung nicht gelesen werden.',
+                digestMismatch: 'Die OCR-Ausgabedatei hat die Überprüfung nicht bestanden und wurde nicht angewendet.',
+                sourcePageSizesFailed:
+                    'Die Seitengrößen des Originaldokuments konnten zur Überprüfung der OCR-Ausgabe nicht gelesen werden.',
+                outputPageSizesFailed: 'Die Seitengrößen der OCR-Ausgabe konnten zur Überprüfung nicht gelesen werden.',
+                pageCountMismatch:
+                    'Die Seitenanzahl der OCR-Ausgabe ({actual}) stimmt nicht mit dem Originaldokument ({expected}) überein.',
+                pageRotationChanged: 'Die Drehung von Seite {page} hat sich in der OCR-Ausgabe von {expected}° auf {actual}° geändert.',
+                pageSizeChanged:
+                    'Die Größe von Seite {page} hat sich in der OCR-Ausgabe von {expectedWidth} × {expectedHeight} {unit} auf {actualWidth} × {actualHeight} {unit} geändert.',
+                pageOriginChanged:
+                    'Die Position von Seite {page} hat sich in der OCR-Ausgabe von ({expectedX}; {expectedY}) auf ({actualX}; {actualY}) geändert.',
+                pageUserUnitChanged: 'Der Maßstab von Seite {page} hat sich in der OCR-Ausgabe von {expected} auf {actual} geändert.',
+                pageGeometryChanged: 'Das Layout von Seite {page} hat sich in der OCR-Ausgabe geändert.',
+            },
         },
         pageOps: {
             unchanged: 'Das Dokument ist unverändert.',

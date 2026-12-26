@@ -2286,6 +2286,7 @@ mod tests {
                                 page: Some(2),
                             }],
                             omitted: 0,
+                            validation_failure: None,
                         },
                     });
                     document.ocr.unseen = true;
