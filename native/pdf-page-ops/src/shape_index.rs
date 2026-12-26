@@ -1,4 +1,5 @@
 use super::*;
+use crate::annotation_index::JsonlChunk;
 #[cfg(test)]
 use evb_native_support::output::AtomicOutput;
 
@@ -312,7 +313,7 @@ pub(crate) fn write_embedded_shape_index_to_sink<S: ByteSource>(
         write_chunk(bytes)
     };
     push_bytes(header.as_bytes())?;
-    let mut chunk = EmbeddedShapeIndexChunk::new(0);
+    let mut chunk = JsonlChunk::indexed(0);
     let mut next_chunk_index = 0_u64;
     scan_embedded_shape_index(&document, |entry| {
         let encoded_entry = serde_json::to_vec(&entry)?;
@@ -324,13 +325,12 @@ pub(crate) fn write_embedded_shape_index_to_sink<S: ByteSource>(
                 ));
             }
             let finished =
-                std::mem::replace(&mut chunk, EmbeddedShapeIndexChunk::new(next_chunk_index))
-                    .finish();
+                std::mem::replace(&mut chunk, JsonlChunk::indexed(next_chunk_index)).finish();
             push_bytes(&finished)?;
             next_chunk_index = next_chunk_index
                 .checked_add(1)
                 .ok_or("Embedded shape index chunk number overflow")?;
-            chunk = EmbeddedShapeIndexChunk::new(next_chunk_index);
+            chunk = JsonlChunk::indexed(next_chunk_index);
             if !chunk.try_push(&encoded_entry, chunk_limit) {
                 return Err(domain_error(
                     NativeErrorCode::TooLarge,
@@ -978,6 +978,12 @@ fn read_shape_dates(dict: &Dictionary) -> (Option<i64>, Option<i64>) {
 }
 
 pub(crate) fn parse_pdf_date_timestamp(value: &str) -> Option<i64> {
+    parse_pdf_date(value).map(|(timestamp, _)| timestamp)
+}
+
+/// The date in milliseconds, and whether it names its time zone. One that names none is read as
+/// if it were UTC, so its value only says what a clock showed.
+pub(crate) fn parse_pdf_date(value: &str) -> Option<(i64, bool)> {
     let normalized = value.trim();
     let body = normalized
         .strip_prefix('D')?
@@ -1012,10 +1018,11 @@ pub(crate) fn parse_pdf_date_timestamp(value: &str) -> Option<i64> {
         .checked_add(hours.checked_mul(3_600)?)?
         .checked_add(minutes.checked_mul(60)?)?
         .checked_add(seconds)?;
-    let offset_minutes = parse_date_timezone(&bytes[position..]).unwrap_or(0);
-    local_seconds
-        .checked_sub(offset_minutes.checked_mul(60)?)?
-        .checked_mul(1_000)
+    let zone = parse_date_timezone(&bytes[position..]);
+    let timestamp = local_seconds
+        .checked_sub(zone.unwrap_or(0).checked_mul(60)?)?
+        .checked_mul(1_000)?;
+    Some((timestamp, zone.is_some()))
 }
 
 fn parse_optional_date_part(
@@ -1050,15 +1057,20 @@ fn parse_date_timezone(bytes: &[u8]) -> Option<i64> {
     match bytes.first().copied()? {
         b'Z' | b'z' => Some(0),
         b'+' | b'-' => {
-            if bytes.len() < 5 {
-                return None;
-            }
-            let hours = parse_date_digits(&bytes[1..3])?;
+            let digits = |from: usize| {
+                bytes
+                    .get(from..from + 2)
+                    .filter(|digits| digits.iter().all(u8::is_ascii_digit))
+                    .and_then(parse_date_digits)
+            };
+            let hours = digits(1)?;
             let minute_start = if bytes.get(3) == Some(&b'\'') { 4 } else { 3 };
-            if bytes.len() < minute_start + 2 {
-                return None;
-            }
-            let minutes = parse_date_digits(&bytes[minute_start..minute_start + 2])?;
+            // The minutes may be left out.
+            let minutes = if bytes.len() == minute_start {
+                0
+            } else {
+                digits(minute_start)?
+            };
             let offset = hours.checked_mul(60)?.checked_add(minutes)?;
             Some(if bytes[0] == b'+' { offset } else { -offset })
         }
@@ -1088,7 +1100,7 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
 struct EmbeddedShapeIndexWriter {
     output: AtomicOutput,
     chunk_limit: usize,
-    chunk: EmbeddedShapeIndexChunk,
+    chunk: JsonlChunk,
     next_chunk_index: u64,
     total_bytes: u64,
 }
@@ -1111,7 +1123,7 @@ impl EmbeddedShapeIndexWriter {
         let mut writer = Self {
             output,
             chunk_limit,
-            chunk: EmbeddedShapeIndexChunk::new(0),
+            chunk: JsonlChunk::indexed(0),
             next_chunk_index: 0,
             total_bytes: 0,
         };
@@ -1148,17 +1160,14 @@ impl EmbeddedShapeIndexWriter {
         if self.chunk.entry_count == 0 {
             return Ok(());
         }
-        let chunk = std::mem::replace(
-            &mut self.chunk,
-            EmbeddedShapeIndexChunk::new(self.next_chunk_index),
-        )
-        .finish();
+        let chunk =
+            std::mem::replace(&mut self.chunk, JsonlChunk::indexed(self.next_chunk_index)).finish();
         self.write_bounded(&chunk)?;
         self.next_chunk_index = self
             .next_chunk_index
             .checked_add(1)
             .ok_or("Embedded shape index chunk number overflow")?;
-        self.chunk = EmbeddedShapeIndexChunk::new(self.next_chunk_index);
+        self.chunk = JsonlChunk::indexed(self.next_chunk_index);
         Ok(())
     }
 
@@ -1184,47 +1193,6 @@ impl EmbeddedShapeIndexWriter {
         self.flush_chunk()?;
         self.output.publish()?;
         Ok(())
-    }
-}
-
-struct EmbeddedShapeIndexChunk {
-    bytes: Vec<u8>,
-    entry_count: usize,
-}
-
-impl EmbeddedShapeIndexChunk {
-    fn new(index: u64) -> Self {
-        Self {
-            bytes: format!("{{\"chunkIndex\":{index},\"entries\":[").into_bytes(),
-            entry_count: 0,
-        }
-    }
-
-    fn try_push(&mut self, entry: &[u8], chunk_limit: usize) -> bool {
-        let separator_bytes = usize::from(self.entry_count > 0);
-        let Some(candidate_len) = self
-            .bytes
-            .len()
-            .checked_add(separator_bytes)
-            .and_then(|length| length.checked_add(entry.len()))
-            .and_then(|length| length.checked_add(3))
-        else {
-            return false;
-        };
-        if candidate_len > chunk_limit {
-            return false;
-        }
-        if separator_bytes != 0 {
-            self.bytes.push(b',');
-        }
-        self.bytes.extend_from_slice(entry);
-        self.entry_count += 1;
-        true
-    }
-
-    fn finish(mut self) -> Vec<u8> {
-        self.bytes.extend_from_slice(b"]}\n");
-        self.bytes
     }
 }
 

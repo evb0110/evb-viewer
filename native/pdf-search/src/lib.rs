@@ -274,12 +274,13 @@ pub fn parse_index<R: Read + Seek>(
     if revision != expected_revision.as_bytes() {
         return Ok(None);
     }
+    // `record_count` was bounded by the file's own length above.
+    let mut table = vec![0; record_count * RECORD_SIZE];
+    data.read_exact(&mut table)?;
     let mut records = Vec::with_capacity(record_count);
-    let mut offset = HEADER_SIZE + revision_len + record_count * RECORD_SIZE;
+    let mut offset = HEADER_SIZE + revision_len + table.len();
     let mut previous_page = 0;
-    for _ in 0..record_count {
-        let mut bytes = [0u8; RECORD_SIZE];
-        data.read_exact(&mut bytes)?;
+    for bytes in table.chunks_exact(RECORD_SIZE) {
         let page_number = u32::from_le_bytes(bytes[..4].try_into().unwrap());
         let byte_len = u32::from_le_bytes(bytes[4..].try_into().unwrap()) as usize;
         if page_number <= previous_page
@@ -662,9 +663,15 @@ fn fold_search_ligature(character: char) -> Option<&'static str> {
         // A typographic apostrophe is the ASCII one. The left quote stays apart:
         // transliteration writes ayin with it and aleph with the apostrophe.
         '\u{2019}' => Some("'"),
+        BROKEN_LINE => Some(""),
         _ => None,
     }
 }
+
+/// Stands in page text where a hyphen ended a line. "exam-/ple" is one word
+/// without it and "COVID-/19" one with it, so a literal query finds the word
+/// spelled either way. The text's own soft hyphens are left out of the index.
+const BROKEN_LINE: char = '\u{ad}';
 
 /// Canonical composition plus the presentation ligatures PDF fonts emit and
 /// long s; deliberately narrower than NFKC.
@@ -1262,6 +1269,17 @@ impl NormalizedText {
         normalized
     }
 
+    /// Whether a hyphen ended a line of the page at this offset.
+    fn line_broken_at(&self, offset: usize) -> bool {
+        let first = self
+            .spans
+            .partition_point(|span| (span.norm_start as usize) < offset);
+        self.spans[first..]
+            .iter()
+            .take_while(|span| span.norm_start as usize == offset)
+            .any(|span| span.norm_end == span.norm_start)
+    }
+
     fn original_byte_range(&self, start: usize, end: usize) -> (usize, usize) {
         let original_offset = |offset: usize, end_boundary: bool| {
             let offset32 = offset as u32;
@@ -1786,7 +1804,8 @@ impl PageFolds {
 fn is_stable_starter(character: char) -> bool {
     matches!(
         character,
-        '\0'..='\u{17e}'
+        '\0'..='\u{ac}'
+            | '\u{ae}'..='\u{17e}'
             | '\u{180}'..='\u{2ff}'
             | '\u{391}'..='\u{3a1}'
             | '\u{3a3}'..='\u{3a9}'
@@ -1982,6 +2001,24 @@ enum MatchKind {
     Regex(Regex),
 }
 
+/// One word of a literal query as a pattern, and how many `(-?)` groups it has:
+/// a hyphen after a letter or digit may have ended a line.
+fn word_pattern(word: &str) -> (String, usize) {
+    let mut pattern = String::with_capacity(word.len());
+    let mut hyphens = 0;
+    let mut previous = None;
+    for character in word.chars() {
+        if character == '-' && previous.is_some_and(is_word_character) {
+            pattern.push_str("(-?)");
+            hyphens += 1;
+        } else {
+            pattern.push_str(&regex::escape(character.encode_utf8(&mut [0; 4])));
+        }
+        previous = Some(character);
+    }
+    (pattern, hyphens)
+}
+
 /// The query as a matcher: fast ASCII-CI literal engine or compiled regex over
 /// normalized text, optional case folding, and whole-word boundaries except for
 /// literal queries in unsegmented scripts. A literal query folds the page's marks
@@ -1990,6 +2027,8 @@ struct Matcher {
     kind: MatchKind,
     capture_bounded: bool,
     literal_bounded: bool,
+    /// The capture groups of the hyphens that only a broken line may leave out.
+    hyphens: std::ops::Range<usize>,
     mark_folds: MarkScripts,
     bloom: Option<QueryBloom>,
 }
@@ -2022,9 +2061,13 @@ impl Matcher {
                 .get_or_init(|| Regex::new(r"\s+").expect("whitespace pattern is valid"))
                 .split(&query)
                 .collect();
-            let bloom = QueryBloom::from_tokens(tokens.iter().copied(), !match_case);
+            // The page's filter reads a broken line without its hyphen.
+            let bloom =
+                QueryBloom::from_tokens(tokens.iter().flat_map(|t| t.split('-')), !match_case);
+            let words: Vec<(String, usize)> = tokens.iter().map(|t| word_pattern(t)).collect();
+            let hyphens = words.iter().map(|(_, hyphens)| hyphens).sum::<usize>();
 
-            if !capture_bounded && tokens.len() == 1 && !tokens[0].is_empty() {
+            if hyphens == 0 && !capture_bounded && tokens.len() == 1 && !tokens[0].is_empty() {
                 let token = tokens[0];
                 if !match_case && token.is_ascii() {
                     let has_i = token.bytes().any(|b| b.eq_ignore_ascii_case(&b'i'));
@@ -2043,6 +2086,7 @@ impl Matcher {
                             },
                             capture_bounded: false,
                             literal_bounded,
+                            hyphens: 0..0,
                             mark_folds,
                             bloom,
                         });
@@ -2064,6 +2108,7 @@ impl Matcher {
                         },
                         capture_bounded: false,
                         literal_bounded,
+                        hyphens: 0..0,
                         mark_folds,
                         bloom,
                     });
@@ -2078,16 +2123,18 @@ impl Matcher {
                     kind: MatchKind::Regex(regex),
                     capture_bounded: false,
                     literal_bounded,
+                    hyphens: 0..0,
                     mark_folds,
                     bloom,
                 });
             }
 
-            let pattern = tokens
+            let pattern = words
                 .into_iter()
-                .map(regex::escape)
+                .map(|(pattern, _)| pattern)
                 .collect::<Vec<_>>()
                 .join(r"\s+");
+            let first_hyphen = 1 + usize::from(capture_bounded);
             let pattern = if capture_bounded {
                 format!(
                     r"(?:\A|[^{WORD_CHARACTER_CLASS}])({pattern})(?:[^{WORD_CHARACTER_CLASS}]|\z)"
@@ -2103,6 +2150,7 @@ impl Matcher {
                 kind: MatchKind::Regex(regex),
                 capture_bounded,
                 literal_bounded,
+                hyphens: first_hyphen..first_hyphen + hyphens,
                 mark_folds,
                 bloom,
             });
@@ -2122,6 +2170,7 @@ impl Matcher {
             kind: MatchKind::Regex(regex),
             capture_bounded,
             literal_bounded,
+            hyphens: 0..0,
             mark_folds,
             bloom,
         })
@@ -2129,8 +2178,13 @@ impl Matcher {
 
     /// Non-empty match byte ranges in `text`. Each search resumes at the end
     /// of the previous match, so one boundary character can close a whole
-    /// word and open the next.
-    fn matches<'a>(&'a self, text: &'a str) -> impl Iterator<Item = (usize, usize)> + 'a {
+    /// word and open the next. `normalized` is the form of the page `text` is, if
+    /// it is not the page's own.
+    fn matches<'a>(
+        &'a self,
+        text: &'a str,
+        normalized: Option<&'a NormalizedText>,
+    ) -> impl Iterator<Item = (usize, usize)> + 'a {
         let mut position = 0usize;
         let is_ascii_text = text.is_ascii();
         let active_regex = match &self.kind {
@@ -2158,9 +2212,9 @@ impl Matcher {
             })),
             MatchKind::AsciiCi { .. } => None,
         };
-        let mut locations = self.capture_bounded.then(|| {
+        let mut locations = (self.capture_bounded || !self.hyphens.is_empty()).then(|| {
             active_regex
-                .expect("capture_bounded implies regex")
+                .expect("capture groups imply regex")
                 .capture_locations()
         });
         let bytes = text.as_bytes();
@@ -2169,7 +2223,21 @@ impl Matcher {
                 let (start, end) = if let Some(regex) = active_regex {
                     if let Some(locations) = locations.as_mut() {
                         regex.captures_read_at(locations, text, position)?;
-                        locations.get(1)?
+                        let (start, end) = locations.get(usize::from(self.capture_bounded))?;
+                        let unwritten = |group| {
+                            locations
+                                .get(group)
+                                .filter(|(from, to)| from == to)
+                                .map(|(from, _)| from)
+                        };
+                        if self.hyphens.clone().filter_map(unwritten).any(|offset| {
+                            !normalized.is_some_and(|text| text.line_broken_at(offset))
+                        }) {
+                            position =
+                                start + text[start..].chars().next().map_or(1, char::len_utf8);
+                            continue;
+                        }
+                        (start, end)
                     } else {
                         let found = regex.find_at(text, position)?;
                         (found.start(), found.end())
@@ -2395,7 +2463,7 @@ fn search_with_visitor(
         let defer_offset_map = options.result_offset.is_none();
         let mut ascii = None;
         let (mut mapped_byte, mut mapped_utf16) = (0, 0);
-        for (page_match_index, (start, end)) in matcher.matches(haystack).enumerate() {
+        for (page_match_index, (start, end)) in matcher.matches(haystack, normalized).enumerate() {
             let match_index = match_count;
             match_count += 1;
             if options
@@ -2629,7 +2697,7 @@ pub fn match_page_window(
     let mut match_count = 0usize;
     let mut truncated = false;
 
-    for (start, end) in matcher.matches(haystack) {
+    for (start, end) in matcher.matches(haystack, normalized.as_ref()) {
         let page_match_index = match_count;
         match_count += 1;
         if result_offset.is_some_and(|offset| page_match_index < offset) {

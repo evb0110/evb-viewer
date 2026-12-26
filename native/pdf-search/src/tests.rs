@@ -262,6 +262,23 @@ fn rejects_impossible_record_counts_before_reading_past_the_fixed_header() {
 }
 
 #[test]
+fn reads_the_table_of_a_long_book_at_once() {
+    let pages: Vec<_> = (1..=1000).map(|page| (page, "text")).collect();
+    let bytes = serialize_index(&build_index(1000, &pages), REVISION).unwrap();
+    let len = bytes.len();
+    let mut reader = SpyReader {
+        inner: Cursor::new(bytes),
+        bytes_read: 0,
+        read_calls: 0,
+    };
+    assert!(parse_index(&mut reader, len, REVISION).unwrap().is_some());
+    assert_eq!(
+        reader.read_calls, 3,
+        "the header, the revision and the table"
+    );
+}
+
+#[test]
 fn one_byte_cache_is_current_but_unknown_flags_are_stale() {
     let mut bytes = serialize_index(&build_index(1, &[(1, "x")]), REVISION).unwrap();
     let mut index = load_index_bytes(&bytes, REVISION)
@@ -2295,5 +2312,90 @@ fn fast_literal_matchers_preserve_unicode_case_edge_cases() {
             expected,
             "query={query:?} match_case={match_case} whole_word={whole_word}"
         );
+    }
+}
+
+/// A hyphen at a line's end belongs to the word or only broke it. Both spellings
+/// find the word and mark the same place; elsewhere a hyphen stays a hyphen.
+#[test]
+fn a_word_broken_at_a_line_end_is_found_with_and_without_its_hyphen() {
+    let pages = [
+        (1, "COVID\u{ad}19 exam\u{ad}ple, \u{fb01}n\u{ad}\u{fb01}n"),
+        (2, "COVID19 resign example"),
+        (3, "COVID-19 vacci\u{ad}nation state\u{ad}of-the-art"),
+    ];
+    let index = serialized_index(REVISION, &pages);
+    let spans = |query: &str, whole_word: bool, use_regex: bool| {
+        let options = SearchOptions {
+            whole_word,
+            use_regex,
+            ..options(query)
+        };
+        let found: Vec<_> = uncached_search(REVISION, &index, &options)
+            .results
+            .into_iter()
+            .map(|hit| (hit.page_number, hit.start_offset, hit.end_offset))
+            .collect();
+        // The first search reads the pages, the second its filters and folds.
+        for _ in 0..2 {
+            let cached = wasm_search(
+                REVISION,
+                &index,
+                serde_json::json!({"query": query, "wholeWord": whole_word, "useRegex": use_regex,
+                    "limit": MAX_RESULT_LIMIT, "contextChars": 24, "resultOffset": 0}),
+            );
+            let cached: Vec<_> = cached["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|hit| {
+                    let number = |key: &str| hit[key].as_u64().unwrap();
+                    let page = number("pageNumber") as u32;
+                    let start = number("startOffset") as usize;
+                    (page, start, number("endOffset") as usize)
+                })
+                .collect();
+            assert_eq!(cached, found, "{query}");
+        }
+        found
+    };
+    for whole_word in [false, true] {
+        let find = |query: &str| spans(query, whole_word, false);
+        assert_eq!(find("covid-19"), [(1, 0, 8), (3, 0, 8)]);
+        assert_eq!(find("covid19"), [(1, 0, 8), (2, 0, 7)]);
+        assert_eq!(find("example"), [(1, 9, 17), (2, 15, 22)]);
+        assert_eq!(find("exam-ple"), [(1, 9, 17)]);
+        assert_eq!(find("fin-fin"), [(1, 19, 24)]);
+        assert_eq!(find("re-sign"), []);
+        assert_eq!(find("covid-19 vaccination"), [(3, 0, 21)]);
+        assert_eq!(find("state-of-the-art"), [(3, 22, 38)]);
+    }
+    assert_eq!(spans("covid-", false, false), [(1, 0, 5), (3, 0, 6)]);
+    assert_eq!(spans("19", false, false)[0], (1, 6, 8));
+    assert_eq!(spans(r"exam\w+", false, true), [(1, 9, 17), (2, 15, 22)]);
+}
+
+#[test]
+fn literal_markup_occurrences_keep_their_page_ordinals_and_source_ranges() {
+    for (text, query, whole, expected) in [
+        ("e\u{ad}mail e-mail", "e-mail", false, vec![(0, 6), (7, 13)]),
+        ("oﬃce office", "office", true, vec![(0, 4), (5, 11)]),
+        ("aaa", "aa", false, vec![(0, 2)]),
+        ("foo_bar foo", "foo", true, vec![(8, 11)]),
+        ("art’s art", "art", true, vec![(6, 9)]),
+        ("art's art", "art", true, vec![(6, 9)]),
+        ("e\u{301}a e", "e", true, vec![(4, 5)]),
+        ("日本語", "本", true, vec![(1, 2)]),
+        ("στην οδός Αθηνάς", "ΟΔΌΣ", true, vec![(5, 9)]),
+        ("İstanbul beta", "i", false, vec![]),
+        ("İstanbul beta", "İSTANBUL", false, vec![(0, 8)]),
+        ("𝒜lpha beta", "beta", false, vec![(7, 11)]),
+    ] {
+        let result = match_page_window(text, query, false, whole, false, 20, Some(0)).unwrap();
+        assert_eq!(result.matches.len(), expected.len(), "{text}");
+        for (i, (hit, range)) in result.matches.iter().zip(expected).enumerate() {
+            assert_eq!(hit.page_match_index, i);
+            assert_eq!((hit.start_offset, hit.end_offset), range, "{text}");
+        }
     }
 }

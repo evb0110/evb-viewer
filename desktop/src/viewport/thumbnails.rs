@@ -592,6 +592,12 @@ impl Rail {
         Some((page, slot))
     }
 
+    /// Ends a held reorder or scrollbar drag; no page moves.
+    pub(super) fn cancel_drag(&mut self) {
+        self.thumb_drag = None;
+        self.finish_reorder();
+    }
+
     pub(super) fn clear(&mut self) {
         // The next painted frame releases these.
         let mut stretched = std::mem::take(&mut self.stretched);
@@ -1594,6 +1600,16 @@ impl Viewer {
             .and_then(|edits| edits.metadata().opening.as_ref().and_then(|o| o.0))
             .map(|zero_based| zero_based as usize + 1)
             .filter(|page| *page >= 1 && *page <= count)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rail_followed_for_test(&self) -> usize {
+        self.rail.followed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rail_scroll_for_test(&self) -> f32 {
+        self.rail.scroll
     }
 
     /// The thumbnails of the open document, as the sidebar's page list.

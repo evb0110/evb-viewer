@@ -157,7 +157,31 @@ describe('agent documentText', () => {
             missingTextPageSample: [],
         });
         const result = await inspectAgentDocumentText(fakeWindow, { tab, options: {} });
-        expect(result.textStatus).toMatchObject({ status: 'partial', scanComplete: true, missingTextPageCount: 0 });
+        expect(result.textStatus).toMatchObject({
+            status: 'partial',
+            scanComplete: true,
+            missingTextPageCount: 0,
+            incompleteText: true,
+        });
+    });
+
+    it('marks incompleteText even when zero pages could be indexed', async () => {
+        const tab = createPdfTab({ totalPages: 1 });
+        mocks.ensureSearchIndex.mockResolvedValueOnce({
+            pageCount: 1,
+            pagesScanned: 1,
+            pagesWritten: 0,
+            truncated: false,
+            incompleteText: true,
+            missingTextPageSample: [1],
+        });
+        const result = await inspectAgentDocumentText(fakeWindow, { tab, options: {} });
+        expect(result.textStatus).toMatchObject({
+            status: 'none',
+            incompleteText: true,
+            missingTextPageSample: [1],
+        });
+        expect(result.recommendations[0]?.reason).toContain('could not be read');
     });
 
     it('scopes missingTextPageCount to scanned pages and omits ocr_all_pages when scan is incomplete', async () => {
@@ -183,6 +207,29 @@ describe('agent documentText', () => {
         expect(result.recommendations).toEqual([]);
     });
 
+    it('never reports complete when truncated coverage hits the size cap on the last page', async () => {
+        const tab = createPdfTab({ totalPages: 2 });
+        mocks.ensureSearchIndex.mockResolvedValueOnce({
+            pageCount: 2,
+            pagesScanned: 2,
+            pagesWritten: 2,
+            truncated: true,
+            incompleteText: false,
+            missingTextPageSample: [],
+        });
+
+        const result = await inspectAgentDocumentText(fakeWindow, { tab, options: {} });
+
+        expect(result.textStatus).toMatchObject({
+            status: 'partial',
+            pageCount: 2,
+            pagesScanned: 2,
+            textPageCount: 2,
+            scanComplete: false,
+        });
+        expect(result.recommendations).toEqual([]);
+    });
+
     it('distinguishes unreadable and incomplete pages from blank pages while retaining available text', async () => {
         mocks.readPdfPageTexts.mockResolvedValueOnce([
             { pageNumber: 1, text: 'Search me' },
@@ -198,7 +245,12 @@ describe('agent documentText', () => {
             { page: 4, hasText: true, text: 'Mixed math text', incompleteText: true },
         ]);
         expect(result.pages[2]).not.toHaveProperty('textUnavailable');
-        expect(result.textStatus).toMatchObject({ status: 'partial', missingTextPages: [2, 3] });
+        expect(result.textStatus).toMatchObject({
+            status: 'partial',
+            missingTextPages: [2, 3],
+            unavailableTextPages: [2],
+            incompleteText: true,
+        });
     });
 
     it('truncates page text without splitting UTF-16 surrogate pairs', async () => {

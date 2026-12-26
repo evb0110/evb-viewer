@@ -103,17 +103,24 @@ mod tests {
         for is_slow in [false, true] {
             let gate: &'static Gate = Box::leak(Box::new(Gate::new()));
             let write = gate.write().unwrap();
+            let (looked, has_looked) = std::sync::mpsc::channel::<()>();
             let writer = std::thread::spawn(move || {
                 while !gate.lock().is_closed {
                     std::thread::yield_now();
                 }
                 assert!(gate.write().is_err());
-                std::thread::sleep(Duration::from_millis(if is_slow { 1500 } else { 50 }));
+                if is_slow {
+                    has_looked.recv().unwrap();
+                } else {
+                    // chance-ok: only makes it likely that the end waits already; every order must pass
+                    std::thread::sleep(Duration::from_millis(50));
+                }
                 drop(write);
             });
             let limit = Duration::from_millis(if is_slow { 100 } else { 30_000 });
             gate.close();
             assert_eq!(gate.has_drained(limit), !is_slow);
+            let _ = looked.send(());
             writer.join().unwrap();
             assert!(gate.write().is_err());
         }

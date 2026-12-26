@@ -139,10 +139,7 @@ impl EngineVersion {
 fn probe_engine_version_within(engine: &Path, limit: Duration) -> Result<Option<String>, String> {
     let mut command = std::process::Command::new(engine);
     #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(
-        &mut command,
-        windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
-    );
+    crate::windows_job::hide_console(&mut command);
     let output = bounded_command::output(command.arg("--version"), limit)?;
     if !output.status.success() {
         return Ok(None);

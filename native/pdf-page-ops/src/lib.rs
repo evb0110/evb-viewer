@@ -78,6 +78,7 @@ mod postconditions;
 mod print_layout;
 mod recompress_images;
 mod replace_page_images;
+mod resource_pruning;
 mod rich_text;
 mod shape_index;
 mod shapes;
@@ -142,7 +143,8 @@ pub(crate) use page_tree_repair::*;
 pub use pdf_source::viewer::{
     appearances::page_slice,
     dpi::{
-        export_page_is_mixed, page_export_dpi, page_source_dpi, ExportPageCoverage, ExportPageDpi,
+        page_export_dpi, page_image_dpi, page_picture_bytes, ClippedPageCoverage,
+        ExportPageCoverage, ExportPageDpi, PageImageDpi,
     },
     evb_read_viewer_data, evb_read_viewer_slice_with_prefix,
 };
@@ -203,6 +205,7 @@ mod tests {
     include!("tests/catalog.rs");
     include!("tests/page_tree_ops.rs");
     include!("tests/imported_structure.rs");
+    include!("tests/resource_pruning.rs");
 }
 
 #[cfg(test)]

@@ -985,8 +985,10 @@ pub(crate) fn notice(strings: &Strings, key: &'static str, place: &Path) -> Stri
 pub(crate) struct Untold {
     missing_drafts: BTreeSet<PathBuf>,
     documents: Vec<String>,
-    /// The files of the folder: window records and copies of unsaved changes.
+    /// The files of the folder: window records and checked copies of unsaved changes.
     files: Vec<String>,
+    /// Copies of unsaved changes that exist on disk, but could not be checked right now.
+    unchecked_copies: Vec<String>,
     folders: Vec<String>,
     originals: Vec<String>,
     publishes: Vec<String>,
@@ -1044,24 +1046,58 @@ pub(crate) fn untold(root: &Path) -> Untold {
 
 fn listed(root: &Path) -> io::Result<Untold> {
     let left = load(root)?;
+    let mut files = Vec::new();
+    let mut unchecked_copies = Vec::new();
+    for name in fsio::list(&dir(root))? {
+        if !name.ends_with(".json") || name == FILE_NAME || left.told_windows.contains(&name) {
+            continue;
+        }
+        if !name.contains(CHANGES) {
+            files.push(name);
+            continue;
+        }
+        match durable_copy(root, &name, None) {
+            Ok(true) => files.push(name),
+            Ok(false) => {}
+            Err(_) => unchecked_copies.push(name),
+        }
+    }
     Ok(Untold {
         missing_drafts: left.missing_drafts,
-        files: fsio::list(&dir(root))?
-            .into_iter()
-            .filter(|name| {
-                name.ends_with(".json")
-                    && name != FILE_NAME
-                    && !left.told_windows.contains(name)
-                    && (!name.contains(CHANGES)
-                        || matches!(durable_copy(root, name, None), Ok(true)))
-            })
-            .collect(),
+        files,
+        unchecked_copies,
         publishes: due(left.publishes, |_| root.to_owned()),
         lists: Vec::new(),
         documents: due_documents(root, left.documents),
         folders: due(left.folders, |name| above(root).join(name)),
         originals: due(left.originals, |name| original_place(root, name)),
     })
+}
+
+/// Retries the durability check for recovery copies that could not be checked at start.
+/// Returns `(checked, still_unchecked)`. Copies that were already dismissed, removed, or
+/// replaced by a non-regular entry are dropped from both groups.
+pub(crate) fn verify_copies(root: &Path, copies: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let Ok(left) = load(root) else {
+        return (Vec::new(), copies.to_vec());
+    };
+    let folder = dir(root);
+    let mut checked = Vec::new();
+    let mut still_unchecked = Vec::new();
+    for copy in copies {
+        let Some(name) = copy.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if copy.parent() != Some(folder.as_path()) || left.told_windows.contains(name) {
+            continue;
+        }
+        match durable_copy(root, name, None) {
+            Ok(true) => checked.push(copy.clone()),
+            Ok(false) => {}
+            Err(_) => still_unchecked.push(copy.clone()),
+        }
+    }
+    (checked, still_unchecked)
 }
 
 impl Untold {
@@ -1092,10 +1128,18 @@ impl Untold {
         self
     }
 
-    /// Takes out the copies of unsaved changes, whose notice the reader has to close.
+    /// Takes out the checked copies of unsaved changes, whose notice the reader has to close.
     pub(crate) fn take_copies(&mut self, root: &Path) -> Vec<PathBuf> {
         self.files
             .extract_if(.., |name| name.contains(CHANGES))
+            .map(|name| dir(root).join(name))
+            .collect()
+    }
+
+    /// Takes out the copies of unsaved changes that exist on disk, but could not be checked now.
+    pub(crate) fn take_unchecked_copies(&mut self, root: &Path) -> Vec<PathBuf> {
+        std::mem::take(&mut self.unchecked_copies)
+            .into_iter()
             .map(|name| dir(root).join(name))
             .collect()
     }
@@ -1116,6 +1160,7 @@ impl Untold {
         self.missing_drafts.is_empty()
             && self.documents.is_empty()
             && self.files.is_empty()
+            && self.unchecked_copies.is_empty()
             && self.folders.is_empty()
             && self.originals.is_empty()
             && self.publishes.is_empty()
@@ -1135,6 +1180,12 @@ impl Untold {
                 "errors.workspace.windowLeftOut"
             };
             text(key, dir(root).join(name))
+        });
+        let unchecked_copies = self.unchecked_copies.iter().map(|name| {
+            text(
+                "errors.workspace.changesLeftOutUnchecked",
+                dir(root).join(name),
+            )
         });
         let folders = self.folders.iter().map(|name| {
             let key = if Path::new(name).is_absolute() {
@@ -1172,6 +1223,7 @@ impl Untold {
             .chain(missing)
             .chain(documents)
             .chain(files)
+            .chain(unchecked_copies)
             .chain(originals)
             .chain(publishes)
             .chain(lists)

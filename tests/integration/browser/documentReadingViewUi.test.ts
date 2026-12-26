@@ -504,7 +504,7 @@ describe('browser document lifecycle UI', () => {
                 // An ordinary Save of a note writes the reader's own bytes; the view stays theirs.
                 await page
                     .getByRole('button', {
-                        name: 'Place a sticky note on the page.',
+                        name: 'Place a note on the page.',
                         exact: true,
                     })
                     .click();

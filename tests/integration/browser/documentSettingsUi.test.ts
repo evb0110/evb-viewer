@@ -378,7 +378,7 @@ describe('browser document lifecycle UI', () => {
             await page.locator('.page_container--rendered canvas').first().waitFor({ timeout: 30_000 });
             await page
                 .getByRole('button', {
-                    name: 'Place a sticky note on the page.',
+                    name: 'Place a note on the page.',
                     exact: true,
                 })
                 .click();

@@ -2,12 +2,13 @@
 //! A probe never writes. Only a request for this usable Stable can arm a receipt.
 use super::*;
 use crate::{
-    application::{Workspace, file_url, shutdown, submit_with, update},
+    application::{file_url, shutdown, submit_with, update},
     workspace::session,
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    sync::OnceLock,
+    collections::VecDeque,
+    sync::{Mutex, MutexGuard, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -98,9 +99,16 @@ pub(super) struct Server {
     pub owner: Peer,
     pub claim: PathBuf,
     pub phase: Arc<OnceLock<Phase>>,
+    // Only the foreground records admissions. Workers can replay one
+    // without touching files or waiting for a foreground turn.
+    pub(super) admitted: Mutex<VecDeque<String>>,
 }
 
 impl Server {
+    fn admissions(&self) -> MutexGuard<'_, VecDeque<String>> {
+        self.admitted.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
     pub(super) fn receive(
         self: &Arc<Self>,
         mut stream: UnixStream,
@@ -119,7 +127,7 @@ impl Server {
     }
 
     fn answer(
-        &self,
+        self: &Arc<Self>,
         stream: &mut UnixStream,
         sender: &UnboundedSender<Activation>,
     ) -> io::Result<()> {
@@ -129,6 +137,19 @@ impl Server {
             peer == &self.owner
                 && phase == Phase::Ready
                 && fs::read_to_string(&self.claim).is_ok_and(|id| id == peer.id)
+        };
+        let ask = |action, until: Instant| {
+            let (reply, answer) = mpsc::channel();
+            sender
+                .unbounded_send(Activation::Handoff(Request {
+                    action,
+                    until,
+                    reply,
+                }))
+                .map_err(io::Error::other)?;
+            answer
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+                .map_err(io::Error::other)
         };
         match request {
             Message::Probe => write(
@@ -140,6 +161,8 @@ impl Server {
             ),
             Message::Confirm(peer) => {
                 let confirmed = active(&peer)
+                    && ask(Action::Confirm, Instant::now() + TIMEOUT)?.is_ok()
+                    && active(&peer)
                     && fsio::write_private(
                         &self.claim.with_file_name("native-usable"),
                         peer.receipt().as_bytes(),
@@ -155,22 +178,20 @@ impl Server {
                 if !active(&owner) {
                     return write(stream, &Answer::Err(Refusal::Unavailable));
                 }
+                if self.admissions().contains(&batch.id) {
+                    return write(stream, &Answer::Ok(()));
+                }
                 let until = Instant::now()
                     + Duration::from_millis(expires.saturating_sub(now())).min(COMBINE_TIMEOUT);
-                let (reply, answer) = mpsc::channel();
                 let inputs = batch.prepare();
-                let request = Request {
-                    id: batch.id,
+                let result = ask(
+                    Action::Deliver {
+                        server: self.clone(),
+                        id: batch.id,
+                        inputs,
+                    },
                     until,
-                    inputs,
-                    reply,
-                };
-                sender
-                    .unbounded_send(Activation::Handoff(request))
-                    .map_err(io::Error::other)?;
-                let result = answer
-                    .recv_timeout(until.saturating_duration_since(Instant::now()))
-                    .map_err(io::Error::other)?;
+                )?;
                 write(stream, &result)
             }
         }
@@ -212,51 +233,67 @@ impl Batch {
     }
 }
 
-pub(in crate::application) struct Request {
-    id: String,
+enum Action {
+    Confirm,
+    Deliver {
+        server: Arc<Server>,
+        id: String,
+        inputs: Result<Inputs, Refusal>,
+    },
+}
+
+pub(crate) struct Request {
+    action: Action,
     until: Instant,
-    inputs: Result<Inputs, Refusal>,
     reply: mpsc::Sender<Answer>,
 }
 
 impl Request {
     pub(in crate::application) fn admit(self, cx: &mut gpui::App) -> Answer {
-        // Only an admission survives the attempt. A lost refusal must not
-        // prevent the same request from succeeding once the obstruction clears.
-        let answer = if cx.global::<Workspace>().admitted.contains(&self.id) {
-            Ok(())
-        } else if shutdown::system_exiting() || session::is_quitting(cx) || !update::accepting(cx) {
-            Err(Refusal::Closing)
-        } else if Instant::now() >= self.until {
-            Err(Refusal::Expired)
-        } else {
-            let answer = self.inputs.and_then(|inputs| {
-                if session::front(cx).is_none() {
-                    return Err(Refusal::Window);
-                }
-                match inputs {
-                    Inputs::Open(paths) => submit_with(paths, None, false, None, cx)
-                        .then_some(())
-                        .ok_or(Refusal::Limit),
-                    Inputs::Combine(files) => {
-                        update::interrupt_install(cx);
-                        session::admit_combine(files, cx)
-                            .then_some(())
-                            .ok_or(Refusal::Window)
-                    }
-                }
-            });
-            if answer.is_ok() {
-                let admitted = &mut cx.global_mut::<Workspace>().admitted;
-                if admitted.len() == MAX_FILES {
-                    admitted.pop_front();
-                }
-                admitted.push_back(self.id);
-            }
-            answer
-        };
+        let answer = self.action.decide(self.until, cx);
         let _ = self.reply.send(answer);
         answer
+    }
+}
+
+impl Action {
+    fn decide(self, until: Instant, cx: &mut gpui::App) -> Answer {
+        // Two deliveries can race through preparation. A prior admission
+        // still wins even when this attempt expired or the window closed.
+        if let Self::Deliver { server, id, .. } = &self
+            && server.admissions().contains(id)
+        {
+            return Ok(());
+        }
+        if shutdown::system_exiting() || session::is_quitting(cx) || !update::accepting(cx) {
+            return Err(Refusal::Closing);
+        }
+        if Instant::now() >= until {
+            return Err(Refusal::Expired);
+        }
+        if session::front(cx).is_none_or(|window| window.read(cx).is_err()) {
+            return Err(Refusal::Window);
+        }
+        let Self::Deliver { server, id, inputs } = self else {
+            return Ok(());
+        };
+        match inputs? {
+            Inputs::Open(paths) => submit_with(paths, None, false, None, true, cx)
+                .then_some(())
+                .ok_or(Refusal::Limit)?,
+            Inputs::Combine(files) => {
+                update::interrupt_install(cx);
+                session::admit_combine(files, cx)
+                    .then_some(())
+                    .ok_or(Refusal::Window)?;
+            }
+        }
+        let mut admitted = server.admissions();
+        if admitted.len() == MAX_FILES {
+            admitted.pop_front();
+        }
+        admitted.push_back(id);
+        Ok(())
     }
 }
 
