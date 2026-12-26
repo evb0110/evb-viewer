@@ -14,6 +14,7 @@ use std::{
     path::Path,
 };
 
+use crate::annotation_index::JsonlChunk;
 use crate::page_geometry::{PageGeometryCache, PageTreeInheritanceStack, PageTreeInheritedState};
 use crate::text_layer::decode_stream_strict;
 use crate::{
@@ -1355,7 +1356,7 @@ pub(crate) fn write_page_sizes_sidecar_to_sink<S: ByteSource>(
         dominant_image_analysis.as_str(),
     );
     write_chunk(header.as_bytes())?;
-    let mut chunk: Option<PageSizesSidecarChunk> = None;
+    let mut chunk: Option<JsonlChunk> = None;
     let mut next_chunk_index = 0_u64;
     let mut page_number = 0_u32;
     let mut inheritance = PageTreeInheritanceStack::default();
@@ -1413,7 +1414,7 @@ pub(crate) fn write_page_sizes_sidecar_to_sink<S: ByteSource>(
             )?;
             let encoded_entry = serde_json::to_vec(&entry)?;
             if chunk.is_none() {
-                chunk = Some(PageSizesSidecarChunk::new(next_chunk_index, page_number));
+                chunk = Some(page_sizes_chunk(next_chunk_index, page_number));
             }
             if !chunk
                 .as_mut()
@@ -1431,7 +1432,7 @@ pub(crate) fn write_page_sizes_sidecar_to_sink<S: ByteSource>(
                 next_chunk_index = next_chunk_index
                     .checked_add(1)
                     .ok_or("Page-size sidecar chunk number overflow")?;
-                chunk = Some(PageSizesSidecarChunk::new(next_chunk_index, page_number));
+                chunk = Some(page_sizes_chunk(next_chunk_index, page_number));
                 if !chunk
                     .as_mut()
                     .unwrap()
@@ -1472,7 +1473,7 @@ pub(crate) fn write_page_sizes_sidecar_to_sink<S: ByteSource>(
 struct PageSizesSidecarWriter {
     output: AtomicOutput,
     chunk_limit: usize,
-    chunk: Option<PageSizesSidecarChunk>,
+    chunk: Option<JsonlChunk>,
     next_chunk_index: u64,
     total_bytes: u64,
     declared_page_count: u64,
@@ -1529,10 +1530,7 @@ impl PageSizesSidecarWriter {
     fn push(&mut self, page_number: u32, entry: PageSizeEntry) -> Result<()> {
         let encoded_entry = serde_json::to_vec(&entry)?;
         if self.chunk.is_none() {
-            self.chunk = Some(PageSizesSidecarChunk::new(
-                self.next_chunk_index,
-                page_number,
-            ));
+            self.chunk = Some(page_sizes_chunk(self.next_chunk_index, page_number));
         }
         if !self
             .chunk
@@ -1551,10 +1549,7 @@ impl PageSizesSidecarWriter {
                 ));
             }
             self.flush_chunk()?;
-            self.chunk = Some(PageSizesSidecarChunk::new(
-                self.next_chunk_index,
-                page_number,
-            ));
+            self.chunk = Some(page_sizes_chunk(self.next_chunk_index, page_number));
             if !self
                 .chunk
                 .as_mut()
@@ -1633,48 +1628,10 @@ impl PageSizesSidecarWriter {
     }
 }
 
-struct PageSizesSidecarChunk {
-    bytes: Vec<u8>,
-    entry_count: usize,
-}
-
-impl PageSizesSidecarChunk {
-    fn new(index: u64, first_page_number: u32) -> Self {
-        Self {
-            bytes: format!(
-                "{{\"chunkIndex\":{index},\"firstPageNumber\":{first_page_number},\"pages\":["
-            )
-            .into_bytes(),
-            entry_count: 0,
-        }
-    }
-
-    fn try_push(&mut self, entry: &[u8], chunk_limit: usize) -> bool {
-        let separator_bytes = usize::from(self.entry_count > 0);
-        let Some(candidate_len) = self
-            .bytes
-            .len()
-            .checked_add(separator_bytes)
-            .and_then(|length| length.checked_add(entry.len()))
-            .and_then(|length| length.checked_add(3))
-        else {
-            return false;
-        };
-        if candidate_len > chunk_limit {
-            return false;
-        }
-        if separator_bytes != 0 {
-            self.bytes.push(b',');
-        }
-        self.bytes.extend_from_slice(entry);
-        self.entry_count += 1;
-        true
-    }
-
-    fn finish(mut self) -> Vec<u8> {
-        self.bytes.extend_from_slice(b"]}\n");
-        self.bytes
-    }
+fn page_sizes_chunk(index: u64, first_page_number: u32) -> JsonlChunk {
+    JsonlChunk::new(format!(
+        "{{\"chunkIndex\":{index},\"firstPageNumber\":{first_page_number},\"pages\":["
+    ))
 }
 
 #[cfg(test)]

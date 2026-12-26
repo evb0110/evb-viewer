@@ -2841,6 +2841,8 @@ export default {
                 '{file} è stato modificato durante l’esportazione, quindi è stato conservato. La versione precedente si trova accanto come {kept}.',
             restoredOnNextStart:
                 'EVB Viewer non ha potuto finire di controllare i file di un’esportazione incompleta. Assicurati che la loro cartella sia raggiungibile, poi riavvia EVB Viewer. Fino ad allora conserva le copie lasciate accanto ai tuoi file.',
+            unfinishedFile:
+                'Un’esportazione interrotta ha lasciato un file nascosto in {path}. Potrebbe essere incompleto. Controllalo prima di eliminarlo.',
             nameTaken:
                 'Esiste già un file con questo nome e non è stato sostituito. Scegli un altro nome oppure seleziona quel file per sostituirlo.',
             stillHidden:

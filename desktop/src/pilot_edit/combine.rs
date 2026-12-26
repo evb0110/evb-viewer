@@ -198,7 +198,6 @@ fn named(error: Error, inputs: &[PathBuf], done: u32) -> Error {
             | "protocol"
             | "timeout"
             | "cancelled"
-            | "native-failure"
     ) {
         return error;
     }
@@ -587,12 +586,17 @@ mod tests {
         assert_eq!(indirect_err.code, "online-only");
         assert_eq!(indirect_err.message, "remote.pdf");
 
-        let scratch_err = named(
-            Error::new("native-failure", "failed to create scratch dir"),
-            &cloud_inputs,
-            1,
-        );
-        assert_eq!(scratch_err.code, "native-failure");
+        // The engine has no code of its own for a picture that does not decode.
+        let picture = [
+            PathBuf::from("a/good.png"),
+            PathBuf::from("b/truncated.webp"),
+        ];
+        let refused = || Error::new("native-failure", "WebP image is not decodable");
+        let truncated = named(refused(), &picture, 1);
+        assert_eq!(truncated.code, "input");
+        assert_eq!(truncated.message, "truncated.webp");
+        // After the last input the failure belongs to no file.
+        assert_eq!(named(refused(), &picture, 2).code, "native-failure");
     }
 
     #[test]

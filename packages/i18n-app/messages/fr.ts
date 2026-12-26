@@ -2860,6 +2860,8 @@ export default {
                 '{file} a été modifié pendant l’export, il a donc été conservé. Sa version précédente se trouve à côté sous le nom {kept}.',
             restoredOnNextStart:
                 'EVB Viewer n’a pas pu finir de vérifier les fichiers d’un export inachevé. Assurez-vous que leur dossier est accessible, puis redémarrez EVB Viewer. D’ici là, conservez les copies laissées à côté de vos fichiers.',
+            unfinishedFile:
+                'Un export interrompu a laissé un fichier masqué à cet emplacement : {path}. Il est peut-être incomplet. Vérifiez-le avant de le supprimer.',
             nameTaken:
                 'Un fichier portant ce nom existe déjà et n’a pas été remplacé. Choisissez un autre nom ou sélectionnez ce fichier pour le remplacer.',
             stillHidden:
