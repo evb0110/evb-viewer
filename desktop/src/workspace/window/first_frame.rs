@@ -217,10 +217,21 @@ pub(super) struct Rig {
 
 impl Rig {
     pub(super) fn new(root: PathBuf, cx: &mut TestAppContext) -> Self {
+        Self::new_with_recent(root, None, cx)
+    }
+
+    fn new_with_recent(
+        root: PathBuf,
+        recent: Option<crate::workspace::recent::Recent>,
+        cx: &mut TestAppContext,
+    ) -> Self {
         // A test reader sends no tiles, and a slow machine takes long for a change.
         crate::viewport::NO_LOADING_INDICATORS.set(true);
         cx.update(|cx| {
             let options = session::tests::test_session(cx);
+            if let Some(recent) = recent {
+                session::install(None, None, recent, options.clone(), (900., 672.), cx);
+            }
             cx.set_global(gpui::DebugBelow);
             let mut seed = |name: &str, editable: bool| {
                 let path = root.join(name);
@@ -884,4 +895,51 @@ fn a_tab_opened_behind_has_its_first_page_ready(cx: &mut TestAppContext) {
         );
     });
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// The Start page with populated recent files (including an unavailable entry that
+/// shows "Remove unavailable") settles on its very first frame across window widths.
+#[gpui::test]
+fn start_page_with_recent_files_settles_on_the_first_frame(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = crate::store::testing::scratch("first-frame-recent");
+    let profile = root.join("profile");
+    std::fs::create_dir_all(&profile).unwrap();
+    let mut recent = crate::workspace::recent::Recent::load(Some(&profile), false).unwrap();
+    let gone = root.join("missing.pdf");
+    for path in [
+        root.join("first.pdf"),
+        root.join("second.pdf"),
+        gone.clone(),
+    ] {
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        assert!(recent.opened(&path).unwrap());
+    }
+    std::fs::remove_file(&gone).unwrap();
+
+    let mut rig = Rig::new_with_recent(root, Some(recent), cx);
+    let pdf = rig.pdf.clone();
+    rig.view.read(|cx| {
+        assert_eq!(session::recent_entries(cx).len(), 3);
+        assert!(session::has_gone_recent(cx));
+    });
+    for width in WIDTHS {
+        rig.check("resize", |rig| rig.resize(width));
+        rig.check("PDF to Start with recent files", |rig| {
+            rig.run(Action::NewTab)
+        });
+        rig.check("Start with recent files to Settings", |rig| {
+            rig.viewer_action(Action::Reader(Command::Settings))
+        });
+        rig.with(|w, window, cx| {
+            let front = w.model.active_tab().unwrap().clone();
+            if w.tabs[&front].read(cx).is_settings_page() {
+                w.close_tab(&front, window, cx);
+            }
+        });
+        rig.show(&pdf);
+    }
+    rig.run(Action::NewTab);
+    rig.sweep("Start with recent files");
+    rig.finish();
 }
