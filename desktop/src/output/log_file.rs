@@ -30,9 +30,9 @@ impl LogFile {
         path: PathBuf,
         records: PathBuf,
         strings: &Strings,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, OutputNotice> {
         let file = Self::choose(path, records, strings)?;
-        super::in_time(&file.path, closed, strings).map_err(|notice| notice.diagnostic_text())?;
+        super::in_time(&file.path, closed, strings)?;
         Ok(file)
     }
 
