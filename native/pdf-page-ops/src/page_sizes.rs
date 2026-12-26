@@ -15,7 +15,9 @@ use std::{
 };
 
 use crate::annotation_index::JsonlChunk;
-use crate::page_geometry::{PageGeometryCache, PageTreeInheritanceStack, PageTreeInheritedState};
+use crate::page_geometry::{
+    AncestorResourceSource, PageGeometryCache, PageTreeInheritanceStack, PageTreeInheritedState,
+};
 use crate::text_layer::decode_stream_strict;
 use crate::{
     classify_pdf_load_error, domain_error, intersect_rect, reclassify_domain_error,
@@ -212,55 +214,49 @@ fn collect_xobjects(
 }
 
 fn page_xobjects(document: &Document, page_id: ObjectId) -> Result<HashMap<Vec<u8>, PageXObject>> {
-    let (direct_resources, resource_ids) = document.get_page_resources(page_id)?;
+    let resources = crate::collect_page_resources(document, page_id)?;
     let mut xobjects = HashMap::new();
     // Inherited resources are the fallback; a nearer page resource with the
     // same name overrides them.
-    for resource_id in resource_ids.into_iter().rev() {
-        if let Ok(resources) = document.get_dictionary(resource_id) {
-            collect_xobjects(document, resources, &mut xobjects);
-        }
-    }
-    if let Some(resources) = direct_resources {
-        collect_xobjects(document, resources, &mut xobjects);
+    for resource_dict in resources.into_iter().rev() {
+        collect_xobjects(document, resource_dict, &mut xobjects);
     }
     Ok(xobjects)
 }
 
 /// Caches the active parent's `/XObject` map (bounded to one parent at a time)
 /// so top-down DFS sidecar scans avoid per-page `/Parent` walks via
-/// `lopdf::Document::get_page_resources`.
+/// [`crate::collect_page_resources`].
 #[derive(Default)]
 struct PageXObjectCache {
     empty: HashMap<Vec<u8>, PageXObject>,
-    last_indirects: Option<(ObjectId, HashMap<Vec<u8>, PageXObject>)>,
-    last_full: Option<(ObjectId, HashMap<Vec<u8>, PageXObject>)>,
+    last_ancestors: Option<(ObjectId, HashMap<Vec<u8>, PageXObject>)>,
 }
 
 impl PageXObjectCache {
-    fn indirects(
+    fn ancestors(
         &mut self,
         doc: &Document,
         parent_id: Option<ObjectId>,
-        anc_indirects: &[ObjectId],
+        anc_resources: &[AncestorResourceSource],
     ) -> &HashMap<Vec<u8>, PageXObject> {
-        let Some(parent_id) = parent_id.filter(|_| !anc_indirects.is_empty()) else {
+        let Some(parent_id) = parent_id.filter(|_| !anc_resources.is_empty()) else {
             return &self.empty;
         };
         let hit = self
-            .last_indirects
+            .last_ancestors
             .as_ref()
             .is_some_and(|(id, _)| *id == parent_id);
         if !hit {
             let mut map = HashMap::new();
-            for &id in anc_indirects {
-                if let Ok(res) = doc.get_dictionary(id) {
+            for &source in anc_resources {
+                if let Some(res) = source.dictionary(doc) {
                     collect_xobjects(doc, res, &mut map);
                 }
             }
-            self.last_indirects = Some((parent_id, map));
+            self.last_ancestors = Some((parent_id, map));
         }
-        &self.last_indirects.as_ref().expect("populated above").1
+        &self.last_ancestors.as_ref().expect("populated above").1
     }
 
     fn resolve<'c>(
@@ -269,54 +265,28 @@ impl PageXObjectCache {
         page_id: ObjectId,
         ancestors: &[ObjectId],
         state: PageTreeInheritedState,
-        anc_indirects: &[ObjectId],
+        anc_resources: &[AncestorResourceSource],
     ) -> Result<std::borrow::Cow<'c, HashMap<Vec<u8>, PageXObject>>> {
-        if !state.parent_matches_ancestors || ancestors.len() >= 99 {
+        if !state.parent_matches_ancestors || ancestors.len() >= crate::PAGE_TREE_DEPTH_LIMIT {
             return page_xobjects(doc, page_id).map(std::borrow::Cow::Owned);
         }
         let Ok(page) = doc.get_dictionary(page_id) else {
             return Ok(std::borrow::Cow::Borrowed(&self.empty));
         };
         let parent_id = ancestors.last().copied();
-        match page.get(b"Resources") {
-            Ok(Object::Reference(id)) => {
-                let mut map = self.indirects(doc, parent_id, anc_indirects).clone();
-                if let Ok(res) = doc.get_dictionary(*id) {
-                    collect_xobjects(doc, res, &mut map);
-                }
-                Ok(std::borrow::Cow::Owned(map))
-            }
-            Ok(Object::Dictionary(res)) => {
-                let mut map = self.indirects(doc, parent_id, anc_indirects).clone();
+        let page_resources = match page.get(b"Resources") {
+            Ok(Object::Reference(id)) => doc.get_dictionary(*id).ok(),
+            Ok(Object::Dictionary(res)) => Some(res),
+            _ => None,
+        };
+        let inherited = self.ancestors(doc, parent_id, anc_resources);
+        match page_resources {
+            Some(res) => {
+                let mut map = inherited.clone();
                 collect_xobjects(doc, res, &mut map);
                 Ok(std::borrow::Cow::Owned(map))
             }
-            _ => {
-                let Some(parent_id) = parent_id.filter(|_| {
-                    !anc_indirects.is_empty() || state.direct_resources_owner.is_some()
-                }) else {
-                    return Ok(std::borrow::Cow::Borrowed(&self.empty));
-                };
-                let hit = self
-                    .last_full
-                    .as_ref()
-                    .is_some_and(|(id, _)| *id == parent_id);
-                if !hit {
-                    let mut map = self.indirects(doc, Some(parent_id), anc_indirects).clone();
-                    if let Some(res) = state.direct_resources_owner.and_then(|owner| {
-                        doc.get_dictionary(owner)
-                            .and_then(|d| d.get(b"Resources"))
-                            .and_then(Object::as_dict)
-                            .ok()
-                    }) {
-                        collect_xobjects(doc, res, &mut map);
-                    }
-                    self.last_full = Some((parent_id, map));
-                }
-                Ok(std::borrow::Cow::Borrowed(
-                    &self.last_full.as_ref().expect("populated above").1,
-                ))
-            }
+            None => Ok(std::borrow::Cow::Borrowed(inherited)),
         }
     }
 }
@@ -740,7 +710,7 @@ pub(crate) fn collect_page_sizes(document: &Document) -> Result<PageSizesOutput>
                 page_id,
                 ancestors,
                 state,
-                inheritance.ancestor_indirect_resources(),
+                inheritance.ancestor_resources(),
             )
             .map_err(|error| reclassify_domain_error(error, NativeErrorCode::CorruptXref))?;
         let dominant_image = dominant_full_page_image_with_xobjects(
@@ -1389,7 +1359,7 @@ pub(crate) fn write_page_sizes_sidecar_to_sink<S: ByteSource>(
                         page_id,
                         ancestors,
                         state,
-                        inheritance.ancestor_indirect_resources(),
+                        inheritance.ancestor_resources(),
                     )
                     .map_err(|error| reclassify_domain_error(error, NativeErrorCode::CorruptXref))?;
                 dominant_full_page_image_with_xobjects(
@@ -2864,13 +2834,37 @@ pub(crate) mod tests {
                     "{label}: resources owner mismatch on {page_id:?}"
                 );
 
-                let got_xobj = xobj_cache.resolve(
-                    doc,
-                    page_id,
-                    ancestors,
-                    state,
-                    stack.ancestor_indirect_resources(),
-                );
+                if state.parent_matches_ancestors && ancestors.len() < crate::PAGE_TREE_DEPTH_LIMIT
+                {
+                    let mut single_pass_resources: Vec<&Dictionary> = stack
+                        .ancestor_resources()
+                        .iter()
+                        .filter_map(|source| source.dictionary(doc))
+                        .collect();
+                    if let Ok(page_dict) = doc.get_dictionary(page_id) {
+                        match page_dict.get(b"Resources") {
+                            Ok(Object::Reference(id)) => {
+                                if let Ok(dict) = doc.get_dictionary(*id) {
+                                    single_pass_resources.push(dict);
+                                }
+                            }
+                            Ok(Object::Dictionary(dict)) => single_pass_resources.push(dict),
+                            _ => {}
+                        }
+                    }
+                    single_pass_resources.reverse();
+                    let collected =
+                        crate::collect_page_resources(doc, page_id).unwrap_or_else(|err| {
+                            panic!("{label}: collect_page_resources failed: {err}")
+                        });
+                    assert_eq!(
+                        single_pass_resources, collected,
+                        "{label}: resource chain mismatch on {page_id:?}"
+                    );
+                }
+
+                let got_xobj =
+                    xobj_cache.resolve(doc, page_id, ancestors, state, stack.ancestor_resources());
                 let exp_xobj = page_xobjects(doc, page_id);
                 match (got_xobj, exp_xobj) {
                     (Ok(g), Ok(e)) => {
@@ -2974,7 +2968,7 @@ pub(crate) mod tests {
                 );
             }
             if i == 60 {
-                d.set("Resources", res_mid); // masks ancestor direct dict per lopdf
+                d.set("Resources", res_mid); // overrides earlier direct and indirect levels nearest-first
             }
             if i + 1 < chain.len() {
                 d.set("Kids", vec![chain[i + 1].into()]);
@@ -3116,5 +3110,321 @@ pub(crate) mod tests {
             "expected at least 50 readable public PDF fixtures verified, got {verified}/{}",
             pdfs.len()
         );
+    }
+
+    #[test]
+    fn single_pass_resources_match_collect_page_resources_across_mixed_levels() {
+        let mut doc = Document::with_version("1.7");
+        let add_image = |doc: &mut Document, side: i64| {
+            doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => side,
+                    "Height" => side,
+                    "ColorSpace" => "DeviceGray",
+                    "BitsPerComponent" => 8,
+                },
+                vec![128u8; (side * side) as usize],
+            ))
+        };
+        let img_root = add_image(&mut doc, 10);
+        let img_l1 = add_image(&mut doc, 20);
+        let img_l2 = add_image(&mut doc, 30);
+        let img_l3 = add_image(&mut doc, 40);
+        let img_page_d = add_image(&mut doc, 50);
+        let img_page_i = add_image(&mut doc, 60);
+        let img_sub_b = add_image(&mut doc, 70);
+        let img_branch_c = add_image(&mut doc, 80);
+
+        let draw = |doc: &mut Document, name: &str| {
+            doc.add_object(Stream::new(
+                Dictionary::new(),
+                format!("q 612 0 0 792 0 0 cm /{name} Do Q").into_bytes(),
+            ))
+        };
+        let draw_shared = draw(&mut doc, "ImShared");
+        let draw_l1 = draw(&mut doc, "ImL1");
+        let draw_l2 = draw(&mut doc, "ImL2");
+
+        // Alternating indirect -> direct -> indirect -> direct ancestor levels,
+        // plus sibling branches to verify stack truncation and cache invalidation.
+        let res_root = doc.add_object(dictionary! {
+            "XObject" => dictionary! { "ImShared" => img_root, "ImRoot" => img_root },
+        });
+        let res_l2 = doc.add_object(dictionary! {
+            "XObject" => dictionary! { "ImShared" => img_l2, "ImL2" => img_l2 },
+        });
+        let res_page_i = doc.add_object(dictionary! {
+            "XObject" => dictionary! { "ImShared" => img_page_i, "ImPageI" => img_page_i },
+        });
+        let res_branch_c = doc.add_object(dictionary! {
+            "XObject" => dictionary! { "ImC" => img_branch_c },
+        });
+
+        let root_id = doc.new_object_id();
+        let branch_a = doc.new_object_id();
+        let sub_a = doc.new_object_id();
+        let sub_a2 = doc.new_object_id();
+        let sub_b = doc.new_object_id();
+        let branch_c = doc.new_object_id();
+
+        let p_inherit_shared = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => sub_a2,
+            "Contents" => draw_shared,
+        });
+        let p_inherit_l1 = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => sub_a2,
+            "Contents" => draw_l1,
+        });
+        let p_direct = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => sub_a2,
+            "Contents" => draw_shared,
+            "Resources" => dictionary! {
+                "XObject" => dictionary! { "ImShared" => img_page_d, "ImPageD" => img_page_d },
+            },
+        });
+        let p_indirect = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => sub_a2,
+            "Contents" => draw_shared,
+            "Resources" => res_page_i,
+        });
+        let p_dangling = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => sub_a2,
+            "Contents" => draw_l2,
+            "Resources" => Object::Reference((99999, 0)),
+        });
+        let p_sub_b_1 = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => sub_b,
+            "Contents" => draw_shared,
+        });
+        let p_sub_b_2 = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => sub_b,
+            "Contents" => draw_l1,
+        });
+        let p_branch_c = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => branch_c,
+            "Contents" => draw_shared,
+        });
+
+        doc.objects.insert(
+            sub_a2,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Parent" => sub_a,
+                "Count" => 5,
+                "Kids" => vec![
+                    p_inherit_shared.into(),
+                    p_inherit_l1.into(),
+                    p_direct.into(),
+                    p_indirect.into(),
+                    p_dangling.into(),
+                ],
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! { "ImL3" => img_l3 },
+                },
+            }),
+        );
+        doc.objects.insert(
+            sub_a,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Parent" => branch_a,
+                "Count" => 5,
+                "Kids" => vec![sub_a2.into()],
+                "Resources" => res_l2,
+            }),
+        );
+        doc.objects.insert(
+            sub_b,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Parent" => branch_a,
+                "Count" => 2,
+                "Kids" => vec![p_sub_b_1.into(), p_sub_b_2.into()],
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! { "ImShared" => img_sub_b, "ImSubB" => img_sub_b },
+                },
+            }),
+        );
+        doc.objects.insert(
+            branch_a,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Parent" => root_id,
+                "Count" => 7,
+                "Kids" => vec![sub_a.into(), sub_b.into()],
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! { "ImShared" => img_l1, "ImL1" => img_l1 },
+                },
+            }),
+        );
+        doc.objects.insert(
+            branch_c,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Parent" => root_id,
+                "Count" => 1,
+                "Kids" => vec![p_branch_c.into()],
+                "Resources" => res_branch_c,
+            }),
+        );
+        doc.objects.insert(
+            root_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Count" => 8,
+                "Kids" => vec![branch_a.into(), branch_c.into()],
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                "Resources" => res_root,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root_id });
+        doc.trailer.set("Root", catalog_id);
+
+        assert_single_pass_matches_oracle(&doc, "mixed-direct-indirect-levels");
+
+        // Confirm observable dominant image sizes reflect nearest-first mixed
+        // inheritance without losing earlier direct ancestor resources.
+        let sizes = collect_page_sizes(&doc).unwrap();
+        let widths: Vec<u64> = sizes
+            .pages
+            .iter()
+            .map(|entry| {
+                serde_json::to_value(entry).unwrap()["dominantImageWidthPx"]
+                    .as_u64()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(widths, vec![30, 20, 50, 60, 30, 70, 20, 10]);
+
+        // Deep mixed direct + indirect trees past the legacy 99-level boundary
+        // (160 and 255) stay on the single-pass fast path and match the oracle,
+        // while depth 256 rejects identically at PAGE_TREE_DEPTH_LIMIT.
+        for depth in [160usize, 255] {
+            let mut deep = Document::with_version("1.7");
+            let im0 = add_image(&mut deep, 12);
+            let im1 = add_image(&mut deep, 24);
+            let im2 = add_image(&mut deep, 36);
+            let im3 = add_image(&mut deep, 48);
+            let res0 = deep.add_object(dictionary! {
+                "XObject" => dictionary! { "ImShared" => im0, "Im0" => im0 },
+            });
+            let res2 = deep.add_object(dictionary! {
+                "XObject" => dictionary! { "ImShared" => im2, "Im2" => im2 },
+            });
+            let res_leaf = deep.add_object(dictionary! {
+                "XObject" => dictionary! { "ImLeaf" => im3 },
+            });
+            let draw_l1 = draw(&mut deep, "Im1");
+            let draw_shared = draw(&mut deep, "ImShared");
+
+            let nodes: Vec<ObjectId> = (0..depth).map(|_| deep.new_object_id()).collect();
+            let leaf_parent = *nodes.last().unwrap();
+            let p1 = deep.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => leaf_parent,
+                "Contents" => draw_l1,
+            });
+            let p2 = deep.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => leaf_parent,
+                "Contents" => draw_shared,
+                "Resources" => res_leaf,
+            });
+            let p3 = deep.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => leaf_parent,
+                "Contents" => draw_shared,
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! { "ImShared" => im3 },
+                },
+            });
+            for i in 0..depth {
+                let mut dict = dictionary! {
+                    "Type" => "Pages",
+                    "Count" => 3,
+                    "Kids" => if i + 1 < depth {
+                        vec![nodes[i + 1].into()]
+                    } else {
+                        vec![p1.into(), p2.into(), p3.into()]
+                    },
+                };
+                if i == 0 {
+                    dict.set("MediaBox", vec![0.into(), 0.into(), 612.into(), 792.into()]);
+                    dict.set("Resources", res0);
+                } else {
+                    dict.set("Parent", nodes[i - 1]);
+                }
+                if i == 40 {
+                    dict.set(
+                        "Resources",
+                        dictionary! { "XObject" => dictionary! { "ImShared" => im1, "Im1" => im1 } },
+                    );
+                } else if i == 100 {
+                    dict.set("Resources", res2);
+                } else if i == 140 {
+                    dict.set(
+                        "Resources",
+                        dictionary! { "XObject" => dictionary! { "ImDirectDeep" => im3 } },
+                    );
+                }
+                deep.objects.insert(nodes[i], Object::Dictionary(dict));
+            }
+            let cat = deep.add_object(dictionary! { "Type" => "Catalog", "Pages" => nodes[0] });
+            deep.trailer.set("Root", cat);
+
+            assert_single_pass_matches_oracle(&deep, &format!("mixed-deep-{depth}"));
+            let deep_sizes = collect_page_sizes(&deep).unwrap();
+            let deep_widths: Vec<u64> = deep_sizes
+                .pages
+                .iter()
+                .map(|entry| {
+                    serde_json::to_value(entry).unwrap()["dominantImageWidthPx"]
+                        .as_u64()
+                        .unwrap()
+                })
+                .collect();
+            assert_eq!(deep_widths, vec![24, 36, 48], "depth {depth}");
+        }
+
+        // Depth 256 (256 ancestor /Pages nodes + leaf = 257 > PAGE_TREE_DEPTH_LIMIT)
+        // must fail identically in single-pass resolve and page_xobjects.
+        let mut too_deep = Document::with_version("1.7");
+        let nodes: Vec<ObjectId> = (0..crate::PAGE_TREE_DEPTH_LIMIT)
+            .map(|_| too_deep.new_object_id())
+            .collect();
+        let leaf_parent = *nodes.last().unwrap();
+        let leaf = too_deep.add_object(dictionary! { "Type" => "Page", "Parent" => leaf_parent });
+        for i in 0..nodes.len() {
+            let mut dict = dictionary! {
+                "Type" => "Pages",
+                "Count" => 1,
+                "Kids" => if i + 1 < nodes.len() {
+                    vec![nodes[i + 1].into()]
+                } else {
+                    vec![leaf.into()]
+                },
+            };
+            if i > 0 {
+                dict.set("Parent", nodes[i - 1]);
+            }
+            too_deep.objects.insert(nodes[i], Object::Dictionary(dict));
+        }
+        let mut stack = PageTreeInheritanceStack::default();
+        let mut xobj_cache = PageXObjectCache::default();
+        let state = stack.page_state(&too_deep, leaf, &nodes);
+        assert!(xobj_cache
+            .resolve(&too_deep, leaf, &nodes, state, stack.ancestor_resources())
+            .is_err());
+        assert!(page_xobjects(&too_deep, leaf).is_err());
     }
 }

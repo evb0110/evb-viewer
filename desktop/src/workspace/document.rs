@@ -579,9 +579,10 @@ impl SharedDocument {
             return;
         };
         let was_recovering = edits.recovering_drafts();
-        let result = read.and_then(|(entities, inventory, metadata)| {
+        let result = read.and_then(|(entities, locked_reply_refs, inventory, metadata)| {
             let count = entities.len();
             edits.import_with_pages(entities, &revision, &pages)?;
+            edits.set_locked_reply_refs(locked_reply_refs);
             edits.set_untitled(
                 cx.global::<crate::shell::settings::Settings>()
                     .active
@@ -743,6 +744,7 @@ impl SharedDocument {
             self.cancel_import(cx);
             self.ocr.cancel();
             self.scan.stop_all();
+            self.search.clear();
             self.flush_scan_preferences_sync(cx);
         }
         // An OCR result being committed settles like a Save: its directory stays for the next start.
@@ -1089,15 +1091,26 @@ impl SharedDocument {
             .filter(|error| !(settling && error.code == "drafts-superseded"))
     }
 
+    #[cfg(test)]
     pub fn edit_review(
         &mut self,
         page: &crate::ocr::review::Page,
         change: impl FnOnce(&mut crate::ocr::review::Draft),
         cx: &mut Context<Self>,
     ) {
-        let mut draft = self.review.get(page);
-        change(&mut draft);
-        self.review.put(page, draft);
+        let page = std::sync::Arc::new(page.clone());
+        let base = std::sync::Arc::new(crate::ocr::review::Draft::new(&page));
+        self.edit_review_shared(&page, &base, change, cx);
+    }
+
+    pub fn edit_review_shared(
+        &mut self,
+        page: &std::sync::Arc<crate::ocr::review::Page>,
+        base: &std::sync::Arc<crate::ocr::review::Draft>,
+        change: impl FnOnce(&mut crate::ocr::review::Draft),
+        cx: &mut Context<Self>,
+    ) {
+        self.review.edit_shared(page, base, change);
         self.persist_drafts(cx);
         cx.notify();
     }
