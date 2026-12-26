@@ -1257,26 +1257,53 @@ export class DocumentDirectory {
      * `asItIs`: edits land on bytes the person has not seen only when a Save asks for that.
      */
     private async createFromDestination(name: string, asItIs = false) {
-        if (!asItIs && !(await this.prepareBaselineInQueue())) {
-            return null;
-        }
         const { publication } = this.store;
-        const { destination, baseline } = this.manifest;
+        const { destination } = this.manifest;
+        const initialBaseline = this.manifest.baseline;
         const before = await publication.witness(destination!);
         // A rename or unlink need not invalidate an open file. The reader checks the file before and after
         // copying. Keep the original baseline so a plain Save still conflicts with the missing destination.
-        if (before === null && this.openedSource && sameWitness(this.openedSource.baseline, baseline)) {
-            return { ...(await this.createRevisionFile(name, this.openedSource.write)), witness: baseline };
+        if (before === null && this.openedSource && sameWitness(this.openedSource.baseline, initialBaseline)) {
+            if (!asItIs && !(await this.prepareBaselineInQueue())) {
+                return null;
+            }
+            return { ...(await this.createRevisionFile(name, this.openedSource.write)), witness: this.manifest.baseline };
         }
-        if (!asItIs && !sameWitness(before, baseline)) {
+        if (!asItIs && !sameWitness(before, initialBaseline)) {
             return null;
         }
-        const hasContentBaseline = contentOf(baseline) !== undefined;
-        const created = await this.createRevisionFile(name, await publication.source(destination!), hasContentBaseline);
+        const needContentBaseline = contentOf(initialBaseline) !== undefined || (!asItIs && this.baselinePreparer !== undefined);
+        // When a deferred baseline hash is still pending, run it in parallel with copying the destination
+        // into the revision file so cold-cache reads overlap with OPFS writes instead of serializing two passes.
+        const preparePromise = !asItIs ? this.prepareBaselineInQueue() : Promise.resolve(true);
+        let source: TRevisionSource;
+        try {
+            source = await publication.source(destination!);
+        } catch (error) {
+            await preparePromise.catch(() => undefined);
+            throw error;
+        }
+        const [prepared, createdResult] = await Promise.all([
+            preparePromise,
+            this.createRevisionFile(name, source, needContentBaseline).then(
+                (value) => ({ ok: true as const, value }),
+                (error: unknown) => ({ ok: false as const, error }),
+            ),
+        ]);
+        if (!createdResult.ok) {
+            throw createdResult.error;
+        }
+        const created = createdResult.value;
         const discard = async () => {
             await created.file.close().catch(() => undefined);
             await this.store.port.remove(this.path(name));
         };
+        if (!prepared) {
+            await discard();
+            return null;
+        }
+        const baseline = this.manifest.baseline;
+        const hasContentBaseline = contentOf(baseline) !== undefined;
         const after = await publication.witness(destination!).catch(async (error: unknown) => {
             await discard();
             throw error;

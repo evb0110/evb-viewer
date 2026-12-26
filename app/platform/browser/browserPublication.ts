@@ -304,7 +304,14 @@ export const browserPublication: IPublicationPort = {
             const writable = await handle.createWritable();
             let beforeContentCheck: Promise<boolean> | null = null;
             let witness = contentOf(source.witness) ?? null;
-            const sourceHasher = witness === null ? createContentHasher() : null;
+            const sourceFile = await openStoreFileBlob(source.file);
+            const canWriteBlobDirect =
+                sourceFile !== null &&
+                sourceFile.size >= source.length &&
+                typeof FileSystemWritableFileStream !== 'undefined' &&
+                writable instanceof FileSystemWritableFileStream;
+            const sourceHasher = witness === null && !canWriteBlobDirect ? createContentHasher() : null;
+            let sourceWitnessTask: Promise<string> | null = null;
             try {
                 if (expectedContent !== null) {
                     const checkFile = await handle.getFile();
@@ -323,15 +330,42 @@ export const browserPublication: IPublicationPort = {
                         },
                     );
                 }
-                for await (const chunk of sourceChunks(source)) {
-                    if (sourceHasher) {
-                        await Promise.all([writable.write(chunk), sourceHasher.update(new Uint8Array(chunk))]);
-                    } else {
-                        await writable.write(chunk);
+                if (canWriteBlobDirect) {
+                    // Stream directly from the OPFS File inside the browser storage service (zero renderer copies),
+                    // computing the source witness in the store worker in parallel when not already known.
+                    if (witness === null) {
+                        sourceWitnessTask = source.file.witness(source.length);
                     }
-                }
-                if (sourceHasher) {
-                    witness = await sourceHasher.finish();
+                    await writable.write(sourceFile.size === source.length ? sourceFile : sourceFile.slice(0, source.length));
+                    if (sourceWitnessTask !== null) {
+                        witness = await sourceWitnessTask;
+                    }
+                } else {
+                    const chunks = sourceChunks(source)[Symbol.asyncIterator]();
+                    let nextChunk = chunks.next();
+                    try {
+                        for (;;) {
+                            const step = await nextChunk;
+                            if (step.done) {
+                                break;
+                            }
+                            // Read the next source chunk ahead while writing and hashing the current chunk.
+                            nextChunk = chunks.next();
+                            const chunk = step.value;
+                            if (sourceHasher) {
+                                await Promise.all([writable.write(chunk), sourceHasher.update(new Uint8Array(chunk))]);
+                            } else {
+                                await writable.write(chunk);
+                            }
+                        }
+                    } catch (error) {
+                        void nextChunk.catch(() => undefined);
+                        await chunks.return?.().catch(() => undefined);
+                        throw error;
+                    }
+                    if (sourceHasher) {
+                        witness = await sourceHasher.finish();
+                    }
                 }
                 // `close` replaces the file. Await the overlapped content check together with the pre-close metadata check.
                 if (beforeContentCheck !== null) {
@@ -343,6 +377,7 @@ export const browserPublication: IPublicationPort = {
                 }
             } catch (error) {
                 void beforeContentCheck?.catch(() => undefined);
+                void sourceWitnessTask?.catch(() => undefined);
                 await writable.abort().catch(() => undefined);
                 throw error;
             }

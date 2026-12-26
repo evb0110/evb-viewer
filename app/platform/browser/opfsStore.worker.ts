@@ -40,9 +40,9 @@ export interface IOpfsResponse {
     transportError?: IOpfsSerializedError;
 }
 
-const COPY_BYTES = 4 * 1024 * 1024;
+const COPY_BYTES = 16 * 1024 * 1024;
 const BACKGROUND_WITNESS_CHUNK_BYTES = 256 * 1024;
-const URGENT_WITNESS_CHUNK_BYTES = 4 * 1024 * 1024;
+const URGENT_WITNESS_CHUNK_BYTES = 16 * 1024 * 1024;
 const PAGE_READ_YIELD_MS = 300;
 const BACKGROUND_CHUNK_YIELD_MS = 25;
 const root = navigator.storage.getDirectory();
@@ -85,17 +85,46 @@ function waitForWitnessYield(job: IActiveWitnessJob, delayMs: number): Promise<v
     });
 }
 
+async function witnessBlobDoubleBuffered(blob: Blob, chunkBytes: number): Promise<string> {
+    const hasher = createContentHasher();
+    if (blob.size === 0) {
+        return hasher.finish();
+    }
+    const readChunk = (offset: number) => {
+        const expected = Math.min(chunkBytes, blob.size - offset);
+        return blob
+            .slice(offset, offset + expected)
+            .arrayBuffer()
+            .then((buffer) => {
+                if (buffer.byteLength !== expected) {
+                    throw new DOMException(`Content ended at ${offset + buffer.byteLength} of ${blob.size} bytes`, 'NotReadableError');
+                }
+                return new Uint8Array(buffer);
+            });
+    };
+    let offset = 0;
+    let pending = readChunk(0);
+    try {
+        while (offset < blob.size) {
+            const bytes = await pending;
+            offset += bytes.byteLength;
+            if (offset < blob.size) {
+                pending = readChunk(offset);
+            }
+            await hasher.update(bytes);
+        }
+    } catch (error) {
+        void pending.catch(() => undefined);
+        throw error;
+    }
+    return hasher.finish();
+}
+
 async function witnessBlobWithOptions(blob: Blob, options?: IOpfsWitnessBlobOptions): Promise<string> {
     const jobId = options?.jobId;
     const isTracked = jobId !== undefined || options?.background === true;
     if (!isTracked) {
-        if (typeof FileReaderSync === 'function') {
-            const reader = new FileReaderSync();
-            return contentWitness(blob.size, (offset, length) =>
-                Promise.resolve(new Uint8Array(reader.readAsArrayBuffer(blob.slice(offset, offset + length)))),
-            );
-        }
-        return contentWitness(blob.size, async (offset, length) => new Uint8Array(await blob.slice(offset, offset + length).arrayBuffer()));
+        return witnessBlobDoubleBuffered(blob, URGENT_WITNESS_CHUNK_BYTES);
     }
     const job: IActiveWitnessJob = {
         cancelled: false,
@@ -105,8 +134,18 @@ async function witnessBlobWithOptions(blob: Blob, options?: IOpfsWitnessBlobOpti
     if (jobId !== undefined) {
         activeWitnessJobs.set(jobId, job);
     }
-    const reader = typeof FileReaderSync === 'function' ? new FileReaderSync() : null;
     const hasher = createContentHasher();
+    const readChunk = (at: number, size: number) =>
+        blob
+            .slice(at, at + size)
+            .arrayBuffer()
+            .then((buffer) => {
+                if (buffer.byteLength !== size) {
+                    throw new DOMException(`Content ended at ${at + buffer.byteLength} of ${blob.size} bytes`, 'NotReadableError');
+                }
+                return new Uint8Array(buffer);
+            });
+    let prefetched: { offset: number; promise: Promise<Uint8Array> } | null = null;
     try {
         let offset = 0;
         while (offset < blob.size) {
@@ -123,15 +162,20 @@ async function witnessBlobWithOptions(blob: Blob, options?: IOpfsWitnessBlobOpti
             if (job.cancelled) {
                 throw new DOMException('Content witness job was canceled', 'AbortError');
             }
-            const chunkSize = job.background ? BACKGROUND_WITNESS_CHUNK_BYTES : URGENT_WITNESS_CHUNK_BYTES;
-            const expected = Math.min(chunkSize, blob.size - offset);
-            const slice = blob.slice(offset, offset + expected);
-            const bytes = reader ? new Uint8Array(reader.readAsArrayBuffer(slice)) : new Uint8Array(await slice.arrayBuffer());
-            if (bytes.byteLength !== expected) {
-                throw new DOMException(`Content ended at ${offset + bytes.byteLength} of ${blob.size} bytes`, 'NotReadableError');
+            const bytes =
+                prefetched && prefetched.offset === offset
+                    ? await prefetched.promise
+                    : await readChunk(
+                          offset,
+                          Math.min(job.background ? BACKGROUND_WITNESS_CHUNK_BYTES : URGENT_WITNESS_CHUNK_BYTES, blob.size - offset),
+                      );
+            prefetched = null;
+            offset += bytes.byteLength;
+            if (offset < blob.size && !job.background && !job.cancelled) {
+                const nextSize = Math.min(URGENT_WITNESS_CHUNK_BYTES, blob.size - offset);
+                prefetched = { offset, promise: readChunk(offset, nextSize) };
             }
             await hasher.update(bytes);
-            offset += expected;
             if (offset < blob.size && job.background && !job.cancelled) {
                 await waitForWitnessYield(job, BACKGROUND_CHUNK_YIELD_MS);
             }
@@ -141,6 +185,7 @@ async function witnessBlobWithOptions(blob: Blob, options?: IOpfsWitnessBlobOpti
         }
         return await hasher.finish();
     } finally {
+        void prefetched?.promise.catch(() => undefined);
         job.wake = null;
         if (jobId !== undefined && activeWitnessJobs.get(jobId) === job) {
             activeWitnessJobs.delete(jobId);
@@ -239,25 +284,35 @@ async function* storeChunks(from: string, length?: number) {
 }
 
 async function* blobChunks(blob: Blob) {
-    if (typeof FileReaderSync === 'function') {
-        const reader = new FileReaderSync();
-        for (let offset = 0; offset < blob.size; offset += COPY_BYTES) {
-            const end = Math.min(blob.size, offset + COPY_BYTES);
-            const bytes = new Uint8Array(reader.readAsArrayBuffer(blob.slice(offset, end)));
-            if (bytes.byteLength !== end - offset) {
-                throw new DOMException(`Read ${bytes.byteLength} of ${end - offset} bytes at ${offset}`, 'NotReadableError');
+    if (blob.size === 0) {
+        return;
+    }
+    const readChunk = (offset: number) => {
+        const expected = Math.min(COPY_BYTES, blob.size - offset);
+        return blob
+            .slice(offset, offset + expected)
+            .arrayBuffer()
+            .then((buffer) => {
+                if (buffer.byteLength !== expected) {
+                    throw new DOMException(`Read ${buffer.byteLength} of ${expected} bytes at ${offset}`, 'NotReadableError');
+                }
+                return new Uint8Array(buffer);
+            });
+    };
+    let offset = 0;
+    let pending = readChunk(0);
+    try {
+        while (offset < blob.size) {
+            const bytes = await pending;
+            offset += bytes.byteLength;
+            if (offset < blob.size) {
+                pending = readChunk(offset);
             }
             yield bytes;
         }
-        return;
-    }
-    const reader = blob.stream().getReader();
-    for (;;) {
-        const { done, value } = await reader.read();
-        if (done) {
-            return;
-        }
-        yield value;
+    } catch (error) {
+        void pending.catch(() => undefined);
+        throw error;
     }
 }
 
