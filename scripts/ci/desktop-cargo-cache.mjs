@@ -51,6 +51,7 @@ export const MAX_DESKTOP_CACHE_UNCOMPRESSED_BYTES = Object.freeze({
 export const DEFAULT_MAX_DESKTOP_CACHE_UNCOMPRESSED_BYTES = 3_350 * 1024 * 1024;
 
 const KEPT_WORKSPACE_BUILD_CRATES = new Set([
+    'evb-mcp-input',
     'evb-updater',
     'evb-pointer',
     'gpui_platform_linux',
@@ -62,6 +63,7 @@ const KEPT_WORKSPACE_BUILD_CRATES = new Set([
 const LOCK_INPUT_FILES = Object.freeze([
     'desktop/Cargo.lock',
     'desktop/Cargo.toml',
+    'desktop/crates/evb-mcp-input/Cargo.toml',
     'desktop/updater/Cargo.toml',
     'desktop/vendor/evb_pointer/Cargo.toml',
     'desktop/.cargo/config.toml',
@@ -69,6 +71,7 @@ const LOCK_INPUT_FILES = Object.freeze([
 ]);
 
 export const PATH_DEP_INPUT_ROOTS = Object.freeze([
+    'desktop/crates',
     'desktop/vendor',
     'desktop/updater',
     // `desktop/updater` includes it.

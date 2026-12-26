@@ -593,6 +593,7 @@ function isUniqueSubset(values, allowed) {
 }
 
 const DESKTOP_FULL_WORKSPACE_PATTERNS = Object.freeze([
+    'desktop/crates/**',
     'desktop/updater/**',
     // `evb-updater` includes it.
     'build/shipped-names.nsh',

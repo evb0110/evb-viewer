@@ -1863,6 +1863,10 @@ describe('changed-area classifier', () => {
             const updaterChange = makeNeeds(['desktop/updater/src/lib.rs']);
             expect(JSON.parse(updaterChange.changed_areas.outputs.desktop_crates!)).toEqual([]);
 
+            const workspaceCrateChange = makeNeeds(['desktop/crates/evb-mcp-input/src/input.rs']);
+            expect(workspaceCrateChange.changed_areas.outputs.desktop_only).toBe('true');
+            expect(JSON.parse(workspaceCrateChange.changed_areas.outputs.desktop_crates!)).toEqual([]);
+
             const versionChange = makeNeeds(['desktop/src/version.rs'], 'push');
             expect(JSON.parse(versionChange.changed_areas.outputs.desktop_crates!)).toEqual([]);
 
