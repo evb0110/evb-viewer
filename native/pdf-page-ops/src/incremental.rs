@@ -3245,10 +3245,19 @@ mod targeted_incremental_tests {
         );
         let error = result.err().expect("append must fail");
         let error = error.downcast_ref::<NativeError>().unwrap();
-        assert_eq!(error.code, NativeErrorCode::InvalidRequest);
-        assert!(error.message.contains("stream length"));
+        assert_eq!(error.code, NativeErrorCode::CorruptXref);
+        assert!(
+            matches!(
+                crate::terminal_xref::append_admission_of_bytes(&bytes).unwrap(),
+                crate::terminal_xref::AppendAdmission::Repairable {
+                    kind: crate::terminal_xref::AppendRepairKind::Xref,
+                    ..
+                }
+            ),
+            "append admission must classify bad stream length as xref-repairable"
+        );
 
-        // Looking up the text layer does not extend the original PDF.
+        // Looking up the text layer or catalog does not extend the original PDF.
         let report = crate::ocr_layer::visibility::evb_ocr_text_only_json_from_source(
             bytes.as_slice(),
             bytes.len() as u64,
@@ -3257,6 +3266,190 @@ mod targeted_incremental_tests {
         .unwrap();
         let report: serde_json::Value = serde_json::from_slice(&report).unwrap();
         assert_eq!(report["pages"], serde_json::json!([]));
+        SourcePdf::open_catalog_projection(bytes.as_slice(), bytes.len() as u64, true).unwrap();
+
+        // Repairing the base fixes the bad length so the page-1 highlight appends cleanly.
+        let mut repaired = Vec::new();
+        let repair_report = crate::structure::execute(
+            &crate::structure::Operation::ConformanceRepair,
+            &[bytes.as_slice()],
+            &mut repaired,
+        )
+        .unwrap();
+        assert_eq!(repair_report.page_count, 2);
+        assert!(!repair_report.pages_missing);
+        assert_eq!(
+            crate::terminal_xref::append_admission_of_bytes(&repaired).unwrap(),
+            crate::terminal_xref::AppendAdmission::Appendable
+        );
+        let after_repair = append_native_mutations_to_bytes(&repaired, &highlight, date).unwrap();
+        SourcePdf::open_strict_verify(after_repair.data.as_slice(), after_repair.data.len() as u64)
+            .unwrap();
+        let parsed =
+            collect_parsed_annotations(&Document::load_mem(&after_repair.data).unwrap(), date)
+                .unwrap();
+        assert!(
+            parsed.iter().any(|entry| matches!(
+                entry,
+                PdfAnnotationParseEntry::Highlight(h) if h.page_index == 0
+            )),
+            "expected page-1 highlight after repair + append"
+        );
+    }
+
+    #[test]
+    fn bad_form_xobject_and_duplicate_stream_length_on_page_two_require_repair_before_page_one_highlight(
+    ) {
+        let highlight = read_native_mutations_bytes(
+            br##"{"markup":{"hints":[{
+                "source":"editor","subtype":"Highlight","pageIndex":0,
+                "appAnnotationId":"mark-gap","color":"#ffff00",
+                "markerRect":{"left":0.1,"top":0.7,"width":0.3,"height":0.05},
+                "markupGeometry":[{"left":0.1,"top":0.7,"width":0.3,"height":0.05}]
+            }]}}"##,
+        )
+        .unwrap();
+        let date = "D:20261226000000Z";
+
+        // Case 1: Untouched Form XObject on page 2 with declared /Length far past endstream.
+        let bad_form_bytes = {
+            let mut doc = Document::with_version("1.5");
+            let pages = doc.new_object_id();
+            let mut form_body = b"0 0 10 10 re f".to_vec();
+            form_body.resize(1000, b' ');
+            let form = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+                },
+                form_body,
+            ));
+            let p1_content = doc.add_object(Stream::new(dictionary! {}, b"0 0 5 5 re f".to_vec()));
+            let p2_content = doc.add_object(Stream::new(dictionary! {}, b"/F1 Do".to_vec()));
+            let first = doc.add_object(dictionary! {
+                "Type" => "Page", "Parent" => pages, "Contents" => p1_content,
+            });
+            let second = doc.add_object(dictionary! {
+                "Type" => "Page", "Parent" => pages, "Contents" => p2_content,
+                "Resources" => dictionary! { "XObject" => dictionary! { "F1" => form } },
+            });
+            doc.set_object(
+                pages,
+                dictionary! {
+                    "Type" => "Pages", "Kids" => vec![first.into(), second.into()], "Count" => 2,
+                    "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+                },
+            );
+            let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+            doc.trailer.set("Root", catalog);
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes).unwrap();
+            let marker = b"/Length 1000";
+            let at = bytes
+                .windows(marker.len())
+                .position(|w| w == marker)
+                .unwrap();
+            bytes[at + marker.len() - 4] = b'5';
+            bytes
+        };
+
+        // Case 2: Page 2 content stream with contradicting duplicate /Length (/Length 5000 /Length 14).
+        let dup_length_bytes = {
+            use std::fmt::Write as _;
+            let mut out = String::from("%PDF-1.5\n");
+            let objects = [
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
+                "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
+                "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
+                "<< /Length 12 >>\nstream\n0 0 5 5 re f\nendstream",
+                "<< /Length 5000 /Length 14 >>\nstream\n0 0 10 10 re f\nendstream",
+            ];
+            let mut table = String::from("0000000000 65535 f \n");
+            for (idx, obj) in objects.iter().enumerate() {
+                writeln!(table, "{:010} 00000 n ", out.len()).unwrap();
+                writeln!(out, "{} 0 obj\n{obj}\nendobj", idx + 1).unwrap();
+            }
+            let start = out.len();
+            write!(
+                out,
+                "xref\n0 {}\n{table}trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n",
+                objects.len() + 1,
+                objects.len() + 1
+            )
+            .unwrap();
+            out.into_bytes()
+        };
+
+        for (label, bytes) in [
+            ("untouched-form-xobject", bad_form_bytes),
+            ("duplicate-stream-length", dup_length_bytes),
+        ] {
+            let err = append_native_mutations_to_source(
+                bytes.as_slice(),
+                bytes.len() as u64,
+                &highlight,
+                date,
+                |_| panic!("{label}: must refuse append before writing"),
+            )
+            .err()
+            .unwrap_or_else(|| panic!("{label}: append must fail"));
+            assert_eq!(
+                err.downcast_ref::<NativeError>().map(|e| e.code),
+                Some(NativeErrorCode::CorruptXref),
+                "{label}: {err}"
+            );
+            assert!(
+                matches!(
+                    crate::terminal_xref::append_admission_of_bytes(&bytes).unwrap(),
+                    crate::terminal_xref::AppendAdmission::Repairable {
+                        kind: crate::terminal_xref::AppendRepairKind::Xref,
+                        ..
+                    }
+                ),
+                "{label}: admission must report xref-repairable"
+            );
+            // Read-only paths still succeed.
+            crate::ocr_layer::visibility::evb_ocr_text_only_json_from_source(
+                bytes.as_slice(),
+                bytes.len() as u64,
+                &[2],
+            )
+            .unwrap_or_else(|e| panic!("{label}: ocr visibility failed: {e}"));
+            SourcePdf::open_catalog_projection(bytes.as_slice(), bytes.len() as u64, true)
+                .unwrap_or_else(|e| panic!("{label}: catalog projection failed: {e}"));
+
+            // Repair + append writes the page-1 highlight cleanly.
+            let mut repaired = Vec::new();
+            let report = crate::structure::execute(
+                &crate::structure::Operation::ConformanceRepair,
+                &[bytes.as_slice()],
+                &mut repaired,
+            )
+            .unwrap_or_else(|e| panic!("{label}: repair failed: {e}"));
+            assert_eq!(report.page_count, 2, "{label}");
+            assert!(!report.pages_missing, "{label}");
+            assert_eq!(
+                crate::terminal_xref::append_admission_of_bytes(&repaired).unwrap(),
+                crate::terminal_xref::AppendAdmission::Appendable,
+                "{label}"
+            );
+            let saved = append_native_mutations_to_bytes(&repaired, &highlight, date)
+                .unwrap_or_else(|e| panic!("{label}: post-repair append failed: {e}"));
+            SourcePdf::open_strict_verify(saved.data.as_slice(), saved.data.len() as u64)
+                .unwrap_or_else(|e| panic!("{label}: strict verify failed: {e}"));
+            let parsed =
+                collect_parsed_annotations(&Document::load_mem(&saved.data).unwrap(), date)
+                    .unwrap();
+            assert!(
+                parsed.iter().any(|entry| matches!(
+                    entry,
+                    PdfAnnotationParseEntry::Highlight(h) if h.page_index == 0
+                )),
+                "{label}: expected page-1 highlight"
+            );
+        }
     }
 
     #[test]

@@ -3679,6 +3679,45 @@ fn keep_incomplete_original(
     Ok(())
 }
 
+/// Rewriting a signed original (or one whose signatures cannot be read) would invalidate it: from
+/// now on the destination stays as it is. A plain Save or Repair PDF and Save ends here; the store
+/// refuses a Save As that names the same file.
+fn keep_signed_original(
+    document: &mut DocumentDirectory,
+    save_as: Option<&Path>,
+) -> Result<(), Error> {
+    if let Some(destination) = document.state().destination {
+        document
+            .protect_signed_original(Path::new(&destination))
+            .map_err(store_error)?;
+    }
+    if save_as.is_none() {
+        return Err(Error::new(
+            "save-as",
+            "Choose a new file name to save a copy.",
+        ));
+    }
+    Ok(())
+}
+
+/// Builds and validates a repaired copy of `input` before pending edits are written onto it,
+/// keeping signed/inconclusive and incomplete originals protected from in-place rewrites.
+fn repair_base(
+    document: &mut DocumentDirectory,
+    save_as: Option<&Path>,
+    input: &Path,
+    expected_pages: usize,
+) -> Result<protected::Repaired, Error> {
+    if protected::signed_or_inconclusive(input) {
+        keep_signed_original(document, save_as)?;
+    }
+    let repaired = protected::repaired_copy(input, Some(expected_pages), &|| false)?;
+    if repaired.pages_missing {
+        keep_incomplete_original(document, save_as)?;
+    }
+    Ok(repaired)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn publish(
     document: &mut DocumentDirectory,
@@ -3713,52 +3752,42 @@ fn publish(
     *kept_pictures = keep_pictures(&input, pictures);
     // After a refused publication the working revision already holds every edit: publish it as it is.
     let mut rebuilt = None;
-    let output = if deletes.is_empty() && written.is_empty() && metadata.is_empty() {
+    let has_edits = !(deletes.is_empty() && written.is_empty() && metadata.is_empty());
+    let output = if repair {
+        // Repair PDF and Save builds and validates a protected copy first, then puts pending edits
+        // on top of it so an unappendable base cannot trap edits before the rebuild runs.
+        let repaired = match repair_base(document, save_as, &input, pages.len()) {
+            Ok(repaired) => repaired,
+            Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
+        };
+        let path = repaired.path.clone();
+        rebuilt = Some(repaired);
+        if has_edits {
+            match write(&path, deletes, written, metadata, pages, Some(slot), None) {
+                Ok((scratch, output, bindings)) => Some((Some(scratch), output, bindings)),
+                Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
+            }
+        } else {
+            Some((None, path, Vec::new()))
+        }
+    } else if !has_edits {
         // The store would read the destination, which no longer holds the opened bytes.
         matches!(base.kept, Kept::Opened(_)).then(|| (None, input.clone(), Vec::new()))
     } else {
         match write(&input, deletes, written, metadata, pages, Some(slot), None) {
             Ok((scratch, output, bindings)) => Some((Some(scratch), output, bindings)),
             // Bytes that open but take no appended revision (a terminal startxref past where a strict
-            // reader looks, `normalizePdfAppendBase`): the edits go on the repaired copy, as the open of a
-            // file it cannot read does. A signed or unknown original is not rewritten in place.
+            // reader looks, or a stream whose declared /Length does not end at endstream): the edits
+            // go on the repaired copy, as the open of a file it cannot read does. A signed or
+            // unknown original is not rewritten in place.
             Err(error) if error.code == "corrupt-xref" => {
-                if save_as.is_none() && protected::signed_or_inconclusive(&input) {
-                    if let Some(destination) = &state.destination
-                        && let Err(error) = document.protect_signed_original(Path::new(destination))
-                    {
-                        return (Outcome::Unwritten, Err(store_error(error)), Vec::new());
-                    }
-                    return (
-                        Outcome::Unwritten,
-                        Err(Error::new(
-                            "save-as",
-                            "Choose a new file name to save a copy.",
-                        )),
-                        Vec::new(),
-                    );
-                }
-                let repaired = match protected::repaired_copy(&input, Some(pages.len()), &|| false)
-                {
+                let repaired = match repair_base(document, save_as, &input, pages.len()) {
                     Ok(repaired) => repaired,
                     Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
                 };
-                if repaired.pages_missing
-                    && let Err(error) = keep_incomplete_original(document, save_as)
-                {
-                    return (Outcome::Unwritten, Err(error), Vec::new());
-                }
-                let written = write(
-                    &repaired.path,
-                    deletes,
-                    written,
-                    metadata,
-                    pages,
-                    Some(slot),
-                    None,
-                );
+                let path = repaired.path.clone();
                 rebuilt = Some(repaired);
-                match written {
+                match write(&path, deletes, written, metadata, pages, Some(slot), None) {
                     Ok((scratch, output, bindings)) => Some((Some(scratch), output, bindings)),
                     Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
                 }
@@ -3769,27 +3798,6 @@ fn publish(
     let (scratch, output, bindings) = match output {
         Some((scratch, output, bindings)) => (scratch, Some(output), bindings),
         None => (None, None, Vec::new()),
-    };
-    // Repair PDF and Save rebuilds what would publish, the edits included; the rebuild keeps object
-    // numbers, so the bindings stand. A copy that fails validation writes nothing.
-    let (repaired, output) = if repair && rebuilt.is_none() {
-        match protected::repaired_copy(
-            output.as_deref().unwrap_or(&input),
-            Some(pages.len()),
-            &|| false,
-        ) {
-            Ok(repaired) => {
-                if repaired.pages_missing
-                    && let Err(error) = keep_incomplete_original(document, save_as)
-                {
-                    return (Outcome::Unwritten, Err(error), Vec::new());
-                }
-                (Some(repaired.scratch), Some(repaired.path))
-            }
-            Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
-        }
-    } else {
-        (None, output)
     };
     // W25 / §7: Save As runs the lossless-rewrite policy (forced when
     // `optimizePdfOnSaveAs` is enabled, or for large PDFs on non-Low hosts when off).
@@ -3840,7 +3848,7 @@ fn publish(
         save_as,
         save_as_expected,
     });
-    drop((opened, scratch, repaired, rebuilt, optimized));
+    drop((opened, scratch, rebuilt, optimized));
     let mut kept_originals = document.take_kept_originals();
     // S2a: once the working revision holds the edits, a failed publication leaves them there.
     let committed = document.state().current.map(|current| current.id) != expected;

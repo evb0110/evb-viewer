@@ -536,8 +536,8 @@ fn load_for_mutations<S: ByteSource + ?Sized>(
     mutations: &NativeMutationsFile,
 ) -> Result<Option<LocatedPages>> {
     // 1. Load the catalog, full page tree and inherited geometry. The reader
-    //    checks stream boundaries on every page before an append, without
-    //    retaining the content streams or following resources and annotations.
+    //    checks painting stream boundaries on every page before an append,
+    //    without retaining those streams in the sparse document.
     target.load_page_tree_all(true)?;
 
     let plan = MutationLoadPlan::from_mutations(mutations);

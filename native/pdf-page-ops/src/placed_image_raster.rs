@@ -220,7 +220,7 @@ pub(crate) fn placed_image_source<S: ByteSource>(
     image: ObjectId,
 ) -> Result<Vec<u8>> {
     let parts = {
-        let (reader, index) = open_append_base_index(&source, len)?;
+        let (reader, index) = evb_pdf_reader::pdf_source::open_report_index(&source, len)?;
         let mut target = TargetedLoader::new(&reader, &index);
         target.ensure_object(image)?;
         let stream = target.document.get_object(image)?.as_stream()?;

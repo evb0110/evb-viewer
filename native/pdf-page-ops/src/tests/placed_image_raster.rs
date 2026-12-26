@@ -355,3 +355,57 @@ fn a_placed_image_gives_back_the_picture_it_was_placed_from() {
         );
     }
 }
+
+#[test]
+fn a_placed_image_gives_back_its_picture_from_an_imperfect_pdf() {
+    let jpeg = minimal_jpeg_bytes();
+    let mut original = Vec::new();
+    create_test_document().0.save_to(&mut original).unwrap();
+    let saved = append_native_mutations_to_bytes(
+        &original,
+        &inline_raster_mutations(&jpeg, "image/jpeg"),
+        "D:20260908120000Z",
+    )
+    .unwrap()
+    .data;
+    let stamp = collect_parsed_annotations(&Document::load_mem(&saved).unwrap(), "")
+        .unwrap()
+        .into_iter()
+        .find_map(|entry| match entry {
+            PdfAnnotationParseEntry::Stamp(stamp) => Some(stamp),
+            _ => None,
+        })
+        .unwrap();
+    let image_id = (stamp.image.object_number as u32, 0);
+
+    // 1. Trailing padding past qpdf's 1024-byte tail (refused by append base, accepted by report).
+    let mut trailed = saved.clone();
+    trailed.extend(vec![b' '; 1100]);
+    let recovered_trailed =
+        placed_image_source(trailed.as_slice(), trailed.len() as u64, image_id).unwrap();
+    assert_eq!(recovered_trailed, jpeg);
+
+    // 2. Wrong declared /Length on the image stream itself (same byte count, offsets intact).
+    let mut bad_length = saved.clone();
+    let obj_header = format!("{} 0 obj", image_id.0);
+    let obj_at = bad_length
+        .windows(obj_header.len())
+        .rposition(|w| w == obj_header.as_bytes())
+        .unwrap();
+    let key = b"/Length ";
+    let len_at = obj_at
+        + bad_length[obj_at..]
+            .windows(key.len())
+            .position(|w| w == key)
+            .unwrap()
+        + key.len();
+    assert!(bad_length[len_at].is_ascii_digit());
+    bad_length[len_at] = if bad_length[len_at] == b'9' {
+        b'8'
+    } else {
+        b'9'
+    };
+    let recovered_bad_len =
+        placed_image_source(bad_length.as_slice(), bad_length.len() as u64, image_id).unwrap();
+    assert_eq!(recovered_bad_len, jpeg);
+}
