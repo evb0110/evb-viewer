@@ -4710,7 +4710,7 @@ mod targeted_incremental_tests {
                 let mut combined = bytes.clone();
                 combined.extend_from_slice(revision);
                 SourcePdf::open_strict_verify(combined.as_slice(), combined.len() as u64)?;
-                Ok(Vec::new())
+                Ok(revision.to_vec())
             },
             &mut composed_sink,
         )
@@ -4751,7 +4751,7 @@ mod targeted_incremental_tests {
                 save_appended = true;
                 saved_bytes = bytes.clone();
                 saved_bytes.extend_from_slice(revision);
-                Ok(Vec::new())
+                Ok(revision.to_vec())
             },
         )
         .unwrap();
@@ -4790,7 +4790,7 @@ mod targeted_incremental_tests {
                 eq_appended = true;
                 eq_bytes = bytes.clone();
                 eq_bytes.extend_from_slice(revision);
-                Ok(Vec::new())
+                Ok(revision.to_vec())
             },
         )
         .unwrap();
