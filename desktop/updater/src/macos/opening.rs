@@ -19,19 +19,69 @@ const LIMIT: u32 = 10 * 60;
 /// Waits for the end of `$1`, opens `$3` with `$2` and leaves in `$4` what went
 /// wrong. `open` ends before macOS has done its part, so that is looked for as
 /// well, for `$left` seconds. After a failure it opens the app `$6`, if there is one.
+/// Both the wait for `$1` and each invocation of `$2` are bounded by `$5` seconds.
 const OPEN: &str = r#"rm -f "$4"
-while kill -0 "$1"; do sleep 0.1; done
-if failed=$("$2" "$3" 2>&1); then
-  left=$5
-  failed=$missing
+opener=$2
+record=$4
+patience=$5
+run_open() {
+  out="$record.out"
+  timed_out="$record.timeout"
+  rm -f "$out" "$timed_out"
+  "$opener" "$1" >"$out" 2>&1 </dev/null &
+  pid=$!
+  (
+    sleeper=
+    trap '[ -n "$sleeper" ] && kill "$sleeper" 2>/dev/null; exit 0' TERM
+    sleep "$patience" </dev/null >/dev/null 2>&1 &
+    sleeper=$!
+    wait "$sleeper" 2>/dev/null
+    trap - TERM
+    : >"$timed_out"
+    kill "$pid" 2>/dev/null
+    sleep 0.2
+    kill -9 "$pid" 2>/dev/null
+  ) </dev/null >/dev/null 2>&1 &
+  watcher=$!
+  wait "$pid"
+  status=$?
+  kill "$watcher" 2>/dev/null
+  wait "$watcher" 2>/dev/null
+  if [ -e "$timed_out" ]; then
+    rm -f "$out" "$timed_out"
+    # The request may already have reached LaunchServices. Observe the
+    # app or image just as for an acknowledged request.
+    failed="macOS did not answer in time"
+    return 0
+  fi
+  if [ "$status" -eq 0 ]; then
+    rm -f "$out"
+    return 0
+  fi
+  failed=$(cat "$out" 2>/dev/null)
+  rm -f "$out"
+  return 1
+}
+wait_left=$((patience * 10))
+while kill -0 "$1" 2>/dev/null; do
+  if [ "$wait_left" -le 0 ]; then
+    printf '%s: %s\n' "$3" "the running app did not exit in time" >"$record"
+    exit 1
+  fi
+  wait_left=$((wait_left - 1))
+  sleep 0.1
+done
+failed=$missing
+if run_open "$3"; then
+  left=$patience
   while [ "$left" -gt 0 ]; do
     if opened "$3"; then exit; fi
     left=$((left - 1))
     sleep 1
   done
 fi
-printf '%s: %s\n' "$3" "$failed" >"$4"
-if [ -n "$6" ]; then "$2" "$6"; fi
+printf '%s: %s\n' "$3" "$failed" >"$record"
+if [ -n "$6" ]; then run_open "$6"; fi
 "#;
 
 const IMAGE_OPENED: &str = r#"missing="macOS did not mount it"
@@ -92,7 +142,7 @@ pub(super) enum Item<'a> {
 /// Opens `item` once this process has ended.
 pub(super) fn open(item: Item, staging: &Path) -> io::Result<()> {
     let opener = Path::new("/usr/bin/open");
-    open_after(std::process::id(), opener, item, staging, [PATIENCE, LIMIT])
+    open_after(std::process::id(), opener, item, staging, [PATIENCE, LIMIT]).map(drop)
 }
 
 /// Why the last item did not open, told once.
@@ -109,7 +159,7 @@ fn open_after(
     item: Item,
     staging: &Path,
     [patience, limit]: [u32; 2],
-) -> io::Result<()> {
+) -> io::Result<std::process::Child> {
     let none = Path::new("");
     let (opened, path, otherwise, mark, main) = match item {
         Item::Image(image) => (IMAGE_OPENED, image, none, none, none),
@@ -137,7 +187,6 @@ fn open_after(
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()
-        .map(drop)
 }
 
 #[cfg(test)]
@@ -152,7 +201,7 @@ mod tests {
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    fn within<T>(seconds: u64, look: impl Fn() -> Option<T>) -> Option<T> {
+    fn within<T>(seconds: u64, mut look: impl FnMut() -> Option<T>) -> Option<T> {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(seconds) {
             if let Some(found) = look() {
@@ -171,7 +220,7 @@ mod tests {
 
     /// Opens `item` with a stand-in for `open` once an app has ended, and waits
     /// for what the next start is told.
-    fn told(root: &Path, item: Item, opener: &str) -> Option<String> {
+    fn told(root: &Path, item: Item, opener: &str, patience: u32) -> Option<String> {
         let staging = root.join("staging");
         fs::create_dir_all(&staging).unwrap();
         fs::write(staging.join(NOT_OPENED), "an older failure").unwrap();
@@ -184,13 +233,20 @@ mod tests {
         let _ = fs::remove_file(root.join("opener.log"));
 
         let mut app = Command::new("/bin/sleep").arg("60").spawn().unwrap();
-        open_after(app.id(), &path, item, &staging, [3, 12]).unwrap();
-        std::thread::sleep(Duration::from_millis(500));
+        let mut observer = open_after(app.id(), &path, item, &staging, [patience, 12]).unwrap();
+        within(10, || (!staging.join(NOT_OPENED).exists()).then_some(()))
+            .expect("the observer did not start");
         assert!(asked(root).is_empty(), "it opens while the app still runs");
         app.kill().unwrap();
         app.wait().unwrap();
 
-        let failed = within(20, || take_failure(&staging));
+        // Silence counts only once the observer has finished. In particular,
+        // a real image attachment may outlast a stand-in's whole deadline.
+        within(3 * u64::from(patience) + 20, || {
+            observer.try_wait().unwrap()
+        })
+        .expect("the observer did not finish");
+        let failed = take_failure(&staging);
         assert!(take_failure(&staging).is_none(), "it is told once");
         assert!(!asked(root).is_empty());
         failed
@@ -218,11 +274,11 @@ mod tests {
         let image = image_in(&root);
         fs::write(&image, "not an image").unwrap();
         let item = Item::Image(&image);
-        let failed = told(&root, item, "echo 'no application knows it' >&2; exit 1").unwrap();
+        let failed = told(&root, item, "echo 'no application knows it' >&2; exit 1", 3).unwrap();
         assert!(failed.contains("no application knows it"), "{failed}");
         assert!(failed.contains(&*image.to_string_lossy()), "{failed}");
         // `open` is content once it has passed the image on.
-        let failed = told(&root, item, "exit 0").unwrap();
+        let failed = told(&root, item, "exit 0", 3).unwrap();
         assert!(failed.contains("did not mount"), "{failed}");
         assert!(image.exists());
     }
@@ -246,12 +302,14 @@ mod tests {
             "exec /usr/bin/hdiutil attach -quiet -nobrowse -mountpoint '{}' \"$1\"",
             mount.display()
         );
-        let failed = told(&root, Item::Image(&image), &opener);
+        let failed = told(&root, Item::Image(&image), &opener, PATIENCE);
+        let mounted = fs::read(mount.join("app"));
         let _ = Command::new("/usr/bin/hdiutil")
             .args(["detach", "-quiet", "-force"])
             .arg(&mount)
             .status();
         assert_eq!(failed, None);
+        assert_eq!(mounted.unwrap(), b"app");
     }
 
     /// The app of the user and the one that opens it. A stand-in for `open` can
@@ -306,11 +364,10 @@ main=$1/Contents/MacOS/viewer
             (&*ends, "ended before it showed a page"),
             (&*leaves_its_engine, "ended before it showed a page"),
         ] {
-            let failed = told(&root, copies.item(), opener).unwrap();
+            let failed = told(&root, copies.item(), opener, 3).unwrap();
             assert!(failed.contains(reason), "{failed}");
             assert!(failed.contains(&*copies.own.to_string_lossy()), "{failed}");
             assert!(copies.mark.exists());
-            within(10, || (asked(&root).len() == 2).then_some(()));
             assert_eq!(asked(&root), [copies.own.clone(), copies.shared.clone()]);
         }
         proxy.kill().unwrap();
@@ -329,9 +386,102 @@ main=$1/Contents/MacOS/viewer
         // The wait for this one ends first.
         let slow = format!("{RUN}run \"$main\" 60");
         for (opener, waits) in [(usable, false), (slow, true)] {
-            assert_eq!(told(&root, copies.item(), &opener), None);
+            assert_eq!(told(&root, copies.item(), &opener, 3), None);
             assert_eq!(asked(&root), std::slice::from_ref(&copies.own));
             assert_eq!(copies.mark.exists(), waits);
         }
+    }
+
+    #[test]
+    fn an_app_that_does_not_exit_stops_waiting_and_tells_the_next_start() {
+        let (_root, root) = root();
+        let copies = Copies::new(&root);
+        let staging = root.join("staging");
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(&copies.mark, "").unwrap();
+        let opener = root.join("opener");
+        executable(&opener, "printf '%s\\n' \"$1\" >>\"$0.log\"\nexit 0");
+
+        let mut app = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let mut observer = open_after(app.id(), &opener, copies.item(), &staging, [1, 12]).unwrap();
+        within(10, || observer.try_wait().unwrap()).expect("the observer did not finish");
+        let failed = take_failure(&staging).unwrap();
+        app.kill().unwrap();
+        app.wait().unwrap();
+
+        assert!(failed.contains("did not exit in time"), "{failed}");
+        assert!(failed.contains(&*copies.own.to_string_lossy()), "{failed}");
+        assert!(asked(&root).is_empty());
+    }
+
+    #[test]
+    fn a_hanging_opener_can_have_started_a_usable_copy() {
+        let (_root, root) = root();
+        let copies = Copies::new(&root);
+        let opener = format!("rm '{}'\nexec /bin/sleep 60", copies.mark.display());
+        assert_eq!(told(&root, copies.item(), &opener, 3), None);
+        assert!(!copies.mark.exists());
+        assert_eq!(asked(&root), [copies.own]);
+    }
+
+    #[test]
+    fn a_hanging_opener_must_not_open_a_second_copy_while_the_first_runs() {
+        let (_root, root) = root();
+        let copies = Copies::new(&root);
+        let opener = format!("{RUN}run \"$main\" 20\nexec /bin/sleep 60");
+        assert_eq!(told(&root, copies.item(), &opener, 3), None);
+        assert!(copies.mark.exists());
+        assert_eq!(asked(&root), [copies.own]);
+    }
+
+    #[test]
+    fn a_hanging_opener_is_stopped_and_still_opens_the_other_copy() {
+        let (_root, root) = root();
+        let copies = Copies::new(&root);
+        let staging = root.join("staging");
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(&copies.mark, "").unwrap();
+        let opener = root.join("opener");
+        let fallback_pid = root.join("fallback.pid");
+        executable(
+            &opener,
+            &format!(
+                "printf '%s\\n' \"$1\" >>\"$0.log\"\n\
+                 if [ \"$1\" = '{}' ]; then printf '%s\\n' \"$$\" >'{}'; fi\n\
+                 trap '' TERM\n\
+                 exec /bin/sleep 60",
+                copies.shared.display(),
+                fallback_pid.display(),
+            ),
+        );
+
+        let mut app = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let mut observer = open_after(app.id(), &opener, copies.item(), &staging, [1, 12]).unwrap();
+        app.kill().unwrap();
+        app.wait().unwrap();
+
+        within(10, || observer.try_wait().unwrap()).expect("the observer did not finish");
+        let failed = take_failure(&staging).unwrap();
+        assert!(failed.contains("did not answer in time"), "{failed}");
+        assert!(failed.contains(&*copies.own.to_string_lossy()), "{failed}");
+        assert_eq!(asked(&root), [copies.own.clone(), copies.shared.clone()]);
+        let pid = within(10, || {
+            fs::read_to_string(&fallback_pid)
+                .ok()
+                .filter(|pid| pid.ends_with('\n'))
+        })
+        .unwrap()
+        .trim()
+        .to_owned();
+        within(10, || {
+            Command::new("/bin/kill")
+                .args(["-0", &pid])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .ok()
+                .filter(|status| !status.success())
+        })
+        .expect("the hanging fallback opener was stopped");
     }
 }
