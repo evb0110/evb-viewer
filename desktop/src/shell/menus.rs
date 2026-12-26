@@ -371,18 +371,6 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
     }
     view_items.extend([
         MenuItem::separator(),
-        MenuItem::action(label("menu.splitEditorRight"), commands::SplitRight)
-            .disabled(!enabled(Action::SplitRight)),
-        MenuItem::action(label("menu.splitEditorDown"), commands::SplitDown)
-            .disabled(!enabled(Action::SplitDown)),
-        MenuItem::action(label("menu.newPaneRight"), commands::NewPaneRight)
-            .disabled(!ctx.has_window || !enabled(Action::NewPaneRight)),
-        MenuItem::action(label("menu.newPaneDown"), commands::NewPaneDown)
-            .disabled(!ctx.has_window || !enabled(Action::NewPaneDown)),
-        MenuItem::action(label("menu.maximizePane"), commands::MaximizePane)
-            .checked(focus.pane_maximized)
-            .disabled(!ctx.has_window || !enabled(Action::MaximizePane)),
-        MenuItem::separator(),
         MenuItem::action(label("annotations.penTabletMode"), commands::PenTabletMode)
             .checked(focus.pen_tablet_mode)
             .disabled(ctx.has_window && !enabled(Action::PenTabletMode)),
@@ -437,6 +425,18 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
             .disabled(!ctx.has_window || !enabled(Action::NextTab)),
         MenuItem::action(label("menu.previousTab"), commands::PreviousTab)
             .disabled(!ctx.has_window || !enabled(Action::PreviousTab)),
+        MenuItem::separator(),
+        MenuItem::action(label("menu.splitEditorRight"), commands::SplitRight)
+            .disabled(!enabled(Action::SplitRight)),
+        MenuItem::action(label("menu.splitEditorDown"), commands::SplitDown)
+            .disabled(!enabled(Action::SplitDown)),
+        MenuItem::action(label("menu.newPaneRight"), commands::NewPaneRight)
+            .disabled(!ctx.has_window || !enabled(Action::NewPaneRight)),
+        MenuItem::action(label("menu.newPaneDown"), commands::NewPaneDown)
+            .disabled(!ctx.has_window || !enabled(Action::NewPaneDown)),
+        MenuItem::action(label("menu.maximizePane"), commands::MaximizePane)
+            .checked(focus.pane_maximized)
+            .disabled(!ctx.has_window || !enabled(Action::MaximizePane)),
         MenuItem::separator(),
         MenuItem::action(
             label("menu.moveActiveTabToNewWindow"),
@@ -895,6 +895,43 @@ mod tests {
                     assert!(menu.name.to_lowercase().contains(key), "{code}: {key}");
                     assert!(keys.insert(key), "{code}: {key}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn pane_commands_are_only_in_window_and_follow_the_active_pane() {
+        use Action::{MaximizePane, NewPaneDown, NewPaneRight, SplitDown, SplitRight};
+        let strings = Strings::default();
+        let panes = [
+            SplitRight,
+            SplitDown,
+            NewPaneRight,
+            NewPaneDown,
+            MaximizePane,
+        ];
+        for is_mac in [true, false] {
+            for maximized in [false, true] {
+                let mut ctx = pdf_context(is_mac);
+                ctx.focus.can_split = !maximized;
+                ctx.focus.pane_maximized = maximized;
+                ctx.focus.can_maximize_pane = !maximized;
+                let menus = build(ctx, &strings);
+                let mut found = Vec::new();
+                for menu in &menus {
+                    let mut items = Vec::new();
+                    collect_items(&menu.items, &mut items);
+                    for (_, item, disabled) in items {
+                        if let Some(action) = Action::from_gpui_action(item)
+                            && panes.contains(&action)
+                        {
+                            assert_eq!(menu.name.as_ref(), strings.text("menu.window"));
+                            assert_eq!(disabled, maximized && action != MaximizePane);
+                            found.push(action);
+                        }
+                    }
+                }
+                assert_eq!(found, panes);
             }
         }
     }

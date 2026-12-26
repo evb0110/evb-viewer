@@ -65,7 +65,7 @@ fn numbered_with_notes(path: &Path, count: usize, opening: Option<usize>, notes:
     write_pdf(path, objects);
 }
 
-fn write_pdf(path: &Path, mut objects: Vec<String>) {
+pub(crate) fn write_pdf(path: &Path, mut objects: Vec<String>) {
     // An Info dictionary every rewrite must carry over unchanged.
     objects.push("<< /Title (Numbered fixture) /Author (EVB tests) >>".into());
     let info = objects.len();
@@ -247,7 +247,7 @@ fn an_animated_png_is_placed_and_saved_as_its_first_frame() {
     let saved = PilotEdit::read_annotations(&doc.source).unwrap();
     assert_eq!(saved.len(), 1);
     let object = |key: &str| saved[0].fields["image"][key].as_u64().unwrap();
-    let pixels = crate::viewport::read_saved_picture(
+    let (pixels, partial) = crate::viewport::read_saved_picture(
         doc.source.clone(),
         engine::file_revision(&doc.source).unwrap(),
         1,
@@ -255,6 +255,7 @@ fn an_animated_png_is_placed_and_saved_as_its_first_frame() {
         8_000_000.,
     )
     .unwrap();
+    assert!(!partial);
     assert_eq!((pixels.size(0).width.0, pixels.size(0).height.0), (60, 40));
     // BGRA: red, the first frame.
     let first = pixels.as_bytes(0).unwrap();
@@ -288,7 +289,7 @@ fn a_saved_picture_reads_back_before_and_after_a_move() {
         assert_eq!(saved.len(), 1);
         left.push(saved[0].fields["rect"]["left"].as_f64().unwrap());
         let object = |key: &str| saved[0].fields["image"][key].as_u64().unwrap();
-        let pixels = crate::viewport::read_saved_picture(
+        let (pixels, partial) = crate::viewport::read_saved_picture(
             doc.source.clone(),
             revision.clone(),
             1,
@@ -296,6 +297,7 @@ fn a_saved_picture_reads_back_before_and_after_a_move() {
             8_000_000.,
         )
         .unwrap();
+        assert!(!partial);
         assert_eq!((pixels.size(0).width.0, pixels.size(0).height.0), (80, 40));
         let bytes = pixels.as_bytes(0).unwrap();
         let at = |x: usize, y: usize| &bytes[4 * (y * 80 + x)..][..4];
@@ -433,7 +435,7 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
             assert_eq!(picture.fields["image"], before[0].fields["image"], "{case}");
         }
         let object = |key: &str| picture.fields["image"][key].as_u64().unwrap();
-        let pixels = crate::viewport::read_saved_picture(
+        let (pixels, partial) = crate::viewport::read_saved_picture(
             doc.source.clone(),
             engine::file_revision(&doc.source).unwrap(),
             1,
@@ -441,6 +443,7 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
             8_000_000.,
         )
         .unwrap();
+        assert!(!partial);
         let pixels = pixels.as_bytes(0).unwrap();
         let at = |x: usize| &pixels[4 * (20 * 80 + x)..][..4];
         // BGRA.
