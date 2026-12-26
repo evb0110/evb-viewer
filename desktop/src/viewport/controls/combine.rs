@@ -83,27 +83,34 @@ pub(in crate::viewport) struct KeptCombined {
 }
 
 impl KeptCombined {
-    /// On a confirmed exit, retire only this attempt's proven duplicate.
+    /// The worker owns the scratch through the comparison. Neither a closing
+    /// window nor the application has to wait for the disk to answer.
     fn retire(self, cx: &mut App) {
-        let Some(store) = cx
+        let store = cx
             .try_global::<session::Session>()
-            .and_then(|s| s.store.as_ref())
-        else {
-            return;
-        };
-        let file = self.name.file_name().unwrap_or_default().to_string_lossy();
-        let settled = crate::store::directory::DocumentDirectory::existing_generated(
-            store,
-            &file,
-            &self.adoption,
-            &self.combined.output.path,
-        )
-        .and_then(|doc| doc.map(|d| d.remove()).transpose());
-        if let Err(error) = settled {
-            crate::app_log::error(&format!("cannot settle combined document: {error}"));
-            let notice = text(cx, "combinePdf.unverifiedCopy");
-            cx.defer(move |cx| session::add_lasting_notice(notice, cx));
-        }
+            .and_then(|s| s.store.clone());
+        let receipt = cx.background_executor().spawn(async move {
+            let Some(store) = store else { return Ok(None) };
+            let file = self.name.file_name().unwrap_or_default().to_string_lossy();
+            #[cfg(test)]
+            crate::store::drill::testing::wait_for_comparison().await;
+            crate::store::directory::DocumentDirectory::existing_generated(
+                &store,
+                &file,
+                &self.adoption,
+                &self.combined.output.path,
+            )
+            .and_then(|doc| doc.map(|d| d.remove()).transpose())
+        });
+        cx.spawn(async move |cx| {
+            if let Err(error) = receipt.await {
+                crate::app_log::error(&format!("cannot settle combined document: {error}"));
+                cx.update(|cx| {
+                    session::add_lasting_notice(text(cx, "combinePdf.unverifiedCopy"), cx)
+                });
+            }
+        })
+        .detach();
     }
 }
 
@@ -780,7 +787,11 @@ impl Viewer {
                 if let Some(Ran::Done(Ok(unclaimed))) = event {
                     match unclaimed {
                         CombinedOutcome::Opened(unopened) => {
-                            let _ = unopened.edits.retire(true);
+                            cx.background_executor()
+                                .spawn(async move {
+                                    let _ = unopened.edits.retire(true);
+                                })
+                                .detach();
                         }
                         CombinedOutcome::Kept(kept) => cx.update(|cx| kept.retire(cx)),
                     }
@@ -3558,6 +3569,7 @@ mod tests {
                 )
                 .unwrap(),
             );
+            let release = crate::store::drill::testing::hold_comparison();
             if exit == "unknown" {
                 fs::write(folder.join("r1.pdf"), b"different work").unwrap();
             }
@@ -3584,6 +3596,17 @@ mod tests {
                     }
                 }
             });
+            cx.run_until_parked();
+            // Close, Cancel and Save As all finish with the proof still outstanding.
+            assert!(
+                scratch.exists() && folder.join("manifest.json").exists(),
+                "{exit}"
+            );
+            view.read_with(cx, |v, _| assert!(!v.combine_has_kept(), "{exit}"));
+            if exit == "save" {
+                assert_eq!(fs::read(&copy).unwrap(), bytes);
+            }
+            release.send(()).unwrap();
             cx.run_until_parked();
             assert!(!scratch.exists(), "{exit}");
             if exit == "unknown" {
@@ -3915,6 +3938,7 @@ mod tests {
             if !close {
                 assert_eq!(std::fs::read(&path).unwrap(), bytes);
                 view.update(cx, |viewer, cx| viewer.combine_discard_kept(cx));
+                cx.run_until_parked();
             }
             assert!(!path.exists() && !folder.exists());
         }
@@ -3971,6 +3995,7 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"prior file");
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         view.update(cx, |viewer, cx| viewer.combine_discard_kept(cx));
+        cx.run_until_parked();
         assert!(!path.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -4319,6 +4344,7 @@ mod tests {
             assert!(!viewer.combine_has_kept());
         })
         .unwrap();
+        cx.run_until_parked();
         assert!(
             !win2_dir.exists(),
             "window 2 scratch must be removed on discard"
@@ -4333,6 +4359,7 @@ mod tests {
             viewer.combine_discard_kept(cx);
         })
         .unwrap();
+        cx.run_until_parked();
         assert!(!live_dir.exists());
         assert_eq!(std::fs::read(&original).unwrap(), original_bytes);
     }
