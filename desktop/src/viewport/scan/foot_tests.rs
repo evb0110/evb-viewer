@@ -206,6 +206,7 @@ fn the_button_says_what_it_cleans(cx: &mut TestAppContext) {
 fn clean_up_page_label_matches_selected_pages_after_toggling_page_twice(cx: &mut TestAppContext) {
     use crate::scan::review::LoadState;
     let (dir, view, cx) = open("scan-cleanup-label", PAGES, cx);
+    cx.simulate_accessibility_activation();
     cx.simulate_resize(size(px(1280.), px(3200.)));
     cx.update(|_, cx| {
         view.update(cx, |viewer, cx| {
