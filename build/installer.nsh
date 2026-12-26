@@ -294,27 +294,37 @@
   !endif
 !macroend
 
+!macro evbDropEntries ROOT
+  DeleteRegValue ${ROOT} "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}"
+  DeleteRegValue ${ROOT} "${EVB_RUN_ONCE}" "${EVB_AGAIN_ENTRY}"
+!macroend
+
 !macro evbForgetEntries
-  DeleteRegValue SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}"
-  DeleteRegValue SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_AGAIN_ENTRY}"
+  !insertmacro evbDropEntries SHELL_CONTEXT
   ${if} $installMode == "all"
     DeleteRegValue HKCU "${EVB_RUN_ONCE}" "${EVB_ASK_ENTRY}"
     DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Setup
   ${endIf}
 !macroend
 
+; What a record says of the app in its folder.
+!macro evbForgetApp ROOT
+  DeleteRegValue ${ROOT} "${EVB_REPAIR_KEY}" Tries
+  DeleteRegValue ${ROOT} "${EVB_REPAIR_KEY}" Folder
+  DeleteRegValue ${ROOT} "${EVB_REPAIR_KEY}" OldApp
+  DeleteRegValue ${ROOT} "${EVB_REPAIR_KEY}" NewApp
+  DeleteRegValue ${ROOT} "${EVB_REPAIR_KEY}" Damaged
+  DeleteRegValue ${ROOT} "${EVB_REPAIR_KEY}" DisplayName
+  DeleteRegValue ${ROOT} "${EVB_REPAIR_KEY}" DisplayVersion
+  DeleteRegValue ${ROOT} "${EVB_REPAIR_KEY}" DisplayIcon
+  DeleteRegValue ${ROOT} "${EVB_REPAIR_KEY}" EstimatedSize
+  DeleteRegValue ${ROOT} "${EVB_REPAIR_KEY}" Other
+  DeleteRegValue ${ROOT} "${EVB_REPAIR_KEY}" Whole
+!macroend
+
 !macro evbForgetRepair
   !insertmacro evbForgetEntries
-  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Tries
-  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder
-  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" OldApp
-  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
-  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Damaged
-  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" DisplayName
-  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" DisplayVersion
-  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" DisplayIcon
-  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" EstimatedSize
-  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Other
+  !insertmacro evbForgetApp SHELL_CONTEXT
   !insertmacro evbClearFolders
   ; Until here it tells which folder is cleared first, also after a cut.
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside
@@ -1869,6 +1879,10 @@
   ; Finish or undo what an interrupted setup has left.
   !insertmacro evbProve "$R0"
   ${if} $R0 != ""
+  ${andIf} $evbProven == "false"
+    DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Whole
+  ${endIf}
+  ${if} $R0 != ""
   ${andIf} $R1 != ""
   ${andIf} $evbProven == "false"
   ${andIf} ${FileExists} "$R1\${APP_EXECUTABLE_FILENAME}"
@@ -2149,6 +2163,49 @@
       !insertmacro evbFlushRegistry
     ${endIf}
   ${endIf}
+  ; The app reads this: if it is the same as Folder, only the record is left to clear.
+  ${if} $evbFlushed == "true"
+    !insertmacro evbRecord "${EVB_REPAIR_KEY}" Whole "$INSTDIR"
+    !insertmacro evbFlushRegistry
+  ${endIf}
+!macroend
+
+; Belongs after a proof. A setup of the other scope that was cut in this folder is
+; settled too. With the rights of an administrator the record of a user must not lead
+; to other folders: those stay recorded for a process of the user.
+!macro evbForgetOtherScope
+  ${if} $installMode == "all"
+    ReadRegStr $R0 HKCU "${EVB_REPAIR_KEY}" Folder
+    ${if} $R0 == $INSTDIR
+      !insertmacro evbDropEntries HKCU
+      !insertmacro evbForgetApp HKCU
+      DeleteRegValue HKCU "${EVB_REPAIR_KEY}" Aside
+      !insertmacro evbDropEmptyKey HKCU "${EVB_REPAIR_KEY}"
+    ${endIf}
+  ${else}
+    ReadRegStr $R0 HKLM "${EVB_REPAIR_KEY}" Folder
+    ${if} $R0 == $INSTDIR
+      ClearErrors
+      WriteRegStr HKLM "${EVB_REPAIR_KEY}" Folder "$R0"
+      ${ifNot} ${errors}
+        SetShellVarContext all
+        !insertmacro evbForgetRepair
+        SetShellVarContext current
+      ${endIf}
+    ${endIf}
+  ${endIf}
+!macroend
+
+; An ordinary user cannot remove the record for all users. Then the own one says that
+; the folder is whole. It counts only while its key is the newer one of the two.
+!macro evbAnswerOtherScope
+  ${if} $installMode != "all"
+    ReadRegStr $R0 HKLM "${EVB_REPAIR_KEY}" Folder
+    ${if} $R0 == $INSTDIR
+      !insertmacro evbRecord "${EVB_REPAIR_KEY}" Whole "$INSTDIR"
+      !insertmacro evbFlushRegistry
+    ${endIf}
+  ${endIf}
 !macroend
 
 ; Writes what electron-builder's section writes for the app, for the one in FOLDER.
@@ -2244,6 +2301,7 @@
       ${endIf}
     ${endIf}
   ${endIf}
+  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Whole
   !insertmacro evbRecord "${EVB_REPAIR_KEY}" Folder "$INSTDIR"
   !insertmacro evbRecord "${EVB_REPAIR_KEY}" Aside "$evbAside"
   !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$evbGone" "$INSTDIR"
@@ -2568,6 +2626,7 @@
   ${endIf}
   ${if} $evbFlushed == "true"
   ${andIf} $evbProven == "true"
+    !insertmacro evbForgetOtherScope
     ${if} $evbUser != ""
     ${andIf} ${FileExists} "$EXEPATH"
       ; Explorer starts it with the rights of the person at the computer. Before
@@ -2603,6 +2662,7 @@
       ${endIf}
     ${endIf}
     !insertmacro evbForgetRepair
+    !insertmacro evbAnswerOtherScope
     ${if} $evbOldElsewhere == "true"
     ${andIf} $evbHidden == "open"
       ; It is whole. The next setup removes it.

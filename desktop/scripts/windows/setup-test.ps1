@@ -9,7 +9,7 @@ param(
     [Parameter(Mandatory)][string]$Version,
     [Parameter(Mandatory)]
     [ValidateSet('update', 'blocked', 'redirect', 'another-folder', 'failing-uninstaller',
-        'second-administrator', 'one-to-all', 'repair-again', 'damaged', 'last-page', 'mcp-proxy', 'second-try', 'all-cut', 'all-open-folder', 'both-scopes')]
+        'second-administrator', 'one-to-all', 'repair-again', 'damaged', 'last-page', 'mcp-proxy', 'second-try', 'all-cut', 'all-open-folder', 'both-scopes', 'records')]
     [string]$Part)
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Expected a disposable Windows runner' }
@@ -434,10 +434,10 @@ function Close-Notice($when, $picture) {
 }
 
 # On the hosted computer Set-Acl reports that such a key does not exist.
-function Edit-Rights($path, $change) {
+function Edit-Rights($path, $change, $hive = 'CurrentUser') {
     $deny = [Security.AccessControl.RegistryAccessRule]::new(
         [Security.Principal.WindowsIdentity]::GetCurrent().User, 'SetValue', 'Deny')
-    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($path,
+    $key = [Microsoft.Win32.Registry]::$hive.OpenSubKey($path,
         [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
         [Security.AccessControl.RegistryRights]'ReadPermissions, ChangePermissions')
     Assert $key "there is no key $path"
@@ -1621,5 +1621,93 @@ switch ($Part) {
         Assert ((Value $combine '') -eq $elsewhere) 'the removal for all users changed the Combine command of another version'
         Assert (-not (Test-Path -LiteralPath $combine.Replace('HKCU:', 'HKLM:'))) 'the removal left the Combine command for all users'
         Write-Host 'ok: all users'
+    }
+
+    'records' {
+        # The app reads the record: "Whole" beside the same "Folder" means that only the
+        # record is left to clear. The uninstaller cannot be written through, as with a
+        # virus scanner, so setup keeps the record of a version it has proven.
+        $mine = "HKCU:\$record"
+        Invoke-Setup $old "/S /currentuser /D=$app"
+        Add-UserFiles $app
+        $process = Start-Launched $Setup '--updated /S /currentuser'
+        $null = $process.Handle
+        $held = $null
+        while (-not $held -and -not $process.HasExited) {
+            if ([IO.File]::Exists("$app\evb-engine.exe")) {
+                try { $held = [IO.File]::Open("$app\Uninstall EVB Viewer.exe", 'Open', 'Read', 'Read') } catch { }
+            }
+        }
+        Assert $held 'the uninstaller could not be held'
+        Assert ($process.WaitForExit(180000)) 'setup beside a held uninstaller did not end'
+        $held.Dispose()
+        Assert ((Value $mine Folder) -eq $app) 'setup forgot a record that is not on the disk'
+        Assert ((Value $mine Whole) -ceq (Value $mine Folder)) 'the record does not call a proven version whole'
+        Assert ($null -eq (Value $mine NewApp)) 'the proven version is still called new'
+        Write-Host 'ok: a proven version is called whole'
+        # The next setup is cut while it unpacks.
+        Stop-Setup '--updated /S /currentuser' $app 'new'
+        Assert ((Value $mine Folder) -eq $app) 'a cut setup has no record'
+        Assert ($null -eq (Value $mine Whole)) 'the record of a cut setup calls the version whole'
+        Invoke-Setup $Setup '--updated /S /currentuser'
+        Assert-Installed $app 'The setup after a cut'
+        Assert-UserFiles $app 'The setup after a cut'
+        Write-Host 'ok: a cut setup calls nothing whole'
+
+        # A setup for all users was cut, and one for the user goes into the same folder.
+        $shared = Join-Path $root 'shared'
+        Invoke-Setup (Join-Path $app 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$app"
+        Invoke-Setup $old "/S /allusers /D=$shared"
+        Add-UserFiles $shared
+        Stop-Setup '--updated /S /allusers' $shared 'old'
+        Assert ((Value $machine Folder) -eq $shared) 'the cut setup for all users has no record'
+        Invoke-Setup $Setup "/S /currentuser /D=$shared"
+        Assert-Installed $shared 'A setup for the user after one for all users'
+        Assert-UserFiles $shared 'A setup for the user after one for all users'
+        Assert (-not (Test-Path -LiteralPath $machine)) 'the record for all users stayed'
+        Write-Host 'ok: a setup for the user settles the one for all users'
+
+        # Without the right to change that record, its own one gives the answer.
+        New-Item -Force $machine | Out-Null
+        Set-ItemProperty -LiteralPath $machine -Name Folder -Value $shared
+        Edit-Rights $record 'AddAccessRule' 'LocalMachine'
+        Invoke-Setup $Setup "--updated /S /currentuser /D=$shared"
+        Edit-Rights $record 'RemoveAccessRule' 'LocalMachine'
+        Assert ((Value $machine Folder) -eq $shared) 'the test did not protect the record for all users'
+        Assert ((Value $mine Whole) -ceq $shared) 'nothing says that the folder is whole'
+        Assert ($null -eq (Value $mine Folder)) 'the setup for the user left its own record'
+        Invoke-Setup $Setup "--updated /S /currentuser /D=$shared"
+        Assert-Installed $shared 'The setup with the right to change both records'
+        Assert (-not (Test-Path -LiteralPath $machine)) 'the record for all users stayed for ever'
+        Write-Host 'ok: a record that has to stay is answered'
+
+        # A record of another folder stays.
+        New-Item -Force $machine | Out-Null
+        Set-ItemProperty -LiteralPath $machine -Name Folder -Value $third
+        Invoke-Setup $Setup "--updated /S /currentuser /D=$shared"
+        Assert-Installed $shared 'A setup beside a record of another folder'
+        Assert ((Value $machine Folder) -eq $third) 'the record of another folder is gone'
+        Remove-Item -LiteralPath $machine -Recurse
+        Invoke-Setup (Join-Path $shared 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$shared"
+
+        # The other way round. An administrator does not follow a record of a user to
+        # other folders: what it names stays, and stays recorded.
+        $aside = "$shared.old-0000BEEF"
+        New-Item -ItemType Directory -Force $aside | Out-Null
+        Set-Content -LiteralPath "$aside\My notes.txt" -Value 'set aside'
+        New-Item -Force "$mine\Folders" | Out-Null
+        Set-ItemProperty -LiteralPath $mine -Name Folder -Value $shared
+        Set-ItemProperty -LiteralPath $mine -Name Aside -Value $aside
+        Set-ItemProperty -LiteralPath "$mine\Folders" -Name $aside -Value $shared
+        if (-not (Test-Path -LiteralPath $runOnce)) { New-Item $runOnce | Out-Null }
+        Set-ItemProperty -LiteralPath $runOnce -Name "!$id-setup" -Value 'cmd.exe /c exit'
+        Invoke-Setup $Setup "/S /allusers /D=$shared"
+        Assert ((Value "HKLM:\Software\$id" InstallLocation) -eq $shared) 'the setup for all users took another folder'
+        Assert (Test-Path -LiteralPath (Join-Path $shared 'evb-engine.exe')) 'the setup for all users left no app'
+        Assert ((Get-Item -LiteralPath $mine).ValueCount -eq 0) 'the record of the user stayed'
+        Assert ((Value "$mine\Folders" $aside) -eq $shared) 'the folder of the user lost its record'
+        Assert ((Get-Content -LiteralPath "$aside\My notes.txt") -eq 'set aside') 'the setup for all users moved a file of the user'
+        Assert-NoEntry 'A setup for all users after one for the user'
+        Write-Host 'ok: a setup for all users settles the one for the user'
     }
 }
