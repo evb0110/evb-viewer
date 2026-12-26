@@ -355,10 +355,19 @@ impl From<&str> for Failure {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PageTextRead {
+    pub page: u64,
+    pub text: String,
+    pub text_unavailable: bool,
+    pub incomplete_text: bool,
+}
+
 pub struct SearchWindow {
     pub results: Vec<crate::search::Hit>,
     pub total_available: usize,
     pub truncated: bool,
+    pub coverage: Option<crate::search::Coverage>,
 }
 
 pub trait Workspace: Send + Sync {
@@ -378,7 +387,7 @@ pub trait Workspace: Send + Sync {
         tab: &TabView,
         pages: &[u64],
         cancel: &Cancel,
-    ) -> Result<Vec<(u64, String)>, String>;
+    ) -> Result<Vec<PageTextRead>, String>;
     /// The engine's text-layer reply for one one-based page, at the tab's revision.
     fn read_page_data(&self, tab: &TabView, page: u64, cancel: &Cancel) -> Result<Value, String>;
     /// Searches the tab's PDF using `crate::search` at its revision.
@@ -410,6 +419,10 @@ pub mod double {
         pub page_data: Mutex<Option<Value>>,
         /// Optional per-page text overrides for tests.
         pub page_texts: Mutex<std::collections::HashMap<u64, String>>,
+        /// Pages whose text extraction declined (`{"kind":"unsupported"}`).
+        pub unavailable_pages: Mutex<std::collections::HashSet<u64>>,
+        /// Pages whose text extraction omitted unmapped glyphs.
+        pub incomplete_pages: Mutex<std::collections::HashSet<u64>>,
     }
 
     pub fn tab(id: &str, name: &str, content: &str) -> TabView {
@@ -459,6 +472,8 @@ pub mod double {
                 applied: Mutex::new(Vec::new()),
                 page_data: Mutex::new(None),
                 page_texts: Mutex::new(std::collections::HashMap::new()),
+                unavailable_pages: Mutex::new(std::collections::HashSet::new()),
+                incomplete_pages: Mutex::new(std::collections::HashSet::new()),
             }
         }
     }
@@ -546,19 +561,34 @@ pub mod double {
             tab: &TabView,
             pages: &[u64],
             _: &Cancel,
-        ) -> Result<Vec<(u64, String)>, String> {
+        ) -> Result<Vec<PageTextRead>, String> {
             let overrides = self.page_texts.lock().unwrap();
+            let unavailable = self.unavailable_pages.lock().unwrap();
+            let incomplete = self.incomplete_pages.lock().unwrap();
             Ok(pages
                 .iter()
-                .map(|p| {
-                    let text = overrides.get(p).cloned().unwrap_or_else(|| {
+                .map(|&p| {
+                    if unavailable.contains(&p) {
+                        return PageTextRead {
+                            page: p,
+                            text: String::new(),
+                            text_unavailable: true,
+                            incomplete_text: false,
+                        };
+                    }
+                    let text = overrides.get(&p).cloned().unwrap_or_else(|| {
                         format!(
                             "{} page {p} at {}",
                             tab.tab_id,
                             tab.content.clone().unwrap_or_default()
                         )
                     });
-                    (*p, text)
+                    PageTextRead {
+                        page: p,
+                        text,
+                        text_unavailable: false,
+                        incomplete_text: incomplete.contains(&p),
+                    }
                 })
                 .collect())
         }
@@ -605,9 +635,14 @@ pub mod double {
                 .build()
                 .map_err(|e| e.to_string())?;
             let overrides = self.page_texts.lock().unwrap();
+            let unavailable = self.unavailable_pages.lock().unwrap();
+            let incomplete = self.incomplete_pages.lock().unwrap();
             let mut results = Vec::new();
             let mut match_index = 0usize;
             for page in scope {
+                if unavailable.contains(&u64::from(page)) {
+                    continue;
+                }
                 let text = overrides.get(&u64::from(page)).cloned().unwrap_or_else(|| {
                     format!(
                         "{} page {page} at {}",
@@ -644,10 +679,35 @@ pub mod double {
                     match_index += 1;
                 }
             }
+            let mut pages_written = 0u32;
+            let mut missing_text_page_sample = Vec::new();
+            for page in 1..=total_pages {
+                let p64 = u64::from(page);
+                let has_text = !unavailable.contains(&p64)
+                    && !overrides
+                        .get(&p64)
+                        .is_some_and(|text| text.trim().is_empty());
+                if has_text {
+                    pages_written += 1;
+                } else if missing_text_page_sample.len() < 80 {
+                    missing_text_page_sample.push(page);
+                }
+            }
+            let incomplete_text = (1..=total_pages)
+                .any(|p| unavailable.contains(&u64::from(p)) || incomplete.contains(&u64::from(p)));
             Ok(SearchWindow {
                 results: results.into_iter().skip(range.start).collect(),
                 total_available: match_index,
                 truncated: false,
+                coverage: Some(crate::search::Coverage {
+                    page_count: total_pages,
+                    pages_scanned: total_pages,
+                    pages_written,
+                    truncated: false,
+                    incomplete_text,
+                    missing_text_page_sample,
+                    wordless: pages_written == 0 && !incomplete_text,
+                }),
             })
         }
     }

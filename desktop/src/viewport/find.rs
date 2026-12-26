@@ -140,7 +140,7 @@ pub(super) mod tests {
                 (!found.searching).then(|| {
                     (
                         found.results.iter().map(|hit| hit.page_number).collect(),
-                        found.coverage,
+                        found.coverage.clone(),
                         found.error.clone(),
                     )
                 })
