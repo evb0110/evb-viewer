@@ -7,7 +7,7 @@
 
 use super::*;
 use serde_json::json;
-use std::{os::unix::fs::PermissionsExt, process::Command, time::Duration};
+use std::{process::Command, time::Duration};
 
 const FAKE_ENGINE: &str = r#"#!/usr/bin/env python3
 import json, os, sys, time
@@ -103,8 +103,7 @@ impl Fixture {
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
         let engine = base.join("fake-engine");
-        fs::write(&engine, FAKE_ENGINE).unwrap();
-        fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exec::write_script(&engine, FAKE_ENGINE);
         Self {
             root: base.join("jobs"),
             engine,
@@ -340,7 +339,7 @@ fn a_cancelled_job_leaves_no_child_and_no_scratch() {
 fn cancel_ends_an_engine_that_never_reads_its_request() {
     for resumable in [false, true] {
         let fixture = Fixture::new(&format!("deaf-{resumable}"));
-        fs::write(&fixture.engine, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        crate::test_exec::write_script(&fixture.engine, "#!/bin/sh\nexec sleep 60\n");
         let supervisor = fixture.supervisor(1);
         let (sender, updates) = mpsc::channel();
         let mut spec = spec(1, json!({}), resumable);
@@ -986,11 +985,11 @@ fn identical_ocr_stops_retry_and_continue_after_undo(cx: &mut gpui::TestAppConte
         let dir = tempfile::tempdir().unwrap();
         let runner = dir.path().join("ocr-keep-test");
         let me = env::current_exe().unwrap();
-        if fs::hard_link(&me, &runner).is_err() {
-            fs::copy(me, &runner).unwrap();
-        }
+        crate::test_exec::copy_executable(&me, &runner);
         let engine = dir.path().join("evb-engine");
-        fs::write(&engine, r#"#!/usr/bin/env python3
+        crate::test_exec::write_script(
+            &engine,
+            r#"#!/usr/bin/env python3
 import json, signal, sys
 from pathlib import Path
 r = json.loads(sys.stdin.readline())
@@ -1029,8 +1028,8 @@ else:
     (scratch / "output").write_bytes(source.read_bytes() + bytes([page]))
     result({"outcome":"written","requestedPages":len(pages),"recognizedPages":1,
             "unreadPages":[p for p in pages if p != page]}, "output")
-"#).unwrap();
-        fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+"#,
+        );
         let out = Command::new(runner)
             .args([
                 "--include-ignored",

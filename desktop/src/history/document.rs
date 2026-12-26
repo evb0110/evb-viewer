@@ -61,6 +61,7 @@ pub enum Command {
 struct Side {
     revision: u64,
     ocr_rest: Option<Arc<Rest>>,
+    inventory: Option<crate::pilot_edit::AnnotationInventory>,
     annotations: PageState,
     metadata: MetadataSide,
     /// The estimate of `annotations` in memory.
@@ -68,10 +69,16 @@ struct Side {
 }
 
 impl Side {
-    fn new(revision: u64, annotations: PageState, metadata: MetadataSide) -> Self {
+    fn new(
+        revision: u64,
+        annotations: PageState,
+        metadata: MetadataSide,
+        inventory: Option<crate::pilot_edit::AnnotationInventory>,
+    ) -> Self {
         Self {
             revision,
             ocr_rest: None,
+            inventory,
             memory: annotations.memory(),
             annotations,
             metadata,
@@ -81,6 +88,7 @@ impl Side {
 
 #[derive(Clone)]
 pub struct DocumentHistory {
+    pub(crate) inventory: Option<crate::pilot_edit::AnnotationInventory>,
     /// The store revision of the bytes the live state is over; 1 is the document as opened.
     revision: u64,
     ocr_rest: Option<Arc<Rest>>,
@@ -95,6 +103,7 @@ pub struct DocumentHistory {
 impl Default for DocumentHistory {
     fn default() -> Self {
         Self {
+            inventory: None,
             revision: 1,
             ocr_rest: None,
             ledger: Ledger::default(),
@@ -347,7 +356,12 @@ impl DocumentHistory {
 
     /// Records new bytes, revision `after`, under the same live state: what is unsaved stays unsaved.
     pub fn record_file(&mut self, after: u64) {
-        let side = Side::new(self.revision, self.annotations.side(), self.metadata.side());
+        let side = Side::new(
+            self.revision,
+            self.annotations.side(),
+            self.metadata.side(),
+            self.inventory.clone(),
+        );
         self.record_checkpoint(after, None, side);
     }
 
@@ -366,6 +380,7 @@ impl DocumentHistory {
             self.revision,
             self.annotations.take_pages(parsed, read_revision, pages)?,
             self.metadata.take_pages(metadata),
+            self.inventory.take(),
         );
         Ok(self.record_checkpoint(after, Some(Arc::new(map)), side))
     }
@@ -519,6 +534,7 @@ impl DocumentHistory {
                 let side = Arc::make_mut(side);
                 std::mem::swap(&mut self.revision, &mut side.revision);
                 std::mem::swap(&mut self.ocr_rest, &mut side.ocr_rest);
+                std::mem::swap(&mut self.inventory, &mut side.inventory);
                 self.annotations.exchange(&mut side.annotations);
                 side.memory = side.annotations.memory();
                 self.metadata.exchange(&mut side.metadata);
@@ -655,4 +671,46 @@ impl DocumentHistory {
         self.free_deleted_pictures();
         Ok(())
     }
+}
+
+#[test]
+fn unreadable_page_warnings_follow_move_removal_undo_and_redo() {
+    use crate::pilot_edit::kinds::blank_inventory;
+    let mut history = DocumentHistory::default();
+    let mut initial = blank_inventory(3).1;
+    initial.unreadable_pages.push(1);
+    initial.complete = false;
+    history.inventory = Some(initial.clone());
+    let mut moved = initial.clone();
+    moved.unreadable_pages = vec![2];
+    history
+        .record_pages(
+            2,
+            PageMap::reorder(&[0, 2, 1]).unwrap(),
+            vec![],
+            Metadata::default(),
+            None,
+            &[],
+        )
+        .unwrap();
+    history.inventory = Some(moved.clone());
+    history
+        .record_pages(
+            3,
+            PageMap::delete(3, &[2]).unwrap(),
+            vec![],
+            Metadata::default(),
+            None,
+            &[],
+        )
+        .unwrap();
+    history.inventory = Some(blank_inventory(2).1);
+    assert!(history.undo());
+    assert_eq!(history.inventory.as_ref(), Some(&moved));
+    assert!(history.undo());
+    assert_eq!(history.inventory.as_ref(), Some(&initial));
+    assert!(history.redo());
+    assert_eq!(history.inventory.as_ref(), Some(&moved));
+    assert!(history.redo());
+    assert!(history.inventory.unwrap().complete);
 }

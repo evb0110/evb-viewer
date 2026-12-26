@@ -1030,7 +1030,13 @@ fn page_one_is_index_zero_and_page_three_index_two() {
         let source = output_source(&check);
         let strings = Default::default();
         let copy = source.choose_copy(path, &strings)?;
-        let written = source.extract(pages, copy, &strings, &stop);
+        let written = source.extract(
+            pages,
+            crate::output::ExtractOptions::default(),
+            copy,
+            &strings,
+            &stop,
+        );
         written.map(|written| written.path)
     };
     fs::write(root.join("occupied.pdf"), b"not approved").unwrap();
@@ -1290,6 +1296,13 @@ fn kept_ocr_and_markup_cross_save_undo_and_redo_together() {
     let mut doc = check_pdf("ocr-markup", |path| {
         numbered_with_notes(path, 2, None, &[1])
     });
+    let inventory = |path: &Path| {
+        super::kinds::read_with_inventory(path, 2, &Default::default())
+            .unwrap()
+            .1
+    };
+    let original = inventory(&doc.source);
+    doc.edits.set_inventory(original.clone());
     highlight(&mut doc, 0);
     // Stand in for the validated writer output, changing only the first page's text.
     let candidate = doc.source.with_file_name("kept.pdf");
@@ -1320,6 +1333,9 @@ fn kept_ocr_and_markup_cross_save_undo_and_redo_together() {
     assert_eq!(doc.edits.overlays().count(), 1);
     save(&mut doc);
     let published = fs::read(&doc.source).unwrap();
+    let saved = inventory(&doc.source);
+    assert_ne!(original, saved, "Save added the highlight to the inventory");
+    doc.edits.set_inventory(saved.clone());
     assert_eq!(texts(&doc.source), ["Kept page one", "Page number 2"]);
     assert_eq!(highlighted(&doc.source), [0]);
     assert_eq!(doc.edits.get("marker-1").unwrap().page_index, 1);
@@ -1328,12 +1344,14 @@ fn kept_ocr_and_markup_cross_save_undo_and_redo_together() {
     undo(&mut doc);
     assert_eq!(fs::read(current(&doc)).unwrap(), doc.original);
     assert_eq!(fs::read(&doc.source).unwrap(), published);
+    assert_eq!(doc.edits.inventory(), Some(&original));
     assert_eq!(doc.edits.overlays().count(), 1);
     assert_eq!(doc.edits.get("marker-1").unwrap().page_index, 1);
     assert!(doc.edits.ocr_rest().is_none());
 
     redo(&mut doc);
     assert_eq!(fs::read(current(&doc)).unwrap(), published);
+    assert_eq!(doc.edits.inventory(), Some(&saved));
     assert_eq!(doc.edits.overlays().count(), 0);
     assert_eq!(doc.edits.get("marker-1").unwrap().page_index, 1);
     assert_eq!(doc.edits.ocr_rest(), Some(&rest));
@@ -5971,7 +5989,13 @@ fn an_extraction_waits_its_turn_and_a_stop_leaves_no_file() {
     let extract = || {
         let source = output_source(&check);
         let copy = source.choose_copy(chosen.clone(), &Default::default())?;
-        source.extract(vec![0], copy, &Default::default(), &Stop::default())
+        source.extract(
+            vec![0],
+            crate::output::ExtractOptions::default(),
+            copy,
+            &Default::default(),
+            &Stop::default(),
+        )
     };
     assert_eq!(extract().unwrap_err().code, "shutting-down");
     assert!(!chosen.exists());
@@ -5995,7 +6019,13 @@ fn an_extraction_that_left_another_file_behind_is_uncertain() {
         let copy = source.choose_copy(chosen, &Default::default()).unwrap();
         crate::output::pdf_copy::disturb_next_write(&folder, is_kept);
         let error = source
-            .extract(vec![0], copy, &Default::default(), &Default::default())
+            .extract(
+                vec![0],
+                crate::output::ExtractOptions::default(),
+                copy,
+                &Default::default(),
+                &Default::default(),
+            )
             .unwrap_err();
         crate::store::drill::testing::clear();
         let uncertain = engine::UserReason::PublicationUncertain;
