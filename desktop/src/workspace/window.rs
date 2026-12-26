@@ -28,11 +28,12 @@ use super::{
     tab_menu::{self, TabCommand},
 };
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     bounded_json::shown,
     engine::Error,
     field,
-    pilot_edit::combine::LostText,
+    pilot_edit::combine::FileLoss,
     shell::{
         self,
         catalog::Command,
@@ -52,8 +53,8 @@ use crate::{
     },
     viewport::{
         AboutFrom, ChoiceRow, LostWork, Opened, Options, SharedChrome, TabEvent, TabLifecycleInput,
-        TabSeed, TabTemperature, ViewState, Viewer, WorkspaceContext, pool_tier,
-        resolve_tab_lifecycle, text_lost_in_files,
+        TabSeed, TabTemperature, ViewState, Viewer, WorkspaceContext, losses_in_files, pool_tier,
+        resolve_tab_lifecycle,
     },
 };
 use futures::channel::oneshot;
@@ -150,9 +151,6 @@ pub fn seeds(
                     // A recovered working copy supplies its owner explicitly.
                     // A plain source tab must not inherit its unsaved edits.
                     from_disk: document.is_none(),
-                    note: document
-                        .as_ref()
-                        .and_then(|d| d.read(cx).note(&tab.tab_id).cloned()),
                     lost_work: directory
                         .or(tab.lost_directory.as_ref())
                         .filter(|_| document.is_none())
@@ -1759,7 +1757,13 @@ impl WorkspaceWindow {
         }
     }
 
-    #[cfg(any(test, not(target_os = "macos")))]
+    pub(crate) fn open_save_log_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(viewer) = self.active_viewer().cloned() {
+            viewer.update(cx, |viewer, cx| viewer.open_save_log_dialog(window, cx));
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.run(
             Action::Reader(crate::shell::catalog::Command::Settings),
@@ -1878,12 +1882,20 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
-    fn push_djvu_text_lost(&mut self, id: &'static str, lost: &[LostText], cx: &mut Context<Self>) {
+    fn push_losses(&mut self, id: &'static str, lost: &[FileLoss], cx: &mut Context<Self>) {
         if lost.is_empty() {
             return;
         }
-        let message = text_lost_in_files(lost, &cx.global::<Settings>().active.strings);
-        let item = ui::ToastItem::new(id, ui::ToastTone::Warning, message);
+        let message = losses_in_files(lost, &cx.global::<Settings>().active.strings);
+        let item = if message.lines().count() > 5 {
+            let summary = message.lines().take(5).collect::<Vec<_>>().join("\n");
+            ui::ToastItem::new(id, ui::ToastTone::Warning, format!("{summary}\n…"))
+                .details(message.clone())
+                .copy_text(message)
+                .lifetime(ui::ToastLifetime::Persistent)
+        } else {
+            ui::ToastItem::new(id, ui::ToastTone::Warning, message)
+        };
         self.toasts.update(cx, |host, cx| host.push(item, cx));
     }
 
@@ -2067,61 +2079,154 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
-    /// Tells once that this app took the place of EVB Viewer Next, or that it still has to.
+    /// The session retains the notice until dismissal, even if this window closes.
     pub(super) fn show_next_import_notice(
         &mut self,
+        id: &'static str,
         notice: crate::store::installed::next::Notice,
         cx: &mut Context<Self>,
     ) {
         use crate::store::installed::next::Notice;
         let strings = &cx.global::<Settings>().active.strings;
-        let with_path = |title, key, path: &std::path::Path| {
+        let info = |id, title: &str, description: String| {
+            ui::ToastItem::new(id, ui::ToastTone::Info, title.to_owned())
+                .description(description)
+                .lifetime(ui::ToastLifetime::Persistent)
+        };
+        let blocked = |key, path: &Path| {
             let path = format!("\u{2068}{}\u{2069}", path.display());
-            (
-                strings.text(title),
+            info(
+                id,
+                strings.text("nextImport.laterTitle"),
                 strings.text(key).replace("{path}", &path),
             )
         };
-        let blocked = |key, path| with_path("nextImport.laterTitle", key, path);
-        // Apart from the others, because it can come after one of them.
-        let id = match notice {
-            Notice::AppKept(_) => "next-app-notice",
-            _ => "next-import-notice",
-        };
-        let (title, description) = match notice {
+        let item = match notice {
             Notice::Moved(left) => {
-                let mut description = strings.text("nextImport.movedDescription").to_owned();
-                if !left.is_empty() {
-                    let folders: Vec<_> = left
-                        .iter()
-                        .map(|folder| format!("\u{2068}{}\u{2069}", folder.display()))
-                        .collect();
-                    let kept = strings.text("nextImport.leftDescription");
-                    let kept = kept.replace("{path}", &folders.join(", "));
-                    description = format!("{description} {kept}");
-                }
-                (strings.text("nextImport.movedTitle"), description)
+                let paths = left
+                    .iter()
+                    .map(|folder| format!("\u{2068}{}\u{2069}", folder.display()))
+                    .collect::<Vec<_>>();
+                let kept = strings
+                    .text("nextImport.leftDescription")
+                    .replace("{path}", &paths.join(", "));
+                let host = self.toasts.downgrade();
+                info(
+                    id,
+                    strings.text("nextImport.movedTitle"),
+                    format!("{} {kept}", strings.text("nextImport.movedDescription")),
+                )
+                .action(ui::ToastAction::new(
+                    "show-old",
+                    strings.text("nextImport.showOldFolder").to_owned(),
+                    move |window, cx| {
+                        if left
+                            .iter()
+                            .all(|folder| shell::reveal::reveal_in_folder(folder, cx).is_ok())
+                        {
+                            let _ = host.update(cx, |host, cx| host.dismiss(id, window, cx));
+                        }
+                    },
+                ))
             }
-            Notice::Later => (
+            Notice::Complete { advice, marks } => {
+                use evb_updater::successor::NextApp;
+                let path_text = |key, path: &Path| {
+                    strings
+                        .text(key)
+                        .replace("{path}", &format!("\u{2068}{}\u{2069}", path.display()))
+                };
+                let message = match &advice {
+                    Some(NextApp::CheckFolder(path)) => path_text("nextImport.checkFolder", path),
+                    Some(NextApp::Unreadable(path)) => path_text("nextImport.unreadable", path),
+                    Some(NextApp::Hidden(path)) => path_text("nextImport.hiddenCopy", path),
+                    Some(NextApp::Installed(_)) => {
+                        let message = strings.text("nextImport.completeDescription");
+                        if cfg!(target_os = "macos") {
+                            format!(
+                                "{message} {}",
+                                strings.text("nextImport.checkPersonalFiles")
+                            )
+                        } else {
+                            message.to_owned()
+                        }
+                    }
+                    None | Some(NextApp::Missing) => String::new(),
+                };
+                let title = if advice.is_none() {
+                    strings.text("nextImport.completeTitle")
+                } else {
+                    crate::version::NEXT_NAME
+                };
+                let item = info(id, title, message).on_shown(move |cx| {
+                    cx.background_executor()
+                        .spawn(async move {
+                            crate::store::installed::next::completion_shown(&marks);
+                        })
+                        .detach();
+                });
+                match advice {
+                    Some(NextApp::CheckFolder(folder) | NextApp::Unreadable(folder)) => item
+                        .action(ui::ToastAction::new(
+                            "open-next-folder",
+                            strings.text("nextImport.openFolder").to_owned(),
+                            move |_, cx| {
+                                if folder.is_dir() {
+                                    let _ = shell::reveal::open_saved_file(&folder, cx);
+                                }
+                            },
+                        )),
+                    Some(NextApp::Hidden(path)) => item.action(ui::ToastAction::new(
+                        "show-hidden-next",
+                        strings.text("nextImport.showInFinder").to_owned(),
+                        move |_, cx| {
+                            let _ = shell::reveal::reveal_in_folder(&path, cx);
+                        },
+                    )),
+                    Some(NextApp::Installed(_app)) => {
+                        #[cfg(target_os = "macos")]
+                        let item = item.action(ui::ToastAction::new(
+                            "show-next",
+                            strings.text("nextImport.showInFinder").to_owned(),
+                            move |_, cx| {
+                                let _ = shell::reveal::reveal_in_folder(&_app, cx);
+                            },
+                        ));
+                        #[cfg(windows)]
+                        let item = item.action(ui::ToastAction::new(
+                            "installed-apps",
+                            strings.text("nextImport.installedApps").to_owned(),
+                            |_, cx| cx.open_url("ms-settings:appsfeatures"),
+                        ));
+                        #[cfg(target_os = "linux")]
+                        let item = {
+                            let command = "sudo apt remove evb-viewer-next";
+                            item.description(format!(
+                                "{}\n{command}",
+                                strings.text("nextImport.completeDescription")
+                            ))
+                            .copy_text(command)
+                        };
+                        item
+                    }
+                    _ => item,
+                }
+            }
+            Notice::Later => info(
+                id,
                 strings.text("nextImport.laterTitle"),
                 strings.text("nextImport.laterDescription").to_owned(),
             ),
-            Notice::Full => (
+            Notice::Full => info(
+                id,
                 strings.text("nextImport.laterTitle"),
                 strings.text("nextImport.fullDescription").to_owned(),
             ),
             Notice::Shared(path) => blocked("nextImport.sharedDescription", &path),
             Notice::Linked(path) => blocked("nextImport.linkedDescription", &path),
-            Notice::AppKept(path) => with_path(
-                "nextImport.appKeptTitle",
-                "nextImport.appKeptDescription",
-                &path,
-            ),
             Notice::Unfinished(path) => blocked("nextImport.unfinishedDescription", &path),
-        };
-        let item = ui::ToastItem::new(id, ui::ToastTone::Info, title.to_owned())
-            .description(description)
-            .lifetime(ui::ToastLifetime::Persistent);
+        }
+        .on_dismiss(move |_, cx| session::dismiss_next(id, cx));
         self.toasts.update(cx, |host, cx| host.push(item, cx));
         cx.notify();
     }
@@ -2833,15 +2938,12 @@ impl WorkspaceWindow {
                 }
                 cx.notify();
             }
-            TabEvent::OpenDocument {
-                document,
-                text_lost,
-            } => {
+            TabEvent::OpenDocument { document, losses } => {
                 self.open_shared(document.clone(), None, window, cx);
-                self.push_djvu_text_lost("combine-djvu-text", text_lost, cx);
+                self.push_losses("combine-losses", losses, cx);
             }
-            TabEvent::DjvuTextLost(lost) => {
-                self.push_djvu_text_lost("insert-djvu-text", lost, cx);
+            TabEvent::InsertLost(lost) => {
+                self.push_losses("insert-losses", lost, cx);
             }
             TabEvent::DropNotice(text) => {
                 let item =
@@ -3778,7 +3880,7 @@ impl WorkspaceWindow {
     pub(super) fn work_snapshot(
         &self,
         cx: &App,
-        documents: &mut std::collections::BTreeMap<u64, (bool, u64, u64)>,
+        documents: &mut std::collections::BTreeMap<u64, (bool, u64, u64, Option<u64>)>,
         tabs: &mut std::collections::BTreeMap<String, Option<crate::pilot_edit::NoteDraft>>,
     ) {
         for (id, viewer) in &self.tabs {
@@ -3789,7 +3891,10 @@ impl WorkspaceWindow {
                     .edits
                     .as_ref()
                     .map_or(0, crate::pilot_edit::PilotEdit::generation);
-                documents.insert(doc.key, (doc.dirty(), edit_gen, doc.generation));
+                documents.insert(
+                    doc.key,
+                    (doc.dirty(), edit_gen, doc.generation, doc.review.pending()),
+                );
             }
             tabs.insert(id.clone(), viewer.unsaved_note_draft(cx));
         }
@@ -3845,11 +3950,7 @@ impl WorkspaceWindow {
             };
             let (confirmed, requires_save_as) = {
                 let doc = shared.read(cx);
-                let confirmed = doc
-                    .edits
-                    .as_ref()
-                    .filter(|edits| edits.dirty())
-                    .is_some_and(|edits| answers.covers_document(doc.key, edits.generation()));
+                let confirmed = doc.discard_confirmed(answers);
                 (confirmed, doc.requires_save_as)
             };
             if !confirmed {
@@ -3889,15 +3990,13 @@ impl WorkspaceWindow {
             };
             let should_retire = {
                 let doc = shared.read(cx);
-                let doc_confirmed = doc
-                    .edits
-                    .as_ref()
-                    .filter(|edits| edits.dirty())
-                    .is_some_and(|edits| answers.covers_document(doc.key, edits.generation()));
+                let doc_confirmed = doc.discard_confirmed(answers);
                 // The directory holds the edits and the notes together: a note nobody was asked
                 // about keeps it.
                 let kept_note = (note.is_some() && !note_confirmed) || doc.has_open_note();
-                !kept_note && (doc_confirmed || (note_confirmed && !doc.dirty()))
+                !kept_note
+                    && (doc_confirmed
+                        || (note_confirmed && !doc.dirty() && doc.review.pending().is_none()))
             };
             if should_retire {
                 shared.update(cx, |doc, cx| doc.discard_for_restart(cx));
@@ -4802,10 +4901,10 @@ impl WorkspaceWindow {
                         tab.bg(theme.tab_quiet)
                             .text_color(theme.muted)
                             .rounded_t(px(tokens::CONTROL_RADIUS))
-                            .hover(move |s| s.bg(theme.chrome).text_color(theme.text))
+                            .control_states(theme.strip.lifting(theme.text), false)
                     })
                     .when(!shown, |tab| {
-                        tab.hover(move |s| s.bg(theme.tab_hover).text_color(theme.text))
+                        tab.control_states(theme.strip.lifting(theme.text), false)
                     })
                     .when(moving, |tab| tab.opacity(0.6))
                     .when(divider, |tab| {
@@ -4910,7 +5009,7 @@ impl WorkspaceWindow {
                             .update(cx, |workspace, cx| workspace.activate(&lifted, window, cx));
                         cx.new(|_| dragged.clone())
                     })
-                    .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(theme.selected))
+                    .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(theme.strip.on))
                     .on_drop(cx.listener({
                         let pane = pane.id.clone();
                         move |workspace, paths: &gpui::ExternalPaths, window, cx| {
@@ -4994,7 +5093,7 @@ impl WorkspaceWindow {
                                 )
                                 .size(close_size)
                                 .radius(px(tokens::RADIUS_XS))
-                                .hover_bg(theme.row_action_hover)
+                                .states(theme.row)
                                 .on_click(cx.listener(
                                     move |workspace, _: &ClickEvent, window, cx| {
                                         cx.stop_propagation();
@@ -5047,7 +5146,7 @@ impl WorkspaceWindow {
                 .icon_size(px(14. * scale))
                 .radius(px(tokens::CONTROL_RADIUS))
                 .icon_color(theme.dimmed)
-                .hover_bg(theme.subtle_hover)
+                .states(theme.strip)
                 .hover_fg(theme.text)
                 .on_click(cx.listener(
                     move |workspace, _: &ClickEvent, window, cx| {
@@ -5076,17 +5175,9 @@ impl WorkspaceWindow {
         .size(px(action_size))
         .icon_size(px(14. * scale))
         .radius(px(tokens::CONTROL_RADIUS))
-        .icon_color(if split_open {
-            theme.primary
-        } else {
-            theme.dimmed
-        })
-        .bg(if split_open {
-            theme.subtle_hover
-        } else {
-            gpui::transparent_black()
-        })
-        .hover_bg(theme.subtle_hover)
+        .icon_color(if split_open { theme.text } else { theme.dimmed })
+        .open(split_open)
+        .states(theme.strip)
         .hover_fg(theme.text)
         .disabled(split_disabled)
         .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {

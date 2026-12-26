@@ -1,8 +1,7 @@
 //! The text review panel (A25, `toggle-text-review`), after Electron's `WorkspaceTextReview.vue`: the
 //! current page's text beside the page, one editable paragraph per paragraph of its regions and table
 //! cells. Edits are a draft of the document's for copying and DOCX; word-for-word corrections can be
-//! applied to the OCR layer, as one undoable change of the document. Closing the document discards
-//! drafts that were not applied.
+//! applied to the OCR layer as one undoable change. Unapplied work stays in the document draft.
 //!
 //! Its tools are reachable by pointer and keyboard (Left/Right across the header tools when the
 //! panel owns focus, Tab/Shift+Tab between paragraphs, Escape clearing active paragraph or returning
@@ -10,6 +9,7 @@
 //! the paragraph list.
 use super::Viewer;
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::{ControlStates as _, Held};
 use crate::{
     field::Field,
     ocr::{
@@ -102,17 +102,30 @@ type ReviewKey = (usize, u64, PathBuf);
 
 enum Content {
     Ready {
-        /// Shared with every paragraph's observer and stored draft: a page's text and layout are large.
+        /// Shared with every paragraph's observer and `Drafts`: a page's text and layout are large.
         page: Arc<Page>,
-        /// Unmodified review draft for `page`, built once on load (limit: 1 open page, dropped on
-        /// page turn or closing Text Review) so renders and resizes share it without rebuilding.
+        /// Unmodified layout and paragraphs built once when the page opens, reused across renders
+        /// and resizes while the page has no stored draft edits.
         base_draft: Arc<Draft>,
         fields: Vec<Entity<Field>>,
-        /// Cached read-only state last applied to every entry in `fields`.
-        fields_read_only: Cell<bool>,
     },
     Empty,
     Unavailable,
+}
+
+/// Draft edits change the review panels, not the underlying PDF or its annotations.
+struct ReviewChanged {
+    source: gpui::EntityId,
+    page: u32,
+}
+
+impl gpui::EventEmitter<ReviewChanged> for crate::workspace::document::SharedDocument {}
+
+fn field_direction(paragraph: &review::Paragraph) -> crate::text_layout::BaseDirection {
+    match review::direction_of(paragraph) {
+        Direction::Rtl => crate::text_layout::BaseDirection::Rtl,
+        Direction::Ltr => crate::text_layout::BaseDirection::Ltr,
+    }
 }
 
 pub(super) struct Review {
@@ -131,8 +144,6 @@ pub(super) struct Review {
     toast: Option<ReviewToast>,
     toast_seq: u64,
     applying: bool,
-    /// The page whose corrections were applied, to carry its paragraph directions to the new reading.
-    applied: Option<Arc<Page>>,
     draft_popover: Option<Entity<ui::Popover>>,
     _draft_popover_obs: Option<Subscription>,
     direction_select: Option<Entity<ui::Select<Choice>>>,
@@ -157,7 +168,6 @@ impl Default for Review {
             toast: None,
             toast_seq: 0,
             applying: false,
-            applied: None,
             draft_popover: None,
             _draft_popover_obs: None,
             direction_select: None,
@@ -390,12 +400,17 @@ fn copy_menu_entries(cx: &App, has_active: bool) -> Vec<ui::MenuEntry<CopyMode>>
 }
 
 fn review_paragraph_typography(kind: Option<Kind>, scale: f32) -> (f32, f32) {
-    let font_size = match kind {
-        Some(Kind::Heading) => tokens::TEXT_SIZE_TITLE_MD * scale,
-        Some(Kind::Note | Kind::Footer | Kind::Header | Kind::Caption) => {
-            tokens::TEXT_SIZE_BODY_SM * scale
-        }
-        _ => tokens::TEXT_SIZE_CONTROL * scale,
+    let is_heading = kind == Some(Kind::Heading);
+    let is_muted = matches!(
+        kind,
+        Some(Kind::Note | Kind::Footer | Kind::Header | Kind::Caption)
+    );
+    let font_size = if is_heading {
+        tokens::TEXT_SIZE_TITLE_MD * scale
+    } else if is_muted {
+        tokens::TEXT_SIZE_BODY_SM * scale
+    } else {
+        tokens::TEXT_SIZE_CONTROL * scale
     };
     let line_height = (font_size * 1.7).round();
     (font_size, line_height)
@@ -570,9 +585,10 @@ impl Viewer {
     /// Whether this view's shown PDF has not yet followed the shared document's current bytes.
     fn review_view_stale(&self, cx: &App) -> bool {
         self.reopening()
-            || self
-                .shared()
-                .is_some_and(|shared| self.shown_generation() != shared.read(cx).generation)
+            || self.shared().is_some_and(|shared| {
+                let doc = shared.read(cx);
+                self.shown_generation() != doc.generation || doc.paging || doc.correcting
+            })
     }
 
     /// Reads the page again when the page shown, the document's bytes or its file changed.
@@ -596,6 +612,16 @@ impl Viewer {
         let (generation, path) = {
             let document = shared.read(cx);
             (document.generation, document.view_path())
+        };
+        // The first draft gives the document a directory that names its file by the resolved path, as
+        // for a linked folder or a network drive. The bytes and so the text on screen stay the same.
+        let path = match self.review.content.shown_entry() {
+            Some(((page, shown, read_from), Content::Ready { .. } | Content::Empty))
+                if (*page, *shown) == (self.page, generation) =>
+            {
+                read_from.clone()
+            }
+            _ => path,
         };
         let key = (self.page, generation, path.clone());
         let number = self.page as u32;
@@ -621,13 +647,6 @@ impl Viewer {
         self.review.active = None;
         let content = match read {
             Ok(Read::Page(page)) => {
-                if let (Some(applied), Some(shared)) =
-                    (self.review.applied.take(), self.shared().cloned())
-                {
-                    shared.update(cx, |document, _| {
-                        document.review.committed(&applied, Some(&page))
-                    });
-                }
                 let page = Arc::new(page);
                 let base_draft = Arc::new(Draft::new(&page));
                 let fields = self.review_fields(&page, &base_draft, cx);
@@ -635,7 +654,6 @@ impl Viewer {
                     page,
                     base_draft,
                     fields,
-                    fields_read_only: Cell::new(self.review.applying),
                 }
             }
             Ok(Read::Empty) => {
@@ -680,18 +698,18 @@ impl Viewer {
         cx.notify();
     }
 
+    fn review_draft_shared(&self, page: &Page, base: &Arc<Draft>, cx: &App) -> Arc<Draft> {
+        self.shared()
+            .and_then(|shared| shared.read(cx).review.applicable_shared(page))
+            .unwrap_or_else(|| Arc::clone(base))
+    }
+
     #[cfg(test)]
     fn review_draft(&self, page: &Page, cx: &App) -> Draft {
         self.shared().map_or_else(
             || Draft::new(page),
             |shared| shared.read(cx).review.get(page),
         )
-    }
-
-    fn review_draft_shared(&self, page: &Page, base: &Arc<Draft>, cx: &App) -> Arc<Draft> {
-        self.shared()
-            .and_then(|shared| shared.read(cx).review.applicable_shared(page))
-            .unwrap_or_else(|| Arc::clone(base))
     }
 
     fn ensure_draft_popover(&mut self, cx: &mut Context<Self>) -> Entity<ui::Popover> {
@@ -737,17 +755,18 @@ impl Viewer {
             return;
         };
         let language = cx.global::<Settings>().active.strings.language;
-        let (auto_dir, selected_choice) = match draft
-            .and_then(|draft| self.review.active.and_then(|i| draft.paragraphs.get(i)))
-        {
-            Some(paragraph) => {
-                let auto_dir = if review::paragraph_rtl(&paragraph.text, false) {
-                    Direction::Rtl
-                } else {
-                    Direction::Ltr
-                };
-                (Some(auto_dir), paragraph.direction)
-            }
+        let (auto_dir, selected_choice) = match draft {
+            Some(draft) => match self.review.active.and_then(|i| draft.paragraphs.get(i)) {
+                Some(paragraph) => {
+                    let auto_dir = if review::paragraph_rtl(&paragraph.text, false) {
+                        Direction::Rtl
+                    } else {
+                        Direction::Ltr
+                    };
+                    (Some(auto_dir), paragraph.direction)
+                }
+                None => (None, Choice::Auto),
+            },
             None => (None, Choice::Auto),
         };
         let key = (language, auto_dir, selected_choice);
@@ -769,14 +788,13 @@ impl Viewer {
     }
 
     fn apply_review_direction(&mut self, choice: Choice, cx: &mut Context<Self>) {
-        if self.review.applying {
+        if self.review_read_only(cx) {
             return;
         }
         let Some(Content::Ready {
             page,
             base_draft,
             fields,
-            ..
         }) = self.review.content.current()
         else {
             return;
@@ -809,13 +827,9 @@ impl Viewer {
             .shared()
             .and_then(|shared| shared.read(cx).review.applicable(page))
             .and_then(|draft| draft.paragraphs.get(index))
-            .map(review::direction_of)
+            .map(field_direction)
         else {
             return;
-        };
-        let direction = match direction {
-            Direction::Rtl => crate::text_layout::BaseDirection::Rtl,
-            Direction::Ltr => crate::text_layout::BaseDirection::Ltr,
         };
         field.update(cx, |field, cx| field.set_paragraph_direction(direction, cx));
     }
@@ -857,7 +871,6 @@ impl Viewer {
             page,
             base_draft,
             fields,
-            ..
         }) = self.review.content.shown()
         else {
             return;
@@ -888,8 +901,23 @@ impl Viewer {
         let scale = cx.global::<Settings>().active.scale();
         let widths = paragraph_field_widths(&draft, effective);
         self.review.laid_out = (effective, scale);
-        let applying = self.review.applying;
+        let locked = self.review_correction_pending(cx) || self.review_view_stale(cx);
         self.review._changes.clear();
+        if let Some(shared) = self.shared().cloned() {
+            self.review
+                ._changes
+                .push(cx.observe(&shared, |viewer, _, cx| {
+                    viewer.sync_review_read_only(cx);
+                }));
+            self.review._changes.push(cx.subscribe(
+                &shared,
+                |viewer, _, change: &ReviewChanged, cx| {
+                    if change.source != cx.entity_id() {
+                        viewer.follow_review_edit(change.page, cx);
+                    }
+                },
+            ));
+        }
         let strings = cx.global::<Settings>().active.strings.clone();
         draft
             .paragraphs
@@ -906,11 +934,8 @@ impl Viewer {
                 let field = cx.new(|cx| {
                     let mut field = Field::paragraph(&text, label, width, cx);
                     field.set_paragraph_typography(font_size, line_height);
-                    field.direction = match review::direction_of(paragraph) {
-                        Direction::Rtl => crate::text_layout::BaseDirection::Rtl,
-                        Direction::Ltr => crate::text_layout::BaseDirection::Ltr,
-                    };
-                    if applying {
+                    field.direction = field_direction(paragraph);
+                    if locked {
                         field.set_read_only(true, cx);
                     }
                     field
@@ -922,7 +947,7 @@ impl Viewer {
                 self.review
                     ._changes
                     .push(cx.observe(&field, move |viewer, field, cx| {
-                        if viewer.review.applying {
+                        if viewer.review_read_only(cx) {
                             return;
                         }
                         // Only a caret or text that moved chooses this paragraph. Locking and
@@ -941,6 +966,16 @@ impl Viewer {
                         let text = now.1.clone();
                         let text_changed = previous.1 != text;
                         previous = now;
+                        // A linked edit moved the field, not this pane's selection.
+                        if text_changed
+                            && viewer
+                                .shared()
+                                .and_then(|shared| shared.read(cx).review.applicable(&page))
+                                .and_then(|draft| draft.paragraphs.get(index))
+                                .is_some_and(|paragraph| paragraph.text == text)
+                        {
+                            return;
+                        }
                         let active_changed = viewer.review.active != Some(index);
                         viewer.review.active = Some(index);
                         if !text_changed {
@@ -963,19 +998,79 @@ impl Viewer {
             .collect()
     }
 
+    fn follow_review_edit(&mut self, number: u32, cx: &mut Context<Self>) {
+        let Some(Content::Ready { page, fields, .. }) = self.review.content.current() else {
+            return;
+        };
+        if page.number != number || self.review_view_stale(cx) {
+            return;
+        }
+        let Some(draft) = self
+            .shared()
+            .and_then(|shared| shared.read(cx).review.applicable(page))
+        else {
+            return;
+        };
+        let changes: Vec<_> = fields
+            .iter()
+            .zip(&draft.paragraphs)
+            .filter_map(|(field, paragraph)| {
+                let current = field.read(cx);
+                let direction = field_direction(paragraph);
+                let changed = current.paragraph_text() != paragraph.text;
+                (changed || current.direction != direction).then(|| {
+                    (
+                        field.clone(),
+                        changed.then(|| paragraph.text.clone()),
+                        direction,
+                    )
+                })
+            })
+            .collect();
+        for (field, text, direction) in changes {
+            field.update(cx, |field, cx| {
+                if let Some(text) = text {
+                    field.sync_text(&text, false, None, cx);
+                }
+                field.set_paragraph_direction(direction, cx);
+            });
+        }
+        self.sync_direction_select(cx);
+        cx.notify();
+    }
+
+    fn review_correction_pending(&self, cx: &App) -> bool {
+        self.review.applying
+            || self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).correcting)
+    }
+
+    fn review_read_only(&self, cx: &App) -> bool {
+        self.review_correction_pending(cx)
+            || self.review.content.is_waiting()
+            || self.review_view_stale(cx)
+    }
+
     /// Text typed where no draft can take it would vanish, so paragraphs kept on screen
     /// while another page or other bytes are read cannot be edited.
-    fn sync_review_read_only(&self, cx: &mut Context<Self>) {
-        let read_only =
-            self.review.applying || self.review.content.is_waiting() || self.review_view_stale(cx);
-        if let Some(Content::Ready {
-            fields,
-            fields_read_only,
-            ..
-        }) = self.review.content.shown()
-            && fields_read_only.get() != read_only
-        {
-            fields_read_only.set(read_only);
+    fn sync_review_read_only(&mut self, cx: &mut Context<Self>) {
+        let read_only = self.review_read_only(cx);
+        let unchanged = match self.review.content.shown() {
+            Some(Content::Ready { fields, .. }) => fields
+                .first()
+                .is_none_or(|field| field.read(cx).is_read_only() == read_only),
+            _ => true,
+        };
+        if unchanged {
+            return;
+        }
+        // Returning to the retained page cancels the read without building new fields.
+        // Replay the shared paragraph before accepting input on that earlier copy.
+        if !read_only && let Some(Content::Ready { page, .. }) = self.review.content.current() {
+            self.follow_review_edit(page.number, cx);
+        }
+        if let Some(Content::Ready { fields, .. }) = self.review.content.shown() {
             for field in fields {
                 field.update(cx, |field, cx| field.set_read_only(read_only, cx));
             }
@@ -989,19 +1084,24 @@ impl Viewer {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Draft),
     ) {
-        if self.review.applying || self.review_view_stale(cx) || self.review.content.is_waiting() {
-            return;
-        }
-        let Some(shared) = self.shared().cloned() else {
-            return;
+        let (page, base_draft) = match self.review.content.shown() {
+            Some(Content::Ready {
+                page: shown_page,
+                base_draft,
+                ..
+            }) if shown_page.number == page.number
+                && shown_page.digest == page.digest
+                && shown_page.text == page.text =>
+            {
+                (shown_page.clone(), base_draft.clone())
+            }
+            _ => {
+                let page = Arc::new(page.clone());
+                let base_draft = Arc::new(Draft::new(&page));
+                (page, base_draft)
+            }
         };
-        shared.update(cx, |document, _| {
-            let mut draft = document.review.get(page);
-            change(&mut draft);
-            document.review.put(page, draft);
-        });
-        self.sync_direction_select(cx);
-        cx.notify();
+        self.review_edit_shared(&page, &base_draft, cx, change);
     }
 
     fn review_edit_shared(
@@ -1011,14 +1111,21 @@ impl Viewer {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Draft),
     ) {
-        if self.review.applying || self.review_view_stale(cx) || self.review.content.is_waiting() {
+        if self.review_read_only(cx) {
             return;
         }
         let Some(shared) = self.shared().cloned() else {
             return;
         };
-        shared.update(cx, |document, _| {
-            document.review.edit_shared(page, base_draft, change);
+        let source = cx.entity_id();
+        shared.update(cx, |document, cx| {
+            document.edit_review_shared(page, base_draft, change, cx);
+            if document.views() > 1 {
+                cx.emit(ReviewChanged {
+                    source,
+                    page: page.number,
+                });
+            }
         });
         self.sync_direction_select(cx);
         cx.notify();
@@ -1073,7 +1180,7 @@ impl Viewer {
         {
             let active = self.review.active.and_then(|i| draft.paragraphs.get(i));
             let locked = self.review_locked(cx);
-            let editable = !self.review.applying && !self.review_view_stale(cx);
+            let editable = !self.review_read_only(cx);
             tools.push((Tool::Direction, editable && active.is_some()));
             tools.push((Tool::Undo, editable && !draft.undo.is_empty()));
             tools.push((Tool::Redo, editable && !draft.redo.is_empty()));
@@ -1248,7 +1355,6 @@ impl Viewer {
                         page,
                         base_draft,
                         fields,
-                        fields_read_only: Cell::new(self.review.applying),
                     },
                 );
                 self.sync_direction_select(cx);
@@ -1270,17 +1376,11 @@ impl Viewer {
         self.sync_review_read_only(cx);
     }
 
-    fn finish_review_apply(
-        &mut self,
-        page: Arc<Page>,
-        result: Result<(), String>,
-        cx: &mut Context<Self>,
-    ) {
+    fn finish_review_apply(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
         self.review.applying = false;
         self.sync_review_read_only(cx);
         match result {
             Ok(()) => {
-                self.review.applied = Some(page);
                 self.push_review_toast("textReview.applied", false);
             }
             Err(reason) => {
@@ -1313,16 +1413,16 @@ impl Viewer {
         let Some(correction) = correction else {
             return;
         };
-        let Some(task) =
-            shared.update(cx, |document, cx| document.apply_correction(correction, cx))
-        else {
+        let Some(task) = shared.update(cx, |document, cx| {
+            document.apply_correction((*page).clone(), correction, cx)
+        }) else {
             return;
         };
         self.begin_review_apply(cx);
         cx.spawn(async move |viewer, cx| {
             let result = task.await;
             let _ = viewer.update(cx, |viewer, cx| {
-                viewer.finish_review_apply(page, result, cx);
+                viewer.finish_review_apply(result, cx);
             });
         })
         .detach();
@@ -1641,7 +1741,7 @@ impl Viewer {
                     ui::IconButton::new("review-draft-info", "ph:info", draft_text.clone())
                         .size(xs_btn)
                         .icon_size(icon_sm)
-                        .selected(draft_popover_open)
+                        .open(draft_popover_open)
                         .on_click(move |_, window, cx| {
                             draft_popover_click
                                 .update(cx, |popover, cx| popover.toggle(window, cx));
@@ -1869,7 +1969,7 @@ impl Viewer {
             reset_button = if can_reset {
                 reset_button
                     .keyboard_control(theme)
-                    .hover(move |s| s.bg(theme.hover))
+                    .control_states(theme.raised, false)
                     .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                         viewer.review_activate(Tool::Reset, window, cx);
                     }))
@@ -1948,7 +2048,7 @@ impl Viewer {
             copy_button = if can_copy {
                 copy_button
                     .keyboard_control(theme)
-                    .hover(move |s| s.bg(theme.elevated))
+                    .control_states(theme.raised, if copy_open { Held::Open } else { Held::Off })
                     .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                         viewer.review_activate(Tool::Copy, window, cx);
                     }))
@@ -2104,7 +2204,7 @@ impl Viewer {
                 apply_button = if !dimmed {
                     apply_button
                         .keyboard_control(theme)
-                        .hover(move |s| s.bg(theme.elevated))
+                        .control_states(theme.raised, false)
                         .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                             viewer.review_activate(Tool::Apply, window, cx);
                         }))
@@ -3329,11 +3429,59 @@ pub(super) mod tests {
         viewer.review_read(Ok(Read::Page(page)), cx);
     }
 
+    impl Viewer {
+        /// A real paragraph with the catalog read supplied by the recovery test.
+        pub(crate) fn first_review_field_for_test(
+            &mut self,
+            page: Page,
+            cx: &mut Context<Self>,
+        ) -> Entity<Field> {
+            open_seeded_review(self, page, cx);
+            paragraph_fields(self)[0].clone()
+        }
+    }
+
     fn paragraph_fields(viewer: &Viewer) -> Vec<Entity<Field>> {
         match viewer.review.content.shown() {
             Some(Content::Ready { fields, .. }) => fields.clone(),
             _ => panic!("expected review state to be Ready"),
         }
+    }
+
+    #[gpui::test]
+    fn only_the_last_view_asks_about_unapplied_text(cx: &mut TestAppContext) {
+        use crate::workspace::close::{Confirmations, Decision, Scope};
+        let (root, view, cx) = tab::tests::editable_tab("review-close", cx);
+        let page = seeded_paragraphs_page(&["A word"]);
+        view.update_in(cx, |viewer, window, cx| {
+            open_seeded_review(viewer, page.clone(), cx);
+            viewer.review_edit(&page, cx, |draft| {
+                draft.edit(0, "A correction".into(), Choice::Rtl)
+            });
+            let answers = Confirmations::default();
+            assert_eq!(
+                viewer.may_close(Scope::Tab, true, &answers, window, cx),
+                Decision::Ready
+            );
+            assert_eq!(
+                viewer.may_close(Scope::Tab, false, &answers, window, cx),
+                Decision::Prompted
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.update_in(cx, |viewer, window, cx| {
+            assert_eq!(
+                viewer.review_draft(&page, cx).paragraphs[0].text,
+                "A correction"
+            );
+            viewer.review_edit(&page, cx, |draft| draft.step(true));
+            assert_eq!(
+                viewer.may_close(Scope::Quit, false, &Confirmations::default(), window, cx),
+                Decision::Ready
+            );
+        });
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[gpui::test]
@@ -3421,6 +3569,190 @@ pub(super) mod tests {
                 "Shared edit"
             );
         });
+    }
+
+    #[gpui::test]
+    fn linked_review_edits_keep_both_corrections_and_share_undo(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler;
+
+        let (pair, cx) = tab::tests::linked(cx, "review-linked-corrections");
+        let page = seeded_paragraphs_page(&["Helo Wold"]);
+        let (left, right, dir) = pair.read_with(cx, |pair, _| {
+            (pair.a.clone(), pair.b.clone(), pair.dir.clone())
+        });
+        for view in [&left, &right] {
+            view.update(cx, |viewer, cx| {
+                open_seeded_review(viewer, page.clone(), cx)
+            });
+        }
+        // Correct a different word of the same paragraph in each pane.
+        for (view, range, word) in [(&left, 0..4, "Help"), (&right, 5..9, "Word")] {
+            cx.update(|window, cx| {
+                assert_eq!(
+                    view.read(cx).review.active,
+                    None,
+                    "a peer edit does not select a paragraph"
+                );
+                let field = paragraph_fields(view.read(cx))[0].clone();
+                field.update(cx, |field, cx| {
+                    field.replace_text_in_range(Some(range), word, window, cx)
+                });
+            });
+            cx.run_until_parked();
+        }
+        let check = |cx: &App, text: &str, words: usize| {
+            for view in [&left, &right] {
+                let viewer = view.read(cx);
+                assert_eq!(paragraph_fields(viewer)[0].read(cx).text(), text);
+                let document = viewer.shared().unwrap().read(cx);
+                let correction = document.review.correction(&page).unwrap();
+                assert_eq!(correction["words"].as_array().unwrap().len(), words);
+            }
+        };
+        cx.read(|cx| check(cx, "Help Word", 2));
+        for (tool, expected, count) in [(Tool::Undo, "Help Wold", 1), (Tool::Redo, "Help Word", 2)]
+        {
+            left.update_in(cx, |viewer, window, cx| {
+                viewer.review_activate(tool, window, cx)
+            });
+            cx.run_until_parked();
+            cx.read(|cx| check(cx, expected, count));
+        }
+        left.update(cx, |viewer, cx| {
+            viewer.apply_review_direction(Choice::Rtl, cx)
+        });
+        cx.run_until_parked();
+        right.read_with(cx, |viewer, cx| {
+            assert_eq!(
+                paragraph_fields(viewer)[0].read(cx).direction,
+                BaseDirection::Rtl
+            );
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn returning_before_a_linked_page_read_finishes_keeps_both_edits(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler;
+
+        let (pair, cx) = tab::tests::linked(cx, "review-held-peer-edit");
+        let page = seeded_paragraphs_page(&["Helo Wold"]);
+        let (left, right, dir) = pair.read_with(cx, |pair, _| {
+            (pair.a.clone(), pair.b.clone(), pair.dir.clone())
+        });
+        for view in [&left, &right] {
+            view.update(cx, |viewer, cx| {
+                open_seeded_review(viewer, page.clone(), cx)
+            });
+        }
+        // Start the real kept-page transition but withhold page two until we have turned back.
+        let (release, held) = futures::channel::oneshot::channel::<()>();
+        let retained = right.update(cx, |viewer, cx| {
+            let field = paragraph_fields(viewer)[0].clone();
+            let mut key = viewer.review.content.shown_key().unwrap().clone();
+            key.0 = 2;
+            viewer.jump(2);
+            assert!(viewer.review.content.load_async(
+                key,
+                cx,
+                |viewer| Some(&mut viewer.review.content),
+                move || async move {
+                    let _ = held.await;
+                },
+                |viewer, _, (), cx| viewer.build_review_content(Ok(Read::Empty), cx),
+            ));
+            viewer.refresh_review(cx);
+            assert!(field.read(cx).is_read_only());
+            field
+        });
+        cx.update(|window, cx| {
+            let first = paragraph_fields(left.read(cx))[0].clone();
+            first.update(cx, |field, cx| {
+                field.replace_text_in_range(Some(0..4), "Help", window, cx)
+            });
+        });
+        cx.run_until_parked();
+        left.update(cx, |viewer, cx| {
+            viewer.apply_review_direction(Choice::Rtl, cx)
+        });
+        cx.run_until_parked();
+        right.update_in(cx, |viewer, window, cx| {
+            assert!(viewer.review.content.is_waiting());
+            viewer.review_activate(Tool::Previous, window, cx);
+            assert_eq!(paragraph_fields(viewer)[0], retained);
+            let field = retained.read(cx);
+            assert!(!field.is_read_only());
+            assert_eq!(field.text(), "Help Wold");
+            assert_eq!(field.direction, BaseDirection::Rtl);
+        });
+        let _ = release.send(());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            retained.update(cx, |field, cx| {
+                field.replace_text_in_range(Some(5..9), "Word", window, cx)
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            for view in [&left, &right] {
+                let viewer = view.read(cx);
+                assert_eq!(paragraph_fields(viewer)[0].read(cx).text(), "Help Word");
+                let draft = viewer.review_draft(&page, cx);
+                assert_eq!(draft.paragraphs[0].text, "Help Word");
+                assert_eq!(draft.paragraphs[0].direction, Choice::Rtl);
+                assert_eq!(draft.undo.len(), 3);
+            }
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn applying_a_correction_locks_the_other_review_until_the_answer(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler;
+
+        let (pair, cx) = tab::tests::linked(cx, "review-linked-apply");
+        let page = seeded_paragraphs_page(&["Helo Wold"]);
+        let (left, right, dir) = pair.read_with(cx, |pair, _| {
+            (pair.a.clone(), pair.b.clone(), pair.dir.clone())
+        });
+        left.update(cx, |viewer, cx| {
+            open_seeded_review(viewer, page.clone(), cx);
+            viewer.review_edit(&page, cx, |draft| {
+                draft.edit(0, "Help Wold".into(), Choice::Auto)
+            });
+        });
+        right.update(cx, |viewer, cx| {
+            open_seeded_review(viewer, page.clone(), cx)
+        });
+        cx.run_until_parked();
+
+        // Admit Apply, then deliver input to the other view before the worker's answer.
+        left.update(cx, |viewer, cx| {
+            viewer.review_apply(Arc::new(page.clone()), cx)
+        });
+        cx.update(|window, cx| {
+            let viewer = right.read(cx);
+            let document = viewer.shared().unwrap().read(cx);
+            assert!(document.correcting);
+            assert!(viewer.review_tools(cx).contains(&(Tool::Undo, false)));
+            let field = paragraph_fields(viewer)[0].clone();
+            field.update(cx, |field, cx| {
+                assert!(field.is_read_only());
+                field.replace_text_in_range(Some(5..9), "Word", window, cx);
+                assert_eq!(field.text(), "Help Wold");
+            });
+        });
+        // The test document has no OCR layer. A refused correction releases both views.
+        cx.run_until_parked();
+        right.read_with(cx, |viewer, cx| {
+            let field = paragraph_fields(viewer)[0].clone();
+            assert!(!field.read(cx).is_read_only());
+            assert_eq!(
+                viewer.review_draft(&page, cx).paragraphs[0].text,
+                "Help Wold"
+            );
+        });
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]
@@ -3520,7 +3852,6 @@ pub(super) mod tests {
                     page: expected_page.clone(),
                     base_draft: expected_base.clone(),
                     fields: rebuilt,
-                    fields_read_only: Cell::new(viewer.review.applying),
                 },
             );
         });
@@ -3537,7 +3868,7 @@ pub(super) mod tests {
 
         // Apply error clears read-only, routes the failure toast, and re-enables editing.
         view.update(cx, |viewer, cx| {
-            viewer.finish_review_apply(expected_page.clone(), Err("engine".into()), cx);
+            viewer.finish_review_apply(Err("engine".into()), cx);
         });
         cx.run_until_parked();
         view.read_with(cx, |viewer, cx| {
@@ -3574,7 +3905,7 @@ pub(super) mod tests {
         // Apply success also clears read-only and routes the applied toast intact.
         view.update(cx, |viewer, cx| {
             viewer.begin_review_apply(cx);
-            viewer.finish_review_apply(expected_page.clone(), Ok(()), cx);
+            viewer.finish_review_apply(Ok(()), cx);
         });
         cx.run_until_parked();
         view.read_with(cx, |viewer, cx| {
@@ -4578,6 +4909,259 @@ pub(super) mod tests {
             base_weak.upgrade().is_none(),
             "closing Text Review must release base_draft"
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn shared_review_edit_preserves_generation_pending_checkpoint_unsaved_and_linked_pane(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::EntityInputHandler;
+
+        struct Pair {
+            shared: Entity<crate::workspace::document::SharedDocument>,
+            left: Entity<Viewer>,
+            right: Entity<Viewer>,
+        }
+        impl Render for Pair {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                div()
+            }
+        }
+
+        let dir = crate::store::testing::scratch("review-shared-edit-contract");
+        let path = dir.join("pages.pdf");
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let grant = crate::application::grant::Grant::acquire(path.clone()).unwrap();
+        let store = crate::store::Store::open(&dir.join("store")).unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut edits = crate::pilot_edit::PilotEdit::new(path.clone(), Some(store.clone()));
+        edits.import(Vec::new(), &revision).unwrap();
+        tab::tests::install(cx, Some(dir.clone()), Some(store.clone()));
+        let (pair, cx) = cx.add_window_view(|window, cx| {
+            let shared = cx.new(|cx| {
+                crate::workspace::document::SharedDocument::new(
+                    path.clone(),
+                    revision.clone(),
+                    Some(edits),
+                    cx,
+                )
+            });
+            let left =
+                cx.new(|cx| tab::tests::test_tab("tab-a", shared.clone(), &grant, window, cx));
+            let right =
+                cx.new(|cx| tab::tests::test_tab("tab-b", shared.clone(), &grant, window, cx));
+            Pair {
+                shared,
+                left,
+                right,
+            }
+        });
+        let (shared, left, right) = pair.read_with(cx, |pair, _| {
+            (pair.shared.clone(), pair.left.clone(), pair.right.clone())
+        });
+        let page = seeded_paragraphs_page(&["Helo Wold"]);
+        for view in [&left, &right] {
+            view.update(cx, |viewer, cx| {
+                open_seeded_review(viewer, page.clone(), cx);
+            });
+        }
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            let doc = shared.read(cx);
+            assert_eq!(doc.review.pending(), None);
+            assert!(!doc.unsaved());
+            assert!(doc.directory().is_none());
+        });
+
+        // Typing into left routes through SharedDocument::edit_review_shared.
+        cx.update(|window, cx| {
+            let field = paragraph_fields(left.read(cx))[0].clone();
+            field.update(cx, |field, cx| {
+                field.replace_text_in_range(Some(0..4), "Help", window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let gen1 = cx.read(|cx| {
+            let doc = shared.read(cx);
+            let pending = doc
+                .review
+                .pending()
+                .expect("review edit must mark draft pending with a generation");
+            assert!(pending > 0);
+            assert!(
+                doc.unsaved(),
+                "review edit must mark SharedDocument unsaved"
+            );
+            let dir_id = doc
+                .directory()
+                .expect("SharedDocument::edit_review_shared must trigger persist_drafts");
+            let directory =
+                crate::store::directory::DocumentDirectory::open(&store, &dir_id).unwrap();
+            let persisted = directory
+                .recovery_drafts()
+                .unwrap()
+                .expect("recovery draft must be written to store");
+            assert!(
+                persisted.to_string().contains("Help Wold"),
+                "persisted draft must contain the edited paragraph text"
+            );
+            assert_eq!(
+                paragraph_fields(right.read(cx))[0].read(cx).text(),
+                "Help Wold",
+                "linked pane must follow the edit via ReviewChanged"
+            );
+            pending
+        });
+
+        // Undoing back to clean clears pending and unsaved and updates the linked pane.
+        left.update_in(cx, |viewer, window, cx| {
+            viewer.review_activate(Tool::Undo, window, cx);
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let doc = shared.read(cx);
+            assert_eq!(doc.review.pending(), None);
+            assert!(!doc.unsaved());
+            assert_eq!(
+                paragraph_fields(right.read(cx))[0].read(cx).text(),
+                "Helo Wold"
+            );
+        });
+
+        // Redoing advances generation strictly past gen1 and restores pending + unsaved + peer sync.
+        left.update_in(cx, |viewer, window, cx| {
+            viewer.review_activate(Tool::Redo, window, cx);
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let doc = shared.read(cx);
+            let gen2 = doc
+                .review
+                .pending()
+                .expect("redo must restore pending with a higher generation");
+            assert!(gen2 > gen1, "generation must advance monotonically");
+            assert!(doc.unsaved());
+            assert_eq!(
+                paragraph_fields(right.read(cx))[0].read(cx).text(),
+                "Help Wold"
+            );
+        });
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn fields_created_during_other_panes_apply_unlock_and_replay_after_apply(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::EntityInputHandler;
+
+        let (pair, cx) = tab::tests::linked(cx, "review-created-during-other-apply");
+        let page = seeded_paragraphs_page(&["Helo Wold"]);
+        let (left, right, dir) = pair.read_with(cx, |pair, _| {
+            (pair.a.clone(), pair.b.clone(), pair.dir.clone())
+        });
+        left.update(cx, |viewer, cx| {
+            open_seeded_review(viewer, page.clone(), cx);
+            viewer.review_edit(&page, cx, |draft| {
+                draft.edit(0, "Help Wold".into(), Choice::Auto);
+            });
+        });
+        cx.run_until_parked();
+
+        // Start Apply on left: shared.correcting becomes true while right.review.applying stays false.
+        left.update(cx, |viewer, cx| {
+            viewer.review_apply(Arc::new(page.clone()), cx);
+        });
+
+        // While left's Apply is in flight, right finishes reading the page and builds its fields
+        // through `build_review_content`, as when an in-flight read completes after another pane
+        // starts Apply.
+        right.update(cx, |viewer, cx| {
+            let shared = viewer.shared().unwrap().clone();
+            let (generation, path) = {
+                let doc = shared.read(cx);
+                assert!(doc.correcting);
+                (doc.generation, doc.view_path())
+            };
+            assert!(!viewer.review.applying);
+            viewer.review.open = true;
+            viewer.review.focus = Some(cx.focus_handle());
+            let content = viewer.build_review_content(Ok(Read::Page(page.clone())), cx);
+            viewer
+                .review
+                .content
+                .set_ready((viewer.page, generation, path), content);
+            viewer.sync_direction_select(cx);
+        });
+
+        // Right's fields must start read-only and refuse typing while left's Apply runs.
+        cx.update(|window, cx| {
+            let field = paragraph_fields(right.read(cx))[0].clone();
+            field.update(cx, |field, cx| {
+                assert!(
+                    field.is_read_only(),
+                    "fields created during another pane's Apply must start read-only"
+                );
+                field.replace_text_in_range(Some(5..9), "Word", window, cx);
+                assert_eq!(field.text(), "Help Wold");
+            });
+        });
+
+        // Record a direction change on the shared draft before Apply settles to prove unlock
+        // also replays follow_review_edit on fields created during the other pane's Apply.
+        right.update(cx, |viewer, cx| {
+            let shared = viewer.shared().unwrap().clone();
+            shared.update(cx, |doc, _| {
+                let mut draft = doc.review.get(&page);
+                draft.edit(0, "Help Wold".into(), Choice::Rtl);
+                doc.review.put(&page, draft);
+            });
+        });
+
+        // Left's Apply settles (refused on the inert PDF without an OCR layer), clearing correcting.
+        cx.run_until_parked();
+
+        // Right's fields must NOT stay permanently read-only: they unlock, replay the shared
+        // direction update, and accept new typing that propagates to left.
+        cx.update(|window, cx| {
+            let field = paragraph_fields(right.read(cx))[0].clone();
+            assert!(
+                !field.read(cx).is_read_only(),
+                "fields created during another pane's Apply must unlock once Apply finishes"
+            );
+            assert_eq!(
+                field.read(cx).direction,
+                BaseDirection::Rtl,
+                "unlocking must replay follow_review_edit on fields created while locked"
+            );
+            field.update(cx, |field, cx| {
+                field.replace_text_in_range(Some(5..9), "Word", window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            assert_eq!(
+                paragraph_fields(right.read(cx))[0].read(cx).text(),
+                "Help Word"
+            );
+            assert_eq!(
+                paragraph_fields(left.read(cx))[0].read(cx).text(),
+                "Help Word"
+            );
+            assert_eq!(
+                left.read(cx).review_draft(&page, cx).paragraphs[0].text,
+                "Help Word"
+            );
+        });
         let _ = fs::remove_dir_all(dir);
     }
 }

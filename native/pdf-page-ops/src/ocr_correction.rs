@@ -94,7 +94,7 @@ pub(crate) fn apply(document: &mut impl PdfObjectStore, edit: &OcrCorrection) ->
                     for item in &ops[start..pos - 1] {
                         output.push(item.clone())?;
                     }
-                    start = replace_word(&word, ops, change, &mut output)?;
+                    start = replace_word(&word, change, &mut output)?;
                     if changes.peek().is_none() {
                         break;
                     }
@@ -148,15 +148,24 @@ fn read_word<'a>(ops: &'a [ContentOperation], pos: usize) -> Result<ParsedWord<'
     let scale = object_to_f64(ops[pos].operands.first().ok_or("Missing word scale")?)?;
     let mut cursor = pos + 1;
     let mut codes = Vec::new();
-    let mut matrix = None;
+    let mut matrix: Option<PdfMatrix> = None;
     while let Some(op) = ops.get(cursor) {
         match op.operator.as_str() {
             "Tf" if ops
                 .get(cursor + 1)
                 .is_some_and(|next| next.operator == "Tm") => {}
             "Tm" => {
-                if matrix.is_none() {
-                    matrix = PdfMatrix::from_operation(op);
+                // A mirrored word starts at its right edge, where a number
+                // that comes first in the text does not stand.
+                let next = PdfMatrix::from_operation(op);
+                let along = |m: &PdfMatrix| m.a * m.e + m.b * m.f;
+                if matrix.is_none()
+                    || next
+                        .as_ref()
+                        .zip(matrix.as_ref())
+                        .is_some_and(|(n, m)| n.a * n.d - n.b * n.c < 0.0 && along(n) < along(m))
+                {
+                    matrix = next;
                 }
             }
             "TJ" => {
@@ -177,6 +186,15 @@ fn read_word<'a>(ops: &'a [ContentOperation], pos: usize) -> Result<ParsedWord<'
         }
         cursor += 1;
     }
+    // A character-by-character word restores its starting font and size.
+    // The next word can select the same font, but its Tf leads a Tz.
+    if ops
+        .get(cursor)
+        .is_some_and(|op| op.operator == "Tf" && op.operands == select.operands)
+        && ops.get(cursor + 1).is_none_or(|next| next.operator != "Tz")
+    {
+        cursor += 1;
+    }
     let matrix = matrix.ok_or("Missing OCR word placement")?;
     let text = String::from_utf16(&codes)?;
     Ok(ParsedWord {
@@ -189,12 +207,11 @@ fn read_word<'a>(ops: &'a [ContentOperation], pos: usize) -> Result<ParsedWord<'
     })
 }
 
-// Each BMP word starts with Tf Tz. LTR has one show, RTL one per
+// Each BMP word starts with Tf Tz. RTL and Arabic-Indic numbers use one show per
 // character, with font-size steps around the shows. Invert word_operations
 // to reuse the exact frame, including the original skew and horizontal scale.
 fn replace_word(
     parsed: &ParsedWord<'_>,
-    ops: &[ContentOperation],
     change: &OcrWordCorrection,
     out: &mut LayerContent,
 ) -> Result<usize> {
@@ -212,12 +229,8 @@ fn replace_word(
     let m = parsed.matrix;
     let size = parsed.size;
     let scale = parsed.scale;
-    let mut cursor = parsed.cursor;
     let advance_scale = m.a.hypot(m.b);
     let mirrored = m.a * m.d - m.b * m.c < 0.0;
-    if mirrored && ops.get(cursor).is_some_and(|op| op.operator == "Tf") {
-        cursor += 1;
-    }
     if advance_scale <= 0.0 || size <= 0.0 || scale <= 0.0 {
         return Err("Invalid OCR placement".into());
     }
@@ -261,5 +274,5 @@ fn replace_word(
         },
         out,
     )?;
-    Ok(cursor)
+    Ok(parsed.cursor)
 }

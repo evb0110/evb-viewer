@@ -27,6 +27,7 @@ use super::{
     shell_environment::ShellEnvironment,
     workspace::Guard,
 };
+use crate::worker;
 use futures::channel::mpsc::UnboundedSender;
 use std::{
     collections::HashMap,
@@ -457,9 +458,15 @@ impl Conversation {
         let process = std::mem::take(&mut self.process);
         let children = std::mem::take(&mut self.children);
         let (tell, told) = std::sync::mpsc::channel();
-        thread::spawn(move || {
+        worker::run("evb-chat-end", move |refused| {
+            // No worker to wait for the session lock: end its children directly.
+            if refused.is_some() {
+                children.end();
+                let _ = tell.send(());
+                return;
+            }
             let (stopped, by_itself) = std::sync::mpsc::channel();
-            thread::spawn(move || {
+            let _ = worker::builder("evb-chat-stop").spawn(move || {
                 if let Some(mut session) = process.lock().unwrap().take() {
                     session.stop();
                 }
@@ -769,12 +776,16 @@ impl Chats {
         if needs_start {
             self.next_generation = started;
         }
-        thread::spawn(move || {
+        worker::run("evb-chat-send", move |refused| {
             let tag = |event| Tagged {
                 key: key.clone(),
                 generation,
                 event,
             };
+            if let Some(error) = refused {
+                let _ = events.unbounded_send(tag(Ok(Event::Failed(error.to_string()))));
+                return;
+            }
             if needs_start {
                 match start(
                     &environment,
@@ -855,13 +866,16 @@ impl Chats {
                 generation: conversation.generation,
                 event: Ok(Event::StopUnconfirmed(turn)),
             };
-            thread::spawn(move || {
-                thread::sleep(limit);
+            worker::run("evb-chat-timeout", move |refused| {
+                if refused.is_none() {
+                    thread::sleep(limit);
+                }
                 let _ = events.unbounded_send(expired);
             });
         }
         let process = conversation.process.clone();
-        thread::spawn(move || {
+        // If the interrupt cannot start, the turn's deadline still ends its process.
+        let _ = worker::builder("evb-chat-interrupt").spawn(move || {
             if let Some(session) = process.lock().unwrap().as_mut() {
                 let _ = session.interrupt();
             }
@@ -1171,7 +1185,7 @@ impl Chats {
                 // reports belongs to no conversation. The next message starts a new one.
                 conversation.children.end();
                 let old = std::mem::take(&mut conversation.process);
-                thread::spawn(move || drop(old));
+                worker::run("evb-chat-drop", move |_| drop(old));
                 self.next_generation += 1;
                 conversation.generation = self.next_generation;
                 conversation.status = Status::Idle;
@@ -1273,22 +1287,24 @@ fn start(
         send,
     )
     .map_err(Notice::ProviderError)?;
-    thread::spawn(move || {
-        while let Ok(event) = receive.recv() {
-            let exit = matches!(event, Event::Exited(_));
-            if events
-                .unbounded_send(Tagged {
-                    key: key.clone(),
-                    generation,
-                    event: Ok(event),
-                })
-                .is_err()
-                || exit
-            {
-                break;
+    worker::builder("evb-chat-events")
+        .spawn(move || {
+            while let Ok(event) = receive.recv() {
+                let exit = matches!(event, Event::Exited(_));
+                if events
+                    .unbounded_send(Tagged {
+                        key: key.clone(),
+                        generation,
+                        event: Ok(event),
+                    })
+                    .is_err()
+                    || exit
+                {
+                    break;
+                }
             }
-        }
-    });
+        })
+        .map_err(|error| Notice::ProviderError(error.to_string()))?;
     Ok(started)
 }
 

@@ -6,11 +6,13 @@
 //! place (same count, same spacing) can change the PDF; the engine replaces those words in the layer.
 use super::layout::{self, Direction, Kind, Layout, Region};
 use crate::history::pages::{PageMap, Slot};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
 /// `DOCUMENT_TEXT_CATALOG` page, as the review reads it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Page {
     pub number: u32,
     pub text: String,
@@ -23,7 +25,7 @@ pub struct Page {
     pub digest: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Choice {
     Auto,
     Ltr,
@@ -760,17 +762,10 @@ const DELETED_DRAFTS_KEPT: usize = 32;
 struct StoredDraft {
     source: Arc<Page>,
     draft: Arc<Draft>,
+    pending: bool,
 }
 
 impl StoredDraft {
-    fn new(page: &Page, draft: Draft) -> Self {
-        Self::new_shared(Arc::new(page.clone()), Arc::new(draft))
-    }
-
-    fn new_shared(source: Arc<Page>, draft: Arc<Draft>) -> Self {
-        Self { source, draft }
-    }
-
     fn matches(&self, page: &Page) -> bool {
         std::ptr::eq(self.source.as_ref(), page)
             || (self.source.digest == page.digest
@@ -780,13 +775,25 @@ impl StoredDraft {
     }
 }
 
+/// Only the original page and the reader's choices cross a restart. Derive region
+/// indices again instead of trusting stored indices or retaining a typing history.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SavedPage {
+    source: Page,
+    paragraphs: Vec<(String, Choice)>,
+}
+
+type Pages = BTreeMap<u32, Arc<StoredDraft>>;
+
 /// The document's review drafts, keyed by 1-based physical page ordinal so structural page moves
 /// follow their page rather than reusing an ordinal for another page.
 #[derive(Clone, Default)]
 pub struct Drafts {
-    pages: BTreeMap<u32, StoredDraft>,
-    deleted: Vec<(u64, BTreeMap<u32, StoredDraft>)>,
-    unmapped: Vec<StoredDraft>,
+    pages: Pages,
+    deleted: Vec<(u64, Pages)>,
+    unmapped: Vec<Arc<StoredDraft>>,
+    generation: u64,
 }
 
 impl Drafts {
@@ -822,38 +829,106 @@ impl Drafts {
         self.clone()
     }
 
-    #[cfg(test)]
     pub fn put(&mut self, page: &Page, draft: Draft) {
-        self.pages
-            .insert(page.number, StoredDraft::new(page, draft));
+        self.generation += 1;
+        let pending = draft.changed();
+        self.pages.insert(
+            page.number,
+            Arc::new(StoredDraft {
+                source: Arc::new(page.clone()),
+                draft: Arc::new(draft),
+                pending,
+            }),
+        );
     }
 
-    /// Updates an existing applicable draft in place, or seeds one from a shared `page` and its
-    /// unmodified `base` draft without re-cloning the page text, layout, or word map.
+    /// Updates an existing applicable draft in place (copy-on-write when a snapshot shares it),
+    /// or seeds one from a shared `page` and its unmodified `base` draft without re-cloning the
+    /// page text, layout, or word map. Always advances `generation` and refreshes `pending`.
     pub fn edit_shared(
         &mut self,
         page: &Arc<Page>,
         base: &Arc<Draft>,
         change: impl FnOnce(&mut Draft),
     ) {
-        if let Some(stored) = self.pages.get_mut(&page.number)
-            && stored.matches(page)
+        self.generation += 1;
+        if let Some(entry) = self.pages.get_mut(&page.number)
+            && entry.matches(page)
         {
-            change(Arc::make_mut(&mut stored.draft));
+            let stored = Arc::make_mut(entry);
+            let draft = Arc::make_mut(&mut stored.draft);
+            change(draft);
+            stored.pending = draft.changed();
             return;
         }
         let mut draft = (**base).clone();
         change(&mut draft);
+        let pending = draft.changed();
         self.pages.insert(
             page.number,
-            StoredDraft::new_shared(Arc::clone(page), Arc::new(draft)),
+            Arc::new(StoredDraft {
+                source: Arc::clone(page),
+                draft: Arc::new(draft),
+                pending,
+            }),
         );
+    }
+
+    pub fn pending(&self) -> Option<u64> {
+        self.pages
+            .values()
+            .any(|entry| entry.pending)
+            .then_some(self.generation)
+    }
+
+    pub(crate) fn page_indices(&self) -> impl Iterator<Item = u32> + '_ {
+        self.pages
+            .iter()
+            .filter(|(_, entry)| entry.pending)
+            .map(|(number, _)| number - 1)
+    }
+
+    pub(crate) fn records(&self) -> Vec<SavedPage> {
+        self.pages
+            .iter()
+            .filter(|(_, entry)| entry.pending)
+            .map(|(&number, entry)| SavedPage {
+                source: Page {
+                    number,
+                    ..(*entry.source).clone()
+                },
+                paragraphs: entry
+                    .draft
+                    .paragraphs
+                    .iter()
+                    .map(|p| (p.text.clone(), p.direction))
+                    .collect(),
+            })
+            .collect()
+    }
+
+    pub(crate) fn restore_page(&mut self, value: &Value) -> Option<()> {
+        let SavedPage { source, paragraphs } = SavedPage::deserialize(value).ok()?;
+        if source.number == 0 || self.pages.contains_key(&source.number) {
+            return None;
+        }
+        let mut draft = Draft::new(&source);
+        if draft.paragraphs.len() != paragraphs.len() {
+            return None;
+        }
+        for (paragraph, (text, direction)) in draft.paragraphs.iter_mut().zip(paragraphs) {
+            paragraph.text = text;
+            paragraph.direction = direction;
+        }
+        self.put(&source, draft);
+        Some(())
     }
 
     /// Remaps pending drafts across a page-structure change or its Undo/Redo using the same page
     /// map and file checkpoint that Scan Cleanup receives. When the map is unknown, pending drafts
     /// are kept in memory without being applied to or exported for any page.
     pub fn moved(&mut self, map: Option<&PageMap>, checkpoint: Option<u64>) {
+        self.generation += 1;
         let Some(map) = map else {
             self.unmapped
                 .extend(std::mem::take(&mut self.pages).into_values());
@@ -911,36 +986,47 @@ impl Drafts {
         self.unmapped.len()
     }
 
-    /// After Apply: the page reads again, so its draft goes. Directions chosen for paragraphs whose
-    /// corrected text the new reading shows again come across.
-    pub fn committed(&mut self, page: &Page, updated: Option<&Page>) {
-        let previous = match self.pages.get(&page.number) {
-            Some(stored) if stored.matches(page) => {
-                self.pages.remove(&page.number).map(|s| s.draft)
-            }
-            _ => None,
+    /// Prepare the checkpoint for the corrected bytes on the worker. Apply writes only
+    /// the words. Explicit paragraph directions still belong to Review and Word export.
+    pub(crate) fn applied(
+        &mut self,
+        page: &Page,
+        read: impl FnOnce() -> Result<super::catalog::Read, crate::engine::Error>,
+    ) -> Result<(), crate::engine::Error> {
+        let mismatch = || {
+            crate::engine::Error::new("correction", "The corrected paragraph could not be matched")
         };
-        let (Some(previous), Some(updated)) = (previous, updated) else {
-            return;
-        };
-        if updated.number != page.number
-            || previous
-                .paragraphs
-                .iter()
-                .all(|p| p.direction == Choice::Auto)
+        let previous = self.applicable(page).ok_or_else(mismatch)?;
+        if previous
+            .paragraphs
+            .iter()
+            .all(|p| p.direction == Choice::Auto)
         {
-            return;
+            self.pages.remove(&page.number);
+            self.generation += 1;
+            return Ok(());
         }
-        let mut next = Draft::new(updated);
-        for paragraph in &mut next.paragraphs {
-            if let Some(edited) = previous.paragraphs.get(paragraph.id)
-                && edited.text == paragraph.source
-            {
-                paragraph.direction = edited.direction;
-            }
+        let super::catalog::Read::Page(updated) = read()? else {
+            return Err(mismatch());
+        };
+        if updated.number != page.number {
+            return Err(mismatch());
         }
-        self.pages
-            .insert(updated.number, StoredDraft::new(updated, next));
+        let mut next = Draft::new(&updated);
+        for edited in previous
+            .paragraphs
+            .iter()
+            .filter(|p| p.direction != Choice::Auto)
+        {
+            let paragraph = next
+                .paragraphs
+                .get_mut(edited.id)
+                .filter(|paragraph| paragraph.source == edited.text)
+                .ok_or_else(mismatch)?;
+            paragraph.direction = edited.direction;
+        }
+        self.put(&updated, next);
+        Ok(())
     }
 }
 
@@ -1062,8 +1148,24 @@ Per"
             digest: "e".into(),
             ..reviewed.clone()
         };
-        drafts.committed(&reviewed, Some(&updated));
+        // An unrecognizable result cannot erase the choices in the old draft.
+        assert!(
+            drafts
+                .applied(&reviewed, || Ok(crate::ocr::catalog::Read::Page(
+                    reviewed.clone()
+                )))
+                .is_err()
+        );
+        assert!(drafts.correction(&reviewed).is_some());
+        drafts
+            .applied(&reviewed, || {
+                Ok(crate::ocr::catalog::Read::Page(updated.clone()))
+            })
+            .unwrap();
         assert_eq!(drafts.get(&updated).paragraphs[0].direction, Choice::Rtl);
+        assert!(drafts.correction(&updated).is_none());
+        assert!(drafts.pending().is_some());
+        assert!(drafts.applicable(&reviewed).is_none());
     }
 
     #[test]
@@ -1472,7 +1574,8 @@ Per"
     }
 
     #[test]
-    fn shared_draft_edits_preserve_snapshot_isolation_and_correction_invariants() {
+    fn shared_draft_edits_preserve_snapshot_isolation_generation_pending_and_correction_invariants()
+    {
         let mut regions = Vec::with_capacity(502);
         let mut full_text = String::new();
         for i in 0..500usize {
@@ -1491,19 +1594,30 @@ Per"
         let base = Arc::new(Draft::new(&page));
         let mut drafts = Drafts::default();
 
-        // Unedited page has no correction and no stored draft.
+        // Unedited page has no correction, no pending generation, and no stored draft.
         assert_eq!(correction(&page, &base.paragraphs), None);
         assert!(drafts.applicable_shared(&page).is_none());
+        assert_eq!(drafts.pending(), None);
 
-        // First shared edit seeds a stored draft sharing `page`; subsequent edits reuse the Arc
-        // in place when no snapshot holds it.
+        // First shared edit seeds a stored draft sharing `page` and advances generation + pending.
         drafts.edit_shared(&page, &base, |draft| {
             draft.edit(499, "Note 499 gamma beta".into(), Choice::Auto);
         });
+        let gen1 = drafts
+            .pending()
+            .expect("first shared edit must mark pending generation");
+        assert_eq!(drafts.page_indices().collect::<Vec<_>>(), vec![1]);
+        assert_eq!(drafts.records().len(), 1);
         let first_ptr = Arc::as_ptr(&drafts.applicable_shared(&page).unwrap());
+
+        // Subsequent unique edit reuses the Draft allocation in place while bumping generation.
         drafts.edit_shared(&page, &base, |draft| {
             draft.edit(499, "Note 499 delta beta".into(), Choice::Auto);
         });
+        let gen2 = drafts
+            .pending()
+            .expect("second shared edit must keep pending generation");
+        assert!(gen2 > gen1, "in-place edit must advance generation");
         let second_shared = drafts.applicable_shared(&page).unwrap();
         assert_eq!(
             Arc::as_ptr(&second_shared),
@@ -1519,12 +1633,14 @@ Per"
         );
 
         // Snapshot isolation: mutating after `snapshot()` copy-on-writes instead of mutating
-        // the exported snapshot.
+        // the exported snapshot, while still bumping generation.
         let snap = drafts.snapshot();
         drop(second_shared);
         drafts.edit_shared(&page, &base, |draft| {
             draft.edit(499, "Note 499 epsilon beta".into(), Choice::Auto);
         });
+        let gen3 = drafts.pending().expect("cow edit must stay pending");
+        assert!(gen3 > gen2, "cow edit must advance generation");
         assert_eq!(
             snap.applicable(&page).unwrap().paragraphs[499].text,
             "Note 499 delta beta"
@@ -1541,6 +1657,17 @@ Per"
         assert_eq!(
             correction(&broken, &drafts.applicable(&page).unwrap().paragraphs),
             None
+        );
+
+        // Undoing back to source clears `pending` and `records()` while preserving Redo.
+        for _ in 0..3 {
+            drafts.edit_shared(&page, &base, |draft| draft.step(true));
+        }
+        assert_eq!(drafts.pending(), None);
+        assert!(drafts.records().is_empty());
+        assert_eq!(
+            drafts.applicable(&page).unwrap().paragraphs[499].text,
+            "Note 499 alpha beta"
         );
     }
 }

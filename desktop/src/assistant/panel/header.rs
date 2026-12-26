@@ -2,6 +2,7 @@
 //! action, and secret fields matching Stable's `AgentAssistantPanel.vue` and
 //! `AssistantProviderBanner.vue`.
 use super::{Target, key_of, secret_control, selected_instance, set_open, sign_in_needed, text};
+use crate::ui::ControlStates as _;
 use crate::{
     assistant::{
         chat::DocumentTab,
@@ -202,7 +203,7 @@ pub(super) fn render_header(
             .size(px(tokens::CONTROL_HEIGHT_XS))
             .icon_size(px(tokens::ICON_SIZE_XS))
             .icon_color(theme.muted)
-            .hover_bg(theme.hover)
+            .states(theme.bar)
             .disabled(!has_document)
             .focus_handle(new_chat_focus)
             .on_click(move |_, _, cx| new_chat(&new_target, cx)),
@@ -212,7 +213,7 @@ pub(super) fn render_header(
                 .size(px(tokens::CONTROL_HEIGHT_XS))
                 .icon_size(px(tokens::ICON_SIZE_XS))
                 .icon_color(theme.muted)
-                .hover_bg(theme.hover)
+                .states(theme.bar)
                 .focus_handle(close_focus)
                 .on_click(move |_, window, cx| {
                     set_open(&close_target, Some(&close_viewer), false, window, cx)
@@ -336,7 +337,7 @@ pub(super) fn render_provider_banner(
                         .size(px(tokens::CONTROL_HEIGHT_XS))
                         .icon_size(px(tokens::ICON_SIZE_XS))
                         .icon_color(theme.muted)
-                        .hover_bg(theme.hover)
+                        .states(theme.bar)
                         .on_click(move |_, _, cx| refresh_status(&refresh_owner, cx)),
                     )
                     .into_any_element(),
@@ -391,7 +392,7 @@ pub(super) fn render_provider_banner(
                                 .size(px(tokens::CONTROL_HEIGHT_XS))
                                 .icon_size(px(tokens::ICON_SIZE_XS))
                                 .icon_color(theme.muted)
-                                .hover_bg(theme.hover)
+                                .states(theme.bar)
                                 .on_click(move |_, _, cx| {
                                     dismiss_banner(&dismiss_owner, status_key.clone(), cx);
                                 }),
@@ -413,7 +414,7 @@ pub(super) fn render_provider_banner(
                                 .rounded(px(tokens::RADIUS_SM))
                                 .text_size(px(tokens::TEXT_SIZE_KICKER))
                                 .text_color(theme.text)
-                                .hover(move |s| s.bg(theme.hover))
+                                .control_states(theme.bar, false)
                                 .on_click(move |_: &ClickEvent, _, cx| {
                                     refresh_status(&refresh_owner, cx);
                                 })

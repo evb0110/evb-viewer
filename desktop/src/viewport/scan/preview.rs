@@ -13,6 +13,7 @@ use super::{
     },
 };
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     jobs::{self, Stop},
     layout::{self, AxisRange, Slack},
@@ -48,8 +49,6 @@ pub(super) const PREVIEW_ZOOM_MIN: f32 = crate::layout::ZOOM_MIN as f32;
 pub(super) const PREVIEW_ZOOM_FIT: f32 = 1.0;
 pub(super) const PREVIEW_ZOOM_MAX: f32 = crate::layout::ZOOM_MAX as f32;
 const PREVIEW_ZOOM_EPSILON: f32 = 0.001;
-/// Double-click zoom target when toggling out of Fit.
-const PREVIEW_ZOOM_DOUBLE_CLICK: f32 = 2.0;
 
 pub(super) fn step_preview_zoom(zoom: f32, direction: i8) -> f32 {
     clamp_preview_zoom(crate::layout::step_zoom(f64::from(zoom), direction) as f32)
@@ -63,6 +62,13 @@ pub(super) struct PanDrag {
     pub(super) start_slack: Slack,
 }
 
+#[derive(Clone, Copy)]
+enum ZoomFocus {
+    Center,
+    Wheel(Point<Pixels>),
+    DoubleClick(Point<Pixels>),
+}
+
 /// Preview-private UI state owned by `preview.rs`.
 #[derive(Default)]
 pub(super) struct PreviewUiState {
@@ -70,6 +76,8 @@ pub(super) struct PreviewUiState {
     pub(super) stage_bounds: Option<Bounds<Pixels>>,
     /// The sheet at Fit, before zoom and pan.
     pub(super) fitted: Option<Bounds<Pixels>>,
+    /// Logical pixels per preview pixel at Fit, before pan or detail tiles.
+    fit_scale: f32,
     pub(super) stage_scale_factor: f32,
     pub(super) cleaned_cutter: Option<CutterLine>,
     pub(super) error_details_open: bool,
@@ -402,20 +410,37 @@ fn turned_image(image: &Arc<RenderImage>, rotation: u16) -> Arc<RenderImage> {
     Arc::new(RenderImage::new([image::Frame::new(turned)]))
 }
 
+/// Resolves the turned original for `rotation`, reusing a cached turned copy when present and
+/// otherwise rotating `raw` (called on the preview worker thread so UI never blocks on rotation).
+pub(super) fn resolve_turned_original(
+    cached_turned: &[(u16, Arc<RenderImage>)],
+    raw: Option<&Arc<RenderImage>>,
+    rotation: u16,
+) -> Option<Arc<RenderImage>> {
+    let rotation = rotation % 360;
+    if rotation == 0 {
+        return raw.cloned();
+    }
+    if let Some((_, existing)) = cached_turned.iter().find(|(deg, _)| *deg == rotation) {
+        return Some(existing.clone());
+    }
+    raw.map(|raw| turned_image(raw, rotation))
+}
+
 pub(super) fn image_bytes(image: &RenderImage) -> u64 {
     image.as_bytes(0).map_or(0, |bytes| bytes.len() as u64)
 }
 
 impl Rendered {
-    pub(super) fn from_parts(
+    pub(super) fn from_turned_parts(
         key: Key,
-        original: &Arc<RenderImage>,
+        original: Arc<RenderImage>,
+        rotation: u16,
         page_metadata: &Value,
         outputs: Vec<job::PreviewOutput>,
         detected: bool,
     ) -> Self {
-        let rotation = page_metadata["rotationDegrees"].as_u64().unwrap_or(0) as u16 % 360;
-        let original = turned_image(original, rotation);
+        let rotation = rotation % 360;
         let size = original.size(0);
         let turned = (size.width.0 as u32, size.height.0 as u32);
         let old_options =
@@ -806,32 +831,43 @@ impl Viewer {
 
     /// Zooms around the middle of the stage. Fit has a place of its own.
     pub(super) fn scan_set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
-        let middle = self.scan_fitted().1.center();
-        self.scan_zoom_around(zoom, middle, cx);
+        self.scan_zoom_around(zoom, ZoomFocus::Center, cx);
         if is_fit_zoom(self.scan.zoom) {
             self.scan_rest_pan();
         }
     }
 
     /// Zooms keeping the point of the sheet at `focus`, or the nearest one, in place.
-    fn scan_zoom_around(&mut self, zoom: f32, focus: Point<Pixels>, cx: &mut Context<Self>) {
+    fn scan_zoom_around(&mut self, zoom: f32, focus: ZoomFocus, cx: &mut Context<Self>) {
         let next = clamp_preview_zoom(zoom);
         if (next - self.scan.zoom).abs() < 1e-6 {
             return;
         }
         let (fitted, stage) = self.scan_fitted();
+        let position = match focus {
+            ZoomFocus::Center => stage.center(),
+            ZoomFocus::Wheel(at) | ZoomFocus::DoubleClick(at) => at,
+        };
         let factor = f64::from(next / self.scan.zoom);
         let (x, y) = preview_pan_ranges(fitted, stage, next);
         let axis = |range: AxisRange, at: f32, middle: f32, length: f32, pan: f32, slack| {
             let (at, pan) = (f64::from((at - middle) / length.max(1.0)), f64::from(pan));
             let half = f64::from(self.scan.zoom) / 2.0;
             let at = at.clamp(pan - half, pan + half);
-            range.zoom(at + (pan - at) * factor, slack, factor)
+            let keeping = at + (pan - at) * factor;
+            if matches!(focus, ZoomFocus::DoubleClick(_)) {
+                // Fit can enlarge a small page. Allow fresh slack even when 100% shrinks it.
+                let (low, high) = range.widened(range.excess(keeping));
+                let pan = keeping.clamp(low, high);
+                (pan, range.excess(pan))
+            } else {
+                range.zoom(keeping, slack, factor)
+            }
         };
         let (middle, scan) = (fitted.center(), &self.scan);
         let (pan_x, slack_x) = axis(
             x,
-            f32::from(focus.x),
+            f32::from(position.x),
             f32::from(middle.x),
             f32::from(fitted.size.width),
             scan.pan.0,
@@ -839,7 +875,7 @@ impl Viewer {
         );
         let (pan_y, slack_y) = axis(
             y,
-            f32::from(focus.y),
+            f32::from(position.y),
             f32::from(middle.y),
             f32::from(fitted.size.height),
             scan.pan.1,
@@ -901,11 +937,40 @@ impl Viewer {
         self.scan_pan_to((self.scan.pan.0 + dx, self.scan.pan.1 + dy), cx);
     }
 
-    fn scan_toggle_zoom(&mut self, cx: &mut Context<Self>) {
-        if is_fit_zoom(self.scan.zoom) {
-            self.scan_set_zoom(PREVIEW_ZOOM_DOUBLE_CLICK, cx);
+    fn scan_measure_fit(
+        &mut self,
+        stage: Bounds<Pixels>,
+        fitted: Bounds<Pixels>,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let ui = &mut self.scan.preview_ui;
+        ui.stage_bounds = Some(stage);
+        ui.fitted = Some(fitted);
+        // The spread shares one scale. Its height is the taller sheet's, without the gutter.
+        let scale = if height > 0.0 {
+            f32::from(fitted.size.height) / height
         } else {
+            0.0
+        };
+        if ui.fit_scale != scale {
+            ui.fit_scale = scale;
+            if !is_fit_zoom(self.scan.zoom) {
+                cx.notify();
+            }
+        }
+    }
+
+    fn scan_toggle_zoom(&mut self, pointer: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        if !is_fit_zoom(self.scan.zoom) {
             self.scan_set_zoom(PREVIEW_ZOOM_FIT, cx);
+        } else if self.scan.preview_ui.fit_scale > 0.0 {
+            let actual = self.scan.preview_ui.fit_scale.recip();
+            if let Some(pointer) = pointer {
+                self.scan_zoom_around(actual, ZoomFocus::DoubleClick(pointer), cx);
+            } else {
+                self.scan_set_zoom(actual, cx);
+            }
         }
     }
 
@@ -945,7 +1010,11 @@ impl Viewer {
             super::super::wheel::Intent::Zoom { rate } => {
                 if dy.abs() > 0.0 {
                     let factor = (dy * rate).exp() as f32;
-                    self.scan_zoom_around(self.scan.zoom * factor, event.position, cx);
+                    self.scan_zoom_around(
+                        self.scan.zoom * factor,
+                        ZoomFocus::Wheel(event.position),
+                        cx,
+                    );
                 }
                 return;
             }
@@ -986,7 +1055,9 @@ impl Viewer {
                 document.generation,
             )
         };
-        self.scan.raw_cache.retain(|k| k.generation == generation);
+        self.scan
+            .raw_cache
+            .retain(|(k, _)| k.generation == generation);
         self.scan
             .preview_cache
             .retain(|k| k.generation == generation);
@@ -1026,11 +1097,18 @@ impl Viewer {
                 let page = key.page;
                 let raw_key =
                     raw_cache_key(&basis, &options_prepare, records_prepare.as_deref(), page);
-                let cached_raw = viewer.scan.raw_cache.get(&raw_key);
-                crate::ui::kept::Stage::Read((basis, lease, raw_key, cached_raw, page))
+                let (cached_raw, cached_turned) = viewer.scan.raw_candidates(&raw_key);
+                crate::ui::kept::Stage::Read((
+                    basis,
+                    lease,
+                    raw_key,
+                    cached_raw,
+                    cached_turned,
+                    page,
+                ))
             },
-            move |(basis, lease, raw_key, cached_raw, page)| {
-                let reused_raw = cached_raw.is_some();
+            move |(basis, lease, raw_key, cached_raw, cached_turned, page)| {
+                let mut reused_raw = cached_raw.is_some();
                 let res = (|| {
                     let supervisor = jobs::app().map_err(|error| {
                         Some(crate::engine::Error::new("start", error.to_string()))
@@ -1042,28 +1120,40 @@ impl Viewer {
                         page,
                         detail: None,
                     };
-                    let raw = match cached_raw {
-                        Some(raw) => raw,
-                        None => image_of(job::preview_raw(&supervisor, owner, &request, &run)?, 0),
-                    };
                     let cleaned = job::preview_cleaned(&supervisor, owner, &request, &run)?;
+                    let rotation = cleaned.page_metadata["rotationDegrees"]
+                        .as_u64()
+                        .unwrap_or(0) as u16
+                        % 360;
+                    let (raw, turned) = if let Some(turned) =
+                        resolve_turned_original(&cached_turned, cached_raw.as_ref(), rotation)
+                    {
+                        reused_raw = true;
+                        (cached_raw, turned)
+                    } else {
+                        reused_raw = false;
+                        let raw =
+                            image_of(job::preview_raw(&supervisor, owner, &request, &run)?, 0);
+                        let turned = turned_image(&raw, rotation);
+                        (Some(raw), turned)
+                    };
                     drop(lease);
-                    Ok::<_, Option<crate::engine::Error>>((raw, cleaned))
+                    Ok::<_, Option<crate::engine::Error>>((raw, turned, rotation, cleaned))
                 })();
                 (raw_key, reused_raw, res)
             },
             move |viewer, (key, _), (raw_key, reused_raw, rendered), cx| {
                 let page = key.page;
                 match rendered {
-                    Ok((raw, cleaned)) => {
+                    Ok((raw, turned, rotation, cleaned)) => {
                         let edition_changed =
-                            viewer.scan.raw_cache.entries.iter().any(|(k, ..)| {
+                            viewer.scan.raw_cache.entries.iter().any(|((k, _), ..)| {
                                 k.generation == generation
                                     && (k.input != raw_key.input
                                         || k.file_revision != raw_key.file_revision)
                             });
                         if edition_changed {
-                            viewer.scan.raw_cache.retain(|k| {
+                            viewer.scan.raw_cache.retain(|(k, _)| {
                                 k.generation == generation
                                     && k.input == raw_key.input
                                     && k.file_revision == raw_key.file_revision
@@ -1076,11 +1166,9 @@ impl Viewer {
                         // Originals and finished previews each get half of what
                         // this host may spend on page tiles in main memory.
                         let limit = viewer.ledger.policy().cpu_bytes / 2;
-                        let raw_bytes = image_bytes(&raw);
                         viewer
                             .scan
-                            .raw_cache
-                            .insert(raw_key, raw.clone(), raw_bytes, limit);
+                            .cache_original(raw_key, raw, &turned, rotation, limit);
                         if let Some(size_review) = cleaned.matched_size_review {
                             shared_map.update(cx, |document, cx| {
                                 if document.scan.record_matched_size_review(
@@ -1104,9 +1192,10 @@ impl Viewer {
                         viewer.record(json!({"event": "scan-preview", "page": page,
                             "outputs": outputs, "detected": cleaned.detected,
                             "reusedRaw": reused_raw}));
-                        let built = Arc::new(Rendered::from_parts(
+                        let built = Arc::new(Rendered::from_turned_parts(
                             key.clone(),
-                            &raw,
+                            turned,
+                            rotation,
                             &cleaned.page_metadata,
                             cleaned.outputs,
                             cleaned.detected,
@@ -1287,12 +1376,17 @@ impl Viewer {
         let at_fit = is_fit_zoom(self.scan.zoom);
         let can_zoom_out = self.scan.zoom > PREVIEW_ZOOM_MIN + PREVIEW_ZOOM_EPSILON;
         let can_zoom_in = self.scan.zoom < PREVIEW_ZOOM_MAX - PREVIEW_ZOOM_EPSILON;
-        let zoom_label = if at_fit {
+        let zoom_label = if at_fit || self.scan.preview_ui.fit_scale <= 0.0 {
             strings.text("scanCleanup.preview.zoomFit").to_owned()
         } else {
             fill(
                 strings.text("scanCleanup.preview.zoomValue"),
-                &[("zoom", (self.scan.zoom * 100.0).round().to_string())],
+                &[(
+                    "zoom",
+                    (self.scan.zoom * self.scan.preview_ui.fit_scale * 100.0)
+                        .round()
+                        .to_string(),
+                )],
             )
         };
         let toggle_zoom_label = fill(
@@ -1409,12 +1503,12 @@ impl Viewer {
                     .whitespace_nowrap()
                     .app_tooltip(toggle_zoom_label, "")
                     .keyboard_control(theme_copy)
-                    .hover(move |s| s.bg(theme_copy.hover))
+                    .control_states(theme_copy.raised, false)
                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                         window.prevent_default();
                     })
                     .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                        viewer.scan_toggle_zoom(cx);
+                        viewer.scan_toggle_zoom(None, cx);
                     }))
                     .child(zoom_label),
             )
@@ -1620,7 +1714,7 @@ impl Viewer {
                     .app_tooltip(layer_label, "")
                     .when(!running, |el| {
                         el.keyboard_control(theme_copy)
-                            .hover(move |s| s.bg(theme_copy.hover))
+                            .control_states(theme_copy.raised, false)
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
                             })
@@ -1750,7 +1844,7 @@ impl Viewer {
                             .cursor_default()
                             .when(!running, |el| {
                                 el.keyboard_control(theme_copy)
-                                    .hover(move |s| s.bg(theme_copy.hover))
+                                    .control_states(theme_copy.raised, false)
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default();
                                     })
@@ -1817,7 +1911,7 @@ impl Viewer {
         let scale = active.scale();
         let strings = &active.strings;
         let palette = crate::ui::contrast::palette(dark);
-        let amber: Hsla = rgba(palette.warning).into();
+        let amber: Hsla = rgba(palette.warning_ink).into();
         let field_border: Hsla = rgba(palette.field_border).into();
         let (message, action_label) = findings::size_review_jump_text(&jump, strings);
         let target_page = jump.page;
@@ -1883,7 +1977,7 @@ impl Viewer {
                     .cursor_default()
                     .when(!running, |el| {
                         el.keyboard_control(theme_copy)
-                            .hover(move |s| s.bg(theme_copy.hover))
+                            .control_states(theme_copy.raised, false)
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
                             })
@@ -1988,7 +2082,7 @@ impl Viewer {
         let scale = active.scale();
         let strings = active.strings.clone();
         let palette = crate::ui::contrast::palette(active.dark);
-        let amber: Hsla = rgba(palette.warning).into();
+        let amber: Hsla = rgba(palette.warning_ink).into();
         let field_border: Hsla = rgba(palette.field_border).into();
         let page = self.scan.page;
         let generation = self.shared().map(|shared| shared.read(cx).generation);
@@ -2226,8 +2320,12 @@ impl Viewer {
                                         let fitted = zoomed_bounds(unzoomed, zoom, pan);
                                         let scale_factor = window.scale_factor();
                                         entity_orig.update(cx, |viewer, cx| {
-                                            viewer.scan.preview_ui.stage_bounds = Some(bounds);
-                                            viewer.scan.preview_ui.fitted = Some(unzoomed);
+                                            viewer.scan_measure_fit(
+                                                bounds,
+                                                unzoomed,
+                                                orig_h as f32,
+                                                cx,
+                                            );
                                             viewer.scan_painted(Some(fitted), scale_factor, cx);
                                         });
                                         let over = window
@@ -2281,7 +2379,7 @@ impl Viewer {
                             }
                             if !viewer.scan_press(event, cx) {
                                 if event.click_count == 2 {
-                                    viewer.scan_toggle_zoom(cx);
+                                    viewer.scan_toggle_zoom(Some(event.position), cx);
                                 } else {
                                     viewer.scan_start_pan(event.position, cx);
                                 }
@@ -2464,8 +2562,16 @@ impl Viewer {
                                             .flatten();
                                         let scale_factor = window.scale_factor();
                                         entity_clean.update(cx, |viewer, cx| {
-                                            viewer.scan.preview_ui.stage_bounds = Some(bounds);
-                                            viewer.scan.preview_ui.fitted = Some(fitted_union);
+                                            let height = canvas_sizes
+                                                .iter()
+                                                .map(|size| size.1)
+                                                .fold(0.0, f32::max);
+                                            viewer.scan_measure_fit(
+                                                bounds,
+                                                fitted_union,
+                                                height,
+                                                cx,
+                                            );
                                             viewer.scan.preview_ui.stage_scale_factor =
                                                 scale_factor;
                                             viewer.scan.preview_ui.cleaned_cutter = rest_cutter;
@@ -2589,7 +2695,7 @@ impl Viewer {
                                 return;
                             }
                             if event.click_count == 2 {
-                                viewer.scan_toggle_zoom(cx);
+                                viewer.scan_toggle_zoom(Some(event.position), cx);
                             } else if viewer.scan.zoom > PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON {
                                 viewer.scan_start_pan(event.position, cx);
                             } else if held {
@@ -2711,7 +2817,7 @@ impl Viewer {
                                     .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                                     .text_color(theme.text)
                                     .keyboard_control(theme_copy)
-                                    .hover(move |s| s.bg(theme_copy.hover))
+                                    .control_states(theme_copy.raised, false)
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default();
                                     })
@@ -2857,7 +2963,7 @@ impl Viewer {
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.text)
                                 .keyboard_control(theme_copy)
-                                .hover(move |s| s.bg(theme_copy.hover))
+                                .control_states(theme_copy.raised, false)
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default();
                                 })
@@ -3017,5 +3123,86 @@ impl Viewer {
             .children(zone_bar)
             .child(stage)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod actual_size_tests {
+    use super::*;
+
+    fn check_pointer(
+        viewer: &mut Viewer,
+        stage: Bounds<Pixels>,
+        sizes: &[(f32, f32)],
+        cx: &mut Context<Viewer>,
+    ) {
+        let (fitted, _, sheets) = fit_cleaned_spread(stage, sizes, 1., (0., 0.));
+        let height = sizes.iter().map(|size| size.1).fold(0., f32::max);
+        viewer.scan_measure_fit(stage, fitted, height, cx);
+        for (index, sheet) in sheets.iter().enumerate() {
+            for (x, y) in [(0.8, 0.2), (0., 0.), (1., 1.), (0., 1.), (1., 0.)] {
+                let detail = |rect: Bounds<Pixels>| {
+                    rect.origin + point(rect.size.width * x, rect.size.height * y)
+                };
+                let pointer = detail(*sheet);
+                viewer.scan_toggle_zoom(Some(pointer), cx);
+                let (_, _, actual) =
+                    fit_cleaned_spread(stage, sizes, viewer.scan.zoom, viewer.scan.pan);
+                let delta = detail(actual[index]) - pointer;
+                assert!(
+                    f32::from(delta.x).abs() < 0.01 && f32::from(delta.y).abs() < 0.01,
+                    "{sizes:?} sheet {index} at {pointer:?} moved {delta:?}"
+                );
+                let (width, height) = sizes[index];
+                assert!((f32::from(actual[index].size.width) - width).abs() < 0.01);
+                assert!((f32::from(actual[index].size.height) - height).abs() < 0.01);
+
+                viewer.scan_toggle_zoom(Some(pointer), cx);
+                assert!(is_fit_zoom(viewer.scan.zoom));
+                assert_eq!(viewer.scan.pan, (0., 0.));
+                assert_eq!(viewer.scan.pan_slack, Slack::default());
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn actual_size_shows_one_preview_pixel_per_logical_pixel_and_returns_to_fit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-actual-size", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let stage = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(500.)));
+                let original = image_of(image::RgbaImage::new(200, 300), 0);
+                let turned = turned_image(&original, 90).size(0);
+                let rotated = (turned.width.0 as f32, turned.height.0 as f32);
+                assert_eq!(rotated, (300., 200.));
+                for density in [1., 2.] {
+                    viewer.scan.preview_ui.stage_scale_factor = density;
+                    check_pointer(viewer, stage, &[(200., 300.)], cx);
+                    check_pointer(viewer, stage, &[(1200., 1500.)], cx);
+                    check_pointer(viewer, stage, &[rotated], cx);
+                    let offset = Bounds::new(point(px(50.), px(20.)), stage.size);
+                    check_pointer(viewer, offset, &[(120., 200.), (180., 300.)], cx);
+                    check_pointer(viewer, offset, &[(900., 1200.), (800., 1000.)], cx);
+                }
+
+                // Toolbar zoom stays centred in either direction.
+                for height in [300., 1500.] {
+                    let fitted = fit(stage, 200., height);
+                    viewer.scan_measure_fit(stage, fitted, height, cx);
+                    viewer.scan_toggle_zoom(None, cx);
+                    let actual = zoomed_bounds(fitted, viewer.scan.zoom, viewer.scan.pan);
+                    let delta = actual.center() - stage.center();
+                    assert!(f32::from(delta.x).abs() < 0.01 && f32::from(delta.y).abs() < 0.01);
+                    assert!((f32::from(actual.size.height) - height).abs() < 0.01);
+                    viewer.scan_toggle_zoom(None, cx);
+                    assert!(is_fit_zoom(viewer.scan.zoom));
+                    assert_eq!(viewer.scan.pan, (0., 0.));
+                }
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

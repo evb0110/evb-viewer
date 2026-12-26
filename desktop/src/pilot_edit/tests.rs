@@ -115,7 +115,7 @@ fn a_full_disk_under_the_store_names_the_folder_of_the_app() {
 }
 
 #[test]
-fn only_a_real_refusal_of_the_disk_names_a_full_temporary_folder() {
+fn unlocated_engine_disk_full_does_not_name_a_volume() {
     let folder = std::env::temp_dir();
     #[cfg(unix)]
     let full = [libc::ENOSPC, libc::EDQUOT];
@@ -123,10 +123,9 @@ fn only_a_real_refusal_of_the_disk_names_a_full_temporary_folder() {
     let full = [112, 1295];
     for number in full {
         let refused = Error::new("io", std::io::Error::from_raw_os_error(number));
-        assert_eq!(
-            name_full_disk(refused, &folder, 0).user_reason,
-            Some(crate::engine::UserReason::TemporaryDiskFull(folder.clone()))
-        );
+        let error = name_full_disk(refused, &folder, 0);
+        assert_eq!(error.code, "disk-full");
+        assert_eq!(error.user_reason, None);
     }
     // A broken annotation on a nearly full disk keeps its own error.
     for failed in [
@@ -627,7 +626,7 @@ fn saved_changes_hide_their_object_and_new_ones_paint_over_it() {
     assert_eq!(edits.displays(None, &|_| true).count(), 0);
     let icons = |edits: &PilotEdit| {
         edits
-            .note_icons()
+            .note_icons_on(0)
             .map(|e| e.identity.id.clone())
             .collect::<Vec<_>>()
     };
@@ -3449,6 +3448,42 @@ fn large_placed_image_preserves_30_earlier_steps_in_undo_and_roundtrips_recovery
 }
 
 #[test]
+fn ocr_does_not_date_an_unconfirmed_file_change_to_the_run() {
+    for replaced_before_run in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.pdf");
+        std::fs::write(&path, ORIGINAL).unwrap();
+        let revision = engine::file_revision(&path).unwrap();
+        let edits = PilotEdit::new(
+            path.clone(),
+            Some(Store::open(&dir.path().join("store")).unwrap()),
+        );
+        edits.remember_content(u64::MAX);
+        if replaced_before_run {
+            std::fs::write(&path, b"%PDF-1.7\n% another edition\n%%EOF\n").unwrap();
+        }
+        let basis = edits.ocr_basis().unwrap();
+        let candidate = dir.path().join("candidate.pdf");
+        std::fs::copy(&basis.input, &candidate).unwrap();
+        if !replaced_before_run {
+            std::fs::rename(&path, dir.path().join("moved.pdf")).unwrap();
+        }
+        let error = edits
+            .adopt_ocr(
+                &basis,
+                &revision,
+                &candidate,
+                &NoteDrafts::default(),
+                &|| false,
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "file-changed");
+        assert!(error.message.contains("Could not confirm"));
+        assert!(!edits.dirty());
+    }
+}
+
+#[test]
 fn ocr_p10_mutable_source_requires_unchanged_revision() {
     for (changed, touched, should_apply) in [
         (false, false, true),
@@ -3494,7 +3529,7 @@ fn ocr_p10_mutable_source_requires_unchanged_revision() {
                 edits.ocr_adopted(adopted);
                 assert!(edits.dirty());
             }
-            Err(error) => assert_eq!(error.code, "revision"),
+            Err(error) => assert_eq!(error.code, "file-changed"),
         }
     }
 }
@@ -3582,7 +3617,7 @@ fn ocr_p10_aba_rejects_a_candidate_from_replaced_then_restored_source() {
         &NoteDrafts::default(),
         &|| false,
     );
-    assert_eq!(outcome.unwrap_err().code, "revision");
+    assert_eq!(outcome.unwrap_err().code, "file-changed");
     assert_eq!(std::fs::read(&path).unwrap(), ORIGINAL);
     assert!(edits.working().is_none());
 }

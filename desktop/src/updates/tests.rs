@@ -2112,14 +2112,51 @@ fn only_the_files_of_the_electron_updater_are_removed() {
     }
     fs::write(profile.join(".updaterId"), "id").unwrap();
     // A setup that was cut runs from there again.
-    remove_electron_updater(&caches, &profile, false, true);
+    remove_electron_updater(&caches, &profile, false, true, || Ok(false));
     assert!(electron.join("pending").join("file").exists());
-    remove_electron_updater(&caches, &profile, false, false);
+    remove_electron_updater(&caches, &profile, false, false, || Ok(false));
     assert!(!electron.exists() && !profile.join(".updaterId").exists());
     assert!(shipit.exists());
-    remove_electron_updater(&caches, &profile, true, false);
+    remove_electron_updater(&caches, &profile, true, false, || Ok(false));
     assert!(!shipit.exists());
     assert!(native.join("file").exists() && profile.join("file").exists());
+}
+
+#[test]
+fn shipit_caches_stay_until_shipit_is_proved_idle() {
+    let root = tempfile::tempdir().unwrap();
+    let (caches, profile) = (root.path().join("caches"), root.path().join("profile"));
+    let electron = caches.join("evb-viewer-updater");
+    let shipit = caches.join("com.evb.viewer.ShipIt");
+    for dir in [&electron, &shipit, &profile] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("file"), BYTES).unwrap();
+    }
+
+    // Active ShipIt or an unreadable process list keeps both legacy caches,
+    // even after startup has settled.
+    remove_electron_updater(&caches, &profile, true, false, || Ok(true));
+    assert!(electron.join("file").exists());
+    assert!(shipit.join("file").exists());
+
+    remove_electron_updater(&caches, &profile, true, false, || {
+        Err(std::io::Error::other("ps failed"))
+    });
+    assert!(electron.join("file").exists());
+    assert!(shipit.join("file").exists());
+
+    // Once ShipIt is proved idle, both legacy caches go.
+    remove_electron_updater(&caches, &profile, true, false, || Ok(false));
+    assert!(!electron.exists());
+    assert!(!shipit.exists());
+
+    // With both caches already gone, the ShipIt check is not run.
+    let mut asked = false;
+    remove_electron_updater(&caches, &profile, true, false, || {
+        asked = true;
+        Ok(false)
+    });
+    assert!(!asked);
 }
 
 /// The first EVB Viewer that is the native app.
