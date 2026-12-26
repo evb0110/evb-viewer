@@ -951,11 +951,7 @@ impl Viewer {
                 .control_states(theme.bar.lifting(theme.text), is_active)
                 .child(
                     svg()
-                        .path(if is_active {
-                            crate::shell::icons::on(icon)
-                        } else {
-                            icon
-                        })
+                        .path(icon)
                         .size(px(tokens::ICON_SIZE_LG * scale))
                         .flex_none()
                         .text_color(icon_color),
@@ -1939,7 +1935,9 @@ impl Viewer {
                     .tab_stop(ix == selected_ix.unwrap_or(0));
                 let handles = page.swatches.clone();
                 let hex_val = crate::shell::settings::parse_hex_rrggbb(swatch).unwrap_or(0);
-                let aria = t("settings.annotationColorLabel").replace("{color}", swatch);
+                let name =
+                    super::super::editor::color_name(swatch).map_or_else(|| swatch.to_owned(), t);
+                let aria = t("settings.annotationColorLabel").replace("{color}", &name);
                 let choose = move |ix: usize, cx: &mut App| {
                     if can_edit_settings(cx) {
                         Settings::set_preference(
@@ -1956,6 +1954,7 @@ impl Viewer {
                     crate::ui::swatch::swatch(id, fill, selected, size, theme)
                         .role(Role::RadioButton)
                         .aria_label(aria)
+                        .app_tooltip(name, "")
                         .aria_selected(selected)
                         .aria_toggled(if selected {
                             gpui::Toggled::True
@@ -3871,6 +3870,7 @@ mod tests {
             "menu.removeUnavailableRecentFiles",
             "errors.recent.restore",
             "emptyState.noRecentFiles",
+            "emptyState.noRecentFilesHint",
             "emptyState.noSearchResults",
             "emptyState.columnName",
             "emptyState.columnLocation",
