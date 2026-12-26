@@ -1553,6 +1553,11 @@ impl<I> Tiles<I> {
         self.replan
     }
 
+    /// A turn left the planned page: nothing is sent until the next plan.
+    pub fn replan_after_turn(&mut self) {
+        self.replan = true;
+    }
+
     /// Explicit Retry affects only this page, including its rail preview.
     pub fn retry_page(&mut self, page: u32) {
         self.refusals.remove(&page);

@@ -1882,7 +1882,10 @@ impl Viewer {
                                 document.tiles.refuse(key.clone(), error.clone());
                                 replan = true;
                             }
-                            Source::Pdf(_) => delay = document.tiles.still_wanted(key),
+                            // A withdrawal is not a failure: no retry waits for it.
+                            Source::Pdf(_) if error.code != "cancelled" => {
+                                delay = document.tiles.still_wanted(key)
+                            }
                             _ => {}
                         }
                     }
@@ -2630,6 +2633,9 @@ impl Viewer {
             .cloned()
             .collect();
         document.session.turn(&keep);
+        // The plan of the page left is no source of work from now on, not even
+        // for an answer handled before the next layout. Ready tiles stay.
+        document.tiles.replan_after_turn();
     }
 
     /// A turn made by scrolling arrives at the near edge of the next row.
@@ -7460,11 +7466,23 @@ mod tests {
                 let queued = opened.reader.queued_tiles();
                 assert!(queued.iter().all(|(queued, _)| *queued == page), "{queued:?}");
             };
-            // No layout or paint runs between the click and these checks.
+            // No layout or paint runs between the clicks, the answers and these checks.
             viewer.turn(true);
             assert_eq!(viewer.page, 4);
             only(4);
-            drop(replies);
+            // The withdrawn tiles come back as cancelled. None is asked again
+            // from the plan of the page left, and no retry waits for them.
+            answer(viewer, &replies, cx);
+            only(4);
+            assert!(!viewer.retry_delayed());
+            viewer.turn(true);
+            assert_eq!(viewer.page, 5);
+            answer(viewer, &replies, cx);
+            only(5);
+            assert!(!viewer.retry_delayed());
+            viewer.prepare(bounds, 2.0, false, cx);
+            let queued = opened.reader.queued_tiles();
+            assert!(queued.iter().any(|(page, _)| *page == 5), "{queued:?}");
         });
     }
 
