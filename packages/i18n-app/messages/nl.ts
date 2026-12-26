@@ -3004,6 +3004,8 @@ export default {
             earlierDraftMissing: 'Het eerdere concept ontbreekt op {path}. Alleen de leesbare wijzigingen konden worden hersteld.',
             changesLeftOut:
                 'Sommige niet-opgeslagen wijzigingen konden niet worden gelezen. De andere zijn geopend en een volledige kopie is bewaard in {path}.',
+            changesLeftOutUnchecked:
+                'Er staat een kopie van niet-opgeslagen wijzigingen in {path}, maar deze kon nu niet worden gecontroleerd. De inhoud is mogelijk niet leesbaar of onvolledig. De app controleert deze opnieuw.',
             windowLeftOut: 'De tabbladen van een eerder venster konden niet opnieuw worden geopend. De gegevens zijn bewaard in {path}.',
             storeLeftOut:
                 'Een deel van het werk uit een eerdere sessie staat in een andere map. De app heeft het niet geopend. Het is bewaard in {path}.',

@@ -2943,6 +2943,8 @@ export default {
                 'One document from an earlier session could not be brought over. Its files are in {path}. Do not start an older version of EVB Viewer until these files are moved to another folder, because it would delete them.',
             earlierDraftMissing: 'The earlier draft is missing from {path}. Only the readable changes could be recovered.',
             changesLeftOut: 'Some unsaved changes could not be read. The others are open, and a full copy is kept in {path}.',
+            changesLeftOutUnchecked:
+                'A copy of unsaved changes is in {path}, but it could not be checked right now. Its contents may not be readable or complete. The app will check it again.',
             windowLeftOut: 'The tabs of one earlier window could not be reopened. Their record is kept in {path}.',
             storeLeftOut: 'Some work from an earlier session is in another folder. The app did not open it. It is kept in {path}.',
             folderLeftOut: 'Some recovery data from earlier sessions could not be read. It is kept in {path}.',

@@ -275,22 +275,37 @@ pub(crate) fn page_annotation_array<'a>(
     document: &'a impl PdfObjectSource,
     page: &'a Dictionary,
 ) -> Result<&'a [Object]> {
-    Ok(read_optional_page_annots(document, page)?.map_or(&[][..], |(_, items)| items))
+    Ok(
+        read_page_annots_with(page, |id| document.object(id), false)?
+            .map_or(&[][..], |(_, items)| items),
+    )
 }
 
 /// Shared optional `/Annots` reader for print materialization, flattening, and
-/// Auto font discovery. Only missing keys and null are empty. Wrong types, cycles,
+/// Auto font discovery. Missing key, explicit/resolved `null`, and missing
+/// indirect objects (`ObjectNotFound`) return `Ok(None)`; wrong types, cycles,
 /// depth limits, and real read/I/O errors propagate.
 pub(crate) fn read_optional_page_annots<'a>(
-    document: &'a impl PdfObjectSource,
+    document: &'a Document,
     page: &'a Dictionary,
 ) -> Result<Option<(Option<ObjectId>, &'a [Object])>> {
-    read_optional_page_annots_with(page, |id| document.object(id))
+    read_optional_page_annots_with(page, |id| document.get_object(id).map_err(Into::into))
 }
 
 pub(crate) fn read_optional_page_annots_with<'a, F>(
     page: &'a Dictionary,
+    resolve_object: F,
+) -> Result<Option<(Option<ObjectId>, &'a [Object])>>
+where
+    F: FnMut(ObjectId) -> Result<&'a Object>,
+{
+    read_page_annots_with(page, resolve_object, true)
+}
+
+fn read_page_annots_with<'a, F>(
+    page: &'a Dictionary,
     mut resolve_object: F,
+    allow_missing_object: bool,
 ) -> Result<Option<(Option<ObjectId>, &'a [Object])>>
 where
     F: FnMut(ObjectId) -> Result<&'a Object>,
@@ -308,8 +323,22 @@ where
                 if !seen.insert(*id) {
                     return Err("PDF page /Annots reference contains a cycle".into());
                 }
-                array_id = Some(*id);
-                current = resolve_object(*id)?;
+                match resolve_object(*id) {
+                    Ok(next) => {
+                        array_id = Some(*id);
+                        current = next;
+                    }
+                    Err(error)
+                        if allow_missing_object
+                            && matches!(
+                                error.downcast_ref::<lopdf::Error>(),
+                                Some(lopdf::Error::ObjectNotFound(_))
+                            ) =>
+                    {
+                        return Ok(None);
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             _ => return Err("PDF page /Annots must be an array or null".into()),
         }
