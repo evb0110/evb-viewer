@@ -678,7 +678,11 @@ impl Viewer {
             .editor
             .carry
             .as_ref()
-            .filter(|carry| carry.press.is_none() && carry.movable && carry.grip == Grip::Move)
+            .filter(|carry| {
+                carry.press.is_none()
+                    && carry.movable
+                    && matches!(carry.grip, Grip::Move | Grip::Resize(_))
+            })
             .filter(|_| self.page_turn_hold.is_none())
         else {
             return (0., 0.);
