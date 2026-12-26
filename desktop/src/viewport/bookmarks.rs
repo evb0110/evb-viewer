@@ -2448,10 +2448,9 @@ impl Viewer {
                 identity
                     .as_ref()
                     .and_then(|id| {
-                        relocate_identity(tree, id).or_else(|| {
-                            (entry_at(tree, spliced_path) == Some(&id.entry))
-                                .then(|| spliced_path.clone())
-                        })
+                        (entry_at(tree, spliced_path) == Some(&id.entry))
+                            .then(|| spliced_path.clone())
+                            .or_else(|| relocate_identity(tree, id))
                     })
                     .filter(|path| entry_at(tree, path).is_some())
             }
@@ -3872,8 +3871,8 @@ impl Viewer {
                                             outline.press_override = None;
                                             return;
                                         }
-                                        let Some(clicked) =
-                                            viewer.resolve_row_for_click(&target, event, window, cx)
+                                        let Some(clicked) = viewer
+                                            .resolve_row_for_click(&target, event, window, cx)
                                         else {
                                             return;
                                         };
@@ -6424,6 +6423,32 @@ mod tests {
             cx.run_until_parked();
         };
 
+        let tab_next = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.focus_next(cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let outline = &view.read(cx).tab.sidebar.as_ref().unwrap().focuses.outline;
+                assert!(!outline.is_focused(window));
+                assert!(outline.contains_focused(window, cx));
+            });
+        };
+        let activate_key = |cx: &mut gpui::VisualTestContext, key: &str| {
+            let keystroke = cx.update(|_, cx| {
+                gpui::Keystroke::parse_with_os(key, cx.platform_info().os).unwrap()
+            });
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            cx.run_until_parked();
+        };
+
         // 1. With cursor == None on page 4, Tab lands directly on the current row's `⋯` (row 5),
         // not a duplicate tab stop on row 0, and opens the menu anchored to row 5's button.
         cx.update(|window, cx| {
@@ -6435,9 +6460,7 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         focus_outline(cx);
-        cx.simulate_keystrokes("tab");
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        tab_next(cx);
 
         let row0_btn = cx
             .debug_bounds("bookmark-actions-0")
@@ -6449,8 +6472,7 @@ mod tests {
             row5_btn.origin.y > row0_btn.bottom() + px(120.),
             "row 5 button must sit well below row 0"
         );
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        activate_key(cx, "enter");
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         let menu_bounds = cx
@@ -6493,9 +6515,7 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         focus_outline(cx);
-        cx.simulate_keystrokes("tab");
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        tab_next(cx);
 
         cx.simulate_keystrokes("delete");
         cx.simulate_keystrokes("f2");
@@ -6519,8 +6539,7 @@ mod tests {
         });
 
         for key in ["enter", "space"] {
-            cx.simulate_keystrokes(key);
-            cx.run_until_parked();
+            activate_key(cx, key);
             cx.update(|window, cx| window.draw(cx).clear(cx));
             cx.update(|_, cx| {
                 let viewer = view.read(cx);
@@ -6536,9 +6555,7 @@ mod tests {
             cx.simulate_keystrokes("escape");
             cx.run_until_parked();
             focus_outline(cx);
-            cx.simulate_keystrokes("tab");
-            cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            tab_next(cx);
         }
 
         // 3. On an external-URI bookmark, Enter on its `⋯` button opens the menu without
@@ -6551,11 +6568,8 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         focus_outline(cx);
-        cx.simulate_keystrokes("tab");
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        tab_next(cx);
+        activate_key(cx, "enter");
         assert_eq!(
             cx.opened_url(),
             None,
@@ -6574,7 +6588,10 @@ mod tests {
         assert_eq!(unshift_pending_path(&[0], &[0]), None);
         assert_eq!(unshift_pending_path(&[1], &[0]), Some(vec![0]));
         assert_eq!(unshift_pending_path(&[1, 0], &[0]), Some(vec![0, 0]));
-        assert_eq!(unshift_pending_path(&[0, 3, 0], &[0, 2]), Some(vec![0, 2, 0]));
+        assert_eq!(
+            unshift_pending_path(&[0, 3, 0], &[0, 2]),
+            Some(vec![0, 2, 0])
+        );
         assert_eq!(unshift_pending_path(&[0], &[0, 0]), Some(vec![0]));
         assert_eq!(unshift_pending_path(&[0, 2], &[0, 2]), None);
 
@@ -6777,16 +6794,7 @@ mod tests {
                 viewer.page, 1,
                 "failed commit on row click must not navigate to Beta's page"
             );
-            assert!(
-                viewer
-                    .tab
-                    .sidebar
-                    .as_ref()
-                    .unwrap()
-                    .outline
-                    .drag
-                    .is_none()
-            );
+            assert!(viewer.tab.sidebar.as_ref().unwrap().outline.drag.is_none());
         });
 
         // B5. Right-click pending new row itself (index 0) when commit fails -> must not open
