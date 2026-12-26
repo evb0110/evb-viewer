@@ -1237,6 +1237,51 @@ impl Viewer {
             }
     }
 
+    /// Whether the open dialog, native picker, or conversion banner visibly explains
+    /// why this view cannot close right now.
+    pub(crate) fn holds_close_visibly(&self, cx: &App) -> bool {
+        self.dialog_holds_close(cx) || self.controls.picker || self.converting()
+    }
+
+    /// Whether this view currently blocks closing without opening a new confirmation dialog.
+    pub(crate) fn is_close_blocked(&self, scope: Scope, survives: bool, cx: &App) -> bool {
+        if self
+            .controls
+            .closing
+            .as_ref()
+            .is_some_and(|(pending, _)| *pending == scope)
+        {
+            return false;
+        }
+        if scope == Scope::UpdateRestart {
+            !self.can_restart(cx) || cx.global::<Settings>().saving
+        } else {
+            !update::accepting(cx)
+                || self.editor.busy()
+                || self.controls.picker
+                || self.converting()
+                || self.controls.closing.is_some()
+                || self.dialog_holds_close(cx)
+                || self.review_applying()
+                || cx.global::<Settings>().saving
+                || self.shared().is_some_and(|shared| {
+                    let doc = shared.read(cx);
+                    !survives && (doc.saving || doc.paging || doc.correcting || doc.ocr.applying())
+                })
+        }
+    }
+
+    /// The keyboard focus handle of any open modal dialog, so restoring focus to an
+    /// active tab keeps keyboard input inside `ConfirmClose` or another active dialog.
+    pub(in crate::viewport) fn dialog_focus(&self, cx: &App) -> Option<gpui::FocusHandle> {
+        let dialog = self.controls.dialog.as_ref()?;
+        match &dialog.panel {
+            Panel::Password(_) => self.password_focus(cx),
+            Panel::Ocr(ocr) => Some(ocr.focus(cx).unwrap_or_else(|| dialog.focus.clone())),
+            _ => Some(dialog.focus.clone()),
+        }
+    }
+
     pub(super) fn confirm_print(
         &mut self,
         prepared: crate::output::Prepared,
@@ -1795,6 +1840,7 @@ impl Viewer {
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dialog) = self.controls.dialog.take() {
+            crate::workspace::attention::cancel_for(window.window_handle().window_id(), cx);
             window.focus(&dialog.previous, cx);
             match dialog.panel {
                 Panel::ConfirmClose { scope, .. } => {
@@ -2985,6 +3031,7 @@ impl Viewer {
                     if let Some(dialog) = self.controls.dialog.take() {
                         window.focus(&dialog.previous, cx);
                     }
+                    crate::workspace::attention::cancel_for(window.window_handle().window_id(), cx);
                     self.save_and_close(scope, changes, saving, window, cx);
                 } else if index == close && current {
                     let event = super::TabEvent::Discarded {

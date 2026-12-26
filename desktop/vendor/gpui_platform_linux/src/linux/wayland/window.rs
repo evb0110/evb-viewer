@@ -1967,7 +1967,24 @@ impl PlatformWindow for WaylandWindow {
         }
     }
 
-    fn request_attention(&self) {}
+    fn request_attention(&self) {
+        if self.is_active() {
+            return;
+        }
+        // EVB Viewer patch: request an unserialed xdg_activation_v1 token so
+        // compositors (KWin, Mutter, wlroots) mark the surface as demanding attention.
+        let state = self.borrow();
+        if let (Some(activation), Some(app_id)) = (&state.globals.activation, state.app_id.clone())
+        {
+            let token = activation.get_activation_token(
+                &state.globals.qh,
+                PendingActivation::Window(state.surface.id()),
+            );
+            token.set_app_id(app_id);
+            token.set_surface(&state.surface);
+            token.commit();
+        }
+    }
 
     fn is_active(&self) -> bool {
         self.borrow().active

@@ -2306,6 +2306,11 @@ pub(crate) fn held(cx: &App) -> bool {
         .is_some_and(|owner| matches!(owner.summary(), StateSummary::Held { .. }))
 }
 
+pub(crate) fn exiting(cx: &App) -> bool {
+    cx.try_global::<Owner>()
+        .is_some_and(|owner| matches!(owner.summary(), StateSummary::Exiting { .. }))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
     Check,
@@ -2751,6 +2756,7 @@ fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &
                     version: held_version.unwrap_or_else(|| APP_VERSION.to_owned()),
                     refusal,
                 });
+            session::present_restart_held(cx);
         }
         InstallStep::Recheck(job) => {
             cx.global_mut::<Owner>().check_origin = Origin::Manual;
