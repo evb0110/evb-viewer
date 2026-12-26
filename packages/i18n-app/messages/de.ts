@@ -2043,6 +2043,7 @@ export default {
             'Um fortzufahren, extrahieren Sie die Seiten {nextPage}–{total} in eine neue PDF-Datei und durchsuchen Sie diese.',
         noResultsHint:
             'Versuchen Sie einen anderen Begriff oder führen Sie OCR aus, wenn sichtbarer Text in gescannten Seiten nicht gefunden wird.',
+        noTextHint: 'Diese Seiten enthalten keinen durchsuchbaren Text. Die Texterkennung (OCR) kann ihn hinzufügen.',
         error: 'Suchfehler',
         invalidRegex: 'Prüfen Sie den regulären Ausdruck und versuchen Sie es erneut.',
         regexTooComplex: 'Dieser reguläre Ausdruck ist zu komplex. Vereinfachen Sie ihn und versuchen Sie es erneut.',
@@ -2560,6 +2561,8 @@ export default {
             'Die App kann sich an ihrem jetzigen Ort nicht selbst aktualisieren, Ihre aktuelle Version funktioniert aber weiter: Beenden Sie die App, bewegen Sie sie in den Ordner „Programme“ und öffnen Sie sie dort.',
         installUpdateFolder:
             'EVB Viewer darf nicht in den Ordner schreiben, in dem es Updates ablegt, Ihre aktuelle Version funktioniert aber weiter: Bitten Sie einen Administrator um Zugriff auf diesen Ordner, oder laden Sie die neue Version herunter und installieren Sie sie selbst.',
+        installSignInWindows:
+            'Windows konnte das Konto, mit dem Sie angemeldet sind, nicht identifizieren oder öffnen. Melden Sie sich ab und wieder an. Wenn das Problem weiterhin besteht, wenden Sie sich an Ihren Administrator.',
         installStillRunning:
             'Ein anderes Programm hat die Dateien der App noch verwendet, deshalb wurde das Update nicht installiert. Ihre aktuelle Version funktioniert weiter: Schließen Sie Programme, die mit EVB Viewer arbeiten, zum Beispiel einen KI-Assistenten, und versuchen Sie es erneut.',
         installUnverified:

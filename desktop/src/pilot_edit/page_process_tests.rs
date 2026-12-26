@@ -5077,6 +5077,75 @@ fn carry_notes(during: &super::DuringSave, edits: &PilotEdit, notes: &super::Not
     during.write();
 }
 
+/// The Save has settled which revision it makes, and the reader types on. The app dies when the disk has the
+/// first write of these words and the new revision, and nothing after that.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn later_words_on_the_disk_outlive_a_cut_right_after_the_new_revision() {
+    use crate::store::{
+        directory::DocumentDirectory,
+        drill::{Forced, testing},
+    };
+    let mut check = check_pdf("later-words", |path| numbered(path, 2));
+    let pages = boxes(&check);
+    let mut written = super::NoteDraft::sticky(0, pages[0], [80., 700.], "#ffd400").unwrap();
+    written.text = "Saved".into();
+    check.edits.accept_sticky(written).unwrap();
+    let mut note = super::NoteDraft::sticky(1, pages[1], [80., 600.], "#ffd400").unwrap();
+    note.text = "First words".into();
+    let mut notes = super::NoteDrafts::from([("tab".to_owned(), note)]);
+    let ticket = check
+        .edits
+        .begin_save(None, &check.revision, pages.clone(), false)
+        .unwrap();
+    let during = ticket.during();
+    carry_notes(&during, &check.edits, &notes);
+
+    let writes = std::rc::Rc::new(std::cell::Cell::new(None));
+    let counted = writes.clone();
+    testing::on("manifest-temp-written", move || match counted.get() {
+        None => Ok(()),
+        Some(count) => {
+            counted.set(Some(count + 1));
+            if count == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::other(Forced))
+            }
+        }
+    });
+    notes.get_mut("tab").unwrap().text = "Later words".into();
+    let (edits, counted) = (check.edits.clone(), writes.clone());
+    testing::on("s2-revision-written", move || {
+        counted.set(Some(0));
+        carry_notes(&during, &edits, &notes);
+        assert!(counted.take().is_some_and(|count| count > 0));
+        Ok(())
+    });
+    testing::on("s2a-committed", || {
+        std::panic::resume_unwind(Box::new(Forced))
+    });
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
+    testing::clear();
+    assert!(ended.is_err(), "the Save never came there");
+
+    let store = check.edits.document.store.clone().unwrap();
+    let id = {
+        let slot = check.edits.document.directory.lock();
+        let slot = slot.unwrap_or_else(std::sync::PoisonError::into_inner);
+        slot.as_ref().unwrap().id().to_owned()
+    };
+    let source = check.source.clone();
+    drop(check);
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    assert!(directory.snapshot().current.is_some(), "the new revision");
+    let (_, open) = PilotEdit::recover(source, &store, directory, "tab", |page| {
+        pages.get(page as usize).copied()
+    })
+    .unwrap();
+    assert_eq!(open["tab"].text, "Later words");
+}
+
 /// A note is open in an editor while a Save runs, begun in that view or in another one, and the reader types
 /// on and draws a mark. The Save is cut at each of its points, or fails there, or ends. The next start has the
 /// last words and the mark.
@@ -5189,16 +5258,18 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
                         continue;
                     }
                     let directory = DocumentDirectory::open(&folder, &directory).unwrap();
-                    let left: Vec<_> = fs::read_dir(directory.path(""))
-                        .unwrap()
-                        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-                        .filter(|name| name.starts_with("drafts-"))
-                        .collect();
+                    let path = directory.path("");
                     let (mut edits, open) =
                         PilotEdit::recover(source.clone(), &folder, directory, "tab", |page| {
                             pages.get(page as usize).copied()
                         })
                         .unwrap();
+                    // Only a successful replay can retire the previous drafts and the Save record.
+                    let left: Vec<_> = fs::read_dir(path)
+                        .unwrap()
+                        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                        .filter(|name| name.starts_with("drafts-"))
+                        .collect();
                     runs += 1;
                     let found = open.get("tab").map(|note| note.text.clone());
                     if found.as_deref() != Some(&wanted) || left.len() != 1 {

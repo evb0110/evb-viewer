@@ -2029,6 +2029,7 @@ export default {
             'Sono state esaminate solo {processed} pagine su {total} perché l’indice di testo ha raggiunto il limite di dimensione.',
         incompleteCoverageHint: 'Per continuare, estrai le pagine {nextPage}–{total} in un nuovo PDF ed esegui la ricerca al suo interno.',
         noResultsHint: 'Prova un altro termine o esegui l’OCR se il testo visibile nelle pagine scansionate non viene trovato.',
+        noTextHint: 'Queste pagine non contengono testo in cui cercare. Il riconoscimento del testo (OCR) può aggiungerlo.',
         error: 'Errore di ricerca',
         invalidRegex: 'Controlla l’espressione regolare e riprova.',
         regexTooComplex: 'Questa espressione regolare è troppo complessa. Semplificala e riprova.',
@@ -2540,6 +2541,8 @@ export default {
             'L’app non può aggiornarsi dalla posizione in cui si trova ora, ma la versione attuale continua a funzionare: chiudila, spostala nella cartella Applicazioni e aprila da lì.',
         installUpdateFolder:
             'EVB Viewer non può scrivere nella cartella in cui conserva gli aggiornamenti, ma la versione attuale continua a funzionare: chiedi a un amministratore di darti accesso a quella cartella, oppure scarica la nuova versione e installala manualmente.',
+        installSignInWindows:
+            'Windows non ha potuto identificare o aprire l’account con cui hai effettuato l’accesso. Disconnettiti e accedi di nuovo. Se il problema persiste, contatta l’amministratore.',
         installStillRunning:
             'Un altro programma stava ancora usando i file dell’app, quindi l’aggiornamento non è stato installato, ma la versione attuale continua a funzionare: chiudi i programmi che lavorano con EVB Viewer, come un assistente IA, e riprova.',
         installUnverified:

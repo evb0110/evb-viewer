@@ -50,7 +50,7 @@ mod late_edits;
 mod ocr;
 pub mod optimize;
 mod original_labels;
-pub use during_save::DuringSave;
+pub use during_save::{DuringSave, SideWrite};
 pub use kinds::{AnnotationInventory, InventoryOmission, MAX_ANNOTATION_RECORDS};
 pub use ocr::{Adopted, OcrBasis};
 mod metadata;
@@ -63,7 +63,7 @@ mod protected;
 mod step;
 pub(crate) use protected::{MAX_PASSWORD_BYTES, wipe_string};
 pub use protected::{Secret, Unlock, opens_prepared};
-pub use step::{Step, StepDone, StepTicket};
+pub use step::{Place, Step, StepDone, StepTicket};
 #[cfg(test)]
 mod combine_process_tests;
 #[cfg(test)]
@@ -220,7 +220,7 @@ impl Slot {
         let (Some(store), Some(directory)) = (&self.store, &*self.directory.lock().unwrap()) else {
             return Ok(());
         };
-        keep_draft_copy(store, directory)
+        keep_draft_copies(store, directory)
     }
 
     fn projection(&self, source: &Path) -> DocumentProjection {
@@ -946,19 +946,19 @@ pub struct SaveDone {
     pub left_out: Option<PathBuf>,
 }
 
-/// Also marks the document, so that its next Save names the copy.
-fn keep_draft_copy(store: &Store, directory: &DocumentDirectory) -> Result<(), String> {
-    let Some(name) = directory.snapshot().drafts.as_deref() else {
-        return Ok(());
-    };
-    store::installed::left_out::keep_changes(
-        store.root(),
-        directory.id(),
-        name,
-        &directory.path(name),
-    )
-    .map(drop)
-    .map_err(|error| format!("the unsaved changes cannot be kept: {error}"))
+/// Keep every source of unread changes. The next Save names the last copy, which can
+/// hold the only intact text of a note that could not be read from the newer draft.
+fn keep_draft_copies(store: &Store, directory: &DocumentDirectory) -> Result<(), String> {
+    for name in directory.draft_files() {
+        store::installed::left_out::keep_changes(
+            store.root(),
+            directory.id(),
+            name,
+            &directory.path(name),
+        )
+        .map_err(|error| format!("the unsaved changes cannot be kept: {error}"))?;
+    }
+    Ok(())
 }
 
 /// The Save is about to replace the drafts without the notes `outgrown`, which grew too long for a draft. Of
@@ -967,11 +967,11 @@ fn keep_outgrown(slot: &Slot, directory: &DocumentDirectory, outgrown: &[String]
     let Some(store) = slot.store.as_ref().filter(|_| !outgrown.is_empty()) else {
         return;
     };
-    let kept = directory.next_drafts().and_then(|name| {
-        let Some(name) = name else { return Ok(()) };
-        let path = directory.path(&name);
-        let record = crate::bounded_json::from_slice(&std::fs::read(&path)?)?;
-        if recovery::holds_note(&record, outgrown) {
+    let kept = directory.next_drafts().and_then(|found| {
+        if let Some((name, record)) = found
+            && recovery::holds_note(&record, outgrown)
+        {
+            let path = directory.path(&name);
             store::installed::left_out::keep_changes(store.root(), directory.id(), &name, &path)?;
         }
         Ok(())
@@ -1772,7 +1772,10 @@ impl PilotEdit {
             }
         }
         let mut notes = NoteDrafts::new();
-        if let Some(drafts) = directory.drafts().map_err(|error| error.to_string())? {
+        if let Some(drafts) = directory
+            .recovery_drafts()
+            .map_err(|error| error.to_string())?
+        {
             if unseen {
                 return Err("the file cannot be compared now".into());
             }
@@ -1803,9 +1806,12 @@ impl PilotEdit {
             edits.is_partly_recovered = recovered.unread;
             // The next edit replaces the stored draft.
             if recovered.unread {
-                keep_draft_copy(store, &directory)?;
+                keep_draft_copies(store, &directory)?;
             }
         }
+        directory
+            .finish_recovery()
+            .map_err(|error| error.to_string())?;
         Arc::make_mut(&mut edits.history).set_revision(history_revision(&directory));
         *edits.document.directory.lock().unwrap() = Some(directory);
         Ok((edits, notes))
@@ -3350,8 +3356,8 @@ impl SaveTicket {
                     during.begin(files.clone(), directory.id(), revision);
                     let removed = match earlier {
                         // A full disk may leave the earlier file as the only copy of the latest words.
-                        Some(earlier) if during.write_anew() => earlier.remove(None),
-                        Some(earlier) => earlier.remove(Some(revision)),
+                        Some(earlier) if during.write_anew() => earlier.remove(),
+                        Some(_) => Ok(()),
                         None => {
                             during.write();
                             Ok(())

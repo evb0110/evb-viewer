@@ -242,11 +242,56 @@ An Electron version takes part over port 47311. Build one with
 on a computer of that platform: `0.1.637` as the installed version, or a higher
 drill version to test the way back.
 
+#### Windows rehearsal with a different administrator at the UAC prompt
+
+Run this case on a disposable Windows machine with UAC enabled. The hosted
+`second-administrator` test covers a scheduled task in session zero. This case
+keeps setup in the interactive session even when another account approves it.
+
+1. Install a per-user copy in a different folder for each test account. Keep
+   Bob (administrator) signed in and switch to Alice (standard user) so both
+   registry hives stay loaded. Leave a test document in each app folder and
+   close both apps. Record each SID. Compare the following keys before setup,
+   after interruption and after completion.
+   Read each account under `HKEY_USERS\<SID>\Software` in the 64-bit view.
+   Use `b68c769c-a90b-5bb3-99a0-27aba9c7c4f1` for `<id>`.
+   - `<id>` and `Microsoft\Windows\CurrentVersion\Uninstall\<id>`
+   - `<id>-setup` including subkeys, and the EVB entries in
+     `Microsoft\Windows\CurrentVersion\RunOnce`
+2. As Alice, start setup for all users. Have Bob approve the UAC prompt on
+   Alice’s desktop. Confirm the elevated installer runs as Bob in Alice’s
+   session. Interrupt it while it unpacks into the new staging folder.
+3. Before either user signs out, verify that the `User` value under
+   `HKLM\Software\<id>-setup` names Alice’s SID. Only Alice should have the
+   `!<id>-setup-all` notice with `--evb-unfinished=all`. Both per-user
+   installations must still be intact.
+4. Repeat setup to completion with the same approval. Check that the all-users
+   copy opens, Alice’s notice and per-user registration are gone and both test
+   documents remain. Compare Bob’s installation, repair record and RunOnce
+   entries with the original snapshot at both checkpoints. They must be unchanged.
+
 ## Native EVB Viewer Nightly
 
 This installer replaces EVB Viewer and uses its profile. Back up your work
-before testing. The first build follows Stable updates. Install subsequent
-Nightlies by hand until the native Nightly feed is available.
+before testing. Install the first Nightly by hand. On macOS, replace the
+installed app, since Stable 0.2.0 can mistake a separate Nightly in
+`~/Applications` for a Stable update and get stuck opening it.
+A build made before the native Nightly updater was included also needs
+a manual install of its successor, even if that successor is Stable.
+
+Deploy the landing site separately before publishing the first build with
+this updater. The build and publish commands do not deploy the site.
+A dated build of EVB Viewer checks both Stable and
+`/api/releases/native-nightly?platform=mac` (Apple silicon) or
+`/api/releases/native-nightly?platform=all` (Windows and Linux). The Mac
+answer requires the DMG, ZIP and update metadata. The other answer requires
+all nine desktop files, so a Mac-only release cannot hide a full release.
+To withdraw a build, include its complete `native-v…` tag in
+`NUXT_RELEASE_WITHDRAWN_TAGS`.
+
+The app chooses the higher eligible version and checks again before installing.
+For example, `0.2.1` replaces `0.2.1-nightly.20261226.10` and returns the app
+to Stable updates only. There is no channel switch in Settings.
 
 From an up-to-date checkout of protected `origin/main`, keep main fixed and run
 `node scripts/release/cut-next.mjs --native-nightly --build`. The default is

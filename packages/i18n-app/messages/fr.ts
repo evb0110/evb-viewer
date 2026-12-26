@@ -2036,6 +2036,7 @@ export default {
         incompleteCoverageHint:
             'Pour continuer, extrayez les pages {nextPage}–{total} dans un nouveau PDF et effectuez la recherche dans celui-ci.',
         noResultsHint: 'Essayez un autre terme ou lancez l’OCR si le texte visible sur les pages numérisées est introuvable.',
+        noTextHint: 'Ces pages ne contiennent aucun texte dans lequel chercher. La reconnaissance de texte (OCR) peut l’ajouter.',
         error: 'Erreur de recherche',
         invalidRegex: 'Vérifiez votre expression régulière et réessayez.',
         regexTooComplex: 'Cette expression régulière est trop complexe. Simplifiez-la et réessayez.',
@@ -2556,6 +2557,8 @@ export default {
             'L’application ne peut pas se mettre à jour depuis son emplacement actuel, mais votre version actuelle continue de fonctionner : quittez-la, déplacez-la dans le dossier Applications et ouvrez-la depuis ce dossier.',
         installUpdateFolder:
             'EVB Viewer ne peut pas écrire dans le dossier où il conserve les mises à jour, mais votre version actuelle continue de fonctionner : demandez à un administrateur de vous donner accès à ce dossier, ou téléchargez la nouvelle version et installez-la vous-même.',
+        installSignInWindows:
+            'Windows n’a pas pu identifier ou ouvrir le compte utilisé pour votre session. Déconnectez-vous, puis reconnectez-vous. Si le problème persiste, contactez votre administrateur.',
         installStillRunning:
             'Un autre programme utilisait encore les fichiers de l’application, la mise à jour n’a donc pas été installée, mais votre version actuelle continue de fonctionner : fermez les programmes qui travaillent avec EVB Viewer, comme un assistant IA, puis réessayez.',
         installUnverified:

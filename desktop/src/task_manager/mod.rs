@@ -100,41 +100,57 @@ const VERSION_LIMIT: Duration = Duration::from_secs(5);
 #[derive(Default)]
 struct EngineVersion {
     answer: Option<Arc<OnceLock<Option<String>>>>,
+    #[cfg(test)]
+    limit: Option<Duration>,
 }
 
 impl EngineVersion {
     /// The version, or `None` while the engine has not answered. The first call asks `engine`.
     fn known(&mut self, engine: impl FnOnce() -> Option<PathBuf>) -> Option<String> {
+        let limit = self.limit();
         let answer = self.answer.get_or_insert_with(|| {
             let answer = Arc::new(OnceLock::new());
             if let Some(engine) = engine() {
                 let told = answer.clone();
                 std::thread::spawn(move || {
-                    let _ = told.set(probe_engine_version(&engine));
+                    let version = probe_engine_version_within(&engine, limit)
+                        .inspect_err(|error| {
+                            crate::app_log::warn(&format!("engine version: {error}"))
+                        })
+                        .ok()
+                        .flatten();
+                    let _ = told.set(version);
                 });
             }
             answer
         });
         answer.get().cloned().flatten()
     }
+
+    fn limit(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(limit) = self.limit {
+            return limit;
+        }
+        VERSION_LIMIT
+    }
 }
 
-fn probe_engine_version(engine: &Path) -> Option<String> {
+fn probe_engine_version_within(engine: &Path, limit: Duration) -> Result<Option<String>, String> {
     let mut command = std::process::Command::new(engine);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(
         &mut command,
         windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
     );
-    let output = bounded_command::output(command.arg("--version"), VERSION_LIMIT)
-        .inspect_err(|error| crate::app_log::warn(&format!("engine version: {error}")))
-        .ok()?;
+    let output = bounded_command::output(command.arg("--version"), limit)?;
     if !output.status.success() {
-        return None;
+        return Ok(None);
     }
-    let text = String::from_utf8(output.stdout).ok()?;
-    let trimmed = text.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    Ok(String::from_utf8(output.stdout).ok().and_then(|text| {
+        let trimmed = text.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }))
 }
 
 /// Reads the active graphics adapter and driver strings when reported by the platform window.
@@ -617,23 +633,44 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_stuck_engine_leaves_the_version_unknown_and_the_numbers_alone() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let dir = std::env::temp_dir().join(format!("evb-stuck-engine-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let engine = dir.join("engine");
-        // Its child keeps the output open after the engine itself is stopped.
-        std::fs::write(&engine, "#!/bin/sh\nsleep 12 &\nsleep 13\n").unwrap();
-        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt as _;
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+
+        let dir = tempfile::tempdir().unwrap();
+        let entered = dir.path().join("entered");
+        let gate = dir.path().join("gate");
+        let gate_c = CString::new(gate.as_os_str().as_bytes()).unwrap();
+        // SAFETY: valid NUL-terminated path and mode for a fresh FIFO inside tempdir.
+        assert_eq!(unsafe { libc::mkfifo(gate_c.as_ptr(), 0o600) }, 0);
+
+        let gated_engine = dir.path().join("gated-engine");
+        std::fs::write(
+            &gated_engine,
+            format!(
+                "#!/bin/sh\n: > '{}'\nIFS= read -r _ < '{}'\necho 'evb-engine 9.9.9'\n",
+                entered.display(),
+                gate.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&gated_engine, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let started = Instant::now();
         let mut sampler = Sampler::default();
-        assert_eq!(sampler.engine_version.known(|| Some(engine.clone())), None);
+        sampler.engine_version.limit = Some(Duration::from_secs(60));
+        // Exercise the production first-call entry on a fresh EngineVersion.
+        assert_eq!(
+            sampler.engine_version.known(|| Some(gated_engine.clone())),
+            None
+        );
         let app = RowDescriptor {
             root_pid: Some(std::process::id()),
             ..row("app", ProcessKind::App, "App", None, None, None).descriptor
         };
         let snapshot = sampler.sample(vec![app], CacheSummary::default(), &[]);
-        assert!(started.elapsed() < Duration::from_secs(3));
+        // chance-ok: gated engine probe is held at FIFO up to 60 s so returning under 30 s proves sample does not wait
+        assert!(started.elapsed() < Duration::from_secs(30));
         assert!(snapshot.total_memory_bytes > 0);
         assert_eq!(snapshot.engine_version, None);
         let report = format_report(&snapshot, &ReportContext::default(), |bytes| {
@@ -641,10 +678,102 @@ mod tests {
         });
         assert!(report.contains("Engine: unknown"));
 
+        // Require the child to have actually started and reached the held gate.
+        let entered_deadline = Instant::now() + Duration::from_secs(30);
+        while !entered.exists() {
+            assert!(
+                sampler
+                    .engine_version
+                    .answer
+                    .as_ref()
+                    .is_none_or(|a| a.get().is_none()),
+                "gated engine fixture exited before reaching the gate"
+            );
+            assert!(
+                Instant::now() < entered_deadline,
+                "gated engine fixture never started"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            sampler
+                .engine_version
+                .known(|| unreachable!("probe must already be started")),
+            None,
+            "held probe must remain unknown before release"
+        );
+        // Release the FIFO gate without blocking forever if the child exited after `entered`:
+        // open nonblocking, retry ENXIO ("no reader yet") under the deadline, and fail at once
+        // if the probe has already ended.
+        let finish_deadline = Instant::now() + Duration::from_secs(30);
+        let unblock = loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&gate)
+            {
+                Ok(file) => break file,
+                Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
+                    assert!(
+                        sampler
+                            .engine_version
+                            .answer
+                            .as_ref()
+                            .is_none_or(|a| a.get().is_none()),
+                        "gated engine fixture exited before opening the FIFO gate"
+                    );
+                    assert!(
+                        Instant::now() < finish_deadline,
+                        "gated engine fixture never opened the FIFO gate for reading"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("failed to open FIFO gate nonblocking: {error}"),
+            }
+        };
+        drop(unblock);
+        loop {
+            if let Some(version) = sampler
+                .engine_version
+                .known(|| unreachable!("probe must already be started"))
+            {
+                assert_eq!(version, "evb-engine 9.9.9");
+                break;
+            }
+            assert!(
+                sampler
+                    .engine_version
+                    .answer
+                    .as_ref()
+                    .is_none_or(|a| !matches!(a.get(), Some(None))),
+                "released engine fixture exited without reporting its version"
+            );
+            assert!(
+                Instant::now() < finish_deadline,
+                "released engine fixture never reported its version"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let engine = dir.path().join("engine");
+        // Its child keeps the output open after the engine itself is stopped.
+        let receipt = engine.with_extension("started");
+        std::fs::write(
+            &engine,
+            "#!/bin/sh\nsleep 60 &\n: > \"$0.started\"\nexec sleep 61\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+
         let started = Instant::now();
-        assert_eq!(probe_engine_version(&engine), None);
-        assert!(started.elapsed() < VERSION_LIMIT + Duration::from_secs(3));
-        let _ = std::fs::remove_dir_all(dir);
+        let error = probe_engine_version_within(&engine, VERSION_LIMIT).unwrap_err();
+        assert!(receipt.exists(), "timeout fixture never started: {error}");
+        assert_eq!(
+            error,
+            format!("{engine:?} timed out after {} s", VERSION_LIMIT.as_secs())
+        );
+        // chance-ok: stuck engine and its pipe-holding child sleep 60 s so returning under VERSION_LIMIT + 30 s proves bounded_command stops the engine and returns without waiting on orphaned pipe readers
+        assert!(started.elapsed() < VERSION_LIMIT + Duration::from_secs(30));
     }
 
     #[test]
