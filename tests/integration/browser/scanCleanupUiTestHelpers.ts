@@ -228,7 +228,7 @@ export async function assertBrowserScope(page: Page) {
     expect(
         await page
             .getByRole('button', {
-                name: 'Detect layout for all pages',
+                name: 'Check all pages',
                 exact: true,
             })
             .isDisabled(),

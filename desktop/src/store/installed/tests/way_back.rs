@@ -338,6 +338,39 @@ fn work_that_cannot_be_read_does_not_return() {
     }
 }
 
+/// The old app would follow a linked `documents` and delete there. One linked document it only unlinks.
+#[cfg(unix)]
+#[test]
+fn a_store_does_not_return_with_linked_documents() {
+    use std::os::unix::fs::symlink;
+    for whole in [false, true] {
+        let (copy, aside, book) = work_set_aside(whole);
+        let place = if whole {
+            aside.join("documents")
+        } else {
+            aside.join("work")
+        };
+        let theirs = copy.base.join("theirs");
+        fs::rename(&place, &theirs).unwrap();
+        symlink(&theirs, &place).unwrap();
+        copy.start().unwrap();
+        let (work, returned) = if whole {
+            (theirs.join("work"), aside.join("documents"))
+        } else {
+            assert_eq!(files_in(&folder(&copy, "book")), book);
+            (theirs, folder(&copy, "work"))
+        };
+        assert!(returned.symlink_metadata().unwrap().is_symlink());
+        assert_eq!(fsio::list(&work).unwrap(), ["r2.pdf"]);
+        assert_eq!(aside.exists(), whole);
+        if whole {
+            let notices = told_folders(&copy);
+            assert_eq!(notices.len(), 1, "{notices:?}");
+            assert!(notices[0].contains(aside.to_str().unwrap()));
+        }
+    }
+}
+
 /// What a link leads to belongs to somebody else, also when it looks like work.
 #[cfg(unix)]
 #[test]

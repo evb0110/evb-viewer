@@ -33,6 +33,10 @@ export default {
         settings: {
             title: 'Impostazioni',
             changedFromDefaults: 'Modificato rispetto ai valori predefiniti: {settings}',
+            changed: 'Modificato: {settings}',
+            changedValue: '{name}: {value}',
+            changedOn: '{name}: sì',
+            changedOff: '{name}: no',
             tabs: {
                 document: 'Documento',
                 page: 'Pagina {page}',
@@ -122,7 +126,7 @@ export default {
             mixedNote: 'Le zone immagine hanno effetto con la modalità di output «Testo + immagini».',
             useMixedOutput: 'Usa output misto',
             delete: 'Elimina la zona selezionata',
-            resizeHandle: 'Ridimensiona la zona da {direction}',
+            resizeHandle: 'Ridimensiona la zona dall’{direction}',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'angolo superiore sinistro',
@@ -202,7 +206,7 @@ export default {
                 other: '{count} pagine di origine',
             }),
             technicalDetails: 'Dettagli tecnici',
-            detecting: 'Rilevamento…',
+            detecting: 'Controllo…',
             includeInOutput: 'Includi nell’output',
             excludedFromOutput: 'Escluso dall’output',
             includeSelectedInOutput: 'Includi le {count} pagine selezionate nell’output',
@@ -249,7 +253,7 @@ export default {
             sourceLoading: 'Caricamento delle pagine di origine…',
             sourceUnavailable: 'Le pagine di origine non sono disponibili',
             sourceUnavailableHint: 'Torna al lettore e riapri Pulizia delle scansioni. Se il problema persiste, riapri il documento.',
-            detectionPending: 'Rilevamento della pagina {page}',
+            detectionPending: 'Controllo della pagina {page}…',
             diagnostics: {
                 modeDecision: 'Scelta della modalità',
                 contentTrim: 'Ritaglio del contenuto',
@@ -396,8 +400,8 @@ export default {
             cutter: 'Posizione della linea divisoria',
             cutterHint: 'Trascina per spostarla; fai doppio clic per ripristinarla. Usa i tasti freccia per regolarla.',
             contentBoxFor: 'Casella del contenuto modificabile per {half}',
-            placement: 'Posizionamento di {half}; trascina o usa i tasti freccia per allinearlo a un punto di ancoraggio',
-            resizeContent: 'Ridimensiona il riquadro del contenuto di {half} da {direction}',
+            placement: 'Posizionamento della {half}; trascina o usa i tasti freccia per allinearlo a un punto di ancoraggio',
+            resizeContent: 'Ridimensiona il riquadro del contenuto della {half} ({direction})',
             resizeDirections: {
                 n: 'bordo superiore',
                 ne: 'angolo in alto a destra',
@@ -418,14 +422,32 @@ export default {
         cleanUp: 'Pulisci',
         cleanUpPage: 'Pulisci pagina {page}',
         cleanUpPages: 'Pulisci {count} pagine',
+        cleanUpAll: plural({
+            one: 'Pulisci {count} pagina',
+            other: 'Pulisci {count} pagine',
+        }),
+        cleanUpSelected: plural({
+            one: 'Pulisci {count} pagina selezionata',
+            other: 'Pulisci {count} pagine selezionate',
+        }),
+        start: {
+            copy: 'Crea una copia pulita. L’originale resta invariato.',
+            checking: 'Controllo delle pagine: {done} di {total}. Puoi già iniziare.',
+            step: 'Controllo delle pagine',
+            ready: 'Pronto. Avvia la pulizia o regola prima una pagina.',
+            worthALook: plural({
+                one: '{count} pagina merita un’occhiata',
+                other: '{count} pagine meritano un’occhiata',
+            }),
+        },
         estimateExact: 'Pagine di origine: {input} → pagine di output: {output}',
         estimateAbout: 'Pagine di origine: {input} → pagine di output: circa {output}',
         detectAll: {
-            action: 'Rileva il layout per tutte le pagine',
-            cancelDetection: 'Interrompi il rilevamento delle pagine: le pagine già rilevate mantengono il risultato',
+            action: 'Controlla tutte le pagine',
+            cancelDetection: 'Interrompi il controllo delle pagine: le pagine già controllate mantengono il risultato',
             canceling: 'Annullamento…',
-            failed: 'Rilevamento delle pagine non riuscito.',
-            evidenceMissing: 'Prima della pulizia vanno analizzate tutte le pagine. Esegui di nuovo il rilevamento.',
+            failed: 'Controllo delle pagine non riuscito.',
+            evidenceMissing: 'Prima della pulizia vanno analizzate tutte le pagine. Controlla di nuovo le pagine.',
         },
         errors: {
             encrypted: 'Questo PDF è crittografato. Inserisci la password e riprova.',
@@ -444,21 +466,20 @@ export default {
             toolsUnavailable: 'Gli strumenti necessari per la pulizia della scansione non sono disponibili su questo sistema.',
             sourceMissing: 'Il PDF di origine non è più disponibile. Potrebbe essere stato spostato o eliminato.',
             canceled: 'La pulizia della scansione è stata annullata.',
-            detectionResultsUnavailable:
-                'I risultati del rilevamento delle pagine non sono più disponibili. Esegui di nuovo il rilevamento.',
+            detectionResultsUnavailable: 'I risultati del controllo delle pagine non sono più disponibili. Controlla di nuovo le pagine.',
             internal: 'La pulizia della scansione ha avuto un errore imprevisto.',
             inkPlacementMissing:
-                'Mancano le prove per il posizionamento a inchiostro per una pagina selezionata. Esegui di nuovo il rilevamento o scegli un altro allineamento.',
+                'Mancano le prove per il posizionamento a inchiostro per una pagina selezionata. Controlla di nuovo le pagine o scegli un altro allineamento.',
             alreadyRunning: 'La pulizia della scansione è già in esecuzione.',
             detectionSubscriptionFailed:
-                'Non è stato possibile osservare il rilevamento delle pagine dopo il fallimento della sottoscrizione.',
+                'Non è stato possibile osservare il controllo delle pagine dopo il fallimento della sottoscrizione.',
             runSubscriptionFailed: 'Non è stato possibile osservare la pulizia della scansione dopo il fallimento della sottoscrizione.',
             runRecoveryFailed:
                 'Non è stato possibile recuperare la pulizia della scansione dopo il ripristino della sessione del renderer.',
             insufficientScratch: 'Spazio libero insufficiente sul disco temporaneo per analizzare questo documento.',
             insufficientScratchSpace: 'Libera spazio su disco e riprova: servono {required}, sono liberi {available}.',
         },
-        documentChangedBeforeRun: 'Il documento è cambiato durante l’arresto del rilevamento. Controllalo e avvia di nuovo la pulizia.',
+        documentChangedBeforeRun: 'Il documento è cambiato durante il controllo delle pagine. Rivedilo e avvia di nuovo la pulizia.',
         runDisabled: {
             noSource: 'Apri un PDF di origine prima di avviare la pulizia.',
             allBlank: 'Non rimane nessuna pagina. Disattiva «Salta le pagine vuote».',
@@ -500,7 +521,7 @@ export default {
             showDetails: 'Mostra i dettagli dell’avanzamento. {status}',
             step: {
                 read: 'Leggi le immagini delle pagine',
-                detect: 'Rileva il layout della pagina',
+                detect: 'Controlla il layout della pagina',
                 compare: 'Ricontrolla le pagine incerte',
                 prepare: 'Prepara il documento',
                 clean: 'Pulisci le pagine',
@@ -524,7 +545,7 @@ export default {
             detail: {
                 queued: 'In attesa di avvio',
                 read: 'Lettura delle immagini delle pagine',
-                detect: 'Rilevamento del layout',
+                detect: 'Controllo del layout',
                 compare: 'Ricontrollo delle pagine incerte',
                 calibrate: 'Allineamento del posizionamento',
                 starting: 'Avvio della pulizia',
@@ -1690,8 +1711,8 @@ export default {
             argsUnreadable:
                 '{label}: non è stato possibile decifrare gli argomenti di avvio su questo computer. Inseriscili di nuovo nelle Impostazioni.',
             unmatchedQuote: 'Gli argomenti di avvio contengono una virgoletta non chiusa.',
-            shadowSameAsBase: 'La cartella ombra di Codex deve essere diversa dalla cartella di base.',
-            shadowCodexOnly: '{label}: una cartella ombra vale solo per le istanze di Codex.',
+            shadowSameAsBase: 'La directory home alternativa di Codex deve essere diversa dalla directory di base.',
+            shadowCodexOnly: '{label}: una directory home alternativa vale solo per le istanze di Codex.',
             instanceNotConfigured: 'L’istanza del provider dell’assistente «{id}» non è configurata.',
             storeUnsupported: 'Il file delle istanze del provider dell’assistente non è in un formato supportato.',
             launchArgUnsupported:
@@ -1725,7 +1746,7 @@ export default {
             imageShare: '{percent}% immagini',
             noImages: 'Nessuna immagine',
             dpi: '~{dpi} DPI',
-            flateImages: '{count} Flate/non compresse',
+            flateImages: 'Flate/non compresse: {count}',
             jpegImages: '{count} JPEG',
             monochromeImages: '{count} a 1 bit',
             scannedPages: plural({
@@ -2175,7 +2196,7 @@ export default {
         noFileOpen: 'Nessun file aperto',
         unsavedChanges: 'Modifiche non salvate: fai clic per salvare',
         allSaved: 'Tutte le modifiche salvate',
-        saveFailed: 'Ultimo salvataggio non riuscito',
+        saveFailed: 'Salvataggio non riuscito',
         saveChanges: 'Salva modifiche',
         savingChanges: 'Salvataggio modifiche',
         fileSizeUnknown: 'Dimensione: -',
@@ -2448,7 +2469,7 @@ export default {
         stillInstalling:
             'L’ultimo aggiornamento non è terminato: il sistema lo sta ancora installando. Attendi qualche minuto, poi riapri l’app. Se non termina, riavvia il computer.',
         installIncomplete:
-            'L’aggiornamento si è fermato a metà, quindi l’app potrebbe non aprirsi più. Se il disco è pieno, libera spazio. Poi apri un terminale ed esegui “sudo dpkg --configure -a”. Se l’app continua a non aprirsi, installala di nuovo dal sito web.',
+            'L’aggiornamento si è fermato a metà, quindi l’app potrebbe non aprirsi più. Se il disco è pieno, libera spazio. Poi apri un terminale ed esegui «sudo dpkg --configure -a». Se l’app continua a non aprirsi, installala di nuovo dal sito web.',
         setupIncomplete:
             'L’ultimo aggiornamento non è stato completato. I tuoi documenti sono al sicuro. Scarica il programma di installazione dal sito web ed eseguilo per completare l’aggiornamento.',
         packagesBusy:
@@ -2467,7 +2488,7 @@ export default {
         installForMeAction: 'Installa solo per me',
         installWithAdministratorAction: 'Installa con un amministratore',
         administratorReadyDescription:
-            'L’app si chiude, il tuo lavoro resta salvato e si apre una finestra con la versione {version}. Trascina l’app sulla cartella Applicazioni e scegli “Sostituisci”. Il Mac chiede quindi il nome e la password di un amministratore. Al termine, riapri l’app.',
+            'L’app si chiude, il tuo lavoro resta salvato e si apre una finestra con la versione {version}. Trascina l’app sulla cartella Applicazioni e scegli «Sostituisci». Il Mac chiede quindi il nome e la password di un amministratore. Al termine, riapri l’app.',
         quitAndOpenAction: 'Esci e apri',
         newerCopyTitle: 'Una versione più recente è installata per te',
         newerCopyDescription:

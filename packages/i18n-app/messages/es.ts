@@ -33,6 +33,10 @@ export default {
         settings: {
             title: 'Ajustes',
             changedFromDefaults: 'Cambiado respecto a los valores predeterminados: {settings}',
+            changed: 'Cambiado: {settings}',
+            changedValue: '{name}: {value}',
+            changedOn: '{name}: sí',
+            changedOff: '{name}: no',
             tabs: {
                 document: 'Documento',
                 page: 'Página {page}',
@@ -122,7 +126,7 @@ export default {
             mixedNote: 'Las zonas de imagen se aplican con el modo de salida «Texto + imágenes».',
             useMixedOutput: 'Usar salida mixta',
             delete: 'Eliminar la zona seleccionada',
-            resizeHandle: 'Cambiar el tamaño de la zona desde {direction}',
+            resizeHandle: 'Cambiar el tamaño de la zona desde la {direction}',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'esquina superior izquierda',
@@ -201,7 +205,7 @@ export default {
                 other: '{count} páginas de origen',
             }),
             technicalDetails: 'Detalles técnicos',
-            detecting: 'Detectando…',
+            detecting: 'Comprobando…',
             includeInOutput: 'Incluir en la salida',
             excludedFromOutput: 'Excluido de la salida',
             includeSelectedInOutput: 'Incluir {count} páginas seleccionadas en la salida',
@@ -248,7 +252,7 @@ export default {
             sourceUnavailable: 'Las páginas de origen no están disponibles',
             sourceUnavailableHint:
                 'Vuelve al lector y abre de nuevo Limpieza de escaneos. Si el problema persiste, vuelve a abrir el documento.',
-            detectionPending: 'Detectando página {page}',
+            detectionPending: 'Comprobando página {page}',
             diagnostics: {
                 modeDecision: 'Decisión de modo',
                 contentTrim: 'Recorte de contenido',
@@ -395,8 +399,8 @@ export default {
             cutter: 'Posición de la línea divisoria',
             cutterHint: 'Arrastra para moverla; haz doble clic para restablecerla. Usa las teclas de flecha para desplazarla poco a poco.',
             contentBoxFor: 'Cuadro de contenido editable para {half}',
-            placement: 'Colocación de {half}; arrastra o usa las teclas de flecha para ajustarla a un anclaje',
-            resizeContent: 'Cambia el tamaño del cuadro de contenido de {half} desde {direction}',
+            placement: 'Colocación de la {half}; arrastra o usa las teclas de flecha para ajustarla a un anclaje',
+            resizeContent: 'Cambia el tamaño del cuadro de contenido de la {half} ({direction})',
             resizeDirections: {
                 n: 'borde superior',
                 ne: 'esquina superior derecha',
@@ -417,14 +421,32 @@ export default {
         cleanUp: 'Limpiar',
         cleanUpPage: 'Limpiar página {page}',
         cleanUpPages: 'Limpiar {count} páginas',
+        cleanUpAll: plural({
+            one: 'Limpiar {count} página',
+            other: 'Limpiar {count} páginas',
+        }),
+        cleanUpSelected: plural({
+            one: 'Limpiar {count} página seleccionada',
+            other: 'Limpiar {count} páginas seleccionadas',
+        }),
+        start: {
+            copy: 'Crea una copia limpia. El original no cambia.',
+            checking: 'Comprobando páginas: {done} de {total}. Ya puede empezar.',
+            step: 'Comprobando páginas',
+            ready: 'Listo. Inicie la limpieza o ajuste antes una página.',
+            worthALook: plural({
+                one: 'Conviene mirar {count} página',
+                other: 'Conviene mirar {count} páginas',
+            }),
+        },
         estimateExact: 'Páginas de origen: {input} → páginas de salida: {output}',
         estimateAbout: 'Páginas de origen: {input} → páginas de salida: unas {output}',
         detectAll: {
-            action: 'Detectar el diseño de todas las páginas',
-            cancelDetection: 'Detener la detección de páginas: las páginas ya detectadas conservan su resultado',
+            action: 'Comprobar todas las páginas',
+            cancelDetection: 'Detener la comprobación de páginas: las páginas ya comprobadas conservan su resultado',
             canceling: 'Cancelando…',
-            failed: 'Error en la detección de páginas.',
-            evidenceMissing: 'Antes de la limpieza hay que analizar todas las páginas. Vuelve a ejecutar la detección.',
+            failed: 'Error al comprobar las páginas.',
+            evidenceMissing: 'Antes de la limpieza hay que analizar todas las páginas. Vuelve a comprobar las páginas.',
         },
         errors: {
             encrypted: 'Este PDF está cifrado. Introduce la contraseña y vuelve a intentarlo.',
@@ -443,18 +465,19 @@ export default {
             toolsUnavailable: 'Las herramientas necesarias para limpiar el escaneo no están disponibles en este sistema.',
             sourceMissing: 'El PDF de origen ya no está disponible. Es posible que se haya movido o eliminado.',
             canceled: 'Se canceló la limpieza del escaneo.',
-            detectionResultsUnavailable: 'Los resultados de detección de páginas ya no están disponibles. Detecta las páginas de nuevo.',
+            detectionResultsUnavailable:
+                'Los resultados de la comprobación de páginas ya no están disponibles. Vuelve a comprobar las páginas.',
             internal: 'La limpieza del escaneo falló inesperadamente.',
             inkPlacementMissing:
-                'No hay pruebas de colocación por tinta para una página seleccionada. Detecta las páginas de nuevo o elige otra alineación.',
+                'No hay pruebas de colocación por tinta para una página seleccionada. Vuelve a comprobar las páginas o elige otra alineación.',
             alreadyRunning: 'La limpieza del escaneo ya está en curso.',
-            detectionSubscriptionFailed: 'No se pudo observar la detección de páginas después de que fallara la suscripción.',
+            detectionSubscriptionFailed: 'No se pudo observar la comprobación de páginas después de que fallara la suscripción.',
             runSubscriptionFailed: 'No se pudo observar la limpieza del escaneo después de que fallara la suscripción.',
             runRecoveryFailed: 'No se pudo recuperar la limpieza del escaneo después de restaurar la sesión del proceso de renderizado.',
             insufficientScratch: 'No hay suficiente espacio libre en el disco temporal para analizar este documento.',
             insufficientScratchSpace: 'Libera espacio en disco e inténtalo de nuevo: se necesitan {required} y hay {available} libres.',
         },
-        documentChangedBeforeRun: 'El documento cambió mientras se detenía la detección. Revísalo e inicia la limpieza de nuevo.',
+        documentChangedBeforeRun: 'El documento cambió mientras se comprobaban las páginas. Revísalo e inicia la limpieza de nuevo.',
         runDisabled: {
             noSource: 'Abre un PDF de origen antes de iniciar la limpieza.',
             allBlank: 'No quedan páginas. Desactiva «Saltar páginas en blanco».',
@@ -496,7 +519,7 @@ export default {
             showDetails: 'Mostrar detalles del progreso. {status}',
             step: {
                 read: 'Leer imágenes de página',
-                detect: 'Detectar diseño de página',
+                detect: 'Comprobar diseño de página',
                 compare: 'Revisar páginas dudosas',
                 prepare: 'Preparar documento',
                 clean: 'Limpiar páginas',
@@ -520,7 +543,7 @@ export default {
             detail: {
                 queued: 'Esperando para empezar',
                 read: 'Leyendo imágenes de página',
-                detect: 'Detectando el diseño de página',
+                detect: 'Comprobando el diseño de página',
                 compare: 'Revisando páginas dudosas',
                 calibrate: 'Alineando la colocación de páginas',
                 starting: 'Iniciando la limpieza',
@@ -572,7 +595,7 @@ export default {
             }),
         },
         sourceTextOmitted:
-            'Se omitió el texto original en la salida de {count} página(s) de origen: {pages}. La búsqueda y la copia no están disponibles en las páginas de salida afectadas. Ejecute OCR en el PDF limpio para recuperar el texto buscable.',
+            'Se omitió el texto original en la salida de {count} página(s) de origen: {pages}. La búsqueda y la copia no están disponibles en las páginas de salida afectadas. Ejecuta OCR en el PDF limpio para recuperar el texto buscable.',
         sourceTextOmittedMorePages: '{pages} y {remaining} más',
         accessibilityTagsRemoved:
             'Se eliminaron las etiquetas de accesibilidad porque las páginas limpiadas ya no coinciden con la estructura original del documento.',
@@ -1208,7 +1231,7 @@ export default {
             options: {
                 balanced: 'Equilibrado',
                 accurate: 'Usar diccionarios',
-                'poor-scan': 'Escaneo pobre',
+                'poor-scan': 'Escaneo deficiente',
             },
             help: {
                 balanced: 'Usar los ajustes de reconocimiento predeterminados.',
@@ -1679,8 +1702,8 @@ export default {
             secretUnreadable: '{label}: no se pudo descifrar el secreto {name} en este equipo. Vuelve a introducirlo en Ajustes.',
             argsUnreadable: '{label}: no se pudieron descifrar los argumentos de inicio en este equipo. Vuelve a introducirlos en Ajustes.',
             unmatchedQuote: 'Los argumentos de inicio tienen una comilla sin cerrar.',
-            shadowSameAsBase: 'El directorio sombra de Codex debe ser distinto de su directorio base.',
-            shadowCodexOnly: '{label}: un directorio sombra solo se aplica a instancias de Codex.',
+            shadowSameAsBase: 'El directorio de inicio alternativo de Codex debe ser distinto de su directorio base.',
+            shadowCodexOnly: '{label}: un directorio de inicio alternativo solo se aplica a instancias de Codex.',
             instanceNotConfigured: 'La instancia de proveedor del asistente «{id}» no está configurada.',
             storeUnsupported: 'El archivo de instancias de proveedor del asistente no tiene un formato compatible.',
             launchArgUnsupported:
@@ -2001,8 +2024,8 @@ export default {
             one: '{count} resultado',
             other: '{count} resultados',
         }),
-        forQuery: 'para “{query}”',
-        showingRange: 'Coincidencias {start}–{end}. Continúe con Siguiente o Anterior.',
+        forQuery: 'para «{query}»',
+        showingRange: 'Coincidencias {start}–{end}. Continúa con Siguiente o Anterior.',
         page: 'Página {page}',
         pageWithCount: plural({
             one: 'Página {page} ({count} coincidencia)',
@@ -2274,7 +2297,7 @@ export default {
             'Envía un recuento anónimo al día a nuestro propio servidor de analítica con la versión de la aplicación, el sistema operativo, la arquitectura, la distribución y si es el primer recuento de esa semana o mes. No se envía ningún identificador, dato de documento ni ruta de archivo.',
         general: 'General',
         author: 'Nombre del autor',
-        authorPlaceholder: 'Su nombre para anotaciones',
+        authorPlaceholder: 'Tu nombre para anotaciones',
         authorDescription: 'Se muestra como autor en notas adhesivas y comentarios.',
         suppressUnencryptedSaveNotice: 'No avisar antes de eliminar la protección con contraseña del PDF',
         suppressUnencryptedSaveNoticeDescription: 'El PDF guardado no requerirá la contraseña original.',
@@ -2616,7 +2639,7 @@ export default {
             unclearVersionKept:
                 'Se conservó como {path} una versión anterior de este PDF o de otro cuyo nombre solo se diferencia en las mayúsculas. Compara los archivos antes de eliminar {path}. Este aviso vuelve cada vez que abres uno de los dos PDF hasta que lo cierres.',
             browserStorageTitle: 'El almacenamiento del navegador no está disponible',
-            browserStorageDescription: '“{name}” está abierto en memoria, pero no volverá a aparecer tras recargar.',
+            browserStorageDescription: '«{name}» está abierto en memoria, pero no volverá a aparecer tras recargar.',
             xfaFormUnsupportedTitle: 'Formulario XFA no compatible',
             xfaFormUnsupportedDescription:
                 'Este PDF usa un formulario XFA dinámico que EVB Viewer no puede mostrar. Solo se muestran sus páginas estáticas de sustitución.',
@@ -2687,8 +2710,8 @@ export default {
             unencryptedSaveCopy: 'Guardar una copia…',
             assistantRemovedTitle: '¿Guardar sin las páginas eliminadas?',
             assistantRemovedDescription: plural({
-                one: 'El asistente eliminó {count} página de este documento desde el último guardado. Si guarda ahora, esa página también desaparecerá del archivo. Si cancela, el archivo y sus cambios sin guardar quedan como están.',
-                other: 'El asistente eliminó {count} páginas de este documento desde el último guardado. Si guarda ahora, esas páginas también desaparecerán del archivo. Si cancela, el archivo y sus cambios sin guardar quedan como están.',
+                one: 'El asistente eliminó {count} página de este documento desde el último guardado. Si guardas ahora, esa página también desaparecerá del archivo. Si cancelas, el archivo y tus cambios sin guardar quedan como están.',
+                other: 'El asistente eliminó {count} páginas de este documento desde el último guardado. Si guardas ahora, esas páginas también desaparecerán del archivo. Si cancelas, el archivo y tus cambios sin guardar quedan como están.',
             }),
         },
         export: {
@@ -2851,7 +2874,7 @@ export default {
             hearNoMore: 'No volver a avisar',
             documentLeftOut: 'No se pudo recuperar un documento de una sesión anterior. Sus archivos se conservan en {path}.',
             documentExposed:
-                'No se pudo recuperar un documento de una sesión anterior. Sus archivos están en {path}. No inicie una versión anterior de EVB Viewer hasta que estos archivos se hayan movido a otra carpeta, porque los eliminaría.',
+                'No se pudo recuperar un documento de una sesión anterior. Sus archivos están en {path}. No inicies una versión anterior de EVB Viewer hasta que estos archivos se hayan movido a otra carpeta, porque los eliminaría.',
             changesLeftOut:
                 'No se pudieron leer algunos cambios sin guardar. Los demás están abiertos y se conserva una copia completa en {path}.',
             windowLeftOut: 'No se pudieron volver a abrir las pestañas de una ventana anterior. Sus datos se conservan en {path}.',

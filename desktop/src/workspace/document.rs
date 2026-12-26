@@ -93,6 +93,8 @@ pub struct SharedDocument {
     /// The document is a repaired copy that may lack pages of its damaged file.
     pub pages_missing: bool,
     views: usize,
+    /// The views whose Scan Cleanup workspace shows this document's review.
+    pub(super) scan_views: Vec<gpui::WeakEntity<crate::viewport::Viewer>>,
     notes: NoteDrafts,
     pictures: Vec<Picture>,
     drafts: Drafts,
@@ -250,6 +252,7 @@ impl SharedDocument {
             partial_saves: 0,
             failed_save: None,
             views: 0,
+            scan_views: Vec::new(),
             notes: NoteDrafts::new(),
             pictures: Vec::new(),
             drafts: Drafts::default(),
