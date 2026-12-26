@@ -85,6 +85,7 @@ pub(super) struct NativeViews {
     pub(super) hit_test_callback: Option<HitTestCallback>,
     pub(super) focused_callback: Option<Box<dyn FnMut(NativeViewId)>>,
     pub(super) key_down_before_callback: Option<Box<dyn FnMut(KeyDownEvent) -> bool>>,
+    dropped: bool,
 }
 
 struct AttachedView {
@@ -141,6 +142,26 @@ impl Placement {
 }
 
 impl NativeViews {
+    /// Drops GPUI callbacks and retained input events once the platform window is
+    /// tearing down, preventing re-entrant dispatch from reinstalling them.
+    pub(super) fn clear_for_drop(&mut self) {
+        self.dropped = true;
+        self.passed_up_key_equivalent = None;
+        self.hit_test_callback = None;
+        self.focused_callback = None;
+        self.key_down_before_callback = None;
+    }
+
+    pub(super) fn restore_callback<T>(
+        &mut self,
+        slot: impl FnOnce(&mut Self) -> &mut Option<T>,
+        callback: T,
+    ) {
+        if !self.dropped {
+            *slot(self) = Some(callback);
+        }
+    }
+
     fn shown(&self, id: NativeViewId) -> Option<&AttachedView> {
         self.views
             .iter()
@@ -811,7 +832,8 @@ fn hit_test_native_view(
     drop(lock);
     let id = callback(position);
     let mut lock = window_state.lock();
-    lock.native_views.hit_test_callback = Some(callback);
+    lock.native_views
+        .restore_callback(|views| &mut views.hit_test_callback, callback);
     id.filter(|id| lock.native_views.shown(*id).is_some())
 }
 
@@ -1107,7 +1129,10 @@ extern "C" fn make_first_responder(this: &AnyObject, _: Sel, responder: *mut Any
                 let callback = window_state.lock().native_views.focused_callback.take();
                 if let Some(mut callback) = callback {
                     callback(requested);
-                    window_state.lock().native_views.focused_callback = Some(callback);
+                    window_state
+                        .lock()
+                        .native_views
+                        .restore_callback(|views| &mut views.focused_callback, callback);
                 }
             }
         }
@@ -1230,7 +1255,10 @@ fn offer_key_down_before_native_view(
         return false;
     };
     let handled = callback(key_down);
-    window_state.lock().native_views.key_down_before_callback = Some(callback);
+    window_state
+        .lock()
+        .native_views
+        .restore_callback(|views| &mut views.key_down_before_callback, callback);
     handled
 }
 
@@ -1244,22 +1272,28 @@ fn pass_key_down_to_gpui(window_state: &Rc<Mutex<MacWindowState>>, key_down: Key
 
 /// Dispatches input in GPUI, and returns whether GPUI used it.
 fn pass_input_to_gpui(window_state: &Rc<Mutex<MacWindowState>>, input: PlatformInput) -> bool {
-    let Some(mut callback) = window_state.lock().event_callback.take() else {
+    let Some(mut callback) = window_state.lock().callbacks.event.take() else {
         return false;
     };
     let handled = !callback(input).propagate;
-    window_state.lock().event_callback = Some(callback);
+    window_state
+        .lock()
+        .callbacks
+        .restore(|callbacks| &mut callbacks.event, callback);
     handled
 }
 
 /// Dispatches a mouse press over a native view in GPUI, and returns whether an
 /// element in front of the view kept it from the view.
 fn gpui_keeps_press(window_state: &Rc<Mutex<MacWindowState>>, mouse_down: PlatformInput) -> bool {
-    let Some(mut callback) = window_state.lock().event_callback.take() else {
+    let Some(mut callback) = window_state.lock().callbacks.event.take() else {
         return false;
     };
     let result = callback(mouse_down);
-    window_state.lock().event_callback = Some(callback);
+    window_state
+        .lock()
+        .callbacks
+        .restore(|callbacks| &mut callbacks.event, callback);
     !result.propagate || result.default_prevented
 }
 
@@ -1433,10 +1467,13 @@ extern "C" fn become_first_responder(this: &AnyObject, _: Sel) -> Bool {
                     return;
                 }
                 lock.previous_modifiers_changed_event = Some(event.clone());
-                if let Some(mut callback) = lock.event_callback.take() {
+                if let Some(mut callback) = lock.callbacks.event.take() {
                     drop(lock);
                     callback(event);
-                    window_state.lock().event_callback = Some(callback);
+                    window_state
+                        .lock()
+                        .callbacks
+                        .restore(|callbacks| &mut callbacks.event, callback);
                 }
             })
             .detach();

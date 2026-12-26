@@ -13778,3 +13778,286 @@ fn a_closed_window_ends_the_wait_for_its_opening_tabs(cx: &mut gpui::TestAppCont
         assert!(session.inspected.is_none(), "and nothing was proved");
     });
 }
+
+/// Opening and closing document windows alongside a surviving window must leave
+/// zero live entities from the closed window and zero stale window/tab entries
+/// in globals (`Session`, `Assistant`, `ActiveSashes`).
+#[gpui::test]
+fn closing_a_workspace_window_releases_every_live_entity_and_global_entry(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::assistant::{chat::DocumentTab, models::Choice, panel, runtime::Assistant};
+    use crate::shell::settings::PreferenceEdit;
+    use gpui::{AnyWeakEntity, Modifiers, MouseButton};
+    use std::{cell::Cell, rc::Rc};
+
+    fn track<T: 'static>(
+        name: &'static str,
+        entity: &Entity<T>,
+        live_entities: &Rc<Cell<usize>>,
+        tracked: &mut Vec<(&'static str, AnyWeakEntity)>,
+        cx: &App,
+    ) {
+        live_entities.set(live_entities.get() + 1);
+        let live = Rc::clone(live_entities);
+        cx.observe_release(entity, move |_, _| {
+            live.set(live.get() - 1);
+        })
+        .detach();
+        tracked.push((name, entity.downgrade().into()));
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let doc_a = root.path().join("a.pdf");
+    let doc_b = root.path().join("b.pdf");
+    std::fs::write(&doc_a, b"%PDF-1.4\n%A\n").unwrap();
+    std::fs::write(&doc_b, b"%PDF-1.4\n%B\n").unwrap();
+
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
+        crate::assistant::runtime::install_with(
+            Some(root.path().join("assistant")),
+            true,
+            Vec::new(),
+            cx,
+        );
+        assert!(crate::assistant::runtime::enabled(cx));
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(doc_a.clone(), page);
+        window::open(options.clone(), vec![Seed::opened(Ok(opened))], None, cx);
+        options
+    });
+    cx.run_until_parked();
+
+    let first = cx.read(|cx| workspaces(cx)[0]);
+    {
+        let mut visual_a = gpui::VisualTestContext::from_window(first.window(), cx);
+        visual_a.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    cx.run_until_parked();
+
+    for cycle in 0..2 {
+        let snapshot = cx.update(|cx| cx.leak_detector_snapshot());
+        cx.update(|cx| {
+            let opened = cx
+                .global::<Session>()
+                .readers
+                .inert_pdf(doc_b.clone(), page);
+            window::open(options.clone(), vec![Seed::opened(Ok(opened))], None, cx);
+        });
+        cx.run_until_parked();
+
+        let second = cx.read(|cx| {
+            workspaces(cx)
+                .into_iter()
+                .find(|handle| handle.window_id() != first.window_id())
+                .expect("second window")
+        });
+        let second_id = second.window_id();
+
+        let live_entities = Rc::new(Cell::new(0usize));
+        let mut tracked: Vec<(&'static str, AnyWeakEntity)> = Vec::new();
+        let owner_tab: DocumentTab;
+        {
+            let mut visual = gpui::VisualTestContext::from_window(second.window(), cx);
+            owner_tab = second
+                .update(&mut visual, |workspace, window, cx| {
+                    let tab = workspace.agent_tabs().0.unwrap().clone();
+                    let viewer = workspace.active_viewer().cloned().unwrap();
+                    panel::toggle(Some(tab.clone()), Some(viewer.clone()), window, cx);
+                    let doc_tab = DocumentTab {
+                        tab,
+                        document: viewer.read(cx).owner().map(|s| s.read(cx).key),
+                    };
+                    cx.global_mut::<Assistant>()
+                        .tab_choices
+                        .insert((doc_tab.clone(), "test-instance".into()), Choice::default());
+                    *close_answers(window, cx) = Confirmations::default();
+                    set_front(window.window_handle(), cx);
+
+                    let ws_entity = cx.entity();
+                    let toasts = workspace.toasts();
+                    let shared = viewer.read(cx).owner();
+                    track(
+                        "WorkspaceWindow",
+                        &ws_entity,
+                        &live_entities,
+                        &mut tracked,
+                        cx,
+                    );
+                    track("Viewer", &viewer, &live_entities, &mut tracked, cx);
+                    track("ToastHost", &toasts, &live_entities, &mut tracked, cx);
+                    if let Some(shared) = shared {
+                        track("SharedDocument", &shared, &live_entities, &mut tracked, cx);
+                    }
+                    let panel = &cx.global::<Assistant>().panels[&doc_tab];
+                    let field = panel.field.clone();
+                    let popover = panel.popover.clone();
+                    let picker_search = panel.picker_search.clone();
+                    track(
+                        "AssistantPanel.field",
+                        &field,
+                        &live_entities,
+                        &mut tracked,
+                        cx,
+                    );
+                    track(
+                        "AssistantPanel.popover",
+                        &popover,
+                        &live_entities,
+                        &mut tracked,
+                        cx,
+                    );
+                    track(
+                        "AssistantPanel.picker_search",
+                        &picker_search,
+                        &live_entities,
+                        &mut tracked,
+                        cx,
+                    );
+                    doc_tab
+                })
+                .unwrap();
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+
+            // On the second cycle, also start a real assistant resize sash drag
+            // and close the window mid-drag to verify ActiveSashes clears on close.
+            if cycle == 1 {
+                let sash_id = visual.update(|window, _| panel::sash_id(window));
+                let center = visual
+                    .read(|cx| ui::sash::painted_sash(sash_id, cx))
+                    .expect("assistant resize sash")
+                    .line
+                    .center();
+                visual.simulate_mouse_down(center, MouseButton::Left, Modifiers::none());
+                assert!(visual.read(ui::Sash::is_any_dragging));
+            }
+
+            // Close the second window directly without advancing any background timer.
+            visual.update(|window, _| window.remove_window());
+        }
+        cx.run_until_parked();
+
+        let still_alive: Vec<&'static str> = tracked
+            .iter()
+            .filter_map(|(name, weak)| weak.upgrade().map(|_| *name))
+            .collect();
+        assert_eq!(
+            live_entities.get(),
+            0,
+            "cycle {cycle}: live entity count after closing window must be 0 (alive: {still_alive:?})"
+        );
+        assert!(
+            still_alive.is_empty(),
+            "cycle {cycle}: closed window leaked entities: {still_alive:?}"
+        );
+        cx.read(|cx| {
+            assert!(
+                !ui::Sash::is_any_dragging(cx),
+                "cycle {cycle}: ActiveSashes must clear when its window closes"
+            );
+            let assistant = cx.global::<Assistant>();
+            assert!(
+                !assistant.panels.contains_key(&owner_tab),
+                "cycle {cycle}: Assistant.panels must retire immediately on window close"
+            );
+            assert!(
+                !assistant
+                    .tab_choices
+                    .keys()
+                    .any(|(tab, _)| tab == &owner_tab),
+                "cycle {cycle}: Assistant.tab_choices must retire immediately on window close"
+            );
+            let session = cx.global::<Session>();
+            assert!(
+                !session.closing.contains_key(&second_id),
+                "cycle {cycle}: Session.closing must drop closed WindowId"
+            );
+            assert!(
+                session
+                    .front
+                    .is_none_or(|handle| handle.window_id() != second_id),
+                "cycle {cycle}: Session.front must clear closed window"
+            );
+            assert!(
+                session.documents.iter().all(|weak| weak.is_upgradable()),
+                "cycle {cycle}: Session.documents must not accumulate dead weak references"
+            );
+        });
+        cx.update(|cx| cx.assert_no_new_leaks(&snapshot));
+    }
+
+    // Surviving window A remains healthy after closing both B windows.
+    cx.read(|cx| assert_eq!(workspaces(cx).len(), 1));
+    first
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| assert!(workspaces(cx).is_empty()));
+}
+
+/// Closing a window when `Assistant.panels` and `chats` are empty must still
+/// retire stale `Assistant.tab_choices` entries for that window's tabs.
+#[gpui::test]
+fn closing_a_window_retires_assistant_tab_choices_when_panels_are_empty(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::assistant::{chat::DocumentTab, models::Choice, runtime::Assistant};
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("only.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+    });
+    cx.run_until_parked();
+
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let owner_tab = handle
+        .update(cx, |workspace, _, cx| {
+            let tab = workspace.agent_tabs().0.unwrap().clone();
+            let viewer = workspace.active_viewer().cloned().unwrap();
+            let doc_tab = DocumentTab {
+                tab,
+                document: viewer.read(cx).owner().map(|s| s.read(cx).key),
+            };
+            let assistant = cx.global_mut::<Assistant>();
+            assert!(assistant.panels.is_empty());
+            assistant
+                .tab_choices
+                .insert((doc_tab.clone(), "inst".into()), Choice::default());
+            doc_tab
+        })
+        .unwrap();
+
+    handle
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        let assistant = cx.global::<Assistant>();
+        assert!(
+            !assistant
+                .tab_choices
+                .keys()
+                .any(|(tab, _)| tab == &owner_tab),
+            "tab_choices must not leak when panels and chats are empty"
+        );
+    });
+}

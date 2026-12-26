@@ -266,14 +266,13 @@ impl Viewer {
 
     /// Observes visibility probes so hidden tabs shed tiles right after
     /// `PROBE_SETTLES` without idle polling.
-    pub(super) fn watch_visibility_probe(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn watch_visibility_probe(&mut self, cx: &mut Context<Self>) -> gpui::Subscription {
         if !cx.has_global::<VisibilityProbe>() {
             cx.set_global(VisibilityProbe(None));
         }
         cx.observe_global::<VisibilityProbe>(|viewer, cx| {
             viewer.schedule_hidden_release(cx);
         })
-        .detach();
     }
 
     /// After each painted frame: `failures` are the errors of tiles that

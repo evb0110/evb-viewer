@@ -527,13 +527,13 @@ impl Viewer {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> gpui::Subscription {
         let focus = cx.focus_handle();
-        cx.on_blur(&focus, window, |viewer, _, cx| {
+        let subscription = cx.on_blur(&focus, window, |viewer, _, cx| {
             viewer.scan_release_compare_original(cx);
-        })
-        .detach();
+        });
         self.scan.focus = Some(focus);
+        subscription
     }
 
     pub(in crate::viewport) fn scan_clear_compare_original(&mut self) -> bool {

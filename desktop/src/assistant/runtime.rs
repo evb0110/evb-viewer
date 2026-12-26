@@ -502,6 +502,7 @@ pub fn install_with(
     .detach();
     cx.on_window_closed(|cx, window_id| {
         super::panel::retire_guide(window_id.as_u64(), cx);
+        retire_documents(cx);
     })
     .detach();
     schedule_usage(cx);
@@ -1021,8 +1022,11 @@ impl DocumentTab {
 }
 
 fn retire_documents(cx: &mut App) {
-    let assistant = cx.global::<Assistant>();
+    let Some(assistant) = cx.try_global::<Assistant>() else {
+        return;
+    };
     if assistant.panels.is_empty()
+        && assistant.tab_choices.is_empty()
         && assistant
             .chats
             .as_ref()

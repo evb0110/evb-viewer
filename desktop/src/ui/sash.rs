@@ -66,9 +66,9 @@ struct ActiveDrag {
     _escape: Option<Subscription>,
 }
 
-#[derive(Default)]
 struct ActiveSashes {
     drag: Option<ActiveDrag>,
+    _on_window_closed: Subscription,
 }
 
 impl Global for ActiveSashes {}
@@ -174,9 +174,7 @@ impl Sash {
         cx: &mut App,
     ) {
         let id = id.into();
-        if !cx.has_global::<ActiveSashes>() {
-            cx.set_global(ActiveSashes::default());
-        }
+        ensure_global(cx);
         let state = cx.global_mut::<ActiveSashes>();
         state.drag = live.map(|size| ActiveDrag {
             window,
@@ -226,7 +224,19 @@ fn compute_size(panel: SashPanel, start_size: f32, delta: f32, (min, max): (f32,
 
 fn ensure_global(cx: &mut App) {
     if !cx.has_global::<ActiveSashes>() {
-        cx.set_global(ActiveSashes::default());
+        let on_window_closed = cx.on_window_closed(|cx, window_id| {
+            let clear = cx
+                .try_global::<ActiveSashes>()
+                .and_then(|s| s.drag.as_ref())
+                .is_some_and(|d| d.window == window_id);
+            if clear {
+                cx.global_mut::<ActiveSashes>().drag = None;
+            }
+        });
+        cx.set_global(ActiveSashes {
+            drag: None,
+            _on_window_closed: on_window_closed,
+        });
     }
 }
 
@@ -1266,5 +1276,64 @@ mod tests {
             view.run_until_parked();
             let _ = std::fs::remove_dir_all(&root);
         }
+    }
+
+    #[gpui::test]
+    fn closing_a_window_during_sash_drag_releases_captured_entities(cx: &mut TestAppContext) {
+        struct CapturingHost {
+            target: gpui::Entity<Panels>,
+        }
+        impl Render for CapturingHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let target = self.target.clone();
+                div().relative().size_full().child(Sash::new(
+                    "captured-sash",
+                    "Resize",
+                    Axis::Horizontal,
+                    240.0,
+                    SashPanel::Before,
+                    [SashAdjacent::Panel, SashAdjacent::Panel],
+                    240.0,
+                    120.0..=480.0,
+                    240.0,
+                    move |next, _, _, cx| {
+                        target.update(cx, |panels, _| panels.width = next);
+                    },
+                ))
+            }
+        }
+
+        let snapshot = cx.update(|cx| cx.leak_detector_snapshot());
+        let captured = cx.new(|_| Panels {
+            width: 240.0,
+            committed: Vec::new(),
+        });
+        let weak_captured = captured.downgrade();
+        let handle = cx.add_window(|_, _| CapturingHost { target: captured });
+        let weak_view = handle.root(cx).expect("root entity").downgrade();
+
+        {
+            let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+            let center = visual
+                .read(|cx| painted_sash("captured-sash", cx))
+                .expect("painted sash")
+                .line
+                .center();
+            visual.simulate_mouse_down(center, MouseButton::Left, Modifiers::none());
+            assert!(visual.read(Sash::is_any_dragging));
+            visual.update(|window, _| window.remove_window());
+        }
+        cx.run_until_parked();
+
+        assert!(
+            !cx.read(Sash::is_any_dragging),
+            "closing a window mid-drag must clear ActiveSashes"
+        );
+        assert!(
+            weak_view.upgrade().is_none() && weak_captured.upgrade().is_none(),
+            "entities captured by an active sash drag must drop when the window closes"
+        );
+        cx.update(|cx| cx.assert_no_new_leaks(&snapshot));
     }
 }

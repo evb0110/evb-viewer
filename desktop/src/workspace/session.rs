@@ -39,7 +39,10 @@ use crate::{
     viewport::{Opened, Options, opening_state},
 };
 use futures::{FutureExt as _, Stream, StreamExt as _, channel::oneshot, future};
-use gpui::{AnyWindowHandle, App, AsyncApp, Context, Entity, Global, WeakEntity, Window, WindowId};
+use gpui::{
+    AnyWindowHandle, App, AsyncApp, Context, Entity, Global, Subscription, WeakEntity, Window,
+    WindowId,
+};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -373,6 +376,7 @@ pub struct Session {
     next_exports: crate::output::Recovered,
     pub options: Options,
     pub size: Option<(f32, f32)>,
+    _on_window_closed: Subscription,
 }
 
 type ScanWrite = futures::future::Shared<oneshot::Receiver<()>>;
@@ -412,6 +416,27 @@ pub fn install(
         _ => log.clone(),
     };
     let recent = history::History::start(recent, cx);
+    let _on_window_closed = cx.on_window_closed(|cx, window_id| {
+        if cx.has_global::<Session>() {
+            let session = cx.global_mut::<Session>();
+            session.closing.remove(&window_id);
+            if session
+                .front
+                .is_some_and(|handle| handle.window_id() == window_id)
+            {
+                session.front = None;
+            }
+        }
+        // The closed window drops after `on_window_closed` runs; prune dead document
+        // references once GPUI has dropped its entities.
+        cx.defer(|cx| {
+            if cx.has_global::<Session>() {
+                cx.global_mut::<Session>()
+                    .documents
+                    .retain(|weak| weak.is_upgradable());
+            }
+        });
+    });
     cx.set_global(Session {
         writer,
         store,
@@ -443,6 +468,7 @@ pub fn install(
         next_exports: Default::default(),
         options,
         size,
+        _on_window_closed,
     });
     super::actions::install(cx);
 }

@@ -497,6 +497,7 @@ pub struct WorkspaceWindow {
     placement: Placement,
     _bounds: Subscription,
     _activation: Option<Subscription>,
+    _appearance: Subscription,
     _split_menu_chosen: Subscription,
     _split_menu_closed: Subscription,
     _menu_keys: Subscription,
@@ -734,8 +735,8 @@ impl WorkspaceWindow {
             }
         });
         // A contrast theme can change while the window stays in front.
-        cx.observe_window_appearance(window, |_, _, cx| ui::contrast::follow_system(cx))
-            .detach();
+        let _appearance =
+            cx.observe_window_appearance(window, |_, _, cx| ui::contrast::follow_system(cx));
         let restored = !model.tabs().is_empty();
         let split_menu = ui::Menu::new(cx);
         let _split_menu_chosen = cx.subscribe_in(
@@ -802,6 +803,7 @@ impl WorkspaceWindow {
             placement,
             _bounds: cx.observe_window_bounds(window, Self::record_placement),
             _activation: Some(activation),
+            _appearance,
             _split_menu_chosen,
             _split_menu_closed,
             _menu_keys: {

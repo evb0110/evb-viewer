@@ -78,6 +78,13 @@ window's screen, again when the window or the screens change.
 **Help search field (EVB Viewer).** `set_system_menus` names the Help menu to AppKit in every
 language, beside the Window menu.
 
+**Window teardown (EVB Viewer, #3621).** `MacWindow::drop` now drops every GPUI and native-view
+callback (preserving `close_callback` for `close_window`), releases its `DisplayLinkFrames` handle
+after invalidation, clears `last_left_mouse_down_event`, prevents in-flight callbacks (such as
+`Cmd+W` key-equivalent dispatch) from reinstalling themselves or restarting the display link after
+drop, and wraps the async close/autorelease task in an explicit `autoreleasepool`. Covered by
+`drop_teardown_clears_and_refuses_reinstalled_callbacks`.
+
 Run the vendored tests from `desktop/` with
 `cargo test --locked -p evb-desktop -p gpui_platform_macos --lib -- termination_tests save_panel_tests`.
 Remove each patch, and the local notice entry with the last one, when the

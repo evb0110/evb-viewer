@@ -849,6 +849,7 @@ pub struct Viewer {
     /// Pages shown stretched to another scale, until the sharp picture has
     /// faded in.
     stretched: stretched::StretchedPictures<Bounds<Pixels>>,
+    _subscriptions: Vec<gpui::Subscription>,
     /// Search marks the last paint drew.
     #[cfg(test)]
     painted_marks: usize,
@@ -1012,31 +1013,36 @@ impl Viewer {
             last_complete_frame: None,
             page_turn_hold: None,
             stretched: Default::default(),
+            _subscriptions: Vec::new(),
             #[cfg(test)]
             painted_marks: 0,
             #[cfg(test)]
             painted_annotation_pages: Vec::new(),
         };
         viewer.tab.id = tab_id;
-        viewer.scan_init_focus(window, cx);
-        cx.on_focus(&viewer.focus, window, |_, _, cx| cx.notify())
-            .detach();
-        cx.on_blur(&viewer.focus, window, |viewer, _, cx| {
-            viewer.cancel_capture(cx);
-            viewer.scan_release_compare_original(cx);
-            if let Some(doc) = &mut viewer.document {
-                let _ = doc.text.leave_link();
-            }
-            cx.notify();
-        })
-        .detach();
-        cx.observe_window_activation(window, |viewer, window, cx| {
-            if !window.is_window_active() {
-                viewer.cancel_pointer(cx);
+        let scan_focus = viewer.scan_init_focus(window, cx);
+        viewer._subscriptions.push(scan_focus);
+        viewer
+            ._subscriptions
+            .push(cx.on_focus(&viewer.focus, window, |_, _, cx| cx.notify()));
+        viewer
+            ._subscriptions
+            .push(cx.on_blur(&viewer.focus, window, |viewer, _, cx| {
+                viewer.cancel_capture(cx);
                 viewer.scan_release_compare_original(cx);
-            }
-        })
-        .detach();
+                if let Some(doc) = &mut viewer.document {
+                    let _ = doc.text.leave_link();
+                }
+                cx.notify();
+            }));
+        viewer
+            ._subscriptions
+            .push(cx.observe_window_activation(window, |viewer, window, cx| {
+                if !window.is_window_active() {
+                    viewer.cancel_pointer(cx);
+                    viewer.scan_release_compare_original(cx);
+                }
+            }));
         // Another window's share shrank or grew: let every window replan.
         cx.on_release(|viewer: &mut Self, cx| {
             let line = json!({"event": "window-released", "ledger": viewer.ledger_json()});
@@ -1044,17 +1050,19 @@ impl Viewer {
             cx.refresh_windows();
         })
         .detach();
-        viewer.watch_visibility_probe(cx);
-        cx.observe_global::<Settings>(|viewer, cx| {
-            let equalize = cx.global::<Settings>().active.equalize_page_widths;
-            if equalize != viewer.equalize_widths {
-                viewer.set_equalize_widths(equalize);
-            }
-            // Any Settings change (theme, language, scale, annotation colours,
-            // equal widths) must invalidate `.cached()` inactive panes too.
-            cx.notify();
-        })
-        .detach();
+        let visibility_probe = viewer.watch_visibility_probe(cx);
+        viewer._subscriptions.push(visibility_probe);
+        viewer
+            ._subscriptions
+            .push(cx.observe_global::<Settings>(|viewer, cx| {
+                let equalize = cx.global::<Settings>().active.equalize_page_widths;
+                if equalize != viewer.equalize_widths {
+                    viewer.set_equalize_widths(equalize);
+                }
+                // Any Settings change (theme, language, scale, annotation colours,
+                // equal widths) must invalidate `.cached()` inactive panes too.
+                cx.notify();
+            }));
         cx.refresh_windows();
         viewer.defaults(cx);
         viewer.record(
