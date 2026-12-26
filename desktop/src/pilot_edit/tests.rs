@@ -2045,6 +2045,43 @@ fn a_copy_retry_without_a_whole_hash_cannot_adopt_a_renumbered_pdf() {
 }
 
 #[test]
+fn a_no_room_copy_retry_cannot_adopt_an_in_place_rewrite_matching_metadata() {
+    use std::io::Write;
+    let root = tempfile::tempdir().unwrap();
+    let original = std::fs::read("tests/fixtures/print/marked-two-page.pdf").unwrap();
+    let (source, store, edits) = stored_note_on(root.path(), Copy::Absent, &original);
+    edits.remember_sample(0);
+    let id = edits.directory_id().unwrap();
+    let mut other = other_program_pdf();
+    other.truncate(original.len());
+    assert_ne!(other, original);
+    let modified = source.metadata().unwrap().modified().unwrap();
+    let mut file = File::options().write(true).open(&source).unwrap();
+    file.write_all(&other).unwrap();
+    file.set_modified(modified).unwrap();
+    drop(file);
+    let mut progress = CopyProgress::default();
+    let pages = |i| (i < 2).then(page);
+    // Full-disk tick runs remember_content(u64::MAX); it must respect the sample
+    // instead of recording the rewritten bytes as opened_content.
+    let _ = edits.keep_copy_with(&mut progress, |_, _| false, pages);
+    let finished = edits.keep_copy_with(&mut progress, |_, _| true, pages);
+    assert!(
+        finished,
+        "do not retry after an in-place rewrite changed the opened sample"
+    );
+    drop(edits);
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let record = directory.snapshot();
+    assert!(record.current.is_none(), "adopted the rewritten PDF");
+    assert!(
+        record.opened_content().is_none() && record.opened_pages().is_none(),
+        "recorded the rewritten PDF as the opened version"
+    );
+    assert_eq!(std::fs::read(&source).unwrap(), other);
+}
+
+#[test]
 fn a_permanent_read_error_cannot_repeat_a_whole_read_on_every_tick() {
     use store::drill::testing;
     let root = tempfile::tempdir().unwrap();

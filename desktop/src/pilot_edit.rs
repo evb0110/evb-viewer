@@ -533,7 +533,18 @@ impl Slot {
                 }
                 None => return Err(changed()),
             };
-            let attempt = copy_version(Path::new(&destination), &version, &copy, room, wanted)?;
+            let expected_sample = known
+                .is_none()
+                .then(|| self.sample.get().map(String::as_str))
+                .flatten();
+            let attempt = copy_version_checked(
+                Path::new(&destination),
+                &version,
+                expected_sample,
+                &copy,
+                room,
+                wanted,
+            )?;
             if attempt == CopyAttempt::Copied {
                 if known.is_none()
                     && let Some(expected) = self.sample.get()
@@ -572,6 +583,7 @@ pub struct CopyProgress {
 }
 
 /// Copies the file at `source` to the new file `target` while it is the version `baseline` names.
+#[cfg(test)]
 fn copy_version(
     source: &Path,
     baseline: &str,
@@ -579,7 +591,18 @@ fn copy_version(
     room: fn(&Path, u64) -> bool,
     wanted: impl Fn() -> bool,
 ) -> Result<CopyAttempt, Error> {
-    use std::io::Read;
+    copy_version_checked(source, baseline, None, target, room, wanted)
+}
+
+fn copy_version_checked(
+    source: &Path,
+    baseline: &str,
+    expected_sample: Option<&str>,
+    target: &Path,
+    room: fn(&Path, u64) -> bool,
+    wanted: impl Fn() -> bool,
+) -> Result<CopyAttempt, Error> {
+    use std::io::{Read, Seek, SeekFrom};
     /// How much waits for the disk at once: a close and other programs wait no longer than that.
     const SYNC_BYTES: usize = 16 << 20;
     let mut source = File::open(source)?;
@@ -600,6 +623,12 @@ fn copy_version(
     let Some(mut space) = store::CopySpace::reserve(folder, left, room) else {
         return Ok(CopyAttempt::NoRoom);
     };
+    if let Some(expected) = expected_sample {
+        if sample_file(&mut source)? != expected {
+            return Err(changed());
+        }
+        source.seek(SeekFrom::Start(0))?;
+    }
     let mut hash = known.map(|_| store::witness::ContentHasher::default());
     let mut target = File::create_new(target)?;
     let mut buffer = vec![0; 1 << 20];
@@ -778,11 +807,14 @@ pub enum OpenedContent {
 /// It does not see a change between the blocks: with size, time and file number as they were, too, that
 /// change stays unnoticed.
 pub fn sample(path: &Path) -> std::io::Result<String> {
+    sample_file(&mut File::open(path)?)
+}
+
+fn sample_file(file: &mut File) -> std::io::Result<String> {
     use sha2::{Digest, Sha256};
     use std::io::{Read, Seek, SeekFrom};
     const BLOCKS: u64 = 64;
     const BLOCK_BYTES: u64 = 64 * 1024;
-    let mut file = File::open(path)?;
     let length = file.metadata()?.len();
     let last = length.saturating_sub(BLOCK_BYTES);
     let mut hash = Sha256::new();
@@ -793,7 +825,7 @@ pub fn sample(path: &Path) -> std::io::Result<String> {
         let at = last / (BLOCKS - 1) * index + last % (BLOCKS - 1) * index / (BLOCKS - 1);
         file.seek(SeekFrom::Start(at))?;
         block.clear();
-        (&mut file).take(BLOCK_BYTES).read_to_end(&mut block)?;
+        (&mut *file).take(BLOCK_BYTES).read_to_end(&mut block)?;
         hash.update(&block);
     }
     Ok(store::witness::hex(&hash.finalize()))
@@ -1539,12 +1571,19 @@ impl PilotEdit {
             return;
         };
         let same = |file: &File| store::witness::metadata_fact(file).ok() == slot.fact;
+        let sample_matches = |file: &mut File| {
+            slot.sample
+                .get()
+                .is_none_or(|expected| sample_file(file).ok().as_deref() == Some(expected.as_str()))
+        };
         if same(&file)
             && file
                 .metadata()
                 .is_ok_and(|metadata| metadata.len() <= limit)
+            && sample_matches(&mut file)
             && let Ok(content) = content(&mut file)
             && same(&file)
+            && sample_matches(&mut file)
         {
             let _ = slot.content.set(content);
         }
