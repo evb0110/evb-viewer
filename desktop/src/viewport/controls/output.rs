@@ -404,7 +404,15 @@ impl OutputDialog {
                 .keyboard_focus(selected && active_row == Some(Row::Orientation)),
             );
         }
-        let mut scalings = list();
+        let mut scalings = if wide {
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(pad(tokens::SPACE_3XL))
+        } else {
+            list()
+        };
         for (index, scaling) in [Scaling::ShrinkToFit, Scaling::Fit, Scaling::ActualSize]
             .into_iter()
             .enumerate()
@@ -428,7 +436,7 @@ impl OutputDialog {
             .flex()
             .flex_col()
             .flex_none()
-            .gap(pad(tokens::SPACE_12XL))
+            .gap(pad(tokens::SPACE_3XL))
             .py(pad(tokens::SPACE_12XL))
             .border_t_1()
             .border_b_1()
@@ -452,7 +460,7 @@ impl OutputDialog {
             .child(
                 div()
                     .flex_none()
-                    .pt(pad(tokens::SPACE_12XL))
+                    .pt(pad(tokens::SPACE_3XL))
                     .border_t_1()
                     .border_color(theme.border)
                     .child(group("print-scaling-group", "print.scalingLabel", scalings)),
@@ -2068,10 +2076,12 @@ mod tests {
         let first_orientation = cx.debug_bounds("print-orientation-option-0").unwrap();
         let last_orientation = cx.debug_bounds("print-orientation-option-2").unwrap();
         let first_scaling = cx.debug_bounds("print-scaling-option-0").unwrap();
+        let last_scaling = cx.debug_bounds("print-scaling-option-2").unwrap();
         assert_eq!(first_orientation.left(), last_layout.left());
         assert!(first_orientation.top() > last_layout.bottom());
         assert_eq!(first_scaling.left(), last_orientation.left());
         assert!(first_scaling.top() > last_orientation.bottom());
+        assert!(last_scaling.top() > first_scaling.bottom());
         let cancel = cx.debug_bounds("dialog-button-0").unwrap();
         cx.simulate_click(cancel.center(), Modifiers::none());
         cx.run_until_parked();
