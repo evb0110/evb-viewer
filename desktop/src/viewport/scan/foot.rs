@@ -60,6 +60,7 @@ enum State {
     /// A cleanup was refused or failed: the interface key of why.
     Failed(&'static str),
     Running {
+        serial: u64,
         filled: f32,
         step: &'static str,
         counts: Option<(u32, u32)>,
@@ -114,6 +115,7 @@ impl Viewer {
                 ("scanCleanup.activity.detail.assembling", None)
             };
             return State::Running {
+                serial: run.serial,
                 filled: scan.run_filled(),
                 step,
                 counts,
@@ -128,8 +130,9 @@ impl Viewer {
             .as_ref()
             .filter(|detecting| !detecting.stop.stopped())
             .map(|detecting| (detecting.done, detecting.total));
-        if scan.has_queued_run() {
+        if let Some(run) = &scan.queued_run {
             return State::Running {
+                serial: run.serial,
                 filled: scan.run_filled(),
                 step: "scanCleanup.start.step",
                 counts: checking,
@@ -434,6 +437,7 @@ impl Viewer {
                     ),
             ),
             State::Running {
+                serial,
                 step,
                 counts,
                 left,
@@ -500,9 +504,9 @@ impl Viewer {
                                         .on_mouse_down(MouseButton::Left, |_, window, _| {
                                             window.prevent_default()
                                         })
-                                        .on_click(cx.listener(|viewer, event, window, cx| {
+                                        .on_click(cx.listener(move |viewer, event, window, cx| {
                                             viewer.scan_foot_pressed(event, window, cx);
-                                            viewer.scan_stop_run(cx);
+                                            viewer.scan_stop_run(serial, cx);
                                         }))
                                 })
                                 .when(stopping, |el| {

@@ -2464,9 +2464,19 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn scan_stop_run(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn scan_stop_run(&mut self, serial: u64, cx: &mut Context<Self>) {
         if let Some(shared) = self.shared().cloned() {
-            shared.update(cx, |document, cx| document.stop_scan_run(cx));
+            shared.update(cx, |document, cx| {
+                let scan = &document.scan;
+                let current = scan
+                    .run
+                    .as_ref()
+                    .map(|run| run.serial)
+                    .or_else(|| scan.queued_run.as_ref().map(|run| run.serial));
+                if current == Some(serial) {
+                    document.stop_scan_run(cx);
+                }
+            });
             cx.notify();
         }
     }
@@ -5693,8 +5703,11 @@ mod tests {
                     outputs: Vec::new(),
                     detected: true,
                     layout_known: true,
+                    layout: Default::default(),
                 }));
                 v.scan.drag = Some(Drag {
+                    source: v.scan.shown_rendered().unwrap().clone(),
+                    image: Default::default(),
                     half: Half::Full,
                     grip: Grip::Move,
                     start: gpui::point(px(0.), px(0.)),
