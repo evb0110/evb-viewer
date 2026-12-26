@@ -553,8 +553,6 @@ pub struct Review {
     pub ocr_offer: Option<OcrOffer>,
     /// Whether the saved choices have been read (or failed to read).
     pub load_state: LoadState,
-    /// Report a fallback to defaults only in the settings of the affected document.
-    pub settings_reset: bool,
     /// The file whose pages the choices fit: as opened, or as last saved.
     pub on_disk: Option<OnDisk>,
     /// The file that the stored choices are still read from, while no write has taken them along to

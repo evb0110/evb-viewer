@@ -2625,6 +2625,13 @@ impl Viewer {
             }
         };
 
+        if self.pane_visible
+            && !self.scan.settings_reset_shown
+            && let Some(profile) = crate::workspace::session::profile(cx)
+        {
+            self.scan.settings_reset_shown = crate::scan::preferences::take_reset(&profile);
+        }
+
         let scroll_body = div()
             .id("scan-settings-scroll")
             .flex()
@@ -2632,24 +2639,6 @@ impl Viewer {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&handles.scroll)
-            .when(
-                self.shared()
-                    .is_some_and(|doc| doc.read(cx).scan.settings_reset),
-                |el| {
-                    let notice = strings.text("scanCleanup.settingsReset").to_owned();
-                    el.child(
-                        div()
-                            .flex_none()
-                            .px(s(tokens::SPACE_12XL))
-                            .pt(s(tokens::SPACE_3XL))
-                            .message(Voice::Status, notice.clone())
-                            .text_color(theme.warning)
-                            .text_size(s(tokens::TEXT_SIZE_BODY_SM))
-                            .whitespace_normal()
-                            .child(notice),
-                    )
-                },
-            )
             .child(
                 div()
                     .flex_none()
@@ -2690,6 +2679,21 @@ impl Viewer {
                 }
             })
             .child(tab_bar)
+            .when(self.scan.settings_reset_shown, |el| {
+                let notice = strings.text("scanCleanup.settingsReset").to_owned();
+                el.child(
+                    div()
+                        .id("scan-settings-reset")
+                        .flex_none()
+                        .px(s(tokens::SPACE_12XL))
+                        .pt(s(tokens::SPACE_3XL))
+                        .message(Voice::Status, notice.clone())
+                        .text_color(theme.warning)
+                        .text_size(s(tokens::TEXT_SIZE_BODY_SM))
+                        .whitespace_normal()
+                        .child(notice),
+                )
+            })
             .child(scroll_body)
             .into_any_element()
     }
@@ -5936,17 +5940,30 @@ mod reset_tests {
         let grant = Grant::acquire(path.clone()).unwrap();
         install(cx, Some(dir.path().to_owned()), None);
         cx.update(crate::field::install);
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let shared = cx.new(|cx| SharedDocument::new(path, "rev-1".into(), None, cx));
-            test_tab("scan-reset", shared, &grant, window, cx)
-        });
-        cx.simulate_accessibility_activation();
-        cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(1000.)));
-        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
-        cx.run_until_parked();
-        cx.refresh().unwrap();
-        let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
-        assert!(tree.contains("We used the defaults"));
+        let shared =
+            cx.update(|cx| cx.new(|cx| SharedDocument::new(path, "rev-1".into(), None, cx)));
+        for pane in ["first", "second"] {
+            let (view, window_cx) =
+                cx.add_window_view(|window, cx| test_tab(pane, shared.clone(), &grant, window, cx));
+            window_cx.simulate_accessibility_activation();
+            window_cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(1000.)));
+            for opening in 0..2 {
+                window_cx.update(|window, cx| {
+                    view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx))
+                });
+                window_cx.run_until_parked();
+                window_cx.refresh().unwrap();
+                let tree = window_cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+                assert_eq!(
+                    tree.contains("We used the defaults"),
+                    pane == "first" && opening == 0,
+                    "{pane} opening {opening}"
+                );
+                window_cx.update(|window, cx| {
+                    view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx))
+                });
+            }
+        }
         assert!(!preferences::path(dir.path()).exists());
     }
 }
