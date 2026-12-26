@@ -1347,7 +1347,7 @@ impl Layer {
         }
         let (start, end) =
             text.visual_hit_range(mark.visuals, mark.query, mark.results, mark.hit)?;
-        Some(text.select(start, end).ok()?.quads)
+        text.mark_quads(start, end)
     }
 
     /// A match's bounding box in window logical pixels.
