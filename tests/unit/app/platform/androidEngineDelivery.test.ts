@@ -337,18 +337,65 @@ describe('Android finished result delivery', () => {
             second.store.nameSource(ref, ref);
             await second.store.documentOf(ref);
             const opened = second.subscribe();
-            await vi.waitFor(() => expect(service.acknowledged.length + notices.length).toBeGreaterThan(0));
-            expect(opened).toEqual([]);
+            await vi.waitFor(() => expect(service.acknowledged).toEqual([job]));
+            expect(localStorage.getItem('evb-viewer:android:engine-outcome')).toBeNull();
             if (condition === 'healthy') {
-                expect(service.acknowledged).toEqual([job]);
+                expect(opened).toEqual([]);
                 expect(await (await second.store.readableBlob(ref)).text()).toBe(PDF);
             } else {
-                expect(service.acknowledged).toEqual([]);
-                expect(service.job?.id).toBe(job);
-                expect(notices[0]?.kind).toBe('result-unsaved');
+                expect(opened).toHaveLength(1);
+                expect(opened[0]).not.toBe(ref);
+                expect(await (await second.store.readableBlob(opened[0]!)).text()).toBe(PDF);
             }
         },
     );
+
+    it('keeps the service copy when a damaged live cleanup cannot recover separately until space is free', async () => {
+        const first = await startProcess();
+        const ack = vi.spyOn((await import('@app/platform/android/bridge')).evbShell, 'acknowledgeEngine');
+        ack.mockReturnValue(new Promise(() => {}));
+        const state = await first.cleanUp();
+        if (state.status !== 'completed') {
+            throw new Error('Expected a completed cleanup');
+        }
+        await vi.waitFor(() => expect(ack).toHaveBeenCalled());
+        const job = service.job!.id;
+        const ref = requireDocumentRef(state.outputPdfPath);
+        const id = browserDocumentRefId(ref);
+        await first.restart();
+        ack.mockRestore();
+        const dir = 'documents/' + id;
+        const name = (await port.list(dir)).find((file) => file !== 'manifest.json')!;
+        await port.remove(dir + '/' + name);
+
+        const second = await startProcess();
+        const create = second.store.createStoredDocument.bind(second.store);
+        let full = true;
+        vi.spyOn(second.store, 'createStoredDocument').mockImplementation(async (...args) => {
+            if (full) {
+                throw new DOMException('The document store is full', 'QuotaExceededError');
+            }
+            return create(...args);
+        });
+        second.store.nameSource(ref, ref);
+        await second.store.documentOf(ref);
+        const opened = second.subscribe();
+        await vi.waitFor(() => expect(notices[0]?.kind).toBe('result-unsaved'));
+        expect(service.acknowledged).toEqual([]);
+        expect(service.job?.id).toBe(job);
+        expect(opened).toEqual([]);
+
+        full = false;
+        const notice = notices[0]!;
+        if (notice.kind === 'result-unsaved') {
+            notice.retry();
+        }
+        await vi.waitFor(() => expect(service.acknowledged).toEqual([job]));
+        expect(opened).toHaveLength(1);
+        expect(opened[0]).not.toBe(ref);
+        expect(await (await second.store.readableBlob(opened[0]!)).text()).toBe(PDF);
+        expect(localStorage.getItem('evb-viewer:android:engine-outcome')).toBeNull();
+    });
 
     it('does not interpret an older bare job receipt as permission to delete a PDF', async () => {
         service.job = { id: 'orphan', kind: 'scan-convert', phase: 'complete', size: PDF.length };
@@ -380,6 +427,7 @@ describe('Android finished result delivery', () => {
         await vi.waitFor(() => expect(service.acknowledged).toEqual(['orphan']));
         expect(opened).toEqual([]);
         expect((await second.restart()).unsaved).toEqual([]);
+        expect(localStorage.getItem('evb-viewer:android:engine-outcome')).toBeNull();
     });
 
     async function interruptedRecovery() {

@@ -279,11 +279,30 @@ function subscribe(receive: (refs: TDocumentRef[]) => void) {
         // Android can stop EVB after the import and before the service forgets the job. The next
         // process then finds the copy under the job's own id instead of importing a second one.
         const adopted = stored && tryBrowserDocumentRefId(stored) ? parseDocumentRef(stored) : null;
-        const alreadyOpen = adopted && browserDocumentStore.openEntries().some((entry) => entry.ref === adopted);
-        // Never recreate a missing adoption target or overwrite an edit. Recover separately under the job ID.
-        const owner = adopted && (await browserDocumentStore.ensureEntry(adopted));
-        const ref = owner?.ref ?? createBrowserDocumentRef('EVB.pdf', `engine-${jobId}`);
-        if (!owner && !(await browserDocumentStore.ensureEntry(ref))) {
+        if (adopted) {
+            const alreadyOpen = browserDocumentStore.openEntries().some((entry) => entry.ref === adopted);
+            const owner = await browserDocumentStore.ensureEntry(adopted);
+            const current = owner?.doc?.state().current;
+            if (owner && !owner.memoryOnly && current?.length) {
+                const checked = await browserDocumentStore
+                    .readableRevision(adopted)
+                    .then(async ({ blob }) => ({
+                        witness: await blobContentWitness(blob),
+                        expected: await blobContentWitness(output),
+                    }))
+                    .catch(() => null);
+                if (checked && checked.witness === checked.expected && !owner.closed && owner.doc?.state().current === current) {
+                    if (!alreadyOpen && owner.kind !== 'working') {
+                        openPdf(adopted);
+                    }
+                    return;
+                }
+            }
+        }
+        // Never overwrite a damaged adoption target or an edited document. Recover separately under the job ID.
+        const ref = createBrowserDocumentRef('EVB.pdf', `engine-${jobId}`);
+        // A failed hydration is not permission to create over an existing directory.
+        if (!(await browserDocumentStore.ensureEntry(ref))) {
             await storeHostLaunch('EVB.pdf', 'application/pdf', output.stream(), false, ref, true);
         }
         // Startup can restore a damaged manifest as a working tab. Read the entire committed
@@ -296,11 +315,11 @@ function subscribe(receive: (refs: TDocumentRef[]) => void) {
         const { blob } = await browserDocumentStore.readableRevision(ref);
         const witness = await blobContentWitness(blob);
         // The first revision must still be the native output. A restored tab can have newer edits.
-        const expected = owner || current.id === 1 ? await blobContentWitness(output) : contentOf(current.witness);
+        const expected = current.id === 1 ? await blobContentWitness(output) : contentOf(current.witness);
         if ((expected && witness !== expected) || entry.closed || entry.doc?.state().current !== current) {
             throw new Error('Stored document output changed during recovery');
         }
-        if (alreadyOpen || entry.kind === 'working') {
+        if (entry.kind === 'working') {
             return;
         }
         openPdf(ref);
