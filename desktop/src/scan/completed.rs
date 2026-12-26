@@ -503,4 +503,41 @@ mod tests {
         assert_eq!(fs::read(journal(dir.path())).unwrap(), b"[{");
         assert_eq!(documents(&store), 0);
     }
+
+    #[test]
+    fn cut_01637_replace_recovers_completed_outputs_and_refuses_unsettleable_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("store")).unwrap();
+        let checkpoints = Checkpoints::new(store.clone());
+        let profile = dir.path().join("profile");
+        let bytes = crate::whiteboard::build_blank_pdf(1);
+        let good = finished(&profile, ID, "Book-clean.pdf", &bytes);
+        let file = journal(&profile);
+        let old = json!([good]).to_string();
+        let (backup, replace_journal) =
+            crate::store::replace::write_cut_01637_replace(&file, old.as_bytes(), b"[]");
+        assert!(!file.exists());
+        bring_in(&profile, &checkpoints);
+        assert_eq!(documents(&store), 1);
+        assert!(!replace_journal.exists());
+        assert!(!backup.exists());
+
+        // Unsettleable replacement journal leaves everything untouched.
+        let blocked = dir.path().join("blocked");
+        let blocked_store = Store::open(&dir.path().join("blocked-store")).unwrap();
+        let blocked_checkpoints = Checkpoints::new(blocked_store.clone());
+        let good2 = finished(&blocked, ID, "Book2-clean.pdf", &bytes);
+        let blocked_file = journal(&blocked);
+        let (backup, replace_journal) = crate::store::replace::write_cut_01637_replace(
+            &blocked_file,
+            json!([good2]).to_string().as_bytes(),
+            b"[]",
+        );
+        fs::remove_file(&backup).unwrap();
+        let before = fs::read(&replace_journal).unwrap();
+        bring_in(&blocked, &blocked_checkpoints);
+        assert_eq!(documents(&blocked_store), 0);
+        assert!(!blocked_file.exists());
+        assert_eq!(fs::read(&replace_journal).unwrap(), before);
+    }
 }

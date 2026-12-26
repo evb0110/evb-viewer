@@ -3146,4 +3146,41 @@ mod tests {
         let views: Vec<_> = views.map(|file| file["readingView"].is_object()).collect();
         assert_eq!(views, [true, false, true]);
     }
+
+    #[test]
+    fn merge_profile_recovers_cut_01637_target_and_refuses_unsettleable_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("next");
+        let target = dir.path().join("stable");
+        fs::create_dir_all(&from).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        write_json(
+            &from.join("settings.json"),
+            &json!({"version": 2, "theme": "light", "locale": "fr"}),
+        );
+        let target_settings = target.join("settings.json");
+        let old = br#"{"version":2,"theme":"dark","authorName":"Stable Owner"}"#;
+        let (backup, journal) =
+            crate::store::replace::write_cut_01637_replace(&target_settings, old, b"{}");
+        let merged = merge_profile(&from, &target).unwrap();
+        assert!(merged.refused.is_empty());
+        assert!(!journal.exists());
+        assert!(!backup.exists());
+        let result = read_json(&target_settings);
+        assert_eq!(result["theme"], "dark", "recovered 0.1.637 value must win");
+        assert_eq!(result["authorName"], "Stable Owner");
+        assert_eq!(result["locale"], "fr");
+
+        // Unsettleable journal on target: merge_profile returns Err and writes nothing.
+        let blocked = dir.path().join("blocked");
+        fs::create_dir_all(&blocked).unwrap();
+        let blocked_settings = blocked.join("settings.json");
+        let (backup, journal) =
+            crate::store::replace::write_cut_01637_replace(&blocked_settings, old, b"{}");
+        fs::remove_file(&backup).unwrap();
+        let before = fs::read(&journal).unwrap();
+        assert!(merge_profile(&from, &blocked).is_err());
+        assert!(!blocked_settings.exists());
+        assert_eq!(fs::read(&journal).unwrap(), before);
+    }
 }

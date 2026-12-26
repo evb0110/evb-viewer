@@ -721,6 +721,54 @@ fn journaled_replace(
     Ok(())
 }
 
+/// Simulates a power cut during Electron 0.1.637's journaled Windows atomic replace
+/// (`electron/utils/atomicReplace.ts`): writes the exact v1 journal beside `destination`,
+/// then renames `destination` to its owned `.bak-<16 hex>` backup before the staged file moves in.
+#[cfg(test)]
+pub(crate) fn write_cut_01637_replace(
+    destination: &Path,
+    old_bytes: &[u8],
+    new_bytes: &[u8],
+) -> (PathBuf, PathBuf) {
+    let parent = destination.parent().expect("parent dir");
+    fs::create_dir_all(parent).unwrap();
+    let staged = parent.join(".0123456789abcdef.tmp");
+    let backup = PathBuf::from(format!(
+        "{}.bak-0123456789abcdef",
+        destination.to_string_lossy()
+    ));
+    let journal = journal_path(destination);
+    fs::write(destination, old_bytes).unwrap();
+    fs::write(&staged, new_bytes).unwrap();
+    let snapshot_of = |path: &Path, bytes: &[u8]| {
+        let stat = witness::path_stat(path).unwrap().unwrap();
+        assert!(bytes.len() as u64 <= SAMPLE_BYTES);
+        let mut hasher = Sha256::new();
+        hasher.update(format!("0:{}:", bytes.len()).as_bytes());
+        hasher.update(bytes);
+        json!({
+            "ctimeNs": stat.ctime_ns.to_string(),
+            "deviceId": stat.dev.to_string(),
+            "inode": stat.ino.to_string(),
+            "linkCount": stat.nlink.to_string(),
+            "mtimeNs": stat.mtime_ns.to_string(),
+            "sampleSha256": witness::hex(&hasher.finalize()),
+            "size": stat.size.to_string(),
+        })
+    };
+    let record = json!({
+        "version": 1,
+        "sourcePath": staged.to_string_lossy(),
+        "destinationPath": destination.to_string_lossy(),
+        "backupPath": backup.to_string_lossy(),
+        "destinationSnapshot": snapshot_of(destination, old_bytes),
+        "sourceSnapshot": snapshot_of(&staged, new_bytes),
+    });
+    fs::write(&journal, format!("{record}\n")).unwrap();
+    fs::rename(destination, &backup).unwrap();
+    (backup, journal)
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
