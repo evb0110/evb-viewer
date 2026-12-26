@@ -52,6 +52,34 @@ const scratch = (t) => {
     return dir;
 };
 
+test('native Nightly installs as EVB Viewer and only signs on its own protected dispatch', () => {
+    const release = '0.2.1-nightly.20261226.10';
+    const hosted = {
+        ...env,
+        EVB_RELEASE_VERSION: release,
+        EVB_NATIVE_DRILL: 'false',
+        EVB_RELEASE_DRY_RUN: 'false',
+        EVB_RELEASE_DESKTOP: 'native',
+        EVB_NATIVE_NIGHTLY: 'true',
+    };
+    const options = { platform: 'darwin', arch: 'arm64', version: release, identity: 'native-nightly', env: hosted };
+    const plan = packagePlan(options);
+    const stable = packagePlan({ ...options, version: '0.2.0', identity: 'stable', unsigned: true, env: {} });
+    for (const key of ['appId', 'packageName', 'productName', 'files', 'prefix', 'helper', 'legacyLauncher']) {
+        assert.deepEqual(plan[key], stable[key]);
+    }
+    assert.equal(plan.expected.distribution, 'stable');
+    assert.equal(plan.expected.macTeam, team);
+    assert.equal(plan.signed, true);
+    const info = macBundleInfo(plan, shipping);
+    assert.equal(info.CFBundleIdentifier, 'com.evb.viewer');
+    assert.equal(info.CFBundleShortVersionString, release);
+    assert.deepEqual(info.CFBundleDocumentTypes, macBundleInfo(stable, shipping).CFBundleDocumentTypes);
+    assert.throws(() => packagePlan({ ...options, identity: 'nightly' }));
+    assert.throws(() => packagePlan({ ...options, env: { ...hosted, EVB_NATIVE_NIGHTLY: 'false' } }));
+    assert.throws(() => packagePlan({ ...options, unsigned: true }));
+});
+
 test('Next stays isolated by default for all five targets', () => {
     for (const [platform, arch] of targets) {
         const next = packagePlan({ platform, arch, developmentVersion: '0.1.0', env });
