@@ -71,7 +71,7 @@ impl PdfCopy {
     }
 
     /// As `write`. A stop before the promotion leaves the destination as it was.
-    pub(super) fn write_unless(
+    pub(crate) fn write_unless(
         self,
         stop: &Stop,
         output: &Path,
@@ -84,7 +84,15 @@ impl PdfCopy {
         } = self;
         let content = destination
             .write(&store, &|| check(stop), |file| {
-                io::copy(&mut File::open(output)?, file)?;
+                use io::Read as _;
+                let mut input = File::open(output)?;
+                const CHUNK: u64 = 1024 * 1024;
+                loop {
+                    check(stop)?;
+                    if io::copy(&mut input.by_ref().take(CHUNK), &mut *file)? < CHUNK {
+                        break;
+                    }
+                }
                 Ok(())
             })
             .map_err(|failure| match failure {
