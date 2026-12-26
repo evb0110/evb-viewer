@@ -211,7 +211,7 @@ pub(super) struct Rig {
     width: f32,
     wrong: Vec<String>,
     pdf: String,
-    djvu: String,
+    pub(super) djvu: String,
     scan: String,
 }
 

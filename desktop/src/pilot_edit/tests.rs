@@ -77,6 +77,41 @@ fn a_sharing_violation_after_staging_is_identified_only_if_the_original_remains(
 }
 
 #[test]
+fn a_highlight_over_pages_is_one_step_and_joins_what_it_meets() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let quad = [[20., 60., 100., 60., 20., 50., 100., 50.]];
+    let outside = [[900., 960., 990., 960., 900., 950., 990., 950.]];
+    edits.highlight(1, page(), &quad).unwrap();
+    let marks = |edits: &PilotEdit| {
+        let mut pages: Vec<_> = edits.live().map(|entry| entry.page_index).collect();
+        pages.sort_unstable();
+        pages
+    };
+    let wider = [[60., 60., 140., 60., 60., 50., 140., 50.]];
+    let pages: [(u32, PageBox, &[[f64; 8]]); 4] = [
+        (0, page(), &quad),
+        (1, page(), &wider),
+        (2, page(), &outside),
+        (3, page(), &quad),
+    ];
+    let first = edits
+        .markup_pages("Highlight", &pages, "#ffdf40", 0.5)
+        .unwrap();
+    assert_eq!(edits.get(&first).unwrap().page_index, 0);
+    assert_eq!(marks(&edits), [0, 1, 3]);
+    assert!(edits.undo());
+    assert_eq!(marks(&edits), [1], "the highlight that was there stays");
+    assert!(edits.redo());
+    assert_eq!(marks(&edits), [0, 1, 3]);
+    assert!(edits.undo());
+    assert!(edits.undo());
+    assert!(marks(&edits).is_empty());
+
+    let none = edits.markup_pages("Highlight", &pages[2..3], "#ffdf40", 0.5);
+    assert_eq!(none.unwrap_err().code, "selection-empty");
+}
+
+#[test]
 fn markers_accepts_tilted_rtl_rotated_and_cropped_ocr_quads() {
     // Cropped scanned page: MediaBox 595x842, CropBox [9, 36, 568, 824].
     let cropped_page = PageBox {
@@ -893,6 +928,29 @@ fn a_comment_edits_and_discards_contents_without_removing_its_host() {
         assert!(edits.undo());
         assert_eq!(edits.get(&id).unwrap().fields["contents"], "שלום");
     }
+}
+
+#[test]
+fn a_new_sticky_note_stands_around_the_clicked_place_and_stays_on_the_page() {
+    let page = page();
+    let [left, bottom, right, top] = page.view_box;
+    let half = 10. / page.user_unit;
+    let middle = |at| {
+        let rect = NoteDraft::sticky(0, page, at, "#f59e0b")
+            .unwrap()
+            .marker()
+            .unwrap();
+        let place = |x: f64, y: f64| {
+            geometry::Rect::from_pdf(page, [x - half, y - half, x + half, y + half]).unwrap()
+        };
+        (rect, place)
+    };
+    let (rect, place) = middle([100., 100.]);
+    assert_eq!(rect, place(100., 100.));
+    let (rect, place) = middle([left, top]);
+    assert_eq!(rect, place(left + half, top - half));
+    let (rect, place) = middle([right, bottom]);
+    assert_eq!(rect, place(right - half, bottom + half));
 }
 
 #[test]
@@ -2456,6 +2514,82 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
             }
             assert!(matches!(saved, SaveResult::Conflict { .. }), "{case}");
             assert_eq!(std::fs::read(&source).unwrap(), bytes, "{case}");
+        }
+    }
+}
+
+/// Draws one more note on `page_index` while a Save holds the document's directory, and writes it as that
+/// Save does. Nothing after that runs, as after a kill.
+pub(super) fn draw_during_a_save(edits: &PilotEdit, page_index: u32, page: PageBox) {
+    let during = DuringSave::new(edits.clone());
+    {
+        let mut slot = edits.document.directory.lock().unwrap();
+        let directory = slot.as_mut().unwrap();
+        let (files, _) = directory.begin_meanwhile();
+        during.begin(files, directory.id(), history_revision(directory));
+    }
+    let mut drawn = edits.clone();
+    let mut note = NoteDraft::sticky(page_index, page, [80., 500.], "#ffd400").unwrap();
+    note.text = "Drawn during the Save".into();
+    drawn.accept_sticky(note).unwrap();
+    assert!(during.update(drawn, Default::default()));
+    assert!(during.write());
+}
+
+/// The app dies in a Save, and a file with the same size and time takes the place of the opened one. What was
+/// drawn during that Save needs the same proof of its pages as an ordinary draft. A record of a version that
+/// did not note this has only the size and time, and stays readable.
+#[test]
+fn work_drawn_during_a_cut_save_needs_the_same_proof_as_a_draft() {
+    let page = |index: u32| {
+        (index < 3).then_some(PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        })
+    };
+    for is_older in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (source, store, edits) = with_stored_note(root.path(), Copy::Absent);
+        draw_during_a_save(&edits, 1, page(1).unwrap());
+        let id = edits.directory_id().unwrap();
+        let record = {
+            let slot = edits.document.directory.lock().unwrap();
+            slot.as_ref().unwrap().path("manifest.json")
+        };
+        drop(edits);
+        if is_older {
+            let bytes = std::fs::read(&record).unwrap();
+            let mut fields: serde_json::Map<String, Value> =
+                serde_json::from_slice(&bytes).unwrap();
+            fields.remove("evbNeedsProof").unwrap();
+            std::fs::write(&record, serde_json::to_vec(&fields).unwrap()).unwrap();
+        }
+        let mut bytes = std::fs::read(&source).unwrap();
+        bytes[10] ^= 1;
+        let modified = std::fs::metadata(&source).unwrap().modified().unwrap();
+        let other = root.path().join("other.pdf");
+        std::fs::write(&other, &bytes).unwrap();
+        let file = File::options().write(true).open(&other).unwrap();
+        file.set_modified(modified).unwrap();
+        drop(file);
+        std::fs::rename(&other, &source).unwrap();
+
+        // The first start takes the work into the record, the second one finds it there.
+        for start in 1..=2 {
+            let case = format!("older record: {is_older}, start {start}");
+            let directory = DocumentDirectory::open(&store, &id).unwrap();
+            assert_eq!(directory.snapshot().needs_proof(), !is_older, "{case}");
+            let drafts = directory.drafts().unwrap().unwrap().to_string();
+            assert!(drafts.contains("Drawn during the Save"), "{case}");
+            let recovered = PilotEdit::recover(source.clone(), &store, directory, "tab", page)
+                .map(|(edits, _)| edits.pending().count());
+            let expected = if is_older {
+                Ok(2)
+            } else {
+                Err(Unrecovered::OtherPages)
+            };
+            assert_eq!(recovered, expected, "{case}");
         }
     }
 }

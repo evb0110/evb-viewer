@@ -11867,6 +11867,231 @@ fn crash_after_combine_before_first_checkpoint_restores_the_pdf_for_save_as() {
     assert!(!name.exists(), "recovery must not publish the document");
 }
 
+/// The power goes after a Save has recorded that its file holds everything, and before the drafts are written
+/// anew: only the file beside the drafts has what was typed while the Save ran. The start must not take the
+/// document for a finished one, whether a window names it or not.
+#[test]
+fn work_typed_during_a_finished_save_comes_back_at_the_next_start() {
+    use crate::store::directory::DraftGuard;
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    for (left, is_named) in [
+        ("typed", true),
+        ("typed", false),
+        ("nothing", true),
+        ("nothing", false),
+        ("damaged", true),
+        ("damaged", false),
+    ] {
+        let case = format!("{left}, named: {is_named}");
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(&root.path().join("store")).unwrap();
+        let checkpoints = Checkpoints::new(store.clone());
+        let path = root.path().join("book.pdf");
+        std::fs::write(&path, crate::whiteboard::build_blank_pdf(2)).unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path, Some(store.clone()));
+        edits.import(vec![], &revision).unwrap();
+        let mut note =
+            crate::pilot_edit::NoteDraft::sticky(1, page, [80., 700.], "#ffd400").unwrap();
+        note.text = "Typed while it saved".into();
+        let notes = [("tab".to_owned(), note)].into_iter().collect();
+        let permit = Arc::new(());
+        let directory = edits
+            .store_drafts(&revision, &notes, &Arc::downgrade(&permit))
+            .unwrap()
+            .unwrap();
+        if is_named {
+            let claimed = checkpoints.plan_claim().unwrap();
+            checkpoints.write("w-1", &claimed.windows[0]).unwrap();
+        }
+        let mut document = DocumentDirectory::open(&store, &directory).unwrap();
+        let typed = document.drafts().unwrap().unwrap();
+        document
+            .set_drafts(None, None, DraftGuard::default())
+            .unwrap();
+        let (files, _) = document.begin_meanwhile();
+        let drafts = if left == "nothing" {
+            json!(null)
+        } else {
+            typed
+        };
+        files.write(1, &drafts).unwrap();
+        let folder = document.path("");
+        assert!(!document.state().dirty);
+        drop(document);
+        if left == "damaged" {
+            let names = crate::store::fsio::list(&folder).unwrap();
+            let name = names.iter().find(|name| name.contains("meanwhile"));
+            std::fs::write(folder.join(name.unwrap()), b"{").unwrap();
+        }
+
+        // There is no engine here to read the pages.
+        let mut restored = claim_reading(&checkpoints, &Waiting::default(), |_| {
+            Box::new(move |_| Some(page))
+        })
+        .unwrap();
+        let recovered = restored.recovered.remove(&directory);
+        match left {
+            "typed" => {
+                let notes = recovered.expect(&case).expect(&case).notes;
+                let texts: Vec<_> = notes.values().map(|note| note.text.as_str()).collect();
+                assert_eq!(texts, ["Typed while it saved"], "{case}");
+            }
+            "nothing" => {
+                assert!(recovered.is_none(), "{case}");
+                assert!(!folder.exists(), "{case}");
+            }
+            _ => {
+                assert!(recovered.expect(&case).is_err(), "{case}");
+                let mut names = crate::store::fsio::list(&folder).unwrap();
+                // A disk that shares blocks gives the document its private copy at the first edit.
+                names.retain(|name| name != "r1.pdf");
+                names.sort();
+                assert_eq!(
+                    names,
+                    ["drafts-meanwhile-1-r1.json", "manifest.json"],
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
+/// A Save As of a document without changes, whose drafts were never written. The reader writes a note while it
+/// runs, and the power goes: at each point of the Save the start brings the note back.
+#[test]
+fn a_note_written_during_a_save_as_of_an_unchanged_document_comes_back() {
+    use crate::store::drill::{Forced, testing};
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let points = [
+        "s2a-committed",
+        "s3-reserved",
+        "s3-copied",
+        "s3-staged",
+        "s4-checked",
+        "s4-replaced",
+        "s5-before-acknowledge",
+    ];
+    for (nth, cut) in points.into_iter().enumerate() {
+        for typed in &points[..=nth] {
+            let case = format!("typed at {typed}, cut at {cut}");
+            let root = tempfile::tempdir().unwrap();
+            let store = Store::open(&root.path().join("store")).unwrap();
+            let checkpoints = Checkpoints::new(store.clone());
+            let (path, copy) = (root.path().join("book.pdf"), root.path().join("copy.pdf"));
+            std::fs::write(&path, crate::whiteboard::build_blank_pdf(2)).unwrap();
+            let revision = crate::engine::file_revision(&path).unwrap();
+            let mut edits = PilotEdit::new(path, Some(store));
+            edits.import(vec![], &revision).unwrap();
+            assert!(!edits.dirty() && edits.directory_id().is_none(), "{case}");
+            let ticket = edits
+                .begin_save(Some(&copy), &revision, vec![page; 2].into(), false)
+                .unwrap();
+            let mut note =
+                crate::pilot_edit::NoteDraft::sticky(1, page, [80., 700.], "#ffd400").unwrap();
+            note.text = "Typed while it saved".into();
+            let notes: crate::pilot_edit::NoteDrafts =
+                [("tab".to_owned(), note)].into_iter().collect();
+            let write = {
+                let (during, edits) = (ticket.during(), edits.clone());
+                move || {
+                    let _ = during.update(edits.clone(), notes.clone());
+                    assert!(during.write());
+                }
+            };
+            // Nothing after the point runs, as after a kill.
+            let kill = || -> std::io::Result<()> { std::panic::resume_unwind(Box::new(Forced)) };
+            if *typed == cut {
+                testing::on(cut, move || {
+                    write();
+                    kill()
+                });
+            } else {
+                testing::on(typed, move || {
+                    write();
+                    Ok(())
+                });
+                testing::on(cut, kill);
+            }
+            let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
+            testing::clear();
+            assert!(ended.is_err(), "{case}: the Save never came there");
+            drop(edits);
+
+            // There is no engine here to read the pages.
+            let restored = claim_reading(&checkpoints, &Waiting::default(), |_| {
+                Box::new(move |_| Some(page))
+            })
+            .unwrap();
+            assert_eq!(restored.recovered.len(), 1, "{case}");
+            let recovered = restored.recovered.into_values().next().unwrap();
+            let notes = recovered.expect(&case).notes;
+            let texts: Vec<_> = notes.values().map(|note| note.text.as_str()).collect();
+            assert_eq!(texts, ["Typed while it saved"], "{case}");
+        }
+    }
+}
+
+/// The app dies during a Save As, and the disk of the profile is full at the next start. What was written of
+/// the note during the Save is its only copy, so it stays for a start that has room.
+#[test]
+fn a_note_written_during_a_save_outlives_a_start_on_a_full_disk() {
+    use crate::store::drill::{Forced, testing};
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let (path, copy) = (root.path().join("book.pdf"), root.path().join("copy.pdf"));
+    std::fs::write(&path, crate::whiteboard::build_blank_pdf(2)).unwrap();
+    let revision = crate::engine::file_revision(&path).unwrap();
+    let mut edits = PilotEdit::new(path, Some(store));
+    edits.import(vec![], &revision).unwrap();
+    let ticket = edits
+        .begin_save(Some(&copy), &revision, vec![page; 2].into(), false)
+        .unwrap();
+    let mut note = crate::pilot_edit::NoteDraft::sticky(1, page, [80., 700.], "#ffd400").unwrap();
+    note.text = "Typed while it saved".into();
+    let notes: crate::pilot_edit::NoteDrafts = [("tab".to_owned(), note)].into_iter().collect();
+    let (during, typed) = (ticket.during(), edits.clone());
+    testing::on("s3-copied", move || {
+        let _ = during.update(typed.clone(), notes.clone());
+        assert!(during.write());
+        std::panic::resume_unwind(Box::new(Forced))
+    });
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
+    testing::clear();
+    assert!(ended.is_err());
+    drop(edits);
+
+    let start = || {
+        claim_reading(&checkpoints, &Waiting::default(), |_| {
+            Box::new(move |_| Some(page))
+        })
+        .unwrap()
+        .recovered
+    };
+    testing::on("commit", || Err(std::io::ErrorKind::StorageFull.into()));
+    let full = start();
+    testing::clear();
+    assert!(full.into_values().all(|recovered| recovered.is_err()));
+    let recovered = start().into_values().next().expect("the note comes back");
+    let notes = recovered.unwrap().notes;
+    let texts: Vec<_> = notes.values().map(|note| note.text.as_str()).collect();
+    assert_eq!(texts, ["Typed while it saved"]);
+}
+
 #[test]
 fn a_scan_cleanup_result_the_old_app_never_opened_is_restored_for_save_as() {
     use crate::scan::completed::{self, testing};
