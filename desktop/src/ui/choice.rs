@@ -11,8 +11,8 @@ use accesskit::Toggled;
 use gpui::{
     App, BoxShadow, Div, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, ParentElement, RenderOnce, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, font, prelude::FluentBuilder, px, relative,
-    rgba, svg,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, relative, rgba,
+    svg,
 };
 use gpui_component::{ActiveTheme, h_flex, v_flex};
 use std::rc::Rc;
@@ -756,7 +756,6 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                 header = header.child(
                     div()
                         .flex_none()
-                        .font(font(tokens::FONT_MONO[0]))
                         .text_size(s(tokens::TEXT_SIZE_KICKER))
                         .line_height(relative(tokens::LINE_HEIGHT_SM))
                         .text_color(theme.muted)

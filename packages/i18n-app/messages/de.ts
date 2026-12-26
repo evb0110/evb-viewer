@@ -2655,6 +2655,10 @@ export default {
             renderEngineSilent: 'Diese Seite braucht sehr lange. Warten Sie einen Moment und versuchen Sie es dann erneut.',
             renderIncomplete: 'Diese Seite wurde nicht vollständig angezeigt. Versuchen Sie es erneut.',
             open: 'Datei konnte nicht geöffnet werden',
+            openMany: plural({
+                one: '{count} Datei konnte nicht geöffnet werden',
+                other: '{count} Dateien konnten nicht geöffnet werden',
+            }),
             openDescription: 'Die Datei konnte nicht geöffnet werden. „Details kopieren“ enthält den technischen Grund.',
             unsupportedFileType: 'Nicht unterstützter Dateityp. EVB Viewer öffnet PDF-, DjVu- und Bilddateien.',
 

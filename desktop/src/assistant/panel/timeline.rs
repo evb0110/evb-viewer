@@ -424,7 +424,7 @@ fn render_working_status(
         .flex()
         .items_center()
         .py(px(tokens::SPACE_LG))
-        .text_size(px(tokens::TEXT_SIZE_KICKER))
+        .text_size(crate::ui::scaled(tokens::TEXT_SIZE_KICKER))
         .text_color(theme.muted);
     if retry.is_some() || matches!(status, Status::Stopping) {
         row = row.child(spoken);
@@ -638,7 +638,7 @@ fn render_timeline_contents(
                 .child(
                     div()
                         .font_family(crate::ui::display_font(cx))
-                        .text_size(px(tokens::TEXT_SIZE_TITLE_LG))
+                        .text_size(crate::ui::scaled(tokens::TEXT_SIZE_TITLE_LG))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(theme.text)
                         .whitespace_normal()
@@ -647,9 +647,9 @@ fn render_timeline_contents(
                 .child(
                     div()
                         .mb(px(tokens::SPACE_3XL))
-                        .text_size(px(tokens::TEXT_SIZE_BODY))
-                        .line_height(px(
-                            (tokens::TEXT_SIZE_BODY * tokens::LINE_HEIGHT_TEXT).round()
+                        .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY))
+                        .line_height(crate::ui::scaled(
+                            (tokens::TEXT_SIZE_BODY * tokens::LINE_HEIGHT_TEXT).round(),
                         ))
                         .text_color(theme.muted)
                         .whitespace_normal()
@@ -775,7 +775,7 @@ fn render_timeline_contents(
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                                                    .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY_SM))
                                                     .text_color(theme.text)
                                                     .whitespace_normal()
                                                     .child(rendered),
@@ -799,10 +799,10 @@ fn render_timeline_contents(
                                                         .items_center()
                                                         .gap(px(tokens::SPACE_SM))
                                                         .px(px(tokens::SPACE_3XL))
-                                                        .h(px(tokens::CONTROL_HEIGHT_XS))
+                                                        .h(crate::ui::scaled(tokens::CONTROL_HEIGHT_XS))
                                                         .rounded(px(tokens::RADIUS_SM))
                                                         .bg(theme.elevated)
-                                                        .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                                        .text_size(crate::ui::scaled(tokens::TEXT_SIZE_KICKER))
                                                         .text_color(theme.text)
                                                         .hover(move |s| s.bg(theme.hover))
                                                         .on_click(
@@ -879,7 +879,7 @@ fn render_timeline_contents(
                                     .aria_label(SharedString::from(rendered.clone()))
                                     .py(px(tokens::SPACE_3XL))
                                     .text_color(theme.muted)
-                                    .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                    .text_size(crate::ui::scaled(tokens::TEXT_SIZE_KICKER))
                                     .whitespace_normal()
                                     .child(rendered),
                             );
@@ -938,7 +938,7 @@ fn render_timeline_contents(
                             div()
                                 .max_w(relative(0.8))
                                 .mb(px(tokens::SPACE_SM))
-                                .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                .text_size(crate::ui::scaled(tokens::TEXT_SIZE_KICKER))
                                 .text_color(theme.muted)
                                 .whitespace_normal()
                                 .child(images),
@@ -961,7 +961,7 @@ fn render_timeline_contents(
                                     .rounded(px(tokens::ASSISTANT_CARD_RADIUS))
                                     .bg(user_bg)
                                     .text_color(theme.text)
-                                    .text_size(px(tokens::TEXT_SIZE_BODY))
+                                    .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY))
                                     .line_height(relative(tokens::LINE_HEIGHT_BODY))
                                     .whitespace_normal()
                                     .child(shared),
@@ -985,7 +985,7 @@ fn render_timeline_contents(
                                 .gap(px(tokens::SPACE_LG))
                                 .min_h(px(tokens::SPACE_16XL))
                                 .text_color(theme.muted)
-                                .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                .text_size(crate::ui::scaled(tokens::TEXT_SIZE_KICKER))
                                 .when(can_copy, |meta| {
                                     meta.child(
                                         div()
@@ -1040,7 +1040,7 @@ fn render_timeline_contents(
                             .rounded(px(tokens::ASSISTANT_CARD_RADIUS))
                             .bg(user_bg)
                             .text_color(theme.muted)
-                            .text_size(px(tokens::TEXT_SIZE_BODY))
+                            .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY))
                             .line_height(relative(tokens::LINE_HEIGHT_BODY))
                             .whitespace_normal()
                             .child(queued.to_owned()),
@@ -1050,7 +1050,7 @@ fn render_timeline_contents(
                             .flex()
                             .items_center()
                             .min_h(px(tokens::SPACE_16XL))
-                            .text_size(px(tokens::TEXT_SIZE_KICKER))
+                            .text_size(crate::ui::scaled(tokens::TEXT_SIZE_KICKER))
                             .text_color(theme.muted)
                             .child(sending.to_owned()),
                     ),
@@ -1126,14 +1126,14 @@ fn render_timeline_contents(
                     .flex()
                     .items_center()
                     .gap(px(tokens::SPACE_SM))
-                    .h(px(tokens::CONTROL_HEIGHT_XS))
+                    .h(crate::ui::scaled(tokens::CONTROL_HEIGHT_XS))
                     .px(px(tokens::SPACE_9XL))
                     .rounded(px(tokens::RADIUS_FULL))
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.elevated)
                     .text_color(theme.text)
-                    .text_size(px(tokens::TEXT_SIZE_KICKER))
+                    .text_size(crate::ui::scaled(tokens::TEXT_SIZE_KICKER))
                     .shadow_sm()
                     .hover(move |s| s.bg(theme.hover))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())

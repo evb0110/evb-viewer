@@ -2638,6 +2638,10 @@ export default {
             renderEngineSilent: 'Het duurt erg lang voordat deze pagina verschijnt. Wacht even en probeer het opnieuw.',
             renderIncomplete: 'Deze pagina is niet volledig weergegeven. Probeer het opnieuw.',
             open: 'Kan bestand niet openen',
+            openMany: plural({
+                one: '{count} bestand kan niet worden geopend',
+                other: '{count} bestanden kunnen niet worden geopend',
+            }),
             openDescription: 'Het bestand kon niet worden geopend. ‘Details kopiëren’ bevat de technische oorzaak.',
             unsupportedFileType: 'Niet-ondersteund bestandstype. EVB Viewer opent PDF-, DjVu- en afbeeldingsbestanden.',
 

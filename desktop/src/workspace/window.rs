@@ -79,8 +79,31 @@ pub type AgentTabs<'a> = (
     Vec<(&'a String, &'a String, bool, &'a Entity<Viewer>)>,
 );
 
-fn open_failure_id(path: &Path) -> String {
-    format!("open-failure-{path:?}")
+/// The one message about files that did not open.
+const OPEN_FAILURES: &str = "open-failures";
+/// Names its card lists; the details list every file.
+const OPEN_FAILURE_NAMES: usize = 5;
+
+/// A file that did not open and is still waiting for the user.
+struct OpenFailure {
+    path: PathBuf,
+    /// The file name, isolated from the direction of the text around it.
+    name: String,
+    description: String,
+    technical: Option<String>,
+    /// Opening it again may work.
+    retry: bool,
+}
+
+impl OpenFailure {
+    fn details(&self) -> String {
+        let place = self.path.to_string_lossy();
+        let place = shown(&place);
+        match &self.technical {
+            Some(detail) => format!("{place}\n{detail}"),
+            None => place.into_owned(),
+        }
+    }
 }
 
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(12);
@@ -459,6 +482,7 @@ pub struct WorkspaceWindow {
     merge: Option<(WorkspaceHandle, VecDeque<String>)>,
     notices: Vec<WindowNotice>,
     next_notice_id: u64,
+    open_failures: Vec<OpenFailure>,
     /// Window-owned shared toolbar and status bar entities (R17.1).
     chrome: SharedChrome,
     toasts: Entity<ui::ToastHost>,
@@ -784,6 +808,7 @@ impl WorkspaceWindow {
             merge: None,
             notices: Vec::new(),
             next_notice_id: 1,
+            open_failures: Vec::new(),
             chrome,
             toasts,
             checked_kept_notices: HashMap::new(),
@@ -1553,7 +1578,9 @@ impl WorkspaceWindow {
         if !self.frame.drawn(window) {
             return Vec::new();
         }
-        let strings = &cx.global::<Settings>().active.strings;
+        let active = &cx.global::<Settings>().active;
+        let row = chrome::row_height(active.scale());
+        let strings = &active.strings;
         let labels = chrome::Labels {
             minimize: strings.text("menu.minimizeWindow").to_owned(),
             maximize: strings.text("menu.maximizeWindow").to_owned(),
@@ -1565,6 +1592,7 @@ impl WorkspaceWindow {
         let menu = chrome::window_menu_button(
             theme,
             &labels,
+            row,
             self.window_menu_bounds.clone(),
             {
                 let workspace = workspace.clone();
@@ -1613,7 +1641,7 @@ impl WorkspaceWindow {
                     .right_0()
                     .flex()
                     .items_center()
-                    .h(px(chrome::ROW))
+                    .h(row)
                     .child(captions)
                     .into_any_element(),
             );
@@ -2459,7 +2487,7 @@ impl WorkspaceWindow {
     }
 
     fn report_open_failure(
-        &self,
+        &mut self,
         key: &'static str,
         path: PathBuf,
         technical: Option<String>,
@@ -2467,7 +2495,6 @@ impl WorkspaceWindow {
     ) {
         crate::application::update::file_card_shown(key, cx);
         let strings = &cx.global::<Settings>().active.strings;
-        let title = strings.text("errors.file.open");
         // Opening the same file again cannot make it smaller.
         let too_large = key == "errors.file.tooLargeToOpen";
         let reason = if too_large {
@@ -2495,50 +2522,106 @@ impl WorkspaceWindow {
         } else {
             format!("{name}: {reason}")
         };
-        let place = path.to_string_lossy();
-        let place = shown(&place);
-        let details = match technical.filter(|detail| !detail.trim().is_empty()) {
-            Some(detail) => format!("{place}\n{detail}"),
-            None => place.into_owned(),
+        let failure = OpenFailure {
+            name,
+            description,
+            technical: technical.filter(|detail| !detail.trim().is_empty()),
+            retry: path.is_absolute() && !too_large,
+            path,
         };
-        let mut item = ui::ToastItem::error(
-            open_failure_id(&path),
-            title.to_owned(),
-            Some(description),
-            Some(details),
-        )
-        .lifetime(ui::ToastLifetime::QueuedFailure);
-        if path.is_absolute() && !too_large {
-            let workspace = cx.weak_entity();
-            item = item.action(
-                ui::ToastAction::new(
-                    "retry-open",
-                    strings.text("common.retry").to_owned(),
-                    move |window, cx| {
-                        if let Some(handle) = WorkspaceHandle::of(window.window_handle())
-                            && let Ok(pane) = workspace
-                                .read_with(cx, |workspace, _| workspace.model.active_pane.clone())
-                        {
-                            crate::application::submit_in_pane(
-                                vec![path.clone()],
-                                crate::application::OpenTarget {
-                                    window: handle,
-                                    pane,
-                                },
-                                cx,
-                            );
-                        }
-                    },
+        match self
+            .open_failures
+            .iter_mut()
+            .find(|known| known.path == failure.path)
+        {
+            Some(known) => *known = failure,
+            None => self.open_failures.push(failure),
+        }
+        self.show_open_failures(cx);
+    }
+
+    /// One card for every file that did not open, with one Retry for all of them.
+    fn show_open_failures(&self, cx: &mut Context<Self>) {
+        let strings = &cx.global::<Settings>().active.strings;
+        let (title, description, details) = match self.open_failures.as_slice() {
+            [] => {
+                self.toasts.update(cx, |host, cx| {
+                    host.remove(OPEN_FAILURES, cx);
+                });
+                return;
+            }
+            [failure] => (
+                strings.text("errors.file.open").to_owned(),
+                failure.description.clone(),
+                failure.details(),
+            ),
+            failures => {
+                let mut names: Vec<&str> = failures
+                    .iter()
+                    .take(OPEN_FAILURE_NAMES)
+                    .map(|failure| failure.name.as_str())
+                    .collect();
+                if failures.len() > OPEN_FAILURE_NAMES {
+                    names.push("…");
+                }
+                let details: Vec<String> = failures
+                    .iter()
+                    .map(|failure| format!("{}\n{}", failure.details(), failure.description))
+                    .collect();
+                (
+                    strings.count("errors.file.openMany", failures.len()),
+                    names.join(", "),
+                    details.join("\n\n"),
                 )
+            }
+        };
+        let retry = self.open_failures.iter().any(|failure| failure.retry);
+        let retry_label = strings.text("common.retry").to_owned();
+        let (dismissed, expired) = (cx.weak_entity(), cx.weak_entity());
+        let mut item = ui::ToastItem::error(OPEN_FAILURES, title, Some(description), Some(details))
+            .on_dismiss(move |_, cx| {
+                let _ = dismissed.update(cx, |workspace, _| workspace.open_failures.clear());
+            })
+            .on_expire(move |cx| {
+                let _ = expired.update(cx, |workspace, _| workspace.open_failures.clear());
+            });
+        if retry {
+            let workspace = cx.weak_entity();
+            item = item.lifetime(ui::ToastLifetime::Persistent).action(
+                ui::ToastAction::new("retry-open", retry_label, move |window, cx| {
+                    if let Some(handle) = WorkspaceHandle::of(window.window_handle())
+                        && let Ok((paths, pane)) = workspace.read_with(cx, |workspace, _| {
+                            let paths: Vec<PathBuf> = workspace
+                                .open_failures
+                                .iter()
+                                .filter(|failure| failure.retry)
+                                .map(|failure| failure.path.clone())
+                                .collect();
+                            (paths, workspace.model.active_pane.clone())
+                        })
+                    {
+                        crate::application::submit_in_pane(
+                            paths,
+                            crate::application::OpenTarget {
+                                window: handle,
+                                pane,
+                            },
+                            cx,
+                        );
+                    }
+                })
                 .primary(),
             );
         }
         self.toasts.update(cx, |host, cx| host.push(item, cx));
     }
 
-    pub(super) fn clear_open_failure(&self, path: &Path, cx: &mut Context<Self>) {
-        self.toasts
-            .update(cx, |host, cx| host.remove(&open_failure_id(path), cx));
+    pub(super) fn clear_open_failure(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let before = self.open_failures.len();
+        self.open_failures.retain(|failure| failure.path != path);
+        if self.open_failures.len() != before {
+            self.show_open_failures(cx);
+        }
     }
 
     pub fn dirty_split(&self, grant: &crate::application::grant::Grant, cx: &App) -> bool {

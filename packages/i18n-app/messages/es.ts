@@ -2628,6 +2628,10 @@ export default {
             renderEngineSilent: 'Esta página tarda mucho en aparecer. Espera un momento y vuelve a intentarlo.',
             renderIncomplete: 'Esta página no se mostró por completo. Vuelve a intentarlo.',
             open: 'No se pudo abrir el archivo',
+            openMany: plural({
+                one: 'No se pudo abrir {count} archivo',
+                other: 'No se pudieron abrir {count} archivos',
+            }),
             openDescription: 'No se pudo abrir el archivo. «Copiar detalles» incluye el motivo técnico.',
             unsupportedFileType: 'Tipo de archivo no compatible. EVB Viewer abre archivos PDF, DjVu e imágenes.',
 

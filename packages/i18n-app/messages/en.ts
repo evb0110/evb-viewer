@@ -2598,6 +2598,10 @@ export default {
             renderEngineSilent: 'This page is taking very long to appear. Wait a moment, then try again.',
             renderIncomplete: 'This page was not shown completely. Try again.',
             open: 'Could not open the file',
+            openMany: plural({
+                one: '{count} file could not be opened',
+                other: '{count} files could not be opened',
+            }),
             openDescription: 'The file could not be opened. "Copy details" includes the technical reason.',
             unsupportedFileType: 'Unsupported file type. EVB Viewer opens PDF, DjVu, and image files.',
 

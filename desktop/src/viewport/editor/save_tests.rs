@@ -2782,6 +2782,11 @@ fn export_failure_toast_with_retry_survives_tab_snapshot_transfer(cx: &mut gpui:
                 .any(|a| a.id.as_ref() == "export-retry"),
             "Retry action must survive tab transfer"
         );
+        assert_eq!(
+            toast.lifetime.duration(),
+            None,
+            "an offer to try again waits for the reader"
+        );
     });
 
     let _ = fs::remove_dir_all(dir);

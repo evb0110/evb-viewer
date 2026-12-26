@@ -19,8 +19,8 @@ use crate::{
     },
     shell::{settings::Settings, status, theme::Theme},
     ui::{
-        self, Badge, BadgeSize, BadgeTone, BadgeVariant, Checkbox, CheckboxSize, DialogButton,
-        IconButton, Kept, ProgressBar, dialog::ButtonKind, tokens,
+        self, Badge, BadgeSize, BadgeTone, BadgeVariant, ButtonKind, Checkbox, CheckboxSize,
+        DialogButton, IconButton, Kept, ProgressBar, tokens,
     },
     workspace::document::SharedDocument,
 };
@@ -1255,13 +1255,12 @@ impl Viewer {
                                 .child(before_p.to_owned())
                                 .child(
                                     div()
-                                        .font_family(tokens::FONT_MONO[0])
                                         .min_w(pad(min_digits * 8.0))
                                         .text_right()
                                         .child(processed_str),
                                 )
                                 .child(between.to_owned())
-                                .child(div().font_family(tokens::FONT_MONO[0]).child(total_str))
+                                .child(total_str)
                                 .child(after_t.to_owned())
                                 .when_some(session.estimate.left(), |caption, left| {
                                     let time = crate::jobs::eta::phrase(left, &strings);
@@ -1709,10 +1708,11 @@ impl Viewer {
                                 .child(t("ocr.languagePicker.inventoryLoading")),
                         );
                     }
-                    footer_buttons.push(
-                        FooterAction::new(Act::EditorCancel, ButtonKind::Ghost, t("common.cancel"))
-                            .leading(),
-                    );
+                    footer_buttons.push(FooterAction::new(
+                        Act::EditorCancel,
+                        ButtonKind::Ghost,
+                        t("common.cancel"),
+                    ));
                     footer_buttons.push(
                         FooterAction::new(Act::EditorDone, ButtonKind::Primary, t("ocr.done"))
                             .enabled(false),
@@ -1747,12 +1747,7 @@ impl Viewer {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.muted)
                                 .child(t("ocr.languagePicker.groups.selected"))
-                                .child(
-                                    div()
-                                        .font_family(tokens::FONT_MONO[0])
-                                        .flex_none()
-                                        .child(selected_count_text),
-                                ),
+                                .child(div().flex_none().child(selected_count_text)),
                         );
 
                     // One row per selected language: name (+ optional state), primary badge OR
@@ -2024,10 +2019,11 @@ impl Viewer {
                         );
                     }
                     body = body.child(available);
-                    footer_buttons.push(
-                        FooterAction::new(Act::EditorCancel, ButtonKind::Ghost, t("common.cancel"))
-                            .leading(),
-                    );
+                    footer_buttons.push(FooterAction::new(
+                        Act::EditorCancel,
+                        ButtonKind::Ghost,
+                        t("common.cancel"),
+                    ));
                     footer_buttons.push(FooterAction::new(
                         Act::EditorDone,
                         ButtonKind::Primary,
@@ -2796,6 +2792,12 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Cancel stands beside Done, not at the other end of the footer.
+        let cancel = cx.debug_bounds("dialog-button-0").unwrap();
+        let done = cx.debug_bounds("dialog-button-1").unwrap();
+        assert!(cancel.right() < done.left());
+        assert!(done.left() - cancel.right() < px(24.));
 
         let selectors = ["ocr-selected-row-eng", "ocr-language-available"];
         let frames = crate::ui::kept::assert_stable_across_frames(cx, &selectors, |cx| {

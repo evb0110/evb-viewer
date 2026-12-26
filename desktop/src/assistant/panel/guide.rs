@@ -176,7 +176,7 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
                     }
                     cx.refresh_windows();
                 })
-                .button(DialogButton::secondary(t(cancel), move |window, cx| {
+                .button(DialogButton::ghost(t(cancel), move |window, cx| {
                     runtime::answer(false, cx);
                     close_guide(window_id, window, cx);
                 }))
@@ -467,7 +467,7 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
 
     Some(
         dialog
-            .button(DialogButton::secondary(t("settings.close"), dismiss))
+            .button(DialogButton::ghost(t("settings.close"), dismiss))
             .selected(Some(0))
             .child(
                 body.child(automatic_setup)

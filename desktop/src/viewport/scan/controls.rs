@@ -35,7 +35,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, ElementId, Entity, FontWeight, Hsla, Modifiers,
-    MouseButton, Pixels, Role, ScrollHandle, SharedString, Subscription, Window, canvas, div, font,
+    MouseButton, Pixels, Role, ScrollHandle, SharedString, Subscription, Window, canvas, div,
     prelude::*, px, relative, rgba, svg,
 };
 use serde_json::json;
@@ -1202,7 +1202,6 @@ fn auto_value_row(
                 .text_color(theme.primary)
                 .child(
                     div()
-                        .font(font(tokens::FONT_MONO[0]))
                         .text_size(s(tokens::TEXT_SIZE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .whitespace_nowrap()
@@ -3508,7 +3507,6 @@ impl Viewer {
                                 )
                                 .child(
                                     div()
-                                        .font(font(tokens::FONT_MONO[0]))
                                         .text_size(s(tokens::TEXT_SIZE_SECONDARY))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(if shown_thickness != 0 {

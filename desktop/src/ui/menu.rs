@@ -61,6 +61,14 @@ trait UnderPointer: StatefulInteractiveElement + Sized {
 
 impl<E: StatefulInteractiveElement> UnderPointer for E {}
 
+/// Menus float on a different surface from the toolbar.
+fn menu_colors(dark: bool) -> Colors {
+    Colors {
+        hover: super::menu_highlight(dark),
+        ..Colors::new(dark)
+    }
+}
+
 /// Stable's menu icon colour: the dimmed token (`--app-text-dimmed`), or the
 /// error token on enabled destructive rows (`pdf-context-menu.css`).
 fn menu_icon_color(dark: bool, danger: bool, disabled: bool) -> gpui::Hsla {
@@ -571,7 +579,7 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
             .map_or((false, 1.0), |settings| {
                 (settings.active.dark, settings.active.scale())
             });
-        let colors = Colors::new(dark);
+        let colors = menu_colors(dark);
         let owner_dismiss = self.owner.clone();
 
         let mut bar_buttons = div()
@@ -1316,7 +1324,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             .map_or((false, 1.0), |settings| {
                 (settings.active.dark, settings.active.scale())
             });
-        let colors = Colors::new(dark);
+        let colors = menu_colors(dark);
         let palette = crate::ui::contrast::palette(dark);
         let s = |v: f32| px(v * scale);
         let owner_dismiss = self.owner.clone();
@@ -2936,7 +2944,7 @@ mod tests {
             .filter(|&row| {
                 let bounds = cx.debug_bounds(row).expect(row);
                 cx.update(|window, cx| {
-                    let hover = Colors::new(cx.global::<Settings>().active.dark).hover;
+                    let hover = super::super::menu_highlight(cx.global::<Settings>().active.dark);
                     let scale = window.scale_factor();
                     let bounds = bounds.scale(scale);
                     window.painted_quads().iter().any(|quad| {
