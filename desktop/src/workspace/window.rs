@@ -2269,7 +2269,7 @@ impl WorkspaceWindow {
     }
 
     #[cfg(test)]
-    pub(super) fn notice_texts(&self) -> Vec<String> {
+    pub(crate) fn notice_texts(&self) -> Vec<String> {
         self.notices.iter().map(|n| n.text.clone()).collect()
     }
 
@@ -3946,10 +3946,16 @@ impl WorkspaceWindow {
         };
         // The document carries the picture to the other window.
         let applied = viewer.update(cx, |viewer, cx| viewer.finish_image(true, cx));
-        let snapshot = viewer.read(cx).snapshot(cx).filter(|_| applied);
-        let Some(snapshot) = snapshot else {
-            self.notice("tabs.transferErrors.rolledBack", "", cx);
+        if !applied {
+            self.notice("tabs.transferErrors.busyEditing", "", cx);
             return;
+        }
+        let snapshot = match viewer.read(cx).snapshot(cx) {
+            Ok(seed) => seed,
+            Err(message) => {
+                self.add_notices(vec![message], cx);
+                return;
+            }
         };
         let Some(source) = WorkspaceHandle::of(window.window_handle()) else {
             return;

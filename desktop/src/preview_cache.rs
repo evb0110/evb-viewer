@@ -171,6 +171,16 @@ pub(crate) fn hash_file(path: &Path) -> io::Result<String> {
     hash_reader(File::open(path)?)
 }
 
+fn finish_hex(hasher: Sha256) -> String {
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
 /// `hash_file` of what is left to read of `file`.
 pub(crate) fn hash_reader(mut file: impl Read) -> io::Result<String> {
     let mut hasher = Sha256::new();
@@ -182,13 +192,7 @@ pub(crate) fn hash_reader(mut file: impl Read) -> io::Result<String> {
         }
         hasher.update(&buf[..n]);
     }
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write;
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    Ok(hex)
+    Ok(finish_hex(hasher))
 }
 
 /// Result of opening a document's content-hashed preview cache on a background thread.
@@ -202,13 +206,19 @@ pub(crate) struct OpenedCache {
 /// Opens (or initializes) a document's content-hashed preview cache directory,
 /// prunes stale/oversized sibling caches, and preloads up to `MAX_IN_MEMORY_BYTES`
 /// of compressed JPEG previews so fast scrubbing decodes on Frame 1 without disk I/O.
+///
+/// Hashes the granted open handle and rechecks the grant before and after reading
+/// so replacing or editing the file at `grant.path` never stores previews under
+/// another file's hash.
 pub(crate) fn open_document(
     root: &Path,
-    path: &Path,
+    grant: &crate::application::grant::Grant,
     page_count: usize,
     now: u64,
 ) -> io::Result<OpenedCache> {
-    let hash = hash_file(path)?;
+    let mut hasher = Sha256::new();
+    grant.read_verified(|chunk| hasher.update(chunk))?;
+    let hash = finish_hex(hasher);
     open_document_with_hash(root, &hash, page_count, now)
 }
 
@@ -668,8 +678,9 @@ mod tests {
         let root = tmp.path().join("preview-cache");
         let doc_a = tmp.path().join("book_a.pdf");
         fs::write(&doc_a, b"%PDF-1.4 synthetic book A").unwrap();
+        let grant_a = crate::application::grant::Grant::acquire(doc_a.clone()).unwrap();
 
-        let opened = open_document(&root, &doc_a, 200, 1_000_000).unwrap();
+        let opened = open_document(&root, &grant_a, 200, 1_000_000).unwrap();
         let cache_a = opened.cache;
         assert!(opened.pages.is_empty());
         assert!(opened.jpegs.is_empty());
@@ -691,7 +702,7 @@ mod tests {
         assert_eq!(bgra.len(), (128 * 166 * 4) as usize);
 
         // Re-opening the same content discovers and preloads page 42 immediately.
-        let reopened = open_document(&root, &doc_a, 200, 1_000_500).unwrap();
+        let reopened = open_document(&root, &grant_a, 200, 1_000_500).unwrap();
         assert!(reopened.pages.contains(&42));
         assert_eq!(
             reopened.jpegs.get(&42).map(|b| b.len()),
@@ -906,5 +917,37 @@ mod tests {
             next_missing_sidebar_page(50, 158, &cached, |page| page == 47),
             Some(48)
         );
+    }
+
+    #[test]
+    fn open_document_rejects_file_replaced_after_grant() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("preview-cache");
+        let doc = tmp.path().join("book.pdf");
+        fs::write(&doc, b"%PDF-1.4 original document A").unwrap();
+        let grant = crate::application::grant::Grant::acquire(doc.clone()).unwrap();
+
+        // Atomically replace with a different file of the exact same byte length.
+        let replacement = tmp.path().join("book.pdf.new");
+        fs::write(&replacement, b"%PDF-1.4 replaced document B").unwrap();
+        fs::rename(&replacement, &doc).unwrap();
+
+        let err = open_document(&root, &grant, 4, 1_000_000)
+            .err()
+            .expect("replaced file must not open preview cache under a mismatched hash");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            !root.exists(),
+            "no cache entry may be created for replaced file"
+        );
+
+        // In-place modification after a fresh grant is also rejected.
+        let fresh = crate::application::grant::Grant::acquire(doc.clone()).unwrap();
+        fs::write(&doc, b"%PDF-1.4 overwritten in place with new length").unwrap();
+        let err = open_document(&root, &fresh, 4, 1_000_000)
+            .err()
+            .expect("modified file must not open preview cache");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(!root.exists());
     }
 }

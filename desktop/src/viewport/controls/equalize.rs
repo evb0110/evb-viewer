@@ -57,6 +57,7 @@ const A4_PORTRAIT: (f64, f64) = (595.28, 841.89);
 const LETTER_PORTRAIT: (f64, f64) = (612.0, 792.0);
 
 static NOTICE_SEQ: AtomicU64 = AtomicU64::new(1);
+static RUN_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct EqualizeNotice {
@@ -258,10 +259,20 @@ pub(crate) struct CategoryGroup {
 enum State {
     Choosing,
     Running {
+        run_id: u64,
         stop: Stop,
         completed: u32,
         total: u32,
     },
+}
+
+struct EqualizeRun {
+    owner: gpui::EntityId,
+    run_id: u64,
+    total: u32,
+    doc_page_count: u32,
+    focus_after: Option<gpui::FocusHandle>,
+    window_handle: gpui::AnyWindowHandle,
 }
 
 pub(in crate::viewport) struct EqualizeDialog {
@@ -1066,9 +1077,11 @@ impl Viewer {
                 return;
             }
         };
+        let run_id = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
         if let Some(dialog) = self.equalize_dialog() {
             dialog.error_key = None;
             dialog.state = State::Running {
+                run_id,
                 stop,
                 completed: 0,
                 total,
@@ -1080,7 +1093,8 @@ impl Viewer {
             "pages": touched.iter().map(|p| p + 1).collect::<Vec<_>>(),
         }));
         cx.notify();
-        let id = self.document.as_ref().map(|doc| doc.id);
+        // Reopening the new pages replaces the reader before this task may settle.
+        let owner = shared.entity_id();
 
         let focus_after = self.controls.dialog.as_ref().map(|d| d.previous.clone());
         let window_handle = window.window_handle();
@@ -1093,14 +1107,19 @@ impl Viewer {
                 let (completed, tot) = progress_shared.lock().map(|g| *g).unwrap_or((0, total));
                 let keep_polling = this
                     .update(cx, |viewer, cx| {
+                        if viewer.shared().map(Entity::entity_id) != Some(owner) {
+                            return false;
+                        }
                         let Some(dialog) = viewer.equalize_dialog() else {
                             return false;
                         };
                         if let State::Running {
+                            run_id: active_run,
                             completed: c,
                             total: t,
                             ..
                         } = &mut dialog.state
+                            && *active_run == run_id
                         {
                             if *c != completed || *t != tot {
                                 *c = completed;
@@ -1120,91 +1139,102 @@ impl Viewer {
         })
         .detach();
 
+        let run = EqualizeRun {
+            owner,
+            run_id,
+            total,
+            doc_page_count,
+            focus_after,
+            window_handle,
+        };
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |viewer, cx| {
-                if viewer.document.as_ref().map(|doc| doc.id) != id && result.is_err() {
-                    return;
-                }
-                match result {
-                    Ok(Paged::Equalized { changed, outcome }) => {
-                        viewer.controls.dialog = None;
-                        if let Some(prev) = focus_after {
-                            let _ = window_handle.update(cx, |_, window, cx| {
-                                window.focus(&prev, cx);
-                            });
-                        }
-                        viewer.editor.feedback_key("");
-                        viewer.record_equalize_outcome(outcome);
-                        viewer.record(json!({
-                            "event": if changed {
-                                "page-operation-done"
-                            } else {
-                                "page-operation-unchanged"
-                            },
-                            "operation": "equalizeSizes",
-                            "resized": outcome.resized,
-                            "skipped": outcome.skipped,
-                            "skippedPattern": outcome.skipped_pattern,
-                        }));
-                    }
-                    Ok(Paged::Done { .. }) => {
-                        viewer.controls.dialog = None;
-                        if let Some(prev) = focus_after {
-                            let _ = window_handle.update(cx, |_, window, cx| {
-                                window.focus(&prev, cx);
-                            });
-                        }
-                        viewer.editor.feedback_key("");
-                        viewer.record_equalize_outcome(EqualizeOutcome {
-                            resized: total,
-                            skipped: doc_page_count.saturating_sub(total),
-                            skipped_pattern: 0,
-                        });
-                        viewer.record(json!({
-                            "event": "page-operation-done",
-                            "operation": "equalizeSizes",
-                        }));
-                    }
-                    Ok(Paged::Unchanged) => {
-                        viewer.controls.dialog = None;
-                        if let Some(prev) = focus_after {
-                            let _ = window_handle.update(cx, |_, window, cx| {
-                                window.focus(&prev, cx);
-                            });
-                        }
-                        viewer.editor.feedback_key("");
-                        viewer.record_equalize_outcome(EqualizeOutcome {
-                            resized: 0,
-                            skipped: doc_page_count,
-                            skipped_pattern: 0,
-                        });
-                        viewer.record(json!({
-                            "event": "page-operation-unchanged",
-                            "operation": "equalizeSizes",
-                        }));
-                    }
-                    Err(error) if error.code == "cancelled" => {
-                        if let Some(dialog) = viewer.equalize_dialog() {
-                            dialog.state = State::Choosing;
-                        }
-                        viewer.record(json!({
-                            "event": "page-operation-cancelled",
-                            "operation": "equalizeSizes",
-                        }));
-                    }
-                    Err(error) => {
-                        if let Some(dialog) = viewer.equalize_dialog() {
-                            dialog.state = State::Choosing;
-                            dialog.error_key = Some(equalize_error_key(&error));
-                        }
-                        viewer.page_op_failed("equalizeSizes", &error, cx);
-                    }
-                }
-                cx.notify();
+                viewer.finish_equalize_result(run, result, cx);
             });
         })
         .detach();
+    }
+
+    fn finish_equalize_result(
+        &mut self,
+        run: EqualizeRun,
+        result: Result<Paged, crate::engine::Error>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.shared().map(Entity::entity_id) != Some(run.owner) {
+            return;
+        }
+        let Some(dialog) = self.equalize_dialog() else {
+            return;
+        };
+        if !matches!(dialog.state, State::Running { run_id, .. } if run_id == run.run_id) {
+            return;
+        }
+        if result.is_ok() {
+            self.controls.dialog = None;
+            if let Some(prev) = run.focus_after {
+                let _ = run
+                    .window_handle
+                    .update(cx, |_, window, cx| window.focus(&prev, cx));
+            }
+            self.editor.feedback_key("");
+        }
+        match result {
+            Ok(Paged::Equalized { changed, outcome }) => {
+                self.record_equalize_outcome(outcome);
+                self.record(json!({
+                    "event": if changed {
+                        "page-operation-done"
+                    } else {
+                        "page-operation-unchanged"
+                    },
+                    "operation": "equalizeSizes",
+                    "resized": outcome.resized,
+                    "skipped": outcome.skipped,
+                    "skippedPattern": outcome.skipped_pattern,
+                }));
+            }
+            Ok(Paged::Done { .. }) => {
+                self.record_equalize_outcome(EqualizeOutcome {
+                    resized: run.total,
+                    skipped: run.doc_page_count.saturating_sub(run.total),
+                    skipped_pattern: 0,
+                });
+                self.record(json!({
+                    "event": "page-operation-done",
+                    "operation": "equalizeSizes",
+                }));
+            }
+            Ok(Paged::Unchanged) => {
+                self.record_equalize_outcome(EqualizeOutcome {
+                    resized: 0,
+                    skipped: run.doc_page_count,
+                    skipped_pattern: 0,
+                });
+                self.record(json!({
+                    "event": "page-operation-unchanged",
+                    "operation": "equalizeSizes",
+                }));
+            }
+            Err(error) if error.code == "cancelled" => {
+                if let Some(dialog) = self.equalize_dialog() {
+                    dialog.state = State::Choosing;
+                }
+                self.record(json!({
+                    "event": "page-operation-cancelled",
+                    "operation": "equalizeSizes",
+                }));
+            }
+            Err(error) => {
+                if let Some(dialog) = self.equalize_dialog() {
+                    dialog.state = State::Choosing;
+                    dialog.error_key = Some(equalize_error_key(&error));
+                }
+                self.page_op_failed("equalizeSizes", &error, cx);
+            }
+        }
+        cx.notify();
     }
 
     pub(super) fn equalize_overlay(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -2098,5 +2128,75 @@ mod tests {
         );
         let stale = crate::engine::Error::new("stale", "changed");
         assert_eq!(equalize_error_key(&stale), "errors.pageOps.changed");
+    }
+
+    #[gpui::test]
+    fn equalize_completion_only_updates_its_own_document_and_dialog(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("equalize-completion", cx);
+        cx.update(|window, cx| {
+            let window_handle = window.window_handle();
+            view.update(cx, |viewer, cx| {
+                let owner = viewer.shared().unwrap().entity_id();
+                let run = |owner, run_id| EqualizeRun {
+                    owner,
+                    run_id,
+                    total: 2,
+                    doc_page_count: 2,
+                    focus_after: None,
+                    window_handle,
+                };
+                viewer.show_panel(Panel::ClearRecent, window, cx);
+                viewer.finish_equalize_result(run(owner, 1), Ok(Paged::Unchanged), cx);
+                assert!(matches!(
+                    viewer.controls.dialog.as_ref().map(|d| &d.panel),
+                    Some(Panel::ClearRecent)
+                ));
+
+                let pages = &viewer.document.as_ref().unwrap().pages;
+                let targets = Targets {
+                    pages: (0..pages.len() as u32).collect(),
+                    generation: 0,
+                };
+                let mut eq = EqualizeDialog::new(targets, pages, &[], cx);
+                eq.state = State::Running {
+                    run_id: 2,
+                    stop: Stop::default(),
+                    completed: 1,
+                    total: 2,
+                };
+                viewer.show_panel(Panel::Equalize(Box::new(eq)), window, cx);
+                viewer.editor.feedback_key("errors.pageOps.prepare");
+                for (id, token) in [(view.entity_id(), 2), (owner, 1)] {
+                    for result in [
+                        Ok(Paged::Unchanged),
+                        Err(crate::engine::Error::new("engine", "old run failed")),
+                    ] {
+                        viewer.finish_equalize_result(run(id, token), result, cx);
+                        assert!(viewer.equalize_dialog().unwrap().is_running());
+                        assert!(viewer.controls.equalize_notice.is_none());
+                        assert_eq!(
+                            viewer.editor.feedback_state().map(|n| n.key()),
+                            Some("errors.pageOps.prepare")
+                        );
+                    }
+                }
+                // Force the refresh to win the race with the completion callback.
+                let run = run(owner, 2);
+                let old = viewer.document.as_ref().unwrap();
+                let next = old.id + 1;
+                let opened = cx
+                    .global::<crate::workspace::session::Session>()
+                    .readers
+                    .inert_pdf_pages(old.path.clone(), old.pages.clone());
+                drop(viewer.close_session_for_reopen());
+                viewer.next_document = next;
+                viewer.opened(next, Ok(opened), cx);
+                assert_eq!(viewer.document.as_ref().unwrap().id, next);
+                viewer.finish_equalize_result(run, Ok(Paged::Unchanged), cx);
+                assert!(viewer.controls.dialog.is_none());
+                assert!(viewer.controls.equalize_notice.is_some());
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
