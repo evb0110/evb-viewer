@@ -353,8 +353,42 @@ impl Updater {
 
     /// Selects and authenticates the newest eligible release for this target.
     pub fn check(&self, request: &CheckRequest<'_>) -> Result<Selection, Refusal> {
-        let (selected, cohort) = self.select_tag(request)?;
-        self.selection(request.running, selected, cohort)
+        let mut cohort = self.cohort(request)?;
+        let primary = self.query_landing(self.channel, &mut cohort);
+        if !request.follows_native_nightly() {
+            return self.selection(request.running, primary?, cohort);
+        }
+
+        // Only Stable participates in rollout. Never send its cookie to Nightly.
+        let nightly = self.query_landing(Channel::Nightly, &mut None);
+        let mut outage = None;
+        let mut choices = Vec::new();
+        for answer in [primary, nightly] {
+            match answer {
+                Ok(Some(selected)) => choices.push(selected),
+                Ok(None) => {}
+                Err(error @ Refusal::Unavailable(_)) => outage = Some(error),
+                Err(error) => return Err(error),
+            }
+        }
+        choices.sort_by(|a, b| b.tag.cmp(&a.tag));
+        // Only an absent target or an incompatible system lets us try the
+        // next tag. Authentication failures must reach the caller.
+        let mut first = None;
+        for selected in choices {
+            let result = self.selection(request.running, Some(selected), cohort.clone())?;
+            if matches!(result, Selection::Available(_)) {
+                return Ok(result);
+            }
+            first.get_or_insert(result);
+        }
+        if let Some(error) = outage {
+            return Err(error);
+        }
+        Ok(first.unwrap_or(Selection::UpToDate {
+            latest: None,
+            cohort,
+        }))
     }
 
     fn selection(
@@ -455,16 +489,13 @@ impl Updater {
             metadata,
             &feed.artifact,
         )?;
-        if !entry.runs_on(system_version()) {
-            return Err(Refusal::SystemTooOld(tag.clone()));
-        }
         if entry.size != artifact.size {
             return Err(Refusal::Metadata(format!(
                 "{metadata} lists {} bytes for {}, GitHub {}",
                 entry.size, feed.artifact, artifact.size
             )));
         }
-        if self.disk_image {
+        let artifact = if self.disk_image {
             let name = self.artifact_name(tag)?;
             let Some(image) = record.asset(&name, &self.endpoints, MAX_ARTIFACT_BYTES)? else {
                 return Ok(None);
@@ -476,19 +507,24 @@ impl Updater {
                     "{metadata} and GitHub give {name} different sizes"
                 )));
             }
-            return Ok(Some(Asset {
+            Asset {
                 name,
                 size: image.size,
                 sha256: image.sha256,
                 sha512: listed.map(|(_, sha512)| sha512),
-            }));
+            }
+        } else {
+            Asset {
+                name: feed.artifact,
+                size: artifact.size,
+                sha256: artifact.sha256,
+                sha512: Some(entry.sha512),
+            }
+        };
+        if !entry.runs_on(system_version()) {
+            return Err(Refusal::SystemTooOld(tag.clone()));
         }
-        Ok(Some(Asset {
-            name: feed.artifact,
-            size: artifact.size,
-            sha256: artifact.sha256,
-            sha512: Some(entry.sha512),
-        }))
+        Ok(Some(artifact))
     }
 
     /// Downloads the candidate into `dir`, then rechecks eligibility and the
@@ -528,7 +564,11 @@ impl Updater {
             };
             if !self.holds(dir, candidate)? {
                 // An offer can be hours old. Do not fetch what was replaced.
-                self.still_selected(&request, &candidate.tag)?;
+                if request.follows_native_nightly() {
+                    self.reselect(&request, &candidate.tag)?;
+                } else {
+                    self.still_selected(&request, &candidate.tag)?;
+                }
                 let kept = clear_stage(dir)?;
                 let target = staged(dir, &candidate.artifact);
                 if !candidate.artifact.is_at(&target)? {
@@ -670,43 +710,16 @@ impl Updater {
         Ok(open)
     }
 
-    /// Each product line follows its own releases only. Next must never take a
-    /// Stable release, which is another application.
-    fn select_tag(
-        &self,
-        request: &CheckRequest<'_>,
-    ) -> Result<(Option<Selected>, Option<String>), Refusal> {
-        let mut cohort = request
-            .cohort
-            .filter(|value| is_cohort(value))
-            .map(str::to_owned);
+    fn cohort(&self, request: &CheckRequest<'_>) -> Result<Option<String>, Refusal> {
         if request.channel != self.channel {
             return Err(Refusal::UnsupportedTarget(
                 "this build follows another release channel",
             ));
         }
-        let mut selected = self.query_landing(self.channel, &mut cohort)?;
-        // The app and its helpers supply the installed version. Next's successor
-        // check always starts at 0.0.0 and can only select Stable.
-        if request.follows_native_nightly() {
-            // Only Stable participates in rollout. Never replace its cohort with
-            // a cookie from the independent prerelease endpoint.
-            let stable_is_newer = selected
-                .as_ref()
-                .is_some_and(|stable| stable.tag > *request.running);
-            let nightly = match self.query_landing(Channel::Nightly, &mut None) {
-                Ok(nightly) => nightly,
-                // A missing Nightly route must not strand a build below Stable.
-                // Otherwise keep the outage retryable, including at handoff.
-                Err(Refusal::Unavailable(_)) if stable_is_newer => None,
-                Err(error) => return Err(error),
-            };
-            selected = selected
-                .into_iter()
-                .chain(nightly)
-                .max_by(|a, b| a.tag.cmp(&b.tag));
-        }
-        Ok((selected, cohort))
+        Ok(request
+            .cohort
+            .filter(|value| is_cohort(value))
+            .map(str::to_owned))
     }
 
     fn query_landing(
@@ -901,8 +914,20 @@ impl Updater {
         request: &CheckRequest<'_>,
         staged: &ReleaseTag,
     ) -> Result<Candidate, Refusal> {
-        // A different selection invalidates the stage immediately, even when the
-        // replacement's GitHub record is unavailable.
+        // With two feeds, only an installable release can supersede the stage.
+        if request.follows_native_nightly() {
+            let now = match self.check(request)? {
+                Selection::Available(candidate) if candidate.tag == *staged => {
+                    return Ok(candidate);
+                }
+                Selection::Available(candidate) => Some(candidate.tag),
+                Selection::UpToDate { latest, .. } => latest,
+                Selection::NoFeed { .. } => None,
+            };
+            return Err(replaced(staged, now));
+        }
+        // With a single feed, a different selection invalidates the stage even
+        // when the replacement's GitHub record is unavailable.
         let (selected, cohort) = self.still_selected(request, staged)?;
         let artifact = self.authenticate(&selected)?.ok_or_else(|| {
             Refusal::Metadata(format!("{staged} no longer carries a feed for this target"))
@@ -920,17 +945,10 @@ impl Updater {
         request: &CheckRequest<'_>,
         staged: &ReleaseTag,
     ) -> Result<(Selected, Option<String>), Refusal> {
-        let (now, cohort) = self.select_tag(request)?;
-        match now {
+        let mut cohort = self.cohort(request)?;
+        match self.query_landing(self.channel, &mut cohort)? {
             Some(selected) if selected.tag == *staged => Ok((selected, cohort)),
-            Some(now) if now.tag > *staged => Err(Refusal::Superseded {
-                staged: staged.clone(),
-                now: now.tag,
-            }),
-            now => Err(Refusal::Withdrawn {
-                staged: staged.clone(),
-                now: now.map(|selected| selected.tag),
-            }),
+            now => Err(replaced(staged, now.map(|selected| selected.tag))),
         }
     }
 
@@ -1621,6 +1639,19 @@ fn cohort_from_set_cookie(header: &str) -> Option<String> {
     let pair = header.split(';').next()?.trim();
     let value = pair.strip_prefix(COHORT_COOKIE)?.strip_prefix('=')?;
     is_cohort(value).then(|| value.to_owned())
+}
+
+fn replaced(staged: &ReleaseTag, now: Option<ReleaseTag>) -> Refusal {
+    match now {
+        Some(now) if now > *staged => Refusal::Superseded {
+            staged: staged.clone(),
+            now,
+        },
+        now => Refusal::Withdrawn {
+            staged: staged.clone(),
+            now,
+        },
+    }
 }
 
 fn unavailable(error: TransportError) -> Refusal {
