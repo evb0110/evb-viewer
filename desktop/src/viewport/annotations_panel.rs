@@ -995,10 +995,15 @@ impl Viewer {
                 if current.mixed {
                     num_el = num_el.placeholder(mixed_label.clone());
                 }
+                let commit_number = number_entity.clone();
+                let cancel_number = number_entity.clone();
                 let field_slot = div()
                     .debug_selector(move || debug_id.into())
                     .capture_action(cx.listener(
-                        |viewer, _: &crate::field::CommitSearch, window, cx| {
+                        move |viewer, _: &crate::field::CommitSearch, window, cx| {
+                            if commit_number.read(cx).field().read(cx).is_composing() {
+                                return;
+                            }
                             let target = viewer.focus_handle(cx);
                             cx.defer_in(window, move |_, window, cx| {
                                 window.focus(&target, cx);
@@ -1006,7 +1011,10 @@ impl Viewer {
                         },
                     ))
                     .capture_action(cx.listener(
-                        |viewer, _: &crate::field::CancelSearch, window, cx| {
+                        move |viewer, _: &crate::field::CancelSearch, window, cx| {
+                            if cancel_number.read(cx).field().read(cx).is_composing() {
+                                return;
+                            }
                             let target = viewer.focus_handle(cx);
                             cx.defer_in(window, move |_, window, cx| {
                                 window.focus(&target, cx);
