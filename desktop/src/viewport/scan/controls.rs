@@ -1233,7 +1233,7 @@ fn placement_picker(
     cx: &App,
 ) -> AnyElement {
     let s = |v: f32| px(v * scale);
-    let _palette = crate::ui::contrast::palette(dark);
+    let palette = crate::ui::contrast::palette(dark);
     let is_open = pop.read(cx).is_open();
 
     let trigger_text = if mixed {
