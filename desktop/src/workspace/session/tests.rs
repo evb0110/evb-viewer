@@ -8683,7 +8683,8 @@ fn a_tab_opens_its_file_when_a_late_recovery_puts_it_back(cx: &mut gpui::TestApp
     left.settle(|recovered| {
         let _ = sender.unbounded_send(recovered);
     });
-    assert!(export.settled());
+    assert_eq!(std::fs::read(&export.target).unwrap(), b"old one.png");
+    assert!(!export.target.with_file_name("one (original).png").exists());
     let page = crate::layout::PageBox {
         view_box: [0., 0., 612., 792.],
         rotation: 0,

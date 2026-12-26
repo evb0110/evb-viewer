@@ -385,8 +385,21 @@ fn holds(path: &Path, content: Option<&str>) -> bool {
 struct Looks(HashMap<PathBuf, witness::Look<String>>);
 
 impl Looks {
-    fn at(files: &[&Entry]) -> Self {
-        let paths = files.iter().flat_map(|file| [&file.target, &file.backup]);
+    fn at(files: &[&Entry], reached: Reached) -> Self {
+        // A cut cannot retire the original. Only read a visible file of the
+        // expected size for the count, never an unrelated large replacement.
+        let paths = files.iter().flat_map(|file| {
+            let target = file.exported.is_some()
+                && witness::same_length(
+                    witness::path_fact(&file.target).ok().flatten().as_deref(),
+                    file.staged.as_deref(),
+                );
+            let backup = reached == Reached::Commit && file.approved.is_some();
+            target
+                .then_some(&file.target)
+                .into_iter()
+                .chain(backup.then_some(&file.backup))
+        });
         let mut looks: HashMap<_, _> = paths
             .filter_map(|path| Some((path.clone(), witness::first_look(path)?)))
             .collect();
@@ -650,7 +663,7 @@ impl Entry {
                 self.owns(&stat) && (reached != Reached::Cut || stat.size == 0)
             };
             never_left = is_staged && stat.nlink == 1;
-            if is_staged || fsio::is_proved_same_file(&self.temp, &self.backup)? {
+            if is_staged || linked_names(&self.temp, &self.backup)? {
                 remove_hidden(&self.temp)?;
             } else if self.staged.is_none() {
                 // Nothing was replaced yet. The file is not proven to be the export's, so it stays.
@@ -729,6 +742,15 @@ fn remove_hidden(path: &Path) -> io::Result<()> {
     fs::remove_file(path)
 }
 
+/// Equal bytes alone cannot prove a previous hard link. The hidden file
+/// may be the only copy of an original with its own permissions and metadata.
+fn linked_names(source: &Path, other: &Path) -> io::Result<bool> {
+    let Some(stat) = witness::path_stat(source)? else {
+        return Ok(false);
+    };
+    Ok(stat.nlink > 1 && stat.told_ino() != 0 && fsio::is_proved_same_file(source, other)?)
+}
+
 fn restore(
     path: &Path,
     target: &Path,
@@ -736,7 +758,7 @@ fn restore(
     kept: &mut Vec<Kept>,
     journal: Option<&Path>,
 ) -> io::Result<()> {
-    if fsio::is_proved_same_file(path, target).unwrap_or(false) {
+    if linked_names(path, target)? {
         remove_hidden(path)?;
     } else if let Err(error) = fsio::move_exclusive(path, target) {
         if error.kind() != io::ErrorKind::AlreadyExists {
@@ -749,11 +771,12 @@ fn restore(
                 // Name the copy durably before moving the last proof of the original volume.
                 let fact = witness::path_fact(path)?.ok_or_else(replace::changed)?;
                 let proof = serde_json::to_vec(&(copy, fact))?;
+                reach::still_wanted()?;
                 fsio::write_atomic(&copy_record(folder, path), &proof)?;
             }
             if linked {
-                if !fsio::is_proved_same_file(path, copy)? {
-                    return Err(replace::changed());
+                if !linked_names(path, copy)? {
+                    return Err(io::ErrorKind::AlreadyExists.into());
                 }
                 fsio::sync_dir(copy.parent().ok_or_else(replace::changed)?)?;
                 remove_hidden(path)
@@ -934,7 +957,7 @@ fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<
     };
     if !is_foreign {
         for group in groups(files) {
-            let looks = Looks::at(&group);
+            let looks = Looks::at(&group, reached);
             for file in group {
                 match file.settle(&looks, reached, &mut kept, None) {
                     Ok(found) => is_replaced |= committed && found != Found::Export,
@@ -1493,8 +1516,10 @@ fn settle_record(
     let mut settled = Ok(());
     let mut found = Vec::new();
     for group in groups(&files) {
-        let looks = Looks::at(&group);
+        reach::still_wanted()?;
+        let looks = Looks::at(&group, reached);
         for file in group {
+            reach::still_wanted()?;
             match drill::point("export-settle")
                 .and_then(|()| file.settle(&looks, reached, &mut kept, Some(folder)))
             {
@@ -1531,6 +1556,7 @@ fn settle_record(
         recovered.stopped.push(stopped);
     }
     settled?;
+    reach::still_wanted()?;
     fsio::remove(&folder.join(TOLD))?;
     Ok(())
 }

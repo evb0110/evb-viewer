@@ -637,6 +637,22 @@ fn an_exchange_of_identical_bytes_keeps_the_original_after_another_writer() {
 }
 
 #[test]
+fn equal_bytes_without_file_ids_do_not_prove_a_link_to_the_original() {
+    let b = Batch::new();
+    let target = b.path("one.png");
+    let original = b.path("old.tmp");
+    fs::write(&original, b"same").unwrap();
+    fs::write(&target, b"same").unwrap();
+    let before = witness::path_fact(&original).unwrap();
+    let mut kept = Vec::new();
+    testing::no_file_ids();
+    restore(&original, &target, true, &mut kept, None).unwrap();
+    testing::clear();
+    assert_eq!(fs::read(&target).unwrap(), b"same");
+    assert_eq!(witness::path_fact(&kept[0].copy).unwrap(), before);
+}
+
+#[test]
 fn a_reservation_alone_cannot_discard_bytes_written_into_it() {
     let b = Batch::new();
     let file = Entry::reserve(b.select("one.png")).unwrap();
@@ -1090,10 +1106,13 @@ impl Interrupted {
 
     pub fn settled(&self) -> bool {
         let beside = self.target.with_file_name("one (original).png");
-        let is_old = |path: &Path| fs::read(path).is_ok_and(|bytes| bytes == b"old one.png");
-        let old = is_old(&self.target) || is_old(&beside);
-        assert_eq!(old, !self.record.exists());
-        old
+        assert_eq!(fs::read(&self.target).unwrap(), b"first");
+        if self.record.exists() {
+            assert!(!beside.exists());
+            return false;
+        }
+        assert_eq!(fs::read(beside).unwrap(), b"old one.png");
+        true
     }
 }
 

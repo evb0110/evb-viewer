@@ -450,18 +450,30 @@ pub(crate) fn move_exclusive(source: &Path, target: &Path) -> io::Result<()> {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {}
         result => return result,
     }
-    super::drill::point("move-hard-link")?;
-    retry_windows(|| {
-        super::reach::still_wanted()?;
-        fs::hard_link(source, target)
-    })?;
+    let link = super::drill::point("move-hard-link").and_then(|()| {
+        retry_windows(|| {
+            super::reach::still_wanted()?;
+            fs::hard_link(source, target)
+        })
+    });
+    if let Err(error) = link {
+        // Some shares report only Unsupported even for an occupied name. We can
+        // skip that name, but a missing one never authorizes a plain rename.
+        return Err(if entry(target).is_ok() {
+            io::ErrorKind::AlreadyExists.into()
+        } else {
+            error
+        });
+    }
     super::drill::point("move-linked")?;
     if !is_proved_same_file(source, target)? {
         return Err(super::replace::changed());
     }
     sync_dir(target.parent().ok_or_else(|| invalid("no parent"))?)?;
-    super::reach::still_wanted()?;
-    retry_windows(|| fs::remove_file(source))
+    retry_windows(|| {
+        super::reach::still_wanted()?;
+        fs::remove_file(source)
+    })
 }
 
 /// `moveFileToMissingPath`: a hard link that refuses an existing entry, then the source's unlink, whose

@@ -1,6 +1,6 @@
 use super::{Chosen, inspection, next::*, prepare_in, resolve, tests::kill_child_at};
 use crate::{
-    output::{Cut, Recovered},
+    output::{Cut, Recovered, recover},
     pilot_edit::{PilotEdit, Unrecovered},
     stable_import,
     store::{
