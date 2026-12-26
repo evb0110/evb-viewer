@@ -48,13 +48,16 @@ export function defaultCommandRunner(command, args, options = {}) {
     return output == null ? '' : String(output).trim();
 }
 
+// release.yml names the branch it releases from; everything else uses main.
+export const RELEASE_BRANCH = process.env.EVB_RELEASE_BRANCH || 'main';
+
 // A release trusts gates_ok only from a push run on main. A pull request's
 // gates_ok covers the merge gate alone and can sit on the same SHA, and a fork
 // can name its branch main, so an unknown or omitted event is refused too. The
 // classifier refuses to reduce the lane set for any event but pull_request.
 /** @param {IWorkflowRun | null | undefined} runInfo @returns {runInfo is IWorkflowRun} */
 function isMainPushRun(runInfo) {
-    return runInfo?.head_branch === 'main' && runInfo.event === 'push';
+    return runInfo?.head_branch === RELEASE_BRANCH && runInfo.event === 'push';
 }
 
 const DESKTOP_FOCUS_TRUE_PATTERN = /^\s*DESKTOP_FOCUS:\s*['"]?true['"]?\s*(?:#.*)?$/mu;
@@ -103,7 +106,7 @@ export function findLatestFullCiRun(targetSha, runCommand = defaultCommandRunner
         'api',
         '-H',
         'Accept: application/vnd.github+json',
-        `repos/{owner}/{repo}/actions/workflows/ci.yml/runs?head_sha=${targetSha}&branch=main&per_page=20`,
+        `repos/{owner}/{repo}/actions/workflows/ci.yml/runs?head_sha=${targetSha}&branch=${RELEASE_BRANCH}&per_page=20`,
     ]);
     const workflowRuns = JSON.parse(payload)?.workflow_runs;
     if (!Array.isArray(workflowRuns)) {
@@ -114,7 +117,7 @@ export function findLatestFullCiRun(targetSha, runCommand = defaultCommandRunner
             .filter(
                 (runInfo) =>
                     runInfo &&
-                    runInfo.head_branch === 'main' &&
+                    runInfo.head_branch === RELEASE_BRANCH &&
                     runInfo.head_sha === targetSha &&
                     (runInfo.event === 'workflow_dispatch' || runInfo.event === 'schedule'),
             )
@@ -147,7 +150,7 @@ export function requireFullCiForDesktopFocus(targetSha, runCommand = defaultComm
                 `${requirements.deferredLanes.length} cross-product lane(s) off per-push. ` +
                 'Stable, Electron Nightly, and Android releases require a completed green full ci.yml run ' +
                 `(workflow_dispatch or schedule) on exact SHA ${targetSha} or flipping CI_POLICY_MODE to 'full'. ` +
-                'Dispatch one with: gh workflow run ci.yml --ref main',
+                `Dispatch one with: gh workflow run ci.yml --ref ${RELEASE_BRANCH}`,
         );
     }
     const gatesConclusion = readGatesOkConclusion(fullRun.id, runCommand);
@@ -166,7 +169,7 @@ export function findLatestMatchingRun(targetSha, runCommand = defaultCommandRunn
         'api',
         '-H',
         'Accept: application/vnd.github+json',
-        `repos/{owner}/{repo}/actions/workflows/ci.yml/runs?head_sha=${targetSha}&branch=main&per_page=20`,
+        `repos/{owner}/{repo}/actions/workflows/ci.yml/runs?head_sha=${targetSha}&branch=${RELEASE_BRANCH}&per_page=20`,
     ]);
     const workflowRuns = JSON.parse(payload)?.workflow_runs;
     if (!Array.isArray(workflowRuns)) {
@@ -189,7 +192,7 @@ export function listMainPushRuns(runCommand = defaultCommandRunner, limit = 30) 
         'api',
         '-H',
         'Accept: application/vnd.github+json',
-        `repos/{owner}/{repo}/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=${limit}`,
+        `repos/{owner}/{repo}/actions/workflows/ci.yml/runs?branch=${RELEASE_BRANCH}&event=push&per_page=${limit}`,
     ]);
     const workflowRuns = JSON.parse(payload)?.workflow_runs;
     if (!Array.isArray(workflowRuns)) {

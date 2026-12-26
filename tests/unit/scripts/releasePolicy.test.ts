@@ -783,6 +783,31 @@ describe('release policy', () => {
         }
         expect(run({ EVB_RELEASE_CHANNEL: 'stable', NATIVE_DRILL: 'false' }).stdout).toContain('tag=v0.0.0-drill.42');
 
+        // On the electron branch only the stable Electron app is released. A dry run may carry the version
+        // an installed app is offered; its tag stays a drill tag.
+        const electron = {
+            EVB_RELEASE_BRANCH: 'electron',
+            EVB_RELEASE_CHANNEL: 'stable',
+            NATIVE_DRILL: 'false',
+            REF: 'refs/heads/electron',
+            GITHUB_REF: 'refs/heads/electron',
+        };
+        expect(run(electron).stdout).toContain('version=0.0.0-drill.42');
+        const named = run({ ...electron, INPUT_VERSION: '1.2.4' }).stdout;
+        for (const output of ['desktop=electron', 'complete=true', 'drill=true', 'tag=v0.0.0-drill.42', 'version=1.2.4']) {
+            expect(named).toContain(output);
+        }
+        for (const patch of [
+            { STABLE_DESKTOP: 'native', INPUT_VERSION: '1.2.4' },
+            { EVB_RELEASE_CHANNEL: 'nightly' },
+            { ANDROID_DRILL: 'true' },
+            { INPUT_VERSION: '1.2.4-beta' },
+            { REF: 'refs/heads/main' },
+            { GITHUB_REF_PROTECTED: 'false' },
+        ]) {
+            expect(run({ ...electron, ...patch }).status, JSON.stringify(patch)).toBe(1);
+        }
+
         // A stable release selects its desktop app. A native dry run packages the
         // version an installed app is offered and never reaches publication.
         expect(workflow.on.workflow_dispatch.inputs.desktop).toMatchObject({ default: 'electron', options: ['electron', 'native'] });

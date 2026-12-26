@@ -10,6 +10,7 @@ import {
     listMainPushRuns,
     listSuccessfulMainPushRuns,
     readGatesOkConclusion,
+    RELEASE_BRANCH,
     waitForExactShaCiGates,
 } from './wait-for-exact-sha-ci.mjs';
 import {
@@ -451,6 +452,10 @@ export function assertReleaseCandidate({ candidateSha, version }, { runCommand =
     }
     if (candidateSha === lastTagSha) {
         throw new Error(`Candidate ${candidateSha} is already tagged as ${lastTag}; nothing newer to release.`);
+    }
+    if (RELEASE_BRANCH !== 'main') {
+        // A native release tagged on main is newer but never an ancestor here.
+        return { candidateSha, existingTag: false, tag, version };
     }
     try {
         runCommand('git', ['merge-base', '--is-ancestor', lastTagSha, candidateSha]);

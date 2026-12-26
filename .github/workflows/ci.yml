@@ -14,6 +14,7 @@ on:
   push:
     branches:
       - main
+      - electron
       - '*/integration'
       - 't3code/*integration*'
     # Main push runs queue per-ref without cancelling in-progress verdicts
@@ -90,7 +91,7 @@ jobs:
         run: |
           if [ "$EVENT_NAME" = "pull_request" ]; then
             node scripts/check-publication-policy.mjs --pushed-range "$PR_BASE_SHA" "$PR_HEAD_SHA"
-          elif [ "$PUSH_REF" = "refs/heads/main" ]; then
+          elif [ "$PUSH_REF" = "refs/heads/main" ] || [ "$PUSH_REF" = "refs/heads/electron" ]; then
             policy_before="$(bash scripts/ci/push-diff-base.sh "$PUSH_BEFORE_SHA" "$PUSH_HEAD_SHA" ci.yml)"
             if [ "$policy_before" = "unavailable-push-base" ]; then
               policy_before=""

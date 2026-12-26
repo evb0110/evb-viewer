@@ -58,6 +58,9 @@ permissions:
   contents: read
 
 env:
+  # This branch releases the Electron desktop app only, never Android
+  # (docs/electron-way-back.md on main).
+  EVB_RELEASE_BRANCH: electron
   EVB_RELEASE_CHANNEL: ${{ inputs.channel || 'stable' }}
   NUXT_RELEASE_WITHDRAWN_TAGS: ${{ vars.NUXT_RELEASE_WITHDRAWN_TAGS }}
   # One repository-level publisher for both protected signing environments.
@@ -114,6 +117,18 @@ jobs:
           set -euo pipefail
           drill=false
           desktop=electron
+          release_branch="${EVB_RELEASE_BRANCH:-main}"
+          if [[ "$release_branch" != main && ( "$EVB_RELEASE_CHANNEL" != stable || "${STABLE_DESKTOP:-electron}" != electron ||
+                "${ANDROID_DRILL:-false}" == true ) ]]; then
+            echo "::error::The $release_branch branch releases only the stable Electron desktop app."
+            exit 1
+          fi
+          # A dry run may name the version of its packages, so that an installed app can take them.
+          if [[ "$release_branch" != main && "$DRY_RUN" == true && -n "$INPUT_VERSION" &&
+                ! "$INPUT_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo '::error::The version of a dry run must be MAJOR.MINOR.PATCH.'
+            exit 1
+          fi
           if [[ "${NATIVE_DRILL:-false}" == true && ( "$EVB_RELEASE_CHANNEL" != nightly || "$DRY_RUN" != true || "${ANDROID_DRILL:-false}" == true || -n "$INPUT_VERSION" ) ]]; then
             echo '::error::Native installer rehearsals require an isolated Nightly dry run.'
             exit 1
@@ -148,7 +163,7 @@ jobs:
           fi
           case "$EVB_RELEASE_CHANNEL" in
             stable)
-              if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$REF" == refs/heads/main &&
+              if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$REF" == "refs/heads/$release_branch" &&
                     "${GITHUB_REF_PROTECTED:-false}" == true ]]; then
                 : # Stable candidate, recovery or drill from protected main.
               elif [[ "$REF" =~ ^refs/tags/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ &&
@@ -191,8 +206,8 @@ jobs:
             TARGET_SHA="$INPUT_CANDIDATE_SHA"
             node scripts/release/cut-nightly.mjs --assert-candidate "$TARGET_SHA" "$INPUT_VERSION"
           elif [ -n "$INPUT_CANDIDATE_SHA" ] || [ -n "$INPUT_VERSION" ]; then
-            if [ "${GITHUB_REF:-}" != 'refs/heads/main' ]; then
-              echo "::error::Candidate releases must be dispatched from refs/heads/main (saw ${GITHUB_REF:-unset})."
+            if [ "${GITHUB_REF:-}" != "refs/heads/$release_branch" ]; then
+              echo "::error::Candidate releases must be dispatched from refs/heads/$release_branch (saw ${GITHUB_REF:-unset})."
               exit 1
             fi
             if [ -n "$INPUT_TAG" ]; then
@@ -226,7 +241,7 @@ jobs:
             git fetch --force --no-tags origin "refs/tags/$TAG:refs/tags/$TAG"
             TARGET_SHA="$(git rev-parse "refs/tags/$TAG^{commit}")"
           fi
-          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          git fetch --no-tags origin "+refs/heads/$release_branch:refs/remotes/origin/$release_branch"
           if [[ "$EVB_RELEASE_CHANNEL" == nightly ]]; then
             # Nightly slot custody identifies a run by its title and immutable
             # Actions head SHA. Never sign a different or superseded commit.
@@ -242,8 +257,8 @@ jobs:
           else
             [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           fi
-          if ! git merge-base --is-ancestor "$TARGET_SHA" refs/remotes/origin/main; then
-            echo '::error::Release tag commit is not reachable from protected main.'
+          if ! git merge-base --is-ancestor "$TARGET_SHA" "refs/remotes/origin/$release_branch"; then
+            echo "::error::Release tag commit is not reachable from protected $release_branch."
             exit 1
           fi
           if [[ "$complete" == true && "$drill" != true ]]; then
@@ -254,7 +269,7 @@ jobs:
             echo "desktop=$desktop"
             echo "complete=$complete"
             echo "tag=$TAG"
-            if [[ "$desktop" == native && "$drill" == true ]]; then
+            if [[ "$drill" == true && -n "$INPUT_VERSION" && ( "$desktop" == native || "$release_branch" != main ) ]]; then
               # The packages carry the version an installed app is offered.
               echo "version=$INPUT_VERSION"
             elif [[ "$desktop" == native && "$EVB_RELEASE_CHANNEL" == nightly ]]; then
@@ -354,6 +369,10 @@ jobs:
         run: |
           set -euo pipefail
           enabled=false
+          # Android ships from main whatever the repository variable says.
+          if [[ "${EVB_RELEASE_BRANCH:-main}" != main ]]; then
+            ANDROID_PUBLIC=false
+          fi
           if [[ "$DRILL" == true ]]; then
             if [[ "$ANDROID_DRILL" == true || "${EVB_RELEASE_CHANNEL:-stable}" == nightly ]]; then enabled=true; fi
           elif [[ "$ANDROID_DRILL" == true ]]; then
@@ -914,7 +933,7 @@ jobs:
         shell: bash
         env:
           RELEASE_VERSION: ${{ needs.gate.outputs.version }}
-          RELEASE_DRILL: ${{ needs.gate.outputs.drill }}
+          RELEASE_DRILL: ${{ startsWith(needs.gate.outputs.version, '0.0.0-') }}
         run: node scripts/release/assert-windows-publisher.mjs candidate
 
       - name: Verify packaged native tools
