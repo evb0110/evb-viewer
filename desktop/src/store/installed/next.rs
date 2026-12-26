@@ -15,7 +15,7 @@ use crate::{
     store::{
         drill, fsio, kept_notices, lease,
         manifest::{self, DOCUMENTS_DIR},
-        meanwhile, replace, signed, witness,
+        meanwhile, place, reach, replace, signed, witness,
     },
     whiteboard::WHITEBOARD_DIRECTORY_NAME,
     workspace::{checkpoint::WORKSPACES_DIR, recent},
@@ -49,8 +49,6 @@ const PART: &str = ".evb-next-import.tmp";
 const EXPORTS: &str = "export-recovery";
 /// What a copy must leave free on the disk.
 const RESERVE: u64 = 64 << 20;
-const JOURNAL: &str = ".evb-atomic-replace.json";
-const DISPLACED: &str = ".evb-replaced";
 const PREVIEWS: &str = "preview-cache";
 /// What Next keeps for itself: locks, marks of one run and caches. Whatever is at the top of its
 /// profile and neither here nor carried over may be the user's, so it is left and named.
@@ -309,7 +307,8 @@ fn is_cleaned(root: &Path, dir: &str, name: &str) -> bool {
     read_gone(root, dir, name)
         .filter(|gone| gone.cleaned)
         .and_then(|gone| gone.file)
-        .is_some_and(|file| Path::new(&file).is_file())
+        // On a drive that does not answer nothing says that it is gone.
+        .is_some_and(|file| reach::is_silent(Path::new(&file)) || Path::new(&file).is_file())
 }
 
 /// The file that this document of the store saves to.
@@ -323,7 +322,13 @@ fn file_of(root: &Path, id: &str) -> Option<String> {
 fn is_present(root: &Path, dir: &str, name: &str) -> bool {
     let path = root.join(dir).join(name);
     if dir == DOCUMENTS_DIR {
-        manifest::is_in(&path).unwrap_or(false) && matches!(inspection::document(&path), Ok(true))
+        manifest::is_in(&path).unwrap_or(false)
+            && matches!(
+                reach::without_silent(&inspection::destinations(&path), move || {
+                    inspection::document(&path)
+                }),
+                Ok(true)
+            )
     } else {
         inspection::window(&path).is_ok()
     }
@@ -348,7 +353,7 @@ fn is_board_here(path: &Path) -> bool {
 /// The whiteboard that `path` belongs to, or `path` itself.
 fn board_of(path: &Path) -> PathBuf {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    path.with_file_name(subject(&name))
+    path.with_file_name(place::subject(&name))
 }
 
 /// Whether the store and the profile hold every document, window and whiteboard of this work,
@@ -587,12 +592,16 @@ pub(crate) fn run(profile: &Path, chosen: &mut Chosen) -> (Import, Recovered) {
     (import, exports)
 }
 
-/// Settles the exports that this profile of Next did not finish. `exports` outlives a failure of
+/// Settles the exports that these profiles of Next did not finish, all in one go so that they share
+/// the time a silent drive costs. `exports` outlives a failure of
 /// the import, because the record of a kept original is gone then. A record that cannot be settled
 /// yet stays, goes with the profile when that is set aside, and gets another try at every start.
-fn settle_exports(next: &Path, exports: &mut Recovered) {
-    let store = next.join("document-store");
-    exports.extend(recover([store.as_path(), next]));
+fn settle_exports<'a>(profiles: impl IntoIterator<Item = &'a Path>, exports: &mut Recovered) {
+    let roots: Vec<_> = profiles
+        .into_iter()
+        .flat_map(|next| [next.join("document-store"), next.to_owned()])
+        .collect();
+    exports.extend(recover(roots.iter().map(PathBuf::as_path)));
 }
 
 /// Whether this store or profile may still record an export that is not settled.
@@ -627,8 +636,12 @@ pub(super) fn run_in(
                 log::warn!("could not close the older removal record: {error}");
             }
         }
-        settle_exports(&aside(next, &receipt.id), exports);
     }
+    let asides: Vec<_> = receipts
+        .iter()
+        .map(|receipt| aside(next, &receipt.id))
+        .collect();
+    settle_exports(asides.iter().map(PathBuf::as_path), exports);
     let pending: Vec<_> = receipts
         .into_iter()
         .filter(|receipt| !receipt.placed)
@@ -702,7 +715,7 @@ pub(super) fn run_in(
         log::warn!("{} leads to a folder of both apps", path.display());
         return Ok(Import::postponed(Notice::Shared(path)));
     }
-    settle_exports(next, exports);
+    settle_exports([next], exports);
     let id = fsio::random_hex(8);
     let receipt = prepare(next, profile, &root, &staging.join(&id), id.clone(), free)
         .and_then(|receipt| commit(next, &id, lock).map(|()| receipt))
@@ -1476,23 +1489,6 @@ fn is_leftover(name: &str) -> bool {
         })
 }
 
-/// The file whose save an interruption left `name` beside, or `name` itself.
-fn subject(name: &str) -> &str {
-    if let Some(name) = name.strip_suffix(JOURNAL) {
-        return name;
-    }
-    if let Some(name) = name
-        .strip_prefix('.')
-        .and_then(|name| name.strip_suffix(DISPLACED))
-    {
-        return name;
-    }
-    match name.rsplit_once(".bak-") {
-        Some((name, hex)) if hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()) => name,
-        _ => name,
-    }
-}
-
 /// `name`, then `name (2)` and so on, counting on from a number the name already has.
 pub(super) fn numbered(name: &str, step: usize) -> String {
     if step == 0 {
@@ -1698,7 +1694,7 @@ fn fits(from: &Path, to: &Path, names: &Names) -> io::Result<bool> {
 }
 
 fn is_journal(path: &Path) -> bool {
-    path.to_string_lossy().ends_with(JOURNAL)
+    path.to_string_lossy().ends_with(place::JOURNAL)
 }
 
 /// Copies the whiteboards into this profile and names the copies in `made`. Never a link: a
@@ -1736,7 +1732,7 @@ pub(super) fn carry_files(
             }
             if kind.is_file() {
                 groups
-                    .entry(subject(&name).to_owned())
+                    .entry(place::subject(&name).to_owned())
                     .or_default()
                     .push(name);
             } else if kind.is_dir() {

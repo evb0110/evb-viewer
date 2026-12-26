@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     pilot_edit::{self, OpenedContent},
-    store::{fsio, witness},
+    store::{fsio, gate, witness},
 };
 use serde::Serialize;
 use serde_json::{Value, json, value::RawValue};
@@ -240,6 +240,7 @@ fn load_locked(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
     match decode(&bytes) {
         Some(saved) => Ok(saved),
         None => {
+            let _write = gate::write()?;
             std::fs::rename(
                 &file,
                 PathBuf::from(format!("{}.{now_ms:.0}.corrupt", file.display())),

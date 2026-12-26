@@ -9,7 +9,7 @@ use crate::{
     shell::catalog::Strings,
 };
 use serde_json::json;
-use std::path::PathBuf;
+use std::{path::PathBuf, time::SystemTime};
 
 /// What document-wide extras stay in an extracted PDF (#3578).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,9 +35,15 @@ fn failed(error: Error) -> Error {
 }
 
 impl Source {
-    /// Approves `path` with the file that is there now. Call it when the chooser closes.
-    pub fn choose_copy(&self, path: PathBuf, strings: &Strings) -> Result<PdfCopy, Error> {
-        PdfCopy::select(path, &self.protected(), self.store.root(), strings).map_err(failed)
+    /// Approves `path` with the file that is there now, but none that came after the chooser `closed`.
+    pub fn choose_copy(
+        &self,
+        closed: SystemTime,
+        path: PathBuf,
+        strings: &Strings,
+    ) -> Result<PdfCopy, Error> {
+        let store = self.store.root();
+        PdfCopy::select_since(closed, path, &self.protected(), store, strings).map_err(failed)
     }
 
     /// `stop` ends the engine. The destination then stays as it was, unless the new file was complete.

@@ -2893,11 +2893,17 @@ export default {
                 'O EVB Viewer não consegue escrever na pasta deste PDF, por isso não foi guardado. Escolha «Guardar como» para guardar as alterações noutra pasta.',
             fileReadOnly:
                 'Este PDF é só de leitura ou está bloqueado, por isso o EVB Viewer não o conseguiu guardar. Desative a opção só de leitura ou o bloqueio do ficheiro e guarde novamente, ou escolha «Guardar como» para guardar as alterações num novo ficheiro.',
+            takesLong:
+                'Guardar {fileName} está a demorar. A unidade pode não estar a responder. Até lá, este separador não pode guardar, nem com outro nome. Para continuar, saia da aplicação e inicie-a de novo: as suas alterações estão guardadas neste computador e voltam a aparecer.',
+            driveSilent:
+                'A unidade deste ficheiro não responde, por isso nada foi escrito. As suas alterações continuam abertas. Tente novamente quando ela responder ou use «Guardar como» noutro disco.',
             fileBusy:
                 'O ficheiro está em uso por outro programa, por isso não foi possível escrevê-lo. Feche esse programa e tente novamente, ou escolha «Guardar como» para guardar as alterações noutro local.',
             diskFull: 'O disco está cheio. Liberte espaço ou use «Guardar como» noutro disco.',
             appDiskFull:
                 'O disco com os dados da aplicação está cheio, por isso não é possível guardar nem proteger as suas alterações. Mantenha o documento aberto, liberte espaço no disco onde está esta pasta e tente novamente: {path}',
+            otherUnknown:
+                'Não guardado: a aplicação não consegue verificar se outra gravação ainda pode alterar este ficheiro. As suas alterações continuam abertas. Tente novamente ou guarde uma cópia com um novo nome numa pasta à sua escolha. Depois disso, o documento pode continuar a aparecer como não guardado. Se isto se mantiver, verifique os seus direitos de acesso a esta pasta: {path}',
             temporaryDiskFull:
                 'O disco com os ficheiros temporários da aplicação está cheio, por isso não foi possível concluir a gravação. O seu ficheiro não foi alterado e as suas alterações continuam abertas. Liberte espaço no disco onde está esta pasta e guarde novamente: {path}',
             writeFailed:
@@ -3126,6 +3132,13 @@ export default {
                 '{fileName} foi alterado enquanto a aplicação estava fechada. As suas alterações não guardadas são mostradas na nova versão. Verifique se estão no lugar certo e use «Guardar como».',
             earlierVersionShownDescription:
                 '{fileName} foi alterado enquanto a aplicação estava fechada. Está a ver a versão anterior com as suas alterações não guardadas, não o ficheiro novo. Para manter as suas alterações, use «Guardar como».',
+            driveSilentDescription: '{fileName} está numa unidade que não responde. As suas alterações não guardadas são mantidas.',
+            driveSilentFileDescription: '{fileName} está numa unidade que não responde.',
+            fileArrivesDescription:
+                '{fileName} ainda está a caminho deste computador. Abre aqui assim que chegar. As suas alterações não guardadas são mantidas.',
+            fileArrivesFileDescription: '{fileName} ainda está a caminho deste computador. Abre aqui assim que chegar.',
+            driveSilentCopyShownDescription:
+                'A unidade de {fileName} não responde. Está a ver a cópia deste computador com as suas alterações não guardadas. Para as guardar agora, use «Guardar como».',
             changesDoNotFitDescription:
                 '{fileName} foi alterado enquanto a aplicação estava fechada e não foi possível associar as suas alterações não guardadas às páginas, por isso não são mostradas. São mantidas em {path}. Para as recuperar, volte a colocar a versão anterior do ficheiro no seu lugar e reinicie a aplicação.',
         },
@@ -3154,7 +3167,8 @@ export default {
             startupDescription: 'A aplicação não conseguiu concluir a inicialização. Recarregue-a e tente novamente.',
             startupFailed:
                 'Não foi possível iniciar a aplicação. Abra-a novamente. Se não resultar, reinicie o computador. Os seus documentos e o trabalho não guardado continuam neste computador.',
-            startupInUse: 'A aplicação já está aberta, mas não responde. Feche-a e abra-a novamente. Se não a vir, reinicie o computador.',
+            startupInUse:
+                'A aplicação já está aberta, mas não responde. Feche-a e abra-a novamente. Se não a vir, pode ainda estar à espera da unidade de um ficheiro que estava a guardar. Volte a ligar essa unidade ou reinicie o computador.',
             startupDiskFull:
                 'Não há espaço livre suficiente no disco para iniciar a aplicação. Liberte espaço e abra-a novamente. O trabalho não guardado é mantido.',
             startupNoAccess:

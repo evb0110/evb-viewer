@@ -2887,11 +2887,17 @@ export default {
                 'EVB Viewer no puede escribir en la carpeta de este PDF, así que no se guardó. Elige «Guardar como» para guardar los cambios en otra carpeta.',
             fileReadOnly:
                 'Este PDF es de solo lectura o está bloqueado, así que EVB Viewer no pudo guardarlo. Quita al archivo la opción de solo lectura o de bloqueo y vuelve a guardar, o elige «Guardar como» para guardar los cambios en un archivo nuevo.',
+            takesLong:
+                'Guardar {fileName} está tardando mucho. Puede que su unidad no responda. Hasta entonces, esta pestaña no puede guardar, ni siquiera con otro nombre. Para continuar, cierra la aplicación y vuelve a abrirla: tus cambios están guardados en este ordenador y volverán.',
+            driveSilent:
+                'La unidad de este archivo no responde, así que no se ha escrito nada. Tus cambios siguen abiertos. Inténtalo de nuevo cuando responda o usa «Guardar como» en otro disco.',
             fileBusy:
                 'El archivo está en uso por otro programa, así que no se pudo escribir. Cierra ese programa y vuelve a intentarlo, o elige «Guardar como» para guardar los cambios en otro lugar.',
             diskFull: 'El disco está lleno. Libera espacio o usa «Guardar como» en otro disco.',
             appDiskFull:
                 'El disco con los datos de la aplicación está lleno, así que no se pueden guardar ni proteger tus cambios. Deja abierto el documento, libera espacio en el disco donde está esta carpeta y vuelve a intentarlo: {path}',
+            otherUnknown:
+                'No se ha guardado: la aplicación no puede comprobar si otro guardado aún puede cambiar este archivo. Tus cambios siguen abiertos. Inténtalo de nuevo o guarda una copia con un nombre nuevo en la carpeta que elijas. Después, el documento puede seguir apareciendo como no guardado. Si esto no cambia, comprueba tus permisos de acceso a esta carpeta: {path}',
             temporaryDiskFull:
                 'El disco con los archivos temporales de la aplicación está lleno, así que no se pudo terminar de guardar. Tu archivo no ha cambiado y tus cambios siguen abiertos. Libera espacio en el disco donde está esta carpeta y vuelve a guardar: {path}',
             writeFailed:
@@ -3120,6 +3126,13 @@ export default {
                 '{fileName} cambió mientras la aplicación estaba cerrada. Tus cambios sin guardar se muestran en la nueva versión. Comprueba que estén en el lugar correcto y usa «Guardar como».',
             earlierVersionShownDescription:
                 '{fileName} cambió mientras la aplicación estaba cerrada. Ves la versión anterior con tus cambios sin guardar, no el archivo nuevo. Para conservar tus cambios, usa «Guardar como».',
+            driveSilentDescription: '{fileName} está en una unidad que no responde. Tus cambios sin guardar se conservan.',
+            driveSilentFileDescription: '{fileName} está en una unidad que no responde.',
+            fileArrivesDescription:
+                '{fileName} todavía está llegando a este ordenador. Se abrirá aquí cuando haya llegado. Tus cambios sin guardar se conservan.',
+            fileArrivesFileDescription: '{fileName} todavía está llegando a este ordenador. Se abrirá aquí cuando haya llegado.',
+            driveSilentCopyShownDescription:
+                'La unidad de {fileName} no responde. Ves la copia de este equipo con tus cambios sin guardar. Para guardarlos ahora, usa «Guardar como».',
             changesDoNotFitDescription:
                 '{fileName} cambió mientras la aplicación estaba cerrada y no se pudo determinar a qué páginas corresponden tus cambios sin guardar, así que no se muestran. Se conservan en {path}. Para recuperarlos, vuelve a poner la versión anterior del archivo en su lugar y reinicia la aplicación.',
         },
@@ -3148,7 +3161,8 @@ export default {
             startupDescription: 'La aplicación no pudo terminar de iniciarse. Recárgala e inténtalo de nuevo.',
             startupFailed:
                 'La aplicación no pudo iniciarse. Vuelve a abrirla. Si no funciona, reinicia el equipo. Tus documentos y tu trabajo sin guardar siguen en este equipo.',
-            startupInUse: 'La aplicación ya está abierta, pero no responde. Ciérrala y vuelve a abrirla. Si no la ves, reinicia el equipo.',
+            startupInUse:
+                'La aplicación ya está abierta, pero no responde. Ciérrala y vuelve a abrirla. Si no la ves, puede que aún espere a la unidad de un archivo que estaba guardando. Vuelve a conectar esa unidad o reinicia el equipo.',
             startupDiskFull:
                 'No hay suficiente espacio libre en el disco para iniciar la aplicación. Libera espacio y vuelve a abrirla. Tu trabajo sin guardar se conserva.',
             startupNoAccess:

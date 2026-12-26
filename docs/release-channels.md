@@ -319,10 +319,14 @@ with the version printed by the build, for example `0.2.1-nightly.20261226.10`.
 
 A Mac-only build (`platforms=mac`) publishes on evidence from its exact commit:
 
-- The breakpoint job `Desktop Native & Package Dry-Run (macOS)` is green. It
-  runs Clippy and the desktop tests that need no engine; tests with the real
-  engine run on Linux and Windows only. The rest of that breakpoint run may be
-  red or unfinished.
+- One of two macOS jobs is green: the breakpoint's
+  `Desktop Native & Package Dry-Run (macOS)`, or push CI's
+  `Desktop Native (aarch64-apple-darwin)` if it tested the whole workspace.
+  Both run the same Clippy and the desktop tests that need no engine; tests with
+  the real engine run on Linux and Windows only. When little has changed since
+  the last green run on `main`, push CI tests only `evb-desktop`
+  (`DESKTOP_CRATES` in its log). The gate then waits for the breakpoint job. The
+  rest of both runs may be red or unfinished.
 - `Start, open and save in the signed Nightly` is green. It runs in
   `release.yml` after the draft, on a clean hosted Mac. If it fails by chance,
   rerun it with `gh run rerun <run-id> --failed`.

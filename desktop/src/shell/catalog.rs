@@ -219,6 +219,9 @@ impl NoticeText {
             UserReason::TemporaryDiskFull(folder) => {
                 Self::Path("errors.save.temporaryDiskFull", folder.clone())
             }
+            UserReason::SaveUnknown(folder) => {
+                Self::Path("errors.save.otherUnknown", folder.clone())
+            }
             UserReason::ChangeUncertain => Self::Key("errors.pageOps.uncertain"),
             UserReason::CapturePixels(limit) => Self::Limit("errors.capture.smallerPixels", *limit),
             UserReason::CaptureMiB(limit) => Self::Limit("errors.capture.smallerFile", *limit),
@@ -763,6 +766,7 @@ mod tests {
             UserReason::PublicationUncertain,
             UserReason::AppDiskFull("/app/data".into()),
             UserReason::TemporaryDiskFull("/tmp".into()),
+            UserReason::SaveUnknown("/app/data".into()),
             UserReason::ChangeUncertain,
             UserReason::CapturePixels(4096),
             UserReason::CaptureMiB(16),

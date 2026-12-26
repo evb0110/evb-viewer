@@ -2894,11 +2894,17 @@ export default {
                 'EVB Viewer non può scrivere nella cartella di questo PDF, quindi non è stato salvato. Scegli «Salva con nome» per salvare le modifiche in un’altra cartella.',
             fileReadOnly:
                 'Questo PDF è di sola lettura o bloccato, quindi EVB Viewer non è riuscito a salvarlo. Togli al file l’attributo di sola lettura o il blocco e salva di nuovo, oppure scegli «Salva con nome» per salvare le modifiche in un nuovo file.',
+            takesLong:
+                'Il salvataggio di {fileName} sta richiedendo molto tempo. Forse la sua unità non risponde. Fino ad allora questa scheda non può salvare, nemmeno con un altro nome. Per continuare, chiudi l’app e riavviala: le tue modifiche sono conservate su questo computer e torneranno.',
+            driveSilent:
+                'L’unità di questo file non risponde, quindi non è stato scritto nulla. Le modifiche sono ancora aperte. Riprova quando risponde o usa «Salva con nome» su un altro disco.',
             fileBusy:
                 'Il file è in uso da un altro programma, quindi non è stato possibile scriverlo. Chiudi quel programma e riprova, oppure scegli «Salva con nome» per salvare le modifiche altrove.',
             diskFull: 'Il disco è pieno. Libera spazio o usa «Salva con nome» su un altro disco.',
             appDiskFull:
                 'Il disco con i dati dell’app è pieno, quindi l’app non può salvare né proteggere le modifiche. Lascia aperto il documento, libera spazio sul disco che contiene questa cartella e riprova: {path}',
+            otherUnknown:
+                'Non salvato: l’app non può verificare se un altro salvataggio può ancora modificare questo file. Le modifiche sono ancora aperte. Riprova o salva una copia con un nuovo nome in una cartella a tua scelta. In seguito il documento può risultare ancora non salvato. Se il problema resta, controlla i tuoi diritti di accesso a questa cartella: {path}',
             temporaryDiskFull:
                 'Il disco con i file temporanei dell’app è pieno, quindi non è stato possibile completare il salvataggio. Il file è invariato e le modifiche sono ancora aperte. Libera spazio sul disco che contiene questa cartella e salva di nuovo: {path}',
             writeFailed: 'Impossibile scrivere il file. Controlla i permessi di scrittura e lo spazio libero, oppure salvalo altrove.',
@@ -3132,6 +3138,13 @@ export default {
                 '{fileName} è cambiato mentre l’app era chiusa. Le modifiche non salvate sono mostrate sulla nuova versione. Controlla che siano nel punto giusto, poi usa «Salva con nome».',
             earlierVersionShownDescription:
                 '{fileName} è cambiato mentre l’app era chiusa. Vedi la versione precedente con le modifiche non salvate, non il nuovo file. Per conservare le modifiche, usa «Salva con nome».',
+            driveSilentDescription: '{fileName} si trova su un’unità che non risponde. Le tue modifiche non salvate sono conservate.',
+            driveSilentFileDescription: '{fileName} si trova su un’unità che non risponde.',
+            fileArrivesDescription:
+                '{fileName} sta ancora arrivando su questo computer. Si aprirà qui quando sarà arrivato. Le tue modifiche non salvate sono conservate.',
+            fileArrivesFileDescription: '{fileName} sta ancora arrivando su questo computer. Si aprirà qui quando sarà arrivato.',
+            driveSilentCopyShownDescription:
+                'L’unità di {fileName} non risponde. Vedi la copia su questo computer con le modifiche non salvate. Per salvarle ora, usa «Salva con nome».',
             changesDoNotFitDescription:
                 '{fileName} è cambiato mentre l’app era chiusa e non è stato possibile associare le modifiche non salvate alle sue pagine, quindi non sono mostrate. Sono conservate in {path}. Per recuperarle, rimetti al suo posto la versione precedente del file e riavvia l’app.',
         },
@@ -3160,7 +3173,8 @@ export default {
             startupDescription: 'L’app non è riuscita a completare l’avvio. Ricaricala e riprova.',
             startupFailed:
                 'Non è stato possibile avviare l’app. Avviala di nuovo. Se non basta, riavvia il computer. I tuoi documenti e il lavoro non salvato restano su questo computer.',
-            startupInUse: 'L’app è già aperta ma non risponde. Chiudila e avviala di nuovo. Se non la vedi, riavvia il computer.',
+            startupInUse:
+                'L’app è già aperta ma non risponde. Chiudila e avviala di nuovo. Se non la vedi, forse attende ancora l’unità di un file che stava salvando. Ricollega quell’unità o riavvia il computer.',
             startupDiskFull:
                 'Sul disco non c’è abbastanza spazio libero per avviare l’app. Libera spazio e avviala di nuovo. Il lavoro non salvato viene conservato.',
             startupNoAccess:
