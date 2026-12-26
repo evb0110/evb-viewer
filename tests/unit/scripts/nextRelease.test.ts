@@ -13,7 +13,8 @@ import {
     planNext,
     publishNextRelease,
 } from '@scripts/release/cut-next.mjs';
-import { nativeInstallerNames, nativeMatrix, stageNativeLeg } from '@scripts/release/nativeArtifacts';
+import { compareSemverTags, parseNightlyTag } from '@scripts/release/releaseTag.mjs';
+import { nativeInstallerNames, nativeMatrix, nativeTargets, stageNativeLeg, type TNativePlatforms } from '@scripts/release/nativeArtifacts';
 import { verifyNativeFeed } from '@scripts/release/nativeFeed';
 import { draftNext } from '@scripts/release/publish-next.mjs';
 
@@ -28,7 +29,7 @@ function repository(gates = 'success', options: { nextTags?: string[]; tagShas?:
     const releases = options.releases ?? ['next-v0.1.636-nightly.20261220.1'];
     return (command: string, args: string[]) => {
         const line = [command, ...args].join(' ');
-        if (line.startsWith('git tag --list next-')) {
+        if (line.startsWith('git tag --list next-') || line.startsWith('git tag --list native-')) {
             return nextTags.join('\n');
         }
         if (line.startsWith('git tag --list v')) {
@@ -66,12 +67,13 @@ function repository(gates = 'success', options: { nextTags?: string[]; tagShas?:
     };
 }
 
-async function stage(root: string) {
+async function stage(root: string, platforms?: TNativePlatforms) {
+    const identity = platforms ? 'native-nightly' : 'nightly';
     const source = join(root, 'input');
     mkdirSync(source);
     mkdirSync(join(root, 'legs'));
-    for (const [name, target] of Object.entries(nativeMatrix)) {
-        const { primary, other } = nativeInstallerNames(target, version);
+    for (const [name, target] of Object.entries(nativeTargets(platforms ?? 'all'))) {
+        const { primary, other } = nativeInstallerNames(target, version, identity);
         const url = target.platform === 'darwin' ? other[0] : primary;
         if (!url) {
             throw new Error('Missing update payload');
@@ -80,6 +82,7 @@ async function stage(root: string) {
         const sha512 = createHash('sha512').update(data).digest('base64');
         const feed = stringify({
             version,
+            ...(platforms && target.platform === 'win32' && { minimumSystemVersion: '10.0.17134' }),
             path: url,
             sha512,
             files: [{ url, sha512, size: data.length }],
@@ -88,13 +91,14 @@ async function stage(root: string) {
         for (const file of [primary, ...other]) {
             writeFileSync(join(source, file), file.endsWith('.yml') ? feed : file);
         }
-        const leg = join(root, 'legs', 'next-' + name + (name === 'win-x64' ? '-2' : '-1'));
-        await stageNativeLeg(target, { version, identity: 'nightly', commit: sha }, source, leg);
-        await verifyNativeFeed(target, version, leg);
+        const leg = join(root, 'legs', (platforms ? 'native-' : 'next-') + name + (name === 'win-x64' ? '-2' : '-1'));
+        await stageNativeLeg(target, { version, identity, commit: sha }, source, leg);
+        await verifyNativeFeed(target, version, leg, identity);
     }
 }
 
-function github(fault = '', options: { initialTagSha?: string | null } = {}) {
+function github(fault = '', options: { initialTagSha?: string | null; platforms?: TNativePlatforms } = {}) {
+    const tag = (options.platforms ? 'native-v' : 'next-v') + version;
     const files: Array<{ name: string; size: number; digest: string; state: string }> = [];
     let tagSha: string | null = options.initialTagSha ?? null;
     let tagCreates = 0;
@@ -129,10 +133,10 @@ function github(fault = '', options: { initialTagSha?: string | null } = {}) {
             expect(created && draft).toBe(true);
             expect(args.slice(1, 3)).toEqual(['upload', tag]);
             const paths = args.slice(3);
-            expect(paths).toHaveLength(9);
+            expect(paths).toHaveLength(options.platforms === 'mac' ? 3 : 9);
             for (const file of paths) {
                 const name = basename(file);
-                expect(name).toMatch(/^(?:EVB-Viewer-Next-|next-)/u);
+                expect(name).toMatch(options.platforms ? /^(?:EVB-Viewer-\d|native-nightly-)/u : /^(?:EVB-Viewer-Next-|next-)/u);
                 const bytes = readFileSync(file);
                 const digest = 'sha256:' + createHash('sha256').update(bytes).digest('hex');
                 files.push({ name, size: bytes.length, digest, state: 'uploaded' });
@@ -158,13 +162,13 @@ function github(fault = '', options: { initialTagSha?: string | null } = {}) {
         if (fault === 'missing') {
             assets.pop();
         }
-        return JSON.stringify({ id: 101, draft, prerelease: fault !== 'visibility', tag_name: tag, assets });
+        return JSON.stringify({ id: 101, target_commitish: sha, draft, prerelease: fault !== 'visibility', tag_name: tag, assets });
     };
     return { execute, state: () => ({ created, draft, patched, reads, tagCreates }) };
 }
 
-function makeManifestFiles(targetVersion: string) {
-    return expectedNextAssetNames(targetVersion).map((name, index) => ({
+function makeManifestFiles(targetVersion: string, platforms?: TNativePlatforms) {
+    return expectedNextAssetNames(targetVersion, platforms ? 'native' : 'next', platforms).map((name, index) => ({
         name,
         size: 1_000 + index,
         digest: 'sha256:' + createHash('sha256').update(name).digest('hex'),
@@ -172,6 +176,7 @@ function makeManifestFiles(targetVersion: string) {
 }
 
 interface IPublishFixtureOptions {
+    platforms?: TNativePlatforms;
     targetVersion?: string;
     targetSha?: string;
     releaseId?: number;
@@ -212,16 +217,25 @@ interface IPublishFixtureOptions {
         html_url: string;
     }>;
     breakpointJobs?: Array<{ name: string; status: string; conclusion: string | null }>;
-    remoteReleaseFault?: 'size' | 'digest' | 'missing' | 'state' | 'draft-after-patch' | 'prerelease-after-patch' | 'tag-moved';
+    remoteReleaseFault?:
+        'commit' | 'name' | 'size' | 'digest' | 'missing' | 'state' | 'draft-after-patch' | 'prerelease-after-patch' | 'tag-moved';
 }
 
 function createPublishFixture(options: IPublishFixtureOptions = {}) {
     const targetVersion = options.targetVersion ?? '0.1.638-nightly.20261223.2';
-    const targetTag = 'next-v' + targetVersion;
+    const product = options.platforms ? 'native' : 'next';
+    const targetTag = product + '-v' + targetVersion;
     const targetSha = options.targetSha ?? sha;
     const releaseId = options.releaseId ?? 494000001;
-    const files = makeManifestFiles(targetVersion);
-    const defaultManifest = { tag: targetTag, sha: targetSha, version: targetVersion, releaseId, files };
+    const files = makeManifestFiles(targetVersion, options.platforms);
+    const defaultManifest = {
+        tag: targetTag,
+        sha: targetSha,
+        version: targetVersion,
+        releaseId,
+        files,
+        ...(options.platforms && { platforms: options.platforms }),
+    };
 
     const releases = options.releases ?? [
         { id: 493966976, tag_name: 'next-v0.1.638-nightly.20261223.1', draft: false, prerelease: true },
@@ -266,7 +280,7 @@ function createPublishFixture(options: IPublishFixtureOptions = {}) {
                         event: 'workflow_dispatch',
                         head_branch: 'main',
                         head_sha: targetSha,
-                        display_title: 'Next v' + targetVersion,
+                        display_title: (options.platforms ? 'Native Nightly v' : 'Next v') + targetVersion,
                         status: 'completed',
                         conclusion: 'success',
                     },
@@ -275,7 +289,7 @@ function createPublishFixture(options: IPublishFixtureOptions = {}) {
         }
         if (line.includes('/artifacts?per_page=100')) {
             return JSON.stringify({
-                artifacts: options.artifacts ?? [{ id: 9001, name: 'next-release-' + targetVersion, expired: false }],
+                artifacts: options.artifacts ?? [{ id: 9001, name: product + '-release-' + targetVersion, expired: false }],
             });
         }
         if (args[0] === 'run' && args[1] === 'download') {
@@ -285,7 +299,7 @@ function createPublishFixture(options: IPublishFixtureOptions = {}) {
                 throw new Error('Missing --dir in gh run download');
             }
             const manifestText = options.manifestRawOverride ?? JSON.stringify(options.manifestOverride ?? defaultManifest, null, 2) + '\n';
-            writeFileSync(join(dir, 'next-release-' + targetVersion + '.json'), manifestText);
+            writeFileSync(join(dir, product + '-release-' + targetVersion + '.json'), manifestText);
             if (options.extraArtifactFile) {
                 writeFileSync(join(dir, options.extraArtifactFile), 'extra');
             }
@@ -333,6 +347,7 @@ function createPublishFixture(options: IPublishFixtureOptions = {}) {
         if (args.includes('repos/{owner}/{repo}/releases/' + releaseId)) {
             const assets = files.map((file, index) => ({
                 ...file,
+                name: options.remoteReleaseFault === 'name' && index === 0 ? 'renamed.zip' : file.name,
                 size: options.remoteReleaseFault === 'size' && index === 0 ? file.size + 1 : file.size,
                 digest: options.remoteReleaseFault === 'digest' && index === 0 ? 'sha256:' + '0'.repeat(64) : file.digest,
                 state: options.remoteReleaseFault === 'state' && index === 0 ? 'open' : 'uploaded',
@@ -343,6 +358,7 @@ function createPublishFixture(options: IPublishFixtureOptions = {}) {
             return JSON.stringify({
                 id: releaseId,
                 tag_name: targetTag,
+                target_commitish: options.remoteReleaseFault === 'commit' ? 'b'.repeat(40) : targetSha,
                 draft: draftState,
                 prerelease: prereleaseState,
                 assets,
@@ -362,6 +378,65 @@ function createPublishFixture(options: IPublishFixtureOptions = {}) {
         state: () => ({ patchCalls, draftState, prereleaseState }),
     };
 }
+
+describe('EVB Viewer native Nightly', () => {
+    it('reserves its own slots before CI completes and sorts between adjacent stable releases', () => {
+        const base = '0.2.1-nightly.20261226.';
+        const slot = nextVersion('0.2.1', '20261226', ['v' + base + '99', 'next-v' + base + '99', 'native-v' + base + '9'], 'native');
+        expect(slot).toBe(base + '10');
+        expect(compareSemverTags('v0.2.0', 'v' + slot)).toBeLessThan(0);
+        expect(compareSemverTags('v' + slot, 'v0.2.1')).toBeLessThan(0);
+        expect(parseNightlyTag('native-v' + slot)).toBeNull();
+        const plan = planNext({
+            product: 'native',
+            date,
+            candidate: { sha, version, runId: '90' },
+            execute: repository('in_progress', { releases: ['native-v0.1.636-nightly.20261220.1'] }),
+        });
+        expect(plan.tag).toBe('native-v' + version);
+    });
+
+    it.for(['mac', 'all'] as const)(
+        'binds the %s draft to precisely the requested files and publishes only those bytes',
+        async (platforms, { onTestFinished }) => {
+            const root = mkdtempSync(join(tmpdir(), 'native-draft-'));
+            onTestFinished(() => rmSync(root, { force: true, recursive: true }));
+            await stage(root, platforms);
+            const service = github('', { initialTagSha: sha, platforms });
+            const draft = await draftNext({ product: 'native', platforms, tag: 'native-v' + version, version, sha }, root, service.execute);
+            expect(draft.files).toHaveLength(platforms === 'mac' ? 3 : 9);
+            expect(draft.platforms).toBe(platforms);
+            expect(service.state().patched).toBe(false);
+            const fixture = createPublishFixture({ platforms });
+            const result = publishNextRelease(fixture.targetVersion, { product: 'native', execute: fixture.execute });
+            expect(result.published).toBe(true);
+            expect(fixture.state().patchCalls).toBe(1);
+        },
+    );
+
+    it('never makes a changed, withdrawn or unverified draft public', () => {
+        const { defaultManifest } = createPublishFixture({ platforms: 'mac' });
+        const faults: IPublishFixtureOptions[] = [
+            { ciGatesOk: 'failure' },
+            { breakpointRuns: [] },
+            { withdrawnVar: defaultManifest.tag },
+            { manifestOverride: { ...defaultManifest, platforms: 'all' } },
+            { manifestOverride: { ...defaultManifest, version: '0.2.1-nightly.20261226.1' } },
+            { manifestOverride: { ...defaultManifest, sha: 'b'.repeat(40) } },
+            { remoteReleaseFault: 'commit' },
+            { remoteReleaseFault: 'tag-moved' },
+            { remoteReleaseFault: 'name' },
+            { remoteReleaseFault: 'size' },
+            { remoteReleaseFault: 'digest' },
+            { remoteReleaseFault: 'missing' },
+        ];
+        for (const fault of faults) {
+            const fixture = createPublishFixture({ ...fault, platforms: 'mac' });
+            expect(() => publishNextRelease(fixture.targetVersion, { product: 'native', execute: fixture.execute })).toThrow();
+            expect(fixture.state().patchCalls).toBe(0);
+        }
+    });
+});
 
 describe('EVB Viewer Next delivery', () => {
     it('reserves attempts and drafts independently of Electron and supports a midnight rollover', () => {

@@ -7,6 +7,7 @@ use super::{
 };
 use crate::ui::ControlStates as _;
 use crate::{
+    application::update,
     assistant::{
         attachments,
         chat::{DocumentTab, Outgoing, Status},
@@ -80,6 +81,9 @@ pub(super) fn deliver(
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
+    if !update::accepting(cx) {
+        return false;
+    }
     let Some((key, guard)) = key_of(target, cx) else {
         return false;
     };
@@ -324,6 +328,7 @@ pub(super) fn render_presets(
     theme: Theme,
     cx: &App,
 ) -> AnyElement {
+    let disabled = disabled || !update::accepting(cx);
     let palette = crate::ui::contrast::palette(cx.global::<Settings>().active.dark);
     let mut row = div()
         .id("assistant-presets")
@@ -331,14 +336,14 @@ pub(super) fn render_presets(
         .flex_wrap()
         .justify_center()
         .gap(px(tokens::SPACE_SM));
-    for (index, (_, label_key, icon, prompt)) in PRESETS.iter().enumerate() {
+    for (index, &(id, label_key, icon, prompt)) in PRESETS.iter().enumerate() {
         let label = text(cx, label_key);
         let preset_target = target.clone();
         let sent = label.clone();
-        let prompt = *prompt;
         row = row.child(
             div()
                 .id(("assistant-preset", index))
+                .debug_selector(move || id.to_owned())
                 .role(A11y::Button)
                 .aria_label(SharedString::from(label.clone()))
                 .flex()
@@ -364,7 +369,7 @@ pub(super) fn render_presets(
                 })
                 .child(
                     svg()
-                        .path(*icon)
+                        .path(icon)
                         .size(px(tokens::ICON_SIZE_XS))
                         .flex_none()
                         .text_color(theme.text),
@@ -432,9 +437,13 @@ pub(super) fn render_composer(
     let field_focus_handle = field_read.focus_handle(cx);
 
     let provider_reason = provider_disabled_reason(owner, has_document, cx);
-    let send_disabled_reason = provider_reason.clone().or_else(|| {
-        (composing || (draft_empty && pasted.is_empty())).then(|| text(cx, "assistant.emptyDraft"))
-    });
+    let send_disabled_reason = (!update::accepting(cx))
+        .then(|| text(cx, "updates.restartingStatus"))
+        .or_else(|| provider_reason.clone())
+        .or_else(|| {
+            (composing || (draft_empty && pasted.is_empty()))
+                .then(|| text(cx, "assistant.emptyDraft"))
+        });
 
     // While a turn runs, an empty composer stops it and a draft steers it.
     let show_stop = busy && draft_empty && pasted.is_empty();
