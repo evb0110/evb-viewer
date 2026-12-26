@@ -716,7 +716,11 @@ impl WorkspaceWindow {
                 .unwrap_or(true)
         });
         let activation = cx.observe_window_activation(window, |workspace, window, cx| {
-            if window.is_window_active() {
+            let active = window.is_window_active();
+            workspace
+                .toasts
+                .update(cx, |host, cx| host.set_window_active(active, cx));
+            if active {
                 workspace.record_placement(window, cx);
                 ui::motion::follow_system(cx);
                 ui::contrast::follow_system(cx);
@@ -754,6 +758,9 @@ impl WorkspaceWindow {
             },
         );
         let toasts = ui::ToastHost::new(toast_labels(cx), cx);
+        toasts.update(cx, |host, cx| {
+            host.set_window_active(window.is_window_active(), cx)
+        });
         let chrome = SharedChrome::new(cx);
         let mut workspace = Self {
             id: id.unwrap_or_else(|| new_id("window")),
@@ -1786,6 +1793,20 @@ impl WorkspaceWindow {
         detail: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.add_error_notice_with(text, detail, false, cx);
+    }
+
+    pub(super) fn add_external_notice(&mut self, text: String, cx: &mut Context<Self>) {
+        self.add_error_notice_with(text, None, true, cx);
+    }
+
+    fn add_error_notice_with(
+        &mut self,
+        text: String,
+        detail: Option<String>,
+        wait_for_active_window: bool,
+        cx: &mut Context<Self>,
+    ) {
         if !self.notices.iter().any(|existing| existing.text == text) {
             let id = self.next_notice_id;
             self.next_notice_id += 1;
@@ -1798,7 +1819,7 @@ impl WorkspaceWindow {
                 copy: None,
                 unproved: None,
             };
-            self.push_window_notice_toast(&notice, cx);
+            self.push_window_notice_toast(&notice, wait_for_active_window, cx);
             self.notices.push(notice);
         }
         cx.notify();
@@ -1822,7 +1843,7 @@ impl WorkspaceWindow {
                     copy: None,
                     unproved: None,
                 };
-                self.push_window_notice_toast(&notice, cx);
+                self.push_window_notice_toast(&notice, false, cx);
                 self.notices.push(notice);
             }
         }
@@ -1851,7 +1872,7 @@ impl WorkspaceWindow {
             existing.persistent = true;
             existing.kept_original = Some(kept);
             let updated = existing.clone();
-            self.push_window_notice_toast(&updated, cx);
+            self.push_window_notice_toast(&updated, false, cx);
         } else {
             let id = self.next_notice_id;
             self.next_notice_id += 1;
@@ -1864,7 +1885,7 @@ impl WorkspaceWindow {
                 copy: None,
                 unproved: None,
             };
-            self.push_window_notice_toast(&notice, cx);
+            self.push_window_notice_toast(&notice, false, cx);
             self.notices.push(notice);
         }
         session::log(json!({"event": "kept-original-notice-shown"}), cx);
@@ -1892,7 +1913,7 @@ impl WorkspaceWindow {
             copy: Some(copy),
             unproved: None,
         };
-        self.push_window_notice_toast(&notice, cx);
+        self.push_window_notice_toast(&notice, false, cx);
         match shown {
             Some(index) => self.notices[index] = notice,
             None => {
@@ -1917,12 +1938,17 @@ impl WorkspaceWindow {
             unproved: Some(folder),
         };
         self.next_notice_id += 1;
-        self.push_window_notice_toast(&notice, cx);
+        self.push_window_notice_toast(&notice, false, cx);
         self.notices.push(notice);
         cx.notify();
     }
 
-    fn push_window_notice_toast(&self, notice: &WindowNotice, cx: &mut Context<Self>) {
+    fn push_window_notice_toast(
+        &self,
+        notice: &WindowNotice,
+        wait_for_active_window: bool,
+        cx: &mut Context<Self>,
+    ) {
         let toast_id = format!("window-notice-{}", notice.id);
         let notice_id = notice.id;
         let weak = cx.weak_entity();
@@ -1943,6 +1969,7 @@ impl WorkspaceWindow {
                 notice.detail.clone(),
             )
             .lifetime(ui::ToastLifetime::Failure)
+            .wait_for_active_window(wait_for_active_window)
         }
         .on_dismiss(move |_, cx| {
             let _ = weak.update(cx, |workspace, cx| {
@@ -2382,7 +2409,7 @@ impl WorkspaceWindow {
         pane: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        self.open_error_with_reason(key, path, None, pane, cx);
+        self.open_error_with_reason(key, path, None, pane, false, cx);
     }
 
     pub fn open_error_with_reason(
@@ -2391,11 +2418,12 @@ impl WorkspaceWindow {
         path: Option<PathBuf>,
         reason: Option<String>,
         pane: Option<&str>,
+        wait_for_active_window: bool,
         cx: &mut Context<Self>,
     ) {
         match path {
             Some(path) if !key.starts_with("errors.recent.") => {
-                self.report_open_failure(key, path, reason, cx);
+                self.report_open_failure(key, path, reason, wait_for_active_window, cx);
             }
             path => {
                 if let Some((_, viewer)) = self.pane_viewer(pane) {
@@ -2412,6 +2440,7 @@ impl WorkspaceWindow {
         key: &'static str,
         path: PathBuf,
         technical: Option<String>,
+        wait_for_active_window: bool,
         cx: &mut Context<Self>,
     ) {
         crate::application::update::file_card_shown(key, cx);
@@ -2456,7 +2485,8 @@ impl WorkspaceWindow {
             Some(description),
             Some(details),
         )
-        .lifetime(ui::ToastLifetime::QueuedFailure);
+        .lifetime(ui::ToastLifetime::QueuedFailure)
+        .wait_for_active_window(wait_for_active_window);
         if path.is_absolute() && !too_large {
             let workspace = cx.weak_entity();
             item = item.action(
@@ -2721,7 +2751,7 @@ impl WorkspaceWindow {
                 self.reconcile_tab_lifecycle(cx);
             }
             TabEvent::FileOpenFailed { key, path } => {
-                self.report_open_failure(key, path.clone(), None, cx);
+                self.report_open_failure(key, path.clone(), None, false, cx);
                 if !self.restoring.contains(tab)
                     && !self.moving(tab)
                     && self.tabs.get(tab).is_some_and(|viewer| {

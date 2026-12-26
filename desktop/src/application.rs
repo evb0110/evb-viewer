@@ -128,6 +128,9 @@ struct Request<G, T> {
     new_tab: bool,
     /// Explicit destination window and pane when initiated from a pane action.
     target: Option<OpenTarget>,
+    /// Arrived from outside the app (OS file open or second process): raise the notice window
+    /// on failure and pause the failure toast while that window stays inactive.
+    external: bool,
     grant: Option<G>,
     result: Option<T>,
 }
@@ -162,7 +165,7 @@ impl<G, T> Queue<G, T> {
 
     #[cfg(test)]
     fn enqueue(&mut self, paths: Vec<PathBuf>) -> Result<u64, usize> {
-        self.enqueue_with(paths, None, false)
+        self.enqueue_with(paths, None, false, false)
     }
 
     fn enqueue_with(
@@ -170,13 +173,19 @@ impl<G, T> Queue<G, T> {
         paths: Vec<PathBuf>,
         target: Option<OpenTarget>,
         new_tab: bool,
+        external: bool,
     ) -> Result<u64, usize> {
         let mut paths = distinct(paths);
         paths.retain(|path| {
-            !self
+            if let Some(existing) = self
                 .items
-                .iter()
-                .any(|p| p.path == *path && p.target == target && p.new_tab == new_tab)
+                .iter_mut()
+                .find(|p| p.path == *path && p.target == target && p.new_tab == new_tab)
+            {
+                existing.external |= external;
+                return false;
+            }
+            true
         });
         let attempted = self.items.len() + paths.len();
         if attempted > MAX_FILES {
@@ -191,6 +200,7 @@ impl<G, T> Queue<G, T> {
                 skippable: false,
                 new_tab,
                 target: target.clone(),
+                external,
                 grant: None,
                 result: None,
             });
@@ -231,15 +241,22 @@ impl<G, T> Queue<G, T> {
         jobs
     }
 
-    /// The next result to present: its path, the result, whether it takes a new tab, and its target pane.
-    fn ready(&mut self) -> Option<(PathBuf, T, bool, Option<OpenTarget>)> {
+    /// The next result to present: its path, the result, whether it takes a new tab, its target
+    /// pane, and whether it came from an external activation.
+    fn ready(&mut self) -> Option<(PathBuf, T, bool, Option<OpenTarget>, bool)> {
         let index = self
             .items
             .iter()
             .position(|r| !r.skippable || r.result.is_some())?;
         let result = self.items[index].result.take()?;
         let request = self.items.remove(index)?;
-        Some((request.path, result, request.new_tab, request.target))
+        Some((
+            request.path,
+            result,
+            request.new_tab,
+            request.target,
+            request.external,
+        ))
     }
 
     fn expire(&mut self, through: u64) {
@@ -337,14 +354,23 @@ fn should_quit_when_last_window_closes(diagnostic: bool, quitting: bool) -> bool
     !cfg!(target_os = "macos") || diagnostic || quitting
 }
 
-fn report_limit(attempted: usize, cx: &mut App) {
+fn report_limit(attempted: usize, external: bool, cx: &mut App) {
     let text = cx
         .global::<Settings>()
         .active
         .strings
         .count("errors.file.openLimit", attempted)
         .replace("{limit}", &MAX_FILES.to_string());
-    session::with_front_window(cx, move |cx| session::add_notice(text, cx));
+    if external {
+        session::come_forward(cx);
+    }
+    session::with_front_window(cx, move |cx| {
+        if external {
+            session::add_external_notice(text, cx);
+        } else {
+            session::add_notice(text, cx);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -364,11 +390,15 @@ pub(crate) fn queued_requests_for_test(cx: &App) -> Vec<(PathBuf, bool, Option<O
 /// Opens `path` in a tab of its own, which appears only once there is a document for it: a file that
 /// cannot open leaves the tabs as they are.
 pub fn submit_in_new_tab(path: PathBuf, cx: &mut App) {
-    submit_with(vec![path], None, true, cx);
+    submit_with(vec![path], None, true, false, cx);
 }
 
 pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {
-    submit_with(paths, None, false, cx);
+    submit_with(paths, None, false, false, cx);
+}
+
+fn submit_external(paths: Vec<PathBuf>, cx: &mut App) {
+    submit_with(paths, None, false, true, cx);
 }
 
 /// Adds files to the Combine list, where the user puts them in order and starts it. Each process that
@@ -378,8 +408,7 @@ fn submit_to_combine(paths: Vec<PathBuf>, cx: &mut App) {
     update::interrupt_install(cx);
     let paths = distinct(paths);
     if paths.len() > MAX_FILES {
-        session::come_forward(cx);
-        report_limit(paths.len(), cx);
+        report_limit(paths.len(), true, cx);
         return;
     }
     session::combine(paths, cx);
@@ -391,10 +420,16 @@ pub(crate) fn submit_in_pane(paths: Vec<PathBuf>, target: OpenTarget, cx: &mut A
     if paths.is_empty() {
         return;
     }
-    submit_with(paths, Some(target), false, cx);
+    submit_with(paths, Some(target), false, false, cx);
 }
 
-fn submit_with(paths: Vec<PathBuf>, target: Option<OpenTarget>, new_tab: bool, cx: &mut App) {
+fn submit_with(
+    paths: Vec<PathBuf>,
+    target: Option<OpenTarget>,
+    new_tab: bool,
+    external: bool,
+    cx: &mut App,
+) {
     if paths.is_empty() {
         session::reopen(cx);
         return;
@@ -405,10 +440,13 @@ fn submit_with(paths: Vec<PathBuf>, target: Option<OpenTarget>, new_tab: bool, c
     update::interrupt_install(cx);
     let workspace = cx.global_mut::<Workspace>();
     workspace.ahead.opening(&paths);
-    let last = match workspace.queue.enqueue_with(paths, target, new_tab) {
+    let last = match workspace
+        .queue
+        .enqueue_with(paths, target, new_tab, external)
+    {
         Ok(last) => last,
         Err(attempted) => {
-            cx.defer(move |cx| report_limit(attempted, cx));
+            cx.defer(move |cx| report_limit(attempted, external, cx));
             return;
         }
     };
@@ -565,7 +603,7 @@ fn pump(cx: &mut App) {
         }
         return;
     }
-    if let Some((path, result, new_tab, target)) = workspace.queue.ready() {
+    if let Some((path, result, new_tab, target, external)) = workspace.queue.ready() {
         workspace.presenting = true;
         workspace.ahead.settled(&path);
         cx.spawn(async move |cx| {
@@ -575,7 +613,9 @@ fn pump(cx: &mut App) {
                 Err(error) if crate::pilot_edit::opens_prepared(&error.code) => {
                     session::open_prepared_in(path, new_tab, target, cx)
                 }
-                Err(error) if error.code == "image" => session::open_image_in(path, target, cx),
+                Err(error) if error.code == "image" => {
+                    session::open_image_in(path, target, external, cx)
+                }
                 Err(error) => {
                     crate::app_log::error(&format!(
                         "cannot open {}: [{}] {}",
@@ -588,6 +628,7 @@ fn pump(cx: &mut App) {
                         Some(path),
                         Some(format!("[{}] {}", error.code, error.message)),
                         target,
+                        external,
                         cx,
                     )
                 }
@@ -677,8 +718,9 @@ pub(crate) fn stay_awake_for_jobs(
     .detach();
 }
 
-/// Handles an external activation (double-click, Combine, Dock reopen). Brings the front window
-/// forward before opening or reporting a limit so errors and notices are visible for their full time.
+/// Handles an external activation (double-click, Combine, Dock reopen). Limit notices raise the
+/// front window at once; file requests wait until they settle so an already-open file raises only
+/// its own window, and a failed open raises the window showing its error.
 pub(crate) fn handle_activation(event: Activation, cx: &mut App) -> bool {
     let files = |urls: Vec<String>| -> Vec<PathBuf> {
         urls.iter()
@@ -693,17 +735,13 @@ pub(crate) fn handle_activation(event: Activation, cx: &mut App) -> bool {
         }
         Activation::OverLimit { attempted } => {
             update::set_empty_start(false, cx);
-            session::come_forward(cx);
-            report_limit(attempted as usize, cx);
+            report_limit(attempted as usize, true, cx);
             return true;
         }
         Activation::Reopen => Vec::new(),
     };
     let requested = !paths.is_empty();
-    if requested {
-        session::come_forward(cx);
-    }
-    submit(paths, cx);
+    submit_external(paths, cx);
     requested
 }
 
@@ -917,7 +955,7 @@ pub fn run(
             let initial = if wait {
                 let _ = first.await;
                 cx.update(|cx| cx.global_mut::<Workspace>().queue.ready())
-                    .map(|(path, result, _, _)| {
+                    .map(|(path, result, _, _, _)| {
                         options.file = Some(path);
                         result
                     })
@@ -1078,7 +1116,10 @@ mod tests {
         queue.complete(last, "fifth");
         assert!(queue.ready().is_none());
         queue.expire(last);
-        assert_eq!(queue.ready(), Some(("5.pdf".into(), "fifth", false, None)));
+        assert_eq!(
+            queue.ready(),
+            Some(("5.pdf".into(), "fifth", false, None, false))
+        );
         assert!(queue.ready().is_none());
     }
 
@@ -1174,7 +1215,7 @@ mod tests {
         queue.complete(next[0].0, 2);
         assert_eq!(
             queue.ready().unwrap(),
-            (PathBuf::from("new.pdf"), 2, false, None)
+            (PathBuf::from("new.pdf"), 2, false, None, false)
         );
     }
 
