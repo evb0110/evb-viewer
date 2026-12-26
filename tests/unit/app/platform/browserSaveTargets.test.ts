@@ -14,27 +14,57 @@ const engineRun = vi.hoisted(() => vi.fn());
 
 vi.mock('@app/platform/browser-api/runBrowserEngine', () => ({ runBrowserEngine: engineRun }));
 
+function buildMinimalPdfBlob(options: { extraTrailerEntries?: string; padCommentBytes?: number } = {}) {
+    const parts: string[] = ['%PDF-1.4\n'];
+    if (options.padCommentBytes && options.padCommentBytes > 0) {
+        parts.push(`%${'x'.repeat(options.padCommentBytes)}\n`);
+    }
+    const offsets: number[] = [];
+    const pushObj = (body: string) => {
+        offsets.push(parts.join('').length);
+        parts.push(body);
+    };
+    pushObj('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+    pushObj('2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n');
+    const xrefOffset = parts.join('').length;
+    parts.push('xref\n0 3\n0000000000 65535 f \n');
+    for (const off of offsets) {
+        parts.push(`${String(off).padStart(10, '0')} 00000 n \n`);
+    }
+    parts.push(`trailer\n<< /Size 3 /Root 1 0 R ${options.extraTrailerEntries ?? ''}>>\nstartxref\n${xrefOffset}\n%%EOF\n`);
+    return new Blob([new TextEncoder().encode(parts.join(''))], { type: 'application/pdf' });
+}
+
 describe('finishBrowserPdfCandidate', () => {
-    const source = new Blob(['1234567890']);
+    const source = buildMinimalPdfBlob({ padCommentBytes: 64 });
     beforeEach(() => {
         engineRun.mockReset();
     });
     it('keeps a smaller rewrite only after checking it and leaves the input intact', async () => {
-        const candidate = new Blob(['123']);
+        const candidate = buildMinimalPdfBlob();
+        expect(candidate.size).toBeLessThan(source.size);
+        const originalText = await source.text();
         engineRun.mockResolvedValueOnce({ output: candidate }).mockResolvedValueOnce({ report: { pageCount: 1, warnings: [] } });
         const { finishBrowserPdfCandidate } = await import('@app/platform/browser-api/browserSaveTargets');
         await expect(finishBrowserPdfCandidate(source, { fileName: 'kept.pdf' })).resolves.toBe(candidate);
-        expect(await source.text()).toBe('1234567890');
+        expect(await source.text()).toBe(originalText);
         expect(engineRun).toHaveBeenLastCalledWith({ kind: 'pdf-structure', options: { kind: 'check' } }, [candidate], expect.any(Object));
+    });
+
+    it('skips lossless rewrite without invoking the engine when the PDF carries a private trailer key', async () => {
+        const privateTrailerPdf = buildMinimalPdfBlob({ extraTrailerEntries: '/PrivateAppKey (preserve-me) ', padCommentBytes: 64 });
+        const { finishBrowserPdfCandidate } = await import('@app/platform/browser-api/browserSaveTargets');
+        await expect(finishBrowserPdfCandidate(privateTrailerPdf, { fileName: 'private.pdf' })).resolves.toBeNull();
+        expect(engineRun).not.toHaveBeenCalled();
     });
 
     it.each([
         ['an equal-size rewrite', source],
-        ['a larger rewrite', new Blob(['12345678901'])],
+        ['a larger rewrite', buildMinimalPdfBlob({ padCommentBytes: 128 })],
         ['an empty rewrite', new Blob()],
         ['no rewrite output', null],
         ['a rewrite that throws', new Error('engine ran out of memory')],
-        ['a candidate that fails its full check', new Blob(['1'])],
+        ['a candidate that fails its full check', buildMinimalPdfBlob()],
     ] as const)('retains the input after %s', async (_label, output) => {
         if (output instanceof Error) {
             engineRun.mockRejectedValueOnce(output);
@@ -687,5 +717,94 @@ describe('browser save target publication facts', () => {
 
         await expect(savePdfAsFromWorkingCopy(workingRef, undefined, { expectedDocumentRevisionToken: revision.token })).rejects.toThrow();
         expect(sameHandle.createWritable).not.toHaveBeenCalled();
+    });
+
+    it('preserves private trailer keys on Save As with optimizeLossless by skipping lossless-rewrite', async () => {
+        const privateBlob = buildMinimalPdfBlob({ extraTrailerEntries: '/CustomArchiveKey (keep-intact) ', padCommentBytes: 64 });
+        const privateBytes = new Uint8Array(await privateBlob.arrayBuffer());
+        const adoptedRef = requireDocumentRef('browser://documents/private-saved/document.pdf');
+        const writtenChunks: unknown[] = [];
+        const saveHandle = cast<FileSystemFileHandle>({
+            name: 'private-saved.pdf',
+            queryPermission: vi.fn(async () => 'granted'),
+            createWritable: vi.fn(async () => ({
+                write: vi.fn(async (chunk: unknown) => {
+                    writtenChunks.push(chunk);
+                }),
+                close: vi.fn(async () => undefined),
+                abort: vi.fn(async () => undefined),
+            })),
+        });
+        vi.stubGlobal('window', {
+            showSaveFilePicker: vi.fn(async () => saveHandle),
+        });
+        vi.spyOn(browserDocumentStore, 'assertDocumentRevisionCurrent').mockResolvedValue(undefined);
+        vi.spyOn(browserDocumentStore, 'getSaveTarget').mockResolvedValue({
+            saveName: 'private.pdf',
+            saveKind: 'pdf',
+            saveHandle: null,
+        });
+        vi.spyOn(browserDocumentStore, 'getDocumentRevision').mockResolvedValue(revision);
+        vi.spyOn(browserDocumentStore, 'readableRevision').mockResolvedValue({
+            blob: privateBlob,
+            token: revision.token,
+            byteRevision: undefined,
+            instance: Symbol('private-instance'),
+        });
+        vi.spyOn(browserDocumentStore, 'requireEntry').mockResolvedValue(
+            cast({
+                ref: workingRef,
+                sourceRef,
+                saveName: 'private.pdf',
+                saveHandle: null,
+                doc: { state: () => ({ current: { id: 1 }, destination: null, baseline: null }) },
+            }),
+        );
+        vi.spyOn(browserDocumentStore, 'createStoredDocument').mockResolvedValue(adoptedRef);
+        vi.spyOn(browserDocumentStore, 'touchRecentFile').mockResolvedValue(undefined);
+
+        engineRun.mockReset();
+        engineRun.mockImplementation(async (job: { kind: string; options?: { operation?: string; kind?: string } }) => {
+            if (job.kind === 'pdf-operation' && job.options?.operation === 'conformance') {
+                return {
+                    output: null,
+                    report: {
+                        pageCount: 1,
+                        bytes: 0,
+                        appended: false,
+                        data: {
+                            isSigned: false,
+                            isEncrypted: false,
+                            isTagged: false,
+                            hasAcroForm: false,
+                            hasXfa: false,
+                            hasAcroFormFields: false,
+                            needsRendering: false,
+                            pdfaLevel: null,
+                            pdfaMetadataReason: 'absent',
+                        },
+                    },
+                };
+            }
+            if (job.kind === 'pdf-structure' && job.options?.kind === 'lossless-rewrite') {
+                return { output: buildMinimalPdfBlob(), report: { pageCount: 1, warnings: [] } };
+            }
+            return { output: null, report: { pageCount: 1, warnings: [] } };
+        });
+
+        const { savePdfAsFromWorkingCopy } = await import('@app/platform/browser-api/browserSaveTargets');
+        await expect(
+            savePdfAsFromWorkingCopy(workingRef, { optimizeLossless: true }, { expectedDocumentRevisionToken: revision.token }),
+        ).resolves.toBe(adoptedRef);
+
+        const calledKinds = engineRun.mock.calls.map(([job]) => (job as { options?: { kind?: string } })?.options?.kind);
+        expect(calledKinds).not.toContain('lossless-rewrite');
+        expect(writtenChunks).toHaveLength(1);
+        const writtenChunk = writtenChunks[0];
+        const writtenBytes =
+            writtenChunk instanceof Blob ? new Uint8Array(await writtenChunk.arrayBuffer()) : new Uint8Array(writtenChunk as ArrayBuffer);
+        const writtenText = new TextDecoder('latin1').decode(writtenBytes);
+        expect(writtenText).toContain('/CustomArchiveKey (keep-intact)');
+        expect(writtenBytes.byteLength).toBe(privateBytes.byteLength);
     });
 });

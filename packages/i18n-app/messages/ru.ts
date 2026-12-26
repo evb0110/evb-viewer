@@ -2418,6 +2418,7 @@ export default {
         saveOriginal: 'Сохранить в {name}',
         saveChanges: 'Сохранить изменения',
         savingChanges: 'Сохранение изменений',
+        checkingOriginalFile: 'Проверка исходного файла…',
         fileSizeUnknown: 'Размер: -',
         fileSizeValue: 'Размер: {size}',
         zoomValue: 'Масштаб: {zoom} %',

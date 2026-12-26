@@ -593,8 +593,12 @@ pub(crate) enum PendingActivation {
     Uri(String),
     /// Path to open in the file explorer.
     Path(PathBuf),
-    /// A window from ourselves to raise.
-    Window(ObjectId),
+    /// A window from ourselves to raise, optionally bound to an attention
+    /// generation so late tokens are dropped once the question ends.
+    Window {
+        surface: ObjectId,
+        generation: Option<u64>,
+    },
 }
 
 fn scroll_frame_delta(
@@ -2007,12 +2011,22 @@ impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, PendingActivation>
                 PendingActivation::Path(path) => {
                     reveal_path_internal(executor, path.clone(), Some(token), environment)
                 }
-                PendingActivation::Window(window) => {
-                    let activation = state.globals.activation.clone();
-                    if let (Some(window), Some(activation)) =
-                        (get_window(&mut state, window), activation)
-                    {
-                        activation.activate(token, &window.surface());
+                PendingActivation::Window {
+                    surface,
+                    generation,
+                } => {
+                    // EVB Viewer patch: drop tokens whose question ended or was
+                    // superseded before `Done` arrived. Once `activation.activate`
+                    // has run, `xdg_activation_v1` cannot withdraw the urgency
+                    // already issued to the compositor; compositors clear it when
+                    // the surface gains focus.
+                    if super::wayland_attention_accepts(surface.as_ptr() as usize, *generation) {
+                        let activation = state.globals.activation.clone();
+                        if let (Some(window), Some(activation)) =
+                            (get_window(&mut state, surface), activation)
+                        {
+                            activation.activate(token, &window.surface());
+                        }
                     }
                 }
             }
