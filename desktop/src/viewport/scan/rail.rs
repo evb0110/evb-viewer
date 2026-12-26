@@ -733,7 +733,7 @@ impl Viewer {
         let selected_count = self.scan.selected.len();
         let busy = running;
         let theme_copy = *theme;
-        let warning_color: gpui::Hsla = rgba(palette.warning).into();
+        let warning_color: gpui::Hsla = rgba(palette.warning_ink).into();
 
         let redetect_entity = entity.clone();
         let redetect_btn = ui::IconButton::new(

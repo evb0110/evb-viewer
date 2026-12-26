@@ -3028,7 +3028,7 @@ mod tests {
         cx.run_until_parked();
         let dark = colors(Theme::new(true));
         assert_eq!(dark.background, rgba(0x222321ff).into());
-        assert_eq!(dark.border, rgba(0x6f6c65ff).into());
+        assert_eq!(dark.border, rgba(0xa6a39cff).into());
         assert_eq!(dark.focused_border, rgba(0xb3cde4ff).into());
         assert_eq!((dark.text, dark.caret), (gpui::white(), gpui::white()));
         assert_eq!(cx.update(|_, cx| field.read(cx).ink), gpui::white());

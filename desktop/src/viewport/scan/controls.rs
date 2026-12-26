@@ -4581,7 +4581,7 @@ impl Viewer {
     ) -> AnyElement {
         let s = |v: f32| px(v * scale);
         let palette = crate::ui::contrast::palette(dark);
-        let amber: Hsla = rgba(palette.warning).into();
+        let amber: Hsla = rgba(palette.warning_ink).into();
         let wait = self.scan_geometry_wait(cx);
 
         let mut card = div()

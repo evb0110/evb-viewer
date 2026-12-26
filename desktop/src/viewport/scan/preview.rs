@@ -1774,7 +1774,7 @@ impl Viewer {
         let scale = active.scale();
         let strings = &active.strings;
         let palette = crate::ui::contrast::palette(dark);
-        let amber: Hsla = rgba(palette.warning).into();
+        let amber: Hsla = rgba(palette.warning_ink).into();
         let field_border: Hsla = rgba(palette.field_border).into();
         let (message, action_label) = findings::size_review_jump_text(&jump, strings);
         let target_page = jump.page;
@@ -1867,7 +1867,7 @@ impl Viewer {
         let scale = active.scale();
         let strings = active.strings.clone();
         let palette = crate::ui::contrast::palette(dark);
-        let amber: Hsla = rgba(palette.warning).into();
+        let amber: Hsla = rgba(palette.warning_ink).into();
         let field_border: Hsla = rgba(palette.field_border).into();
         let page = self.scan.page;
         let generation = self.shared().map(|shared| shared.read(cx).generation);

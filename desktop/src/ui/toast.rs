@@ -1107,7 +1107,7 @@ impl Render for ToastHost {
                 (
                     theme.info,
                     theme.success,
-                    rgba(palette.warning).into(),
+                    rgba(palette.warning_ink).into(),
                     theme.error,
                 ),
             ),

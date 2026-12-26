@@ -1097,7 +1097,7 @@ impl Viewer {
         let s = |v: f32| px(v * scale);
         let entity = cx.entity();
         let primary_fg: gpui::Hsla = rgba(palette.primary_fg).into();
-        let warning_color: gpui::Hsla = rgba(palette.warning).into();
+        let warning_color: gpui::Hsla = rgba(palette.warning_ink).into();
 
         let (detecting, running, queued, ended, ran) = self
             .shared()

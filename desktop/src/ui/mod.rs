@@ -367,7 +367,7 @@ fn sync(cx: &mut App) {
             theme.danger_foreground = hsla(palette.text_inverted);
             theme.button_danger_foreground = hsla(palette.text_inverted);
         }
-        theme.warning = hsla(palette.warning);
+        theme.warning = hsla(palette.warning_ink);
         theme.info = colors.info;
         theme.success = colors.success;
         theme.selection = colors.raised.on;
