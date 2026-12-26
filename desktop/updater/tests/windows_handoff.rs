@@ -12,7 +12,7 @@ use evb_updater::windows::{
     APP_EXECUTABLE, AppExit, AuthenticodeVerifier, HANDOFF_FILE, Handoff, HandoffChannel,
     InstallerExit, LAUNCHER_EXECUTABLE, LOCK_FILE, Outcome, Platform, RESULT_FILE, Recheck, Scope,
     StagedInstaller, Timeouts, installation_image, installed_scope, installer_directory,
-    nsis_arguments, plain_path, run_handoff,
+    nsis_arguments, plain_form, plain_path, run_handoff,
 };
 use evb_updater::{Blocked, Problem, PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag};
 
@@ -1222,8 +1222,22 @@ fn a_path_leaves_the_launcher_without_the_verbatim_prefix() {
         (long(r"\\?\C:\", 263), Some(long(r"C:\", 259))),
         (long(r"\\?\C:\", 264), None),
     ] {
-        let found = plain_path(Path::new(&path)).ok();
+        let found = plain_form(Path::new(&path)).ok();
         assert_eq!(found, plain.map(PathBuf::from), "{path}");
+    }
+    // It has to lead to the same file: Windows drops a dot at the end of a name.
+    #[cfg(windows)]
+    {
+        let root = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(root.path()).unwrap();
+        let (plain, dotted) = (root.join("setup"), root.join("setup."));
+        fs::write(&plain, "one").unwrap();
+        assert!(plain_path(&dotted).is_err());
+        fs::write(&dotted, "another").unwrap();
+        assert!(plain_path(&dotted).is_err());
+        let found = plain_path(&plain).unwrap();
+        assert!(!found.to_str().unwrap().starts_with(r"\\"));
+        assert_eq!(fs::canonicalize(found).unwrap(), plain);
     }
     // Setup works from a network folder, but the app cannot be in one.
     assert!(installer_directory(Path::new(r"\\?\UNC\server\share\app")).is_err());

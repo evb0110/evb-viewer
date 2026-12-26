@@ -6,13 +6,15 @@ use evb_updater::fixture::FixtureConfig;
 use evb_updater::health::{CandidateHealth, FEED_SILENCE_FILE, LEGACY_MARKER_FILE};
 use evb_updater::successor::{Native, Open, Place};
 use evb_updater::windows::{
-    HANDOFF_FILE, Handoff, HandoffChannel, LAUNCHER_EXECUTABLE, LOCK_FILE, RESULT_FILE,
+    HANDOFF_FILE, Handoff, HandoffChannel, Installation, LAUNCHER_EXECUTABLE, LOCK_FILE,
+    RESULT_FILE,
 };
 use evb_updater::{Arch, Os, StageLock, Target};
 use sha2::{Digest, Sha256, Sha512};
 use std::fs::{self, File};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Duration;
 use tempfile::TempDir;
 
 #[path = "../../updater/tests/selector/server.rs"]
@@ -906,7 +908,10 @@ fn old_version_yields_to_launcher_then_suppresses_three_failed_starts() {
         install: probe.root.path().join("install"),
         store: probe.store(),
         rights: |_| None,
-        complete: |_| Some(true),
+        installation: |_| Installation::Whole,
+        by_hand: None,
+        patience: Duration::ZERO,
+        doubted: OnceLock::new(),
     });
     let start = || {
         Updates::assemble(
@@ -971,7 +976,10 @@ fn windows_manifest_matches_launcher_and_cancel_removes_preparation() {
         install: install.clone(),
         store: probe.store(),
         rights: |_| None,
-        complete: |_| Some(true),
+        installation: |_| Installation::Whole,
+        by_hand: None,
+        patience: Duration::ZERO,
+        doubted: OnceLock::new(),
     });
     let launch = Updates::assemble(
         admit(Some("direct"), ReleaseTag::parse_version("0.1.630")),
@@ -2259,13 +2267,14 @@ fn a_move_that_was_cut_is_settled_before_evb_viewer_is_offered_again() {
 fn after_windows_result(probe: &Probe, server: &Server, result: &str) -> Box<Updates> {
     fs::create_dir_all(&probe.dir).unwrap();
     fs::write(probe.dir.join(RESULT_FILE), result).unwrap();
-    windows_start(probe, server, |_| Some(true))
+    windows_start(probe, server, |_| Installation::Whole, Duration::ZERO)
 }
 
 fn windows_start(
     probe: &Probe,
     server: &Server,
-    complete: fn(&Path) -> Option<bool>,
+    installation: fn(&Path) -> Installation,
+    patience: Duration,
 ) -> Box<Updates> {
     let launch = Updates::assemble(
         admit(Some("direct"), ReleaseTag::parse_version("0.1.630")),
@@ -2277,7 +2286,10 @@ fn windows_start(
                 install: probe.root.path().join("install"),
                 store: probe.store(),
                 rights: |_| None,
-                complete,
+                installation,
+                by_hand: None,
+                patience,
+                doubted: OnceLock::new(),
             }))
         },
     );
@@ -2360,22 +2372,35 @@ fn a_windows_result_says_why_and_counts_only_against_a_version_that_ran() {
     }
 }
 
+fn incomplete(_: &Path) -> Installation {
+    Installation::Incomplete("cut".into())
+}
+
+fn unknown(_: &Path) -> Installation {
+    Installation::Unknown("cannot be read".into())
+}
+
 /// Setup has put the program in place and not the engine, so the version that was
-/// asked for runs. Every start says so until setup has finished.
+/// asked for runs. Every start says so until setup has finished. What cannot be
+/// read says nothing itself, but the launcher's own word stays.
 #[test]
 fn a_windows_installation_that_is_not_complete_says_so_until_it_is() {
-    const GAVE_UP: &str = r#"{"outcome":"recovery-required","version":"0.1.630","code":2,"attempts":1,"problem":"other"}"#;
+    const GAVE_UP: &str = r#"{"outcome":"recovery-required","version":"0.1.630","code":2,"attempts":1,"problem":"still-running"}"#;
     const INSTALLED: &str = r#"{"outcome":"installed","version":"0.1.630"}"#;
     // Without a result: the first native start after an Electron version.
-    for (result, complete, incomplete) in [
-        (Some(GAVE_UP), Some(false), true),
-        (Some(GAVE_UP), None, true),
-        (Some(GAVE_UP), Some(true), false),
-        (Some(INSTALLED), Some(false), true),
-        (Some(INSTALLED), None, false),
-        (None, Some(false), true),
-        (None, None, false),
-        (None, Some(true), false),
+    for (result, installation, problem) in [
+        (
+            Some(GAVE_UP),
+            incomplete as fn(&Path) -> _,
+            Some(Problem::Incomplete),
+        ),
+        (Some(GAVE_UP), unknown, Some(Problem::StillRunning)),
+        (Some(GAVE_UP), |_| Installation::Whole, None),
+        (Some(INSTALLED), incomplete, Some(Problem::Incomplete)),
+        (Some(INSTALLED), unknown, None),
+        (None, incomplete, Some(Problem::Incomplete)),
+        (None, unknown, None),
+        (None, |_| Installation::Whole, None),
     ] {
         let (probe, server) = (Probe::new(), feed());
         let _commit = probe.store().commit_install("0.1.630").unwrap();
@@ -2383,28 +2408,109 @@ fn a_windows_installation_that_is_not_complete_says_so_until_it_is() {
         if let Some(result) = result {
             fs::write(probe.dir.join(RESULT_FILE), result).unwrap();
         }
-        let start = |complete| {
-            let complete: fn(&Path) -> Option<bool> = match complete {
-                Some(true) => |_| Some(true),
-                Some(false) => |_| Some(false),
-                None => |_| None,
-            };
-            let app = windows_start(&probe, &server, complete);
+        let start = |installation| {
+            let app = windows_start(&probe, &server, installation, Duration::ZERO);
             let report = app.startup_report().unwrap();
             let applied =
                 (report.legacy.as_ref()).is_some_and(|marker| marker.installation_applied);
             let previous = report.previous_handoff.as_ref();
             (previous.and_then(PreviousHandoff::problem), applied)
         };
-        let expected = incomplete.then_some(Problem::Incomplete);
         for _ in 0..2 {
-            let (problem, applied) = start(complete);
-            assert_eq!(problem, expected, "{result:?} {complete:?}");
+            let (found, applied) = start(installation);
+            assert_eq!(found, problem, "{result:?}");
             // The notice is not shown for a version that counts as installed.
-            assert!(!incomplete || !applied, "{result:?} {complete:?}");
+            assert!(problem.is_none() || !applied, "{result:?}");
         }
-        assert_eq!(start(Some(true)).0, None, "{result:?} {complete:?}");
+        assert_eq!(start(|_| Installation::Whole).0, None, "{result:?}");
         assert!(!probe.dir.join(RESULT_FILE).exists());
+    }
+}
+
+/// The user can open the app while setup proves the last files. That is no reason
+/// to say that the installation is not complete.
+#[test]
+fn a_windows_setup_that_still_works_is_no_incomplete_installation() {
+    static NOW: Mutex<Installation> = Mutex::new(Installation::AtWork);
+    let hour = Duration::from_secs(60 * 60);
+    let cut = || Installation::Incomplete("cut".into());
+    for (first, patience, then, problem) in [
+        (
+            Installation::AtWork,
+            Duration::ZERO,
+            Installation::Whole,
+            None,
+        ),
+        (
+            Installation::AtWork,
+            Duration::ZERO,
+            cut(),
+            Some(Problem::Incomplete),
+        ),
+        // This session does not see a setup in another one.
+        (cut(), hour, Installation::Whole, None),
+    ] {
+        *NOW.lock().unwrap() = first;
+        let (probe, server) = (Probe::new(), feed());
+        let _commit = probe.store().commit_install("0.1.630").unwrap();
+        let now = |_: &Path| NOW.lock().unwrap().clone();
+        let mut app = windows_start(&probe, &server, now, patience);
+        let open = Some(PreviousHandoff::Finalizing);
+        assert_eq!(app.startup_report().unwrap().previous_handoff, open);
+        // No page has to be drawn for it, and none settles it.
+        assert!(app.confirm_start().is_none());
+        let look = app.look_again().unwrap();
+        assert_eq!(look(), Ok(open));
+        // Nothing is staged beside a setup.
+        let job = app.check().unwrap();
+        assert_eq!(app.finish(job.run()), Event::Refused(Refusal::Busy));
+
+        *NOW.lock().unwrap() = then;
+        let settled = look().unwrap();
+        assert_eq!(settled.as_ref().and_then(PreviousHandoff::problem), problem);
+        assert_eq!(settled.is_none(), problem.is_none());
+        if let Some(previous) = settled {
+            let report = app.settle_handoff(previous).unwrap();
+            assert!(report.legacy.is_none() && report.previous_handoff.is_some());
+        }
+    }
+}
+
+/// Windows cannot start a setup from there, so the app must not close for one. It
+/// still looks for updates and offers them by hand.
+#[test]
+fn a_path_that_no_setup_can_use_leaves_the_update_to_the_user() {
+    let deep = "a".repeat(230);
+    for (dir, by_hand, offered) in [
+        (None, None, None),
+        (Some(deep.as_str()), None, Some(Problem::ByHand)),
+        (None, Some("another name"), Some(Problem::ByHand)),
+    ] {
+        let (probe, server) = (Probe::new(), feed());
+        let launch = Updates::assemble(
+            admit(Some("direct"), ReleaseTag::parse_version("0.1.630")),
+            probe.settings(),
+            || updater(&server),
+            || {
+                Ok(Arc::new(windows::Windows {
+                    dir: dir.map_or(probe.dir.clone(), |deep| probe.dir.join(deep)),
+                    install: probe.root.path().join("install"),
+                    store: probe.store(),
+                    rights: |_| None,
+                    installation: |_| Installation::Whole,
+                    by_hand: by_hand.map(str::to_owned),
+                    patience: Duration::ZERO,
+                    doubted: OnceLock::new(),
+                }))
+            },
+        );
+        let Launch::Run(mut app) = launch else {
+            panic!("unexpected yield")
+        };
+        let job = app.check().unwrap();
+        assert_eq!(app.finish(job.run()), Event::Available);
+        assert_eq!(app.obstacle().map(|blocked| blocked.problem), offered);
+        assert!(app.release_page().is_some());
     }
 }
 

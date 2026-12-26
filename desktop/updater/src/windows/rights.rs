@@ -6,18 +6,22 @@ use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 
-use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError,
+};
 use windows_sys::Win32::Security::{
     GetTokenInformation, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_INFORMATION_CLASS,
     TOKEN_QUERY, TokenElevation, TokenElevationType, TokenElevationTypeLimited,
 };
 use windows_sys::Win32::System::Registry::{
-    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenMutexW, OpenProcessToken, SYNCHRONIZATION_SYNCHRONIZE,
+};
 
 use super::successor::registry_value;
-use super::{ENGINE_EXECUTABLE, Scope, installed_scope};
+use super::{ENGINE_EXECUTABLE, Installation, Scope, installed_scope};
 use crate::{Blocked, Identity, Problem};
 
 /// What stands in the way of the setup that replaces `install_dir`. An
@@ -44,25 +48,85 @@ pub(super) fn scope(install_dir: &Path) -> Result<Scope, Blocked> {
 
 /// Whether the app in `install_dir` is all there. The version it shows proves
 /// nothing, because the program alone can be the new one. Setup keeps a folder in
-/// its record from the first move until every file in it is proven
-/// (`build/installer.nsh`), however the app came to be started. `None` if that
-/// cannot be read.
-pub fn complete(install_dir: &Path) -> Option<bool> {
-    if !install_dir.join(ENGINE_EXECUTABLE).is_file() {
-        return Some(false);
+/// its record while it works on it, and adds `Whole` once every file is proven
+/// (`build/installer.nsh`), however the app came to be started.
+pub fn installation(install_dir: &Path) -> Installation {
+    // Asked first: what is left once setup has ended is final.
+    let at_work = setup_runs();
+    match judge(install_dir) {
+        Installation::Incomplete(_) | Installation::Unknown(_) if at_work => Installation::AtWork,
+        judged => judged,
     }
-    let ours = fs::canonicalize(install_dir).ok()?;
+}
+
+fn judge(install_dir: &Path) -> Installation {
+    let mut unclear = None;
+    match fs::metadata(install_dir.join(ENGINE_EXECUTABLE)) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Installation::Incomplete("the engine is not there".to_owned());
+        }
+        Err(error) => unclear = Some(format!("the engine: {error}")),
+    }
     let record = format!(
         r"Software\{}-setup",
         Identity::THIS_BUILD.windows_setup_key()
     );
-    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
-        let folder = registry_value(root, &record, "Folder").ok()?;
-        if folder.is_some_and(|folder| fs::canonicalize(folder).is_ok_and(|dir| dir == ours)) {
-            return Some(false);
+    let registered = scope(install_dir);
+    for (hive, root) in [
+        (Scope::ThisUser, HKEY_CURRENT_USER),
+        (Scope::AllUsers, HKEY_LOCAL_MACHINE),
+    ] {
+        match open_record(install_dir, root, &record) {
+            Ok(false) => {}
+            // Setup for the other scope can have installed here since, and may not
+            // settle this record. Which of the two came last is not recorded.
+            Ok(true) if registered.as_ref().is_ok_and(|scope| *scope != hive) => {
+                unclear = Some(format!("a record of a setup for {hive:?} is left"));
+            }
+            Ok(true) => {
+                return Installation::Incomplete(format!(
+                    "setup for {hive:?} did not prove the version in place"
+                ));
+            }
+            Err(error) => unclear = Some(format!("the record of setup for {hive:?}: {error}")),
         }
     }
-    Some(true)
+    unclear.map_or(Installation::Whole, Installation::Unknown)
+}
+
+/// Whether setup has started on this folder and not proven it whole since.
+fn open_record(install_dir: &Path, root: HKEY, record: &str) -> io::Result<bool> {
+    let Some(folder) = registry_value(root, record, "Folder")? else {
+        return Ok(false);
+    };
+    match fs::canonicalize(&folder) {
+        Ok(dir) if dir == fs::canonicalize(install_dir)? => {}
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    Ok(registry_value(root, record, "Whole")?.as_deref() != Some(folder.as_str()))
+}
+
+/// Whether a setup of this app runs in this session. It holds a mutex with the
+/// name of its key until its process ends.
+fn setup_runs() -> bool {
+    let name: Vec<u16> = Identity::THIS_BUILD
+        .windows_setup_key()
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    // SAFETY: a NUL-terminated name. The handle is closed once.
+    unsafe {
+        let mutex = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr());
+        if mutex.is_null() {
+            // One that may not be opened is there.
+            return GetLastError() != ERROR_FILE_NOT_FOUND;
+        }
+        CloseHandle(mutex);
+    }
+    true
 }
 
 /// The obstacle of any setup for all users.

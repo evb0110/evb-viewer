@@ -244,6 +244,55 @@ public static class Client {
 }
 '@
 
+Add-Type -TypeDefinition @'
+using System.Diagnostics;
+using System.Threading;
+using Microsoft.Win32;
+// Looks at setup as the app does. The app that setup starts must not find the record,
+// and one that is opened earlier must see by the name of the mutex that setup runs.
+public static class Watcher {
+    public static volatile bool Stop, Recorded, Unnamed, Started, Early;
+    static Thread thread;
+    static bool Folder(string root, string record) { return Registry.GetValue(root + "\\" + record, "Folder", null) != null; }
+    public static void Start(string root, string id) {
+        Stop = Recorded = Unnamed = Started = Early = false;
+        var record = "Software\\" + id + "-setup";
+        thread = new Thread(() => {
+            while (!Stop) {
+                var apps = Process.GetProcessesByName("EVB Viewer");
+                var there = Folder(root, record);
+                if (apps.Length > 0) { Started = true; if (there) Early = true; }
+                foreach (var app in apps) app.Dispose();
+                if (!there) continue;
+                Recorded = true;
+                Mutex mutex;
+                if (Mutex.TryOpenExisting(id, out mutex)) mutex.Dispose();
+                // It can have ended meanwhile.
+                else if (Folder(root, record)) Unnamed = true;
+            }
+        });
+        thread.IsBackground = true;
+        thread.Start();
+    }
+    public static void End() { Stop = true; thread.Join(); }
+}
+'@
+
+# A silent setup that starts the app when it has finished.
+function Invoke-StartingSetup($scope, $root, $when) {
+    [Watcher]::Start($root, $id)
+    Invoke-Setup $Setup "--updated --force-run /S $scope"
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    while (-not [Watcher]::Started -and $watch.Elapsed.TotalSeconds -lt 60) { Start-Sleep -Milliseconds 100 }
+    [Watcher]::End()
+    Get-Process -Name 'EVB Viewer', 'evb-engine' -ErrorAction SilentlyContinue | ForEach-Object { $_.Kill(); $_.WaitForExit() }
+    Assert ([Watcher]::Recorded) "$when was not seen at work"
+    Assert (-not [Watcher]::Unnamed) "$when worked without its name"
+    Assert ([Watcher]::Started) "$when did not start the app"
+    Assert (-not [Watcher]::Early) "$when started the app before it had finished"
+    Write-Host "ok: $when starts the app last"
+}
+
 $person = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 
 # Only from the new version: the old uninstaller deletes the files of the user.
@@ -511,7 +560,7 @@ switch ($Part) {
         Invoke-Setup $old "/S /currentuser /D=$app"
         Assert (Test-Path -LiteralPath (Join-Path $app 'ffmpeg.dll')) 'the old version is not in place'
         Add-UserFiles $app
-        Invoke-Setup $Setup '--updated /S /currentuser'
+        Invoke-StartingSetup '/currentuser' 'HKEY_CURRENT_USER' 'the update'
         Assert-Installed $app 'The update'
         Assert-UserFiles $app 'The update'
         Write-Host "ok: update from $oldVersion"
@@ -1554,6 +1603,8 @@ switch ($Part) {
         Invoke-Setup $Setup '/S'
         Assert-Installed $open 'The setup after a kill in an open folder' 'HKLM:'
         Assert-UserFiles $open 'The setup after a kill in an open folder'
+        Invoke-StartingSetup '/allusers' 'HKEY_LOCAL_MACHINE' 'the update for all users'
+        Assert-Installed $open 'The update for all users' 'HKLM:'
         Write-Host 'ok: a folder that everybody can write to'
     }
 

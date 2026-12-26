@@ -105,6 +105,9 @@ pub enum PreviousHandoff {
     Linux(Reply),
 }
 
+/// What the Windows launcher calls an installation that it could not finish.
+const GAVE_UP: &str = "recovery-required";
+
 impl PreviousHandoff {
     /// Asked again in this session, and nothing may be staged or discarded.
     fn is_open(&self) -> bool {
@@ -283,6 +286,11 @@ trait Installer: Send + Sync {
     }
     /// Settles an earlier handoff, but never counts this start as successful.
     fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String>;
+    /// Whether an open handoff settles without a usable page. Then nothing is
+    /// confirmed: it is only looked at again.
+    fn settles_by_itself(&self) -> bool {
+        false
+    }
     /// Reports that this version is usable, which can take seconds.
     fn confirm(&self, _running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
         Ok(None)
@@ -634,12 +642,12 @@ impl Updates {
         // None of this says anything about the version that was to be installed.
         let withdrawn = match &recovery {
             Ok((_, Some(PreviousHandoff::Linux(reply)), _)) => *reply != Reply::Installed,
-            Ok((_, Some(previous), _)) => previous
-                .problem()
-                .is_some_and(|problem| {
-                    problem.keeps_download()
-                        || matches!(problem, Problem::Changed | Problem::Incomplete)
-                }),
+            Ok((_, Some(previous), _)) => previous.problem().is_some_and(|problem| {
+                problem.keeps_download()
+                    || matches!(problem, Problem::Changed | Problem::Incomplete)
+                    || matches!(previous, PreviousHandoff::Windows { outcome, .. }
+                        if outcome == GAVE_UP)
+            }),
             _ => false,
         };
         // Another version can have been asked for since.
@@ -1329,8 +1337,28 @@ impl Updates {
     /// after it does an update give up the version it replaced.
     pub fn confirm_start(&mut self) -> Option<Confirmation> {
         self.usable = true;
+        self.confirmation(false)
+    }
+
+    /// The same for a handoff that no page settles. An app that is not complete
+    /// may never draw one.
+    pub fn look_again(&self) -> Option<Confirmation> {
+        self.confirmation(true)
+    }
+
+    fn confirmation(&self, by_itself: bool) -> Option<Confirmation> {
         let (installer, running) = self.unconfirmed.clone()?;
-        Some(Box::new(move || installer.confirm(&running)))
+        (installer.settles_by_itself() == by_itself)
+            .then(|| Box::new(move || installer.confirm(&running)) as Confirmation)
+    }
+
+    /// What an earlier handoff turned out to be after all.
+    pub fn settle_handoff(&mut self, previous: PreviousHandoff) -> Option<&StartupReport> {
+        let report = &mut self.health.as_mut()?.report;
+        // That the version runs which was asked for proves nothing against it.
+        report.legacy = None;
+        report.previous_handoff = Some(previous);
+        Some(report)
     }
 
     /// Instead of [`Self::confirm_start`] in an app that quits before a usable page.

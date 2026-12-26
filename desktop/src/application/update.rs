@@ -667,6 +667,7 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         }
     }
     let initial = startup_toast(&updates);
+    let look_again = updates.look_again();
     let check_now = updates.startup_report().is_some_and(|report| {
         matches!(
             report.candidate,
@@ -697,6 +698,9 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         owner.set_toast(kind);
     }
     cx.set_global(owner);
+    if let Some(look_again) = look_again {
+        settle(look_again, cx);
+    }
     // GPUI has committed to exiting. A dismissed prompt or a cancelled
     // restart never reaches this observer.
     cx.on_app_quit(|cx| {
@@ -896,30 +900,50 @@ pub(crate) fn page_ready(cx: &mut App) {
 
 fn confirm_start(cx: &mut App) {
     let owner = cx.global_mut::<Owner>();
-    let Some(confirm) = owner.source.live_mut().and_then(Updates::confirm_start) else {
-        return;
-    };
+    if let Some(confirm) = owner.source.live_mut().and_then(Updates::confirm_start) {
+        settle(confirm, cx);
+    }
+}
+
+fn settle(confirm: updates::Confirmation, cx: &mut App) {
     let executor = cx.background_executor().clone();
     let timer = executor.clone();
-    executor
-        .spawn(async move {
-            // A full disk, for one, can have room again later.
-            let mut pause = Duration::from_secs(60);
-            loop {
-                match confirm() {
-                    Ok(Some(PreviousHandoff::Finalizing)) => crate::app_log::info(
-                        "the update is not confirmed yet, so the previous version is kept",
-                    ),
-                    Ok(Some(PreviousHandoff::Unsettled(error))) | Err(error) => {
-                        crate::app_log::error(&format!("cannot confirm the update: {error}"));
-                    }
-                    Ok(_) => return,
+    let settled = executor.spawn(async move {
+        // A full disk, for one, can have room again later.
+        let mut pause = Duration::from_secs(60);
+        loop {
+            match confirm() {
+                Ok(Some(PreviousHandoff::Finalizing)) => {
+                    crate::app_log::info("the last update is not settled yet")
                 }
-                timer.timer(pause).await;
-                pause = (pause * 2).min(Duration::from_secs(60 * 60));
+                Ok(Some(PreviousHandoff::Unsettled(error))) | Err(error) => {
+                    crate::app_log::error(&format!("cannot confirm the update: {error}"));
+                }
+                Ok(previous) => return previous,
             }
-        })
-        .detach();
+            timer.timer(pause).await;
+            pause = (pause * 2).min(Duration::from_secs(60 * 60));
+        }
+    });
+    cx.spawn(async move |cx| {
+        if let Some(previous @ PreviousHandoff::Windows { .. }) = settled.await {
+            cx.update(|cx| handoff_settled(previous, cx));
+        }
+    })
+    .detach();
+}
+
+/// Setup was still at work when the app started, and has ended since.
+fn handoff_settled(previous: PreviousHandoff, cx: &mut App) {
+    if let Some(detail) = handoff_detail(&previous) {
+        crate::app_log::record_update_handoff(&detail);
+    }
+    let owner = cx.global_mut::<Owner>();
+    let report = (owner.source.live_mut()).and_then(|updates| updates.settle_handoff(previous));
+    if let Some(kind) = report.and_then(startup_report_toast) {
+        owner.set_toast(kind);
+        cx.refresh_windows();
+    }
 }
 
 pub(crate) fn supported(cx: &App) -> bool {

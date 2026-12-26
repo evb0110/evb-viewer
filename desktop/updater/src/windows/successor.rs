@@ -392,9 +392,11 @@ pub(crate) fn remove_next() -> io::Result<NextApp> {
 mod tests {
     use super::*;
     use std::fs;
+    use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Registry::{
         REG_DWORD, REG_SZ, RegCreateKeyW, RegDeleteTreeW, RegOverridePredefKey, RegSetKeyValueW,
     };
+    use windows_sys::Win32::System::Threading::CreateMutexW;
 
     fn wide(text: &str) -> Vec<u16> {
         OsStr::new(text).encode_wide().chain([0]).collect()
@@ -604,22 +606,66 @@ mod tests {
         assert!(setup_unfinished());
         delete(HKEY_CURRENT_USER, &record);
 
-        // The running app asks about its own folder: the engine has to be there, and
-        // no setup may still be at work on it.
-        let whole = || super::super::complete(&ours);
-        let own = Identity::THIS_BUILD.windows_setup_key();
-        let own = format!(r"Software\{own}-setup");
-        fs::create_dir_all(&ours).unwrap();
-        assert_eq!(whole(), Some(false));
-        fs::write(ours.join(super::super::ENGINE_EXECUTABLE), "engine").unwrap();
-        assert_eq!(whole(), Some(true));
+        // The running app asks about its own folder.
+        use crate::windows::{ENGINE_EXECUTABLE, Installation, installation};
+        let judged = || match installation(&ours) {
+            Installation::Whole => "whole",
+            Installation::AtWork => "at work",
+            Installation::Incomplete(_) => "incomplete",
+            Installation::Unknown(_) => "unknown",
+        };
+        let name = Identity::THIS_BUILD.windows_setup_key();
+        let registered = format!(r"Software\{name}");
+        let own = format!(r"{registered}-setup");
         for root in ROOTS {
-            set(root, &own, "Folder", ours.to_str().unwrap());
-            assert_eq!(whole(), Some(false));
-            set(root, &own, "Folder", shared.to_str().unwrap());
-            assert_eq!(whole(), Some(true));
+            set(root, &registered, "InstallLocation", "nowhere");
+        }
+        fs::create_dir_all(&ours).unwrap();
+        assert_eq!(judged(), "incomplete");
+        fs::write(ours.join(ENGINE_EXECUTABLE), "engine").unwrap();
+        assert_eq!(judged(), "whole");
+        let (folder, other) = (ours.to_str().unwrap(), shared.to_str().unwrap());
+        for (root, second) in [(ROOTS[0], ROOTS[1]), (ROOTS[1], ROOTS[0])] {
+            set(root, &own, "Folder", folder);
+            assert_eq!(judged(), "incomplete");
+            // It is certain, whatever the other record says.
+            set_number(second, &own, "Folder");
+            assert_eq!(judged(), "incomplete");
+            delete(second, &own);
+            // Setup has proven every file, and only its record is left.
+            set(root, &own, "Whole", folder);
+            assert_eq!(judged(), "whole");
+            set(root, &own, "Whole", other);
+            assert_eq!(judged(), "incomplete");
+            set_number(root, &own, "Whole");
+            assert_eq!(judged(), "unknown");
+            set(root, &own, "Folder", other);
+            assert_eq!(judged(), "whole");
             set_number(root, &own, "Folder");
-            assert_eq!(whole(), None);
+            assert_eq!(judged(), "unknown");
+
+            // Cut here once, and a setup for the other scope has installed here.
+            set(root, &own, "Folder", folder);
+            set(root, &own, "Whole", other);
+            set(second, &registered, "InstallLocation", folder);
+            assert_eq!(judged(), "unknown");
+            set(second, &own, "Folder", folder);
+            assert_eq!(judged(), "incomplete");
+            set(second, &registered, "InstallLocation", "nowhere");
+            delete(second, &own);
+
+            // Setup holds this name as long as it runs, and its record can go.
+            // SAFETY: a NUL-terminated name, and a handle that is closed once.
+            unsafe {
+                let mutex = CreateMutexW(std::ptr::null(), 1, wide(name).as_ptr());
+                assert!(!mutex.is_null());
+                assert_eq!(judged(), "at work");
+                set(root, &own, "Whole", folder);
+                assert_eq!(judged(), "whole");
+                set(root, &own, "Whole", other);
+                CloseHandle(mutex);
+            }
+            assert_eq!(judged(), "incomplete");
             delete(root, &own);
         }
 

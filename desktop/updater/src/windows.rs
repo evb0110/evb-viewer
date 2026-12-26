@@ -46,7 +46,7 @@ pub(crate) mod successor;
 pub mod sys;
 
 #[cfg(windows)]
-pub use rights::{complete, obstacle};
+pub use rights::{installation, obstacle};
 #[cfg(windows)]
 pub use successor::setup_unfinished;
 
@@ -385,6 +385,19 @@ pub(crate) fn setup_problem(code: i64) -> Problem {
     }
 }
 
+/// What is known of the files of the app that runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Installation {
+    /// Setup can still have to clear up behind it, which is no concern of the user.
+    Whole,
+    /// A setup is at work, so the answer can change.
+    AtWork,
+    /// For certain, and why.
+    Incomplete(String),
+    /// Nobody can say, and why.
+    Unknown(String),
+}
+
 /// Whom an installation is for. The setup asks for an administrator only for
 /// [`Scope::AllUsers`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -413,7 +426,7 @@ pub fn installed_scope(
     let ours = fs::canonicalize(install_dir)
         .map_err(|error| unknown(format!("installation directory: {error}")))?;
     // The launcher asks this too, but only once the app is closed.
-    installer_directory(&ours).map_err(&unknown)?;
+    install_target(&ours).map_err(&unknown)?;
     // This app runs from its folder, so a folder that cannot be opened is another one.
     let is_ours = |recorded: io::Result<Option<String>>| {
         recorded
@@ -449,8 +462,26 @@ pub fn nsis_arguments(install_dir: &str, scope: Scope) -> [String; 4] {
 /// `\\?\`, which is only good for comparing: Windows never starts such a program
 /// from its RunOnce key, where setup writes how it was started. A path that needs
 /// that form, because it is a device or longer than Windows takes without it, is
-/// refused.
+/// refused, and so is one that names something else without it, such as a name
+/// that ends with a dot. So the path must exist.
 pub fn plain_path(path: &Path) -> Result<PathBuf, String> {
+    let plain = plain_form(path)?;
+    if plain != path {
+        let named = |path: &Path| {
+            fs::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))
+        };
+        if named(&plain)? != named(path)? {
+            return Err(format!(
+                "{} is another path in its plain form",
+                path.display()
+            ));
+        }
+    }
+    Ok(plain)
+}
+
+/// The text of a [`plain_path`], also of one that does not exist yet.
+pub fn plain_form(path: &Path) -> Result<PathBuf, String> {
     const MAX_PATH: usize = 260;
     let text = path.to_str().ok_or("the path is not valid Unicode")?;
     let text = match text.strip_prefix(r"\\?\") {
@@ -468,10 +499,16 @@ pub fn plain_path(path: &Path) -> Result<PathBuf, String> {
     Ok(text.into())
 }
 
-/// The form of a canonical path NSIS accepts for `/D=`: a [`plain_path`] on a
+/// The folder of the app as setup gets it.
+fn install_target(canonical: &Path) -> Result<String, String> {
+    plain_path(canonical)?;
+    installer_directory(canonical)
+}
+
+/// The form of a canonical path NSIS accepts for `/D=`: a [`plain_form`] on a
 /// local drive.
 pub fn installer_directory(canonical: &Path) -> Result<String, String> {
-    let plain = plain_path(canonical)?;
+    let plain = plain_form(canonical)?;
     let text = plain.to_str().ok_or("the path is not valid Unicode")?;
     if text.starts_with(r"\\") {
         return Err("installation directory is not on a local drive".to_owned());
@@ -767,7 +804,7 @@ impl Launcher<'_> {
         if self.staging.starts_with(&install_dir) || install_dir.starts_with(&self.staging) {
             return refuse("staging and installation directories overlap".to_owned());
         }
-        let nsis_dir = match installer_directory(&install_dir) {
+        let nsis_dir = match install_target(&install_dir) {
             Ok(dir) => dir,
             Err(reason) => return refuse(reason),
         };
