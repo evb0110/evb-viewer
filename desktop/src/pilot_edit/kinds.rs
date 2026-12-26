@@ -269,6 +269,15 @@ pub(crate) fn parse_bounded_stream(
             }
         }
     }
+    // History keys are unique after normalization. Refuse here, before a
+    // page operation can commit the new bytes to the document directory.
+    let mut names = std::collections::HashSet::new();
+    if entities
+        .iter()
+        .any(|entity| !names.insert(&entity.identity.id))
+    {
+        return Err(Error::new("protocol", "Duplicate PDF annotation name"));
+    }
     let mut omissions = Vec::new();
     if !unreadable_pages.is_empty() {
         omissions.push(InventoryOmission::UnreadablePages);
@@ -303,11 +312,27 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
         _ => return None,
     };
     let name = entry.get("name")?.as_str()?.trim();
-    let object_number = entry.get("objectNumber")?.as_u64()?;
-    let generation = entry.get("generationNumber")?.as_u64()?;
-    if name.is_empty() || object_number == 0 {
+    if name.is_empty() {
         return None;
     }
+    let pdf_ref = if let Some(inline_key) = entry.get("inlineKey").and_then(Value::as_str) {
+        if kind != Kind::Note
+            || !inline_key.starts_with("inline:")
+            || entry.get("readOnly") != Some(&Value::Bool(true))
+            || entry.get("objectNumber").is_some()
+            || entry.get("generationNumber").is_some()
+        {
+            return None;
+        }
+        None
+    } else {
+        let object_number = entry.get("objectNumber")?.as_u64()?;
+        let generation = entry.get("generationNumber")?.as_u64()?;
+        if object_number == 0 {
+            return None;
+        }
+        Some(format!("{object_number} {generation} R"))
+    };
     let take = |key: &str| entry.get(key).cloned().unwrap_or(Value::Null);
     let mut fields = Map::new();
     let mut put = |key: &str, value: Value| {
@@ -404,7 +429,7 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
         kind,
         identity: Identity {
             id: name.to_owned(),
-            pdf_ref: Some(format!("{object_number} {generation} R")),
+            pdf_ref,
         },
         page_index: u32::try_from(entry.get("pageIndex")?.as_u64()?).ok()?,
         revision: 0,

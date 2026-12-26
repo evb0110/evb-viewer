@@ -2281,7 +2281,7 @@ impl PilotEdit {
     /// The live annotations the bytes hold.
     pub fn saved_count(&self) -> usize {
         self.live()
-            .filter(|entity| entity.identity.pdf_ref.is_some())
+            .filter(|entity| entity.identity.pdf_ref.is_some() || entity.persisted_revision >= 0)
             .count()
     }
 

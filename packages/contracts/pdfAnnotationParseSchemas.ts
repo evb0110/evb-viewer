@@ -212,10 +212,24 @@ const textBoxSchema = v.pipe(
         return centerX >= 0 && centerX <= 1 && centerY >= 0 && centerY <= 1 && rect.width * rect.height <= availableArea + 1e-7;
     }, 'annotation parse text-box.rect cannot fit inside the normalized page bounds after rotation'),
 );
-const noteSchema = v.strictObject(
+const noteCommon = {
+    kind: v.literal('note'),
+    pageIndex: pageIndexSchema,
+    name: nonEmptyString('name'),
+    author: nullableString('author'),
+    createdAt: nullableTimestamp('createdAt'),
+    modifiedAt: nullableTimestamp('modifiedAt'),
+    position: markerRectSchema,
+    contents: nonEmptyString('annotation parse note.contents', true),
+    color: v.optional(v.nullable(rgbColorSchema('annotation parse note.color')), null),
+    open: v.boolean('annotation parse note.open must be a boolean'),
+    replies: repliesSchema,
+};
+const indirectNoteSchema = v.strictObject(
     {
-        kind: v.literal('note'),
-        ...parseIdentity,
+        ...noteCommon,
+        objectNumber: positiveInteger('objectNumber'),
+        generationNumber: nonNegativeInteger('generationNumber'),
         recoveryData: v.optional(
             v.pipe(
                 v.string(),
@@ -225,16 +239,35 @@ const noteSchema = v.strictObject(
                 ),
             ),
         ),
-        position: markerRectSchema,
-        contents: nonEmptyString('annotation parse note.contents', true),
-        color: v.optional(v.nullable(rgbColorSchema('annotation parse note.color')), null),
-        open: v.boolean('annotation parse note.open must be a boolean'),
         // Locked, read-only or grouped in the file: shown, never changed.
         readOnly: v.optional(v.literal(true)),
-        replies: repliesSchema,
     },
     'contains unsupported field',
 );
+const inlineNoteSchema = v.pipe(
+    v.strictObject(
+        {
+            ...noteCommon,
+            inlineKey: v.pipe(
+                nonEmptyString('annotation parse note.inlineKey'),
+                v.check(
+                    (value) => INLINE_ANNOTATION_KEY_PATTERN.test(value),
+                    'annotation parse note.inlineKey must match inline:<pageIndex>:<slot>',
+                ),
+            ),
+            readOnly: v.literal(true),
+        },
+        'contains unsupported field',
+    ),
+    v.check(
+        (entry) => entry.inlineKey.startsWith(`inline:${entry.pageIndex}:`),
+        'annotation parse note.inlineKey pageIndex must match pageIndex',
+    ),
+);
+const noteSchema = v.union([indirectNoteSchema, inlineNoteSchema], (issue) => {
+    const unsupportedField = issue.issues?.find((nested) => nested.message.includes('unsupported field'));
+    return unsupportedField?.message ?? 'invalid note annotation entry';
+});
 const highlightSchema = v.strictObject(
     {
         kind: v.literal('highlight'),
@@ -347,7 +380,14 @@ const foreignSchema = v.union([indirectForeignSchema, inlineForeignSchema], (iss
     return unsupportedField?.message ?? 'invalid foreign annotation entry';
 });
 
-export const PDF_ANNOTATION_PARSE_ENTITY_SCHEMA = v.variant('kind', [textBoxSchema, noteSchema, highlightSchema, stampSchema, shapeSchema]);
+export const PDF_ANNOTATION_PARSE_ENTITY_SCHEMA = v.variant('kind', [
+    textBoxSchema,
+    indirectNoteSchema,
+    inlineNoteSchema,
+    highlightSchema,
+    stampSchema,
+    shapeSchema,
+]);
 export const PDF_ANNOTATION_PARSE_FOREIGN_SCHEMA = foreignSchema;
 export const PDF_ANNOTATION_PARSE_ENTRY_SCHEMA = v.union([PDF_ANNOTATION_PARSE_ENTITY_SCHEMA, PDF_ANNOTATION_PARSE_FOREIGN_SCHEMA]);
 export const PDF_ANNOTATION_PARSE_MAX_PAGE_INDICES = 4_096;
