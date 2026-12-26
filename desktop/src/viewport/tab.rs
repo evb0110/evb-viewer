@@ -201,6 +201,8 @@ pub struct ViewState {
     anchor: Option<Anchor>,
     history: History,
     sidebar: Option<(bool, String, usize, Panel)>,
+    /// A split or transfer keeps the submitted search separate from unsubmitted field edits.
+    search: Option<super::find::Repeat>,
     /// The scan cleanup workspace stands in for the pages (`surfaceMode: 'scan-cleanup'`).
     scan: bool,
 }
@@ -265,6 +267,7 @@ impl ViewState {
             anchor: tab.anchor,
             history: History::default(),
             sidebar: None,
+            search: None,
             scan: tab.surface_mode.as_deref() == Some("scan-cleanup"),
         }
     }
@@ -279,6 +282,7 @@ impl ViewState {
             anchor: view.anchor,
             history: History::default(),
             sidebar: None,
+            search: None,
             scan: false,
         }
     }
@@ -1000,6 +1004,7 @@ impl Viewer {
                 .sidebar
                 .as_ref()
                 .map(|s| (s.open, s.text.clone(), s.selected, s.panel)),
+            search: None,
             scan: self.scan_open(),
         }
     }
@@ -1124,7 +1129,10 @@ impl Viewer {
             initial: self.opened_clone().map(Ok),
             shared: Some(self.shared()?.clone()),
             generation: Some(self.tab.generation),
-            view: Some(self.capture_view(history)),
+            view: Some(ViewState {
+                search: self.search_to_repeat(),
+                ..self.capture_view(history)
+            }),
             note: self.editor.note_draft(cx),
             stand_ins: self.clone_visible_stand_ins(),
             preview_seed: self.clone_preview_seed(),
@@ -1366,6 +1374,9 @@ impl Viewer {
                         let mut sidebar = Sidebar::new(open, text, selected, cx);
                         sidebar.panel = panel;
                         self.tab.sidebar = Some(sidebar);
+                        if let Some(search) = view.search {
+                            self.repeat_search(search, cx);
+                        }
                     }
                 }
             }
