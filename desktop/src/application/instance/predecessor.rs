@@ -639,7 +639,7 @@ mod posix {
             let f = Fixture::new();
             let lock = f.profile.join(LOCK);
             let program = f.profile.join("evb-viewer");
-            fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+            crate::test_exec::copy_executable(&std::env::current_exe().unwrap(), &program);
             let mut viewer = std::process::Command::new(&program)
                 .args(["--ignored", "--exact", "--nocapture"])
                 .arg("application::instance::predecessor::posix::tests::waiting_viewer")
