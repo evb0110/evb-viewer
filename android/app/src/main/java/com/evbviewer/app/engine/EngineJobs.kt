@@ -54,15 +54,37 @@ internal class EngineJobs(
         state = next
     }
 
-    fun recover() {
-        root.listFiles().orEmpty().filter { it.isDirectory }.forEach { dir ->
-            val file = dir.resolve("state.json")
-            if (!file.exists()) {
-                dir.deleteRecursively()
-                return@forEach
+    private fun isUsableJob(dir: File, parsed: JSONObject): Boolean {
+        val jobId = parsed.optString("id", "")
+        if (jobId != dir.name || runCatching { root.jobDirectory(jobId) }.isFailure) return false
+        val jobPhase = parsed.optString("phase", "")
+        if (jobPhase !in setOf("queued", "running", "paused", "complete", "failed")) return false
+        if (parsed.optString("kind", "").isEmpty()) return false
+        if (jobPhase == "complete") {
+            val result = runCatching { JSONObject(dir.resolve("result.json").readText()) }.getOrNull() ?: return false
+            if (!result.has("report")) return false
+            val output = result.opt("output")
+            if (output != null && output != JSONObject.NULL) {
+                if (output !is String || runCatching { dir.resultFile(output) }.isFailure) return false
             }
+        }
+        return true
+    }
+
+    @Synchronized fun recover() {
+        state = null
+        val dirs = root.listFiles().orEmpty()
+            .filter { it.isDirectory }
+            .sortedByDescending { it.resolve("state.json").lastModified() }
+        for (dir in dirs) {
             dir.listFiles().orEmpty().filter { it.extension == "part" }.forEach { it.delete() }
-            state = JSONObject(file.readText())
+            val file = dir.resolve("state.json")
+            val parsed = if (file.isFile) runCatching { JSONObject(file.readText()) }.getOrNull() else null
+            if (state != null || parsed == null || !isUsableJob(dir, parsed)) {
+                dir.deleteRecursively()
+                continue
+            }
+            state = parsed
             if (phase == "running" || phase == "queued") pause(dir.name, "interrupted")
         }
     }

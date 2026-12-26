@@ -219,4 +219,74 @@ class EngineJobsTest {
         jobs.acknowledge(id)
         assertFalse(dir.exists())
     }
+
+    @Test fun recoverCleansCorruptStateAndIncompletePublishedResultWithoutBlockingSlot() {
+        // 1. Corrupt state.json must not crash recovery or block new jobs.
+        val corruptId = UUID.randomUUID().toString()
+        val corruptDir = root.resolve(corruptId).apply { mkdirs() }
+        corruptDir.resolve("state.json").writeText("{not-json")
+        val afterCorrupt = service()
+        assertEquals("{}", afterCorrupt.status())
+        assertFalse(corruptDir.exists())
+
+        // 2. Complete job missing result.json cannot be read by engineStatus and must not deadlock the slot.
+        val missingResultId = UUID.randomUUID().toString()
+        val missingResultDir = root.resolve(missingResultId).apply { mkdirs() }
+        missingResultDir.resolve("state.json").writeText(
+            JSONObject().put("id", missingResultId).put("kind", "ocr").put("phase", "complete").toString(),
+        )
+        val afterMissingResult = service()
+        assertEquals("{}", afterMissingResult.status())
+        assertFalse(missingResultDir.exists())
+
+        // 3. Complete job whose declared output file is missing must not deadlock the slot.
+        val missingOutputId = UUID.randomUUID().toString()
+        val missingOutputDir = root.resolve(missingOutputId).apply { mkdirs() }
+        missingOutputDir.resolve("state.json").writeText(
+            JSONObject().put("id", missingOutputId).put("kind", "images-to-pdf").put("phase", "complete").toString(),
+        )
+        missingOutputDir.resolve("result.json").writeText(
+            JSONObject().put("output", "nested/missing.pdf").put("report", JSONObject()).toString(),
+        )
+        val afterMissingOutput = service()
+        assertEquals("{}", afterMissingOutput.status())
+        assertFalse(missingOutputDir.exists())
+
+        // Slot is free to accept a new job.
+        stage()
+        afterMissingOutput.submit(id)
+        assertEquals("queued", JSONObject(afterMissingOutput.status()).getString("phase"))
+    }
+
+    @Test fun recoverRemovesOrphanJobDirectoryWhenMultipleExist() {
+        val olderId = UUID.randomUUID().toString()
+        val newerId = UUID.randomUUID().toString()
+        val olderDir = root.resolve(olderId).apply { mkdirs() }
+        val newerDir = root.resolve(newerId).apply { mkdirs() }
+        val olderState = olderDir.resolve("state.json").apply {
+            writeText(JSONObject().put("id", olderId).put("kind", "ocr").put("phase", "paused").toString())
+            setLastModified(1_000L)
+        }
+        val newerState = newerDir.resolve("state.json").apply {
+            writeText(JSONObject().put("id", newerId).put("kind", "ocr").put("phase", "paused").toString())
+            setLastModified(2_000L)
+        }
+        assertTrue(olderState.lastModified() < newerState.lastModified())
+
+        val recovered = service()
+        assertEquals(newerId, JSONObject(recovered.status()).getString("id"))
+        assertFalse(olderDir.exists())
+        assertTrue(newerDir.exists())
+    }
+
+    @Test fun modelInstallCleansStalePartFilesLeftByKilledImport() {
+        val pins = JSONObject().put("eng", JSONObject().put("size", 3).put("sha256",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
+        val modelDir = tmp.newFolder("ocr-models-part")
+        val stale = modelDir.resolve("staging-killed.part").apply { writeText("partial-model") }
+        val store = ModelStore(modelDir, pins)
+        store.install("eng", "abc".byteInputStream())
+        assertFalse(stale.exists())
+        assertEquals("abc", store.verified("eng").readText())
+    }
 }
