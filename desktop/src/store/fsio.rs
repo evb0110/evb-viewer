@@ -423,8 +423,18 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
     }) {
         return settled;
     }
-    let linked = super::drill::point("move-hard-link")
-        .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
+    // A strict move must retire the source. Without an id or a change
+    // time the link could never pass the unlink proof, so use the rename path.
+    let linked = super::drill::point("move-hard-link").and_then(|()| {
+        if !keep_source_on_error
+            && let Ok(Some(approval)) = super::witness::approval(source)
+            && super::witness::file_id(&approval).is_none()
+            && !super::witness::proves_unchanged(&approval, &approval)
+        {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        retry_windows(|| fs::hard_link(source, target))
+    });
     match linked {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
@@ -457,19 +467,19 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
 }
 
 /// Moves `source` to `target` in one step of the volume that never replaces a file. Unlike
-/// `move_to_missing` it fails on a volume without such a step.
-pub fn create_from(source: &Path, target: &Path) -> io::Result<()> {
+/// `move_to_missing` it fails on a volume without such a step. Once the target
+/// exists, return the source name separately if its removal could not be proved.
+pub fn create_from(source: &Path, target: &Path) -> io::Result<Option<PathBuf>> {
     let linked = super::drill::point("move-hard-link")
         .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
     match linked {
-        // The new file is whole. The caller keeps a record of a staging name that stays.
-        Ok(()) => {
-            let _ = unlink_link_source(source, target, "create-linked");
-            Ok(())
-        }
+        Ok(()) => Ok(unlink_link_source(source, target, "create-linked")
+            .err()
+            .map(|_| source.to_owned())),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
         Err(_) => super::drill::point("move-exclusive-rename")
-            .and_then(|()| retry_windows(|| rename_to_missing(source, target))),
+            .and_then(|()| retry_windows(|| rename_to_missing(source, target)))
+            .map(|()| None),
     }
 }
 

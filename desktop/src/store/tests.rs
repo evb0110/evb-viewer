@@ -1461,30 +1461,59 @@ fn an_id_that_a_volume_repeats_does_not_make_two_files_one() {
 }
 
 /// Without ids and without the time of the last change nothing proves that two names are one file. The record
-/// of a staging name that stayed still ends: both files stay.
+/// ends after an exclusive keep, even if its hidden source cannot be unlinked.
 #[test]
 fn a_staging_name_nothing_can_prove_is_kept_beside_the_file() {
-    let fixture = Fixture::new("staging-unproved");
-    let suggested = fixture.files.join("Scan.pdf");
-    let mut doc = new_document_of_the_old_app(&fixture, &suggested);
-    for point in ["create-linked", "staged-removal"] {
-        hooks::on(point, || Err(io::Error::other(drill::Forced)));
+    for failed_flush in [false, true] {
+        if failed_flush && cfg!(windows) {
+            continue;
+        }
+        let fixture = Fixture::new("staging-unproved");
+        let suggested = fixture.files.join("Scan.pdf");
+        let mut doc = new_document_of_the_old_app(&fixture, &suggested);
+        for point in ["create-linked", "staged-removal"] {
+            hooks::on(point, || Err(io::Error::other(drill::Forced)));
+        }
+        assert_saved(&save_as(&mut doc, &suggested).unwrap());
+        hooks::clear();
+        let stage = PathBuf::from(
+            doc.snapshot().unsettled.as_ref().unwrap()[0]
+                .temp
+                .as_ref()
+                .unwrap(),
+        );
+        drop(doc);
+        hooks::no_file_ids();
+        hooks::on("change-time", || Err(io::Error::other(drill::Forced)));
+        if failed_flush {
+            hooks::on("settle-sync", || Err(io::Error::other(drill::Forced)));
+        }
+        let mut doc = fixture.reopen();
+        assert_eq!(doc.snapshot().unsettled.is_some(), failed_flush);
+        let kept = fixture.files.join("Scan (original).pdf");
+        let notices = doc.take_kept_originals();
+        assert_eq!(notices.len(), 2);
+        for path in [&stage, &kept] {
+            assert!(notices.iter().any(|notice| &notice.kept == path));
+            assert_eq!(fs::read(path).unwrap(), ORIGINAL);
+        }
+        let names = fixture.beside();
+        assert_eq!(names.len(), 3);
+        drop(doc);
+        hooks::on("settle-sync", || Ok(()));
+        let mut doc = fixture.reopen();
+        assert!(doc.snapshot().unsettled.is_none());
+        if !failed_flush {
+            assert!(doc.take_kept_originals().is_empty());
+        }
+        assert_eq!(fixture.beside(), names);
+        append(&mut doc, EDIT_A);
+        assert_saved(&save(&mut doc));
+        hooks::clear();
+        assert_eq!(fs::read(&suggested).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+        assert_eq!(fs::read(kept).unwrap(), ORIGINAL);
+        assert_eq!(fs::read(stage).unwrap(), ORIGINAL);
     }
-    assert_saved(&save_as(&mut doc, &suggested).unwrap());
-    hooks::clear();
-    assert!(doc.snapshot().unsettled.is_some());
-    drop(doc);
-    hooks::no_file_ids();
-    hooks::on("change-time", || Err(io::Error::other(drill::Forced)));
-    let mut doc = fixture.reopen();
-    assert!(doc.snapshot().unsettled.is_none());
-    assert_eq!(fixture.beside(), ["Scan (original).pdf", "Scan.pdf"]);
-    append(&mut doc, EDIT_A);
-    assert_saved(&save(&mut doc));
-    hooks::clear();
-    assert_eq!(fs::read(&suggested).unwrap(), concat(&[ORIGINAL, EDIT_A]));
-    let kept = fixture.files.join("Scan (original).pdf");
-    assert_eq!(fs::read(kept).unwrap(), ORIGINAL);
 }
 
 /// A file at the visible name counts as the kept one only when both are proved the same.
@@ -2098,6 +2127,9 @@ fn run_scenario(scenario: &str, fixture: &Fixture) {
             })
             .unwrap();
         }
+        "save-as-drop" => {
+            save_as(&mut doc, &fixture.files.join("drop/Copy.pdf")).unwrap();
+        }
         "save-as-journaled" => {
             hooks::on("s4-in-place", || Err(io::Error::other(drill::Forced)));
             save_as(&mut doc, &fixture.files.join("Other.pdf")).unwrap();
@@ -2619,8 +2651,36 @@ fn recovery_waits_for_the_original_folder_at_the_same_path() {
 
 #[cfg(unix)]
 #[test]
+fn recovery_finishes_an_installed_save_in_a_folder_that_cannot_be_listed() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new("drop-recovery");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    drop(doc);
+    let folder = fixture.files.join("drop");
+    fs::create_dir(&folder).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o300)).unwrap();
+    kill_at(&fixture, "save-as-drop", "s4-replaced");
+    let doc = fixture.reopen();
+    assert!(doc.snapshot().pending_publish.is_none());
+    assert!(!doc.state().dirty);
+    assert_eq!(
+        fs::read(folder.join("Copy.pdf")).unwrap(),
+        concat(&[ORIGINAL, EDIT_A])
+    );
+    doc.remove().unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
 fn recovery_retires_the_record_only_after_a_supported_folder_flush() {
-    for (code, stays) in [(libc::EIO, true), (libc::ENOTSUP, false)] {
+    for (code, stays) in [
+        (libc::EIO, true),
+        (libc::EACCES, true),
+        (libc::ENOTSUP, false),
+    ] {
         let (fixture, _) = drill("recovery-sync", "save", "s3-staged");
         let temp = recorded_temp(&fixture.doc_dir());
         hooks::on("settle-sync", move || {

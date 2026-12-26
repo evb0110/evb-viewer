@@ -330,10 +330,21 @@ pub(super) fn check_folder(record: &PendingPublish, folder: &Path) -> io::Result
     Ok(())
 }
 
+#[cfg(windows)]
 fn sync_recovery(folder: &Path) -> io::Result<()> {
-    match drill::point("settle-sync").and_then(|()| fsio::sync_dir(folder)) {
+    fsio::sync_dir(folder)
+}
+
+#[cfg(unix)]
+fn sync_recovery(folder: &Path) -> io::Result<()> {
+    // A drop folder may allow traversal and creation but no read handle.
+    // Once opened, a permission failure during the flush is a real failure.
+    let directory = match fs::File::open(folder) {
+        Err(error) if error.raw_os_error() == Some(libc::EACCES) => return Ok(()),
+        result => result?,
+    };
+    match drill::point("settle-sync").and_then(|()| fsio::sync_file(&directory)) {
         // Some Unix volumes can flush files but do not implement directory fsync.
-        #[cfg(unix)]
         Err(error)
             if matches!(
                 error.raw_os_error(),
@@ -430,6 +441,14 @@ fn name_within(limit: usize, file_name: &str, suffix: &str) -> io::Result<String
 /// another file. A taken name that already is this file (a move a crash cut short) is used. Where the volume
 /// takes no name that long, the stem gives way: a name as long as that of `target` is one it takes.
 pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf> {
+    keep_beside(source, target, None)
+}
+
+fn keep_beside(
+    source: &Path,
+    target: &Path,
+    retained_sources: Option<&mut Vec<PathBuf>>,
+) -> io::Result<PathBuf> {
     if !fsio::regular_file(source)? {
         return Err(replace::changed());
     }
@@ -449,16 +468,24 @@ pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf>
             kept = target.with_file_name(name_within(limit, &name, &suffix)?);
             found = fsio::entry(&kept);
         }
-        let taken = found.is_ok();
-        // One that is not proved to be this file, also because it cannot be read, is another file.
-        if !taken || fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
-            if taken {
-                fsio::remove_file(source)?;
-            } else {
-                fsio::move_to_missing(source, &kept, false)?;
+        if found.is_ok() {
+            match fsio::is_proved_same_file(&kept, source) {
+                Ok(true) => fsio::remove_file(source)?,
+                // A retry after a failed flush may see the link we just made.
+                // Matching bytes alone allow neither unlink nor claiming this name.
+                Err(error)
+                    if retained_sources.is_some() && error.kind() == io::ErrorKind::Unsupported =>
+                {
+                    return Ok(source.to_owned());
+                }
+                _ => continue,
             }
-            return Ok(kept);
+        } else if let Some(retained) = retained_sources {
+            retained.extend(fsio::create_from(source, &kept)?);
+        } else {
+            fsio::move_to_missing(source, &kept, false)?;
         }
+        return Ok(kept);
     }
     unreachable!("the copy counter is unbounded")
 }
@@ -650,7 +677,10 @@ pub fn settle(
                     } else if same {
                         staging_removed = fsio::remove_file(temp);
                     } else {
-                        kept_originals.push(keep_original_beside(temp, destination)?);
+                        // Creating the visible copy completes the keep. A link can
+                        // succeed without enough evidence to unlink its source.
+                        let kept = keep_beside(temp, destination, Some(&mut kept_originals))?;
+                        kept_originals.push(kept);
                     }
                 }
             } else {
